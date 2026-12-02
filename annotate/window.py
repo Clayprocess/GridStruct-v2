@@ -1,7 +1,7 @@
 """截图画布与浮动工具配置，输出与识别通过模块公开接口调用。"""
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox,
+    QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QToolButton,
 )
 from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
 from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
@@ -9,12 +9,13 @@ from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 from .canvas import AnnotationCanvas
 from .toolbar import FloatPanel, shortcut_tool
 from .options import ToolOptions
-from ui import ask_confirmation, floating_window_type, MessageDialog, show_toast
+from ui import ask_confirmation, floating_window_type, MessageDialog, show_toast, tinted_icon
 from ui.motion import animation
 from settings import get_settings
 from styles import tokens as T
 from export import save_image
 from ocr import OCRController, OCRDocument, add_text_layer
+from translation import TranslationService
 
 
 # 开着的标注窗口：托盘退出前逐个按 Esc 的规则确认。
@@ -48,7 +49,7 @@ class AnnotationWindow(QWidget):
 
     def __init__(self, pixmap: QPixmap, pos: QPoint, theme_mode: str = "light", *,
                  scrollable: bool = False, capture_region: QRect | None = None,
-                 toolbar_pos: QPoint | None = None, longshot: bool = True):
+                 toolbar_pos: QPoint | None = None, longshot: bool = True, translation_service=None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self._mode = theme_mode
         self._capture_position = QPoint(pos)
@@ -60,6 +61,11 @@ class AnnotationWindow(QWidget):
         self._ended = False
         self._text_layer = None
         self._ocr_selected_text = ""
+        self._translation_service = translation_service if translation_service is not None else TranslationService()
+        self._translation_button = None
+        self._translation_card = None
+        self._translation_selection = None
+        self._translation_anchor = QRect()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self._canvas = AnnotationCanvas(pixmap)
         if scrollable:
@@ -91,6 +97,8 @@ class AnnotationWindow(QWidget):
         self._ocr.recognized.connect(self._show_text_layer)
         self._ocr.statusChanged.connect(self._show_ocr_status)
         self._canvas._undo.indexChanged.connect(self._image_changed)
+        self._canvas.horizontalScrollBar().valueChanged.connect(self._clear_translation)
+        self._canvas.verticalScrollBar().valueChanged.connect(self._clear_translation)
         self._canvas._undo.canUndoChanged.connect(self._toolbar.set_undo_enabled)
         self._options.set_tool("")
         self._position_toolbar()
@@ -157,6 +165,9 @@ class AnnotationWindow(QWidget):
         self._canvas.setFocus()
 
     def _remove_text_layer(self):
+        self._clear_translation()
+        self._translation_selection = None
+        self._toolbar.set_ocr_selection_active(False)
         self._ocr_selected_text = ""
         self._toolbar.set_copy_text_selected(False)
         if self._text_layer is not None:
@@ -191,6 +202,7 @@ class AnnotationWindow(QWidget):
             self._text_layer = add_text_layer(self._canvas.scene(), results, self._mode,
                                               on_show_results=self._open_ocr_results)
             self._text_layer.selectionChanged.connect(self._select_ocr_text)
+            self._text_layer.selectionFinished.connect(self._offer_translation)
         self._toolbar.set_ocr_document(results if isinstance(results, OCRDocument) else None,
                                        self._text_layer is not None)
 
@@ -199,9 +211,78 @@ class AnnotationWindow(QWidget):
         self._ocr.show_results()
         self.close()
 
-    def _select_ocr_text(self, _item, text):
+    def _select_ocr_text(self, item, text):
+        selection = (item, text)
+        if selection != self._translation_selection:
+            self._clear_translation()
+        self._translation_selection = selection
         self._ocr_selected_text = text
         self._toolbar.set_copy_text_selected(bool(text))
+        if self._translation_service.enabled:
+            self._toolbar.set_ocr_selection_active(bool(text))
+
+    def _clear_translation(self, *_args):
+        if self._translation_button is not None:
+            self._translation_button.hide()
+        card, self._translation_card = self._translation_card, None
+        if card is not None:
+            card.close()
+
+    def _offer_translation(self, text, bounds):
+        if not self._translation_service.enabled or not text.strip() or bounds.isEmpty():
+            return
+        selected = self._canvas.mapFromScene(bounds).boundingRect()
+        self._translation_anchor = QRect(self._canvas.viewport().mapToGlobal(selected.topLeft()), selected.size())
+        if self._translation_button is None:
+            button = QToolButton(self)
+            button.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            button.setAttribute(Qt.WA_ShowWithoutActivating)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setObjectName("OCRTranslationOffer")
+            button.setProperty("class", "ghost")
+            button.setText("翻译")
+            button.setAccessibleName("翻译选中文字")
+            button.setToolTip("离线翻译当前选中文字")
+            button.setIcon(tinted_icon("languages", T.THEMES[self._mode]["foreground"], 16))
+            button.setIconSize(QSize(16, 16))
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            button.clicked.connect(self._translate_selection)
+            self._translation_button = button
+        button = self._translation_button
+        button.adjustSize()
+        available = (QApplication.screenAt(self._translation_anchor.center()) or self.screen()).availableGeometry()
+        blocked = self.geometry().united(self._toolbar.geometry())
+        options = (QPoint(self.geometry().right() + T.SPACE_2, self._translation_anchor.top()),
+                   QPoint(self.geometry().left() - button.width() - T.SPACE_2, self._translation_anchor.top()),
+                   QPoint(blocked.left(), blocked.bottom() + T.SPACE_2),
+                   QPoint(blocked.left(), blocked.top() - button.height() - T.SPACE_2))
+        # 优先原图外侧；极窄屏退到选中文字外，不遮当前选区。
+        options += (QPoint(self._translation_anchor.left(), self._translation_anchor.bottom() + T.SPACE_2),)
+        for point in options:
+            rect = QRect(point, button.size())
+            if available.contains(rect) and not rect.intersects(self._translation_anchor):
+                button.move(point)
+                button.show()
+                button.raise_()
+                return
+
+    def _translate_selection(self):
+        if not self._translation_service.enabled or not self._ocr_selected_text.strip():
+            return
+        if self._translation_card is not None:
+            self._translation_card.raise_()
+            self._translation_card.activateWindow()
+            return
+        from translation import TranslationCard
+        card = TranslationCard(self._ocr_selected_text, self, service=self._translation_service)
+        self._translation_card = card
+        card.destroyed.connect(lambda: self._translation_closed(card))
+        card.show_near(self.geometry().united(self._toolbar.geometry()))
+        card._start_translation()
+
+    def _translation_closed(self, card):
+        if self._translation_card is card:
+            self._translation_card = None
 
     def _show_ocr_status(self, message, has_results):
         self._toolbar.set_ocr_status(message, has_results, self._ocr.state)
@@ -239,6 +320,8 @@ class AnnotationWindow(QWidget):
             if self._ocr_edited() and not ask_confirmation(
                     self, "重新识别", "重新识别会按新结果重新整理全文，你改过的文字会丢掉。", confirm_text="重新识别"):
                 return
+            self._clear_translation()
+            self._toolbar.set_ocr_selection_active(False)
             self._ocr.start(self._render())
         elif action == "ocr_results":
             self._open_ocr_results()
@@ -308,6 +391,10 @@ class AnnotationWindow(QWidget):
         if QApplication.activePopupWidget() is not None:
             return False
         if event.key() == Qt.Key_Escape:
+            if self._translation_card is not None:
+                self._clear_translation()
+                event.accept()
+                return True
             # 文字框和面板控件都会先吃掉 Esc，统一在这里截下。
             self._on_action("escape")
             event.accept()
@@ -365,6 +452,7 @@ class AnnotationWindow(QWidget):
         QApplication.instance().removeEventFilter(self)
         if self in _open_windows:
             _open_windows.remove(self)
+        self._clear_translation()
         self._ocr.cancel()
         self._canvas.clear_tool()
         self._toolbar.close()

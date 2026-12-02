@@ -2,11 +2,11 @@
 
 from .service import TranslationService, TranslationError, TranslationCancelled
 
-__all__ = ["TranslationDialog", "TranslationService", "TranslationError", "TranslationCancelled"]
+__all__ = ["TranslationDialog", "TranslationCard", "TranslationService", "TranslationError", "TranslationCancelled"]
 
 
 def __getattr__(name):
-    if name == "TranslationDialog":
-        from .dialog import TranslationDialog
-        return TranslationDialog
+    if name in ("TranslationDialog", "TranslationCard"):
+        from .dialog import TranslationCard, TranslationDialog
+        return TranslationCard if name == "TranslationCard" else TranslationDialog
     raise AttributeError(name)

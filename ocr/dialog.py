@@ -88,13 +88,15 @@ class _CopySpaceButton(QToolButton):
 
 
 class OCRReviewPane(QWidget):
-    def __init__(self, document, pixmap, parent=None):
+    def __init__(self, document, pixmap, parent=None, *, translation_service=None):
         super().__init__(parent)
         from table import FloatingTools
+        from translation import TranslationService
         self.setObjectName("OCRReview")
         self._document, self._pixmap = document, pixmap
         self._mode = QApplication.instance().property("theme_mode") or "light"
         self._layer = None
+        self._translation_service = translation_service if translation_service is not None else TranslationService()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
@@ -129,16 +131,16 @@ class OCRReviewPane(QWidget):
         self._no_spaces = self._button("去空格", "eraser", "仅复制时去掉普通和全角空格，不修改正文", _CopySpaceButton)
         self._no_spaces.setCheckable(True)
         self._tools.group(self._layouts, self._no_spaces)
+        self._translate = self._button("翻译", "languages", "离线翻译选中文字；没有选区时翻译全文")
+        self._translate.setFocusPolicy(Qt.NoFocus)
+        self._translate.clicked.connect(self._open_translation)
+        self._translation_group = self._tools.group(self._translate)
+        self._translation_group.setVisible(self._translation_service.enabled)
 
         footer = QHBoxLayout()
         self._status = QLabel()
         self._status.setObjectName("OCRStatus")
         footer.addWidget(self._status, 1)
-        self._translate = self._button("翻译", "languages", "离线翻译选中文字；没有选区时翻译全文")
-        self._translate.setProperty("class", "outline")
-        self._translate.setFocusPolicy(Qt.NoFocus)
-        self._translate.clicked.connect(self._open_translation)
-        footer.addWidget(self._translate)
         self._copy = self._button("复制全文", "copy", "复制全部文字 (Ctrl+Shift+C)")
         self._copy.setProperty("class", "outline")
         self._copy.clicked.connect(self._copy_all)
@@ -254,12 +256,14 @@ class OCRReviewPane(QWidget):
                     self._preview.ensureVisible(rect, 20, 20)
 
     def _open_translation(self):
+        if not self._translation_service.enabled:
+            return
         from translation import TranslationDialog
         cursor = self._text.textCursor()
         selected = cursor.hasSelection()
         text = cursor.selectedText().replace("\u2029", "\n") if selected else self._text.toPlainText()
         # 只传不可变字符串快照，翻译窗口不会持有 OCRDocument 或编辑器。
-        dialog = TranslationDialog(text, self.window(), selection=selected)
+        dialog = TranslationDialog(text, self.window(), selection=selected, service=self._translation_service)
         dialog.show()
 
     def _copy_all(self):

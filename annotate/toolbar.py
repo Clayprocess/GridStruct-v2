@@ -346,6 +346,7 @@ class FloatPanel(QWidget):
         layout.addLayout(footer)
         self._ocr_full = (self._ocr_layout_caption, self._ocr_layout, self.ocr_editor, self._ocr_hint, open_window, copy)
         self._ocr_linked = False
+        self._ocr_selection_active = False
         self._ocr_message = ""
         self._ocr_fitted = None
         for widget in self._ocr_full:
@@ -515,8 +516,25 @@ class FloatPanel(QWidget):
                 self._fit_ocr_text()
         self._ocr_linked = linked and document is not None
         for widget in self._ocr_full:
-            widget.setVisible(document is not None)
+            widget.setVisible(document is not None and not self._ocr_selection_active)
         self._update_ocr_card()
+
+    def set_ocr_selection_active(self, active):
+        """原地翻译选字时收起全文，保留编辑器、草稿及撤销栈。"""
+        if self._ocr_selection_active == active:
+            return
+        self._ocr_selection_active = active
+        for widget in self._ocr_full:
+            widget.setVisible(self.ocr_document is not None and not active)
+        self._update_ocr_card()
+        # hide() 的布局请求稍后才处理；立即重定位前须让全文卡的旧最小高度失效。
+        self._ocr_feedback.layout().invalidate()
+        self._ocr_feedback.layout().activate()
+        self._ocr_feedback.updateGeometry()
+        self._root_layout.invalidate()
+        self._root_layout.activate()
+        if self._near is not None:
+            self.set_position_near(self._near)
 
     def _choose_ocr_layout(self, index):
         if self.ocr_editor.choose_layout(self._ocr_layout.itemData(index)):
@@ -551,6 +569,11 @@ class FloatPanel(QWidget):
         self._ocr_header.setStretchFactor(self._ocr_status, 1 if document is None else 0)
         if document is None:
             self._ocr_status.setText(self._ocr_message)
+            self._ocr_pending.hide()
+            self._ocr_buttons["ocr_next"].hide()
+            return
+        if self._ocr_selection_active:
+            self._ocr_status.setText("已选中文字")
             self._ocr_pending.hide()
             self._ocr_buttons["ocr_next"].hide()
             return

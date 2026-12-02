@@ -1,5 +1,6 @@
 """微型合成包与假运行时的边界验收；不代表模型翻译质量或 Windows 实机验收。"""
 
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -100,12 +101,12 @@ else:
 def check_install(base):
     package, source, entries = fixture(base)
     root = base / "installed"
-    service = TranslationService(root, package=package)
+    service = TranslationService(root, package=package, evaluation=True)
     check("未安装" in service.status(), "空目录必须报告未安装")
     check("完成" in service.install(source, threading.Event()), "完整包安装失败")
     directory = root / package.package_id
     check((directory / "model.gguf").read_bytes() == dict(entries)["model.gguf"], "模型内容发生改变")
-    check("已发现" in TranslationService(root, package=package).status(), "重建服务后未发现安装")
+    check("已发现" in TranslationService(root, package=package, evaluation=True).status(), "重建服务后未发现安装")
     check("复用" in service.install(source, threading.Event()), "同版本没有复用")
     check(not list(root.glob(".install-*")), "安装后残留暂存目录")
     before = {str(p.relative_to(directory)): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
@@ -121,7 +122,7 @@ def check_install(base):
         bad = base / f"{name}.zip"
         bad.write_bytes(zip_bytes(edit(entries)))
         separate = base / name
-        invalid = TranslationService(separate, package=package)
+        invalid = TranslationService(separate, package=package, evaluation=True)
         expect_error(lambda: invalid.install(bad, threading.Event()))
         check(not (separate / package.package_id).exists(), f"{name} 暴露了不完整安装")
         check(not list(separate.glob(".install-*")), f"{name} 没有清理暂存目录")
@@ -133,7 +134,7 @@ def check_install(base):
 
     cancelled = threading.Event()
     cancelled.set()
-    expect_error(lambda: TranslationService(base / "cancelled", package=package).install(source, cancelled), TranslationCancelled)
+    expect_error(lambda: TranslationService(base / "cancelled", package=package, evaluation=True).install(source, cancelled), TranslationCancelled)
     check(not (base / "cancelled").exists(), "预先取消仍写入安装目录")
 
     # 在真实复制边界中断，不能把已复制一半的包公布为安装成功。
@@ -147,12 +148,12 @@ def check_install(base):
         copy_count += 1
         during.set()
     with patch.object(packages, "_copy", cancel_copy):
-        expect_error(lambda: TranslationService(base / "during", package=package).install(source, during), TranslationCancelled)
+        expect_error(lambda: TranslationService(base / "during", package=package, evaluation=True).install(source, during), TranslationCancelled)
     check(copy_count > 0 and not (base / "during" / package.package_id).exists(), "中途取消留下已安装标记")
     check(not list((base / "during").glob(".install-*")), "中途取消残留暂存目录")
 
     with patch.object(packages, "_copy", side_effect=OSError("synthetic disk full")):
-        expect_error(lambda: TranslationService(base / "diskfull", package=package).install(source, threading.Event()))
+        expect_error(lambda: TranslationService(base / "diskfull", package=package, evaluation=True).install(source, threading.Event()))
     check(not (base / "diskfull" / package.package_id).exists(), "写入失败公布了安装")
     check(not list((base / "diskfull").glob(".install-*")), "写入失败残留暂存目录")
     check(before == {str(p.relative_to(directory)): p.read_bytes() for p in directory.rglob("*") if p.is_file()}, "失败改变了已有有效安装")
@@ -281,6 +282,32 @@ def check_concurrency(service, directory):
     check(not module._INFERENCE_LOCK.locked(), "任务完成后未释放进程锁")
 
 
+def check_disabled(service, directory):
+    # 已装好合成包也不能绕过质量门槛；默认构造不得触发用户目录发现。
+    root = directory.parent
+    check((directory / "model.gguf").is_file(), "关闭边界验收需要先存在完整安装")
+    boundaries = ((module, "model_directory"), (module, "verify_install"),
+                  (module, "install_package"), (module, "_run"),
+                  (module, "_host_platform"), (module.subprocess, "Popen"),
+                  (Path, "exists"), (Path, "is_file"))
+    with ExitStack() as stack:
+        mocks = []
+        for owner, name in boundaries:
+            mocks.append(stack.enter_context(patch.object(
+                owner, name, side_effect=AssertionError(f"关闭状态触发了 {name}"))))
+        defaults = (TranslationService(),
+                    TranslationService(root, package=service.package),
+                    TranslationService(root, package=service.package, evaluation=False))
+        for disabled in defaults:
+            check(disabled.enabled is False, "普通入口默认开启了候选翻译")
+            check("不开放" in disabled.status(), "普通入口没有说明功能未开放")
+            expect_error(lambda: disabled.install(root / "synthetic.zip", threading.Event()))
+            expect_error(lambda: disabled.translate("Existing installed model", "en", threading.Event()))
+        for boundary in mocks:
+            check(not boundary.called, "关闭状态仍调用了外部边界")
+    check(service.enabled is True, "显式开发验收未开启")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="gridstruct-translation-check-") as temporary:
         base = Path(temporary)
@@ -288,6 +315,7 @@ def main():
         check_zip_paths()
         check_process(service, directory)
         check_concurrency(service, directory)
+        check_disabled(service, directory)
     print(f"PASS: {COUNT} 项安装、完整性、取消、超时与进程边界断言；合成接口测试，不代表翻译质量。")
 
 

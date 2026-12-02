@@ -12,13 +12,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSettings, QSize, Qt
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 from ocr import OCRDocument, OCRResult, OCRReviewPane
 from styles import apply_theme
-from translation import TranslationDialog
+from translation import TranslationCard, TranslationDialog
+from translation.dialog import _card_geometry
 from translation.service import MAX_INPUT_CHARS, TranslationCancelled, TranslationError
 
 OUTPUT = ROOT / ".scratch" / "translation-ui"
@@ -39,6 +40,8 @@ def wait(app, condition):
 
 
 class FakeService:
+    enabled = True
+
     def __init__(self, mode="success"):
         self.mode = mode
         self.calls = []
@@ -196,18 +199,23 @@ def check_source(app):
             document = OCRDocument([OCRResult(QRect(0, 0, 200, 20), "原始 OCR 证据", .99)])
             draft = "1. 金额 -1250.00 元\n2. 不得重复计提"
             document.set_draft(draft)
-            pane = OCRReviewPane(document, None)
+            service = FakeService()
+            pane = OCRReviewPane(document, None, translation_service=service)
             pane.resize(1000, 600)
             pane.show()
             flush(app)
             opened = []
 
             def create(source, parent=None, **kwargs):
-                dialog = TranslationDialog(source, parent, service=FakeService(), **kwargs)
+                assert kwargs["service"] is service
+                dialog = TranslationDialog(source, parent, **kwargs)
                 opened.append(dialog)
                 return dialog
 
             with patch("translation.TranslationDialog", side_effect=create):
+                assert pane._translate.parentWidget() is pane._translation_group
+                assert pane._translation_group.parentWidget() is pane._tools
+                assert pane._translate.isVisible()
                 cursor = pane._text.textCursor()
                 cursor.setPosition(0)
                 cursor.setPosition(18, QTextCursor.KeepAnchor)
@@ -238,6 +246,108 @@ def check_source(app):
             flush(app)
 
 
+def check_compact(app):
+    size = QSize(360, 340)
+    available = QRect(-1600, 0, 1600, 900)
+    for anchor in (QRect(-1500, 100, 180, 100), QRect(-200, 100, 180, 100),
+                   QRect(-1400, 10, 1200, 80), QRect(-1400, 800, 1200, 80),
+                   QRect(-1500, 20, 350, 700), QRect(-800, 500, 200, 60)):
+        placed = _card_geometry(anchor, size, available)
+        assert available.contains(placed), (anchor, placed)
+        assert not anchor.intersects(placed), (anchor, placed)
+    assert available.contains(_card_geometry(available, size, available))
+    # 恰好容得下卡但放不下8px间距时，也不能遮住原文。
+    anchor = QRect(-1600, 0, 1240, 900)
+    assert not _card_geometry(anchor, size, available).intersects(anchor)
+
+    parent = QWidget()
+    parent.show()
+    service = FakeService("late")
+    card = TranslationCard("Invoice A-001 is not overdue.", parent, service=service)
+    area = app.primaryScreen().availableGeometry()
+    anchor = QRect(area.left() + 20, area.top() + 20, 140, 40)
+    card.show_near(anchor)
+    flush(app)
+    assert area.contains(card.geometry()) and not card.geometry().intersects(anchor)
+    assert card.windowFlags() & Qt.FramelessWindowHint
+    assert not card.isModal() and card._source.height() <= 50
+    assert not service.calls, "显示卡片不能自动推理"
+    card._start_translation()
+    wait(app, service.entered.is_set)
+    destroyed = []
+    card.destroyed.connect(lambda: destroyed.append(True))
+    QTest.mouseClick(card._close, Qt.LeftButton)
+    flush(app)
+    assert destroyed and parent.isVisible()
+    service.release.set()
+    wait(app, service.returned.is_set)
+    QTest.qWait(30)
+    flush(app)
+
+    service = FakeService("cancel")
+    card = TranslationCard("Do not approve A-001.", parent, service=service)
+    card.show_near(anchor)
+    card._start_translation()
+    wait(app, service.entered.is_set)
+    QTest.keyClick(card, Qt.Key_Escape)
+    flush(app)
+    wait(app, service.returned.is_set)
+    assert parent.isVisible()
+    parent.close()
+    parent.deleteLater()
+    flush(app)
+
+    for mode in ("success", "failure", "missing", "cancel"):
+        service = FakeService(mode)
+        card = TranslationCard("Do not approve A-001.", service=service)
+        card.show_near(anchor)
+        card._start_translation()
+        wait(app, service.entered.is_set)
+        if mode == "cancel":
+            assert card._cancel.isVisible() and not card._import.isVisible()
+            QTest.mouseClick(card._cancel, Qt.LeftButton)
+        wait(app, lambda: card._worker is None)
+        assert not card._cancel.isVisible()
+        if mode == "success":
+            assert card._copy.isVisible() and not card._translate.isVisible()
+            assert not card._import.isVisible()
+            QTest.mouseClick(card._copy, Qt.LeftButton)
+            assert QApplication.clipboard().text() == card._result.toPlainText()
+            card._direction.setCurrentIndex(0)
+            assert card._translate.isVisible() and not card._copy.isVisible()
+        else:
+            assert card._translate.isVisible() and not card._copy.isVisible()
+            assert card._import.isVisible() == (mode in ("failure", "missing"))
+        card.close()
+        flush(app)
+
+    service = FakeService()
+    service.enabled = False
+    for dialog_type in (TranslationDialog, TranslationCard):
+        dialog = dialog_type("等待质量验收", service=service)
+        assert not dialog._translate.isEnabled() and not dialog._import.isEnabled()
+        assert "尚未通过" in dialog._status.text()
+        dialog._start_translation()
+        assert not service.calls and dialog._worker is None
+        dialog.close()
+        flush(app)
+
+    # 发布默认服务关闭时，详情入口隐藏，不能通过直接调用打开。
+    with TemporaryDirectory() as folder:
+        settings = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
+        with patch("settings.get_settings", return_value=settings):
+            pane = OCRReviewPane(OCRDocument([]), None)
+            pane.show()
+            flush(app)
+            assert not pane._translate.isVisible()
+            with patch("translation.TranslationDialog") as opened:
+                pane._open_translation()
+                opened.assert_not_called()
+            pane.close()
+            pane.deleteLater()
+            flush(app)
+
+
 def render(app):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for mode in ("light", "dark"):
@@ -247,9 +357,28 @@ def render(app):
         dialog.show()
         dialog._start_translation()
         wait(app, lambda: dialog._worker is None)
+        dialog._status.setText("模拟界面验收 · 固定测试译文，非真实翻译结果")
         QTest.qWait(150)
         assert dialog.grab().save(str(OUTPUT / f"translation-{mode}.png"))
         dialog.close()
+        flush(app)
+        card = TranslationCard("1. 余额为 -1,250.00 元；不得反转正负号。", service=FakeService())
+        card.show_near(QRect(20, 20, 180, 60))
+        card._start_translation()
+        wait(app, lambda: card._worker is None)
+        card._status.setText("模拟界面验收 · 非真实翻译结果")
+        QTest.qWait(150)
+        assert card.grab().save(str(OUTPUT / f"translation-card-{mode}.png"))
+        card.close()
+        flush(app)
+        missing = TranslationCard("Invoice A-001", service=FakeService("missing"))
+        missing.show_near(QRect(20, 20, 180, 60))
+        missing._start_translation()
+        wait(app, lambda: missing._worker is None)
+        missing._status.setText("模拟缺模型状态 · 未安装离线模型，请先导入模型包。")
+        QTest.qWait(150)
+        assert missing.grab().save(str(OUTPUT / f"translation-card-missing-{mode}.png"))
+        missing.close()
         flush(app)
 
 
@@ -259,8 +388,9 @@ def main():
     check_dialog(app)
     check_interrupts(app)
     check_source(app)
+    check_compact(app)
     render(app)
-    print("PASS: 翻译 UI 成功/失败/未安装/输入限制/异步取消/关窗迟到回调/选区全文/原文草稿/复制/明暗渲染（假服务，非模型质量）")
+    print("PASS: 翻译 UI 成功/失败/未安装/输入限制/异步取消/关窗迟到回调/选区全文/原文草稿/复制/详情工具组/发布门闸/小卡避让/明暗渲染（假服务，非模型质量）")
 
 
 if __name__ == "__main__":

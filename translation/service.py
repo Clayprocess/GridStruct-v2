@@ -16,6 +16,7 @@ from .package import (
     install_package, verify_install,
 )
 
+QUALITY_APPROVED = False
 MAX_INPUT_CHARS = 3000
 _TIMEOUT_SECONDS = 300
 _END_MARKER = " [end of text]"
@@ -102,11 +103,23 @@ def _run(executable, model, text, target, cancel):
 
 
 class TranslationService:
-    def __init__(self, root=None, *, package=CANDIDATE):
-        self.root = Path(root) if root is not None else model_directory()
+    def __init__(self, root=None, *, package=CANDIDATE, evaluation=False):
+        self._root = Path(root) if root is not None else None
         self.package = package
+        # 仅开发验收工具显式开启；无环境变量、设置开关或自动模型回退。
+        self.enabled = QUALITY_APPROVED or evaluation
+
+    @property
+    def root(self):
+        return self._root if self._root is not None else model_directory()
+
+    def _check_enabled(self):
+        if not self.enabled:
+            raise TranslationError("离线翻译尚未通过质量验收，当前版本不开放。")
 
     def status(self):
+        if not self.enabled:
+            return "离线翻译尚未通过质量验收，当前版本不开放。"
         directory = self.root / self.package.package_id
         if (directory / "model.gguf").is_file():
             return "已发现离线候选模型；翻译前会校验。此候选未通过质量验收，仅供测试。"
@@ -117,6 +130,7 @@ class TranslationService:
             raise TranslationError("当前离线模型包仅支持 Windows x64 CPU；此设备尚不支持安装或运行。")
 
     def install(self, package, cancel):
+        self._check_enabled()
         self._check_platform()
         check_cancel(cancel)
         if not _INFERENCE_LOCK.acquire(blocking=False):
@@ -129,6 +143,7 @@ class TranslationService:
             _INFERENCE_LOCK.release()
 
     def translate(self, text, target, cancel):
+        self._check_enabled()
         if not isinstance(text, str) or target not in ("en", "zh"):
             raise TranslationError("请提供文字并选择中英翻译方向。")
         if not text.strip():

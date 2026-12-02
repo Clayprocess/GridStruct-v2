@@ -139,6 +139,16 @@ QToolButton[pill="true"]:checked {{
     padding: 6px;
 }}
 
+/* 原图选字后临时入口，不进入主工具条，也不覆盖选中文字。 */
+QToolButton#OCRTranslationOffer {{
+    background-color: {t['popover']};
+    border: 1px solid {t['border']};
+    border-radius: {T.RADIUS_SM}px;
+    min-height: 28px;
+    padding: 5px 10px;
+}}
+QToolButton#OCRTranslationOffer:hover {{ background-color: {t['accent']}; }}
+
 /* ===== FloatPanel 浮动工具条 ===== */
 /* 注：面板本体的圆角卡片背景由 FloatPanel.paintEvent 手绘
    （WA_TranslucentBackground 下 QSS 不绘制自身背景），颜色取自 tokens */

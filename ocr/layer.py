@@ -88,6 +88,14 @@ class _SelectableTextItem(QGraphicsTextItem):
     def _emit_selection(self):
         self.selectionChanged.emit(self, self.textCursor().selectedText().replace("\u2029", "\n"))
 
+    def _finish_selection(self):
+        cursor = self.textCursor()
+        bounds = QRectF()
+        for rect in self._selection_rects(cursor.selectionStart(), cursor.selectionEnd()):
+            bounds = bounds.united(self.mapRectToScene(rect))
+        text = cursor.selectedText().replace("\u2029", "\n")
+        self._layer.selectionFinished.emit(text, bounds)
+
     def mousePressEvent(self, event):
         self._layer.document.focus(self._ids)
         super().mousePressEvent(event)
@@ -100,6 +108,7 @@ class _SelectableTextItem(QGraphicsTextItem):
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
         self._emit_selection()
+        self._finish_selection()
 
     def mouseDoubleClickEvent(self, event):
         # 双击复制这一处识别出的整行文字（实测决定），选区同时铺满整行作为反馈。
@@ -114,10 +123,12 @@ class _SelectableTextItem(QGraphicsTextItem):
         show_toast(f"已复制：{text if len(text) <= 24 else text[:24] + '…'}")
         event.accept()
         self._emit_selection()
+        self._finish_selection()
 
     def keyPressEvent(self, event):
         super().keyPressEvent(event)
         self._emit_selection()
+        self._finish_selection()
 
     def contextMenuEvent(self, event):
         if self._layer.on_show_results is None:
@@ -138,6 +149,7 @@ class _SelectableTextItem(QGraphicsTextItem):
 
 class _TextLayer(QGraphicsObject):
     selectionChanged = Signal(object, str)
+    selectionFinished = Signal(str, QRectF)
 
     def __init__(self, document, mode, on_show_results):
         super().__init__()
