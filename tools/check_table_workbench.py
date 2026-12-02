@@ -3,10 +3,14 @@ import os
 from dataclasses import replace
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
@@ -15,7 +19,7 @@ from table.dialog import TableDialog
 from table.pages import ImagePage
 from table.analysis import TableResult
 from table.grid import Candidate, Suggestion
-from table.model import GridSpec, Rect, Token
+from table.model import CONFIRMED, PENDING, GridSpec, Rect, Token
 
 
 def sample():
@@ -126,6 +130,69 @@ def check(mode):
     app.processEvents()
 
 
+def check_amount_review():
+    image = QImage(440, 260, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    result = sample()
+    result = replace(result, tokens=tuple(replace(token, score=.5) if token.text == '1.234,56'
+                                         else token for token in result.tokens))
+    dialog = TableDialog(image)
+    dialog.apply_analysis(result.tokens, (result,))
+    dialog.resize(1600, 900)
+    dialog.show()
+    dialog.activateWindow()
+    app.processEvents()
+    before = dialog._review.document
+    assert before.pending_count == 2
+    dialog._table.clearSelection()
+    dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
+    dialog._amount_button.click()
+    assert dialog._review.document == before
+    dialog._amount_apply.click()
+    after = dialog._review.document
+    assert after.cell(1, 2).text == '1,234.56' and after.cell(1, 2).status == PENDING
+    assert after.cell(2, 2) == before.cell(2, 2), '歧义值和复核状态不变'
+    assert after.pending_count == 2
+    dialog._undo_button.click()
+    assert dialog._review.document == before
+    dialog._redo_button.click()
+    assert dialog._review.document == after
+    dialog._table.setCurrentCell(1, 1)
+    dialog._result_view.focus_table()
+    QTest.keyClick(app.focusWidget(), Qt.Key_F8)
+    assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 2)
+    with TemporaryDirectory() as folder:
+        settings = QSettings(str(Path(folder) / 'settings.ini'), QSettings.IniFormat)
+        styles = []
+        for confirmed, count in ((False, 2), (True, 1)):
+            if confirmed:
+                dialog._confirm_button.click()
+                assert dialog._review.document.cell(1, 2).status == CONFIRMED
+                assert dialog._review.document.cell(1, 2).text == '1,234.56'
+            with patch('table.dialog.show_toast') as toast:
+                dialog._copy_button.click()
+                assert f'{count} 处待复核' in toast.call_args.args[0]
+            path = str(Path(folder) / f'amount-{confirmed}.xlsx')
+            with patch('settings.get_settings', return_value=settings), \
+                    patch('table.dialog.QFileDialog.getSaveFileName', return_value=(path, 'xlsx')), \
+                    patch('table.dialog.show_toast') as toast:
+                dialog._export.click()
+                assert f'{count} 处待复核' in toast.call_args.args[0]
+            with ZipFile(path) as archive:
+                ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+                comments = ET.fromstring(archive.read('xl/comments1.xml'))
+                cells = [node.get('ref') for node in comments.findall('.//s:comment', ns)]
+                assert ('C2' in cells) != confirmed
+                assert len(cells) == count
+                sheet = ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
+                styles.append(sheet.find(".//s:c[@r='C2']", ns).get('s'))
+        assert styles[0] != styles[1], '确认前使用待复核底色，确认后恢复普通底色'
+    dialog.close()
+    app.clipboard().clear()
+    app.processEvents()
+    print('PASS amount review: preview/apply/undo/redo, F8, copy/export notices, XLSX comments/style, explicit confirmation')
+
+
 def check_second_table():
     image = QImage(950, 260, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
@@ -218,4 +285,5 @@ if __name__ == '__main__':
         check(mode)
         check_table_picker(mode)
     check_second_table()
+    check_amount_review()
     print('PASS: light/dark amount preview interruption, apply/undo/redo, tool toggle and 17-table narrow/wide navigation')
