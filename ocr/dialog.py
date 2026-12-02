@@ -134,6 +134,11 @@ class OCRReviewPane(QWidget):
         self._status = QLabel()
         self._status.setObjectName("OCRStatus")
         footer.addWidget(self._status, 1)
+        self._translate = self._button("翻译", "languages", "离线翻译选中文字；没有选区时翻译全文")
+        self._translate.setProperty("class", "outline")
+        self._translate.setFocusPolicy(Qt.NoFocus)
+        self._translate.clicked.connect(self._open_translation)
+        footer.addWidget(self._translate)
         self._copy = self._button("复制全文", "copy", "复制全部文字 (Ctrl+Shift+C)")
         self._copy.setProperty("class", "outline")
         self._copy.clicked.connect(self._copy_all)
@@ -247,6 +252,15 @@ class OCRReviewPane(QWidget):
                 if wanted.intersection(item._ids) and not visible.intersects(rect):
                     rect.setWidth(min(rect.width(), visible.width() / 2))
                     self._preview.ensureVisible(rect, 20, 20)
+
+    def _open_translation(self):
+        from translation import TranslationDialog
+        cursor = self._text.textCursor()
+        selected = cursor.hasSelection()
+        text = cursor.selectedText().replace("\u2029", "\n") if selected else self._text.toPlainText()
+        # 只传不可变字符串快照，翻译窗口不会持有 OCRDocument 或编辑器。
+        dialog = TranslationDialog(text, self.window(), selection=selected)
+        dialog.show()
 
     def _copy_all(self):
         text = self._document.text()
