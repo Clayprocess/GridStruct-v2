@@ -71,7 +71,7 @@ def _annotate(window):
     from annotate import AnnotationWindow
     mode = QApplication.instance().property("theme_mode") or "light"
     # 标注窗口按原图 100% 打开，放在贴图内容的位置上。
-    annotation = AnnotationWindow(window._base, window._content.mapToGlobal(QPoint(0, 0)), mode, longshot=False)
+    annotation = AnnotationWindow(window.image(), window._content.mapToGlobal(QPoint(0, 0)), mode, longshot=False)
     annotation.finished.connect(lambda pixmap: _replace_pin(window, pixmap))
     annotation.cancelled.connect(window.show)
     # 标注窗口没有父对象，必须有人持有 Python 引用，否则会被回收。
@@ -86,10 +86,9 @@ def _replace_pin(window, pixmap):
     QApplication.clipboard().setPixmap(pixmap)
     replacement = PinWindow(pixmap)
     # 换新 id 存新图，位置、缩放、透明度、置顶和锁定沿用原贴图。
-    replacement.restore_state({**window.state(), "id": replacement.pin_id})
+    replacement.restore_state({**window.state(), "id": replacement.pin_id, "rotation": 0})
     _register(replacement)
     _auto_recognize(replacement)
-    window._allow_close = True
     window.close()
     show_toast("标注已应用到贴图，并已复制")
 
@@ -228,6 +227,9 @@ def _validate_state(state):
         if not isinstance(state["text"], str):
             raise ValueError("贴图文字无效")
     else:
+        rotation = state.get("rotation", 0)
+        if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+            raise ValueError("贴图旋转角度无效")
         value = state["dpr"]
         if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= 8:
             raise ValueError("贴图像素比例无效")
@@ -330,6 +332,4 @@ def shutdown_pins() -> bool:
         if not dialog.exec():
             return False
     _shutting_down = True
-    for window in _open_pins:
-        window._allow_close = True
     return True

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene,
     QGraphicsTextItem, QFrame,
 )
-from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen
+from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QTransform
 from PySide6.QtCore import Qt, QEvent, QPoint, QRectF, QSize, Signal, QPropertyAnimation, QEasingCurve, QTimer
 
 from styles import tokens as T
@@ -60,7 +60,6 @@ class _PinBase(QWidget):
         # 中键在原始大小和上一次缩放/透明度之间切换，记住切换前的值。
         self._before_reset = None
         self._click_through = False
-        self._allow_close = False
         self._closed = False
         self._closing = False
         self._close_ready = False
@@ -289,14 +288,6 @@ class _PinBase(QWidget):
         if self._closing and not self._close_ready:
             event.ignore()
             return
-        if not self._allow_close:
-            dialog = _ConfirmDialog("关闭贴图", "确认关闭贴图？关闭后下次启动不会恢复此贴图。", self)
-            accepted = dialog.exec()
-            dialog.deleteLater()
-            if not accepted:
-                event.ignore()
-                return
-            self._allow_close = True
         if not self._close_ready and self.isVisible():
             self._closing = True
             event.ignore()
@@ -318,6 +309,17 @@ class _PinBase(QWidget):
             menu.addAction(_fg_icon("pencil"), "编辑文字", self._edit_text)
         if self.kind == "image":
             menu.addAction(_fg_icon("pencil"), "标注", "Space", lambda: self.annotateRequested.emit(self))
+            select = menu.addAction("选择文字（双击复制，退出后双击关闭）")
+            select.setCheckable(True)
+            select.setChecked(self._selecting_text)
+            select.setEnabled(self._selecting_text or self._text_layer is not None)
+            select.triggered.connect(self._set_selecting_text)
+            item = self._content.itemAt(self._content.mapFromGlobal(pos))
+            if self._selecting_text and isinstance(item, QGraphicsTextItem):
+                selected = item.textCursor().selectedText().replace("\u2029", "\n")
+                copy = menu.addAction("复制选中文字", lambda: QGuiApplication.clipboard().setText(selected))
+                copy.setEnabled(bool(selected))
+                menu.addAction("复制这一行", lambda: QGuiApplication.clipboard().setText(item.toPlainText()))
             if self._ocr_controller is not None and self._ocr_controller.running:
                 menu.addAction(_fg_icon("x"), "取消识别", self._ocr_controller.cancel)
             else:
@@ -412,12 +414,20 @@ class _PinImageView(QGraphicsView):
             super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        # 双击识别出的文字复制这一行；双击不再关闭贴图，关闭走 Esc 或右键菜单（实测决定）。
-        if self._on_text(event.position().toPoint()):
+        if self.parentWidget()._selecting_text:
             super().mouseDoubleClickEvent(event)
+        elif event.button() == Qt.LeftButton:
+            self.parentWidget().close()
+            event.accept()
 
     def keyPressEvent(self, event):
-        if isinstance(self.scene().focusItem(), QGraphicsTextItem):
+        item = self.scene().focusItem()
+        key, modifiers = event.key(), event.modifiers()
+        pin_shortcut = (key == Qt.Key_Escape
+                        or key == Qt.Key_W and modifiers & Qt.ControlModifier
+                        or key in (Qt.Key_1, Qt.Key_2) and not modifiers)
+        if (isinstance(item, QGraphicsTextItem)
+                and (item.textInteractionFlags() & Qt.TextEditable or not pin_shortcut)):
             super().keyPressEvent(event)
         else:
             self.parentWidget().keyPressEvent(event)
@@ -439,21 +449,21 @@ class _PinImageView(QGraphicsView):
         self.parentWidget().wheelEvent(event)
 
     def contextMenuEvent(self, event):
-        if isinstance(self.itemAt(event.pos()), QGraphicsTextItem):
-            super().contextMenuEvent(event)
-        else:
-            self.parentWidget()._show_menu(event.globalPos())
+        self.parentWidget()._show_menu(event.globalPos())
 
 
 class PinWindow(_PinBase):
     kind = "image"
-    _HINT = "拖动移动；滚轮缩放，Ctrl+滚轮调透明度；中键复原；Space 标注；Esc 关闭。识别后可滑选文字，双击复制一行"
+    _HINT = "拖动移动；滚轮缩放，Ctrl+滚轮调透明度；中键复原；1 顺时针、2 逆时针旋转；Space 标注；双击或 Esc 关闭；右键选择文字"
+    _TEXT_HINT = "文字选择模式：滑选或双击复制；右键关闭“选择文字”回到图片模式"
     annotateRequested = Signal(object)
 
     def __init__(self, pixmap: QPixmap, document=None):
         super().__init__()
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
+        self._rotation = 0
+        self._selecting_text = False
         self._ocr_controller = None
         self._document = None
         self._text_layer = None
@@ -466,18 +476,49 @@ class PinWindow(_PinBase):
 
     def keyPressEvent(self, event):
         # 同 PixPin：在贴图上按 Space 打开标注。
-        if event.key() == Qt.Key_Space and not event.modifiers():
+        if event.key() in (Qt.Key_1, Qt.Key_2) and not event.modifiers():
+            if not event.isAutoRepeat():
+                self._rotate(90 if event.key() == Qt.Key_1 else -90)
+        elif event.key() == Qt.Key_Space and not event.modifiers():
             self.annotateRequested.emit(self)
         else:
             super().keyPressEvent(event)
 
     def _content_size(self):
         self._content.resetTransform()
+        self._content.rotate(self._rotation)
         self._content.scale(self._scale, self._scale)
-        return (self._base.deviceIndependentSize() * self._scale).toSize().expandedTo(QSize(1, 1))
+        size = self._base.deviceIndependentSize()
+        if self._rotation % 180:
+            size.transpose()
+        return (size * self._scale).toSize().expandedTo(QSize(1, 1))
+
+    def _rotate(self, degrees):
+        if self._locked or self._closing or self._closed:
+            return
+        center = self.mapToGlobal(self._content.geometry().center())
+        self._rotation = (self._rotation + degrees) % 360
+        # 图像与 OCR 共用视图变换，进行中的原图识别结果也不会落回旧方向。
+        self._resize_content()
+        self.move(center - self._content.geometry().center())
+        if self._hud.isVisible():
+            self._show_hud(self._hud.text(), max(0, self._hud_timer.remainingTime()))
+        self.stateChanged.emit()
+
+    def image(self):
+        """输出当前方向的图片；会话原图与共享 OCR 文档始终保持原坐标。"""
+        return self._base.transformed(QTransform().rotate(self._rotation))
+
+    def _set_selecting_text(self, enabled):
+        self._selecting_text = enabled
+        if self._text_layer is not None:
+            self._text_layer.setVisible(enabled)
+        self._content.scene().clearFocus()
+        self._content.setToolTip(self._TEXT_HINT if enabled else self._HINT)
+        self._show_hud("文字选择：双击复制" if enabled else "图片模式：双击关闭")
 
     def copy(self):
-        QGuiApplication.clipboard().setPixmap(self._base)
+        QGuiApplication.clipboard().setPixmap(self.image())
         self._show_hud("已复制")
 
     def _save(self):
@@ -487,7 +528,7 @@ class PinWindow(_PinBase):
             suffix = {"PNG (*.png)": ".png", "JPG (*.jpg)": ".jpg", "BMP (*.bmp)": ".bmp"}[selected]
             if not Path(path).suffix:
                 path += suffix
-            if self._base.save(path):
+            if self.image().save(path):
                 self._show_hud("已保存")
             else:
                 show_message(self, "保存失败", f"无法写入图片：{path}")
@@ -508,7 +549,7 @@ class PinWindow(_PinBase):
 
     def recognize_in_background(self):
         """贴图后自动识字：先显示贴图，识别失败只在提示里说明，不影响贴图本身。"""
-        if self._document is not None:
+        if self._document is not None or self._closing or self._closed:
             return
         self._ensure_ocr_controller()
         self._ocr_controller.start(self._base, automatic=True)
@@ -538,11 +579,15 @@ class PinWindow(_PinBase):
         self.stateChanged.emit()
 
     def _show_ocr_status(self, message, has_results):
-        self._ocr_status = message + ("；右键查看识别全文" if has_results else "")
-        # 提示淡出后，最近一次 OCR 状态仍可悬停查看。
-        self._content.setToolTip(f"{self._ocr_status}\n{self._HINT}")
-        # OCR 进行中提示常驻，结束后按较长时长淡出，方便读完结果说明。
+        if self._closing or self._closed:
+            return
         running = self._ocr_controller is not None and self._ocr_controller.state.waiting
+        self._ocr_status = ("正在 OCR…" if running else
+                            "OCR 已完成；右键选择文字或复核" if has_results else message)
+        # 提示淡出后，最近一次 OCR 状态仍可悬停查看。
+        hint = self._TEXT_HINT if self._selecting_text else self._HINT
+        self._content.setToolTip(f"{self._ocr_status}\n{hint}")
+        # OCR 进行中提示常驻，结束后按较长时长淡出，方便读完结果说明。
         self._show_hud(self._ocr_status, 0 if running else T.PIN_HUD_MS * 3)
 
     def _set_document(self, document):
@@ -553,6 +598,8 @@ class PinWindow(_PinBase):
             document.changed.connect(self.stateChanged.emit)
 
     def _show_text_layer(self, document):
+        if self._closing or self._closed:
+            return
         from ocr import OCRDocument, add_text_layer
         document = document if isinstance(document, OCRDocument) else None
         self._set_document(document)
@@ -565,20 +612,25 @@ class PinWindow(_PinBase):
             mode = QApplication.instance().property("theme_mode") or "light"
             self._text_layer = add_text_layer(
                 scene, document, mode, on_show_results=self._ocr_controller.show_results)
+            self._text_layer.setVisible(self._selecting_text)
         self._content.setFocus()
         self.stateChanged.emit()
 
     def closeEvent(self, event):
         was_closed = self._closed
         super().closeEvent(event)
-        if not was_closed and event.isAccepted() and self._ocr_controller is not None:
+        if not was_closed and (self._closing or self._closed) and self._ocr_controller is not None:
             self._ocr_controller.cancel()
 
     def state(self):
-        state = {**super().state(), "dpr": self._base.devicePixelRatio()}
+        state = {**super().state(), "dpr": self._base.devicePixelRatio(), "rotation": self._rotation}
         if self._document is not None:
             state["ocr"] = self._document.to_payload()
         return state
+
+    def restore_state(self, state):
+        self._rotation = state.get("rotation", 0)
+        super().restore_state(state)
 
 
 class _PinTextEdit(QTextEdit):
