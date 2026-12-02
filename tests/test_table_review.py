@@ -20,6 +20,55 @@ from table.model import CONFIRMED, CORRECTED, PENDING, CellMerge, GridSpec, Rect
 from table.review import TableReview, join_lines
 
 
+def test_amount_formatting_preserves_review_until_confirmation():
+    grid = GridSpec((0, 40), (0, 120, 240))
+    for score, split in ((.5, False), (.99, True)):
+        token = Token("1.234,56", score, Rect(5, 5, 105, 25), split=split)
+        review = TableReview((token,), grid)
+        before = review.document
+        review.edit_many([(0, 0, "1,234.56")])
+        after = review.document
+        assert after.cell(0, 0).text == "1,234.56"
+        assert review.pending_cells() == [(0, 0)]
+        review.undo()
+        assert review.document == before
+        review.redo()
+        assert review.document == after
+        # 格式化的待复核值也要保留原位置，不能在改网格后丢值或变成已确认。
+        review.set_grid(grid.with_moved_line("v", 1, 125))
+        assert review.document.cell(0, 0).text == "1,234.56"
+        assert review.pending_cells() == [(0, 0)]
+        review.edit(0, 1, "人工说明")
+        review.set_grid(grid.with_merge(CellMerge(0, 0, 1, 2)))
+        assert review.pending_cells() == [(0, 0)]
+        review.set_grid(grid)
+        assert review.document.rows == (("1,234.56", "人工说明"),)
+        assert review.pending_cells() == [(0, 0)]
+        assert review.confirm(0, 0)
+        assert not review.pending_cells()
+        review.set_grid(grid)
+        assert review.document.cell(0, 0).text == "1,234.56"
+        assert not review.pending_cells()
+        assert review.document.cell(0, 0).status == CONFIRMED
+    # 已明确确认/改字的值不能因为格式变化再次变成待复核。
+    for action in ("confirm", "edit"):
+        review = TableReview((Token("1.234,56", .5, Rect(5, 5, 105, 25)),), grid)
+        review.confirm(0, 0) if action == "confirm" else review.edit(0, 0, "1234,56")
+        review.edit_many([(0, 0, "1,234.56")])
+        assert not review.pending_cells()
+
+
+def test_formatted_pending_without_source_token_has_a_tooltip():
+    grid = GridSpec((0, 40), (0, 100))
+    review = TableReview((Token("1234,56", .5, Rect(10, 5, 30, 25)),), grid)
+    review.edit_many([(0, 0, "1,234.56")])
+    review.set_grid(grid.with_line("v", 40))
+    cell = review.document.cell(0, 1)
+    assert cell.text == "1,234.56" and cell.status == PENDING
+    assert cell.weighted_confidence is None
+    assert "待复核" in _cell_tip(cell) and "未知" in _cell_tip(cell)
+
+
 def test_grid_edits():
     grid = GridSpec((0, 10, 20, 30), (0, 10, 20, 30), (CellMerge(0, 0, 2, 2),))
     added = grid.with_line("h", 5)

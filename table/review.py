@@ -194,7 +194,7 @@ def carry_over(base, recognized):
             lines = visual_rows((*remaining, *(part for part in corrections if part.text)))
             text = join_lines(" ".join(part.text for part in line) for line in lines)
             status = (CORRECTED if any(part.status == CORRECTED for part in corrections) else CONFIRMED) if corrections else ""
-            if TableCell(tokens=remaining).needs_review:
+            if any(part.status == PENDING for part in corrections) or TableCell(tokens=remaining).needs_review:
                 status = PENDING
             # 保留原文证据供“改回原文”恢复复核状态；删除列线后的部分原文仍须提示切分。
             evidence = tuple(replace(token, split=True) for token in fresh.tokens) if any(token.split for token in remaining) else fresh.tokens
@@ -290,7 +290,12 @@ class TableReview:
             if text == cell.text:
                 continue
             status = CORRECTED if text != cell.original_text else PENDING if cell.needs_review else ""
-            document = document.with_cell(row, column, replace(cell, text=text, status=status, corrections=()))
+            corrections = ()
+            if cell.status == PENDING:
+                # 格式化不确认 OCR 内容；按原区域保留格式值，重新分格也不能漏掉复核。
+                status = PENDING
+                corrections = (CellCorrection(document.grid.cell_rect(row, column), text, PENDING),)
+            document = document.with_cell(row, column, replace(cell, text=text, status=status, corrections=corrections))
         if document != self.document:
             self._record(self.document)
             self.document = document
@@ -304,7 +309,9 @@ class TableReview:
         # 确认不是整格重写：保留原校正的位置，并分别记住剩余文字已确认。
         existing = tuple(part for values in self.document.cells for value in values for part in value.corrections)
         remaining = unreplaced_tokens(cell.tokens, existing)
-        corrections = cell.corrections + tuple(CellCorrection(token.box, token.text.strip(), CONFIRMED) for token in remaining)
+        corrections = tuple(replace(part, status=CONFIRMED) if part.status == PENDING else part
+                            for part in cell.corrections)
+        corrections += tuple(CellCorrection(token.box, token.text.strip(), CONFIRMED) for token in remaining)
         self.document = self.document.with_cell(row, column, replace(cell, status=CONFIRMED, corrections=corrections))
         return True
 

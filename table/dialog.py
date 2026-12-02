@@ -1222,7 +1222,8 @@ def _cell_tip(cell):
         confidence = f"；模型置信度 {cell.weighted_confidence:.0%}" if cell.low_confidence else ""
         return f"待复核：这格文字和相邻格被识别成了一整段，已沿表格线切开{confidence}，核对后改字或点“确认并下一处”"
     if cell.status == PENDING:
-        return f"待复核：模型置信度 {cell.weighted_confidence:.0%}，改字或点“确认并下一处”"
+        confidence = "未知" if cell.weighted_confidence is None else f"{cell.weighted_confidence:.0%}"
+        return f"待复核：模型置信度 {confidence}，改字或点“确认并下一处”"
     if cell.status == CORRECTED:
         return f"已人工修改；原识别：{cell.original_text or '（空）'}"
     return ""
