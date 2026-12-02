@@ -9,7 +9,7 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QSize, QTimer, QRect, QMimeData, QPointF, QSignalBlocker, QStandardPaths, Qt, Signal
+from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QPointF, QSignalBlocker, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
