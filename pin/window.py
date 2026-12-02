@@ -135,7 +135,8 @@ class _PinBase(QWidget):
                 p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
                                   self._radius + spread, self._radius + spread)
             p.setBrush(QColor(t["popover"]))
-            p.setPen(QPen(state if state is not None else QColor(t["border"]), 1))
+            edge = QColor(T.IMAGE_EDGE_COLOR) if self.kind == "image" else state or QColor(t["border"])
+            p.setPen(QPen(edge, 1))
             p.drawRoundedRect(card, self._radius, self._radius)
 
     def _resize_content(self):

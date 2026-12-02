@@ -133,7 +133,9 @@ CAPTURE_MASK = (0, 0, 0, 110)
 CAPTURE_GUIDE = (255, 255, 255, 140)
 CAPTURE_TIP = (9, 9, 11, 230)
 CAPTURE_BACKGROUND = (0, 0, 0)
-# 选区框沿用 GridStruct V1 的实际效果：亮蓝描边，圆形手柄带白圈；边短于 120 时不放边中点手柄，免得挤在一起。
+# 截图选区、标注窗口和图片贴图共用原贴图活动态蓝色；只画界面外框，不进入源像素。
+IMAGE_EDGE_COLOR = "#3b82f6"
+# 选区控制点保留原蓝色和白圈；边短于 120 时不放边中点手柄，免得挤在一起。
 CAPTURE_ACCENT = "#3388ff"
 CAPTURE_HANDLE_RING = "#ffffff"
 CAPTURE_LINE_WIDTH = 2.4
@@ -147,7 +149,7 @@ FLOAT_PANEL_SHADOW_ALPHAS = (3, 5, 8, 12)
 # 贴图阴影：由外向内逐层叠加的 alpha，层数即阴影宽度（px）。
 PIN_SHADOW_ALPHAS = (3, 5, 8, 11, 15, 20)
 # 贴图状态色（同 PixPin）：操作中蓝、锁定橙、鼠标穿透绿，其余时间是普通黑影。
-PIN_STATE_COLORS = {"active": "#3b82f6", "locked": "#f97316", "click_through": "#22c55e"}
+PIN_STATE_COLORS = {"active": IMAGE_EDGE_COLOR, "locked": "#f97316", "click_through": "#22c55e"}
 # 贴图缩放/不透明度提示停留时长。
 PIN_HUD_MS = 1200
 # 同 PixPin 默认：Ctrl+滚轮每格 5%；鼠标穿透时不透明度最高 50%。
