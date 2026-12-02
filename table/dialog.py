@@ -32,6 +32,7 @@ from .review import TableReview
 from .amounts import preview_amount
 from .workbench import AMOUNT_ROLE, AmountDelegate, FloatingTools, TablePicker, TableTabs
 from .result_view import ResultTable, ResultView
+from .translation import collect_selection
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -96,9 +97,12 @@ class TableDialog(BaseDialog):
     # 用户改了表格框，有页面要重新分析；后台服务空闲时取走（table/controller.py）。
     analysisRequested = Signal()
 
-    def __init__(self, source, parent=None, *, text_document=None, initial_mode=None):
+    def __init__(self, source, parent=None, *, text_document=None, initial_mode=None, translation_service=None):
         """source 为一张 QImage（截图/贴图），或识别文档的页面列表（table/pages.py）。"""
         super().__init__(parent)
+        from translation import TranslationService
+        self._translation_service = translation_service if translation_service is not None else TranslationService()
+        self._table_translation = None
         self.pages = [ImagePage(source)] if isinstance(source, QImage) else list(source)
         self._states = [_PageState() for _page in self.pages]
         self._index = 0
@@ -161,6 +165,9 @@ class TableDialog(BaseDialog):
 
         self._table = ResultTable()
         self._table.setItemDelegate(AmountDelegate(self._table))
+        # commitData 刷新时仍处于 EditingState，等委托关闭编辑器后再恢复翻译入口。
+        self._table.itemDelegate().closeEditor.connect(
+            lambda *_args: QTimer.singleShot(0, self, self._sync_table_translation))
         self._table.setWordWrap(True)
         self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -179,7 +186,8 @@ class TableDialog(BaseDialog):
         self._splitter.addWidget(self._area)
         self._splitter.addWidget(self._result_view)
         self._area.setMinimumWidth(480)
-        self._result_view.setMinimumWidth(400)
+        if not self._translation_service.enabled:
+            self._result_view.setMinimumWidth(400)
         self._splitter.setSizes([720, 880])
         layout.addWidget(self._splitter, 1)
         layout.addLayout(self._build_footer())
@@ -243,6 +251,7 @@ class TableDialog(BaseDialog):
             self._show_table()
             self._table_dirty = False
         self._stack.setCurrentWidget(self._table_pane)
+        self._sync_table_translation()
         if len(self.pages) > 1:
             self._page_tools.set_area(self._area)
         self._restore_view()
@@ -267,7 +276,7 @@ class TableDialog(BaseDialog):
         if pane is None:
             if document is None:
                 document = OCRDocument(page.results)
-            pane = OCRReviewPane(document, pixmap)
+            pane = OCRReviewPane(document, pixmap, translation_service=self._translation_service)
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
         elif isinstance(page, FilePage):
@@ -294,6 +303,7 @@ class TableDialog(BaseDialog):
     def set_mode(self, mode):
         if mode == self.mode or mode not in ("text", "table") or (mode == "table" and not self.pages):
             return
+        self._close_table_translation()
         if self.mode == "table":
             self._settle_table()
         self._capture_view()
@@ -439,6 +449,27 @@ class TableDialog(BaseDialog):
         self._join_group = self._review_tools.group(self._join)
         self._join_group.setVisible(len(self.pages) > 1)
         self._join.setVisible(len(self.pages) > 1)
+        self._translate_button = self._label_button("翻译", "languages", self._open_table_translation,
+                                                   tip="只翻译当前选区中的文字格；含数字、金额符号或疑似编号的单元格跳过")
+        self._translate_button.setFocusPolicy(Qt.NoFocus)
+        self._translate_button.setEnabled(False)
+        self._translation_group = self._review_tools.group(self._translate_button)
+        self._translation_group.setVisible(self._translation_service.enabled)
+        self._place_review_tools()
+
+    def _place_review_tools(self):
+        if self._translation_service.enabled:
+            # 仅实验路径按最窄图标态留空间；计数位数和系统字体会改变实际宽度。
+            for button in self._review_tools.findChildren(QToolButton):
+                if button.property("labelled"):
+                    button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            for index in range(self._review_tools.row.count()):
+                group = self._review_tools.row.itemAt(index).widget()
+                group.layout().invalidate()
+                group.layout().activate()
+            self._review_tools.row.invalidate()
+            self._review_tools.row.activate()
+            self._result_view.setMinimumWidth(max(400, self._review_tools.sizeHint().width() + 26))
         self._review_tools.place()
 
     def _build_footer(self):
@@ -467,15 +498,80 @@ class TableDialog(BaseDialog):
         return sorted({grid.anchor(index.row(), index.column()) for index in self._table.selectedIndexes()})
 
     def _selection_changed(self):
+        self._close_table_translation()
+        self._sync_table_translation()
         if self._review is None:
             self._selected_count.clear()
             return
         count = len(self._selected_cells())
         self._selected_count.setText(f"已选 {count} 格" if count else "")
         self._amount_button.setEnabled(count > 0 and not self._amount_preview)
-        self._review_tools.place()
+        self._place_review_tools()
+
+    def _table_translation_ready(self):
+        if (not self._translation_service.enabled or self.mode != "table"
+                or self._table_pane is None or not self._table.isEnabled()
+                or self._review is None or self._state.regions is not None
+                or self._amount_preview):
+            return False
+        # 换表时 _set_enabled 先于 _refresh，旧选区不能用于新表的分格数据。
+        grid = self._review.document.grid
+        return self._table.rowCount() == grid.row_count and self._table.columnCount() == grid.column_count
+
+    def _sync_table_translation(self):
+        enabled = self._table_translation_ready() and self._table.state() != QAbstractItemView.EditingState
+        if enabled:
+            enabled = bool(collect_selection(self._review.document, self._selected_cells()).text)
+        self._translate_button.setEnabled(enabled)
+
+    def _open_table_translation(self):
+        if not self._table_translation_ready():
+            return
+        if self._table.state() == QAbstractItemView.EditingState:
+            show_toast("请先完成格内编辑，再翻译当前选区。")
+            return
+        selected = tuple(self._selected_cells())
+        snapshot = collect_selection(self._review.document, selected)
+        if not snapshot.text:
+            show_toast("当前选区没有可翻译的文字格。" + snapshot.description)
+            return
+        self._close_table_translation()
+        from translation import TranslationDialog
+        context = (self._index, self._current, selected)
+        focused, table_focused = QApplication.focusWidget(), self._table.hasFocus()
+        dialog = TranslationDialog(snapshot.text, self, selection=True, service=self._translation_service,
+                                   source_label=snapshot.description)
+        self._table_translation = dialog
+        dialog.finished.connect(lambda _result: self._table_translation_finished(dialog, context, focused, table_focused))
+        dialog.show()
+
+    def _table_translation_finished(self, dialog, context, focused, table_focused):
+        if self._table_translation is not dialog:
+            return
+        self._table_translation = None
+        page, table, selected = context
+        if (self.mode != "table" or self._index != page or self._current is not table
+                or self._review is None or tuple(self._selected_cells()) != selected):
+            return
+        if (QApplication.applicationState() != Qt.ApplicationActive
+                or QApplication.activeWindow() not in (None, self, dialog)):
+            return
+        # 只恢复原焦点；不能走 focus_table（会滚动）或重新设置当前格/选区。
+        if focused is not None and self.isAncestorOf(focused):
+            self.activateWindow()
+            focused.setFocus(Qt.OtherFocusReason)
+        if table_focused:
+            self._table.setFocus(Qt.OtherFocusReason)
+
+    def _close_table_translation(self):
+        dialog = self._table_translation
+        if dialog is not None:
+            # 先作废引用，程序取消时的 finished 不能把焦点送回旧页或旧表。
+            self._table_translation = None
+            dialog.close()
 
     def _preview_amounts(self):
+        self._close_table_translation()
         self._canvas.set_tool(SELECT)
         self._sync_tool_buttons()
         self._commit_editor()
@@ -498,6 +594,8 @@ class TableDialog(BaseDialog):
         self._result_view.refresh_geometry()
 
     def _lock_amount_preview(self, locked):
+        if locked:
+            self._close_table_translation()
         self._cancel_amount_shortcut.setEnabled(locked)
         self._review_group.setVisible(not locked)
         self._amount_group.setVisible(not locked)
@@ -511,7 +609,8 @@ class TableDialog(BaseDialog):
             self._page_tools.setEnabled(not locked)
         self._copy_button.setEnabled(not locked)
         self._export.setEnabled(not locked)
-        self._review_tools.place()
+        self._sync_table_translation()
+        self._place_review_tools()
 
     def _cancel_amounts(self):
         if not self._amount_preview:
@@ -547,6 +646,8 @@ class TableDialog(BaseDialog):
     def apply_analysis(self, tokens, tables, page=None):
         """tables 为 analysis.TableResult 序列：首次分析是自动框出的全部表，改框后是改过的那几张。"""
         index = self._index if page is None else page
+        if index == self._index:
+            self._close_table_translation()
         state = self._states[index]
         keep_view = state.regions is not None and _ready(state.table)
         if self.mode == "table" and index == self._index and not self._regions_mode and not keep_view:
@@ -602,6 +703,8 @@ class TableDialog(BaseDialog):
 
     def show_error(self, message, page=None):
         index = self._index if page is None else page
+        if index == self._index:
+            self._close_table_translation()
         state = self._states[index]
         if state.regions is not None:
             # 改框后的重新分析失败：整页回到改框前（被挪动的表连同改字一起回来），
@@ -644,6 +747,8 @@ class TableDialog(BaseDialog):
         return index
 
     def _set_enabled(self, enabled):
+        if not enabled:
+            self._close_table_translation()
         for widget in (*self._tool_buttons.values(), self._schemes, self._table):
             widget.setEnabled(enabled)
         # 多页时已出结果的页就能先复制、导出，不等其余页。
@@ -665,6 +770,7 @@ class TableDialog(BaseDialog):
         self._amount_button.setEnabled(enabled and bool(self._table.selectedIndexes()) and not self._amount_preview)
         if self._amount_preview:
             self._lock_amount_preview(True)
+        self._sync_table_translation()
 
     def _can_join(self, page):
         """第 page 页的第一张表能否接上一页：紧挨着的上一页已分析完、最后一张表可用。
@@ -716,6 +822,7 @@ class TableDialog(BaseDialog):
             return
         if index == self._index and (self._canvas is not None or self.text_pane is not None):
             return
+        self._close_table_translation()
         if self.mode == "table" and self._canvas is not None:
             self._settle_table()
             self._capture_view()
@@ -745,6 +852,7 @@ class TableDialog(BaseDialog):
     def _select_table(self, index):
         if self._syncing_tabs or index < 0 or index == self._state.current:
             return
+        self._close_table_translation()
         self._save_position()
         self._state.current = index
         self._show_table()
@@ -764,10 +872,11 @@ class TableDialog(BaseDialog):
         self._syncing_tabs = False
         self._table_picker.refresh(reveal=self._picker_page != self._index)
         self._picker_page = self._index
-        self._review_tools.place()
+        self._place_review_tools()
 
     def _show_table(self):
         """按当前页、当前表重建画布和右侧表格。"""
+        self._close_table_translation()
         state = self._state
         self._sync_tabs()
         self._build_canvas()
@@ -864,6 +973,7 @@ class TableDialog(BaseDialog):
     # ---- 框选表格 ----
 
     def _toggle_regions(self, checked):
+        self._close_table_translation()
         if checked:
             self._save_position()
             self._regions_mode = True
@@ -889,6 +999,7 @@ class TableDialog(BaseDialog):
 
     def _apply_regions(self, regions, resized=None):
         """没动过的框保留表格和改字；新框、改过的框重新分析结构（不重跑 OCR）。"""
+        self._close_table_translation()
         state = self._state
         current = state.table
         kept = {_key(table.rect): table for table in state.tables}
@@ -921,10 +1032,12 @@ class TableDialog(BaseDialog):
     # ---- 状态同步 ----
 
     def _grid_changed(self, grid, final):
+        self._close_table_translation()
         self._review.set_grid(grid, final=final)
         self._refresh()
 
     def _refresh(self):
+        self._close_table_translation()
         document = self._review.document
         grid = document.grid
         table = self._table
@@ -984,11 +1097,12 @@ class TableDialog(BaseDialog):
         self._position.setText(f"当前 {_column_name(column)}{row + 1}" if row >= 0 else "")
         for widget in (self._pending, self._next, self._confirm_button):
             widget.setVisible(count > 0)
-        self._review_tools.place()
+        self._place_review_tools()
 
     def _item_changed(self, item):
         if self._syncing:
             return
+        self._close_table_translation()
         self._review.edit(item.row(), item.column(), item.text())
         self._refresh()
 
@@ -1014,6 +1128,7 @@ class TableDialog(BaseDialog):
     # ---- 操作 ----
 
     def _scheme_chosen(self, index):
+        self._close_table_translation()
         self._cancel_amounts()
         self._current.scheme = index
         self._canvas.set_grid(self._schemes.itemData(index))
@@ -1025,6 +1140,7 @@ class TableDialog(BaseDialog):
             self._cancel_amounts()
             return
         if self._review is not None and self._review.can_undo:
+            self._close_table_translation()
             self._review.undo()
             self._restore_review_geometry()
             self._refresh()
@@ -1034,6 +1150,7 @@ class TableDialog(BaseDialog):
             self._cancel_amounts()
             return
         if self._review is not None and self._review.can_redo:
+            self._close_table_translation()
             self._review.redo()
             self._restore_review_geometry()
             self._refresh()
@@ -1076,6 +1193,14 @@ class TableDialog(BaseDialog):
             delegate.commitData.emit(editor)
             delegate.closeEditor.emit(editor, QStyledItemDelegate.NoHint)
             self._result_view.focus_table()
+
+    def done(self, result):
+        self._close_table_translation()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._close_table_translation()
+        super().closeEvent(event)
 
     def _confirm(self):
         if self._amount_preview:

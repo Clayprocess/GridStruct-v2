@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolButton
 import shiboken6
 from annotate import AnnotationWindow
 from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
@@ -27,7 +27,7 @@ from translation import TranslationCancelled, TranslationError, TranslationServi
 
 OUTPUT = ROOT / ".scratch" / "translation-capture"
 SOURCE = "1. Do not approve invoice A-001 for -1,250.00 yuan."
-DRAFT = "人工修改的全文草稿；翻译必须继续取原图 OCR 证据。"
+DRAFT = "人工修改的全文草稿；这里选中的文字就是本次翻译来源。"
 COUNT = 0
 
 
@@ -177,14 +177,186 @@ def select_text(app, ann, start=3, end=17, item_index=0, *, enabled=True):
     QTest.mouseMove(viewport, (first + last) / 2, 10)
     QTest.mouseMove(viewport, last, 10)
     flush(app)
-    check(ann._translation_button is None or not ann._translation_button.isVisible(), "鼠标未松开就出现翻译入口")
+    check(ann._toolbar.ocr_editor.isVisible(), "滑选期间全文卡被收起")
     QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, last)
     flush(app)
     selected = item.textCursor().selectedText()
     check(selected == item.toPlainText()[start:end], f"真实拖选文字不符：{selected!r}")
     check(ann._ocr_selected_text == selected and selected not in DRAFT, "选区使用了草稿而不是原始 OCR")
-    check(bool(ann._translation_button and ann._translation_button.isVisible()) == enabled, "翻译入口门槛/松开行为不符")
+    check(ann._toolbar.ocr_translate.isVisible() == enabled, "翻译入口门槛不符")
+    check(ann._toolbar.ocr_translate.isEnabled(), "有选区时入口未启用")
     return item, selected
+
+
+def select_editor(app, ann, start=2, end=9):
+    editor = ann._toolbar.ocr_editor
+    editor.window().activateWindow()
+    editor.setFocus()
+    cursor = editor.textCursor()
+    cursor.clearSelection()
+    cursor.setPosition(start)
+    first = editor.cursorRect(cursor).center()
+    cursor.setPosition(end)
+    last = editor.cursorRect(cursor).center()
+    QTest.mousePress(editor.viewport(), Qt.LeftButton, Qt.NoModifier, first)
+    QTest.mouseMove(editor.viewport(), (first + last) / 2, 10)
+    QTest.mouseMove(editor.viewport(), last, 10)
+    QTest.mouseRelease(editor.viewport(), Qt.LeftButton, Qt.NoModifier, last)
+    flush(app)
+    selected = editor.textCursor().selectedText().replace("\u2029", "\n")
+    check(selected == editor.toPlainText()[start:end], f"卡内滑选文字不符：{selected!r}")
+    check(ann._translation_selection[0] == "editor", "卡内新选区未成为最近活动来源")
+    check(ann._toolbar.ocr_translate.isEnabled(), "卡内选中后翻译未启用")
+    return selected
+
+
+def check_header_width(app, mode):
+    service = FakeService()
+    with capture(app, service, mode) as (flow, ann, document, shot):
+        toolbar = ann._toolbar
+        for narrow in (False, True):
+            if narrow:
+                for key in ("longshot", "pin", "save", "eraser", "mosaic", "number", "text"):
+                    if key in toolbar._buttons:
+                        toolbar.hide_action(key)
+            toolbar.set_ocr_translation_enabled(False)
+            toolbar.set_position_near(ann.geometry())
+            flush(app)
+            toolbar.set_position_near(ann.geometry())
+            flush(app)
+            baseline = (toolbar.width(), toolbar._button_row.width(), toolbar._ocr_feedback.width())
+            toolbar.set_ocr_translation_enabled(True)
+            toolbar.set_position_near(ann.geometry())
+            flush(app)
+            toolbar.set_position_near(ann.geometry())
+            flush(app)
+            check((toolbar.width(), toolbar._button_row.width(), toolbar._ocr_feedback.width()) == baseline,
+                  f"{'窄' if narrow else '普通'}卡新入口改变原布局：{baseline} → {(toolbar.width(), toolbar._button_row.width(), toolbar._ocr_feedback.width())}")
+            button, caption, combo = toolbar.ocr_translate, toolbar._ocr_layout_caption, toolbar._ocr_layout
+            check(button.isVisible() and button.width() > 0, "新入口在卡内不可见")
+            check(button.geometry().right() < caption.geometry().left(), "入口覆盖了排版标签")
+            check(caption.isVisible() and combo.isVisible() and combo.width() >= combo.minimumSizeHint().width(),
+                  "原排版下拉被挤小或隐藏")
+            check(toolbar.ocr_editor.isVisible(), "全文编辑框被收起")
+            if narrow:
+                composite(app, flow, ann, shot, f"{mode}-narrow.png")
+        for requested in (320, toolbar.minimumSizeHint().width()):
+            toolbar.set_ocr_translation_enabled(False)
+            toolbar.resize(requested, toolbar.height())
+            flush(app)
+            baseline = (toolbar.width(), toolbar._button_row.width(), toolbar._ocr_feedback.width())
+            toolbar.set_ocr_translation_enabled(True)
+            toolbar.resize(requested, toolbar.height())
+            flush(app)
+            check((toolbar.width(), toolbar._button_row.width(), toolbar._ocr_feedback.width()) == baseline,
+                  f"请求宽度 {requested} 时新增入口改变了原卡宽度")
+            check(button.isVisible() and button.geometry().right() < caption.x(), "可达最窄宽度入口不可用或挡住排版")
+            check(combo.isVisible() and combo.width() >= combo.minimumSizeHint().width(), "请求窄宽时下拉不可用")
+            print("WIDTH", mode, "requested", requested, "actual panel/bar/card", baseline, flush=True)
+            if requested == 320:
+                composite(app, flow, ann, shot, f"{mode}-requested-320.png")
+        # 在已有 stretch 极窄的几何下，仅收窄新按钮，既有标签/下拉尺寸不动。
+        caption_before, combo_before = QRect(caption.geometry()), QRect(combo.geometry())
+        status = toolbar._ocr_status
+        status_before = QRect(status.geometry())
+        status.resize(caption.x() - 2 * T.SPACE_2 - 32 - status.x(), status.height())
+        toolbar._place_ocr_translation()
+        check(button.toolButtonStyle() == Qt.ToolButtonIconOnly and button.width() <= 32, "窄留白未退为图标")
+        check(caption.geometry() == caption_before and combo.geometry() == combo_before, "收窄新入口时修改了旧控件")
+        status.setGeometry(status_before)
+        toolbar._place_ocr_translation()
+
+
+def check_editor_sources(app, mode):
+    service = FakeService()
+    service.hold = service.late = True
+    with capture(app, service, mode) as (flow, ann, document, shot):
+        button = ann._toolbar.ocr_translate
+        check(button.isVisible() and not button.isEnabled(), "无选区的入口未禁用")
+        with patch("annotate.window.show_toast") as toast:
+            ann._translate_selection()
+            check(toast.called and not service.jobs and ann._translation_card is None, "无选区回退成全文翻译")
+        original_item, original = select_text(app, ann)
+        selected = select_editor(app, ann)
+        cursor_before = ann._toolbar.ocr_editor.textCursor()
+        card = click_offer(app, ann)
+        wait(app, lambda: len(service.jobs) == 1)
+        job = service.jobs[-1]
+        cursor_after = ann._toolbar.ocr_editor.textCursor()
+        check(job["text"] == selected and job["text"] != original, "过期原图选区覆盖了新卡内选区")
+        check((cursor_after.anchor(), cursor_after.position()) == (cursor_before.anchor(), cursor_before.position()),
+              "点击翻译丢失了卡内选区")
+        check(document.draft == DRAFT and document.raw_results[0].text == SOURCE, "卡内翻译覆盖了 OCR 或草稿")
+        composite(app, flow, ann, shot, f"{mode}-editor-selection.png")
+        selected = select_editor(app, ann, 10, 16)
+        check(job["cancel"].is_set() and ann._translation_card is None, "卡内重选没有取消旧任务")
+        job["release"].set()
+        wait(app, job["returned"].is_set)
+        flush(app)
+        check(not shiboken6.isValid(card), "卡内重选后迟到旧卡仍存在")
+        service.hold = service.late = False
+        card = click_offer(app, ann)
+        wait(app, lambda: card._worker is None)
+        check(service.jobs[-1]["text"] == selected, "卡内新选区未准确送达")
+        card.close()
+        flush(app)
+        card = click_offer(app, ann)
+        wait(app, lambda: card._worker is None)
+        check(service.jobs[-1]["text"] == selected, "关译文后无法再次翻译当前卡内选区")
+        select_text(app, ann, 18, 25)
+        card = click_offer(app, ann)
+        wait(app, lambda: card._worker is None)
+        check(service.jobs[-1]["text"] == SOURCE[18:25], "回到原图后仍翻译旧卡内选区")
+        card.close()
+        flush(app)
+        service.hold = service.late = True
+        count = len(service.jobs)
+        card = click_offer(app, ann)
+        wait(app, lambda: len(service.jobs) == count + 1)
+        changed_job = service.jobs[-1]
+        document.set_draft(DRAFT + "新增核对文字")
+        flush(app)
+        check(ann._translation_card is None and not button.isEnabled(), "源文本变化没有作废旧选择")
+        check(ann._translation_selection is None, "源文本变化残留旧翻译快照")
+        check(document.raw_results[0].text == SOURCE, "源文本变化污染原 OCR")
+        check(changed_job["cancel"].is_set(), "源文本变化没有取消后台任务")
+        changed_job["release"].set()
+        wait(app, changed_job["returned"].is_set)
+        flush(app)
+        check(ann._translation_card is None, "源文本变化后迟到结果重开卡片")
+
+
+def check_layout_choice(app):
+    service = FakeService()
+    service.hold = service.late = True
+    with capture(app, service) as (flow, ann, document, shot):
+        select_text(app, ann)
+        selected = select_editor(app, ann)
+        card = click_offer(app, ann)
+        wait(app, lambda: len(service.jobs) == 1)
+        job = service.jobs[-1]
+        toolbar, previous = ann._toolbar, document.layout
+        index = next(i for i in range(toolbar._ocr_layout.count()) if toolbar._ocr_layout.itemData(i) != previous)
+        with patch("ocr.editor.ask_confirmation", return_value=False) as confirm:
+            toolbar._choose_ocr_layout(index)
+        flush(app)
+        check(confirm.called and document.layout == previous and document.draft == DRAFT, "拒绝排版丢失草稿")
+        check(toolbar.ocr_editor.textCursor().selectedText() == selected, "拒绝排版丢失卡内选择")
+        check(ann._translation_card is card and not job["cancel"].is_set(), "拒绝排版取消了有效任务")
+        with patch("ocr.editor.ask_confirmation", return_value=True) as confirm:
+            toolbar._choose_ocr_layout(index)
+        flush(app)
+        check(confirm.called and document.layout == toolbar._ocr_layout.itemData(index), "接受排版没有沿用原选择")
+        check(document.draft is None and document.raw_results[0].text == SOURCE, "重排没有保留原 OCR / 原确认语义")
+        check(toolbar.ocr_editor.toPlainText() == document.text(), "重排后的可见全文不符")
+        check(job["cancel"].is_set() and ann._translation_card is None, "切排版未取消旧翻译")
+        check(not toolbar.ocr_translate.isEnabled() and not toolbar.ocr_editor.textCursor().hasSelection(),
+              "切排版未作废旧卡内选择")
+        check(ann._translation_selection is None, "切排版未作废旧翻译快照")
+        job["release"].set()
+        wait(app, job["returned"].is_set)
+        flush(app)
+        check(not shiboken6.isValid(card) and ann._translation_card is None, "重排后迟到结果重新打开卡片")
 
 
 def preserved(flow, ann, document, before, item, selection):
@@ -197,7 +369,7 @@ def preserved(flow, ann, document, before, item, selection):
 
 
 def click_offer(app, ann):
-    QTest.mouseClick(ann._translation_button, Qt.LeftButton)
+    QTest.mouseClick(ann._toolbar.ocr_translate, Qt.LeftButton)
     flush(app)
     check(ann._translation_card is not None, "点击翻译没有打开原地卡片")
     return ann._translation_card
@@ -212,8 +384,6 @@ def composite(app, flow, ann, shot, name):
     image = shot.frames[0].pixmap.copy()
     painter = QPainter(image)
     windows = [*flow._win._windows, ann, ann._toolbar]
-    if ann._translation_button is not None:
-        windows.append(ann._translation_button)
     if ann._translation_card is not None:
         windows.append(ann._translation_card)
     for window in windows:
@@ -234,16 +404,23 @@ def check_success(app, mode):
     with capture(app, service, mode) as (flow, ann, document, shot):
         before = (ann._canvas._undo.index(), ann._canvas._undo.count(), ann._render().toImage())
         item, selected = select_text(app, ann)
-        check(not ann._translation_button.geometry().intersects(ann.geometry()), "有空间时入口仍遮挡原图")
+        button = ann._toolbar.ocr_translate
+        check(button.parentWidget() is ann._toolbar._ocr_feedback and not button.isWindow(), "入口不是 OCR 结果卡内控件")
+        check(button.focusPolicy() == Qt.NoFocus, "翻译按钮会抢文字选区焦点")
+        check(not any(isinstance(w, QToolButton) and w.isVisible() for w in QApplication.topLevelWidgets()), "仍有第二个顶层翻译按钮")
+        check(ann._toolbar._ocr_layout_caption.isVisible() and ann._toolbar._ocr_layout.isVisible(), "原排版控件被隐藏")
+        check(ann._toolbar.ocr_editor.toPlainText() == DRAFT and ann._toolbar.ocr_editor.isVisible(), "原全文卡被收起或覆盖")
+        check(button.geometry().right() < ann._toolbar._ocr_layout_caption.geometry().left(), "新入口不在排版控件左侧")
         composite(app, flow, ann, shot, f"{mode}-selection.png")
         card = click_offer(app, ann)
         wait(app, lambda: card._worker is None)
         check(service.jobs[-1]["text"] == selected and card._service is service, "卡片没有使用原始选区和共享服务")
         count = len(service.jobs)
-        QTest.mouseClick(ann._translation_button, Qt.LeftButton)
+        QTest.mouseClick(ann._toolbar.ocr_translate, Qt.LeftButton)
         flush(app)
         check(ann._translation_card is card and len(service.jobs) == count, "重复点击同一选区重复启动推理")
         check(not card.geometry().intersects(ann.geometry()), "有空间时译文卡仍遮挡原图")
+        check(not card.geometry().intersects(ann._toolbar.geometry()), "有空间时译文卡仍遮挡 OCR 卡")
         QTest.mouseClick(card._copy, Qt.LeftButton)
         check(QApplication.clipboard().text() == card._result.toPlainText(), "译文复制不符")
         preserved(flow, ann, document, before, item, selected)
@@ -252,7 +429,7 @@ def check_success(app, mode):
         flush(app)
         check(ann._translation_card is None and flow._phase is Phase.ANNOTATING, "卡片 Esc 关闭了截图")
         preserved(flow, ann, document, before, item, selected)
-        check(ann._translation_button.isVisible(), "关闭卡片后丢失同一选区入口")
+        check(ann._toolbar.ocr_translate.isVisible(), "关闭卡片后丢失同一选区入口")
         reopened = click_offer(app, ann)
         wait(app, lambda: reopened._worker is None)
         check(len(service.jobs) == count + 1 and service.jobs[-1]["text"] == selected, "关闭后不能直接重试原选区")
@@ -327,8 +504,12 @@ def check_install_and_gate(app):
     default = TranslationService()
     with patch.object(default, "translate", side_effect=AssertionError("默认门槛不应推理")) as run:
         with capture(app, default) as (flow, ann, document, shot):
-            select_text(app, ann, enabled=False)
+            item, selected = select_text(app, ann, enabled=False)
             check(ann._translation_card is None and not run.called, "默认关闭仍打开或运行翻译")
+            document.set_draft(DRAFT + "默认 gate 下编辑全文")
+            flush(app)
+            check(ann._ocr_selected_text == selected and item.textCursor().selectedText() == selected,
+                  "默认关闭仍改变原 OCR 复制选区")
             QTest.keyClick(ann._canvas.viewport(), Qt.Key_C, Qt.ControlModifier)
             check(QApplication.clipboard().text() == SOURCE[3:17], "默认关闭破坏原图 Ctrl+C")
             check(flow._phase is Phase.ANNOTATING, "原图 Ctrl+C 不应退出截图")
@@ -341,6 +522,9 @@ def main():
     try:
         for mode in ("light", "dark"):
             check_success(app, mode)
+            check_header_width(app, mode)
+            check_editor_sources(app, mode)
+        check_layout_choice(app)
         check_interrupts(app)
         check_install_and_gate(app)
     finally:

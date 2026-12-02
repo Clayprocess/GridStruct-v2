@@ -44,7 +44,7 @@ class _Task(QRunnable):
 
 
 class TranslationDialog(BaseDialog):
-    def __init__(self, text, parent=None, *, selection=False, service=None, compact=False):
+    def __init__(self, text, parent=None, *, selection=False, service=None, compact=False, source_label=None):
         super().__init__(parent)
         self.setWindowTitle("离线翻译")
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -79,7 +79,9 @@ class TranslationDialog(BaseDialog):
         if not compact:
             layout.addWidget(note)
         row = QHBoxLayout()
-        self._source_label = QLabel(f"本次{'选中文字' if selection else '全文'} · {len(text)} 字")
+        self._source_label = QLabel(source_label if source_label is not None
+                                   else f"本次{'选中文字' if selection else '全文'} · {len(text)} 字")
+        self._source_label.setWordWrap(True)
         self._source_label.setVisible(not compact)
         row.addWidget(self._source_label, 1)
         self._direction = QComboBox()
