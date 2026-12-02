@@ -206,7 +206,7 @@ def test_cross_column_copy_and_export(qapp):
                     tuple(tuple(row) for row in csv.reader(StringIO(mime.text()), delimiter="\t"))
                     == document.rows
                 )
-                assert mime.html() == export.to_html(document)
+                assert mime.html() == export.to_html(document, excel_clipboard=True)
                 assert "待复核" in toast.call_args.args[0]
             dialog.close()
             qapp.processEvents()
