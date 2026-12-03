@@ -335,7 +335,7 @@ def check_compact(app):
     # 发布默认服务关闭时，详情入口隐藏，不能通过直接调用打开。
     with TemporaryDirectory() as folder:
         settings = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
-        with patch("settings.get_settings", return_value=settings):
+        with patch("settings.get_settings", return_value=settings), patch("translation.service.TRIAL_TRANSLATION_ENABLED", False):
             pane = OCRReviewPane(OCRDocument([]), None)
             pane.show()
             flush(app)

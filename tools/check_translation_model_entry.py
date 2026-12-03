@@ -242,7 +242,8 @@ def main():
             # 仅在验收进程模拟独立试用构建；不修改源码，也不提供环境变量入口。
             with patch.object(service_module, "TRIAL_TRANSLATION_ENABLED", True):
                 check_entry(app, base)
-            check_default_gate(app)
+            with patch.object(service_module, "TRIAL_TRANSLATION_ENABLED", False):
+                check_default_gate(app)
     print(f"PASS {COUNT} assertions; real UI/service/install, synthetic package/process only; not Windows or model quality acceptance")
 
 

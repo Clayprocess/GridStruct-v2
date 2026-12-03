@@ -349,7 +349,8 @@ def check_availability(app):
                 text_window = [child for child in dialog.findChildren(TranslationDialog) if child.isVisible()][0]
                 check(text_window._service is service and "已安装" in text_window._status.text(), "文字翻译未发现同一模型安装")
                 text_window.close()
-    disabled = TranslationService()
+    with patch("translation.service.TRIAL_TRANSLATION_ENABLED", False):
+        disabled = TranslationService()
     with patch.object(disabled, "translate", side_effect=AssertionError("默认关闭不能推理")) as backend:
         with ready(app, disabled) as dialog:
             select(app, dialog, [(0, 0)])

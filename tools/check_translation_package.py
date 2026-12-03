@@ -18,7 +18,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from translation import TranslationCancelled, TranslationError, TranslationService
-from translation.package import ModelPackage, _members, install_package, verify_install
+from translation.package import ModelPackage, _members, verify_install
 from translation import service as module
 
 
@@ -324,7 +324,9 @@ def main():
         check_zip_paths()
         check_process(service, directory)
         check_concurrency(service, directory)
-        check_disabled(service, directory)
+        # 联合试用分支默认开启；另在同一测试中验证正式关闭门仍有效。
+        with patch.object(module, "TRIAL_TRANSLATION_ENABLED", False):
+            check_disabled(service, directory)
     print(f"PASS: {COUNT} 项安装、完整性、取消、超时与进程边界断言；合成接口测试，不代表翻译质量。")
 
 

@@ -15,10 +15,11 @@ import platform
 import shutil
 import subprocess
 import sys
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 BOOTLOADER = Path("PyInstaller/bootloader/Windows-64bit-intel/runw.exe")
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onnx")
 EXECUTABLES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe")
@@ -100,6 +101,8 @@ def verify_bundle(bundle):
         if not (bundle / name).is_file():
             raise RuntimeError(f"构建未输出 {name}。")
     runtime = bundle / "_internal"
+    if any(runtime.rglob("*.gguf")):
+        raise RuntimeError("翻译权重不得嵌入 EXE 依赖目录，必须使用共用旁置目录。")
     if any(runtime.rglob("icuuc.dll")):
         raise RuntimeError("包内第三方 icuuc.dll 会遮蔽 Qt 所需的 Windows 系统 ICU。")
     resources = list((ROOT / "assets" / "icons").glob("*.svg")) + list((ROOT / "assets" / "app").glob("*.svg"))
@@ -133,11 +136,12 @@ def verify_bundle(bundle):
     return hashes
 
 
-def verify_archive(archive, bundle, resource_hashes):
+def verify_archive(archive, bundle, resource_hashes, translation_hashes=None):
     notices = [bundle / "LICENSE", bundle / "THIRD_PARTY_NOTICES.md"]
     notices.extend(path for path in (bundle / "licenses").rglob("*") if path.is_file())
     expected = {path.relative_to(bundle).as_posix(): sha256(path) for path in notices}
     expected.update({name: sha256(bundle / name) for name in EXECUTABLES})
+    expected.update(translation_hashes or {})
     for model in MODELS:
         relative = f"assets/models/{model}"
         expected[f"_internal/{relative}"] = resource_hashes[relative]
@@ -149,7 +153,13 @@ def verify_archive(archive, bundle, resource_hashes):
         names = set(zipped.namelist())
         for relative, digest in expected.items():
             name = f"{bundle.name}/{relative}"
-            if name not in names or hashlib.sha256(zipped.read(name)).hexdigest() != digest:
+            if name not in names:
+                raise RuntimeError(f"ZIP 文件缺失或内容不一致：{relative}")
+            with zipped.open(name) as stream:
+                actual = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    actual.update(chunk)
+            if actual.hexdigest() != digest:
                 raise RuntimeError(f"ZIP 文件缺失或内容不一致：{relative}")
     print(f"ZIP 内容核验通过：{len(EXECUTABLES)} 个 EXE、{len(MODELS)} 个模型、{len(notices)} 份许可与声明。")
 
@@ -159,6 +169,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="仅检查构建依赖和本地资源")
     parser.add_argument("--output", type=Path, help="新建输出目录；已存在的目录不会覆盖")
     parser.add_argument("--check-bootloader", type=Path, metavar="WHEEL", help="与官方 PyInstaller wheel 比对引导程序后退出")
+    parser.add_argument("--trial-translation", action="store_true", help="仅指定 PR：下载固定离线模型至两个 EXE 共用目录")
     args = parser.parse_args()
     check_requirements()
     if args.check_bootloader:
@@ -167,6 +178,13 @@ def main():
     if args.check:
         print("构建依赖、OCR/表格模型与图标已就绪；尚未执行打包。")
         return 0
+    from translation.service import TRIAL_TRANSLATION_ENABLED
+    if TRIAL_TRANSLATION_ENABLED != args.trial_translation:
+        raise RuntimeError("试用代码必须连同模型构建；正式构建不能开启试用功能。")
+    trial_head = None
+    if args.trial_translation:
+        from tools.trial_translation_bundle import require_trial_event
+        trial_head = require_trial_event()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     output = (args.output or ROOT / "dist" / f"portable-{stamp}").resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -181,6 +199,11 @@ def main():
     bundle = output / "GridStruct-V2"
     hashes = verify_bundle(bundle)
     copy_licenses(bundle)
+    translation_hashes = {}
+    if args.trial_translation:
+        from tools.trial_translation_bundle import prepare_directory, bundle_hashes
+        prepare_directory(bundle / "translation")
+        translation_hashes = bundle_hashes(bundle)
     manifest = {
         "format": "Windows onedir portable",
         "built_at": datetime.now().astimezone().isoformat(),
@@ -191,6 +214,9 @@ def main():
         "resource_sha256": hashes,
         "native_dependency_load_verified": True,
         "runtime_verified": False,
+        "trial_head_sha": trial_head,
+        "translation_sha256": translation_hashes,
+        "translation_quality_approved": False,
     }
     (bundle / "build-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     (bundle / "使用说明.txt").write_text(
@@ -202,12 +228,16 @@ def main():
         "本包已检查资源完整性，尚需在目标 Windows 电脑验证截图、OCR 和贴图。\n",
         encoding="utf-8-sig",
     )
+    if args.trial_translation:
+        shutil.copyfile(ROOT / "docs" / "translation-trial.md", bundle / "离线翻译试用说明.md")
     archive = output / "GridStruct-V2-portable.zip"
     with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=6) as zipped:
         for file in sorted(bundle.rglob("*")):
             if file.is_file():
-                zipped.write(file, file.relative_to(output))
-    verify_archive(archive, bundle, hashes)
+                compression = ZIP_STORED if file.name in ("model.gguf", "runtime.zip") else ZIP_DEFLATED
+                zipped.write(file, file.relative_to(output), compress_type=compression)
+    verify_archive(archive, bundle, hashes, translation_hashes)
+    archive.with_suffix(".zip.sha256").write_text(f"{sha256(archive)}  {archive.name}\n", encoding="ascii")
     print(f"便携目录：{bundle}")
     print(f"ZIP：{archive}")
     print("资源校验通过；未启动程序或进行真实桌面验收。")

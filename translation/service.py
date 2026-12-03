@@ -11,13 +11,14 @@ import time
 import zipfile
 
 from .package import (
-    CANDIDATE, TranslationCancelled, TranslationError, check_cancel,
+    CANDIDATE, TranslationError, check_cancel,
     install_package, verify_install,
 )
+from .package import TranslationCancelled as TranslationCancelled
 
 QUALITY_APPROVED = False
 # 仅独立试用构建显式改为 True；不读取用户设置/环境变量，不代表质量验收通过。
-TRIAL_TRANSLATION_ENABLED = False
+TRIAL_TRANSLATION_ENABLED = True
 MAX_INPUT_CHARS = 3000
 _TIMEOUT_SECONDS = 300
 _END_MARKER = " [end of text]"
@@ -28,6 +29,10 @@ _CHAT_TEMPLATE = "{% if messages[0]['role'] == 'system' %}{% set loop_messages =
 
 
 def model_directory():
+    if TRIAL_TRANSLATION_ENABLED:
+        # 两个便携 EXE 共用旁置权重；不复制到用户目录，也不联网下载。
+        root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+        return root / ("translation" if getattr(sys, "frozen", False) else "translation-models")
     # 独立于便携程序位置，主程序换目录或升级后仍可发现同一用户的模型。
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA")

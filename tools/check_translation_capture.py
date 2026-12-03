@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton
 import shiboken6
@@ -501,7 +501,9 @@ def check_install_and_gate(app):
         wait(app, lambda: card._worker is None)
         check(card._service is service and card._copy.isEnabled(), "再次选择未复用已安装状态")
         check(flow._phase is Phase.ANNOTATING, "导入或重试退出了截图")
-    default = TranslationService()
+    # 验证正式关闭门，试用分支的开启门另由 check_translation_trial 覆盖。
+    with patch("translation.service.TRIAL_TRANSLATION_ENABLED", False):
+        default = TranslationService()
     with patch.object(default, "translate", side_effect=AssertionError("默认门槛不应推理")) as run:
         with capture(app, default) as (flow, ann, document, shot):
             item, selected = select_text(app, ann, enabled=False)
