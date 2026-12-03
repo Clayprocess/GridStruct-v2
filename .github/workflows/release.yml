@@ -85,6 +85,11 @@ jobs:
         run: python tools/build_portable.py --trial-translation --prepared-translation .scratch/translation-preflight --output dist/translation-trial
 
       - name: Windows CPU 原地翻译（真实模型、合成原文、不评分）
+        timeout-minutes: 6
+        env:
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
         run: |
           git worktree add --detach .scratch/translation-smoke-source $env:TRIAL_HEAD
           if ($LASTEXITCODE -ne 0) { throw "无法创建独立 smoke 源码目录" }

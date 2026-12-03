@@ -3,6 +3,7 @@
 在独立、干净的试用 checkout 中运行；不下载、不安装/复制模型，不 mock 任何服务或推理。
 默认 Qt offscreen 仅证明 Qt 复制动作；--qt-platform windows 才使用原生 Windows 剪贴板。
 此脚本运行源码入口，不等于 frozen EXE 或完整截图/热键/可见桌面端到端验收。
+记录线程受限的真实核心冷启动后，GUI 复用预热会话；不宣称默认配置的 GUI 冷启动通过。
 """
 
 import argparse
@@ -151,6 +152,8 @@ def main():
         while not predicate() and time.monotonic() < deadline:
             QTest.qWait(25)
             app.processEvents()
+            # PySide 的原生等待不保证给 Python OCR/翻译 worker 让出 GIL。
+            time.sleep(0.01)
         assert predicate(), f'{label}超时'
 
     try:
@@ -164,6 +167,9 @@ def main():
         painter.drawText(QPoint(30, 80), SOURCE)
         painter.end()
         assert pixmap.save(str(args.output / 'synthetic-source.png'))
+        from tools.ocr_smoke_setup import warm_ocr
+        from ocr import OCREngine
+        warmed_engine = warm_ocr(pixmap.toImage(), evidence, write_evidence)
         if default_discovery:
             ann = AnnotationWindow(pixmap, QPoint(40, 40), 'light', longshot=False)
             assert type(ann._translation_service) is TranslationService
@@ -186,14 +192,9 @@ def main():
             })
             print(evidence['ocr_attempts'][-1], flush=True)
 
-        recognize(ocr_button, '首次 OCR')
-        if str(ann._ocr.state) == 'timeout':
-            # Runner 首次加载曾超过产品的 60 秒上限。保留超时证据，
-            # 只按用户能点击的重试一次，不放宽产品时限或用假识别替代。
-            wait_until(lambda: ann._ocr._service.active is None, 90, '首次 OCR 后台收尾')
-            retry = ann._toolbar._ocr_buttons['ocr']
-            assert retry.isVisible() and retry.isEnabled()
-            recognize(retry, 'OCR 超时后重试')
+        recognize(ocr_button, '已预热真实 OCR（单次，不重试）')
+        assert OCREngine()._engine is warmed_engine, 'GUI 必须复用已核实线程参数的真实会话'
+        assert str(ann._ocr.state) == 'completed', f'预热后真实 GUI OCR 失败：{ann._ocr.state}'
         document = ann._toolbar.ocr_document
         assert document is not None and document.raw_results, str(ann._ocr.state)
         editor = ann._toolbar.ocr_editor
