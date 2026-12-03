@@ -176,8 +176,24 @@ def main():
         QTest.qWait(250)
         ocr_button = ann._toolbar._buttons['ocr']
         assert ocr_button.isVisible() and ocr_button.isEnabled()
-        QTest.mouseClick(ocr_button, Qt.LeftButton)
-        wait_until(lambda: not ann._ocr.running, 180, '真实 OCR')
+        def recognize(button, label):
+            started = time.monotonic()
+            QTest.mouseClick(button, Qt.LeftButton)
+            wait_until(lambda: not ann._ocr.running, 180, label)
+            evidence.setdefault('ocr_attempts', []).append({
+                'action': label, 'state': str(ann._ocr.state),
+                'elapsed_seconds': round(time.monotonic() - started, 2),
+            })
+            print(evidence['ocr_attempts'][-1], flush=True)
+
+        recognize(ocr_button, '首次 OCR')
+        if str(ann._ocr.state) == 'timeout':
+            # Runner 首次加载曾超过产品的 60 秒上限。保留超时证据，
+            # 只按用户能点击的重试一次，不放宽产品时限或用假识别替代。
+            wait_until(lambda: ann._ocr._service.active is None, 90, '首次 OCR 后台收尾')
+            retry = ann._toolbar._ocr_buttons['ocr']
+            assert retry.isVisible() and retry.isEnabled()
+            recognize(retry, 'OCR 超时后重试')
         document = ann._toolbar.ocr_document
         assert document is not None and document.raw_results, str(ann._ocr.state)
         editor = ann._toolbar.ocr_editor
