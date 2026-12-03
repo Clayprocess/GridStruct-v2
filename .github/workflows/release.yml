@@ -42,6 +42,19 @@ jobs:
       - name: 试用分支构建边界回归（不下载）
         run: python tools/check_translation_trial.py
 
+      - name: 预置固定模型（后续移动入包，不重复下载或复制权重）
+        run: python tools/trial_translation_bundle.py --prepare .scratch/translation-preflight
+
+      - name: 构建前真实 Windows CPU 进程诊断（合成一句，无 GUI/OCR）
+        run: python tools/diagnose_translation_process.py --model-root .scratch/translation-preflight --output dist/translation-process-diagnostic/result.json
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: translation-process-diagnostic-${{ github.event.pull_request.head.sha }}
+          compression-level: 0
+          path: dist/translation-process-diagnostic/**
+
       - name: Windows 原生工具条首次悬停
         env:
           QT_QPA_PLATFORM: windows
@@ -69,7 +82,7 @@ jobs:
           python tools/build_portable.py --check-bootloader (Get-Item build/stock-pyinstaller/*.whl).FullName
 
       - name: 构建带完整离线模型的便携试用包
-        run: python tools/build_portable.py --trial-translation --output dist/translation-trial
+        run: python tools/build_portable.py --trial-translation --prepared-translation .scratch/translation-preflight --output dist/translation-trial
 
       - name: Windows CPU 原地翻译（真实模型、合成原文、不评分）
         run: |

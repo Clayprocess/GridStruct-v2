@@ -170,6 +170,7 @@ def main():
     parser.add_argument("--output", type=Path, help="新建输出目录；已存在的目录不会覆盖")
     parser.add_argument("--check-bootloader", type=Path, metavar="WHEEL", help="与官方 PyInstaller wheel 比对引导程序后退出")
     parser.add_argument("--trial-translation", action="store_true", help="仅指定 PR：下载固定离线模型至两个 EXE 共用目录")
+    parser.add_argument("--prepared-translation", type=Path, help="复用构建前已诊断的模型根目录，移动到最终包而非复制")
     args = parser.parse_args()
     check_requirements()
     if args.check_bootloader:
@@ -181,6 +182,8 @@ def main():
     from translation.service import TRIAL_TRANSLATION_ENABLED
     if TRIAL_TRANSLATION_ENABLED != args.trial_translation:
         raise RuntimeError("试用代码必须连同模型构建；正式构建不能开启试用功能。")
+    if args.prepared_translation and not args.trial_translation:
+        raise RuntimeError("预置翻译目录只能用于试用构建。")
     trial_head = None
     if args.trial_translation:
         from tools.trial_translation_bundle import require_trial_event
@@ -202,7 +205,13 @@ def main():
     translation_hashes = {}
     if args.trial_translation:
         from tools.trial_translation_bundle import prepare_directory, bundle_hashes
-        prepare_directory(bundle / "translation")
+        if args.prepared_translation:
+            from translation.package import CANDIDATE, verify_install
+            from threading import Event
+            verify_install(args.prepared_translation / CANDIDATE.package_id, CANDIDATE, Event())
+            shutil.move(str(args.prepared_translation), str(bundle / "translation"))
+        else:
+            prepare_directory(bundle / "translation")
         translation_hashes = bundle_hashes(bundle)
     manifest = {
         "format": "Windows onedir portable",
