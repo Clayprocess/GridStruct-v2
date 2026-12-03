@@ -71,7 +71,8 @@ def _run(executable, model, text, target, cancel):
                    "--no-op-offload", "--no-kv-offload", "--fit", "off", "-ngl", "0",
                    "--no-context-shift", "-c", "8192", "-n", "4096", "-t", "4",
                    "--temp", "0.7", "--top-p", "0.6", "--top-k", "20", "--min-p", "0",
-                   "--repeat-penalty", "1.05", "--repeat-last-n", "-1", "--seed", "42"]
+                   # b12927 completion 拒绝 -1；用当前上下文大小明确覆盖重复惩罚窗口。
+                   "--repeat-penalty", "1.05", "--repeat-last-n", "8192", "--seed", "42"]
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("LLAMA_", "GGML_"))}
         environment["LLAMA_CACHE"] = temporary

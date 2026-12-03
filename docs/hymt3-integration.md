@@ -47,7 +47,7 @@ Hy-MT3 官方 base 的许可是 Apache-2.0，应保留许可与适用归属/NOTI
 
 这是只对指定权重和 b12927 的固定适配，不修改权重，不改变权重 SHA。b12927 的模型加载器优先取 override，vocab 构造 EOG 集合使用覆盖后的 EOS；原始 metadata dump 仍可能显示3，不能仅凭那段日志断言覆盖失效。目标未提供另一套 eot/eom/fim 终止 ID。源码链与元数据证明参数选择有依据，**实际模型终止行为仍待 Windows 最低运行验收**。
 
-采样采用官方 README 的1.8B建议：temp0.7、top_p0.6、top_k20、repeat_penalty1.05；上下文8192、输出最多4096。generation_config 的 top_p0.8 与 README 不同，本契约明确选 README。取消 Qwen 的 presence_penalty1.5，设置 repeat_last_n=-1 覆盖上下文，固定 seed42。CPU-only、4线程、输入预算、超时/取消、离线和不落内容日志等边界保持。
+采样采用官方 README 的1.8B建议：temp0.7、top_p0.6、top_k20、repeat_penalty1.05；上下文8192、输出最多4096。generation_config 的 top_p0.8 与 README 不同，本契约明确选 README。取消 Qwen 的 presence_penalty1.5，设置 repeat_last_n=8192 覆盖当前上下文，固定 seed42。原 -1 参数在 b12927 completion 会以退出码1直接拒绝（Mac 同版本真实复现），因此改为明确的非负窗口，不改变模型或采样策略。CPU-only、4线程、输入预算、超时/取消、离线和不落内容日志等边界保持。
 
 仍只接受固定 completion 的正常 EOG 末尾标记 ` [end of text]`；预算耗尽、空结果、无完整结束标记均报错，不把半句提供为成功译文。Hy 纯翻译出现 `<think>`（含空块）也拒绝，不再靠 Qwen 包装修补掩盖模板不匹配。
 

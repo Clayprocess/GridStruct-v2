@@ -71,7 +71,7 @@ assert hashlib.sha256(template).hexdigest() == 'b7491ec0e9c869dfce20f2176758099b
 assert sys.argv[sys.argv.index('--override-kv') + 1] == 'tokenizer.ggml.eos_token_id=int:120020'
 assert sys.argv[sys.argv.index('--top-p') + 1] == '0.6'
 assert sys.argv[sys.argv.index('--repeat-penalty') + 1] == '1.05'
-assert sys.argv[sys.argv.index('--repeat-last-n') + 1] == '-1'
+assert sys.argv[sys.argv.index('--repeat-last-n') + 1] == '8192'
 assert '--presence-penalty' not in sys.argv and '--reasoning' not in sys.argv
 assert source.startswith(('将以下文本翻译为英语，', '将以下文本翻译为中文，'))
 assert '/no_think' not in source and '<source_text>' not in source
