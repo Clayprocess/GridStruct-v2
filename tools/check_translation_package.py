@@ -56,6 +56,7 @@ def zip_bytes(entries):
 def fixture(base):
     script = (f"#!{sys.executable}\n" + r'''
 import os
+import hashlib
 from pathlib import Path
 import sys
 import time
@@ -65,6 +66,15 @@ assert not any(key.startswith('LLAMA_ARG_') for key in os.environ)
 assert '--offline' in sys.argv and '--no-display-prompt' in sys.argv
 assert '--no-context-shift' in sys.argv and '--device' in sys.argv
 assert 'none' == sys.argv[sys.argv.index('--device') + 1]
+template = Path(sys.argv[sys.argv.index('--chat-template-file') + 1]).read_bytes()
+assert hashlib.sha256(template).hexdigest() == 'b7491ec0e9c869dfce20f2176758099bf248d979dd05530ede99deb21698acee'
+assert sys.argv[sys.argv.index('--override-kv') + 1] == 'tokenizer.ggml.eos_token_id=int:120020'
+assert sys.argv[sys.argv.index('--top-p') + 1] == '0.6'
+assert sys.argv[sys.argv.index('--repeat-penalty') + 1] == '1.05'
+assert sys.argv[sys.argv.index('--repeat-last-n') + 1] == '-1'
+assert '--presence-penalty' not in sys.argv and '--reasoning' not in sys.argv
+assert source.startswith(('将以下文本翻译为英语，', '将以下文本翻译为中文，'))
+assert '/no_think' not in source and '<source_text>' not in source
 if 'CASE_WAIT' in source:
     time.sleep(20)
 elif 'CASE_FAIL' in source:
@@ -225,9 +235,8 @@ def check_process(service, directory):
         check(not prompt.parent.exists(), "成功后没有清理原文临时目录")
         check(process.poll() == 0 and "LLAMA_ARG_LOG_FILE" not in kwargs["env"], "继承了运行时日志配置")
 
-        result = service.translate("CASE_THINK_EMPTY", "en", threading.Event())
-        check(result == "1. Translation without thought.", "空思考块显示在译文中")
-        for case in ("CASE_FAIL", "CASE_TRUNCATE", "CASE_EMPTY", "CASE_UTF8", "CASE_THINK_NONEMPTY", "CASE_THINK_EMPTY_ONLY"):
+        for case in ("CASE_FAIL", "CASE_TRUNCATE", "CASE_EMPTY", "CASE_UTF8", "CASE_THINK_EMPTY",
+                     "CASE_THINK_NONEMPTY", "CASE_THINK_EMPTY_ONLY"):
             expect_error(lambda: service.translate(case, "en", threading.Event()))
             command, _, process = calls[-1]
             prompt = Path(command[command.index("-f") + 1])

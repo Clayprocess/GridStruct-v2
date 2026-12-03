@@ -32,17 +32,17 @@ class ModelPackage:
     runtime_license_sha256: str
 
 
-# 仅用于候选验收，不代表办公翻译质量或 Windows 实机验收已通过。
-# 来源与 revision 见 docs/offline-translation.md；不接受包内覆盖这些值。
+# 用户指定的唯一模型契约；不代表翻译评分或 Windows 实机验收已通过。
+# 固定来源与 revision 见 docs/hymt3-integration.md；不接受包内覆盖这些值。
 CANDIDATE = ModelPackage(
-    "qwen3-0.6b-q8_0-llama-b12927-win-x64-v1",
-    "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
-    639446688,
+    "hy-mt3-1.8b-i1-q3_k_m-llama-b12927-win-x64-v1",
+    "41d295931796d3f82a24268646f87911b9dc360ebc1dc06fa310f0453e3a5a66",
+    951023424,
     "b69818710c098cb5bc8ea523916e9ea655d7247c1bd16a37853af6f81d5e018d",
     25565576,
     "llama-completion.exe",
     "win32-x86_64",
-    "5de36594c10839788a8c589443a8ef9d8b8d17c65a1b5807206ae037fc36c6bd",
+    "974b62424d5627567283a4808181293e3ea53894cea7e75341d8e9f5f1b874cc",
     "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
 )
 
