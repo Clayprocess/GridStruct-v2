@@ -38,7 +38,7 @@ class ScreenShotWindow(QObject):
         self._closed = False
         self._refreshing = False
         self._frozen = False
-        self._guides = get_settings().value("capture_guides", True, type=bool)
+        self._guides = get_settings().value("capture_guides", False, type=bool)
         self._sel = QRect()
         # _snap_rect 是吸附目标，_snap_shown 是正在画的框：切换元素时由旧框滑到新框。
         self._snap_rect = QRect()
@@ -235,16 +235,7 @@ class ScreenShotWindow(QObject):
         width = round(T.CAPTURE_PREVIEW_LINE_WIDTH)
         inner = QRegion(rect)
         border = QRegion(rect.adjusted(-width, -width, width, width)) - inner
-        x, y, w, h = rect.getRect()
-        # 只把落在真实屏幕覆盖之外的线段收回选区内；不能逐屏裁成矩形，
-        # 否则跨屏选区会多出接缝，虚拟包围框则会漏掉错位屏幕和逻辑空洞的边。
-        for strip, dx, dy in (
-            (QRect(x - width, y - width, width, h + 2 * width), width, 0),
-            (QRect(x + w, y - width, width, h + 2 * width), -width, 0),
-            (QRect(x - width, y - width, w + 2 * width, width), 0, width),
-            (QRect(x - width, y + h, w + 2 * width, width), 0, -width),
-        ):
-            border |= (QRegion(strip) - self._screen_region).translated(dx, dy) & inner
+        # 屏幕边界外的描边自然裁掉，不向选区内补线覆盖原图表格线。
         return border & self._screen_region
 
     def _hover_region(self):
@@ -481,8 +472,9 @@ class ScreenShotWindow(QObject):
             self._set_selection(self._vg if self._sel == screen else screen)
         elif self._keep_open and not self._sel.isNull() and modifiers & Qt.ShiftModifier and key == Qt.Key_O:
             self.actionRequested.emit("ocr")
-        elif self._keep_open and not self._sel.isNull() and shortcut_tool(event):
-            self.actionRequested.emit(f"tool:{shortcut_tool(event)}")
+        elif self._keep_open and not self._sel.isNull() and (tool := shortcut_tool(event)):
+            if not event.isAutoRepeat():
+                self.actionRequested.emit(f"tool:{tool}")
         elif not self._sel.isNull() and key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             previous, dirty = QRect(self._sel), self._hover_region()
             # 同 PixPin：方向键移动 1px；Shift+方向键把对应那条边向内收 1px，Ctrl+方向键向外扩 1px。
@@ -718,18 +710,20 @@ class _ScreenOverlay(QWidget):
             painter.fillRect(self.rect(), _DIM)
             painter.setClipping(False)
             if not lit.isNull():
-                # 同 V1：悬停吸附和拖出新选区时粗线画在外侧，不压住要截的内容；定下后细线收回内侧。
-                outside = c._sel.isNull() or c._drag_mode == "create"
-                if outside:
+                # 保留不同阶段的线宽，描边始终在内容外侧。
+                preview = c._sel.isNull() or c._drag_mode == "create"
+                if preview:
                     for part in c._preview_border_region(lit.translated(offset)).translated(-offset):
-                        painter.fillRect(part, QColor(T.CAPTURE_ACCENT))
+                        painter.fillRect(part, QColor(T.IMAGE_EDGE_COLOR))
                 else:
                     half = T.CAPTURE_LINE_WIDTH / 2
-                    border = QPen(QColor(T.CAPTURE_ACCENT), T.CAPTURE_LINE_WIDTH)
+                    border = QPen(QColor(T.IMAGE_EDGE_COLOR), T.CAPTURE_LINE_WIDTH)
                     border.setJoinStyle(Qt.MiterJoin)
                     painter.setRenderHint(QPainter.Antialiasing)
                     painter.setPen(border)
-                    painter.drawRect(QRectF(lit).adjusted(half, half, -half, -half))
+                    painter.setClipRegion(QRegion(self.rect()) - QRegion(lit))
+                    painter.drawRect(QRectF(lit).adjusted(-half, -half, half, half))
+                    painter.setClipping(False)
             if not c._sel.isNull() and not c._frozen:
                 # 同 V1：拖动中隐藏手柄；尺寸提示照常显示，拖的时候正要看尺寸。
                 if c._drag_mode is None:

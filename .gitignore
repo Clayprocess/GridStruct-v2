@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 *.pyo
+.venv/
+.ruff_cache/
+.pytest_cache/
 user-data/
 build/
 dist/
@@ -8,3 +11,4 @@ dist/
 # 本机调查记录、测量日志与离屏截图由 tools/ 生成，不纳入产品版本。
 /.scratch/
 /.local-run/
+/translation-models/

@@ -110,12 +110,13 @@ def check_edges():
                         c._snap_shown = target if mode == "snap" else QRect()
                         c._drag_mode = "create" if mode == "create" else None
                         images = [render(w, dpr) for w, dpr in zip(c._windows, dprs)]
-                        for points, expected in ((blue, QColor(T.CAPTURE_ACCENT)),
+                        for points, expected in ((blue, QColor(T.IMAGE_EDGE_COLOR)),
                                                  (clear, QColor(T.LIGHT["background"]))):
                             for x, y in points:
                                 point = rotate_point(QPoint(x, y), turns)
+                                expected_pixel = QColor(T.LIGHT["background"]) if target.contains(point) else expected
                                 actual = color_at(c, images, point)
-                                assert actual == expected, (name, turns, scale, mode, point, actual.name(), expected.name())
+                                assert actual == expected_pixel, (name, turns, scale, mode, point, actual.name(), expected_pixel.name())
                         count += 1
                 finally:
                     c.close()

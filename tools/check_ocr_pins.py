@@ -80,9 +80,10 @@ def main():
                 source_controller = OCRController(source, layer_first=True)
                 assert source_controller.adopt_document(document, pixmap)
                 image_pin = pin.show_pin(pixmap, document=document)
-                text_pin = pin.show_text_pin("旧文字贴图仍可恢复")
+                pin.show_text_pin("旧文字贴图仍可恢复")
                 assert image_pin._document is document
                 assert image_pin._ocr_controller.document is document
+                image_pin._set_selecting_text(True)
                 document.set_draft("改过的全文")
                 image_pin.zoom(1.5)
                 assert image_pin._content.transform().m11() == 1.5
@@ -108,7 +109,7 @@ def main():
                 assert image_pin._document.text() == "来源关闭后继续修改"
                 image_pin._recognize()
                 flush(app)
-                assert image_pin._ocr_controller._dialogs[-1]._document is document
+                assert image_pin._ocr_controller._dialogs[-1].text_pane._document is document
                 assert infer.call_count == 0
                 assert image_pin.grab().save(str(evidence / f"pin-ocr-{mode}.png"))
                 assert pin.shutdown_pins()

@@ -40,20 +40,27 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
 ]
 _GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools}
 _TOOL_INFO = {tool[0]: tool[1:] for _group, tools in TOOL_GROUPS for tool in tools}
-# 合并按钮不改快捷键：Shift+1～9 仍是 PixPin 文档的几何、折线、箭头、序号、铅笔、荧光笔、马赛克、文字、橡皮擦。
-DIGIT_TOOLS = ("geo", "polyline", "arrow", "serial", "pencil", "highlight", "mosaic", "text", "eraser")
 
 
-def shortcut_tool(event):
-    """Shift+数字对应的工具 id，没有则返回 None。"""
+def shortcut_tool(event, current_tool=None):
+    """按屏上组序切换工具：进组时沿用上次所选；在组内再按一次选下一项。"""
     if event.modifiers() != Qt.ShiftModifier:
         return None
     # Shift 让数字键产生的字符随键盘布局变化；Windows 虚拟键码 0x31～0x39 与布局无关，优先用它。
     vk, key = event.nativeVirtualKey(), event.key()
-    if 0x31 <= vk <= 0x39:
-        return DIGIT_TOOLS[vk - 0x31]
-    index = "123456789!@#$%^&*(".find(chr(key)) if key < 0x110000 else -1
-    return DIGIT_TOOLS[index % 9] if index >= 0 else None
+    if 0x30 <= vk <= 0x39:
+        index = vk - 0x31
+    elif Qt.Key_0 <= key <= Qt.Key_9:
+        index = key - Qt.Key_1
+    else:
+        index = "!@#$%^&*(".find(chr(key)) if 0 <= key < 128 else -1
+    if not 0 <= index < len(TOOL_GROUPS):
+        return None
+    group, tools = TOOL_GROUPS[index]
+    for position, (tool_id, _label, _icon) in enumerate(tools):
+        if tool_id == current_tool:
+            return tools[(position + 1) % len(tools)][0]
+    return group
 
 # 操作 id -> (中文名, Lucide 图标名)。撤销单独一组，其余是输出。
 UNDO_ACTION = ("undo", "撤销", "undo-2")
@@ -74,8 +81,11 @@ _END_BUTTONS: list[tuple[str, str, str]] = [
 ]
 _SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S", "ocr": "Shift+O", "longshot": "Ctrl+Alt+L",
               CONFIRM_ID: "Ctrl+C / Enter", CANCEL_ID: "Esc"}
-_SHORTCUTS.update({tool: f"Shift+{i + 1}" for i, tool in enumerate(DIGIT_TOOLS) if tool in _TOOL_INFO})
-_SHORTCUTS["rect"] = _SHORTCUTS["ellipse"] = "Shift+1"
+_SHORTCUTS.update({
+    tool_id: f"Shift+{number}" + (" 循环切换" if len(tools) > 1 else "")
+    for number, (_group, tools) in enumerate(TOOL_GROUPS, 1)
+    for tool_id, _label, _icon in tools
+})
 
 
 def _tip(item_id, label):
@@ -168,6 +178,7 @@ class FloatPanel(QWidget):
 
     toolSelected = Signal(str)     # 标注工具被选中 -> 工具 id
     actionTriggered = Signal(str)  # 操作按钮被点击 -> 操作 id（含 confirm / cancel）
+    ocrSourceChanged = Signal()
 
     def __init__(self, mode: str = "light", parent=None):
         super().__init__(
@@ -178,6 +189,8 @@ class FloatPanel(QWidget):
         self.setWindowTitle("GridStruct-V2 标注工具条")
         # 圆角卡片需要透明背景，否则四角会被填成方形
         self.setAttribute(Qt.WA_TranslucentBackground)
+        # 键盘焦点留在截图遮罩或画布时，Qt 默认跳过未激活工具条的悬停提示。
+        self.setAttribute(Qt.WA_AlwaysShowToolTips)
 
         self._mode = "light"
         self._fade = animation(self, b"windowOpacity")
@@ -265,11 +278,11 @@ class FloatPanel(QWidget):
 
         对照截图核对、改字都在这里完成，不必再开识别窗口；排版和识别窗口共用同一个设置。
         """
-        from ocr.editor import OCRTextEdit
-        from ocr.layout import LAYOUTS
+        from ocr import LAYOUTS, OCRTextEdit
         card = QWidget(self)
         card.setObjectName("FloatPanelCard")
         self._ocr_feedback = card
+        card.installEventFilter(self)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(10, 6, 10, 10)
         layout.setSpacing(T.SPACE_2)
@@ -313,6 +326,20 @@ class FloatPanel(QWidget):
         self._ocr_layout.activated.connect(self._choose_ocr_layout)
         header.addWidget(self._ocr_layout)
         layout.addLayout(header)
+        # 使用 header 原有 stretch 留白，不让实验入口参与整张卡片的尺寸计算。
+        self.ocr_translate = QToolButton(card)
+        self.ocr_translate.setObjectName("OCRTranslate")
+        self.ocr_translate.setProperty("class", "ghost")
+        self.ocr_translate.setFocusPolicy(Qt.NoFocus)
+        self.ocr_translate.setText("翻译")
+        self.ocr_translate.setAccessibleName("翻译选中文字")
+        self.ocr_translate.setToolTip("离线翻译当前选中文字；请先在原图或结果卡中选字")
+        self.ocr_translate.setIconSize(QSize(16, 16))
+        self.ocr_translate.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.ocr_translate.setEnabled(False)
+        self.ocr_translate.hide()
+        self._ocr_translation_enabled = False
+        self._ocr_translation_text_width = None
 
         self.ocr_editor = OCRTextEdit(self._mode, card)
         self.ocr_editor.marksChanged.connect(self._update_ocr_card)
@@ -341,6 +368,8 @@ class FloatPanel(QWidget):
             widget.hide()
 
     def eventFilter(self, watched, event):
+        if watched is self._ocr_feedback and event.type() in (QEvent.Resize, QEvent.Show, QEvent.LayoutRequest):
+            self._place_ocr_translation()
         if watched is self._options and event.type() == QEvent.Show and self._card_end is None:
             # 面板刚显示时布局要等下一轮事件循环才排好，先整块藏起来，交给展开动画露出。
             self._options.setMask(QRegion(0, 0, 1, 1))
@@ -498,14 +527,41 @@ class FloatPanel(QWidget):
         if document is not self.ocr_document:
             if self.ocr_document is not None:
                 self.ocr_document.changed.disconnect(self._fit_ocr_text)
+                self.ocr_document.changed.disconnect(self.ocrSourceChanged)
             self.ocr_editor.set_document(document)
             if document is not None:
                 document.changed.connect(self._fit_ocr_text)
+                document.changed.connect(self.ocrSourceChanged)
                 self._fit_ocr_text()
         self._ocr_linked = linked and document is not None
         for widget in self._ocr_full:
             widget.setVisible(document is not None)
         self._update_ocr_card()
+        self._place_ocr_translation()
+
+    def set_ocr_translation_enabled(self, enabled):
+        self._ocr_translation_enabled = enabled
+        self._place_ocr_translation()
+
+    def _place_ocr_translation(self):
+        button = self.ocr_translate
+        if not self._ocr_translation_enabled or self.ocr_document is None:
+            button.hide()
+            return
+        caption = self._ocr_layout_caption.geometry()
+        widgets = (self._ocr_spinner, self._ocr_status, self._ocr_pending, *self._ocr_buttons.values())
+        occupied = max(widget.geometry().right() for widget in widgets if not widget.isHidden())
+        width = max(0, caption.left() - occupied - 2 * T.SPACE_2)
+        if self._ocr_translation_text_width is None:
+            button.ensurePolished()
+            self._ocr_translation_text_width = button.sizeHint().width()
+        button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if width >= self._ocr_translation_text_width
+                                  else Qt.ToolButtonIconOnly)
+        size = button.sizeHint()
+        button.setGeometry(caption.left() - T.SPACE_2 - size.width(),
+                           caption.center().y() - size.height() // 2, size.width(), size.height())
+        button.setVisible(width >= size.width())
+        button.raise_()
 
     def _choose_ocr_layout(self, index):
         if self.ocr_editor.choose_layout(self._ocr_layout.itemData(index)):
@@ -554,6 +610,7 @@ class FloatPanel(QWidget):
         if self._ocr_linked:
             hint += " · 点截图上的字可定位到这里"
         self._ocr_hint.setText(hint)
+        self._place_ocr_translation()
 
     def refresh_icons(self, mode: str) -> None:
         """按主题重染全部图标。mode: 'light' | 'dark'。"""
@@ -566,6 +623,8 @@ class FloatPanel(QWidget):
         muted, base = QColor(t["muted_foreground"]), QColor(t["popover"])
         disabled = QColor((muted.red() + base.red()) // 2, (muted.green() + base.green()) // 2,
                           (muted.blue() + base.blue()) // 2).name()
+        icon = tinted_icon("languages", t["foreground"], 16, QIcon())
+        self.ocr_translate.setIcon(tinted_icon("languages", disabled, 16, icon, QIcon.Disabled))
         for btn_id, btn in self._buttons.items():
             name = self._icon_names[btn_id]
             icon = tinted_icon(name, t["foreground"], _ICON_SIZE, QIcon())
@@ -710,6 +769,7 @@ class FloatPanel(QWidget):
         self._set_options_above(fits_above if bar_above else not fits_below)
         self.resize(size)
         self._root_layout.activate()
+        self._place_ocr_translation()
         self.move(x, bar_y - self._button_row.mapTo(self, QPoint()).y())
         self._reveal_options()
         self.update()

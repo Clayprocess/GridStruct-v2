@@ -16,7 +16,7 @@ from PySide6.QtGui import QFontDatabase, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 from ocr import OCRResult
 from ocr import controller as module
-from styles import apply_theme, tokens as T
+from styles import tokens as T
 
 
 class _Plan:
@@ -130,7 +130,7 @@ def main():
         assert first.adopt_document(second.document, pixmap)
         assert engine.calls == 3 and first.document is second.document
         first.show_results()
-        assert first._dialogs[-1]._document is second.document
+        assert first._dialogs[-1].text_pane._document is second.document
         first._dialogs[-1].close()
         app.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

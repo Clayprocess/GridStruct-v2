@@ -5,7 +5,7 @@
 import tempfile
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from . import tokens as T
@@ -175,6 +175,19 @@ QToolButton[class="destructive"] {{
 QToolButton[class="destructive"]:hover {{
     background-color: {t['destructive_hover']};
 }}
+
+/* OCR 校对沿用表格工作台颜色与控件尺度，不影响截图识别卡片。 */
+QWidget#OCRReview {{ background: {t['table_card']}; color: {t['table_foreground']}; }}
+QWidget#OCRReview QGraphicsView {{ background: {t['table_surface']}; border: 1px solid {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
+QWidget#OCRReview QToolButton {{ color: {t['table_foreground']}; min-height: 22px; padding: 4px 6px; border: 1px solid transparent; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
+QWidget#OCRReview QToolButton:hover {{ background: {t['table_hover']}; border-color: {t['table_border']}; }}
+QWidget#OCRReview QToolButton:checked {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; border-color: {t['table_focus']}; }}
+QWidget#OCRReview QToolButton[class="outline"] {{ border-color: {t['table_border']}; }}
+QWidget#OCRReview QFrame#ZoomBar {{ background: {t['table_control']}; border-color: {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
+QWidget#OCRReview QComboBox {{ color: {t['table_foreground']}; background: transparent; border: none; padding: 4px 6px; }}
+QWidget#OCRReview QToolButton#ZoomLevel {{ color: {t['table_muted']}; }}
+
+QTextEdit#OCRFullText[review="true"] {{ background: {t['table_card']}; color: {t['table_foreground']}; border: 1px solid {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: {T.SPACE_4}px; font-size: {T.FONT_LG}px; }}
 
 /* ===== 输入框 ===== */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit#OCRFullText {{
@@ -688,6 +701,75 @@ QLabel#TablePending, QLabel#OCRPending {{
     font-size: {T.FONT_SM}px;
 }}
 
+/* 表格工作台局部样式，其他识别窗口保留原视觉。 */
+QWidget#TableWorkbench {{ background: {t['table_card']}; color: {t['table_foreground']}; }}
+QWidget#TableWorkbench QScrollArea#TableCanvasArea, QGraphicsView#TableResultView {{
+    background: {t['table_surface']}; border: 1px solid {t['table_border']};
+    border-radius: {T.TABLE_CONTROL_RADIUS}px;
+}}
+QWidget#TableWorkbench QScrollArea#TableCanvasArea > QWidget#qt_scrollarea_viewport {{ background: {t['table_surface']}; }}
+QFrame#TableFloatingTools {{
+    background: {t['table_card']}; border: 1px solid {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px;
+}}
+QFrame#TableToolGroup {{ background: {t['table_control']}; border: none; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
+QFrame#TableFloatingTools QLabel {{ background: transparent; color: {t['table_muted']}; border: none; padding: 0 3px; font-size: {T.FONT_SM}px; }}
+QWidget#TableWorkbench QToolButton {{
+    color: {t['table_foreground']}; background: transparent; border: 1px solid transparent;
+    border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; min-height: 22px;
+}}
+QWidget#TableWorkbench QToolButton:hover {{ background: {t['table_hover']}; border-color: {t['table_border']}; }}
+QWidget#TableWorkbench QToolButton:checked {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; border-color: {t['table_focus']}; }}
+QWidget#TableWorkbench QToolButton:disabled {{ color: {t['table_muted']}; }}
+QWidget#TableWorkbench QToolButton[class="outline"] {{ border-color: {t['table_border']}; }}
+QWidget#TableWorkbench QFrame#ZoomBar {{ background: {t['table_control']}; border-color: {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
+QWidget#TableWorkbench QFrame#ZoomBar QToolButton {{ min-width: 20px; min-height: 20px; padding: 3px; }}
+QWidget#TableWorkbench QToolButton#ZoomLevel {{ min-width: 36px; color: {t['table_muted']}; }}
+QComboBox#TableScheme {{ background: transparent; border: 1px solid transparent; border-radius: {T.TABLE_CONTROL_RADIUS}px; color: {t['table_foreground']}; padding: 4px; min-height: 22px; }}
+QComboBox#TableScheme:hover {{ background: {t['table_hover']}; border-color: {t['table_border']}; }}
+QLineEdit#TablePageInput {{ background: transparent; color: {t['table_foreground']}; border: 1px solid transparent; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 2px 0; min-height: 22px; }}
+QLineEdit#TablePageInput:focus {{ border-color: {t['table_focus']}; }}
+QWidget#TableWorkbench QFrame#ZoomBar QLineEdit#TablePageInput {{ min-height: 0; padding: 0; border: none; }}
+QLabel#TablePageTotal {{ background: transparent; color: {t['table_muted']}; padding: 0; font-size: {T.FONT_SM}px; }}
+QFrame#TablePicker {{ background: {t['table_control']}; border: 1px solid {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
+QScrollArea#TableTabViewport, QScrollArea#TableTabViewport > QWidget {{ background: transparent; border: none; }}
+QTabBar#TableTabs {{ background: transparent; border: none; }}
+QTabBar#TableTabs::tab {{ background: transparent; color: {t['table_muted']}; border: none; border-bottom: 2px solid transparent; padding: 2px 6px; margin: 0; font-size: {T.FONT_SM}px; }}
+QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['table_foreground']}; border-bottom-color: {t['table_tab_active']}; font-weight: 600; }}
+QTabBar#TableTabs::tab:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
+QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0; padding: 3px; border-radius: 4px; }}
+QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
+QTableWidget#ReviewTable {{
+    background: {t['table_card']}; color: {t['table_foreground']}; border: none; border-radius: 0;
+    gridline-color: {t['table_border']}; selection-background-color: {t['table_selection']}; selection-color: {t['table_selected_foreground']};
+}}
+QTableWidget#ReviewTable::item {{ padding: 4px 6px; border: none; }}
+QTableWidget#ReviewTable::item:selected {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; border: none; }}
+QTableWidget#ReviewTable QHeaderView::section {{ background: {t['table_control']}; color: {t['table_muted']}; border-color: {t['table_border']}; }}
+QTableWidget#ReviewTable QHeaderView::section:checked {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; }}
+QTableWidget#ReviewTable QPlainTextEdit {{ background: {t['table_card']}; color: {t['table_foreground']}; border: 1px solid {t['table_focus']}; }}
+
+/* ===== 识别工作台公共模式栏 ===== */
+QFrame#RecognitionModeCapsule {{
+    background: {t['table_control']}; border: 1px solid {t['table_border']};
+    border-radius: {T.SPACE_4 - 1}px;
+}}
+QToolButton#RecognitionModeSegment,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment {{
+    background: transparent; color: {t['table_muted']}; border: 1px solid transparent;
+    border-radius: {T.SPACE_3}px; padding: 0 {T.SPACE_1}px; min-width: 0; min-height: 0;
+    font-size: {T.FONT_SM}px;
+}}
+QToolButton#RecognitionModeSegment:checked,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked {{ background: transparent; border-color: transparent; color: {t['table_foreground']}; }}
+QToolButton#RecognitionModeSegment:hover,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment:hover {{ background: {t['table_hover']}; }}
+QToolButton#RecognitionModeSegment:checked:hover,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked:hover {{ background: transparent; border-color: transparent; }}
+QToolButton#RecognitionModeSegment[keyboardFocus="true"]:focus,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment[keyboardFocus="true"]:focus {{ border-color: {t['table_focus']}; }}
+QToolButton#RecognitionModeSegment:disabled,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment:disabled {{ color: {t['table_muted']}; background: transparent; }}
+
 /* ===== 贴图（pin/window.py）：卡片本体由 paintEvent 画，这里只管浮动提示 ===== */
 /* 提示浮在任意截图内容上，明暗主题都用深底浅字，与截图尺寸提示同源。 */
 QLabel#PinHud, QFrame#Toast {{
@@ -727,12 +809,23 @@ def _system_is_dark() -> bool:
     return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
 
 
+def _system_scheme_changed(_scheme):
+    app = QApplication.instance()
+    if app.property("theme_preference") == "system":
+        apply_theme(app, "system")
+
+
 def apply_theme(app: QApplication, mode: str = "system") -> str:
     """应用主题，返回实际生效的 'light' | 'dark'。"""
+    from ui import app_icon
+    preference = mode
     if mode == "system":
         mode = "dark" if _system_is_dark() else "light"
     if mode not in T.THEMES:
         raise ValueError(f"unknown theme mode: {mode}")
+    if app.property("theme_preference") is None:
+        app.styleHints().colorSchemeChanged.connect(_system_scheme_changed)
+    app.setProperty("theme_preference", preference)
     t = T.THEMES[mode]
     # QSS 管不到富文本链接色，只能走调色板；链接跟正文同色，靠下划线区分。
     palette = app.palette()
@@ -740,4 +833,12 @@ def apply_theme(app: QApplication, mode: str = "system") -> str:
     app.setPalette(palette)
     app.setStyleSheet(build_qss(t))
     app.setProperty("theme_mode", mode)
+    icon = app_icon(mode)
+    app.setWindowIcon(icon)
+    # 显式交给任务栏的窗口图标不会再继承 QApplication 的变化。
+    for window in app.topLevelWidgets():
+        if window.windowType() == Qt.Window:
+            window.setWindowIcon(icon)
+    for tray in app.findChildren(QSystemTrayIcon):
+        tray.setIcon(icon)
     return mode

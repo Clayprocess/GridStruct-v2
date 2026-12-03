@@ -70,50 +70,6 @@ def check_model():
     assert hashlib.sha256(Path(MODEL_PATH).read_bytes()).hexdigest() == MODEL_SHA256
 
 
-def check_grid_edits():
-    from table.model import CellMerge, GridSpec
-    grid = GridSpec((0, 10, 20, 30), (0, 10, 20, 30), (CellMerge(0, 0, 2, 2),))
-    added = grid.with_line("h", 5)
-    assert added.horizontal_lines == (0, 5, 10, 20, 30) and added.merges == (CellMerge(0, 0, 3, 2),)
-    below = grid.with_line("h", 25)
-    assert below.merges == grid.merges
-    removed = grid.without_line("v", 1)
-    assert removed.vertical_lines == (0, 20, 30) and removed.merges == (CellMerge(0, 0, 2, 1),)
-    assert removed.without_line("h", 1).merges == ()  # 只剩 1×1 时自动拆掉
-    assert grid.without_line("h", 2).merges == grid.merges
-    assert grid.with_merge(CellMerge(1, 1, 3, 3)).merges == (CellMerge(1, 1, 3, 3),)
-    assert grid.without_merges({(1, 1)}).merges == ()
-
-
-def check_review():
-    from table.model import CONFIRMED, CORRECTED, PENDING, GridSpec, Rect, Token
-    from table.review import TableReview
-    tokens = (Token("甲", 0.99, Rect(5, 5, 25, 15)), Token("乙", 0.99, Rect(45, 5, 65, 15)),
-              Token("丙", 0.40, Rect(5, 25, 25, 35)), Token("丁", 0.99, Rect(45, 25, 65, 35)))
-    review = TableReview(tokens, GridSpec((0, 20, 40), (0, 40, 80)))
-    assert review.document.rows == (("甲", "乙"), ("丙", "丁"))
-    assert review.pending_cells() == [(1, 0)] and review.document.cell(1, 0).status == PENDING
-    review.edit(0, 1, "乙改")
-    assert review.document.cell(0, 1).status == CORRECTED
-    # 拖线过程中划过别的格子再停下，人工改字仍回到原位置。
-    for x in (70, 30, 50):
-        review.set_grid(GridSpec((0, 20, 40), (0, x, 80)), final=False)
-    review.set_grid(GridSpec((0, 20, 40), (0, 42, 80)))
-    assert review.document.rows[0] == ("甲", "乙改")
-    # 加一条竖线：改字跟着原格中心落到新格。
-    review.set_grid(review.document.grid.with_line("v", 75))
-    assert review.document.rows[0] == ("甲", "乙改", "")
-    assert review.confirm(1, 0) and review.document.cell(1, 0).status == CONFIRMED
-    review.undo()
-    assert review.document.cell(1, 0).status == PENDING
-    review.undo()
-    assert review.document.grid.vertical_lines == (0, 42, 80)
-    review.redo()
-    assert review.document.grid.vertical_lines == (0, 42, 75, 80)
-    review.edit(0, 1, "乙")
-    assert review.document.cell(0, 1).status == ""
-
-
 def check_cross_column_split():
     """#53：OCR 把相邻两列贴线的文字合成一个框时，沿列线切开，两格都标待复核。"""
     from table.model import PENDING, CellMerge, GridSpec, Rect, Token
@@ -180,173 +136,6 @@ def check_cross_column_split():
         assert document.rows[row][4:] == rows[row][4:], document.rows[row]
         assert document.rows[row][1].replace(" ", "") == rows[row][1].replace(" ", ""), document.rows[row]
     print("PASS: text boxes crossing column lines are split per character and marked for review")
-
-
-def check_cross_column_regrid(app):
-    """复核 #54：人工结果遇到重新切分时，任何原字都不能丢失或复活。"""
-    import csv
-    from io import StringIO
-    from tempfile import TemporaryDirectory
-    from unittest.mock import patch
-    from xml.etree import ElementTree as ET
-    from dataclasses import replace
-    from table import export
-    from table.model import PENDING, CellMerge, GridSpec, Rect, Token
-    from table.review import TableReview
-    from table.dialog import TableDialog, _TableState, _cell_tip
-    from table.analysis import _shift, tokens_from_results
-    from ocr import OCRResult
-
-    grid = GridSpec((0, 30), (0, 49, 100))
-    joined = Token("0001 某单位", .99, Rect(8, 5, 88, 25),
-                   chars=tuple((ch, 10 + i * 10, 18 + i * 10) for i, ch in enumerate("0001某单位")))
-    for token in (joined, replace(joined, chars=())):
-        original = TableReview((token,), grid).document.rows[0]
-        for edit in (False, True):
-            for both in (False, True):
-                for target in [GridSpec((0, 30), (0, x, 100)) for x in range(1, 100)] + [
-                        grid.with_merge(CellMerge(0, 0, 1, 2)), GridSpec((0, 30), (0, 100))]:
-                    review = TableReview((token,), grid)
-                    for column in range(2 if both else 1):
-                        review.edit(0, column, f"改{column}") if edit else review.confirm(0, column)
-                    before = review.document
-                    expected = ("改0" + ("改1" if both else original[1])) if edit else "".join(original)
-                    review.set_grid(target)
-                    actual = "".join(review.document.rows[0]).replace(" ", "")
-                    assert actual == expected.replace(" ", ""), (edit, both, target, actual, expected)
-                    if review.document != before:
-                        review.undo()
-                        assert review.document == before
-                        review.redo()
-                    review.set_grid(grid)
-                    assert "".join(review.document.rows[0]).replace(" ", "") == expected.replace(" ", "")
-
-    # 检测框中心偏左，但所有字都在右列；以及跨线宽字框的中心不能二次改变归列。
-    side = Token("AB", .99, Rect(0, 0, 100, 20), chars=(("A", 70, 80), ("B", 80, 90)))
-    assert TableReview((side,), grid).document.rows == (("", "AB"),)
-    overlap = Token("ABC", .99, Rect(0, 0, 100, 20),
-                    chars=(("A", 0, 10), ("B", 20, 88), ("C", 55, 57)))
-    assert TableReview((overlap,), GridSpec((0, 30), (0, 55, 100))).document.rows == (("AB", "C"),)
-    for chars in ((("A", 0, 10), ("B", float("nan"), 90)),
-                  (("A", 80, 90), ("B", 10, 20)), (("A", 10, 0), ("B", 70, 80)),
-                  (("A", 1000, 1010), ("B", 1020, 1030))):
-        assert TableReview((replace(side, chars=chars),), grid).document.rows == (("A", "B"),)
-    # OCR 坐标是物理像素；DPR 和区域平移不应再次缩放逐字位置。
-    image = QImage(200, 60, QImage.Format_RGB32)
-    image.setDevicePixelRatio(2)
-    raw = OCRResult(QRect(4, 2, 40, 10), joined.text, .99, chars=joined.chars)
-    token = tokens_from_results((raw,), image)[0]
-    assert token.chars == joined.chars
-    shifted = _shift(token, 8, 4)
-    assert shifted.chars[0] == ("0", 2, 10)
-
-    low = TableReview((replace(joined, score=.5),), grid).document
-    assert all("切开" in _cell_tip(cell) and "置信度" in _cell_tip(cell) for cell in low.cells[0])
-    review = TableReview((joined,), grid)
-    review.confirm(0, 0)
-    review.set_grid(GridSpec((0, 30), (0, 69, 100)))
-    assert review.document.rows == (("0001 某单", "位"),)
-    assert review.document.pending_count == 2
-    documents = [review.document, low]
-    review.set_grid(GridSpec((0, 30), (0, 100)))
-    assert review.document.rows == (("0001 某单位",),)
-    assert review.document.pending_count == 1
-    documents.append(review.document)
-    confirmed = TableReview((joined,), grid)
-    confirmed.confirm(0, 0)
-    confirmed.set_grid(grid)
-    confirmed.edit(0, 0, "改")
-    confirmed.edit(0, 0, "0001")
-    assert confirmed.document.cell(0, 0).status == PENDING
-    with TemporaryDirectory() as folder:
-        for index, document in enumerate(documents):
-            dialog = TableDialog(image)
-            active = TableReview((), document.grid)
-            active.document = document
-            dialog._state.tables = [_TableState(review=active)]
-            with patch("table.dialog.show_toast") as toast:
-                dialog._copy()
-                mime = app.clipboard().mimeData()
-                assert tuple(tuple(row) for row in csv.reader(StringIO(mime.text()), delimiter="\t")) == document.rows
-                assert mime.html() == export.to_html(document)
-                assert "待复核" in toast.call_args.args[0]
-            dialog.close()
-            app.processEvents()
-            path = str(Path(folder) / f"split-{index}.xlsx")
-            export.save(document, path)
-            with zipfile.ZipFile(path) as zipped:
-                ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-                strings = ["".join(node.itertext()) for node in ET.fromstring(zipped.read("xl/sharedStrings.xml"))]
-                sheet = ET.fromstring(zipped.read("xl/worksheets/sheet1.xml"))
-                values = [strings[int(cell.find("s:v", ns).text)] for cell in sheet.findall(".//s:c", ns)]
-                assert values == list(document.rows[0]), values
-                assert all(cell.get("t") == "s" and cell.find("s:f", ns) is None for cell in sheet.findall(".//s:c", ns))
-                comments = ET.fromstring(zipped.read("xl/comments1.xml"))
-                assert len(comments.findall(".//s:comment", ns)) == document.pending_count
-                assert "切开" in "".join(comments.itertext())
-                if index == 1:
-                    assert "置信度" in "".join(comments.itertext())
-    app.clipboard().clear()
-    print("PASS: 808 confirmed/edited regrid cases, malformed positions, DPR/crop, clipboard and XLSX evidence")
-
-
-def check_cell_line_join():
-    from table.model import GridSpec, Rect, Token
-    from table.review import TableReview, join_lines
-    # 格内换行：两边英文字母补空格，数字、中文不补；连字符保留。
-    cases = {("Total", "amount"): "Total amount", ("应收", "账款"): "应收账款", ("1,234", "567"): "1,234567",
-             ("Hello,", "world"): "Hello, world", ("co-", "operate"): "co-operate", ("净额", "Net"): "净额Net",
-             ("Ref", "2026"): "Ref2026"}
-    for lines, expected in cases.items():
-        assert join_lines(lines) == expected, (lines, join_lines(lines))
-    tokens = (Token("Net", 0.99, Rect(5, 5, 30, 15)), Token("amount", 0.99, Rect(5, 22, 40, 32)),
-              Token("应收", 0.99, Rect(60, 5, 80, 15)), Token("账款", 0.99, Rect(60, 22, 80, 32)))
-    review = TableReview(tokens, GridSpec((0, 40), (0, 50, 100)))
-    assert review.document.rows == (("Net amount", "应收账款"),), review.document.rows
-    # 人工改字里主动敲的换行保留。
-    review.edit(0, 0, "Net\namount")
-    assert review.document.rows[0][0] == "Net\namount"
-
-
-def check_correction_merges():
-    from table.model import CellMerge, GridSpec, Rect, Token
-    from table.review import TableReview
-    grid = GridSpec((0, 40), (0, 40, 80))
-    tokens = (Token("A", .99, Rect(5, 5, 25, 15)), Token("B", .99, Rect(45, 5, 65, 15)))
-    review = TableReview(tokens, grid)
-    review.edit(0, 0, "A corrected")
-    review.edit(0, 1, "B corrected")
-    review.set_grid(grid.with_merge(CellMerge(0, 0, 1, 2)))
-    assert review.document.rows == (("A corrected B corrected", ""),), review.document.rows
-    review.set_grid(grid)
-    assert review.document.rows == (("A corrected", "B corrected"),), review.document.rows
-    review.undo()
-    assert review.document.rows == (("A corrected B corrected", ""),)
-    review.redo()
-    assert review.document.rows == (("A corrected", "B corrected"),)
-    review.set_grid(grid.without_line("v", 1))
-    assert review.document.rows == (("A corrected B corrected",),)
-    review.set_grid(grid)
-    assert review.document.rows == (("A corrected", "B corrected"),)
-    review.edit(0, 1, "B")
-    review.set_grid(grid.with_merge(CellMerge(0, 0, 1, 2)))
-    assert review.document.rows == (("A corrected B", ""),), "合并不得丢掉未修改格的文字"
-    review.edit(0, 0, "whole replacement")
-    review.set_grid(grid)
-    assert "A corrected" not in str(review.document.rows), "整格重写后不得复活旧校正"
-    assert "whole replacement" in str(review.document.rows)
-    review = TableReview(tokens, grid)
-    review.edit(0, 0, "A corrected")
-    review.set_grid(grid.with_line("v", 18))
-    assert review.document.rows == (("", "A corrected", "B"),), "加线不得复活已被校正替代的原文"
-    review = TableReview((tokens[0], Token("B", .5, tokens[1].box)), grid)
-    review.edit(0, 0, "A corrected")
-    review.set_grid(grid.with_merge(CellMerge(0, 0, 1, 2)))
-    assert review.confirm(0, 0)
-    review.set_grid(grid)
-    assert review.document.rows == (("A corrected", "B"),), "确认合并格不得丢失组成文字的原位置"
-    assert not review.pending_cells(), "已确认文字拆分后不得重新待复核"
-    print("PASS correction merge/split/delete/undo/redo preserves text and positions")
 
 
 def check_content_crop():
@@ -565,12 +354,13 @@ def check_reanalysis_races(app):
     table.setCurrentCell(0, 0)
     table.editItem(table.currentItem())
     app.processEvents()
-    editor = app.focusWidget()
+    editor = table.focusWidget()
     assert isinstance(editor, QPlainTextEdit)
+    assert app.focusWidget() is dialog._result_view and dialog._result_view.scene().hasFocus()
     editor.setPlainText("user change in progress")
     dialog.apply_analysis((), (result(QRect(200, 100, 100, 40), "new"),))
     app.processEvents()
-    assert app.focusWidget() is editor and editor.toPlainText() == "user change in progress", "重算完成不得销毁输入框"
+    assert app.focusWidget() is dialog._result_view and table.focusWidget() is editor and editor.toPlainText() == "user change in progress", "重算完成不得销毁输入框"
     dialog._commit_editor()
     assert dialog._review.document.rows[0][0] == "user change in progress", dialog._review.document.rows
     assert dialog._tabs.count() == 2 and dialog._tabs.tabText(1) == "表2"
@@ -583,13 +373,14 @@ def check_reanalysis_races(app):
     table.setCurrentCell(0, 0)
     table.editItem(table.currentItem())
     app.processEvents()
-    editor = app.focusWidget()
+    editor = table.focusWidget()
     assert isinstance(editor, QPlainTextEdit)
+    assert app.focusWidget() is dialog._result_view and dialog._result_view.scene().hasFocus()
     editor.setPlainText("typing while it fails")
     with patch("table.dialog.show_message"):
         dialog.show_error("结构模型出错")
     app.processEvents()
-    assert app.focusWidget() is editor and editor.toPlainText() == "typing while it fails", "重算失败不得销毁输入框"
+    assert app.focusWidget() is dialog._result_view and table.focusWidget() is editor and editor.toPlainText() == "typing while it fails", "重算失败不得销毁输入框"
     assert dialog._state.current == 1 and "重新分析失败" in dialog._status.text()
     dialog._commit_editor()
     assert dialog._review.document.rows[0][0] == "typing while it fails", dialog._review.document.rows
@@ -608,7 +399,7 @@ def check_reanalysis_races(app):
     dialog._apply_regions([])
     dialog.show_page(2)
     assert [members for _name, _document, members in dialog._sheets()] == [[(0, 0)], [(2, 0)]]
-    assert "上一页暂无可接的表" in dialog._join.text()
+    assert "上一页暂无可接的表" in dialog._join.toolTip()
     assert "第 3 页勾了接上一页" in dialog._pending_note(dialog._sheets())
     # 上一页还在重算或识别失败时同样不接。
     dialog._states[1].tables = [dialog._states[0].tables[0].__class__(first)]
@@ -687,13 +478,22 @@ def check_ocr_reuse(app):
             annotation._ocr.adopt_document(document, pixmap)
             pin = PinWindow(pixmap, document=document)
             dialog = OCRResultDialog(document)
-            for entry in (lambda: annotation._on_action("table"), pin._recognize_table, dialog._open_table):
+            for entry in (lambda: annotation._on_action("table"), pin._recognize_table):
                 with patch("table.open_table") as opened:
                     entry()
                     passed_image, results = opened.call_args.args
                     passed_image = passed_image.toImage() if isinstance(passed_image, QPixmap) else passed_image
                     tokens = tokens_from_results(results, passed_image)
                     assert [token.text for token in tokens] == ["120O", "total"]
+                    assert opened.call_args.kwargs["text_document"] is document
+                    assert document.draft == "1200 total"
+            # OCR 复核入口现在复用同一工作台，切表格不得再创建窗口或把草稿当识别框。
+            with patch("table.controller._submit_next"):
+                dialog.set_mode("table")
+                assert dialog.mode == "table"
+                assert [record.text for record in dialog.pages[0].results] == ["120O", "total"]
+                dialog.set_mode("text")
+                assert dialog.text_pane._document is document and document.draft == "1200 total"
             pin._allow_close = True
             pin.close()
             dialog.close()
@@ -760,25 +560,28 @@ def check_review_navigation(app):
     assert (table.currentRow(), table.currentColumn()) == (0, 0)
     assert table.hasFocus() and dialog._canvas._selected == {(0, 0)}
     assert dialog._position.text() == "当前 A1" and "3" in dialog._pending.text()
-    QTest.keyClick(table, Qt.Key_F8)
+    QTest.keyClick(app.focusWidget(), Qt.Key_F8)
     assert (table.currentRow(), table.currentColumn()) == (1, 0)
-    QTest.keyClick(table, Qt.Key_Return, Qt.ControlModifier)
+    assert dialog._canvas._selected == {(1, 0)}
+    QTest.keyClick(app.focusWidget(), Qt.Key_Return, Qt.ControlModifier)
     assert (table.currentRow(), table.currentColumn()) == (1, 1)
+    assert dialog._canvas._selected == {(1, 1)}
     assert dialog._review.document.pending_count == 2
     table.editItem(table.currentItem())
     app.processEvents()
-    editor = app.focusWidget()
+    editor = table.focusWidget()
     assert isinstance(editor, QPlainTextEdit)
     editor.setPlainText("丁改")
-    QTest.keyClick(editor, Qt.Key_Return, Qt.ControlModifier)
+    QTest.keyClick(app.focusWidget(), Qt.Key_Return, Qt.ControlModifier)
     app.processEvents()
     assert dialog._review.document.rows[1][1] == "丁改"
     assert (table.currentRow(), table.currentColumn()) == (0, 0)
     assert table.hasFocus() and dialog._review.document.pending_count == 1
+    assert dialog._canvas._selected == {(0, 0)}
     # 合并格后的 Enter/Tab 导航直接到下一锚点，不落进被覆盖的格子。
     table.editItem(table.currentItem())
     app.processEvents()
-    editor = app.focusWidget()
+    editor = table.focusWidget()
     editor.setPlainText("甲改")
     QTest.keyClick(editor, Qt.Key_Return, Qt.AltModifier)
     QTest.keyClicks(editor, "next")
@@ -811,7 +614,7 @@ def check_review_navigation(app):
 
 def _write_pdf(path, pages):
     """每页把一张合成表格画进 A4，模拟扫描件 PDF。"""
-    from PySide6.QtCore import QMarginsF, QSizeF
+    from PySide6.QtCore import QMarginsF
     from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter
     writer = QPdfWriter(str(path))
     writer.setResolution(200)
@@ -1022,23 +825,29 @@ def check_document(app, mode):
 
 
 def main():
+    from tests import test_table_review as review
+
     app = QApplication.instance() or QApplication([])
     if sys.platform == "win32":
         # Windows offscreen 不自动枚举字体，否则合成表格只有方框，无法验证真实识别链路。
         for name in ("arial.ttf", "msyh.ttc"):
             QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / name))
-    if "--cross-column-only" in sys.argv:
-        check_cross_column_regrid(app)
-        check_correction_merges()
+    cross_column_only = "--cross-column-only" in sys.argv
+    if not cross_column_only:
+        check_model()
+        review.test_grid_edits()
+        review.test_review()
+        review.test_cell_line_join()
+        check_cross_column_split()
+    review.test_cross_column_regrid_preserves_text()
+    review.test_cross_column_character_positions()
+    review.test_cross_column_copy_and_export(app)
+    print("PASS: 808 confirmed/edited regrid cases, malformed positions, DPR/crop, clipboard and XLSX evidence")
+    review.test_correction_merges()
+    print("PASS correction merge/split/delete/undo/redo preserves text and positions")
+    if cross_column_only:
         app.aboutToQuit.emit()
         return
-    check_model()
-    check_grid_edits()
-    check_review()
-    check_cell_line_join()
-    check_cross_column_split()
-    check_cross_column_regrid(app)
-    check_correction_merges()
     check_selection_after_grid_change(app)
     check_ocr_reuse(app)
     check_xlsx_failure(app)
