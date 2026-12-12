@@ -66,14 +66,17 @@ def _handle(pipe, service, executor):
         service.release()
         _send(pipe, rid, "result")
         return
-    if kind != "translate" or not isinstance(payload, list) or len(payload) != 3:
-        raise TranslationError("翻译请求无效。")
     cancel = Event()
-    result = executor.submit(
-        service.translate, *payload, cancel,
-        on_delta=lambda text: _send(pipe, rid, "delta", text),
-        on_stage=lambda stage: _send(pipe, rid, "stage", stage),
-    )
+    if kind == "warmup":
+        result = executor.submit(service.warmup, cancel)
+    elif kind == "translate" and isinstance(payload, list) and len(payload) == 3:
+        result = executor.submit(
+            service.translate, *payload, cancel,
+            on_delta=lambda text: _send(pipe, rid, "delta", text),
+            on_stage=lambda stage: _send(pipe, rid, "stage", stage),
+        )
+    else:
+        raise TranslationError("翻译请求无效。")
     try:
         while not result.done():
             if pipe.poll(0.025):
@@ -224,6 +227,12 @@ class TranslationClient:
 
     def translate(self, text, source, target, cancel=None, *, on_delta=None, on_stage=None):
         prompt_for(text, source, target)
+        return self._request("translate", [text, source, target], cancel, on_delta, on_stage)
+
+    def warmup(self, cancel=None):
+        self._request("warmup", None, cancel)
+
+    def _request(self, action, payload, cancel, on_delta=None, on_stage=None):
         with self._session():
             def interrupted():
                 return self._stop.is_set() or cancel is not None and cancel.is_set()
@@ -233,17 +242,17 @@ class TranslationClient:
             if interrupted():
                 kind, value = "cancelled", ""
             else:
-                kind, value = self._exchange([text, source, target], interrupted, on_delta, on_stage)
+                kind, value = self._exchange(action, payload, interrupted, on_delta, on_stage)
         if kind == "cancelled" or cancel is not None and cancel.is_set():
             raise TranslationCancelled("已取消翻译。")
         if kind == "error":
             raise TranslationError(value)
         return value
 
-    def _exchange(self, payload, interrupted, on_delta, on_stage):
+    def _exchange(self, action, payload, interrupted, on_delta, on_stage):
         pipe = self._pipe
         rid = secrets.token_hex(16)
-        _send(pipe, rid, "translate", payload)
+        _send(pipe, rid, action, payload)
         cancelled = False
         deadline = monotonic() + 305
         while True:

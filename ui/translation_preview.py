@@ -5,7 +5,7 @@ from io import StringIO
 from threading import Event
 from time import monotonic
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
@@ -44,12 +44,17 @@ class _Session(QObject):
         self.idle.timeout.connect(self.client.shutdown)
         app.aboutToQuit.connect(self.shutdown)
 
+    def warmup(self, ocr_busy):
+        if not self.active:
+            _Warmup(ocr_busy).start()
+
     def submit(self, task):
-        if self.active and not self.active.cancel.is_set():
-            if not isinstance(self.active, _Translate):
+        if self.active:
+            if self.active.action:
                 task.finished.emit("正在管理离线包，请稍后重试。", False)
                 return
-            if isinstance(task, _Translate):
+            if (isinstance(self.active, _Translate) and isinstance(task, _Translate)
+                    and not self.active.cancel.is_set()):
                 task.finished.emit("另一窗口正在翻译，请先取消或稍后重试。", False)
                 return
             self.active.cancel.set()
@@ -57,10 +62,11 @@ class _Session(QObject):
         self.active = task
         task.setParent(self)
         task.finished.connect(self._finished)
-        if not isinstance(task, _Translate):
+        if task.action:
             self.package_action = task.action
             task.progress.connect(self._package_progress)
-            self._package_progress("正在准备导入…" if task.action == "import" else "正在释放翻译内存…")
+            messages = {"import": "正在准备导入…", "download": "正在连接下载源…", "discard": "正在清除下载缓存…"}
+            self._package_progress(messages.get(task.action, "正在释放翻译内存…"))
         self.pool.start(task.execute)
 
     @Slot(str)
@@ -75,7 +81,7 @@ class _Session(QObject):
         if task is self.active:
             self.active = None
             self.idle.start()
-            if not isinstance(task, _Translate):
+            if task.action:
                 self.package_message = message
                 self.package_success = success
                 self.packageChanged.emit()
@@ -91,6 +97,7 @@ class _Session(QObject):
 
 
 class TranslationTask(QObject):
+    action = ""
     progress = Signal(str)
     finished = Signal(str, bool)
 
@@ -116,6 +123,22 @@ class TranslationTask(QObject):
             self.finished.emit(str(exc), False)
         else:
             self.finished.emit(message, True)
+
+
+class _Warmup(TranslationTask):
+    def __init__(self, ocr_busy):
+        super().__init__()
+        self.ocr_busy = ocr_busy
+
+    def run(self):
+        thread = QThread.currentThread()
+        thread.setPriority(QThread.LowPriority)
+        try:
+            if not self.ocr_busy() and not self.cancel.is_set():
+                self.client.warmup(self.cancel)
+        finally:
+            thread.setPriority(QThread.NormalPriority)
+        return ""
 
 
 class _Translate(TranslationTask):
@@ -345,7 +368,7 @@ class TranslationPreview(BaseDialog):
         if not self.isVisible():
             return
         session = self._session
-        if session.package_action == "import":
+        if session.package_action in {"import", "download"}:
             if session.package_success is True:
                 self._start()
             else:
@@ -384,16 +407,16 @@ class TranslationPreview(BaseDialog):
         else:
             self.output.clear()
         session = self._session
-        if session.package_action == "import" and session.package_success is None:
+        if session.package_action in {"import", "download"} and session.package_success is None:
             self.settings.show()
             self._state(session.package_message)
             return
         installed, error = translation_installed()
         self.settings.setVisible(not installed)
-        if not installed and session.package_action == "import" and session.package_success is False:
+        if not installed and session.package_action in {"import", "download"} and session.package_success is False:
             error = session.package_message
         if not installed:
-            self._state(error or "未安装离线翻译扩展包，请在设置中导入本地 ZIP。", bool(error))
+            self._state(error or "未安装离线翻译扩展包，请在设置中下载或导入本地 ZIP。", bool(error))
             return
         self.task = _Translate(self.texts, self.direction.currentData(), bool(self.cells))
         self.task.updated.connect(self._update)

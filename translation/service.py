@@ -111,6 +111,12 @@ class TranslationService:
         Thread(target=self._monitor, args=(server,), daemon=True).start()
 
     def translate(self, text, source, target, cancel=None, *, on_delta=None, on_stage=None):
+        return self._run(cancel, (text, source, target), on_delta, on_stage)
+
+    def warmup(self, cancel=None):
+        self._run(cancel)
+
+    def _run(self, cancel, translation=None, on_delta=None, on_stage=None):
         request = _Request(cancel, self.timeout)
         with self._state:
             if self._active:
@@ -120,12 +126,16 @@ class TranslationService:
         generating = False
         try:
             request.check()
-            prompt = prompt_for(text, source, target)
+            if translation:
+                text, source, target = translation
+                prompt = prompt_for(text, source, target)
             if self._server and self._server.process.poll() is not None:
                 self._drop()
             if not self._server:
                 self._start(request, on_stage)
             request.check()
+            if not translation:
+                return
             on_stage("translating")
             request.check()
             request.stage = "首字"

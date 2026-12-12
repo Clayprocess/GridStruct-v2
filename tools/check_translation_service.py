@@ -347,6 +347,11 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(host._receive(client._pipe), ["", "hello", "test"])
                 clients.append(client)
             a, b = clients
+            with patch("translation.server.Server.stream", side_effect=AssertionError("预热不能推理")):
+                a.warmup()
+                b.warmup()
+            self.assertEqual(self.verify.call_count, 1)
+            self.assertIsNone(self.service._server.process.poll())
             cancel, first = Event(), Event()
             with ThreadPoolExecutor(1) as pool:
                 result = pool.submit(a.translate, "stall", "en", "zh", cancel,

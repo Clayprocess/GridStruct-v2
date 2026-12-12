@@ -1,6 +1,6 @@
 """独立离线包。仅在应用请求默认目录时加载设置，离线构包与校验无需 Qt。"""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -335,7 +335,7 @@ def _extract(stream, stage, cancel):
         raise TranslationError(f"离线 ZIP 已损坏：{exc}") from exc
 
 
-def install_package(source, data_dir=None, cancel=None, *, on_stage=None):
+def install_package(source, data_dir=None, cancel=None, *, on_stage=None, _lease=None):
     """只读本地 ZIP。新装或修复返回 True，已完整安装返回 False。"""
     source = Path(source)
     try:
@@ -345,7 +345,9 @@ def install_package(source, data_dir=None, cancel=None, *, on_stage=None):
     except OSError as exc:
         raise TranslationError(f"无法读取选中的离线 ZIP：{exc}") from exc
     try:
-        with stream, _locked(data_dir, exclusive=True, source=source, cancel=cancel) as paths:
+        # 下载从写入首字节到发布一直占用同一把排他锁。
+        lease = nullcontext(_lease) if _lease else _locked(data_dir, exclusive=True, source=source, cancel=cancel)
+        with stream, lease as paths:
             dest, stage, backup = paths
             if on_stage:
                 on_stage("正在校验离线 ZIP…")
