@@ -248,6 +248,10 @@ QCheckBox::indicator:checked {{
     border-color: {t['primary']};
     image: url({_icon_url("check", t["primary_foreground"], stroke=3)});
 }}
+QCheckBox::indicator:focus, QCheckBox::indicator:checked:focus {{
+    width: 14px; height: 14px;
+    border: 2px solid {t['table_focus']};
+}}
 QCheckBox::indicator:disabled {{
     border-color: {t['border']};
     background: {t['muted']};
@@ -361,20 +365,24 @@ QMenu {{
     color: {t['popover_foreground']};
     border: 1px solid {t['border']};
     border-radius: {T.RADIUS_LG}px;
-    padding: 4px;
+    padding: {T.SPACE_1}px;
 }}
 QMenu::item {{
     border-radius: {T.RADIUS_SM}px;
-    padding: 6px 24px 6px 12px;
+    min-height: {T.SPACE_4}px;
+    padding: {T.SPACE_2}px {T.SPACE_4 + T.SPACE_2}px {T.SPACE_2}px {T.SPACE_3}px;
 }}
-QMenu::item:selected {{
-    background-color: {t['accent']};
-    color: {t['accent_foreground']};
+QMenu::item:disabled {{
+    color: {t['muted_foreground']};
+}}
+QMenu::item:selected:enabled {{
+    background-color: {t['table_selection']};
+    color: {t['table_selected_foreground']};
 }}
 QMenu::separator {{
     height: 1px;
     background: {t['border']};
-    margin: 4px 8px;
+    margin: {T.SPACE_1}px {T.SPACE_2}px;
 }}
 
 /* ===== Tooltip ===== */
@@ -726,6 +734,7 @@ QListWidget#SettingsNav {{
 }}
 QListWidget#SettingsNav::item {{
     min-height: {T.SETTINGS_NAV_ITEM}px;
+    border: 2px solid transparent;
     padding: 0 {T.SPACE_2}px;
     margin-bottom: {T.SPACE_1}px;
     border-radius: {r}px;
@@ -737,6 +746,12 @@ QListWidget#SettingsNav::item:hover {{
 QListWidget#SettingsNav::item:selected {{
     background: {t['primary']};
     color: {t['primary_foreground']};
+}}
+QListWidget#SettingsNav[keyboardFocus="true"]::item:selected:focus {{
+    border-color: {t['table_focus']};
+}}
+QWidget#SettingsBody QPushButton:focus, QDialog#MessageDialog QPushButton:focus {{
+    border-color: {t['table_focus']};
 }}
 QWidget#SettingsBody, QScrollArea#SettingsScroll, QWidget#SettingsPage {{
     background: {t['settings_surface']};

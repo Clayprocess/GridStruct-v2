@@ -8,12 +8,12 @@ from styles import tokens as T
 
 def show_toast(text, action=None):
     """action 为 (按钮文字, 回调)：带按钮的提示要能点击，停留也更久。"""
-    flags = Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+    flags = Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
     if action is None:
         flags |= Qt.ToolTip | Qt.WindowTransparentForInput
     else:
         # ToolTip 类型窗口在 Windows 上点击即被系统收起，可点的提示改用置顶 Tool 窗口。
-        flags |= Qt.Tool | Qt.WindowStaysOnTopHint
+        flags |= Qt.Tool
     toast = QWidget(None, flags)
     # 顶层窗口透明，圆角深底交给子控件 QFrame#Toast 的 QSS 画：顶层自己的 QSS 底色在透明窗口上不绘制。
     toast.setAttribute(Qt.WA_TranslucentBackground)
@@ -32,6 +32,7 @@ def show_toast(text, action=None):
         label, callback = action
         button = QPushButton(label)
         button.setObjectName("ToastAction")
+        button.setFocusPolicy(Qt.NoFocus)
         button.setCursor(Qt.PointingHandCursor)
         button.clicked.connect(callback)
         button.clicked.connect(toast.close)
@@ -41,5 +42,6 @@ def show_toast(text, action=None):
     area = QGuiApplication.screenAt(QCursor.pos()).availableGeometry()
     toast.move(area.center().x() - toast.width() // 2, area.bottom() - toast.height() - 48)
     toast.show()
-    QTimer.singleShot(T.TOAST_MS if action is None else T.TOAST_ACTION_MS, toast.close)
+    # 无父窗口，闭包持有提示直到超时；点击提前销毁时，Qt 按上下文取消回调。
+    QTimer.singleShot(T.TOAST_MS if action is None else T.TOAST_ACTION_MS, toast, lambda: toast.close())
     return toast

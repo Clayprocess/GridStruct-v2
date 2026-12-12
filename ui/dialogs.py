@@ -3,8 +3,8 @@
 
 import sys
 
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox
-from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
+from PySide6.QtCore import QRect, Qt
 from styles import tokens as T
 from .motion import animation
 
@@ -23,6 +23,9 @@ class BaseDialog(QDialog):
         if event.spontaneous():
             return
         self._fade.stop()
+        if not self._fade.duration():
+            self.setWindowOpacity(1)
+            return
         self.setWindowOpacity(0)
         self._fade.setStartValue(0.0)
         self._fade.setEndValue(1.0)
@@ -31,32 +34,61 @@ class BaseDialog(QDialog):
 
 class MessageDialog(BaseDialog):
     def __init__(self, parent, title, text, *, confirm_text="确定",
-                 cancel_text=None, checkbox_text=None):
+                 cancel_text=None, checkbox_text=None, destructive=False):
         super().__init__(parent)
+        self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
         self.setMinimumWidth(360)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.SPACE_4, T.SPACE_4, T.SPACE_4, T.SPACE_4)
         layout.setSpacing(T.SPACE_3)
-        message = QLabel(text)
-        message.setWordWrap(True)
-        message.setMaximumWidth(480)
-        layout.addWidget(message)
+        width = 480
+        self.ensurePolished()
+        metrics = self.fontMetrics()
+        bounds = metrics.boundingRect(QRect(0, 0, width, 0), Qt.TextWordWrap, text)
+        if bounds.height() > metrics.lineSpacing() * 6 or bounds.width() > width:
+            # 多文件错误与无空格的长路径允许逐字折行、滚动和复制，操作始终留在底部。
+            details = QPlainTextEdit(self)
+            details.setAccessibleName(title)
+            details.setReadOnly(True)
+            details.setTabChangesFocus(True)
+            details.setPlainText(text)
+            details.ensurePolished()
+            margins = details.contentsMargins()
+            # QPlainTextEdit 的文档高度以行计，用普通文档按相同折行规则测算像素高度。
+            measure = details.document().clone()
+            measure.setTextWidth(width - margins.left() - margins.right() - details.verticalScrollBar().sizeHint().width())
+            limit = metrics.lineSpacing() * 10 + 2 * measure.documentMargin()
+            height = int(min(measure.size().height(), limit))
+            details.setFixedSize(width, height + margins.top() + margins.bottom() + T.SPACE_1)
+            layout.addWidget(details)
+        else:
+            message = QLabel(text)
+            message.setTextFormat(Qt.PlainText)
+            message.setWordWrap(True)
+            message.setMaximumWidth(width)
+            layout.addWidget(message)
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)
         actions = QHBoxLayout()
         actions.addStretch()
+        if destructive and not cancel_text:
+            cancel_text = "取消"
         if cancel_text:
             cancel = QPushButton(cancel_text)
             cancel.setProperty("class", "outline")
             cancel.clicked.connect(self.reject)
             actions.addWidget(cancel)
         confirm = QPushButton(confirm_text)
-        confirm.setProperty("class", "primary")
+        confirm.setProperty("class", "destructive" if destructive else "primary")
         confirm.clicked.connect(self.accept)
         actions.addWidget(confirm)
         layout.addLayout(actions)
+        # 按钮加入对话框后再指定焦点，否则勾选项或详情框会先拿到焦点。
+        default = cancel if cancel_text else confirm
+        default.setDefault(True)
+        default.setFocus()
 
 
 def show_message(parent, title, text):
@@ -66,8 +98,9 @@ def show_message(parent, title, text):
     return result
 
 
-def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消"):
-    dialog = MessageDialog(parent, title, text, confirm_text=confirm_text, cancel_text=cancel_text)
+def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消", destructive=False):
+    dialog = MessageDialog(parent, title, text, confirm_text=confirm_text, cancel_text=cancel_text,
+                           destructive=destructive)
     accepted = dialog.exec() == QDialog.Accepted
     dialog.deleteLater()
     return accepted

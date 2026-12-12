@@ -15,7 +15,7 @@ import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QKeyEvent, QMouseEvent, QPainter, QPixmap, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from annotate import AnnotationCanvas
 from annotate.items import SerialMarkItem, TextMarkItem
@@ -316,12 +316,82 @@ def cancelled_settings():
     with TemporaryDirectory() as folder:
         s = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         s.setValue("theme", "light")
-        with patch("settings.dialog.get_settings", return_value=s):
+        s.sync()
+        apply_theme(app, "light")
+        with patch("settings.dialog.get_settings", return_value=s), patch("settings.dialog._write_autostart") as write:
             dialog = SettingsDialog()
+            dialog.resize(640, 440)
+            dialog.show()
+            flush()
+            nav = dialog._nav
+            assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
+            assert nav.hasFocus()
+            QTest.keyClick(nav, Qt.Key_Tab)
+            assert dialog._theme.hasFocus()
             dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-            dialog.reject()
+            assert app.property("theme_mode") == "dark" and s.value("theme") == "light"
+            QTest.keyClick(dialog._theme, Qt.Key_Backtab)
+            assert nav.hasFocus() and nav.property("keyboardFocus")
+            for row in range(1, 6):
+                QTest.keyClick(nav, Qt.Key_Down)
+                flush()
+                assert nav.hasFocus() and dialog._pages.currentIndex() == row
+            QTest.keyClick(nav, Qt.Key_Up)
+            QTest.keyClick(nav, Qt.Key_Tab)
+            edit = dialog._hotkeys["screenshot"]
+            assert edit.hasFocus()
+            QTest.keyClick(edit, Qt.Key_Escape)
+            flush()
+            assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
             assert s.value("theme") == "light", "cancel persisted theme"
+            assert app.property("theme_mode") == "light" and s.allKeys() == ["theme"]
+            write.assert_not_called()
             dialog.deleteLater()
+
+            dialog = SettingsDialog()
+            dialog.show()
+            flush()
+            assert [b.text() for b in dialog.findChildren(QPushButton) if b.isDefault()] == ["保存设置"]
+            QTest.keyClick(dialog._nav, Qt.Key_Return)
+            assert dialog.result() == QDialog.Accepted and s.contains("image_format")
+            dialog.deleteLater()
+
+
+def message_dialogs():
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPlainTextEdit
+    from ui import ask_confirmation, MessageDialog
+
+    with patch("ui.motion.motion_enabled", return_value=False):
+        dialog = MessageDialog(None, "退出截图", "未保存的标注将丢失。", checkbox_text="不再提醒",
+                               confirm_text="丢弃标注", destructive=True)
+        dialog.show()
+        flush()
+        assert dialog.windowOpacity() == 1 and dialog.windowFlags() & Qt.WindowStaysOnTopHint
+        assert dialog.findChild(QPlainTextEdit) is None
+        buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+        assert buttons["丢弃标注"].property("class") == "destructive"
+        assert buttons["取消"].isDefault() and buttons["取消"].hasFocus()
+        QTest.keyClick(app.focusWidget(), Qt.Key_Return)
+        assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
+        dialog.deleteLater()
+
+    QTimer.singleShot(0, lambda: QTest.keyClick(app.activeModalWidget(), Qt.Key_Enter))
+    assert not ask_confirmation(None, "确认操作", "未保存的标注将丢失。", confirm_text="丢弃", destructive=True)
+    failures = "\n".join(f"{'folder/' * 20}{i}.pdf 无法读取" for i in range(60))
+    dialog = MessageDialog(None, "部分文件已跳过", failures)
+    dialog.show()
+    for mode in ("dark", "light"):
+        apply_theme(app, mode)
+        flush()
+        details = dialog.findChild(QPlainTextEdit)
+        assert dialog.height() < 440 and dialog.width() <= 640 and details.isReadOnly()
+        assert details.toPlainText() == failures and details.verticalScrollBar().maximum() > 0
+        assert not details.horizontalScrollBar().maximum()
+        details.verticalScrollBar().setValue(details.verticalScrollBar().maximum())
+        assert dialog.findChild(QPushButton).isVisible()
+    dialog.close()
+    dialog.deleteLater()
 
 
 def real_ocr():
@@ -904,6 +974,12 @@ def saved_settings():
             assert app.clipboard().text() == "preserve", "save replaced clipboard"
             assert re.search(r"GridStruct-V2_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.jpg$", choose.call_args.args[2])
             assert not QImage(destination).isNull()
+            action = next(button for button in app.allWidgets()
+                          if isinstance(button, QPushButton) and button.text() == "复制路径" and button.isVisible())
+            assert action.window().windowFlags() & Qt.WindowDoesNotAcceptFocus
+            assert action.window().testAttribute(Qt.WA_ShowWithoutActivating)
+            action.click()
+            assert app.clipboard().text() == destination
         w.close()
         w.deleteLater()
 
@@ -1300,7 +1376,7 @@ def render_windows():
 if __name__ == "__main__":
     checks = [toolbar_group_shortcuts, eraser_removes_marks, high_dpi_canvas, ocr_pixels, offline_models, empty_polyline,
               text_undo, serial_undo, remove_undo_order, fresh_mark_color, text_live_style, square_edge, pin_missing_fields,
-              pin_geometry, longshot_pixels, cancelled_settings,
+              pin_geometry, longshot_pixels, cancelled_settings, message_dialogs,
               real_ocr, all_tools, empty_shapes, scroll_sampling, screenshot_lifecycle, frozen_overlay_escape, pin_lifecycle, save_failure,
               longshot_lifecycle, toolbar_stability, exit_confirmation, hotkey_settings, capture_settings_defaults, saved_settings, canvas_mouse_events, capture_loupe_leave, toolbar_keyboard_redo, drawing_interaction, ocr_copy_text, ocr_selection_paint, ocr_confirm_selection, render_windows]
     failures = []

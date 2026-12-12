@@ -10,13 +10,13 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 
 class _UnwritableSettings(QSettings):
@@ -79,12 +79,71 @@ def check_restore_writes_original():
     assert calls == [("PixShot", stable, 2), ("PixShot", None)], calls
 
 
+def check_tray(app, folder):
+    from main import _bind_hotkeys
+    from settings import SettingsDialog
+    from tray import create_tray
+
+    settings = _UnwritableSettings(str(Path(folder) / "hotkeys.ini"), QSettings.IniFormat)
+    settings.setValue("hotkey/document", "F2")
+    callbacks = {key: Mock() for key in (
+        "screenshot", "document", "pin", "restore_pin_input", "settings", "update", "about", "exit")}
+    tray = create_tray(app, callbacks)
+    actions = tray.contextMenu().actions()
+    assert [a.text() if not a.isSeparator() else "|" for a in actions] == [
+        "截图", "识别文档…", "|", "从剪贴板贴图 / 文字", "恢复所有贴图鼠标操作", "|",
+        "设置", "检查更新", "关于", "|", "退出"]
+    tray.activated.emit(QSystemTrayIcon.Trigger)
+    callbacks["screenshot"].assert_called_once_with()
+    actions[4].trigger()
+    callbacks["restore_pin_input"].assert_called_once_with()
+
+    hotkey = Mock()
+    hotkey.register.side_effect = [1, None]
+    apply, intro = _bind_hotkeys(hotkey, callbacks, settings, tray)
+    shot, doc = actions[:2]
+    assert intro == "Ctrl+1" and shot.text() == "截图\tCtrl+1" and doc.text() == "识别文档…"
+    assert shot.shortcut().isEmpty() and doc.shortcut().isEmpty()
+    # 第二项冲突，第一项的临时注册也要释放，菜单不出现未生效的键。
+    hotkey.register.side_effect = [2, None, 3]
+    assert apply({"screenshot": "F3", "document": "F2"})
+    hotkey.release.assert_called_once_with(2)
+    assert shot.text() == "截图\tCtrl+1" and doc.text() == "识别文档…"
+    assert apply({"screenshot": "Ctrl+1", "document": "F2"}) is None
+    assert doc.text() == "识别文档…\tF2"
+    assert apply({"screenshot": "Ctrl+1", "document": "F2"}) is None
+    assert hotkey.register.call_count == 5
+
+    # 配置写失败时按实际恢复结果更新菜单，并保留两种恢复错误。
+    with patch("settings.dialog.get_settings", return_value=settings), \
+            patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None), \
+            patch("settings.dialog._write_autostart"), \
+            patch("settings.dialog._restore_autostart", side_effect=OSError("拒绝访问")), \
+            patch("settings.dialog.show_message") as warning:
+        dialog = SettingsDialog(apply_hotkeys=apply)
+        hotkey.register.side_effect = [4, 5]
+        dialog._hotkeys["screenshot"].setKeySequence("F4")
+        dialog._save()
+        assert shot.text() == "截图\tCtrl+1"
+        hotkey.register.side_effect = [6, None]
+        dialog._hotkeys["screenshot"].setKeySequence("F5")
+        dialog._save()
+        assert shot.text() == "截图\tF5"
+        assert all(word in warning.call_args.args[2] for word in ("不可写", "快捷键恢复失败", "开机自启未能恢复"))
+        assert apply({"screenshot": "F5", "document": ""}) is None
+        assert doc.text() == "识别文档…"
+        dialog.deleteLater()
+    tray.deleteLater()
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     from styles import apply_theme
     apply_theme(app, "light")
     check_restore_writes_original()
     with TemporaryDirectory() as folder:
+        check_tray(app, folder)
         check_sync_failure(folder, None, True)
         # 自启原本指向另一个目录的版本，在这里关掉：回滚要写回那条原命令，不能换成当前程序的路径。
         check_sync_failure(folder, (r'"C:\Apps\GridStruct-stable\GridStruct.exe"', 2), False)
