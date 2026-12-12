@@ -48,6 +48,8 @@ jobs:
         run: python tools/check_translation_package.py
       - name: 翻译启动隔离与主便携包检查
         run: python tools/check_translation_model_entry.py
+      - name: 常驻翻译、流式响应与进程监护
+        run: python tools/check_translation_service.py
       - name: 识别窗口与离线 OCR
         run: python tools/check_ocr_windows.py
       - name: 截图 OCR 状态与编辑

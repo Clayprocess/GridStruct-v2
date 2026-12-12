@@ -94,7 +94,7 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 | `recognition.py` | 组合文字文档和统一工作台 | `OCRResultDialog` 兼容旧调用，仍从 `ocr` 公开导出 |
 | `table/` | 表格网格分析、网格编辑与校对窗口（含识别文档的多页）、表格导出 | `open_table`、`open_document`、`open_text_workbench`、`TableDialog`；文字框来自 `ocr` 的 `OCREngine`/`OCRResult`，网格与文档是纯数据（`table/model.py`） |
 | `export/` | 截图图片保存 | `save_image`；当前支持 PNG/JPG；表格的 xlsx/CSV 导出在 `table/` |
-| `translation/` | 独立离线扩展包，尚未接入界面或推理 | `install_package(zip_path)` 默认安装至 `user-data/translation/<package_id>`，`is_installed` 仅查存在，`verify_install` 全量诊断，`use_install` 校验并持锁至服务退出，`uninstall_package` 卸载 |
+| `translation/` | 离线扩展包与常驻中英翻译，尚未接入界面 | `install_package(zip_path)` 默认安装至 `user-data/translation/<package_id>`，`is_installed` 仅查存在，`verify_install` 全量诊断，`use_install` 校验并持锁至服务退出，`uninstall_package` 卸载，`TranslationClient` 通过 `run_host()` 共享推理，增量仅预览，空闲 5 分钟释放 |
 | `settings/` | 设置窗口、便携 INI 和数据目录 | `SettingsDialog`、`get_settings`、`data_directory` |
 | `tray/` | 托盘入口和 Windows 全局热键 | `create_tray`、`GlobalHotkey` |
 | `styles/` | 设计 tokens 与主题 | `tokens`、`apply_theme`；视觉值只定义在 `styles/tokens.py`，QSS 只写在 `styles/theme.py` |

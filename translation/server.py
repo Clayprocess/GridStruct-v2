@@ -1,0 +1,164 @@
+"""固定 b12927 的本机 HTTP 边界。每次启动独立密钥、端口和模型别名。"""
+
+from contextlib import contextmanager
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+import time
+
+from .package import TranslationError
+
+_LOOPBACK = "127.0.0.1"
+
+
+def _command(metadata, port, key_file, alias):
+    return [
+        str(metadata.executable), "-m", str(metadata.model),
+        "--offline", "--host", _LOOPBACK, "--port", str(port), "-np", "1",
+        "--no-webui", "--no-slots", "--no-cache-prompt", "--cache-ram", "0",
+        "--log-disable", "--metrics", "--api-key-file", str(key_file), "--alias", alias,
+        "--override-kv", f"tokenizer.ggml.eos_token_id=int:{metadata.eos_token_id}",
+        "--device", "none", "--no-op-offload", "--no-kv-offload", "--fit", "off",
+        "-ngl", "0", "--no-context-shift", "-c", "8192", "-n", "4096", "-t", "4",
+    ]
+
+
+def _launch(command, directory, resources):
+    if os.name == "nt":
+        from .windows import launch
+        return launch(command, directory, resources)
+    # 非 Windows 仅供合成子进程回归。
+    return subprocess.Popen(command, cwd=directory, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=0.8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+class Server:
+    def __init__(self, metadata, resources):
+        with socket.socket() as sock:
+            sock.bind((_LOOPBACK, 0))
+            self.port = sock.getsockname()[1]
+        self.alias = secrets.token_hex(16)
+        key = secrets.token_urlsafe(32)
+        self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        folder = Path(resources.enter_context(tempfile.TemporaryDirectory()))
+        self.key_file = folder / "key"
+        if os.name == "nt":
+            from .windows import write_secret
+            write_secret(self.key_file, key)
+        else:
+            with os.fdopen(os.open(self.key_file, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w") as f:
+                f.write(key)
+        command = _command(metadata, self.port, self.key_file, self.alias)
+        self.process = _launch(command, metadata.executable.parent, resources)
+        resources.callback(_stop, self.process)
+
+    @contextmanager
+    def _connect(self, request, timeout):
+        # http.client 不处理代理或重定向。禁止验明身份后透明重连。
+        conn = HTTPConnection(_LOOPBACK, self.port, timeout=timeout)
+        conn.auto_open = False
+        try:
+            conn.connect()
+            if request:
+                request.connection = conn.sock
+                request.check()
+            if os.name == "nt":
+                from .windows import check_peer
+                check_peer(conn.sock, self.process.pid)
+            if self.process.poll() is not None:
+                raise TranslationError("本机翻译进程已退出。")
+            yield conn
+        finally:
+            if request:
+                request.connection = None
+            conn.close()
+
+    def _identified(self, conn):
+        conn.request("GET", "/props", headers=self.headers)
+        with conn.getresponse() as response:
+            if response.status == 503:
+                return False
+            if response.status != 200 or json.loads(response.read()).get("model_alias") != self.alias:
+                raise TranslationError("本机翻译进程身份不符。")
+            return True
+
+    def ready(self, request):
+        while self.process.poll() is None:
+            request.check()
+            try:
+                with self._connect(request, 2) as conn:
+                    if self._identified(conn):
+                        self.key_file.unlink()
+                        return
+            except ConnectionRefusedError:
+                # 模型加载前有一段尚未 bind 的时间。
+                pass
+            time.sleep(0.05)
+        raise TranslationError("翻译运行时启动失败，请检查本机兼容性。")
+
+    def stream(self, prompt, request):
+        data = json.dumps({
+            "prompt": prompt, "stream": True, "cache_prompt": False, "n_predict": 4096,
+            "temperature": 0.7, "top_p": 0.6, "top_k": 20, "min_p": 0,
+            "repeat_penalty": 1.05, "repeat_last_n": 8192, "seed": 42,
+        }).encode()
+        with self._connect(request, 300) as conn:
+            if not self._identified(conn):
+                raise TranslationError("本机翻译进程尚未就绪。")
+            request.check()
+            conn.request("POST", "/completion", data, self.headers)
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    raise TranslationError("本机翻译请求失败。")
+                for line in response:
+                    request.check()
+                    if not line.strip():
+                        continue
+                    if not line.startswith(b"data:") or not line.endswith(b"\n"):
+                        break
+                    event = json.loads(line[5:])
+                    if (not isinstance(event, dict) or type(event.get("stop")) is not bool
+                            or not isinstance(event.get("content"), str) or event.get("error")
+                            or event.get("truncated") or event.get("reasoning_content")):
+                        break
+                    if event["content"]:
+                        yield event["content"]
+                    if event["stop"]:
+                        if event.get("stop_type") == "eos" and event.get("truncated") is False:
+                            return
+                        break
+        raise TranslationError("译文截断或未完整生成，已禁止复制。")
+
+    def stopped(self):
+        # 禁用 slots，仅读取无原文的聚合计数。无法确认停止就回收实例。
+        end = time.monotonic() + 0.6
+        try:
+            while time.monotonic() < end:
+                with self._connect(None, 0.3) as conn:
+                    conn.request("GET", "/metrics", headers=self.headers)
+                    with conn.getresponse() as response:
+                        if response.status != 200:
+                            return False
+                        lines = response.read().splitlines()
+                        if (b"llamacpp:requests_processing 0" in lines
+                                and b"llamacpp:requests_deferred 0" in lines):
+                            return True
+                time.sleep(0.04)
+        except (OSError, HTTPException, TranslationError):
+            return False
+        return False

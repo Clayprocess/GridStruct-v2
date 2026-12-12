@@ -1,0 +1,218 @@
+"""双入口共享协议。两个 EXE 各持一个 TranslationClient，退出时 shutdown。
+主 EXE 在托盘单例之前处理 --translation-host，直接返回 run_host()。
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
+
+from .package import PACKAGE_ID, TranslationCancelled, TranslationError
+from .service import TranslationService, prompt_for
+
+if os.name == "nt":
+    from . import windows
+
+
+def _root():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
+
+
+def _endpoint():
+    if os.name != "nt":
+        raise TranslationError("共享离线翻译需要 Windows x64。")
+    scope = f"v1|{windows.logon_sid()}|{os.path.normcase(_root())}|{PACKAGE_ID}"
+    return "GridStruct-" + hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _host_command():
+    if getattr(sys, "frozen", False):
+        return [str(_root() / "GridStruct-V2.exe"), "--translation-host"]
+    return [sys.executable, str(_root() / "main.py"), "--translation-host"]
+
+
+def _send(pipe, request_id, kind, payload=""):
+    pipe.send_bytes(json.dumps([request_id, kind, payload], ensure_ascii=False).encode())
+
+
+def _receive(pipe):
+    # 不在 IPC 边界反序列化 pickle。
+    message = json.loads(pipe.recv_bytes(65536))
+    if (not isinstance(message, list) or len(message) != 3
+            or not isinstance(message[0], str) or not isinstance(message[1], str)):
+        raise TranslationError("翻译管道消息无效。")
+    return message
+
+
+def _serve(pipe, service):
+    with pipe, ThreadPoolExecutor(1) as executor:
+        cancel = Event()
+        try:
+            _send(pipe, "", "hello", _endpoint())
+            while True:
+                rid, kind, payload = _receive(pipe)
+                if kind == "cancel":
+                    continue  # 结果与取消交错，不能中断下一条。
+                if kind == "release":
+                    service.release()
+                    _send(pipe, rid, "result")
+                    continue
+                if kind != "translate" or not isinstance(payload, list) or len(payload) != 3:
+                    return
+                cancel.clear()
+                result = executor.submit(
+                    service.translate, *payload, cancel,
+                    on_delta=lambda text: _send(pipe, rid, "delta", text),
+                    on_stage=lambda stage: _send(pipe, rid, "stage", stage),
+                )
+                while not result.done():
+                    if pipe.poll(0.025):
+                        incoming, action, _ = _receive(pipe)
+                        if incoming == rid and action == "cancel":
+                            cancel.set()
+                try:
+                    text = result.result()
+                except TranslationCancelled as exc:
+                    _send(pipe, rid, "cancelled", str(exc))
+                except TranslationError as exc:
+                    _send(pipe, rid, "error", str(exc))
+                else:
+                    _send(pipe, rid, "result", text)
+        except (EOFError, OSError, ValueError, TranslationError):
+            cancel.set()  # 客户端崩溃、断开或协议错误，只终止这条连接的请求。
+
+
+def run_host():
+    """不探测安装；没有客户端接入时最多等待十秒，最后一个断开即回收。"""
+    name = _endpoint()
+    if getattr(sys, "frozen", False):
+        # 独立 host 不加载 Qt，移除 PyInstaller 给子进程继承的 DLL 目录。
+        windows.reset_dll_directory()
+    service = TranslationService(_root() / "user-data")
+    clients = set()
+    deadline = monotonic() + 10
+
+    def finished():
+        return (clients or monotonic() >= deadline) and not any(t.is_alive() for t in clients)
+
+    try:
+        for pipe in windows.accept_clients(name, finished):
+            clients = {t for t in clients if t.is_alive()}
+            thread = Thread(target=_serve, args=(pipe, service), daemon=True)
+            clients.add(thread)
+            thread.start()
+    finally:
+        service.shutdown()
+    return 0
+
+
+def _connect():
+    name = _endpoint()
+    pipe = windows.connect(name)
+    if pipe is None:
+        with windows.startup_lock(name):
+            pipe = windows.connect(name)
+            if pipe is None:
+                child = subprocess.Popen(_host_command(), creationflags=subprocess.CREATE_NO_WINDOW)
+                end = monotonic() + 8
+                while monotonic() < end:
+                    pipe = windows.connect(name)
+                    if pipe:
+                        break
+                    if child.poll() is not None:
+                        raise TranslationError("共享翻译服务启动失败。")
+                    sleep(0.05)
+                if pipe is None:
+                    raise TranslationError("共享翻译服务启动超时。")
+    if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
+        pipe.close()
+        raise TranslationError("共享翻译服务版本不匹配。")
+    return pipe
+
+
+class TranslationClient:
+    """在工作线程调用。shutdown 仅断开本客户端，release 显式回收共享模型。"""
+
+    def __init__(self):
+        self._pipe = None
+        self._lock = Lock()
+        self._stop = Event()
+
+    def _close(self):
+        if self._pipe:
+            self._pipe.close()
+            self._pipe = None
+
+    @contextmanager
+    def _session(self, *, stop=False):
+        if stop:
+            self._stop.set()
+        if not self._lock.acquire(blocking=stop):
+            raise TranslationError("翻译服务正忙，请稍后重试。")
+        complete = False
+        try:
+            self._stop.clear()
+            yield
+            complete = True
+        except (OSError, EOFError, ValueError) as exc:
+            raise TranslationError("共享翻译服务已断开，请重试。") from exc
+        finally:
+            if not complete:
+                self._close()
+            self._lock.release()
+
+    def shutdown(self):
+        with self._session(stop=True):
+            self._close()
+
+    def release(self):
+        with self._session(stop=True):
+            if self._pipe:
+                rid = secrets.token_hex(16)
+                _send(self._pipe, rid, "release")
+                if not self._pipe.poll(5) or _receive(self._pipe) != [rid, "result", ""]:
+                    raise TranslationError("未能确认翻译服务释放。")
+
+    def translate(self, text, source, target, cancel=None, *, on_delta=None, on_stage=None):
+        prompt_for(text, source, target)
+        with self._session():
+            if cancel is not None and cancel.is_set():
+                raise TranslationCancelled("已取消翻译。")
+            if not self._pipe:
+                self._pipe = _connect()
+            pipe = self._pipe
+            rid = secrets.token_hex(16)
+            _send(pipe, rid, "translate", [text, source, target])
+            cancelled = False
+            deadline = monotonic() + 305
+            while True:
+                if not cancelled and (self._stop.is_set() or cancel is not None and cancel.is_set()):
+                    cancelled = True
+                    _send(pipe, rid, "cancel")
+                    deadline = monotonic() + 4
+                if monotonic() >= deadline:
+                    raise TranslationError("共享翻译服务响应超时。")
+                if not pipe.poll(0.025):
+                    continue
+                incoming, kind, value = _receive(pipe)
+                if incoming != rid:
+                    continue
+                if kind in {"result", "cancelled", "error"}:
+                    break
+                callback = {"delta": on_delta, "stage": on_stage}.get(kind)
+                if callback and not cancelled:
+                    callback(value)
+        if cancelled or kind == "cancelled" or cancel is not None and cancel.is_set():
+            raise TranslationCancelled("已取消翻译。")
+        if kind == "error":
+            raise TranslationError(value)
+        return value
