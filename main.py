@@ -85,7 +85,9 @@ def main() -> int:
         open_document()
 
     def _open_settings():
-        SettingsDialog(apply_hotkeys=_apply_hotkeys).exec()
+        dialog = SettingsDialog(apply_hotkeys=_apply_hotkeys)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _exit():
         # 贴图标注、长截图结果标注不盖住任务栏，托盘可点：先按 Esc 的规则确认未保存的标注。

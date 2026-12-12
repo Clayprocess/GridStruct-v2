@@ -186,6 +186,7 @@ class TableDialog(BaseDialog):
         for index in range(self._schemes.count()):
             self._schemes.setItemIcon(index, icon)
         self._table.viewport().update()
+        self._result_view.viewport().update()
 
     def _build_table_pane(self):
         self._table_pane = QWidget()

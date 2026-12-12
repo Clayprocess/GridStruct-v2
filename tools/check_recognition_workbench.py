@@ -293,6 +293,10 @@ def check_text_first_pages_and_callbacks(app):
     assert dialog._page_input.text() == "2" and dialog.text_pane is None
     dialog.show_error("坏页", 1)
     assert "坏页" in dialog._wait_label.text() and dialog._table_pane is None
+    apply_theme(app, "dark")
+    flush(app)
+    assert dialog._mode == "dark" and dialog._table_pane is None
+    assert "坏页" in dialog._wait_label.text()
     dialog.set_mode("table")
     assert "坏页" in dialog._status.text() and dialog._progress.value() == 2
     assert dialog._page_tools.parent() is dialog._area
@@ -429,6 +433,11 @@ def check_live_theme(app):
                        for mark in editor.extraSelections()), mode
         # 读实际格子像素，避免只验证主题字段，漏掉代理仍在绘制旧颜色的情况。
         grid = dialog._table
+        cursor_color = QColor(colors["table_foreground"])
+        for header in (grid.horizontalHeader(), grid.verticalHeader()):
+            cursor = header.cursor().pixmap().toImage()
+            assert any(cursor.pixelColor(x, y) == cursor_color
+                       for y in range(cursor.height()) for x in range(cursor.width())), mode
         rect = grid.visualItemRect(grid.item(0, 1))
         image = grid.viewport().grab(rect).toImage()
         assert image.pixelColor(3, 3) == QColor(colors["table_pending"]), mode
@@ -454,6 +463,9 @@ def check_live_theme(app):
     assert get_settings().value("theme") == "light"
     preferences.deleteLater()
     close(app, dialog)
+    apply_theme(app, "dark")
+    flush(app)
+    assert app.property("theme_mode") == "dark"
 
 
 def check_legacy_and_render(app):

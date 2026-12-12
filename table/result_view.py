@@ -8,19 +8,19 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import ZoomBar
+from ui import ZoomBar, subscribe_theme
 
 _MIN_SCALE, _MAX_SCALE, _FIT_MAX, _STEP = 0.1, 8.0, 2.0, 1.25
 
 
-def _header_cursor(horizontal):
+def _header_cursor(horizontal, mode):
     # 小箭头只画透明细线，避免遮住列名或行号。
     image = QPixmap(32, 32)
     image.fill(Qt.transparent)
     image.setDevicePixelRatio(2)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing)
-    color = QColor(T.THEMES[QApplication.instance().property("theme_mode") or "light"]["foreground"])
+    color = QColor(T.THEMES[mode]["table_foreground"])
     painter.setPen(QPen(color, 1.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     points = [QPointF(8, 2), QPointF(8, 12), QPointF(4, 8), QPointF(8, 12), QPointF(12, 8)]
     if not horizontal:
@@ -44,11 +44,15 @@ class ResultTable(QTableWidget):
         self.setAutoScroll(False)
         self.horizontalHeader().setSectionsClickable(True)
         self.verticalHeader().setSectionsClickable(True)
-        self.horizontalHeader().setCursor(_header_cursor(True))
-        self.verticalHeader().setCursor(_header_cursor(False))
         self.horizontalHeader().setHighlightSections(True)
         self.verticalHeader().setHighlightSections(True)
         self.verticalHeader().setDefaultSectionSize(32)
+        subscribe_theme(self._refresh_cursors)
+
+    @Slot(str)
+    def _refresh_cursors(self, mode):
+        self.horizontalHeader().setCursor(_header_cursor(True, mode))
+        self.verticalHeader().setCursor(_header_cursor(False, mode))
 
 
 class _RoundedTable(QGraphicsProxyWidget):
