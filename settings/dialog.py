@@ -182,6 +182,11 @@ class SettingsDialog(BaseDialog):
 
         self._warmup = self._item("warmup")
         self._warmup.setChecked(translation_warmup_enabled(self._s))
+        self._selection_auto = self._item("selectionAuto")
+        self._selection_clipboard = self._item("selectionClipboard")
+        auto, clipboard = self.selection_options(self._s)
+        self._selection_auto.setChecked(auto)
+        self._selection_clipboard.setChecked(clipboard)
         self._download = self._item("download")
         self._import_zip = self._item("importZip")
         self._discard = self._item("discard")
@@ -207,6 +212,12 @@ class SettingsDialog(BaseDialog):
 
     def _item(self, name):
         return self._root.findChild(QQuickItem, name)
+
+    @staticmethod
+    def selection_options(settings):
+        # INI 的非空字符串可能被 Qt 转为真，涉及自动取词的开关只接受明确的 true。
+        return tuple(str(settings.value(key, False)).lower() == "true"
+                     for key in ("selection/auto", "selection/clipboard"))
 
     def _toggle(self, name, key, default):
         item = self._item(name)
@@ -384,18 +395,34 @@ class SettingsDialog(BaseDialog):
             values["translation/warmup"] = self._warmup.isChecked()
         if autostart:
             values["autostart"] = self._autostart.isChecked()
+        if self._apply_hotkeys is not None and sys.platform == "win32":
+            values["selection/auto"] = self._selection_auto.isChecked()
+            values["selection/clipboard"] = self._selection_clipboard.isChecked()
         before = {key: self._s.value(key) for key in values if self._s.contains(key)}
         for key, value in values.items():
             self._s.setValue(key, value)
         self._s.sync()
+        apply_selection = getattr(QApplication.instance(), "apply_selection", None)
+        problem = None
         if self._s.status() != QSettings.NoError:
-            # 没写进磁盘：内存里的配置、已注册的快捷键、注册表里的自启都回到打开设置前。
+            problem = "配置目录不可写，请将应用解压到有写入权限的目录。"
+        elif "selection/auto" in values and apply_selection:
+            problem = apply_selection(*self.selection_options(self._s))
+            if problem:
+                self._selection_auto.setChecked(not values["selection/auto"])
+                self._root.navigate(5)
+        if problem:
+            # 写入或监听失败都要回滚。监听失败时配置已写盘，恢复后还要再同步。
             for key in values:
                 if key in before:
                     self._s.setValue(key, before[key])
                 else:
                     self._s.remove(key)
-            message = "配置目录不可写，请将应用解压到有写入权限的目录。" + self._restore_hotkeys(restore_hotkeys)
+            if self._s.status() == QSettings.NoError:
+                self._s.sync()
+                if self._s.status() != QSettings.NoError:
+                    problem += "\n未能恢复配置文件，请检查目录写入权限。"
+            message = problem + self._restore_hotkeys(restore_hotkeys)
             if autostart:
                 try:
                     _restore_autostart(self._original_autostart)

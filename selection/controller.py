@@ -1,18 +1,36 @@
 """托盘划词入口。阻塞的第三方 UIA 调用由独立进程承载，主线程只轮询结果。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import get_context
+import os
 import sys
+from threading import Event
 from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Slot
+from PySide6.QtWidgets import QWidget
 
-from . import uia
-from .card import SelectionCard
+from ui import ask_confirmation, show_message
+
+from . import clipboard, uia
+from .badge import SelectionBadge
+from .card import SelectionCard, _anchor
+from .gesture import Monitor
 
 
 class SelectionController(QObject):
-    def __init__(self, app):
+    def __init__(self, app, available=lambda: True):
         super().__init__(app)
+        self.available = available
+        self.monitor = None
+        self.badge = None
+        self.points = None
+        self.clipboard = False
+        self.copy_window = None
+        self.copy_job = None
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.copy_timer = QTimer(self, interval=10)
+        self.copy_timer.timeout.connect(self._check_copy)
         self.card = None
         self.worker = None
         self.timer = QTimer(self, interval=10)
@@ -20,6 +38,39 @@ class SelectionController(QObject):
         self.reaper = QTimer(self, interval=10)
         self.reaper.timeout.connect(self._reap)
         app.aboutToQuit.connect(self.shutdown)
+
+    def configure(self, auto, fallback):
+        if (bool(self.monitor), self.clipboard) == (auto, fallback):
+            return
+        self.dismiss()
+        if auto and not self.monitor:
+            monitor = Monitor(self)
+            if monitor.start():
+                self.monitor = monitor
+            else:
+                monitor.deleteLater()
+                return "Windows 无法注册划词监听，自动圆标已关闭。请稍后重试。"
+        elif self.monitor and not auto:
+            if not self.monitor.stop():
+                return "Windows 无法注销划词监听，自动圆标仍开启。请重启托盘程序。"
+            self.monitor = None
+        self.clipboard = fallback
+
+    def over_badge(self, point):
+        _, rect = _anchor((*point, 1, 1))
+        return self.badge.geometry().contains(rect.center())
+
+    def interrupt(self):
+        if self.badge and self.badge.selection:
+            self.badge.dismiss()
+        if self.points and self.timer.isActive():
+            self._retire()
+        if self.copy_job:
+            self.cancel_copy.set()
+
+    def probe(self, hwnd, points):
+        if self.monitor and self.available() and uia.foreground() == hwnd:
+            self.trigger(points)
 
     def prepare(self):
         # 托盘启动时预建一条私有管道，空闲时子进程阻塞等待，不获取焦点或选区。
@@ -36,20 +87,24 @@ class SelectionController(QObject):
         finally:
             child.close()
 
-    def trigger(self):
-        if self.timer.isActive() or self.reaper.isActive():
+    def trigger(self, points=None, *, hotkey=False):
+        if self.timer.isActive() or self.reaper.isActive() or self.copy_job:
             return
         # 兼容不支持 MOD_NOREPEAT 的系统。焦点在卡内时不能用它的选区覆盖原始任务。
         if self.card and self.card.isVisible() and self.card.isActiveWindow():
             return
-        self.dismiss()
+        if not points:
+            self.dismiss()
         self.prepare()
         if not self.worker:
             return
         self.hwnd = uia.foreground()
-        self.deadline = monotonic() + .28
+        self.points = points
+        self.allow_copy = hotkey and points is None and self.clipboard
+        self.deadline = monotonic() + (.48 if points else .28)
         try:
-            self.pipe.send((self.hwnd, self.deadline))
+            self.pipe.send((self.hwnd, self.deadline, dict(
+                points=points, clipboard=self.allow_copy, app_pid=os.getpid())))
         except OSError:
             self._retire()
             return
@@ -67,7 +122,75 @@ class SelectionController(QObject):
             self._retire()
             return
         self.timer.stop()
-        if result:
+        if isinstance(result, uia.CopyTarget):
+            if self.allow_copy and self.clipboard and self.available() and result.hwnd == self.hwnd:
+                if not self.copy_window:
+                    self.copy_window = QWidget()
+                self.cancel_copy = Event()
+                self.copy_job = self.executor.submit(clipboard.copy_selection, result,
+                                                     int(self.copy_window.winId()), self.cancel_copy.is_set,
+                                                     self._recheck)
+                self.copy_timer.start()
+        else:
+            self._present(result)
+
+    def _recheck(self, target):
+        # 复制期间只有后台线程使用此管道。超时后整条管道作废，迟到结果不能串到下次取词。
+        deadline = monotonic() + .25
+        try:
+            self.pipe.send((target.hwnd, deadline, dict(
+                points=None, clipboard=True, app_pid=os.getpid())))
+            if not self.pipe.poll(.25):
+                raise clipboard.RecheckFailed
+            return self.pipe.recv() == target and monotonic() < deadline
+        except (EOFError, OSError) as exc:
+            raise clipboard.RecheckFailed from exc
+
+    def _check_copy(self):
+        if self.hwnd != uia.foreground() or not self.available():
+            self.cancel_copy.set()
+        if self.copy_job.done():
+            self.copy_timer.stop()
+            job, self.copy_job = self.copy_job, None
+            try:
+                result = job.result()
+            except clipboard.RecheckFailed:
+                self._retire()
+                return
+            if isinstance(result, clipboard.Recovery):
+                self._recover(result)
+            elif not self.cancel_copy.is_set():
+                self._present(result)
+
+    def _recover(self, recovery):
+        try:
+            while recovery.emptied or not self.cancel_copy.is_set():
+                if recovery.changed:
+                    show_message(None, "未恢复剪贴板", "检测到新的复制内容，已停止回写。")
+                    return
+                if not ask_confirmation(
+                        None, "未能恢复剪贴板", "剪贴板可能被占用或部分格式写入失败。仅在内容未变化时重试。"
+                        "放弃后将释放原内容的临时备份。", confirm_text="重试恢复", cancel_text="放弃备份"):
+                    return
+                if recovery.retry(self.cancel_copy.is_set):
+                    return
+        finally:
+            recovery.release()
+
+    def _present(self, result):
+        if not result or not self.available() or self.hwnd != uia.foreground():
+            return
+        if not self.points:
+            self._show(result)
+        elif self.monitor:
+            if not self.badge:
+                self.badge = SelectionBadge(self._translate)
+            self.badge.present(result, self.points[-1])
+
+    def _translate(self):
+        result = self.badge.selection
+        self.badge.dismiss(immediate=True)
+        if result and self.available() and self.hwnd == uia.foreground():
             self._show(result)
 
     def _retire(self):
@@ -95,19 +218,40 @@ class SelectionController(QObject):
 
     @Slot()
     def dismiss(self):
+        if self.monitor:
+            self.monitor.reset()
+        if self.copy_job:
+            self.cancel_copy.set()
         if self.timer.isActive():
             self._retire()
+        visible = self.badge and self.badge.isVisible()
+        if visible:
+            self.badge.dismiss(immediate=True)
         if self.card and self.card.isVisible():
             self.card.close()
-            # Windows 的桌面合成晚于 QWidget 隐藏。等合成器提交后再冻结桌面。
-            if sys.platform == "win32":
-                import ctypes
-                ctypes.windll.dwmapi.DwmFlush()
+            visible = True
+        # Windows 的桌面合成晚于 QWidget 隐藏。等合成器提交后再冻结桌面。
+        if visible and sys.platform == "win32":
+            import ctypes
+            ctypes.windll.dwmapi.DwmFlush()
 
     @Slot()
     def shutdown(self):
         self.timer.stop()
         self.dismiss()
+        if self.monitor:
+            self.monitor.stop()
+            self.monitor = None
+        self.copy_timer.stop()
+        self.executor.shutdown(wait=True)
+        if self.copy_job and not self.copy_job.exception():
+            result = self.copy_job.result()
+            if isinstance(result, clipboard.Recovery):
+                self._recover(result)
+        self.copy_job = None
+        if self.copy_window:
+            self.copy_window.deleteLater()
+            self.copy_window = None
         if self.worker:
             if not self.reaper.isActive():
                 self._close_reader()

@@ -1,0 +1,256 @@
+"""只在通过 UIA 检查后进入。复制和恢复在同一后台线程完成，不随取词子进程被杀掉。"""
+
+import ctypes as C
+from ctypes import wintypes as W
+import os
+import sys
+from time import monotonic, sleep
+
+from . import uia
+
+
+class _Keyboard(C.Structure):
+    _fields_ = [("key", W.WORD), ("scan", W.WORD), ("flags", W.DWORD),
+                ("time", W.DWORD), ("extra", C.c_size_t)]
+
+
+class _Input(C.Structure):
+    # INPUT 的联合体按 MOUSEINPUT 占位，比 KEYBDINPUT 多两个 DWORD。
+    _fields_ = [("kind", W.DWORD), ("keyboard", _Keyboard), ("padding", W.DWORD * 2)]
+
+
+class _LastInput(C.Structure):
+    _fields_ = [("size", W.UINT), ("time", W.DWORD)]
+
+
+if sys.platform == "win32":
+    _user = C.WinDLL("user32", use_last_error=True)
+    _user.GetClipboardSequenceNumber.restype = W.DWORD
+    _user.GetClipboardData.restype = W.HANDLE
+    _user.GetClipboardOwner.restype = W.HWND
+    _user.SetClipboardData.restype = W.HANDLE
+    _kernel = C.WinDLL("kernel32")
+    _kernel.GetTickCount.restype = W.DWORD
+    _kernel.GlobalSize.restype = C.c_size_t
+    _kernel.GlobalLock.restype = C.c_void_p
+    _duplicate = C.WinDLL("ole32").OleDuplicateData
+    _duplicate.restype = W.HANDLE
+
+
+def _snapshot(saved):
+    # 仅复制可独立恢复的全局内存格式。位图由 DIB 还原，不重放 OLE 进程内指针。
+    C.set_last_error(0)
+    count = _user.CountClipboardFormats()
+    if not count and C.get_last_error():
+        return False
+    fmt = 0
+    budget = 64 * 1024 * 1024
+    bitmap = False
+    for _ in range(count):
+        fmt = _user.EnumClipboardFormats(fmt)
+        if fmt == 2:
+            bitmap = True
+            continue
+        if fmt >= 0xc000:
+            name = C.create_unicode_buffer(256)
+            _user.GetClipboardFormatNameW(fmt, name, len(name))
+            if name.value in ("DataObject", "Ole Private Data"):
+                continue
+            if name.value not in ("HTML Format", "Rich Text Format", "PNG", "image/png", "text/html",
+                                  "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard",
+                                  "ExcludeClipboardContentFromMonitorProcessing"):
+                return False
+        elif fmt not in (1, 7, 8, 13, 16, 17):  # 文本、DIB、Unicode、区域、DIBV5
+            return False
+        original = W.HANDLE(_user.GetClipboardData(fmt))
+        size = _kernel.GlobalSize(original)
+        budget -= size
+        if not size or budget < 0:
+            return False
+        handle = _duplicate(original, fmt, 2)
+        if not handle:
+            return False
+        saved[fmt] = handle
+    return (not count or bool(saved)) and (not bitmap or 8 in saved or 17 in saved)
+
+
+def _send_copy(stamp):
+    events = (_Input * 4)(*(_Input(1, _Keyboard(key, 0, flags, stamp))
+                           for key, flags in ((17, 0), (67, 0), (67, 2), (17, 2))))
+    size = C.sizeof(_Input)
+    sent = _user.SendInput(4, events, size)
+    if 0 < sent < 4:
+        # 部分写入时只补发缺失的抬键，不能让 Ctrl 保持按下。
+        index = 2 if sent == 2 else 3
+        _user.SendInput(4 - index, C.byref(events, size * index), size)
+    return sent >= 2
+
+
+def _last_input():
+    info = _LastInput(C.sizeof(_LastInput))
+    if _user.GetLastInputInfo(C.byref(info)):
+        return info.time
+
+
+def _read_text():
+    handle = W.HANDLE(_user.GetClipboardData(13))
+    if not handle:
+        return None
+    size = _kernel.GlobalSize(handle)
+    data = _kernel.GlobalLock(handle)
+    if not data:
+        return None
+    try:
+        text = C.string_at(data, min(size, 12128)).decode("utf-16-le", "replace")
+        return uia.normalize(text.partition("\0")[0], None)
+    finally:
+        _kernel.GlobalUnlock(handle)
+
+
+class RecheckFailed(RuntimeError):
+    """取词进程失联，需回收后再接收下一次请求。"""
+
+
+class Recovery:
+    """只持有尚未交给系统的格式。部分成功后重试只补缺项，不再清空。"""
+
+    def __init__(self, target, window, saved, sequence):
+        self.target = target
+        self.window = window
+        self.saved = saved
+        self.sequence = sequence
+        self.emptied = False
+        self.changed = False
+
+    def matches(self):
+        owner = _user.GetClipboardOwner()
+        if self.emptied:
+            same = owner == self.window.value
+        else:
+            same = (owner in (self.target.hwnd, self.target.focus)
+                    and uia.window_pid(owner) in self.target.pids)
+        self.changed = not (same and self.sequence and _user.GetClipboardSequenceNumber() == self.sequence)
+        return not self.changed
+
+    def restore(self, cancelled):
+        if not self.matches():
+            return False
+        if not self.emptied:
+            if cancelled() or not _user.EmptyClipboard():
+                return False
+            self.emptied = True
+        # 清空后已进入写事务，要尽力完成所有格式，避免仅写入部分内容。
+        for fmt, handle in list(self.saved.items()):
+            if _user.SetClipboardData(fmt, W.HANDLE(handle)):
+                del self.saved[fmt]
+        self.sequence = _user.GetClipboardSequenceNumber()
+        return not self.saved
+
+    def retry(self, cancelled=lambda: False):
+        if not _user.OpenClipboard(self.window):
+            return False
+        try:
+            return self.restore(cancelled)
+        finally:
+            _user.CloseClipboard()
+
+    def release(self):
+        for handle in self.saved.values():
+            _kernel.GlobalFree(W.HANDLE(handle))
+        self.saved.clear()
+
+
+def _collect(recovery, before, cancelled):
+    start = monotonic()
+    # 读词只等 400 ms。另留时间处理迟写和短时锁定，此时只恢复，不显示译文。
+    while monotonic() - start < 2.5:
+        sleep(.01)
+        if cancelled():
+            return None
+        sequence = _user.GetClipboardSequenceNumber()
+        if sequence == before:
+            continue
+        # 多个序号变化也可能来自一次多格式复制，无法排除用户的新复制时不读、不写。
+        if sequence != recovery.sequence or not sequence:
+            return None
+        if not _user.OpenClipboard(recovery.window):
+            continue
+        try:
+            if not recovery.matches() or cancelled():
+                return None
+            result = None
+            if monotonic() - start < .4:
+                try:
+                    result = _read_text()
+                except OSError:
+                    result = None
+            if recovery.restore(cancelled):
+                return result
+        finally:
+            _user.CloseClipboard()
+        for delay in (.04, .12, .32):
+            if recovery.changed or (not recovery.emptied and cancelled()):
+                break
+            sleep(delay)
+            if recovery.retry(cancelled):
+                return None if cancelled() else result
+        # 清空后未写回的格式只剩这份备份。取消只阻止展示，新复制则由界面提示停止回写。
+        if recovery.emptied:
+            return recovery
+        return None if recovery.changed or cancelled() else recovery
+    # 始终未见写入时，原内容还在。不能把以后第一次复制当成这次的迟写。
+    if not cancelled() and _user.GetClipboardSequenceNumber() == recovery.sequence:
+        return recovery
+
+
+def _keys_held():
+    return any(_user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 67, 91, 92))
+
+
+def copy_selection(target, hwnd, cancelled, recheck):
+    saved = {}
+    window = W.HWND(hwnd)
+    pending = None
+    recovery = None
+    try:
+        deadline = monotonic() + .3
+        # 快捷键触发时先等用户松开修饰键，不主动抬起用户按住的键。
+        while _keys_held():
+            if cancelled() or monotonic() >= deadline or uia.foreground() != target.hwnd:
+                return None
+            sleep(.01)
+        if os.getpid() in target.pids or not all(uia._allowed(p, copying=True) for p in target.pids):
+            return None
+        if cancelled() or not _user.OpenClipboard(window):
+            return None
+        try:
+            before = _user.GetClipboardSequenceNumber()
+            if not before or not _snapshot(saved):
+                return None
+        finally:
+            _user.CloseClipboard()
+        if (cancelled() or monotonic() >= deadline or not recheck(target)
+                or uia.window_pid(target.hwnd) not in target.pids
+                or uia.window_pid(target.focus) not in target.pids
+                or uia.focused_window(target.hwnd) != target.focus
+                or _keys_held() or before != _user.GetClipboardSequenceNumber()
+                or cancelled() or uia.foreground() != target.hwnd):
+            return None
+        stamp = _kernel.GetTickCount()
+        if stamp and _send_copy(stamp):
+            recovery = Recovery(target, window, saved, (before + 1) & 0xffffffff)
+
+            def interrupted():
+                # 即使未启用圆标监听，发送后又有用户输入，也不能把同一窗口的新复制认作本次复制。
+                return cancelled() or _last_input() != stamp
+
+            pending = _collect(recovery, before, interrupted)
+            return pending
+    except OSError:
+        if recovery and recovery.emptied:
+            pending = recovery
+        return pending
+    finally:
+        if not isinstance(pending, Recovery):
+            for handle in saved.values():
+                _kernel.GlobalFree(W.HANDLE(handle))
