@@ -1,7 +1,10 @@
 """离屏检查划词入口、选区保护、真实 Qt Quick 卡片与共享翻译任务。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import ctypes
+from functools import partial
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import sys
@@ -39,48 +42,128 @@ def check_windows_com():
         assert not uia._integer(desktop, 35)
 
 
+def check_uia_ranges():
+    def selected(parts, stopped=lambda: False):
+        ole = Mock()
+        buffers = []
+        limits = []
+
+        def get(item, slot, argument):
+            if slot == 4:
+                return argument.value
+            assert slot == 12
+            limit = argument.value
+            assert 0 < limit <= 6064
+            limits.append(limit)
+            buffer = ctypes.create_unicode_buffer(parts[item][:limit])
+            buffers.append(buffer)
+            ole.SysStringLen.return_value = len(buffer) - 1
+            return ctypes.c_void_p(ctypes.addressof(buffer))
+
+        with patch.object(uia, "_ole", ole, create=True), patch.object(uia, "_ranges"), \
+                patch.object(uia, "_integer", side_effect=[0, len(parts)]), \
+                patch.object(uia, "_get", get), patch.object(uia, "_interface", lambda stack, obj: obj), \
+                patch.object(uia, "_bounds", return_value=None) as bounds:
+            result = uia._selected(None, None, stopped)
+            assert ole.SysFreeString.call_count == len(limits) and bounds.call_count <= 1
+            return result, limits
+
+    assert selected(["文" * 1_000_000])[0] == uia.Selection("文" * 3000, None, True)
+    assert selected(["A\0B"])[0] == uia.Selection("A B")
+    assert selected(["  " + "𠀀" * 3000 + "  "])[0] == uia.Selection("𠀀" * 3000)
+    result, limits = selected(["a" * 2990, "b" * 500])
+    assert result == uia.Selection("a" * 2990 + "\n" + "b" * 9, None, True)
+    assert limits[1] < 100
+    assert len(selected([""] * 10000)[1]) == 32
+    stopped = Mock(side_effect=[False, False, False, True])
+    assert selected(["A", "B"], stopped)[0] is None
+
+    # 非一维、非 double、残缺的四元组均不允许解引用。
+    for dim, size, count in ((2, 8, 4), (1, 4, 4), (1, 8, 5), (1, 8, 0), (1, 8, 8)):
+        ole = Mock()
+        ole.SafeArrayGetDim.return_value = dim
+        ole.SafeArrayGetElemsize.return_value = size
+        ole.SafeArrayGetVartype.side_effect = lambda a, v: setattr(v._obj, "value", 5)
+        ole.SafeArrayGetUBound.side_effect = lambda a, d, v: setattr(v._obj, "value", count - 1)
+        ole.SafeArrayGetElement.side_effect = lambda a, i, v: setattr(v._obj, "value", i._obj.value)
+        with patch.object(uia, "_get", return_value=ctypes.c_void_p(1)), \
+                patch.object(uia, "_ole", ole, create=True), patch.object(ctypes, "oledll", create=True) as dll:
+            dll.oleaut32 = ole
+            rect = uia._bounds(None, lambda: False)
+            assert rect == ((4, 5, 6, 7) if count == 8 else None)
+            assert ole.SafeArrayGetElement.call_count == (4 if count == 8 else 0)
+            ole.SafeArrayDestroy.assert_called_once()
+
+
+def _test_worker(ready, entered, pipe):
+    ready.set()
+
+    def read(hwnd, stopped):
+        if hwnd == 1:
+            entered.set()
+            Event().wait()
+        return uia.Selection("Invoice 100", None, True)
+    with patch.object(uia, "read", read):
+        uia.serve(pipe)
+
+
+@contextmanager
+def test_controller(app):
+    # 真正启动和回收子进程，只替代子进程内部的 UIA 提供程序。
+    ctx = get_context("spawn")
+    ready, entered = ctx.Event(), ctx.Event()
+    ctrl = SelectionController(app)
+    with patch.object(uia, "serve", partial(_test_worker, ready, entered)):
+        ctrl.prepare()
+        try:
+            wait(app, ready.is_set, "取词进程未启动")
+            yield ctrl, ready, entered
+        finally:
+            ctrl.shutdown()
+
+
 def check_reader(app):
     if sys.platform == "win32":
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(check_windows_com).result(timeout=5)
     with patch.object(uia, "foreground", return_value=10), patch.object(uia, "_user", create=True), \
             patch.object(uia, "_allowed", return_value=False), patch.object(uia, "_automation") as automation:
-        assert uia.read(10) is None
+        assert uia.read(10, lambda: False) is None
         automation.assert_not_called()
     with patch.object(uia, "_integer", return_value=0), patch.object(uia, "_ranges"):
-        assert uia._selected(None, None) is None
+        assert uia._selected(None, None, lambda: False) is None
     with patch.object(uia, "_integer", return_value=1), patch.object(uia, "_ranges") as ranges:
-        assert uia._selected(None, None) is None
+        assert uia._selected(None, None, lambda: False) is None
         ranges.assert_not_called()
     assert uia.normalize(" \t\n", None) is None
     assert uia.normalize("  " + "中" * 3000 + " ", None).truncated is False
     assert uia.normalize("  " + "中" * 3001, None) == uia.Selection("中" * 3000, None, True)
-    ctrl = SelectionController(app)
-    gate = Event()
 
-    def blocked(hwnd):
-        gate.wait(2)
-        return uia.Selection("late")
-
-    with patch.object(uia, "read", blocked), patch.object(ctrl, "_show") as show, \
-            patch.object(uia, "foreground", return_value=1):
-        start = monotonic()
+    with test_controller(app) as (ctrl, ready, entered), patch.object(uia, "foreground", return_value=1) as fg, \
+            patch("selection.card.translation_installed", return_value=(False, "")):
+        for _ in range(2):
+            old = ctrl.worker
+            ready.clear()
+            entered.clear()
+            start = monotonic()
+            for _ in range(20):
+                ctrl.trigger()
+            assert monotonic() - start < .15
+            wait(app, entered.is_set, "未进入阻塞调用")
+            QTest.qWait(330)
+            assert not ctrl.timer.isActive() and ctrl.card is None
+            wait(app, ready.is_set, "超时后进程未恢复")
+            assert old is not ctrl.worker and old._closed
+        fg.return_value = 2
         ctrl.trigger()
-        assert monotonic() - start < .15
-        QTest.qWait(340)
-        assert not ctrl.timer.isActive()
-        gate.set()
-        QTest.qWait(50)
-        show.assert_not_called()
-        gate.clear()
+        wait(app, lambda: ctrl.card and ctrl.card.isVisible(), "两次阻塞后正常窗口划词失效")
+        ctrl.dismiss()
+        fg.return_value = 1
+        entered.clear()
         ctrl.trigger()
-        flow = ScreenshotFlow(app)
-        flow.beforeCapture.connect(ctrl.dismiss)
-        with patch("capture.flow.capture_virtual_desktop", side_effect=OSError), patch("capture.flow.show_message"):
-            flow.start()
-        gate.set()
-        QTest.qWait(50)
-        show.assert_not_called()
+        wait(app, entered.is_set, "未进入截图前读取")
+        check_capture(app, ctrl)
+        ctrl.card.deleteLater()
 
 
 def check_capture(app, ctrl):
@@ -152,15 +235,83 @@ def check_keys(config):
         doc.deleteLater()
 
 
+def check_conflict(app, config):
+    from main import _bind_hotkeys
+    from tray import GlobalHotkey
+    from tray.hotkey import MOD_ALT, MOD_NOREPEAT
+
+    config.clear()
+    config.setValue("theme", "light")
+    manager = GlobalHotkey(app)
+    with patch("tray.hotkey._user32") as user, patch("tray.hotkey.show_message"), \
+            patch("settings.dialog.get_settings", return_value=config), \
+            patch("settings.dialog._write_autostart"), patch("settings.dialog.show_message") as warning:
+        user.RegisterHotKey.side_effect = lambda h, i, m, key: key not in (ord("Q"), ord("W"))
+        with patch.object(ctypes, "get_last_error", return_value=1409, create=True):
+            apply, _ = _bind_hotkeys(manager, dict.fromkeys(HOTKEY_DEFAULTS), config, Mock())
+        assert user.RegisterHotKey.call_args.args[2:] == (MOD_ALT | MOD_NOREPEAT, ord("Q"))
+        calls = user.RegisterHotKey.call_count
+        dialog = SettingsDialog(apply_hotkeys=apply)
+        assert "未启用" in dialog._hotkeys["selection"].property("text")
+        dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+        dialog._save()
+        assert dialog.result() and config.value("theme") == "dark"
+        assert user.RegisterHotKey.call_count == calls
+        warning.assert_not_called()
+        dialog.deleteLater()
+        dialog = SettingsDialog(apply_hotkeys=apply)
+        dialog._hotkeys["selection"].setKeySequence("Alt+W")
+        dialog._save()
+        assert not dialog.result() and config.value("hotkey/selection") == "Alt+Q"
+        assert warning.call_args.args[1] == "快捷键冲突"
+        dialog.deleteLater()
+        user.RegisterHotKey.side_effect = [False, True]
+        with patch("tray.hotkey.sys") as system, patch.object(ctypes, "get_last_error", return_value=87, create=True):
+            system.platform = "win32"
+            assert manager.register("Alt+Q", Mock(), no_repeat=True)
+        assert user.RegisterHotKey.call_args.args[2] == MOD_ALT
+        manager.unregister()
+    config.clear()
+    apply_theme(app, "light")
+
+
+def check_parts():
+    from selection.card import _parts
+    from translation.service import prompt_for
+
+    def echo(text, source, target, cancel, *, on_delta, on_stage):
+        assert prompt_for(text, source, target)
+        on_delta(text.strip())
+        return text.strip()
+
+    for token in ("100.50", "2026-12-13", "INV-100.50/A", "2026年12月13日", "1,234.56",
+                  "Dec. 13, 2026", "13 December 2026", "2026 年 12 月 13 日"):
+        for offset in range(1, len(token.encode())):
+            count, spaces = divmod(3600 - offset, 3)
+            parts = list(_parts("文" * count + " " * spaces + token + " 元整"))
+            assert any(token in p for p in parts), (token, offset)
+        for prefix in ("文" * 1198 + " ", "文" * 1199):
+            text = prefix + token + " 元整。  \t" + "文" * 1200 + "\n\n尾段"
+            parts = list(_parts(text))
+            assert "".join(parts) == text and any(token in p for p in parts)
+            task = TranslationTask.for_text(text, None, iter(parts))
+            task.client = Mock(translate=echo)
+            streamed, final = [], []
+            task.streamed.connect(lambda index, chunk: streamed.append(chunk))
+            task.updated.connect(lambda index, result, note, hint: final.append((result, hint)))
+            task.run()
+            assert "".join(streamed) == text and final == [(text, False)]
+            task.deleteLater()
+
+
 def check_card(app, config):
     session = TranslationTask.session()
-    ctrl = SelectionController(app)
     selection = uia.Selection("Invoice 100", None, True)
     stream = Stream()
     app.clipboard().setText("原有剪贴板内容")
     with patch.object(session.client, "translate", stream.translate), \
             patch("selection.card.translation_installed", return_value=(True, "")), \
-            patch.object(uia, "read", return_value=selection):
+            test_controller(app) as (ctrl, _, _):
         ctrl.trigger()
         wait(app, lambda: ctrl.card and ctrl.card.root.property("result") == "译", "未显示首字")
         card = ctrl.card
@@ -177,6 +328,9 @@ def check_card(app, config):
         assert app.clipboard().text() == "原有剪贴板内容"
         assert stream.calls[0][:3] == ("Invoice 100", "en", "zh")
         assert "3000" in item("footer").property("text")
+        ctrl.trigger()
+        QTest.qWait(30)
+        assert card.isVisible() and len(stream.calls) == 1 and not stream.calls[0][3].is_set()
         copy("译")
         output = item("output")
         output.select(0, 1)
@@ -197,6 +351,12 @@ def check_card(app, config):
             QTest.qWait(80)
             assert card.grabFramebuffer().save(str(OUTPUT / f"{mode}.png"))
             copy(stream.result)
+        stream.result = "host-error"
+        card.present(selection)
+        wait(app, lambda: not card.task, "断流未结束")
+        assert root.property("status") == "未完成 · 连接中断"
+        copy("译文")
+        stream.result = "译文"
         stream.calls.clear()
         card.present(uia.Selection("文" * 3000))
         wait(app, lambda: not card.task, "长中文分段失败")
@@ -217,9 +377,10 @@ def check_card(app, config):
         card.timeout.timeout.emit()
         assert stream.calls[-1][3].is_set() and "超时" in root.property("status")
         copy("译")
+        ctrl.dismiss()
         for action in ("escape", "deactivate", "capture"):
-            card.present(selection)
-            wait(app, lambda: root.property("result") == "译", "关闭前首字未显示")
+            ctrl.trigger()
+            wait(app, lambda: root.property("result") == "译", "外部重新选词未显示首字")
             if action == "escape":
                 output.forceActiveFocus()
                 QTest.keyClick(card, Qt.Key_Escape)
@@ -252,7 +413,10 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as folder:
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
+        check_uia_ranges()
         check_reader(app)
+        check_parts()
+        check_conflict(app, config)
         check_position()
         check_keys(config)
         try:
@@ -260,7 +424,7 @@ def main():
                 check_card(app, config)
         finally:
             TranslationTask.session().shutdown()
-    print("PASS 划词保护、超时与取消、流式选字复制、快捷键、跨屏定位、失焦与截图、离线包入口")
+    print("PASS 限长与内嵌 NUL、密码拦截、连续挂起回收、热键冲突与防重复、金额分段、断流复制、跨屏与截图")
 
 
 if __name__ == "__main__":

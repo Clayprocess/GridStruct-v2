@@ -149,16 +149,19 @@ def check_tray(app, folder):
     assert actions[2].text() == "划词翻译\tAlt+Q"
     assert intro == "Ctrl+1" and shot.text() == "截图\tCtrl+1" and doc.text() == "识别文档…"
     assert shot.shortcut().isEmpty() and doc.shortcut().isEmpty()
-    # 第二项冲突，第一项的临时注册也要释放，菜单不出现未生效的键。
+    # 原组合没有生效时允许保存其他项，明确修改的组合仍要验证并回滚。
+    assert apply({"screenshot": "Ctrl+1", "document": "F2", "selection": "Alt+Q"}) is None
+    assert hotkey.register.call_count == 3 and doc.text() == "识别文档…"
     hotkey.register.side_effect = [2, None, 3]
-    assert apply({"screenshot": "F3", "document": "F2", "selection": "Alt+Q"})
+    assert apply({"screenshot": "F3", "document": "F6", "selection": "Alt+Q"})
     hotkey.release.assert_called_once_with(2)
     assert shot.text() == "截图\tCtrl+1" and doc.text() == "识别文档…"
-    assert apply({"screenshot": "Ctrl+1", "document": "F2", "selection": "Alt+Q"}) is None
-    assert doc.text() == "识别文档…\tF2"
-    assert apply({"screenshot": "Ctrl+1", "document": "F2", "selection": "Alt+Q"}) is None
+    assert apply({"screenshot": "Ctrl+1", "document": "F6", "selection": "Alt+Q"}) is None
+    assert doc.text() == "识别文档…\tF6"
+    assert apply({"screenshot": "Ctrl+1", "document": "F6", "selection": "Alt+Q"}) is None
     assert hotkey.register.call_count == 6
 
+    settings.setValue("hotkey/document", "F6")
     # 配置写失败时按实际恢复结果更新菜单，并保留两种恢复错误。
     with patch("settings.dialog.get_settings", return_value=settings), \
             patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \

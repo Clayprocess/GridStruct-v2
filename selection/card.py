@@ -1,5 +1,7 @@
 """无边框划词卡。任务和其他翻译预览共用同一进程会话。"""
 
+import re
+
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QShortcut
 from PySide6.QtWidgets import QApplication
@@ -11,15 +13,37 @@ from styles import tokens as T
 from ui import TranslationTask, translation_installed
 
 
+# 数字、日期和英文编号视作整体，即使它们紧挨着中文，也不在中间断开。
+_DAY = r"\d{1,2}(?i:st|nd|rd|th)?"
+_MONTH = r"[A-Za-z]{3,9}\.?"
+_TOKEN = re.compile(
+    r"\d{2,4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}(?:\s*日)?"
+    rf"|(?:{_DAY}\s+{_MONTH}|{_MONTH}\s+{_DAY}),?\s+\d{{4}}"
+    r"|[+\-]?[¥￥$€£]?[A-Za-z\d]+(?:[-_,./:][A-Za-z\d]+)*[%‰]?"
+)
+_SENTENCE = re.compile(r"[。！？!?]|\.(?=\s|$)")
+
+
 def _parts(text):
-    # 共享模型的单次提示上限为 3800 字节，给固定指令留出空间。优先在句末断开。
+    # 共享模型的单次提示上限为 3800 字节，给固定指令留出空间。
     while len(text.encode()) > 3600:
-        prefix = text.encode()[:3600].decode(errors="ignore")
-        end = max(prefix.rfind(c) for c in "。！？.!?\n") + 1
-        if end < len(prefix) // 2:
-            end = len(prefix)
+        limit = len(text.encode()[:3600].decode(errors="ignore"))
+        start = limit // 2
+        end = text.rfind("\n", start, limit) + 1
+        if not end:
+            # 在完整原文上判断句号后继，避免将字节预算末尾误认为句末。
+            end = max((m.end() for m in _SENTENCE.finditer(text, start) if m.end() <= limit), default=0)
+        if not end:
+            end = max((i + 1 for i in range(start, limit) if text[i].isspace()), default=limit)
+        for token in _TOKEN.finditer(text):
+            if token.start() < end < token.end():
+                end = token.start()
+                break
+        if not end:
+            from translation import TranslationError
+            raise TranslationError("单个编号过长，请选择较短片段。")
         yield text[:end]
-        text = text[end:].lstrip()
+        text = text[end:]
     if text:
         yield text
 
@@ -113,12 +137,12 @@ class SelectionCard(GeminiView):
     @Slot()
     def _stop(self):
         self._cancel()
-        self.root.setProperty("status", "已停止，译文未完成")
+        self.root.setProperty("status", "未完成 · 已停止")
 
     @Slot()
     def _expired(self):
         self._cancel()
-        self.root.setProperty("status", "翻译超时，译文未完成")
+        self.root.setProperty("status", "未完成 · 翻译超时")
 
     @Slot(int)
     def _start(self, index):
@@ -165,4 +189,6 @@ class SelectionCard(GeminiView):
             self.task = None
             self.root.setProperty("running", False)
             if not success:
+                if self.root.property("result"):
+                    message = "未完成 · " + message
                 self.root.setProperty("status", message)

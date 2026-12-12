@@ -169,8 +169,11 @@ class SettingsDialog(BaseDialog):
 
         self._hotkeys = {name: self._item(name) for name in _HOTKEY_LABELS}
         bindings = stored_hotkeys(self._s)
+        unavailable = getattr(apply_hotkeys, "unavailable", {})
         for name, edit in self._hotkeys.items():
             edit.setKeySequence(bindings[name])
+            if unavailable.get(name) == bindings[name]:
+                edit.setProperty("unavailable", bindings[name])
             edit.recorded.connect(self._record)
             edit.sequenceChanged.connect(self._check_hotkeys)
         self._item("reset").clicked.connect(self._reset_hotkeys)

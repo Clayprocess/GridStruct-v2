@@ -210,12 +210,22 @@ class _Translate(TranslationTask):
         stages = {"verifying": "正在校验扩展包…", "loading": "正在加载模型…", "translating": "正在翻译…"}
         results = []
         for part in self.parts or (text,):
-            if results:
-                self.streamed.emit(index, "\n")
+            # 模型会清除首尾空白。划词段间的原始分隔符只传给预览，不交给模型重写。
+            leading = part[:len(part) - len(part.lstrip())] if self.parts else ""
+            if leading:
+                self.streamed.emit(index, leading)
+                results.append(leading)
+                part = part[len(leading):]
+            if not part:
+                continue
+            body = part.rstrip() if self.parts else part
             results.append(self.client.translate(
-                part, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
+                body, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
                 on_stage=lambda stage: self.progress.emit(prefix + stages[stage])))
-        return "\n".join(results)
+            if separator := part[len(body):]:
+                self.streamed.emit(index, separator)
+                results.append(separator)
+        return "".join(results)
 
 
 def _tsv(grid):
