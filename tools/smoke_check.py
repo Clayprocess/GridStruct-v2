@@ -886,7 +886,7 @@ def hotkey_settings():
             dialog._apply_hotkeys = lambda texts: applied.append(dict(texts))
             autostart.side_effect = OSError("denied")
             dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": ""}, HOTKEY_DEFAULTS]
+            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+Q"}, HOTKEY_DEFAULTS]
             assert "longshot" not in dialog._hotkeys, "长截图只在截图工具条里，不该有全局热键"
             assert s.value("hotkey/screenshot") is None
             autostart.side_effect = None
@@ -898,14 +898,14 @@ def hotkey_settings():
             assert not dialog._check_hotkeys() and dialog._root.property("hotkeyError")
             dialog._hotkeys["document"].setKeySequence("Ctrl+Alt+D")
             dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "Ctrl+Alt+D"}]
+            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "Ctrl+Alt+D", "selection": "Alt+Q"}]
             assert s.value("hotkey/screenshot") == "Ctrl+Shift+A"
             assert s.value("hotkey/document") == "Ctrl+Alt+D"
             dialog._hotkeys["document"].clear()
             assert dialog._check_hotkeys()
             applied.clear()
             dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": ""}]
+            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+Q"}]
             dialog.deleteLater()
             if sys.platform == "win32":
                 applied.clear()
@@ -913,8 +913,8 @@ def hotkey_settings():
                 dialog = SettingsDialog(apply_hotkeys=lambda texts: applied.append(texts))
                 dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+B")
                 dialog._save()
-                assert applied == [{"screenshot": "Ctrl+Shift+B", "document": ""},
-                                   {"screenshot": "Ctrl+Shift+A", "document": ""}]
+                assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+Q"},
+                                   {"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+Q"}]
                 assert dialog.result() == 0 and s.value("hotkey/screenshot") == "Ctrl+Shift+A"
                 dialog.deleteLater()
 

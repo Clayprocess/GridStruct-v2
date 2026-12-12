@@ -4,11 +4,12 @@ import "../components"
 GeminiPillButton {
     signal cancelled()
     property string original
+    property string unavailable
     onActiveFocusChanged: if (activeFocus) original = sequence
     property string sequence: ""
     function setKeySequence(value) { sequence = value }
     function clear() { sequence = "" }
-    text: sequence || "未设置"
+    text: sequence && sequence === unavailable ? sequence + "（未启用）" : sequence || "未设置"
     onClicked: forceActiveFocus(Qt.TabFocusReason)
     Keys.onShortcutOverride: event => {
         if (![Qt.Key_Tab, Qt.Key_Backtab].includes(event.key))

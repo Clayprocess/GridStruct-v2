@@ -5,6 +5,27 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings
 
+from tray import HOTKEY_DEFAULTS, parse_hotkey
+
+
+def stored_hotkeys(settings):
+    """启动和保存失败回滚必须使用同一套实际组合。旧用户已用 Alt+Q 时保留原入口。"""
+    result = {}
+    used = set()
+    for name, default in HOTKEY_DEFAULTS.items():
+        text = settings.value(f"hotkey/{name}", default)
+        try:
+            key = parse_hotkey(text) if text or name == "screenshot" else None
+        except ValueError:
+            text = default
+            key = parse_hotkey(default) if default else None
+        if name == "selection" and key in used and not settings.contains("hotkey/selection"):
+            text = ""
+        result[name] = text
+        if key:
+            used.add(key)
+    return result
+
 
 def data_directory(*, create=True) -> Path:
     root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]

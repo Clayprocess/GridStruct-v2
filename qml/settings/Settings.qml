@@ -351,6 +351,17 @@ Rectangle {
                         GeminiPillButton { text: "清除"; enabled: !!document.sequence; onClicked: document.clear() }
                     }
                     GeminiRow {
+                        title: "划词翻译"
+                        keywords: "清除 选中 翻译"
+                        ShortcutInput {
+                            id: selectionKey
+                            objectName: "selection"
+                            Accessible.name: "划词翻译快捷键"
+                            onCancelled: shortcuts.exitRecording()
+                        }
+                        GeminiPillButton { text: "清除"; enabled: !!selectionKey.sequence; onClicked: selectionKey.clear() }
+                    }
+                    GeminiRow {
                         title: "全局快捷键"
                         keywords: "恢复默认"
                         hint: !root.tray ? root.trayHint : "点击快捷键后按下新组合，保存后生效。组合被占用时保留原快捷键。识别文档默认不设快捷键，可从托盘打开。"

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 from ui import show_message
 
 if sys.platform == "win32":
-    _user32 = ctypes.windll.user32
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _user32.RegisterHotKey.argtypes = (
         wintypes.HWND, ctypes.c_int, ctypes.c_uint, ctypes.c_uint
     )
@@ -36,7 +36,7 @@ WM_HOTKEY = 0x0312
 # 默认热键，存于设置 hotkey/<名称>，格式为 QKeySequence 的 PortableText。
 # 默认为空的是可选热键：不设就不注册，只走托盘。
 # 长截图只从截图工具条进入（实测决定），不占全局热键。
-HOTKEY_DEFAULTS = {"screenshot": "Ctrl+1", "document": ""}
+HOTKEY_DEFAULTS = {"screenshot": "Ctrl+1", "document": "", "selection": "Alt+Q"}
 
 _QT_MODIFIERS = (
     (Qt.ControlModifier, MOD_CONTROL),
@@ -103,10 +103,13 @@ class GlobalHotkey(QObject):
         self._filter_installed = False
         self._next_id = 1
 
-    def register(self, text: str, callback, *, warn: bool = True) -> int | None:
+    def register(self, text: str, callback, *, warn: bool = True, no_repeat: bool = False) -> int | None:
         """注册组合键，成功返回 id；被占用时按 warn 决定是否弹窗说明。"""
         modifiers, vk = parse_hotkey(text)
-        hid = self._register(modifiers, vk, callback)
+        hid = self._register(modifiers | MOD_NOREPEAT if no_repeat else modifiers, vk, callback)
+        # 老系统不认识 MOD_NOREPEAT 时才退回普通注册，真正的快捷键冲突仍需提示。
+        if hid is None and no_repeat and sys.platform == "win32" and ctypes.get_last_error() in (50, 87):
+            hid = self._register(modifiers, vk, callback)
         if hid is None:
             print(f"[热键] 注册失败：{text}")
             if warn and _user32 is not None:

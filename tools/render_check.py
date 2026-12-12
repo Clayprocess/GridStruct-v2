@@ -116,7 +116,7 @@ def render_settings():
                 assert message.grab().save(str(output / f"{mode}-{name}.png"))
                 message.close()
             tray = create_tray(app, dict.fromkeys(
-                ("screenshot", "document", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
+                ("screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
                 lambda: None))
             tray.set_hotkey("screenshot", "Ctrl+1")
             menu = tray.contextMenu()

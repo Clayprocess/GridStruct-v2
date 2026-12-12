@@ -143,7 +143,7 @@ def check_keypad(config, write):
         QTest.keyClick(dialog._view, Qt.Key_1, Qt.ControlModifier | Qt.KeypadModifier)
         dialog._save()
         register.assert_not_called()
-        assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Ctrl+1"}
+        assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Ctrl+1", "selection": "Alt+Q"}
         # 旧版配置可能同时包含主键盘和小键盘的两种写法。
         edit.setKeySequence("Ctrl+Num+1")
         dialog._save()

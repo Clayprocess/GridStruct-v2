@@ -1,5 +1,6 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
+from functools import partial
 import re
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ from qml import GeminiView
 from ui import BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, translation_installed
 from styles import apply_theme
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
-from .storage import get_settings, translation_warmup_enabled
+from .storage import stored_hotkeys, get_settings, translation_warmup_enabled
 
 _VERSION = "0.2.4"
 _FEEDBACK_TEMPLATE = (
@@ -82,7 +83,7 @@ def _autostart_command() -> str:
     return list2cmdline([str(pythonw), "-X", "utf8", str(Path(__file__).resolve().parents[1] / "main.py")])
 
 
-_HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档"}
+_HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档", "selection": "划词翻译"}
 
 
 class _PackageTask(TranslationTask):
@@ -168,8 +169,12 @@ class SettingsDialog(BaseDialog):
         self._ocr_pin = self._toggle("ocrPin", "ocr/auto_pin", True)
 
         self._hotkeys = {name: self._item(name) for name in _HOTKEY_LABELS}
+        bindings = stored_hotkeys(self._s)
+        unavailable = getattr(apply_hotkeys, "unavailable", {})
         for name, edit in self._hotkeys.items():
-            edit.setKeySequence(self._s.value(f"hotkey/{name}", HOTKEY_DEFAULTS[name]))
+            edit.setKeySequence(bindings[name])
+            if unavailable.get(name) == bindings[name]:
+                edit.setProperty("unavailable", bindings[name])
             edit.recorded.connect(self._record)
             edit.sequenceChanged.connect(self._check_hotkeys)
         self._item("reset").clicked.connect(self._reset_hotkeys)
@@ -287,9 +292,10 @@ class SettingsDialog(BaseDialog):
         for name, edit in self._hotkeys.items():
             edit.setKeySequence(HOTKEY_DEFAULTS[name])
 
-    def _restore_hotkeys(self, previous):
+    @staticmethod
+    def _restore_hotkeys(restore):
         """保存失败时换回原快捷键；恢复不了就返回要补在提示里的说明。"""
-        problem = self._apply_hotkeys(previous) if self._apply_hotkeys is not None else None
+        problem = restore() if restore is not None else None
         return f"\n原快捷键恢复失败：{problem}，请重新设置快捷键。" if problem else ""
 
     def _hotkey_texts(self):
@@ -300,7 +306,7 @@ class SettingsDialog(BaseDialog):
         used = set()
         problem = ""
         for name, text in self._hotkey_texts().items():
-            if not text and not HOTKEY_DEFAULTS[name]:
+            if not text and name != "screenshot":
                 continue
             try:
                 combination = parse_hotkey(text)
@@ -337,21 +343,15 @@ class SettingsDialog(BaseDialog):
 
     def _save(self):
         """快捷键、开机自启先生效再写配置；任何一步失败，已生效的部分都恢复原样，不留“提示失败却改了一半”。"""
-        previous_hotkeys = {}
+        restore_hotkeys = None
         texts = {}
         if self._apply_hotkeys is not None:
             if not self._check_hotkeys():
                 self._root.navigate(4)
                 show_message(self, "热键无效", self._root.property("hotkeyError"))
                 return
-            for name, default in HOTKEY_DEFAULTS.items():
-                text = self._s.value(f"hotkey/{name}", default)
-                try:
-                    parse_hotkey(text)
-                except ValueError:
-                    # 与启动时的配置回退一致，回滚必须恢复实际使用的组合。
-                    text = default
-                previous_hotkeys[name] = text
+            snapshot = getattr(self._apply_hotkeys, "snapshot", None)
+            restore_hotkeys = snapshot() if snapshot else partial(self._apply_hotkeys, stored_hotkeys(self._s))
             texts = self._hotkey_texts()
             problem = self._apply_hotkeys(texts)
             if problem:
@@ -364,7 +364,7 @@ class SettingsDialog(BaseDialog):
                 _write_autostart(self._autostart.isChecked())
             except OSError as exc:
                 show_message(self, "无法保存设置",
-                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(previous_hotkeys))
+                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(restore_hotkeys))
                 return
         values = {f"hotkey/{name}": text for name, text in texts.items()}
         values.update({
@@ -394,7 +394,7 @@ class SettingsDialog(BaseDialog):
                     self._s.setValue(key, before[key])
                 else:
                     self._s.remove(key)
-            message = "配置目录不可写，请将应用解压到有写入权限的目录。" + self._restore_hotkeys(previous_hotkeys)
+            message = "配置目录不可写，请将应用解压到有写入权限的目录。" + self._restore_hotkeys(restore_hotkeys)
             if autostart:
                 try:
                     _restore_autostart(self._original_autostart)

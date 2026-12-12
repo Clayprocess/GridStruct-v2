@@ -163,7 +163,8 @@ class TranslationService:
             result = ""
             for delta in self._server.stream(prompt, request):
                 request.check()
-                result += delta
+                # 一次请求对应一段。首尾空白与完稿同样去掉，避免选中的文字在收尾时移位。
+                result += delta if result else delta.lstrip()
                 if re.search(r"</?think\b", result, re.I):
                     raise TranslationError("模型返回了思考块，翻译已停止。")
                 request.stage = "生成停滞"
@@ -176,14 +177,16 @@ class TranslationService:
                         suffix = result[start:].lower()
                         if "<think>".startswith(suffix) or "</think>".startswith(suffix):
                             end = start
-                    if end > sent:
-                        on_delta(result[sent:end])
-                        sent = end
+                    # 末尾空白仍留在 result 中，等下个非空白字符到来才能确定它属于正文。
+                    chunk = result[sent:end].rstrip()
+                    if chunk:
+                        on_delta(chunk)
+                        sent += len(chunk)
             generating = False
             request.check()
+            result = result.rstrip()
             if on_delta and sent < len(result):
                 on_delta(result[sent:])
-            result = result.strip()
             if not result:
                 raise TranslationError("模型未生成译文。")
             request.check()

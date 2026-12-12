@@ -3,7 +3,7 @@
 
 from enum import Enum, auto
 
-from PySide6.QtCore import QObject, QRect, QTimer
+from PySide6.QtCore import QObject, QRect, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from .screen import capture_virtual_desktop
@@ -23,6 +23,12 @@ class Phase(Enum):
 
 class ScreenshotFlow(QObject):
     """一次截图会话：截图 -> 框选 -> 标注 -> 复制/保存。start() 后全程信号驱动。"""
+
+    beforeCapture = Signal()
+
+    @property
+    def idle(self):
+        return self._phase is Phase.IDLE
 
     def __init__(self, app: QApplication, theme_mode: str = "light", *, hotkeys=None):
         super().__init__(app)
@@ -46,6 +52,7 @@ class ScreenshotFlow(QObject):
     def start(self):
         if self._phase is not Phase.IDLE:
             return  # 已有会话在跑
+        self.beforeCapture.emit()
         try:
             self._shot = capture_virtual_desktop()
         except (RuntimeError, OSError) as exc:
@@ -124,13 +131,14 @@ class ScreenshotFlow(QObject):
         if self._phase is Phase.SELECTING:
             self._trigger_action("longshot")
         elif self._phase is Phase.IDLE:
+            self.beforeCapture.emit()
             self._phase = Phase.LONGSHOT
             self._get_longshot().start()
             self._settle_longshot()
 
     def start_pending_longshot(self):
         """延迟的用户启动入口；捕获异常在这一公开操作边界提示。"""
-        from ui import show_message
+        self.beforeCapture.emit()
         try:
             capture = capture_virtual_desktop()
         except (RuntimeError, OSError) as exc:

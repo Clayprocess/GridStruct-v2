@@ -4,6 +4,8 @@
 # 启动流程：单实例检查 -> 跟随系统主题 -> 托盘 -> 全局热键 -> 事件循环。
 # 常驻托盘，无主窗口；退出走托盘菜单「退出」。
 
+from __future__ import annotations
+
 import sys
 
 
@@ -13,26 +15,33 @@ if __name__ == "__main__":
         from translation import run_host
         sys.exit(run_host())
 
+    # 便携包中的取词子进程必须在初始化 Qt 和申请托盘单例之前分流。
+    from multiprocessing import freeze_support
+    freeze_support()
+
     from dpi import initialize_dpi_awareness
     initialize_dpi_awareness()
 
-from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QToolButton, QLineEdit, QComboBox, QCheckBox,
-    QSlider, QTabWidget, QListWidget, QGroupBox, QLabel, QSystemTrayIcon,
-)
-from PySide6.QtCore import Qt, QSharedMemory, QTimer
+# 从源码以 spawn 启动取词时，子进程会重载本文件，无需创建一份 Qt 运行时。
+if __name__ != "__mp_main__":
+    from PySide6.QtWidgets import (
+        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+        QPushButton, QToolButton, QLineEdit, QComboBox, QCheckBox,
+        QSlider, QTabWidget, QListWidget, QGroupBox, QLabel, QSystemTrayIcon,
+    )
+    from PySide6.QtCore import Qt, QSharedMemory, QTimer
 
-from styles import apply_theme
-from styles import tokens as T
-from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
-from ui.motion import enable_menu_effects
-from tray import create_tray, GlobalHotkey, HOTKEY_DEFAULTS, parse_hotkey
-from annotate import confirm_discard_all
-from capture import ScreenshotFlow, ScreenManager
+    from styles import apply_theme
+    from styles import tokens as T
+    from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
+    from ui.motion import enable_menu_effects
+    from tray import create_tray, GlobalHotkey
+    from annotate import confirm_discard_all
+    from capture import ScreenshotFlow, ScreenManager
 
-from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
-from settings import SettingsDialog, VERSION, get_settings, check_updates, translation_warmup_enabled
+    from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
+    from selection import SelectionController
+    from settings import stored_hotkeys, SettingsDialog, VERSION, get_settings, check_updates, translation_warmup_enabled
 
 APP_NAME = "GridStruct-V2"
 # 显示名称变化时仍与旧包共享单实例锁，避免争抢全局热键。
@@ -51,33 +60,60 @@ def _ensure_single_instance(key: str = _SINGLE_INSTANCE_KEY) -> QSharedMemory | 
 
 def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
     bound = {}  # 名称 -> (注册 id 或 None, 组合键文本)
+    unavailable = {}
+
+    def register(name, text, warn):
+        return hotkey.register(text, callbacks[name], warn=warn, no_repeat=name == "selection")
 
     def set_binding(name, hid, text):
         bound[name] = (hid, text)
+        if text and hid is None:
+            unavailable[name] = text
+        else:
+            unavailable.pop(name, None)
         tray_icon.set_hotkey(name, text if hid is not None else "")
 
-    for name, default in HOTKEY_DEFAULTS.items():
-        text = config.value(f"hotkey/{name}", default)
-        try:
-            if text or HOTKEY_DEFAULTS[name]:
-                parse_hotkey(text)
-        except ValueError:
-            # 配置被手改坏时退回默认键，不能让截图入口失效。
-            text = default
-        set_binding(name, hotkey.register(text, callbacks[name]) if text else None, text)
+    for name, text in stored_hotkeys(config).items():
+        set_binding(name, register(name, text, True) if text else None, text)
+
+    def replace_binding(name, hid, text):
+        current, _ = bound[name]
+        if current is not None:
+            hotkey.release(current)
+        set_binding(name, hid, text)
+
+    def snapshot():
+        # 配置只记录组合文本。回滚还需要区分已注册、空白及启动时被占用的键。
+        previous = bound.copy()
+
+        def restore():
+            failed = []
+            for name, (old_id, text) in previous.items():
+                if bound[name] == previous[name]:
+                    continue
+                hid = register(name, text, False) if old_id is not None else None
+                if old_id is not None and hid is None:
+                    failed.append(text)
+                    continue
+                replace_binding(name, hid, text)
+            if failed:
+                return "、".join(failed) + " 无法重新注册。"
+
+        return restore
 
     def _apply_hotkeys(texts):
         """设置确认前调用：新组合全部注册成功才替换旧的，任何一个失败都保留旧热键并返回原因。"""
         added = {}
         for name, text in texts.items():
             hid, current = bound[name]
-            if text == current and (hid is not None or not text):
+            # 未改动的可选键可能在启动时已被其他应用占用，不能阻止保存主题等设置。
+            if text == current and (name != "screenshot" or hid is not None):
                 continue
             if not text:
                 # 清空可选热键：只释放旧的，不注册新的。
                 added[name] = None
                 continue
-            new = hotkey.register(text, callbacks[name], warn=False)
+            new = register(name, text, False)
             if new is None:
                 for done in added.values():
                     if done is not None:
@@ -85,11 +121,11 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
                 return f"[{text}] 无法注册，可能已被其他程序占用，请换一个组合。"
             added[name] = new
         for name, new in added.items():
-            if bound[name][0] is not None:
-                hotkey.release(bound[name][0])
-            set_binding(name, new, texts[name])
+            replace_binding(name, new, texts[name])
         return None
 
+    _apply_hotkeys.unavailable = unavailable
+    _apply_hotkeys.snapshot = snapshot
     hid, text = bound["screenshot"]
     return _apply_hotkeys, text if hid is not None else ""
 
@@ -138,6 +174,15 @@ def main() -> int:
     hotkey = GlobalHotkey(app)
     flow = ScreenshotFlow(app, theme_mode=mode, hotkeys=hotkey)
 
+    selection = SelectionController(app)
+    flow.beforeCapture.connect(selection.dismiss)
+    if sys.platform == "win32":
+        QTimer.singleShot(0, selection.prepare)
+
+    def _select_text():
+        if flow.idle and not app.activeModalWidget():
+            selection.trigger()
+
     def _open_pin():
         show_pin_from_clipboard()
 
@@ -165,6 +210,7 @@ def main() -> int:
         "pin": _open_pin,
         "longshot": flow.start_longshot,
         "document": _open_document,
+        "selection": _select_text,
         "settings": _open_settings,
         "update": check_updates,
         "about": _about,
