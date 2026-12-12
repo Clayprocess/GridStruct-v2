@@ -552,16 +552,44 @@ class SpatialCanvas(QWidget):
         if isinstance(QApplication.focusWidget(), (QTextEdit, QPlainTextEdit)):
             self.reveal_cursor()
 
+    def _text_anchor(self, key, view, local, point):
+        viewport = view.viewport()
+        cursor = view.cursorForPosition(local)
+        delta = local - view.cursorRect(cursor).center()
+
+        def position():
+            return viewport.mapTo(self, view.cursorRect(cursor).center() + delta)
+
+        def restore():
+            # 先用实际滚动量还原文档坐标。重排后滚动条可能已到顶或到底，
+            # 此时它的值与卡片被贴边顶栏裁去的高度并不相等。
+            scroll = view.verticalScrollBar()
+            clipped = self.heads[key].top() - self.cards[key].top()
+            unpinned = position() + QPoint(0, scroll.value() - clipped)
+            self.pan(point - unpinned)
+
+            residual = point - position()
+            if residual.isNull():
+                return
+            if residual.y() < 0 and scroll.value() == scroll.maximum():
+                # 到底后要先移入卡底并耗尽正文下方的留白，再上移才会真正滚动文字。
+                hidden = max(0, self.cards[key].bottom() + 1 - self.height())
+                blank = max(0, viewport.height() - view.document().size().toSize().height())
+                residual.setY(residual.y() - hidden - blank)
+            self.pan(residual)
+
+        return restore
+
     def _anchor(self, point):
         d = self.host
         views = []
         if self.panel:
-            views.append(self.panel.output)
+            views.append(("reference", self.panel.output))
         if d.mode == "table":
-            views.append(d._table)
+            views.append(("result", d._table))
         elif d.text_pane:
-            views.append(d.text_pane._text)
-        for view in views:
+            views.append(("result", d.text_pane._text))
+        for key, view in views:
             viewport = view.viewport()
             local = viewport.mapFrom(self, point)
             if not viewport.rect().contains(local):
@@ -578,20 +606,18 @@ class SpatialCanvas(QWidget):
                 def cell():
                     actual = view.visualRect(index)
                     offset = QPoint(round(u * actual.width()), round(v * actual.height()))
-                    return viewport.mapTo(self, actual.center() + offset)
+                    self.pan(point - viewport.mapTo(self, actual.center() + offset))
 
                 return cell
-            cursor = view.cursorForPosition(local)
-            delta = local - view.cursorRect(cursor).center()
-            return lambda: viewport.mapTo(self, view.cursorRect(cursor).center() + delta)
+            return self._text_anchor(key, view, local, point)
         for key, rect in self.cards.items():
             if rect.contains(point):
                 origin = rect.topLeft() + QPoint(self.inset, self.header[key] + self.inset)
                 relative = QPointF(point - origin) / max(1, rect.width() - 2 * self.inset)
-                return lambda: (self.cards[key].topLeft() + QPoint(self.inset, self.header[key] + self.inset)
-                                + (relative * (self.cards[key].width() - 2 * self.inset)).toPoint())
+                return lambda: self.pan(point - self.cards[key].topLeft() - QPoint(self.inset, self.header[key] + self.inset)
+                                        - (relative * (self.cards[key].width() - 2 * self.inset)).toPoint())
         world = (QPointF(point) - self.offset) / self.scale
-        return lambda: (self.offset + world * self.scale).toPoint()
+        return lambda: self.pan(point - (self.offset + world * self.scale).toPoint())
 
     def set_scale(self, value, point=None):
         value = min(2., max(.45, value))
@@ -599,11 +625,11 @@ class SpatialCanvas(QWidget):
             return
         if point is None:
             point = self.rect().center()
-        anchor = self._zoom_anchor if self.zoom.state() == QAbstractAnimation.Running else self._anchor(point)
+        restore = self._zoom_anchor if self.zoom.state() == QAbstractAnimation.Running else self._anchor(point)
         self.scale = value
         self.arrange()
         if self.cards:
-            self.pan(point - anchor())
+            restore()
         self.overlay.flash(value)
 
     def _animate(self, target, point):

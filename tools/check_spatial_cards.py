@@ -287,6 +287,55 @@ def check_reference_text(app):
     close(app, dialog)
 
 
+def check_long_reference(app, animated, position, dy):
+    with patch("ui.motion.motion_enabled", return_value=animated):
+        dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    space = dialog.space
+    assert bool(space.zoom.duration()) == animated
+    text = "工作台中的参考译文随画布缩放，核对光标所在位置。" * 50
+    with patch("translation.is_installed", return_value=True), patch(
+            "translation.TranslationClient.translate", return_value=text):
+        dialog.text_pane._translate.click()
+        panel = space.panel
+        wait(app, lambda: panel.task is None, "长译文尚未生成")
+        flush(app)
+        view = panel.output
+        viewport = view.viewport()
+        assert view.toPlainText() == text and len(text) == 1200
+        space.pan(QPoint(-32, dy))
+        cursor = view.textCursor()
+        cursor.setPosition(position)
+        point = viewport.mapTo(space, view.cursorRect(cursor).center())
+        frames = []
+
+        def line(c):
+            block = c.block()
+            return block.blockNumber(), block.layout().lineForTextPosition(c.positionInBlock()).lineNumber()
+
+        def record():
+            local = viewport.mapFrom(space, point)
+            hit = view.cursorForPosition(local)
+            frames.append((space.scale, hit.position(), line(hit), line(cursor), viewport.rect().contains(local),
+                           view.cursorRect(cursor).center() - local))
+
+        # 槽内只采样。断言留在 Python 主流程，避免 Qt 回调异常只进 excepthook。
+        space.zoom.valueChanged.connect(record)
+        record()
+        for delta in (120, 120, 120, -120, -120, -120) * 2:
+            wheel_at(app, space, point, delta)
+            record()
+            QTest.qWait(120)
+            record()
+        space.zoom.valueChanged.disconnect(record)
+        if animated:
+            assert len(frames) > 25
+        for frame in frames:
+            _, hit, actual, expected, inside, offset = frame
+            assert hit == position and actual == expected and inside and offset.manhattanLength() <= 1, frame
+    close(app, dialog)
+
+
 def drag_reference(app, space, target):
     start = space.heads["reference"].topLeft() + QPoint(28, 24)
     receiver = space.childAt(start)
@@ -416,6 +465,8 @@ if __name__ == "__main__":
             check_long(app)
             check_zoom(app)
             check_reference_text(app)
+            check_long_reference(app, False, 665, -90)
+            check_long_reference(app, True, 808, -130)
             for mode in ("light", "dark"):
                 render(app, mode, settings)
     app.aboutToQuit.emit()
