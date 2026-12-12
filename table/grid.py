@@ -5,7 +5,6 @@
 """
 
 import math
-from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import pairwise
 from statistics import median
@@ -59,14 +58,12 @@ CROSSING_PENALTY_WEIGHT = 0.42
 UNEXPLAINED_RULE_PENALTY_WEIGHT = 0.30
 TEXT_TOPOLOGY_VALIDITY = 0.65
 MIN_AUTOMATIC_SCORE = 0.45
-AMBIGUOUS_SCORE_DELTA = 0.10
 RULE_SNAP_SUPPORT_WEIGHT = 0.75
 RULE_SNAP_SPAN_WEIGHT = 0.25
 RULE_SNAP_DISTANCE_PENALTY = 0.10
 WHITESPACE_DISTANCE_PENALTY = 0.05
 WEAK_STRUCTURE_ALIGNMENT_SCALE = 0.67
 MULTICOLUMN_TEXT_EVIDENCE = 0.50
-AMBIGUOUS_CONFIDENCE_SCALE = 0.65
 
 STRUCTURE = "structure"
 TEXT_ROWS = "text_rows"
@@ -111,7 +108,6 @@ class Candidate:
 class Suggestion:
     selected: Candidate
     alternatives: tuple
-    confidence: float
     message: str
 
 
@@ -347,8 +343,7 @@ def _crossing_ratio(grid, tokens):
     crossed = 0
     for token in tokens:
         box = _inset(token.box)
-        column = _cell_index(grid.vertical_lines, round(token.box.center_x))
-        row = _cell_index(grid.horizontal_lines, round(token.box.center_y))
+        row, column = grid.cell_at(round(token.box.center_x), round(token.box.center_y))
         crossed += any(
             box.top < value < box.bottom
             and not any(merge.top < index < merge.bottom and merge.left <= column < merge.right for merge in grid.merges)
@@ -403,15 +398,16 @@ def _repeated_alignment(grid, tokens):
     internal = grid.vertical_lines[1:-1]
     if not internal or not tokens:
         return 0.0
+    # 中心落在横线上的文字同时参与相邻两行的对齐评分。
+    rows = [[token.box for token in tokens if top <= token.box.center_y <= bottom]
+            for top, bottom in pairwise(grid.horizontal_lines)]
     values = []
     for line in internal:
         aligned = 0
-        for row in range(grid.row_count):
-            row_tokens = [token for token in tokens
-                          if grid.horizontal_lines[row] <= token.box.center_y <= grid.horizontal_lines[row + 1]]
-            if (any(token.box.right <= line for token in row_tokens)
-                    and any(token.box.left >= line for token in row_tokens)
-                    and not any(token.box.left < line < token.box.right for token in row_tokens)):
+        for boxes in rows:
+            if (any(box.right <= line for box in boxes)
+                    and any(box.left >= line for box in boxes)
+                    and not any(box.left < line < box.right for box in boxes)):
                 aligned += 1
         values.append(min(1.0, aligned / max(2, grid.row_count * COLUMN_REPEAT_RATIO)))
     return sum(values) / len(values)
@@ -441,14 +437,10 @@ def suggest(image, tokens, structure=None):
             ranked.append(candidate)
     if not ranked or ranked[0].score < MIN_AUTOMATIC_SCORE:
         manual = Candidate(GridSpec((0, height), (0, width)), MANUAL, 0.0)
-        confidence = _clamp(MIN_AUTOMATIC_SCORE - ranked[0].score) if ranked else 0.0
-        return Suggestion(manual, tuple(item for item in ranked if item.grid != manual.grid), confidence,
+        return Suggestion(manual, tuple(item for item in ranked if item.grid != manual.grid),
                           MESSAGES[MANUAL])
     selected, alternatives = ranked[0], tuple(ranked[1:])
-    confidence = selected.score
-    if alternatives and selected.score - alternatives[0].score < AMBIGUOUS_SCORE_DELTA:
-        confidence *= AMBIGUOUS_CONFIDENCE_SCALE
-    return Suggestion(selected, alternatives, _clamp(confidence), MESSAGES[selected.strategy])
+    return Suggestion(selected, alternatives, MESSAGES[selected.strategy])
 
 
 # ---- 几何工具 ----
@@ -491,10 +483,6 @@ def _regularize(lines, extent):
         result.append(max(lower, min(upper, round(value))))
     result.append(extent)
     return tuple(result)
-
-
-def _cell_index(lines, coordinate):
-    return max(0, min(len(lines) - 2, bisect_right(lines, coordinate) - 1))
 
 
 def _clamp(value):

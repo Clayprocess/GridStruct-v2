@@ -67,7 +67,7 @@ def analyzed(image, records):
     local = tuple(Token(t.text, t.score, Rect(t.box.left - 120, t.box.top - 130,
                                              t.box.right - 120, t.box.bottom - 130)) for t in tokens)
     table = TableResult(QRect(120, 130, 400, 160), local,
-                        Suggestion(Candidate(grid, "structure", 1), (), 1, "合成验收"))
+                        Suggestion(Candidate(grid, "structure", 1), (), "合成验收"))
     return tokens, (table,)
 
 
@@ -426,8 +426,8 @@ def check_live_theme(app):
         icon_matches(pane._copy.icon(), "copy", "table_foreground")
         icon_matches(dialog._zoom._bar._fit.icon(), "maximize", "table_foreground")
         nav = preferences._nav.item(0).icon()
-        icon_matches(nav, "settings", "foreground", size=36)
-        icon_matches(nav, "settings", "primary_foreground", QIcon.Selected, size=36)
+        icon_matches(nav, "settings", "foreground")
+        icon_matches(nav, "settings", "primary_foreground", QIcon.Selected)
         for editor in (cached._text, text):
             assert any(mark.format.underlineColor() == QColor(colors["pending_line"])
                        for mark in editor.extraSelections()), mode
