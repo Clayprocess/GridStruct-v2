@@ -143,6 +143,12 @@ def verify_archive(archive, bundle, resource_hashes):
         expected[f"_internal/{relative}"] = resource_hashes[relative]
 
     with ZipFile(archive) as zipped:
+        for name in zipped.namelist():
+            parts = [part.rstrip(" .").casefold() for part in name.replace("\\", "/").split("/")]
+            filename = parts[-1]
+            if ("translation" in parts or filename.endswith(".gguf")
+                    or (filename.startswith("llama-") and filename.endswith(".exe"))):
+                raise RuntimeError(f"主包夹带翻译扩展：{name}")
         invalid = zipped.testzip()
         if invalid is not None:
             raise RuntimeError(f"ZIP CRC 校验失败：{invalid}")
