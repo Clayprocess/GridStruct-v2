@@ -237,6 +237,11 @@ class ResultTable(QTableWidget):
             header.resizeSection(index, round(end) - round(edge))
             edge = end
 
+    def content_width(self):
+        # 排列预览要用未拉伸的列宽，否则从宽卡拖回窄卡时会保留上次的填充量。
+        width = self.horizontalHeader().length() if self._manual else round(sum(self._widths) * self.scale)
+        return width + self.verticalHeader().sizeHint().width() + 2
+
     def fit_columns(self, scale, available):
         available = max(0, available - self.verticalHeader().sizeHint().width() - 2)
         if self._fit_width == available and self.scale == scale:

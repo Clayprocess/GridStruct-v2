@@ -1,6 +1,6 @@
 """表格校对的表格切换和金额预览；不持有校对文档。"""
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QStyle, QStyleOptionViewItem, QToolButton, QApplication, QScrollArea, QTabBar
 
@@ -122,6 +122,13 @@ class TablePicker(QFrame):
 
 class AmountDelegate(MultilineDelegate):
     editing = Signal(bool)
+
+    def eventFilter(self, editor, event):
+        # 选词键交给原生编辑器，跳过父委托的提交、换格与取消。
+        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
+                and editor.window().space.composing):
+            return False
+        return super().eventFilter(editor, event)
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)

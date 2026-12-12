@@ -8,7 +8,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
@@ -21,6 +21,77 @@ from table.model import GridSpec, Rect, Token
 from table.pages import ImagePage
 from tools.check_recognition_workbench import ready_dialog, close, flush, wait
 from tools.check_table_clipboard import merged_dialog
+
+
+class KeyProbe(QObject):
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.keys = []
+        editor.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress:
+            self.keys.append(event.key())
+        return False
+
+
+def check_input(app):
+    for mode in ("table", "text"):
+        dialog = ready_dialog(app)
+        space = dialog.space
+        if mode == "table":
+            table = dialog._table
+            item = table.currentItem()
+            old = item.text()
+            table.editItem(item)
+            editor = app.focusWidget()
+        else:
+            dialog.set_mode(mode)
+            pane = dialog.text_pane
+            editor = pane._text
+            editor.setFocus()
+        flush(app)
+        probe = KeyProbe(editor)
+        app.sendEvent(editor, QInputMethodEvent("zhong", []))
+        assert space.composing
+        QTest.keyClick(editor, Qt.Key_0, Qt.ControlModifier)
+        assert not space.overlay.hud
+        probe.keys.clear()
+        keys = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape]
+        for key in keys:
+            QTest.keyClick(editor, key)
+            flush(app)
+            assert editor.hasFocus() and space.composing
+        assert probe.keys == keys
+        app.sendEvent(editor, QInputMethodEvent())
+        assert not space.composing
+        if mode == "table":
+            assert item.text() == old and table.currentItem() is item
+            QTest.keyClick(editor, Qt.Key_Escape)
+            close(app, dialog)
+            continue
+
+        editor.setPlainText("Amount: 120.00")
+        for commit in ("", "中", ""):
+            before = editor.toPlainText()
+            editor.moveCursor(editor.textCursor().MoveOperation.Start)
+            app.sendEvent(editor, QInputMethodEvent("zhong", []))
+            assert space.composing
+            dialog._mode_bar._buttons["text"].setFocus()
+            flush(app)
+            assert not editor.hasFocus() and not space.composing
+            event = QInputMethodEvent()
+            event.setCommitString(commit)
+            app.sendEvent(editor, event)
+            flush(app)
+            with patch("ocr.dialog.show_toast"):
+                pane._copy_all()
+            assert editor.toPlainText() == pane._document.text() == app.clipboard().text() == commit + before
+            assert not space.composing
+            editor.setFocus()
+        QTest.keyClicks(editor, "A B")
+        assert "A B" in pane._document.draft
+        close(app, dialog)
 
 
 def check_drag(app):
@@ -85,7 +156,49 @@ def check_long(app):
     assert space.scale == 1 and space.overlay.hud
     QTest.qWait(900)
     assert not space.overlay.hud
+
+    dialog._sidebar.click()
+    space.set_scale(.85)
+    table.setCurrentCell(25, 0)
+    space.reveal_cursor()
+    flush(app)
+    table.editItem(table.currentItem())
+    editor = app.focusWidget()
+    editor.setPlainText("a" * 80)
+    QTest.keyClick(editor, Qt.Key_0, Qt.ControlModifier)
+    for dx in (0, 35):
+        space.pan(QPoint(dx, 0))
+        flush(app)
+        rect = space.overlay.hud_rect()
+        assert space.overlay.hud and rect.isValid() and space.rect().contains(rect)
+        assert not rect.intersects(space.footer)
+        assert not rect.intersects(QRect(editor.mapTo(space, QPoint()), editor.size()))
+        assert not rect.intersects(editor.cursorRect().translated(editor.viewport().mapTo(space, QPoint())))
+    space.overlay.resize(100, 50)
+    assert space.overlay.hud_rect().isEmpty()
+    dialog._sidebar.click()
     close(app, dialog)
+
+
+def check_focus(app, mode, dialog):
+    def luminance(color):
+        def linear(v):
+            return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+        return .05 + sum(w * linear(v) for w, v in zip((.2126, .7152, .0722), color.getRgbF()))
+
+    colors = T.GEMINI[mode]
+    focus = QColor(colors["workbenchFocus"])
+    assert focus.saturation() == 0
+    for key in ("sheet", "selected", "pill"):
+        a, b = luminance(focus), luminance(QColor(colors[key]))
+        assert max(a, b) / min(a, b) >= 3
+    for widget in (dialog._page_input, dialog._mode_bar._buttons["table"]):
+        widget.setFocus(Qt.TabFocusReason)
+        flush(app)
+        image = widget.grab().toImage()
+        pixels = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
+        assert focus.rgb() in pixels and QColor(T.THEMES[mode]["table_focus"]).rgb() not in pixels
+    dialog._table.setFocus()
 
 
 def check_zoom(app):
@@ -111,7 +224,82 @@ def check_zoom(app):
     assert table.columnWidth(0) == 267
     space.reset()
     assert table.columnWidth(0) == 178
+    space.zoom.setDuration(0)
+    wheel_at(app, space, table.viewport().mapTo(space, point), 120)
+    assert space.scale == 1.08
     close(app, d)
+
+
+def wheel_at(app, space, point, delta):
+    expected = space.scale * 1.08 ** (delta / 120)
+    widget = space.childAt(point)
+    event = QWheelEvent(widget.mapFrom(space, point), space.mapToGlobal(point), QPoint(), QPoint(0, delta),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    app.sendEvent(widget, event)
+    wait(app, lambda: not space.zoom.state().value, "缩放未完成")
+    flush(app)
+    assert abs(space.scale - expected) < .001
+
+
+def check_reference_grid(app, space):
+    view = space.panel.output
+    space.pan(QPoint(-57, -48))
+    item = view.item(7, 2)
+
+    def center():
+        return view.viewport().mapTo(space, view.visualItemRect(item).center())
+
+    point = center()
+    for delta in (120, 120, 120, -120, -120, -120) * 3:
+        wheel_at(app, space, point, delta)
+        assert view.itemAt(view.viewport().mapFrom(space, point)) is item
+        assert (center() - point).manhattanLength() <= 3, center() - point
+    assert abs(space.scale - 1) < .001
+    space.reset()
+
+
+def check_reference_text(app):
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    space = dialog.space
+    text = "工作台中的参考译文随画布缩放，核对光标所在位置。" * 18
+    with patch("translation.is_installed", return_value=True), patch(
+            "translation.TranslationClient.translate", return_value=text):
+        dialog.text_pane._translate.click()
+        panel = space.panel
+        wait(app, lambda: panel.task is None, "译文尚未生成")
+        flush(app)
+        view = panel.output
+        space.pan(QPoint(-32, -90))
+        cursor = view.textCursor()
+        cursor.setPosition(251)
+        point = view.viewport().mapTo(space, view.cursorRect(cursor).center())
+        for delta in (120, 120, 120, -120, -120, -120):
+            wheel_at(app, space, point, delta)
+            local = view.viewport().mapFrom(space, point)
+            assert view.cursorForPosition(local).position() == cursor.position()
+            assert (view.cursorRect(cursor).center() - local).manhattanLength() <= 2
+        space.reset()
+        drag_reference(app, space, space.cards["result"].bottomLeft() + QPoint(100, -18))
+        assert space.bottom == "reference"
+        drag_reference(app, space, space.cards["result"].topRight() + QPoint(-30, 20))
+        assert space.bottom is None and space.order[-1] == "reference"
+    close(app, dialog)
+
+
+def drag_reference(app, space, target):
+    start = space.heads["reference"].topLeft() + QPoint(28, 24)
+    receiver = space.childAt(start)
+    before = dict(space.cards)
+    QTest.mousePress(receiver, Qt.LeftButton, pos=receiver.mapFrom(space, start))
+    QTest.mouseMove(receiver, receiver.mapFrom(space, target))
+    preview = space.overlay.slot
+    assert preview and before == space.cards
+    QTest.mouseRelease(receiver, Qt.LeftButton, pos=receiver.mapFrom(space, target))
+    flush(app)
+    assert space.cards["reference"] == preview, (preview, space.cards["reference"])
+    for key in ("source", "result"):
+        assert not preview.intersects(space.cards[key])
 
 
 def sample_invoice():
@@ -176,6 +364,7 @@ def render(app, mode, settings):
             assert all(not rect.intersects(r) for k, r in space.cards.items() if key != k)
         assert dialog.grab().save(str(output / f"{mode}-{name}.png"))
 
+    check_focus(app, mode, dialog)
     dialog._table.clearSelection()
     capture("dual")
     words = {"Mail bags": "邮袋", "Item name": "品名", "Unit price": "单价", "Line total": "金额", "Hardcover book": "笔记本",
@@ -189,14 +378,13 @@ def render(app, mode, settings):
         assert panel.copy.isEnabled() and panel.output.item(1, 0).text() == "笔记本"
         assert panel.copy.y() < 52
         capture("triple")
-        head = space.heads["reference"]
-        start = head.topLeft() + QPoint(28, 24)
-        target = space.cards["result"].bottomLeft() + QPoint(100, -18)
-        receiver = space.childAt(start)
-        QTest.mousePress(receiver, Qt.LeftButton, pos=receiver.mapFrom(space, start))
-        QTest.mouseMove(receiver, receiver.mapFrom(space, target))
-        assert space.overlay.slot
-        QTest.mouseRelease(receiver, Qt.LeftButton, pos=receiver.mapFrom(space, target))
+        if mode == "light":
+            check_reference_grid(app, space)
+        drag_reference(app, space, space.cards["result"].bottomLeft() + QPoint(100, -18))
+        assert space.bottom == "reference"
+        drag_reference(app, space, space.cards["source"].topLeft() + QPoint(30, 20))
+        assert space.bottom is None and space.order[0] == "reference"
+        drag_reference(app, space, space.cards["result"].bottomLeft() + QPoint(100, -18))
         assert space.bottom == "reference"
         dialog.resize(1220, 1080)
         flush(app)
@@ -222,10 +410,12 @@ if __name__ == "__main__":
         settings = QSettings(str(Path(folder) / "test.ini"), QSettings.IniFormat)
         with patch("settings.get_settings", return_value=settings):
             apply_theme(app, "light")
+            check_input(app)
             check_drag(app)
             settings.clear()
             check_long(app)
             check_zoom(app)
+            check_reference_text(app)
             for mode in ("light", "dark"):
                 render(app, mode, settings)
     app.aboutToQuit.emit()

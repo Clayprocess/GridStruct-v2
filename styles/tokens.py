@@ -140,6 +140,7 @@ THEMES = {"light": LIGHT, "dark": DARK}
 GEMINI = {
     "light": {
         "dot": "#14000000", "sheet": "#FFFFFF", "copy": "#296BDD", "copyHover": "#215FCD",
+        "workbenchFocus": "#626262",
         "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
         "selected": "#DFDFE3", "hover": "#E6E6EA", "card": "#F5F5F7",
         "text": "#1D1D1F", "note": "#6E6E73", "line": "#0F000000",
@@ -148,6 +149,7 @@ GEMINI = {
     },
     "dark": {
         "dot": "#12FFFFFF", "sheet": "#191A1D", "copy": "#4468E0", "copyHover": "#385CCB",
+        "workbenchFocus": "#B7B7B7",
         "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
         "selected": "#303136", "hover": "#29292C", "card": "#191A1D",
         "text": "#F2F2F7", "note": "#8E9098", "line": "#12FFFFFF",

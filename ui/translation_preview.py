@@ -397,18 +397,26 @@ class TranslationPreview(QFrame):
         self.direction.currentIndexChanged.connect(self._start)
         self._start()
 
-    def measure(self, width, scale):
+    def measure(self, width, scale, *, preview=False):
         # 不隐藏离屏的宿主，hideEvent 只用于真正撤销本次翻译。
         view = self.output
+        if preview:
+            old_width = view.width()
+            scroll = view.verticalScrollBar().value()
         view.resize(width - 32, view.height())
         font = view.font()
         font.setPointSizeF(14 * scale * 72 / view.logicalDpiY())
         if self.cells:
             view.setFont(font)
+            view.horizontalHeader().resizeSections()
+            view.verticalHeader().resizeSections()
             height = view.horizontalHeader().height() + view.verticalHeader().length() + 4
         else:
             view.document().setDefaultFont(font)
             height = round(view.document().size().height()) + 6
+        if preview:
+            view.resize(old_width, view.height())
+            view.verticalScrollBar().setValue(scroll)
         actions = 0 if self.retry.isHidden() and self.cancel.isHidden() and self.settings.isHidden() and self.status.isHidden() and self.error.isHidden() else 44
         return max(80, height) + 88 + actions
 

@@ -299,6 +299,9 @@ class TableDialog(BaseDialog):
 
     def keyPressEvent(self, event):
         # 弹出菜单和单元格委托先处理按键，剩下的 Esc 只取消本窗口内的操作。
+        if self.space.composing:
+            event.ignore()
+            return
         if event.key() != Qt.Key_Escape:
             super().keyPressEvent(event)
             return

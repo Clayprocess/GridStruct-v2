@@ -738,8 +738,9 @@ QToolButton#RecognitionModeSegment:hover,
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:hover {{ background: {t['table_hover']}; }}
 QToolButton#RecognitionModeSegment:checked:hover,
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked:hover {{ background: transparent; border-color: transparent; }}
-QToolButton#RecognitionModeSegment[keyboardFocus="true"]:focus,
-QWidget#TableWorkbench QToolButton#RecognitionModeSegment[keyboardFocus="true"]:focus {{ border-color: {t['table_focus']}; }}
+QToolButton#RecognitionModeSegment[keyboardFocus="true"]:focus {{ border-color: {t['table_focus']}; }}
+QWidget#TableWorkbench QLineEdit#TablePageInput:focus,
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment[keyboardFocus="true"]:focus {{ border-color: {g['workbenchFocus']}; }}
 QToolButton#RecognitionModeSegment:disabled,
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:disabled {{ color: {t['table_muted']}; background: transparent; }}
 
@@ -770,7 +771,7 @@ QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:checked {{
     background: {g['selected']}; color: {g['text']};
 }}
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
-    background: {g['sheet']}; color: {g['text']}; border: 1px solid {g['note']}; padding: 0;
+    background: {g['sheet']}; color: {g['text']}; border: 1px solid {g['workbenchFocus']}; padding: 0;
 }}
 QDialog#MessageDialog QPushButton:focus {{
     border-color: {t['table_focus']};
