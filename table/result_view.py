@@ -1,8 +1,8 @@
 """结果表的可缩放画布；保留原生表格编辑、选区与委托。"""
 
 from PySide6.QtCore import (
-    QEvent, QItemSelection, QItemSelectionModel, QMimeData, QObject, QPoint, QPointF,
-    QRectF, Qt, QTimer, Slot,
+    QEvent, QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, QObject,
+    QPoint, QPointF, QRectF, Qt, QTimer, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
@@ -52,6 +52,8 @@ class ResultTable(QTableWidget):
         self.horizontalHeader().setHighlightSections(True)
         self.verticalHeader().setHighlightSections(True)
         self.verticalHeader().setDefaultSectionSize(32)
+        self._merge_origins = {}
+        self.selectionModel().selectionChanged.connect(self._discard_merge_remainders)
         subscribe_theme(self._refresh_cursors)
 
     @Slot(str)
@@ -59,30 +61,69 @@ class ResultTable(QTableWidget):
         self.horizontalHeader().setCursor(_header_cursor(True, mode))
         self.verticalHeader().setCursor(_header_cursor(False, mode))
 
-    def _expand_merges(self):
+    def clearSpans(self):
+        self._merge_origins.clear()
+        super().clearSpans()
+
+    def selectionCommand(self, index, event=None):
+        command = super().selectionCommand(index, event)
+        # 换选原选区内的一行或一列也只会发出减选信号，先区分它和 Ctrl 取消。
+        if command & QItemSelectionModel.Clear:
+            self._merge_origins.clear()
+        return command
+
+    def _span(self, merge):
+        return QItemSelectionRange(self.model().index(merge.top, merge.left),
+                                   self.model().index(merge.bottom - 1, merge.right - 1))
+
+    def _discard_merge_remainders(self, selected, deselected):
+        if not deselected or not self._merge_origins:
+            return
+        remainder = QItemSelection()
+        for merge, original in tuple(self._merge_origins.items()):
+            # Qt 取消行列只减去该行列。锚点或原选区被取消后，跨出去的补选部分也要撤销。
+            original.merge(deselected, QItemSelectionModel.Deselect)
+            span = self._span(merge)
+            if original and not deselected.contains(span.topLeft()):
+                continue
+            del self._merge_origins[merge]
+            # 换选另一行列时，覆盖位置可能正是用户新选的范围。
+            if not selected:
+                remainder.append(span)
+        if remainder:
+            self.selectionModel().select(remainder, QItemSelectionModel.Deselect)
+
+    def _merges_in(self, area):
         # 覆盖格禁选，selectedIndexes() 会漏掉只碰到覆盖格的选区。
         merges = set()
-        extra = QItemSelection()
+        for row in range(area.top(), area.bottom() + 1):
+            for column in range(area.left(), area.right() + 1):
+                height, width = self.rowSpan(row, column), self.columnSpan(row, column)
+                if height == width == 1:
+                    continue
+                # Qt 对合并区内任一点都返回左上角锚点。
+                point = QPoint(self.columnViewportPosition(column), self.rowViewportPosition(row))
+                anchor = self.indexAt(point)
+                top, left = anchor.row(), anchor.column()
+                merges.add(CellMerge(top, left, top + height, left + width))
+        return merges
+
+    def _expand_merges(self):
+        merges = {}
         for area in self.selectionModel().selection():
-            for row in range(area.top(), area.bottom() + 1):
-                for column in range(area.left(), area.right() + 1):
-                    height, width = self.rowSpan(row, column), self.columnSpan(row, column)
-                    if height == width == 1:
-                        continue
-                    # Qt 对合并区内任一点都返回左上角锚点。
-                    point = QPoint(self.columnViewportPosition(column), self.rowViewportPosition(row))
-                    anchor = self.indexAt(point)
-                    top, left = anchor.row(), anchor.column()
-                    merge = CellMerge(top, left, top + height, left + width)
-                    if merge in merges:
-                        continue
-                    merges.add(merge)
-                    last = self.model().index(merge.bottom - 1, merge.right - 1)
-                    if not (area.contains(anchor) and area.contains(last)):
-                        extra.select(anchor, last)
+            for merge in self._merges_in(area):
+                merges.setdefault(merge, QItemSelection()).append(self._span(merge).intersected(area))
+
+        extra = QItemSelection()
+        for merge, parts in merges.items():
+            # 重复复制不能把自动补全的格子当成用户原先选中的格子。
+            self._merge_origins.setdefault(merge, parts)
+            span = self._span(merge)
+            if sum(part.width() * part.height() for part in parts) < span.width() * span.height():
+                extra.append(span)
         if extra:
             self.selectionModel().select(extra, QItemSelectionModel.Select)
-        return merges
+        return merges.keys()
 
     def copy_selection(self):
         merges = self._expand_merges()
