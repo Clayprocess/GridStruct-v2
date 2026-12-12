@@ -39,7 +39,14 @@ class RegionCanvas(QWidget):
         self._pixmap.setDevicePixelRatio(1)
         self._bounds = QRect(0, 0, image.width(), image.height())
         self.scale = 1.0
-        self.regions = [QRect(rect) for rect in regions]
+        # 原地改大小，保留框对象身份。来源编号固定在进入框选时，不随删除、读序变化。
+        self.regions = []
+        self._sources = {}
+        for index, rect in enumerate(regions):
+            if rect is not None:
+                box = QRect(rect)
+                self.regions.append(box)
+                self._sources[id(box)] = index
         self.selected = 0 if self.regions else None
         self._drag = None  # (方式, 起点, 原框)；方式为 "new"、"move" 或边角代号
         self.setMouseTracking(True)
@@ -65,10 +72,15 @@ class RegionCanvas(QWidget):
     def sizeHint(self):
         return QSize(round(self._pixmap.width() * self.scale), round(self._pixmap.height() * self.scale))
 
+    def edits(self):
+        return [(rect, self._sources.get(id(rect))) for rect in self.regions]
+
     def remove_selected(self):
         if self.selected is None:
             return
-        del self.regions[self.selected]
+        self.finish_drag()
+        rect = self.regions.pop(self.selected)
+        self._sources.pop(id(rect), None)
         self.selected = min(self.selected, len(self.regions) - 1) if self.regions else None
         self.regionsChanged.emit()
         self.update()
@@ -161,6 +173,7 @@ class RegionCanvas(QWidget):
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
             return
+        self.finish_drag()
         point = self._point(event)
         edge = self._edge_at(point)
         if edge is not None:
@@ -193,9 +206,10 @@ class RegionCanvas(QWidget):
             # 整框平移时不出页面，也不改大小。
             moved.moveLeft(max(0, min(moved.left(), self._bounds.width() - moved.width())))
             moved.moveTop(max(0, min(moved.top(), self._bounds.height() - moved.height())))
-            self.regions[self.selected] = moved
+            self.regions[self.selected].setRect(*moved.getRect())
         else:
-            self.regions[self.selected] = self._resized(original, mode, self._clamp_point(point))
+            resized = self._resized(original, mode, self._clamp_point(point))
+            self.regions[self.selected].setRect(*resized.getRect())
         self.update()
 
     def _resized(self, rect, edge, point):
@@ -232,10 +246,17 @@ class RegionCanvas(QWidget):
                 self.selected = len(self.regions) - 1
                 self.regionsChanged.emit()
         elif self.regions[self.selected] != rect:
+            if mode == "move":
+                self._sources.pop(id(self.regions[self.selected]), None)
             self.regionsChanged.emit()
         self.update()
 
+    def focusOutEvent(self, event):
+        self.finish_drag()
+        super().focusOutEvent(event)
+
     def contextMenuEvent(self, event):
+        self.finish_drag()
         index = self._region_at(QPointF(event.pos().x() / self.scale, event.pos().y() / self.scale))
         if index is None:
             return
@@ -250,6 +271,7 @@ class RegionCanvas(QWidget):
         if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             self.remove_selected()
         elif event.key() == Qt.Key_Tab and self.regions:
+            self.finish_drag()
             self.selected = 0 if self.selected is None else (self.selected + 1) % len(self.regions)
             self.update()
         else:

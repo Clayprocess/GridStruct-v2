@@ -90,6 +90,10 @@ def main():
         assert review.document == before_crop and review.origin == (0, 0) and review._tokens == crop_tokens
         review.redo()
         assert review.document == after_crop and review.origin == origin
+        # 再次扩回旧范围只恢复识别原文，裁掉的改字只能通过撤销找回。
+        review.replace_source(crop_tokens, grid, (0, 0))
+        assert review.document.cell(0, 0).text == ('左上修订' if expected == '左上修订' else '左上')
+        assert review.document.cell(1, 1).text == ('右下修订' if expected == '右下修订' else '右下')
     print('PASS: successful source replacement preserves edits/confirmations/deletions/merged corrections; undo/redo restore tokens and origin; interrupted drag settles separately; cropped edits do not leak into edge cells and remain undoable')
 
 

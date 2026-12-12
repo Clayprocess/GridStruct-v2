@@ -10,13 +10,14 @@ from zipfile import ZipFile
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from PySide6.QtCore import QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QFont
+from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, Qt
+from PySide6.QtGui import QColor, QContextMenuEvent, QFocusEvent, QImage, QPainter, QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
 from styles import apply_theme, tokens as T
 from table.dialog import TableDialog
 from table.pages import ImagePage
+from table.regions import RegionCanvas
 from table.analysis import TableResult
 from table.grid import Candidate, Suggestion
 from table.model import CONFIRMED, PENDING, GridSpec, Rect, Token
@@ -193,6 +194,177 @@ def check_amount_review():
     print('PASS amount review: preview/apply/undo/redo, F8, copy/export notices, XLSX comments/style, explicit confirmation')
 
 
+def drag_region(canvas, start, end):
+    canvas.set_scale(1)
+    QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(*start))
+    QTest.mouseMove(canvas, QPoint(*end))
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(*end))
+
+
+def check_interrupted_move():
+    image = QImage(950, 260, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    first = sample().rect
+    second = first.translated(460, 0)
+    target = second.center()
+    expected = [(second, None), (second, 1)]
+    for interrupt in ('menu', 'focus', 'press'):
+        canvas = RegionCanvas(image, [first, second])
+        canvas.set_scale(1)
+        QTest.mousePress(canvas, Qt.LeftButton, pos=first.center())
+        QTest.mouseMove(canvas, target)
+        if interrupt == 'menu':
+            with patch('table.regions.QMenu'):
+                canvas.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, target, target))
+            assert canvas.selected == 1
+            QTest.mouseRelease(canvas, Qt.LeftButton, pos=target)
+        else:
+            if interrupt == 'focus':
+                canvas.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+                assert canvas.edits() == expected
+            # 系统漏发松手事件时，下一次按下也必须结清旧拖动。
+            QTest.mouseClick(canvas, Qt.LeftButton, pos=target)
+        assert canvas.edits() == expected, interrupt
+        canvas.close()
+
+
+def check_region_history():
+    dialog = make_dialog()
+    dialog._review.edit(1, 1, '120')
+    dialog._review.edit(1, 2, '裁外')
+    for start, end, columns in (((400, 180), (410, 190), (0, 120, 240, 370)),
+                                ((410, 120), (280, 120), (0, 120, 240))):
+        before, old = dialog._review.document, dialog._current.rect
+        dialog._regions_button.click()
+        drag_region(dialog._canvas, start, end)
+        dialog._regions_button.click()
+        bounds = QRect(40, 60, columns[-1], 130)
+        assert dialog._state.regions == [bounds]
+        grid = GridSpec((0, 40, 80, 130), columns)
+        tokens = tuple(t for t in sample().tokens if t.box.center_x < columns[-1])
+        result = TableResult(bounds, tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+        dialog.apply_analysis(sample().tokens, (result,))
+        after = dialog._review.document
+        assert after.cell(1, 1).text == '120'
+        assert ('裁外' in str(after.rows)) == (len(columns) == 4)
+        dialog._undo()
+        assert dialog._canvas.bounds == old and dialog._review.document == before
+        dialog._redo()
+        assert dialog._canvas.bounds == bounds and dialog._review.document == after
+    dialog.close()
+
+
+def check_redrawn_region():
+    dialog = make_dialog()
+    dialog._review.edit(1, 1, '120')
+    dialog._regions_button.click()
+    dialog._canvas.remove_selected()
+    drag_region(dialog._canvas, (40, 60), (400, 180))
+    dialog._regions_button.click()
+    assert dialog._state.regions == [sample().rect]
+    dialog.apply_analysis(sample().tokens, (sample(),))
+    assert dialog._review.document.cell(1, 1).text == '12O' and not dialog._review.can_undo
+    dialog._review.edit(1, 1, '120')
+    dialog._regions_button.click()
+    drag_region(dialog._canvas, (200, 120), (210, 120))
+    dialog._regions_button.click()
+    moved = replace(sample(), rect=sample().rect.translated(10, 0))
+    assert dialog._state.regions == [moved.rect]
+    dialog.apply_analysis(sample().tokens, (moved,))
+    assert dialog._review.document.cell(1, 1).text == '12O' and not dialog._review.can_undo
+    dialog.close()
+
+
+def check_region_pair():
+    dialog = make_dialog()
+    first = sample()
+    second = replace(first, rect=first.rect.adjusted(0, 0, 20, 0))
+    dialog.apply_analysis(first.tokens, (first, second))
+    originals = dialog._state.tables
+    for table, edit in zip(originals, ('甲', '乙')):
+        table.review.edit(1, 2, edit)
+    originals[0].review.confirm(1, 1)
+    # 两个原框调成同一范围，重算不能按坐标覆盖来源。
+    for fail in (True, False):
+        dialog._regions_button.click()
+        canvas = dialog._canvas
+        drag_region(canvas, (400, 120), (410, 120))
+        QTest.keyClick(canvas, Qt.Key_Tab)
+        drag_region(canvas, (420, 120), (410, 120))
+        dialog._regions_button.click()
+        bounds = first.rect.adjusted(0, 0, 10, 0)
+        assert dialog._state.regions == [bounds, bounds]
+        if fail:
+            dialog.show_error('模拟失败')
+            assert dialog._state.tables is originals
+            assert dialog._canvas.bounds == first.rect and dialog._table.item(1, 2).text() == '甲'
+        else:
+            grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 370))
+            result = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+            dialog.apply_analysis(first.tokens, (result, result))
+            assert dialog._state.tables[0].rect is not dialog._state.tables[1].rect
+        assert [t.review.document.cell(1, 2).text for t in dialog._state.tables] == ['甲', '乙']
+        assert [t.review.document.cell(1, 1).status for t in dialog._state.tables] == [CONFIRMED, PENDING]
+
+    # 两个同坐标的框再分别调边，使读序交换，当前表仍是甲。
+    dialog._regions_button.click()
+    canvas = dialog._canvas
+    drag_region(canvas, (40, 120), (50, 120))
+    QTest.keyClick(canvas, Qt.Key_Tab)
+    drag_region(canvas, (410, 120), (400, 120))
+    shifted = replace(first, rect=first.rect.translated(10, 0))
+    dialog._regions_button.click()
+    assert dialog._state.regions == [first.rect, shifted.rect]
+    dialog.apply_analysis(first.tokens, (first, shifted))
+    assert dialog._state.current == 1
+    assert [t.review.document.cell(1, 2).text for t in dialog._state.tables] == ['乙', '甲']
+    dialog.close()
+
+
+def check_scheme_history():
+    dialog = make_dialog()
+    combo = dialog._schemes
+    combo.setCurrentIndex(combo.findText('仅外框'))
+    combo.activated.emit(combo.currentIndex())
+    dialog._undo()
+    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == sample().suggestion.selected.grid
+    dialog._redo()
+    assert dialog._canvas.grid == GridSpec((0, 120), (0, 360))
+    assert combo.currentText() == '仅外框'
+    drawn = GridSpec((0, 60, 120), (0, 360))
+    dialog._review.set_grid(drawn)
+    dialog._undo()
+    dialog._redo()
+    assert dialog._canvas.grid == drawn
+    dialog._undo()
+
+    first = sample()
+    bounds = first.rect.adjusted(0, 0, 10, 0)
+    grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 370))
+    updated = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+    dialog._resize_table_bounds(bounds)
+    dialog.apply_analysis(first.tokens, (updated,))
+    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == grid
+    dialog._undo()
+    assert combo.currentText() == '仅外框' and dialog._canvas.bounds == first.rect
+    assert '合成样本' in dialog._status.text()
+    dialog._redo()
+    assert combo.currentText() == '按表格结构' and dialog._canvas.bounds == bounds
+    assert '重分析' in dialog._status.text()
+
+    manual = Candidate(GridSpec((0, 120), (0, 360)), 'manual', 0)
+    fallback = Suggestion(manual, (first.suggestion.selected,), 0, '低置信度')
+    dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback),))
+    assert combo.count() == 2 and combo.currentText() == '仅外框'
+    combo.setCurrentIndex(combo.findText('按表格结构'))
+    combo.activated.emit(combo.currentIndex())
+    dialog._undo()
+    assert combo.currentText() == '仅外框' and dialog._canvas.grid == manual.grid
+    dialog._redo()
+    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == first.suggestion.selected.grid
+    dialog.close()
+
+
 def check_second_table():
     image = QImage(950, 260, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
@@ -284,6 +456,12 @@ if __name__ == '__main__':
     for mode in ('light', 'dark'):
         check(mode)
         check_table_picker(mode)
+    check_interrupted_move()
+    check_region_history()
+    check_redrawn_region()
+    check_region_pair()
+    check_scheme_history()
+    print('PASS: region history, redraw, move, duplicate bounds, reorder, failure recovery and scheme history')
     check_second_table()
     check_amount_review()
     print('PASS: light/dark amount preview interruption, apply/undo/redo, tool toggle and 17-table narrow/wide navigation')

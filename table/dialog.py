@@ -64,7 +64,7 @@ class _TableState:
     scheme: int = 0
     cell: tuple = ()
     scope_suggestions: dict = field(default_factory=dict)
-    resized_from: object = None  # 仅直接拖角重分析时保留原表及其校对历史。
+    resized_from: object = None  # 原框改大小时保留原表及其校对历史。
     joined: bool = False  # 接上一页：导出时接在上一页最后一张表后面，同一个工作表
 
 
@@ -579,29 +579,16 @@ class TableDialog(BaseDialog):
         keep_view = state.regions is not None and _ready(state.table)
         if self.mode == "table" and index == self._index and not self._regions_mode and not keep_view:
             self._save_position()
-        pending = {_key(table.rect): table for table in state.tables if table.review is None}
-        results = []
-        for result in tables:
-            previous = pending.get(_key(result.rect))
-            if previous is not None and previous.resized_from is not None:
-                table = previous.resized_from
-                origin = (result.rect.x(), result.rect.y())
-                table.review.replace_source(result.tokens, result.suggestion.selected.grid, origin)
-                table.rect = result.rect
-                table.suggestion = result.suggestion
-                table.scope_suggestions[_key(result.rect)] = result.suggestion
-                table.scheme = 0
-                results.append(table)
-            else:
-                results.append(self._table_state(result, bool(tokens)))
-        # 改框后只重算了几张表：用户可能正在没动过的表里改字，不能重建界面把输入框销毁。
         if state.regions is None:
-            state.tables = results
+            state.tables = [self._table_state(result, bool(tokens)) for result in tables]
             state.current = 0
         else:
-            # 只重算了改过的框，按顺序填回占位，没改的表连同改字一起保留。
-            filled = iter(results)
-            state.tables = [next(filled, table) if table.review is None else table for table in state.tables]
+            # analyze 对每个请求框原序返回一个结果。来源已绑定在占位上，同坐标也互不覆盖。
+            results = iter(tables)
+            state.tables = [
+                table if _ready(table) else self._table_state(next(results), bool(tokens), table.resized_from)
+                for table in state.tables
+            ]
             state.regions = state.restore = None
         state.tokens = tokens
         if index == self._index and self.mode == "text":
@@ -614,18 +601,29 @@ class TableDialog(BaseDialog):
         self._update_progress()
 
     @staticmethod
-    def _table_state(result, has_text):
+    def _table_state(result, has_text, resized_from=None):
         suggestion = result.suggestion
         message = suggestion.message if has_text else "未检测到文字，可手动划线后直接导出空表"
         if result.tokens == () and has_text:
             message = "框里没有识别到文字，可手动划线后直接导出空表"
         if result.note and suggestion.selected.strategy != "structure":
             message += f"（结构模型：{result.note}）"
-        review = TableReview(result.tokens, suggestion.selected.grid, origin=(result.rect.x(), result.rect.y()) if result.rect is not None else (0, 0))
-        pending = review.pending_cells()
-        table = _TableState(result.rect, review, suggestion, message, cell=pending[0] if pending else (0, 0))
-        x, y = review.origin
-        table.scope_suggestions[(x, y, suggestion.selected.grid.vertical_lines[-1], suggestion.selected.grid.horizontal_lines[-1])] = suggestion
+        rect = QRect(result.rect) if result.rect is not None else None
+        origin = (rect.x(), rect.y()) if rect is not None else (0, 0)
+        if resized_from is None:
+            review = TableReview(result.tokens, suggestion.selected.grid, origin=origin)
+            pending = review.pending_cells()
+            table = _TableState(rect, review, suggestion, message, cell=pending[0] if pending else (0, 0))
+        else:
+            table = resized_from
+            table.review.replace_source(result.tokens, suggestion.selected.grid, origin)
+            table.rect = rect
+            table.suggestion = suggestion
+            table.message = message
+            table.scheme = 0
+        x, y = origin
+        grid = suggestion.selected.grid
+        table.scope_suggestions[(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])] = (suggestion, message)
         return table
 
     def show_error(self, message, page=None):
@@ -635,9 +633,9 @@ class TableDialog(BaseDialog):
             # 改框后的重新分析失败：整页回到改框前（被挪动的表连同改字一起回来），
             # 没动过的表是同一个对象，失败前正在改的字也在。
             current = state.table
+            keep_view = _ready(current)
             if current is not None and current.resized_from is not None:
                 current = current.resized_from
-            keep_view = _ready(current) and any(table is current for table in state.restore)
             state.tables = state.restore
             # 当前表在恢复后的列表里位置可能变了，按对象找回。
             state.current = next((number for number, table in enumerate(state.tables) if table is current), 0)
@@ -650,7 +648,6 @@ class TableDialog(BaseDialog):
                     self._sync_tabs()
                     self._set_enabled(True)
                 else:
-                    self._save_position()
                     self._show_table()
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
             return
@@ -827,7 +824,7 @@ class TableDialog(BaseDialog):
             image = QImage(64, 64, QImage.Format_RGB32)
             image.fill(QColor(T.THEMES[self._mode]["background"]))
         if self._regions_mode:
-            canvas = RegionCanvas(image, [table.rect for table in state.tables if table.rect is not None])
+            canvas = RegionCanvas(image, [table.rect for table in state.tables])
         else:
             # 始终显示整页（实测决定）：缩放后可以自由看表格以外的内容，当前表以外压暗。
             current = self._current
@@ -859,7 +856,7 @@ class TableDialog(BaseDialog):
             self._area.ensureVisible(round(bounds.center().x() * scale), round(bounds.center().y() * scale),
                                      round(bounds.width() * scale / 2), round(bounds.height() * scale / 2))
 
-    def _fill_schemes(self):
+    def _fill_schemes(self, restored_grid=None):
         table = self._current
         self._schemes.clear()
         for candidate in (table.suggestion.selected, *table.suggestion.alternatives):
@@ -868,6 +865,9 @@ class TableDialog(BaseDialog):
             grid = table.review.document.grid
             manual = GridSpec((0, grid.horizontal_lines[-1]), (0, grid.vertical_lines[-1]))
             self._schemes.addItem(workbench_icon("table-2", self._mode), STRATEGY_LABELS["manual"], manual)
+        if restored_grid is not None:
+            table.scheme = next((i for i in range(self._schemes.count())
+                                 if self._schemes.itemData(i) == restored_grid), 0)
         self._schemes.setCurrentIndex(table.scheme)
 
     def _activate(self):
@@ -909,33 +909,29 @@ class TableDialog(BaseDialog):
             self._status.setText(self._page_prefix() + REGION_HINT)
             return
         self._canvas.finish_drag()
-        regions = self._canvas.regions
         self._regions_mode = False
-        self._apply_regions(regions)
+        self._apply_regions(self._canvas.edits())
 
     def _resize_table_bounds(self, bounds):
         if not self._state.can_edit_regions:
             return
         self._save_position()
-        regions = [table.rect for table in self._state.tables]
-        regions[self._state.current] = bounds
-        self._apply_regions(regions, resized=(bounds, self._current))
+        self._apply_regions([(bounds if table is self._current else table.rect, index)
+                             for index, table in enumerate(self._state.tables)])
 
     def _regions_edited(self):
         self._status.setText(f"{self._page_prefix()}已框 {len(self._canvas.regions)} 张表 · {REGION_HINT}")
 
-    def _apply_regions(self, regions, resized=None):
-        """没动过的框保留表格和改字；新框、改过的框重新分析结构（不重跑 OCR）。"""
+    def _apply_regions(self, edits):
+        """没动过的框保留原表，改大小的框带着来源重算，新画或移动的框从头分析。"""
         state = self._state
         current = state.table
-        kept = {_key(table.rect): table for table in state.tables}
+        sources = {id(rect): state.tables[index] for rect, index in edits if index is not None}
         tables, pending = [], []
-        for rect in reading_order(regions):
-            table = kept.pop(_key(rect), None)
-            if table is None:
-                table = _TableState(rect)
-                if resized is not None and _key(rect) == _key(resized[0]):
-                    table.resized_from = resized[1]
+        for rect in reading_order([rect for rect, _ in edits]):
+            table = sources.get(id(rect))
+            if table is None or table.rect != rect:
+                table = _TableState(rect, resized_from=table)
                 pending.append(rect)
             tables.append(table)
         previous = state.tables
@@ -1078,12 +1074,10 @@ class TableDialog(BaseDialog):
         x, y = self._review.origin
         bounds = QRect(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])
         self._current.rect = bounds
-        suggestion = self._current.scope_suggestions.get(_key(bounds))
-        if suggestion is not None:
-            self._current.suggestion = suggestion
-            candidates = (suggestion.selected, *suggestion.alternatives)
-            self._current.scheme = next((i for i, candidate in enumerate(candidates) if candidate.grid == grid), 0)
-            self._fill_schemes()
+        scope = self._current.scope_suggestions.get(_key(bounds))
+        if scope is not None:
+            self._current.suggestion, self._current.message = scope
+            self._fill_schemes(grid)
         self._canvas.bounds = bounds
         self._canvas.set_grid(grid)
 
