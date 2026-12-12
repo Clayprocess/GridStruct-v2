@@ -122,9 +122,6 @@ class TableDialog(BaseDialog):
         self._shown_once = False
         standard_window(self)
         expanded = QApplication.platformName() == "windows" and hasattr(Qt, "ExpandedClientAreaHint")
-        if expanded:
-            self.setWindowFlags(self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
-            self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.resize(*T.WORKBENCH_MAX_SIZE)
         self.setObjectName("TableWorkbench")
@@ -160,6 +157,12 @@ class TableDialog(BaseDialog):
         self._stack = QStackedWidget(self.space)
         self._stack.setObjectName("CardPages")
         self._mode_bar = RecognitionModeBar(self, initial_mode=self.mode, has_image=bool(self.pages))
+        if expanded:
+            # 模式栏恢复置顶时 setWindowFlag 会补回 WindowTitleHint。创建原生窗口前
+            # 只保留系统按钮，避免 Qt 在侧栏按钮和品牌文字上再画一套图标与标题。
+            flags = self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
+            self.overrideWindowFlags(flags & ~Qt.WindowTitleHint)
+            self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
         self._mode_bar.setParent(self.space)
         self._mode_bar._pin.hide()
         # 原控件的活动底块会在切换时自行 show，卡片内改由 :checked 绘制中性灰。

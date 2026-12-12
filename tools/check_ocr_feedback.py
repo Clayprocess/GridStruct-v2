@@ -105,13 +105,21 @@ def _visible_text(window):
                     for child in window.findChildren(kind) if child.isVisible())
 
 
+def _workbench_button(window):
+    button = window._toolbar._open_workbench
+    assert button.isVisible() and button.isEnabled(), "识别完成后工作台入口不可见或不可用"
+    assert button.text() == "工作台" and not button.icon().isNull(), "工作台入口文案或图标异常"
+    assert "打开识别工作台并结束截图" in button.toolTip(), button.toolTip()
+    return button
+
+
 def main():
     app = QApplication(sys.argv)
     if app.platformName() == "offscreen":
         raise RuntimeError("此验收必须使用可见 Windows 窗口。")
     service = _Service()
     errors = []
-    settings = type("Settings", (), {"value": lambda self, key, default, **kw: default,
+    settings = type("Settings", (), {"value": lambda self, key, default=None, **kw: default,
                                     "setValue": lambda self, key, value: None})()
     with (patch("ocr.controller._get_service", return_value=service),
           patch("settings.get_settings", return_value=settings),
@@ -188,10 +196,7 @@ def main():
                 if "已识别" not in text or not ("原图" in text or "截图" in text):
                     errors.append(f"{mode}/{type(window).__name__}: 识别完成后无可见提示：{text}")
                 if isinstance(window, AnnotationWindow):
-                    buttons = [b for b in window.findChildren(QAbstractButton)
-                               if b.isVisible() and b.text() == "打开识别工作台并结束截图"]
-                    if not buttons:
-                        errors.append(f"{mode}/AnnotationWindow: 没有可见全文入口")
+                    _workbench_button(window)
                     window.select_tool("arrow")
                     canvas = window._canvas
                     viewport = canvas.viewport()
@@ -213,15 +218,14 @@ def main():
                     controller.start(window._render())
                     service.finished.emit(controller._request, results, "")
                     app.processEvents()
-                    buttons = [b for b in window.findChildren(QAbstractButton)
-                               if b.isVisible() and b.text() == "打开识别工作台并结束截图"]
+                    document = controller.document
                     closed = []
                     window.destroyed.connect(lambda: closed.append(True))
-                    buttons[0].click()
+                    _workbench_button(window).click()
                     app.processEvents()
                     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
                     from ocr.controller import _windows as _detached
-                    if not _detached or not next(iter(_detached)).isVisible() or not closed:
+                    if not closed or not any(d.isVisible() and d.entry_document is document for d in _detached):
                         errors.append("全文按钮未打开独立复核窗口或未结束截图")
                     for dialog in list(_detached):
                         dialog.close()

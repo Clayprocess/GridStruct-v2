@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetSelectionRange
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QTableWidgetSelectionRange
 from ocr import OCRDocument, OCRResult, OCRResultDialog
 from settings import SettingsDialog, get_settings
 from ui import install_theme_updates, tinted_icon
@@ -452,6 +452,39 @@ def check_reading(app):
     close(app, dialog)
 
 
+def check_title_bar(app):
+    # 离屏也构造 Windows 顶栏，检查交给 QWindow 的标志；抓取 QWidget 看不到系统叠绘的标题。
+    settings = get_settings()
+    for theme, pinned in (("light", False), ("dark", True)):
+        apply_theme(app, theme)
+        settings.setValue("window/table_topmost", pinned)
+        with patch.object(QApplication, "platformName", return_value="windows"):
+            dialog = ready_dialog(app)
+        sidebar = dialog._sidebar
+        title = dialog.findChild(QLabel, "WorkbenchTitle")
+        anchor = sidebar.mapToGlobal(QPoint())
+        initial = dialog.space.hidden
+        for index, hidden in enumerate((initial, not initial, initial)):
+            if index:
+                QTest.mouseClick(sidebar, Qt.LeftButton)
+                flush(app)
+            assert ("source" not in dialog.space.cards) == hidden
+            assert sidebar.isVisible() and sidebar.mapToGlobal(QPoint()) == anchor
+            assert title.isVisible() and title.text() == dialog.windowTitle() == "GridStruct"
+            assert title.width() >= title.sizeHint().width()
+            assert title.x() - sidebar.geometry().right() - 1 >= T.SPACE_2
+        handle = dialog.windowHandle()
+        assert not handle.icon().isNull()
+        flags = handle.flags()
+        assert bool(flags & Qt.WindowStaysOnTopHint) == pinned
+        if hasattr(Qt, "ExpandedClientAreaHint"):
+            required = (Qt.ExpandedClientAreaHint | Qt.CustomizeWindowHint
+                        | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+            assert flags & required == required and not flags & Qt.WindowTitleHint, flags
+        close(app, dialog)
+    settings.remove("window/table_topmost")
+
+
 def check_escape_and_size(app):
     image, records = sample()
     dialog = TableDialog([ImagePage(image, records)])
@@ -714,7 +747,7 @@ def main():
             for check in (check_entry_and_same_window, check_interrupted_edit_and_shortcuts,
                           check_switch_focus_shortcuts_and_arrows, check_grid_region_and_amount_interrupt,
                           check_pages_late_callback_and_view, check_text_first_pages_and_callbacks,
-                          check_polygon_alignment, check_manual_zoom, check_reading, check_escape_and_size,
+                          check_polygon_alignment, check_manual_zoom, check_reading, check_title_bar, check_escape_and_size,
                           check_multiple_tables_and_dpr, check_live_theme, check_legacy_and_render):
                 check(app)
                 print("PASS:", check.__name__, flush=True)

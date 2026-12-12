@@ -98,10 +98,15 @@ def check_drag(app):
     dialog = ready_dialog(app)
     space = dialog.space
     table = dialog._table
-    table.editItem(table.currentItem())
+    item = table.currentItem()
+    old = item.text()
+    idle_height = space.cards["result"].height()
+    table.editItem(item)
     editor = app.focusWidget()
     assert isinstance(editor, QPlainTextEdit)
     editor.setPlainText("尚未提交")
+    # 矮表会在下一轮布局为编辑器增高。拖动中的 Esc 只取消拖动，须比较同一编辑态。
+    flush(app)
     original = dict(space.cards)
     start = space.heads["source"].topLeft() + QPoint(24, 20)
     end = space.heads["result"].topRight() + QPoint(-10, 20)
@@ -128,6 +133,10 @@ def check_drag(app):
         assert dialog._sidebar.mapToGlobal(QPoint()) == anchor
         assert app.focusWidget() is editor
     assert space.order == ["result", "source"]
+    QTest.keyClick(editor, Qt.Key_Escape)
+    flush(app)
+    assert table.state() != table.State.EditingState and item.text() == old
+    assert space.cards["result"].height() == idle_height
     close(app, dialog)
     reopened = ready_dialog(app)
     assert reopened.space.cards["result"].right() < reopened.space.cards["source"].left()
