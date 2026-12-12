@@ -8,14 +8,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QRect, Signal, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QRect, QTimer, Signal, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QAbstractButton, QWidget, QPushButton, QVBoxLayout
 from PySide6.QtTest import QTest
 
 from annotate import AnnotationWindow
 from pin import PinWindow
-from ocr import OCRResult
+from ocr import OCRResult, OCRState
 from styles import apply_theme, tokens as T
 
 
@@ -30,40 +30,67 @@ def _check_tool_focus(app, service):
     pixmap.fill(T.LIGHT["background"])
     capture = DesktopCapture([ScreenFrame(screen, screen.geometry(), pixmap, QPoint())])
     flow = ScreenshotFlow(app, "light")
-    with patch("capture.flow.capture_virtual_desktop", return_value=capture):
-        flow.start()
-    flow._win._sel = QRect(120, 120, 640, 240)
-    flow._win.confirm()
-    owner = flow._ann
-    QTest.qWait(160)
-    assert owner.windowType() == Qt.Tool, "验收必须保留正式 Tool 类型"
-    assert int(foreground()) == int(owner.winId()), "进入标注后前台仍为遮罩"
-    controller = owner._ocr
     blocker = QWidget()
     blocker.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint)
-    blocker.setWindowTitle("GridStruct 焦点恢复验收")
+    blocker.setWindowTitle("GridStruct 外部前台窗口")
     blocker.resize(240, 80)
+
+    def check_foreground(expected, duration, stage):
+        for elapsed in range(0, duration + 1, 10):
+            if elapsed:
+                QTest.qWait(10)
+            hwnd = foreground()
+            assert hwnd == expected, f"{stage}：前台为 {hwnd}，预期 {expected}"
+
     try:
-        for index in range(12):
+        with patch("capture.flow.capture_virtual_desktop", return_value=capture):
+            flow.start()
+        flow._win._sel = QRect(120, 120, 640, 240)
+        flow._win.confirm()
+        owner = flow._ann
+        QTest.qWait(160)
+        assert owner.windowType() == Qt.Tool, "验收必须保留正式 Tool 类型"
+        assert foreground() == int(owner.winId()), "进入标注后前台不是标注窗口"
+        assert flow._win._frozen, "进入标注后遮罩未冻结"
+        owner_hwnd = int(owner.winId())
+        controller = owner._ocr
+        for index in range(14):
+            external = index >= 12
+            stage = f"第 {index + 1} 轮 OCR" + ("取消" if index % 2 else "完成")
             controller.start(owner._canvas.render_to_pixmap())
-            QTest.qWait(30)
-            blocker.show()
-            blocker.raise_()
-            blocker.activateWindow()
-            QTest.qWait(40)
-            assert int(foreground()) == int(blocker.winId()), "未建立焦点恢复干扰条件"
-            request = controller._request
+            check_foreground(owner_hwnd, 30, stage + "前")
+            expected = owner_hwnd
+            if external:
+                blocker.show()
+                blocker.raise_()
+                blocker.activateWindow()
+                QTest.qWait(40)
+                expected = int(blocker.winId())
+                assert foreground() == expected, "未能激活外部窗口"
+            assert controller.running, f"{stage}：任务未运行"
             if index % 2:
                 controller.cancel()
             else:
-                service.finished.emit(request, [OCRResult(QRect(20, 20, 120, 24), "Focus 123", .99)], "")
-            QTest.qWait(80)
-            assert int(foreground()) == int(owner.winId()), f"第 {index + 1} 次 OCR 结束未恢复前台"
-            assert not controller.running and flow._win._frozen
-        print("PASS: native Qt.Tool entry and 12 OCR completion/cancellation focus recoveries")
+                results = [OCRResult(QRect(20, 20, 120, 24), "Focus 123", .99)]
+                service.finished.emit(controller._request, results, "")
+            check_foreground(expected, 80, stage + "后")
+            assert not controller.running and flow._win._frozen, f"{stage}：任务未结束或遮罩已解冻"
+            if index % 2:
+                assert controller.state is OCRState.CANCELLED, f"{stage}：终态为 {controller.state}"
+            else:
+                assert controller.state is OCRState.COMPLETED, f"{stage}：终态为 {controller.state}"
+                assert controller.document, f"{stage}：缺少识别结果"
+            if external:
+                blocker.close()
+                owner.raise_()
+                owner.activateWindow()
+                QTest.qWait(80)
+                assert foreground() == int(owner.winId()), "关闭外部窗口后无法恢复标注前台"
     finally:
         blocker.close()
         flow.cancel()
+    assert flow._ann is None and flow._win is None and flow._panel is None, "截图会话未清理"
+    print("PASS: native Qt.Tool entry, 12 inline OCR rounds, external focus on completion/cancellation")
 
 
 class _Service(QObject):
@@ -96,17 +123,24 @@ def main():
             layout.addWidget(QLabel("从可见按钮启动，核对正式 Tool 窗口的真实前台 HWND。"))
             button = QPushButton("运行焦点验收")
             layout.addWidget(button)
+            result = 1
+
             def run_focus_check():
+                nonlocal result
+                button.setEnabled(False)
                 try:
                     _check_tool_focus(app, service)
                 except Exception as error:
                     print(f"FAIL native focus: {error}", flush=True)
-                    app.exit(1)
                 else:
-                    app.exit(0)
+                    result = 0
+                app.quit()
+
             button.clicked.connect(run_focus_check)
             anchor.show()
-            return app.exec()
+            QTimer.singleShot(200, button.click)
+            app.exec()
+            return result
         for mode in ("light", "dark"):
             apply_theme(app, mode)
             pixmap = QPixmap(640, 240)
