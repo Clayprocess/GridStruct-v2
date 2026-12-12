@@ -27,12 +27,13 @@ from styles import apply_theme
 from styles import tokens as T
 from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
 from ui.motion import enable_menu_effects
-from tray import create_tray, GlobalHotkey, HOTKEY_DEFAULTS, parse_hotkey
+from tray import create_tray, GlobalHotkey
 from annotate import confirm_discard_all
 from capture import ScreenshotFlow, ScreenManager
 
 from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
-from settings import SettingsDialog, VERSION, get_settings, check_updates, translation_warmup_enabled
+from selection import SelectionController
+from settings import stored_hotkeys, SettingsDialog, VERSION, get_settings, check_updates, translation_warmup_enabled
 
 APP_NAME = "GridStruct-V2"
 # 显示名称变化时仍与旧包共享单实例锁，避免争抢全局热键。
@@ -56,14 +57,7 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
         bound[name] = (hid, text)
         tray_icon.set_hotkey(name, text if hid is not None else "")
 
-    for name, default in HOTKEY_DEFAULTS.items():
-        text = config.value(f"hotkey/{name}", default)
-        try:
-            if text or HOTKEY_DEFAULTS[name]:
-                parse_hotkey(text)
-        except ValueError:
-            # 配置被手改坏时退回默认键，不能让截图入口失效。
-            text = default
+    for name, text in stored_hotkeys(config).items():
         set_binding(name, hotkey.register(text, callbacks[name]) if text else None, text)
 
     def _apply_hotkeys(texts):
@@ -138,6 +132,14 @@ def main() -> int:
     hotkey = GlobalHotkey(app)
     flow = ScreenshotFlow(app, theme_mode=mode, hotkeys=hotkey)
 
+    selection = SelectionController(app)
+    flow.beforeCapture.connect(selection.dismiss)
+    app.aboutToQuit.connect(selection.dismiss)
+
+    def _select_text():
+        if flow.idle and not app.activeModalWidget():
+            selection.trigger()
+
     def _open_pin():
         show_pin_from_clipboard()
 
@@ -165,6 +167,7 @@ def main() -> int:
         "pin": _open_pin,
         "longshot": flow.start_longshot,
         "document": _open_document,
+        "selection": _select_text,
         "settings": _open_settings,
         "update": check_updates,
         "about": _about,

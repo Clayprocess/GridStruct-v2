@@ -7,7 +7,7 @@ from ui import app_icon
 TRAY_TOOLTIP = "GridStruct-V2"
 
 _MENU_GROUPS = (
-    (("screenshot", "截图"), ("document", "识别文档…")),
+    (("screenshot", "截图"), ("document", "识别文档…"), ("selection", "划词翻译")),
     (("pin", "从剪贴板贴图 / 文字"), ("restore_pin_input", "恢复所有贴图鼠标操作")),
     (("settings", "设置"), ("update", "检查更新"), ("about", "关于")),
     (("exit", "退出"),),

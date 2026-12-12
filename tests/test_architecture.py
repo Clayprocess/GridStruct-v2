@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
-    "translation", "qml",
+    "translation", "qml", "selection",
     "capture", "annotate", "pin", "ocr", "table", "export", "settings", "tray", "styles", "ui",
 }
 HEX_COLOR = re.compile(

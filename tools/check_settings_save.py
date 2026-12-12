@@ -48,7 +48,7 @@ def check_sync_failure(folder, original, enable):
         dialog._save()
         assert warning.called and "不可写" in warning.call_args.args[2]
         assert dialog.result() == 0, "保存失败时设置窗口不能关"
-        assert applied == [{"screenshot": "Ctrl+Shift+B", "document": ""}, HOTKEY_DEFAULTS], \
+        assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+Q"}, HOTKEY_DEFAULTS], \
             f"写配置失败后快捷键必须换回原来的：{applied}"
         assert registry == [enable, original], \
             f"写配置失败后注册表里的自启项必须原样恢复：{registry}"
@@ -104,7 +104,7 @@ def check_frozen_entries(folder):
         tray = SettingsDialog(apply_hotkeys=apply)
         tray._save()
         assert tray.result() and tray._autostart.isEnabled()
-        apply.assert_called_once_with({"screenshot": "F4", "document": ""})
+        apply.assert_called_once_with({"screenshot": "F4", "document": "", "selection": "Alt+Q"})
         assert writes == [_autostart_command()] and writes[0].strip('"') == str(main)
         tray.deleteLater()
 
@@ -131,32 +131,33 @@ def check_tray(app, folder):
     settings = _UnwritableSettings(str(Path(folder) / "hotkeys.ini"), QSettings.IniFormat)
     settings.setValue("hotkey/document", "F2")
     callbacks = {key: Mock() for key in (
-        "screenshot", "document", "pin", "restore_pin_input", "settings", "update", "about", "exit")}
+        "screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit")}
     tray = create_tray(app, callbacks)
     actions = tray.contextMenu().actions()
     assert [a.text() if not a.isSeparator() else "|" for a in actions] == [
-        "截图", "识别文档…", "|", "从剪贴板贴图 / 文字", "恢复所有贴图鼠标操作", "|",
+        "截图", "识别文档…", "划词翻译", "|", "从剪贴板贴图 / 文字", "恢复所有贴图鼠标操作", "|",
         "设置", "检查更新", "关于", "|", "退出"]
     tray.activated.emit(QSystemTrayIcon.Trigger)
     callbacks["screenshot"].assert_called_once_with()
-    actions[4].trigger()
+    actions[5].trigger()
     callbacks["restore_pin_input"].assert_called_once_with()
 
     hotkey = Mock()
-    hotkey.register.side_effect = [1, None]
+    hotkey.register.side_effect = [1, None, 7]
     apply, intro = _bind_hotkeys(hotkey, callbacks, settings, tray)
     shot, doc = actions[:2]
+    assert actions[2].text() == "划词翻译\tAlt+Q"
     assert intro == "Ctrl+1" and shot.text() == "截图\tCtrl+1" and doc.text() == "识别文档…"
     assert shot.shortcut().isEmpty() and doc.shortcut().isEmpty()
     # 第二项冲突，第一项的临时注册也要释放，菜单不出现未生效的键。
     hotkey.register.side_effect = [2, None, 3]
-    assert apply({"screenshot": "F3", "document": "F2"})
+    assert apply({"screenshot": "F3", "document": "F2", "selection": "Alt+Q"})
     hotkey.release.assert_called_once_with(2)
     assert shot.text() == "截图\tCtrl+1" and doc.text() == "识别文档…"
-    assert apply({"screenshot": "Ctrl+1", "document": "F2"}) is None
+    assert apply({"screenshot": "Ctrl+1", "document": "F2", "selection": "Alt+Q"}) is None
     assert doc.text() == "识别文档…\tF2"
-    assert apply({"screenshot": "Ctrl+1", "document": "F2"}) is None
-    assert hotkey.register.call_count == 5
+    assert apply({"screenshot": "Ctrl+1", "document": "F2", "selection": "Alt+Q"}) is None
+    assert hotkey.register.call_count == 6
 
     # 配置写失败时按实际恢复结果更新菜单，并保留两种恢复错误。
     with patch("settings.dialog.get_settings", return_value=settings), \
@@ -175,7 +176,7 @@ def check_tray(app, folder):
         dialog._save()
         assert shot.text() == "截图\tF5"
         assert all(word in warning.call_args.args[2] for word in ("不可写", "快捷键恢复失败", "开机自启未能恢复"))
-        assert apply({"screenshot": "F5", "document": ""}) is None
+        assert apply({"screenshot": "F5", "document": "", "selection": "Alt+Q"}) is None
         assert doc.text() == "识别文档…"
         dialog.deleteLater()
     tray.deleteLater()

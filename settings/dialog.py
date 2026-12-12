@@ -14,7 +14,7 @@ from qml import GeminiView
 from ui import BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, translation_installed
 from styles import apply_theme
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
-from .storage import get_settings, translation_warmup_enabled
+from .storage import stored_hotkeys, get_settings, translation_warmup_enabled
 
 _VERSION = "0.2.4"
 _FEEDBACK_TEMPLATE = (
@@ -82,7 +82,7 @@ def _autostart_command() -> str:
     return list2cmdline([str(pythonw), "-X", "utf8", str(Path(__file__).resolve().parents[1] / "main.py")])
 
 
-_HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档"}
+_HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档", "selection": "划词翻译"}
 
 
 class _PackageTask(TranslationTask):
@@ -168,8 +168,9 @@ class SettingsDialog(BaseDialog):
         self._ocr_pin = self._toggle("ocrPin", "ocr/auto_pin", True)
 
         self._hotkeys = {name: self._item(name) for name in _HOTKEY_LABELS}
+        bindings = stored_hotkeys(self._s)
         for name, edit in self._hotkeys.items():
-            edit.setKeySequence(self._s.value(f"hotkey/{name}", HOTKEY_DEFAULTS[name]))
+            edit.setKeySequence(bindings[name])
             edit.recorded.connect(self._record)
             edit.sequenceChanged.connect(self._check_hotkeys)
         self._item("reset").clicked.connect(self._reset_hotkeys)
@@ -300,7 +301,7 @@ class SettingsDialog(BaseDialog):
         used = set()
         problem = ""
         for name, text in self._hotkey_texts().items():
-            if not text and not HOTKEY_DEFAULTS[name]:
+            if not text and name != "screenshot":
                 continue
             try:
                 combination = parse_hotkey(text)
@@ -344,14 +345,7 @@ class SettingsDialog(BaseDialog):
                 self._root.navigate(4)
                 show_message(self, "热键无效", self._root.property("hotkeyError"))
                 return
-            for name, default in HOTKEY_DEFAULTS.items():
-                text = self._s.value(f"hotkey/{name}", default)
-                try:
-                    parse_hotkey(text)
-                except ValueError:
-                    # 与启动时的配置回退一致，回滚必须恢复实际使用的组合。
-                    text = default
-                previous_hotkeys[name] = text
+            previous_hotkeys = stored_hotkeys(self._s)
             texts = self._hotkey_texts()
             problem = self._apply_hotkeys(texts)
             if problem:

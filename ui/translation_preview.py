@@ -133,6 +133,11 @@ class TranslationTask(QObject):
         app = QApplication.instance()
         return app.findChild(_Session) or _Session(app)
 
+    @staticmethod
+    def for_text(text, direction, parts):
+        """划词长文分段调用同一客户端，方向判断、核对与取消仍按一份选区处理。"""
+        return _Translate((text,), direction, False, parts=parts)
+
     def start(self):
         session = self.session()
         self.client = session.client
@@ -171,9 +176,10 @@ class _Translate(TranslationTask):
     streamed = Signal(int, str)
     updated = Signal(int, str, str, bool)
 
-    def __init__(self, texts, direction, table):
+    def __init__(self, texts, direction, table, *, parts=None):
         super().__init__()
         self.texts, self.direction, self.table = texts, direction, table
+        self.parts = parts
 
     def run(self):
         from translation import TranslationCancelled, TranslationError, check_result, skip_reason
@@ -202,9 +208,14 @@ class _Translate(TranslationTask):
         from translation import detect_direction
         direction = self.direction or detect_direction(text)
         stages = {"verifying": "正在校验扩展包…", "loading": "正在加载模型…", "translating": "正在翻译…"}
-        return self.client.translate(
-            text, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
-            on_stage=lambda stage: self.progress.emit(prefix + stages[stage]))
+        results = []
+        for part in self.parts or (text,):
+            if results:
+                self.streamed.emit(index, "\n")
+            results.append(self.client.translate(
+                part, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
+                on_stage=lambda stage: self.progress.emit(prefix + stages[stage])))
+        return "\n".join(results)
 
 
 def _tsv(grid):
