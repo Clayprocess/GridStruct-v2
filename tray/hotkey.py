@@ -46,6 +46,12 @@ _QT_MODIFIERS = (
 )
 
 
+def hotkey_text(key: int, modifiers: int) -> str:
+    """录制只保留注册支持的修饰键，避免把小键盘数字显示成独立的热键。"""
+    held = sum(flag.value for flag, _ in _QT_MODIFIERS if modifiers & flag.value)
+    return QKeySequence(key | held).toString(QKeySequence.PortableText)
+
+
 def parse_hotkey(text: str) -> tuple[int, int]:
     """把 'Ctrl+Alt+S' 这类组合转成 (MOD_*, 虚拟键码)；不能做全局热键时抛 ValueError 说明原因。"""
     sequence = QKeySequence(text, QKeySequence.PortableText)

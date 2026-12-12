@@ -1,0 +1,257 @@
+"""离屏操作真实设置页，覆盖搜索中断、热键录入、主题回滚与销毁。"""
+
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+import translation as tr
+from settings import SettingsDialog
+from tools.check_translation_package import OfflineInstall
+from tools.check_translation_ui import wait
+from styles import apply_theme
+
+
+def click(dialog, item):
+    center = item.mapToScene(item.boundingRect().center()).toPoint()
+    QTest.mouseClick(dialog._view, Qt.LeftButton, Qt.NoModifier, center)
+    QTest.qWait(30)
+
+
+def check_package_results(app):
+    fixture = OfflineInstall()
+    with ExitStack() as stack:
+        stack.callback(fixture.doCleanups)
+        fixture.setUp()
+        fixture.install()
+        stack.enter_context(patch("settings.data_directory", return_value=fixture.data))
+        # 隔离 Windows 共享管道，只对临时目录执行真实的包读锁与卸载。
+        stack.enter_context(patch.object(tr.TranslationClient, "release"))
+        confirm = stack.enter_context(patch("settings.dialog.ask_confirmation", return_value=True))
+        dialog = SettingsDialog()
+        stack.callback(dialog.deleteLater)
+        stack.callback(dialog.reject)
+        dialog.resize(640, 440)
+        dialog.show_translation()
+        dialog.show()
+        search = dialog._item("search")
+        scroll = dialog._item("scroll")
+        result = dialog._package_result
+
+        def action(query, button, expected):
+            search.forceActiveFocus()
+            search.setProperty("text", query)
+            QTest.qWait(40)
+            assert button.isVisible() and button.isEnabled() and not dialog._download.isVisible()
+            click(dialog, button)
+            wait(app, dialog._release.isEnabled, "扩展包操作未结束")
+            QTest.qWait(40)
+            assert expected in result.property("text"), result.property("text")
+            bounds = result.mapRectToItem(scroll, result.boundingRect())
+            assert result.isVisible() and scroll.boundingRect().contains(bounds), (query, bounds)
+
+        with tr.use_install():
+            action("卸载", dialog._uninstall, "正在安装或使用")
+            assert tr.is_installed()
+        action("释放", dialog._release, "已释放")
+        action("卸载", dialog._uninstall, "已卸载")
+        assert confirm.call_count == 2 and not tr.is_installed()
+        assert fixture.source.read_bytes() == fixture.original
+
+
+def check_long_package_error():
+    dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    dialog.resize(640, 440)
+    dialog._root.setProperty("expanded", True)
+    dialog._guides.setChecked(True)
+    dialog.show_translation()
+    dialog.show()
+    search = dialog._item("search")
+    scroll = dialog._item("scroll")
+    result = dialog._package_result
+
+    def query(text):
+        search.forceActiveFocus()
+        search.setProperty("text", text)
+        QTest.qWait(40)
+
+    query("卸载")
+    assert dialog._root.property("topInset") == 36 and scroll.height() == 276
+    info = dialog._root.property("packageInfo")
+    dialog._root.setProperty("packageInfo", dict(info, busy=True, message="正在卸载扩展包…"))
+    message = "卸载失败，请检查读写权限：" + "项目归档/" * 60
+    dialog._root.setProperty("packageInfo", dict(info, error=True, message=message))
+    query("截图")
+    available = scroll.property("availableHeight")
+    assert result.isVisible() and 0 < scroll.height() - available <= 84, available
+    details = dialog._item("packageDetails")
+    assert result.property("text") == message and details.property("contentY") == 0
+    assert details.property("contentHeight") > details.height() >= 32
+    assert scroll.boundingRect().contains(details.mapRectToItem(scroll, details.boundingRect()))
+    pos = details.mapToScene(details.boundingRect().center())
+    wheel = QWheelEvent(pos, dialog._view.mapToGlobal(pos), QPoint(), QPoint(0, -120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    QCoreApplication.sendEvent(dialog._view, wheel)
+    QTest.qWait(100)
+    assert details.property("contentY") > 0 and scroll.property("contentY") == 0
+
+    scroll.setProperty("contentY", scroll.property("contentHeight") - scroll.height())
+    last = dialog._hotkeys["screenshot"]
+    bounds = last.mapRectToItem(scroll, last.boundingRect())
+    assert last.isVisible() and 0 <= bounds.top() < bounds.bottom() <= available, bounds
+    click(dialog, last)
+    assert last.hasActiveFocus()
+    query("外观")
+    assert result.isVisible()
+    click(dialog, dialog._theme)
+    assert dialog._theme.property("down")
+    QTest.keyClick(dialog._view, Qt.Key_Return)
+    QTest.qWait(5300)
+    assert not result.isVisible() and scroll.property("availableHeight") == scroll.height()
+    click(dialog, dialog._theme)
+    assert dialog._theme.property("down")
+    QTest.keyClick(dialog._view, Qt.Key_Return)
+    assert dialog.isVisible() and dialog._guides.isChecked()
+    for text in ("释放", ""):
+        query(text)
+        assert result.isVisible()
+    dialog.reject()
+    dialog.deleteLater()
+
+
+def check_keypad(config, write):
+    register = Mock(return_value=None)
+    with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None), patch("settings.dialog.show_message"):
+        dialog = SettingsDialog(apply_hotkeys=register)
+        dialog._root.navigate(4)
+        dialog.show()
+        QTest.qWait(30)
+        edit = dialog._hotkeys["document"]
+        click(dialog, edit)
+        QTest.keyClick(dialog._view, Qt.Key_1, Qt.ControlModifier | Qt.KeypadModifier)
+        dialog._save()
+        register.assert_not_called()
+        assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Ctrl+1"}
+        # 旧版配置可能同时包含主键盘和小键盘的两种写法。
+        edit.setKeySequence("Ctrl+Num+1")
+        dialog._save()
+        assert dialog.isVisible() and "同一个组合" in dialog._root.property("hotkeyError")
+        register.assert_not_called()
+        write.assert_not_called()
+        assert not config.allKeys()
+        dialog.reject()
+        dialog.deleteLater()
+
+
+def check_recording_escape(app, config):
+    dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    dialog.show()
+    dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+    dialog._root.navigate(1)
+    QTest.qWait(30)
+    click(dialog, dialog._guides)
+    dialog._root.navigate(4)
+    QTest.qWait(30)
+    edit = dialog._hotkeys["screenshot"]
+    click(dialog, edit)
+    assert edit.hasActiveFocus()
+    QTest.keyClick(dialog._view, Qt.Key_F3)
+    assert dialog._hotkey_texts()["screenshot"] == "F3"
+    QTest.keyClick(dialog._view, Qt.Key_Escape)
+    assert dialog.isVisible() and not edit.hasActiveFocus()
+    assert dialog._guides.isChecked() and app.property("theme_preference") == "dark"
+    assert dialog._hotkey_texts()["screenshot"] == "Ctrl+1"
+    QTest.keyClick(dialog._view, Qt.Key_Escape)
+    assert not dialog.isVisible() and app.property("theme_preference") == "light"
+    assert not config.allKeys()
+    dialog.deleteLater()
+
+
+def main():
+    app = QApplication([])
+    apply_theme(app, "light")
+    with TemporaryDirectory() as folder, patch("settings.dialog._write_autostart") as write, \
+            patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
+        config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
+        read.return_value = config
+        check_keypad(config, write)
+        check_recording_escape(app, config)
+        check_package_results(app)
+        check_long_package_error()
+        for close in ("cancel", "escape", "close"):
+            dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.show()
+            QTest.qWait(30)
+            view = dialog._view
+            assert not view.rootContext().contextProperty("g")["duration"]
+            click(dialog, dialog._theme)
+            QTest.keyClick(view, Qt.Key_Up)
+            QTest.keyClick(view, Qt.Key_Return)
+            assert dialog.isVisible()
+            assert app.property("theme_mode") == "dark"
+            search = dialog._item("search")
+            search.forceActiveFocus()
+            QTest.keyClicks(view, "ocr")
+            QTest.keyClick(view, Qt.Key_Return)
+            assert dialog.isVisible() and dialog._ocr_copy.hasActiveFocus()
+            search.setProperty("text", "截图")
+            QTest.qWait(30)
+            assert dialog._guides.isVisible() and dialog._hotkeys["screenshot"].isVisible()
+            assert not dialog._theme.isVisible()
+            edit = dialog._hotkeys["screenshot"]
+            edit.forceActiveFocus()
+            QTest.keyClick(view, Qt.Key_B, Qt.ControlModifier | Qt.ShiftModifier)
+            assert dialog._hotkey_texts()["screenshot"] == "Ctrl+Shift+B"
+            search.setProperty("text", "zzzzzz")
+            QTest.qWait(30)
+            assert dialog._item("empty").isVisible()
+            dialog.show_translation()
+            QTest.qWait(30)
+            assert dialog._import_zip.isVisible() and not search.property("text")
+            assert dialog._hotkey_texts()["screenshot"] == "Ctrl+Shift+B"
+            if close == "cancel":
+                dialog._item("cancel").click()
+            elif close == "escape":
+                QTest.keyClick(view, Qt.Key_Escape)
+            else:
+                dialog.close()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            assert app.property("theme_preference") == "light" and not config.allKeys()
+            write.assert_not_called()
+
+        config.setValue("table/export_dir", "sample")
+        dialog = SettingsDialog()
+        dialog.show()
+        QTest.qWait(30)
+        dialog._item("search").forceActiveFocus()
+        QTest.keyClicks(dialog._view, "OCR")
+        QTest.qWait(30)
+        click(dialog, dialog._ocr_copy)
+        dialog._root.navigate(1)
+        QTest.qWait(30)
+        click(dialog, dialog._guides)
+        click(dialog, dialog._item("save"))
+        assert dialog.result() and config.value("capture_guides", type=bool)
+        assert config.value("ocr/direct_copy", type=bool)
+        assert config.value("table/export_dir") == "sample"
+        assert not config.contains("translation/warmup")
+        write.assert_not_called()
+        dialog.deleteLater()
+    print("PASS 搜索结果反馈、小窗长错误滚动与收起、热键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
+
+
+if __name__ == "__main__":
+    main()

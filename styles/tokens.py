@@ -68,15 +68,10 @@ DARK = {
     "ring":              "#d4d4d8",  # --ring: 240 4.9% 83.9%
     "pending":           "#422006",  # OCR 文字标记
     "pending_line":      "#f59e0b",  # amber-500
-    # 深色下卡片要比底色亮一档才分得出层次。
-    "settings_surface":  "#111113",
-    "settings_card":     "#1c1c1f",
 }
 
-# 浅色设置与工作台共用基础表面；深色另外区分卡片和工具组的亮度。
 LIGHT.update({
     "error_text": LIGHT["destructive"],
-    "settings_surface": LIGHT["muted"], "settings_card": LIGHT["card"],
     "table_surface": LIGHT["muted"], "table_control": "#f8f8f9",
     "table_card": LIGHT["card"], "table_foreground": LIGHT["foreground"],
     "table_muted": LIGHT["muted_foreground"], "table_border": LIGHT["border"],
@@ -111,11 +106,6 @@ WORKBENCH_MAX_SIZE = (1600, 900)
 # PDF 透明页面按白纸合成，原始内容不随界面主题变色。
 PAPER_BACKGROUND = "#ffffff"
 
-# 设置窗口：导航列宽、导航项高度（PixPin 实测约 154 / 35 逻辑像素），右侧控件列宽。
-SETTINGS_NAV_WIDTH = 168
-SETTINGS_NAV_ITEM = 36
-SETTINGS_CONTROL_WIDTH = 220
-
 # 圆角（--radius: 0.5rem = 8px）
 RADIUS_SM = 4
 RADIUS_MD = 6
@@ -145,6 +135,34 @@ MOTION_FAST = 120
 MOTION_BASE = 180
 
 THEMES = {"light": LIGHT, "dark": DARK}
+
+# Qt Quick 共用的 Gemini 表面与排版。半透明色按 Qt 的 AARRGGBB 顺序。
+GEMINI = {
+    "light": {
+        "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
+        "selected": "#DFDFE3", "hover": "#E6E6EA", "card": "#F5F5F7",
+        "text": "#1D1D1F", "note": "#6E6E73", "line": "#0F000000",
+        "accent": "#4A8FF5", "off": "#D6D6DA", "pill": "#EBEBEF",
+        "comboBorder": "#00000000", "error": LIGHT["error_text"],
+    },
+    "dark": {
+        "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
+        "selected": "#303136", "hover": "#29292C", "card": "#191A1D",
+        "text": "#F2F2F7", "note": "#8E9098", "line": "#12FFFFFF",
+        "accent": "#5579F0", "off": "#3A3B40", "pill": "#1F2023",
+        "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
+    },
+}
+GEMINI_METRICS = {
+    "white": "#FFFFFF", "shadow": "#24000000", "clear": "#00000000",
+    "titleSize": 16, "bodySize": 14, "noteSize": FONT_SM, "iconSize": ICON_SIZE,
+    "navWidth": 210, "navHeight": 34, "navRadius": 10, "cardRadius": 14,
+    "rowHeight": 52, "inset": 18, "rowPadding": 14, "control": 32,
+    "switchWidth": 42, "switchHeight": 24, "thumb": 20, "ring": 2,
+    "tiny": SPACE_1, "small": SPACE_2, "medium": SPACE_3, "large": SPACE_4,
+    "margin": 24, "header": 64, "caption": 36, "buttonMin": 76, "comboMin": 108,
+    "feedbackLineHeight": 18,
+}
 
 ANNOTATION_COLORS = ["#ef4444", "#18181b", "#ffffff", "#3b82f6", "#22c55e", "#eab308"]
 CAPTURE_MASK = (0, 0, 0, 110)

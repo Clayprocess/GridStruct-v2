@@ -728,55 +728,8 @@ QWidget#TableWorkbench QToolButton#RecognitionModeSegment[keyboardFocus="true"]:
 QToolButton#RecognitionModeSegment:disabled,
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:disabled {{ color: {t['table_muted']}; background: transparent; }}
 
-/* ===== 设置与消息 ===== */
-/* 设置窗口（settings/dialog.py）：左侧导航 + 右侧分组卡片 */
-QListWidget#SettingsNav {{
-    background: {t['background']};
-    border: none;
-    border-right: 1px solid {t['border']};
-    border-radius: 0;
-    padding: {T.SPACE_3}px {T.SPACE_2}px;
-    outline: none;
-}}
-QListWidget#SettingsNav::item {{
-    min-height: {T.SETTINGS_NAV_ITEM}px;
-    border: 2px solid transparent;
-    padding: 0 {T.SPACE_2}px;
-    margin-bottom: {T.SPACE_1}px;
-    border-radius: {r}px;
-    color: {t['foreground']};
-}}
-QListWidget#SettingsNav::item:hover {{
-    background: {t['accent']};
-}}
-QListWidget#SettingsNav::item:selected {{
-    background: {t['primary']};
-    color: {t['primary_foreground']};
-}}
-QListWidget#SettingsNav[keyboardFocus="true"]::item:selected:focus {{
+QDialog#MessageDialog QPushButton:focus {{
     border-color: {t['table_focus']};
-}}
-QWidget#SettingsBody QPushButton:focus, QDialog#MessageDialog QPushButton:focus {{
-    border-color: {t['table_focus']};
-}}
-QWidget#SettingsBody, QScrollArea#SettingsScroll, QWidget#SettingsPage {{
-    background: {t['settings_surface']};
-    border: none;
-}}
-QFrame#SettingsCard {{
-    background: {t['settings_card']};
-    border: 1px solid {t['border']};
-    border-radius: {T.RADIUS_LG}px;
-}}
-QFrame#SettingsDivider {{
-    background: {t['border']};
-    border: none;
-    max-height: 1px;
-    min-height: 1px;
-}}
-QLabel[class="pagetitle"] {{
-    font-size: {T.FONT_XL}px;
-    font-weight: 600;
 }}
 /* ===== 贴图（pin/window.py）：卡片本体由 paintEvent 画，这里只管浮动提示 ===== */
 /* 提示浮在任意截图内容上，明暗主题都用深底浅字，与截图尺寸提示同源。 */

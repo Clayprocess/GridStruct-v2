@@ -30,12 +30,16 @@ datas = [
     (str(root / "assets" / "app"), "assets/app"),
     (str(root / "assets" / "models"), "assets/models"),
 ]
+datas += [(str(path), str(path.parent.relative_to(root))) for path in (root / "qml").rglob("*.qml")]
 # RapidOCR 懒加载入口和 YAML 配置不在静态 import 链中；模型只打包仓库版本。
 datas += collect_data_files("rapidocr", excludes=["models/**"])
 datas += copy_metadata("rapidocr")
 hiddenimports = collect_submodules(
     "rapidocr", filter=lambda name: not name.startswith(optional_engines)
 )
+
+hiddenimports += ["PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.QtQuickControls2"]
+
 
 def analysis(script):
     return Analysis(
@@ -44,10 +48,11 @@ def analysis(script):
         binaries=collect_dynamic_libs("onnxruntime"),
         datas=datas,
         hiddenimports=hiddenimports,
-        hookspath=[],
+        hookspath=[str(root / "tools" / "hooks")],
         hooksconfig={},
         runtime_hooks=[],
-        excludes=["PyQt5", "PyQt6", "PySide2", "torch", "tensorflow", "paddle", "openvino", "tensorrt", "MNN"],
+        excludes=["PySide6.QtWebEngineCore", "PySide6.QtWebEngineQuick", "PySide6.QtWebEngineWidgets",
+                  "PyQt5", "PyQt6", "PySide2", "torch", "tensorflow", "paddle", "openvino", "tensorrt", "MNN"],
         noarchive=False,
     )
 
