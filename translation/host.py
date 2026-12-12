@@ -153,21 +153,24 @@ def _open_pipe(name, start):
 def _connect(*, start=True):
     name = _endpoint()
     for attempt in range(2):
-        pipe = _open_pipe(name, start)
-        if pipe is None:
-            return None
+        pipe = None
         try:
+            pipe = _open_pipe(name, start)
+            if pipe is None:
+                return None
             if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
                 raise TranslationError("共享翻译服务版本不匹配。")
             return pipe
         except (EOFError, BrokenPipeError, ConnectionResetError):
-            pipe.close()
+            if pipe is not None:
+                pipe.close()
             if attempt:
                 raise
             # 上一个 host 刚好随最后一个客户端退出。仅握手可重试，不能重发翻译。
             sleep(0.05)
         except (OSError, ValueError, TranslationError):
-            pipe.close()
+            if pipe is not None:
+                pipe.close()
             raise
 
 

@@ -103,8 +103,9 @@ class Server:
         try:
             if request:
                 conn.sock = _RequestSocket(request)
-                conn.sock.settimeout(min(request.remaining(), 0.25))
+                conn.sock.settimeout(max(0.01, min(request.remaining(), 0.25)))
                 conn.sock.connect((_LOOPBACK, self.port))
+                conn.sock.settimeout(0.25)
                 conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 request.check()
             else:

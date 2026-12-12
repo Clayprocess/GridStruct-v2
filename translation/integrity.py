@@ -1,5 +1,6 @@
 """只读快照规则。数字一致不代表否定、术语和语义正确。"""
 
+from calendar import monthrange
 import re
 import unicodedata
 
@@ -14,7 +15,7 @@ def detect_direction(text):
     raise TranslationError("无法判断中英方向，请手动选择。")
 
 
-_IDENTIFIER = re.compile(r"编号|编码|账号|序号|单号|合同号|代码|\b(?:id|no|ref|sku|iban|bic)\b", re.I)
+_IDENTIFIER = re.compile(r"编号|编码|账号|序号|单号|合同号|代码|\bno(?=[.:#])|\b(?:id|ref|sku|iban|bic)\b", re.I)
 
 
 def skip_reason(text):
@@ -35,10 +36,18 @@ def skip_reason(text):
 
 
 _MONTHS = "January February March April May June July August September October November December".split()
-_MONTH = "(?i:" + "|".join(_MONTHS) + ")"
+_MONTH_NUMBERS = {name[:3].lower(): i for i, name in enumerate(_MONTHS, 1)}
+_MONTH = rf"(?ai:{'|'.join(_MONTHS)}|(?:{'|'.join(_MONTH_NUMBERS)}|sept)\.?)"
+_YEAR = r"(?:19|20)\d{2}"
+_MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_EN_DAY = rf"{_DAY}(?i:st|nd|rd|th)?"
 _DATE = (
-    r"\d{4}年\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2}"
-    rf"|{_MONTH}\s+\d{{1,2}},?\s+\d{{4}}|\d{{1,2}}\s+{_MONTH}\s+\d{{4}}"
+    r"(?<![A-Za-z\d_/.-])(?:"
+    rf"{_YEAR}年{_MONTH_NUMBER}月{_DAY}日"
+    rf"|(?:{_YEAR}(?P<sep>[-/]){_MONTH_NUMBER}(?P=sep){_DAY}"
+    rf"|{_MONTH}\s+{_EN_DAY},?\s+{_YEAR}|{_EN_DAY}\s+{_MONTH}\s+{_YEAR})"
+    r"(?![A-Za-z\d_/.-]))"
 )
 _ID_PREFIX = re.compile(rf"(?:{_IDENTIFIER.pattern})[\s.:#]*$", re.I)
 # 仅在匹配时用 ¤ 代表任意货币符号，比对时仍取原币种。
@@ -54,8 +63,13 @@ def _date(value):
     numbers = [int(n) for n in re.findall(r"\d+", value)]
     if month := re.search(_MONTH, value):
         day, year = numbers
-        return year, _MONTHS.index(month[0].title()) + 1, day
-    return tuple(numbers)
+        month_number = _MONTH_NUMBERS[month[0][:3].lower()]
+    else:
+        year, month_number, day = numbers
+    # 不存在的公历日期可能是编号，保留原有分隔符和前导零。
+    if day > monthrange(year, month_number)[1]:
+        return value
+    return year, month_number, day
 
 
 def _fields(text):
@@ -66,7 +80,7 @@ def _fields(text):
         word = text[match.start():match.end()]
         if match["date"]:
             fields.append(_date(word))
-        elif unit := re.fullmatch(r"(\d+)(?:-[a-z]+|x)", word):
+        elif unit := re.fullmatch(r"(\d+)(?:-[a-z]+|x)", word, re.I):
             fields.append(unit[1])
         elif any(c.isdecimal() for c in word) or not word[0].isalpha():
             fields.append(word)

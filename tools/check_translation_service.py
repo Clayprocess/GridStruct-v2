@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -361,6 +361,32 @@ class ServiceTest(unittest.TestCase):
             stale.close.assert_called_once()
             connect.assert_called_with("test", False)
 
+    def test_open_pipe_retry(self):
+        from translation import host
+        current = Mock()
+        current.recv_bytes.return_value = b'["","hello","test"]'
+        with patch.object(host, "_endpoint", return_value="test"), patch.object(
+                host, "_open_pipe", side_effect=[BrokenPipeError, current]) as connect:
+            self.assertIs(host._connect(), current)
+            self.assertEqual(connect.call_args_list, [call("test", True)] * 2)
+            connect.side_effect = ConnectionResetError
+            with self.assertRaises(ConnectionResetError):
+                host._connect()
+            self.assertEqual(connect.call_count, 4)
+
+    def test_connect_timeout(self):
+        from translation import server
+        instance = Mock(port=1234)
+        instance.process.poll.return_value = None
+        request = Mock()
+        request.remaining.return_value = 0.0
+        with patch.object(server, "_RequestSocket") as socket, patch.object(server, "os"):
+            with server.Server._connect(instance, request) as conn:
+                self.assertEqual(conn.sock.method_calls[:3], [
+                    call.settimeout(0.01), call.connect(("127.0.0.1", 1234)), call.settimeout(0.25),
+                ])
+            socket.return_value.close.assert_called_once()
+
     def test_timeout(self):
         self.service.first_timeout = self.service.stall_timeout = 0.25
         for mode in ("silent", "stall", "stuck"):
@@ -413,6 +439,17 @@ class ServiceTest(unittest.TestCase):
 
     def test_equivalent_fields(self):
         for zh, en in (
+            ("这里没有人工智能。", "There is no AI here."),
+            ("没有确定按钮", "No OK button"),
+            ("未找到常见问题", "No FAQ found"),
+            ("不含增值税", "No VAT included"),
+            ("无需显卡", "No GPU required"),
+            ("24 小时支持", "24-Hour Support"),
+            ("2 倍速度", "2X speed"),
+            ("2025年02月01日生效", "Effective Feb. 1st, 2025"),
+            ("2025年9月2日", "2nd Sept. 2025"),
+            ("2025年9月3日", "Sep 3rd 2025"),
+            ("2025年4月4日", "Apr 4th, 2025"),
             ("说明（见附件）", "Notes (see attachment)"),
             ("日期为2025年02月01日", "Dated February 1, 2025"),
             ("2025年2月1日", "2025-02-01"),
@@ -441,6 +478,33 @@ class ServiceTest(unittest.TestCase):
             ("2025年02月01日", "January 2, 2025"),
         ):
             self.assertTrue(tr.integrity_warning(source, result), source)
+
+    def test_preserve_identifiers(self):
+        for source, result in (
+            ("2025-02-01-ABC", "2025-02-01-XYZ"),
+            ("2025-02-01-XYZ", "2025-02-01"),
+            ("2025-02-01/ABC", "2025-02-01/DEF"),
+            ("2025-02-01.pdf", "2025-02-01.exe"),
+            ("1234-05-0678", "1234-5-0678"),
+            ("1234-56-7890", "1234/56/78 90"),
+            ("0100-02-03", "0100/2/3"),
+            ("2025-02-0123", "2025-2-0123"),
+            ("2025-02/01", "2025/2/1"),
+            ("2025-13-01", "2025/13/1"),
+            ("2025-02-29", "2025/2/29"),
+            ("02/01", "01/02"),
+            ("No. ABC", "No. XYZ"), ("No: ABC", "No: XYZ"),
+            ("No# 123", "No# 124"), ("No 123", "No 124"),
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(tr.integrity_warning(source, result))
+
+    def test_no_prefix(self):
+        for text in ("No data available", "No change", "No action required", "Yes or no"):
+            with self.subTest(text=text):
+                self.assertEqual(tr.skip_reason(text), "")
+        for text in ("No. AB-12", "No. ABC", "No: ABC", "No# ABC", "No 123"):
+            self.assertTrue(tr.skip_reason(text), text)
 
     def test_skip_digits(self):
         for text in ("一般情况", "统一管理", "第一季度", "十分重要", "两方协议", "零售"):
