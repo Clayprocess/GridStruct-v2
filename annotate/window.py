@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 from .canvas import AnnotationCanvas
 from .toolbar import FloatPanel, shortcut_tool
 from .options import ToolOptions
-from ui import ask_confirmation, floating_window_type, MessageDialog, show_toast
+from ui import TranslationPreview, ask_confirmation, floating_window_type, MessageDialog, show_toast
 from ui.motion import animation
 from settings import get_settings
 from styles import tokens as T
@@ -178,6 +178,7 @@ class AnnotationWindow(QWidget):
             self._ocr.invalidate("图像内容已变化，原识别结果已失效；请重新识别。")
 
     def _show_text_layer(self, results):
+        TranslationPreview.dismiss(self)
         # 拖动/文字编辑尚未写入撤销栈时，像素也可能已经改变。
         if isinstance(results, OCRDocument) and not results.matches(self._render()):
             self._ocr.invalidate("图像内容已变化，本次识别结果已失效；请重新识别。")
@@ -239,6 +240,8 @@ class AnnotationWindow(QWidget):
                     confirm_text="重新识别", destructive=True):
                 return
             self._ocr.start(self._render())
+        elif action == "ocr_translate":
+            TranslationPreview.from_editor(self, self._toolbar.ocr_editor, self._ocr_selected_text)
         elif action == "ocr_results":
             self._open_ocr_results()
         elif action == "ocr_copy":
@@ -272,6 +275,8 @@ class AnnotationWindow(QWidget):
             show_pin(pixmap, self._capture_position, document=document)
             self.close()
         elif action in ("cancel", "escape"):
+            if action == "escape" and TranslationPreview.dismiss(self):
+                return
             # 同 PixPin：Esc 在任何状态下都是关闭截图；正在输入的文字、折线先提交，再按有无未保存标注决定是否确认。
             self._request_cancel()
 

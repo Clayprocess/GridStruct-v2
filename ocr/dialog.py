@@ -7,7 +7,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 from styles import tokens as T
-from ui import FloatingTools, PreviewZoom, ZoomBar, paint_svg, show_toast, subscribe_theme, tinted_icon, workbench_icon
+from ui import (
+    FloatingTools, PreviewZoom, TranslationPreview, ZoomBar, paint_svg, show_toast,
+    subscribe_theme, tinted_icon, workbench_icon,
+)
 from .editor import OCRTextEdit
 from .layer import add_text_layer
 from .layout import LAYOUTS
@@ -153,7 +156,9 @@ class OCRReviewPane(QWidget):
         self._layouts.currentIndexChanged.connect(self._choose_layout)
         self._no_spaces = self._button("去空格", "eraser", "仅复制时去掉普通和全角空格，不修改正文", _CopySpaceButton)
         self._no_spaces.setCheckable(True)
-        self._tools.group(self._layouts, self._no_spaces)
+        self._translate = self._button("翻译", "languages", "离线翻译选中文字，未选中时翻译全文")
+        self._translate.clicked.connect(self._translate_text)
+        self._tools.group(self._layouts, self._no_spaces, self._translate)
 
         footer = QHBoxLayout()
         self._status = QLabel()
@@ -293,6 +298,11 @@ class OCRReviewPane(QWidget):
                 if wanted.intersection(item._ids) and not visible.contains(rect):
                     rect.setWidth(min(rect.width(), visible.width() / 2))
                     self._preview.ensureVisible(rect, T.SPACE_4, margin)
+
+    def _translate_text(self):
+        item = self._preview.scene().focusItem()
+        selected = item.textCursor().selectedText().replace("\u2029", "\n") if isinstance(item, QGraphicsTextItem) else ""
+        TranslationPreview.from_editor(self, self._text, selected)
 
     def _copy_all(self):
         text = self._document.text()

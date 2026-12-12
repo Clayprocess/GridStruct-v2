@@ -9,6 +9,10 @@ import sys
 
 # 必须先于 Qt 和其他可能创建 HWND 的模块初始化进程 DPI 模式。
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--translation-host"]:
+        from translation import run_host
+        sys.exit(run_host())
+
     from dpi import initialize_dpi_awareness
     initialize_dpi_awareness()
 
@@ -164,6 +168,9 @@ def main() -> int:
     print("[GridStruct-V2] 托盘已创建")
 
     _apply_hotkeys, screenshot_key = _bind_hotkeys(hotkey, callbacks, config, tray_icon)
+
+    # 翻译预览也能打开完整设置页，保存时仍需同步托盘热键。
+    app.apply_hotkeys = _apply_hotkeys
 
     # 没有主窗口，第一次启动时用托盘气泡告诉用户程序在哪、怎么开始；只提示一次。
     if not config.value("hint/tray_intro_shown", False, type=bool):

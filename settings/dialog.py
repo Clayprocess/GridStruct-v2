@@ -14,7 +14,10 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, QUrlQuery, QSize, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence, QIcon
 
-from ui import BaseDialog, ask_confirmation, show_message, show_toast, subscribe_theme, tinted_icon
+from ui import (
+    BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, subscribe_theme,
+    tinted_icon, translation_installed,
+)
 from styles import apply_theme
 from styles import tokens as T
 from tray import HOTKEY_DEFAULTS, parse_hotkey
@@ -219,6 +222,24 @@ class _Page(QScrollArea):
         return card
 
 
+class _PackageTask(TranslationTask):
+    def __init__(self, action, path):
+        super().__init__()
+        self.action, self.path = action, path
+
+    def run(self):
+        from translation import install_package, uninstall_package
+        if self.action == "import":
+            changed = install_package(self.path, cancel=self.cancel.is_set, on_stage=self.progress.emit)
+            return "导入完成。" if changed else "已安装，文件校验通过。"
+        self.client.release()
+        if self.action == "uninstall":
+            self.progress.emit("正在卸载扩展包…")
+            uninstall_package()
+            return "已卸载扩展包。"
+        return "已释放翻译内存，或当前没有加载模型。"
+
+
 class SettingsDialog(BaseDialog):
     def __init__(self, parent=None, apply_hotkeys=None):
         """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时只保存配置。"""
@@ -383,7 +404,76 @@ class SettingsDialog(BaseDialog):
         self._ocr_pin = QCheckBox("贴图后自动识别文字")
         self._ocr_pin.setChecked(self._s.value("ocr/auto_pin", True, type=bool))
         group.check(self._ocr_pin, "先显示贴图再在后台识别，识别失败不影响贴图；完成后可滑选、双击复制文字。")
+
+        card = page.group("离线翻译扩展包")
+        self._package_status = QLabel()
+        self._package_status.setTextFormat(Qt.PlainText)
+        self._package_status.setWordWrap(True)
+        actions = QHBoxLayout()
+        actions.addWidget(self._package_status, 1)
+        self._import_zip = QPushButton("从 ZIP 导入离线包…")
+        self._import_zip.clicked.connect(self._choose_package)
+        actions.addWidget(self._import_zip)
+        card._add(actions, "中 ↔ 英 · Hy-MT3 1.8B v2 · 约 1 GB · 纯 CPU 离线运行。"
+                  "\n存放在 user-data/translation/，不联网。许可见包内 LICENSE-MODEL.txt 和 LICENSE-RUNTIME.txt。")
+        actions = QHBoxLayout()
+        self._release = QPushButton("立即释放翻译内存")
+        self._release.clicked.connect(lambda: self._package_action("release"))
+        self._uninstall = QPushButton("卸载扩展包")
+        self._uninstall.clicked.connect(self._confirm_uninstall)
+        actions.addWidget(self._release)
+        actions.addWidget(self._uninstall)
+        actions.addStretch()
+        card._add(actions, "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。")
+        self._package_result = QLabel()
+        self._package_result.setWordWrap(True)
+        self._package_result.setTextFormat(Qt.PlainText)
+        self._package_result.hide()
+        card._layout.addWidget(self._package_result)
+        self._package_page = page
+        self._package_done("", True)
         return page
+
+    def show_translation(self):
+        self._nav.setCurrentRow(self._pages.indexOf(self._package_page))
+        self._import_zip.setFocus()
+        self._package_page.ensureWidgetVisible(self._import_zip)
+
+    def _choose_package(self):
+        path, _ = QFileDialog.getOpenFileName(self, "从 ZIP 导入离线包", "", "离线扩展包 (*.zip)")
+        if path:
+            self._package_action("import", path)
+
+    def _confirm_uninstall(self):
+        if ask_confirmation(self, "卸载离线翻译扩展包",
+                            "将停止两个入口的翻译并删除本地扩展包，保留导入时的 ZIP。",
+                            confirm_text="卸载扩展包", destructive=True):
+            self._package_action("uninstall")
+
+    def _package_action(self, action, path=None):
+        for button in (self._import_zip, self._release, self._uninstall):
+            button.setEnabled(False)
+        self._package_result.setText("正在准备导入…" if path else "正在释放翻译内存…")
+        self._package_result.show()
+        self._package_page.ensureWidgetVisible(self._package_result)
+        task = _PackageTask(action, path)
+        task.progress.connect(self._package_result.setText)
+        task.finished.connect(self._package_done)
+        task.start()
+
+    @Slot(str, bool)
+    def _package_done(self, message, success):
+        installed, error = translation_installed()
+        self._package_status.setText("已安装" if installed else "未安装")
+        self._import_zip.setEnabled(True)
+        self._release.setEnabled(True)
+        self._uninstall.setEnabled(installed)
+        self._package_result.setText(error or message)
+        self._package_result.setVisible(bool(error or message))
+        self._package_result.setProperty("class", "muted" if success and not error else "error")
+        self._package_result.style().polish(self._package_result)
+        if self._package_result.isVisible():
+            self._package_page.ensureWidgetVisible(self._package_result)
 
     # ---------- 快捷键 ----------
 
