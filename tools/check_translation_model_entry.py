@@ -18,12 +18,15 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 def startup(module):
     # 审计 Python 层的网络与文件访问，包括进入入口函数前的模块初始化。
     violations = []
+    root = Path(str(ROOT).casefold())
 
     def audit(event, args):
         if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"}:
             violations.append(event)
         if event in {"open", "os.scandir", "os.listdir"} and isinstance(args[0], str):
             path = Path(args[0].casefold())
+            if path.is_relative_to(root):
+                path = path.relative_to(root)
             if "translation" in path.parts or path.suffix == ".gguf":
                 violations.append(str(path))
 
@@ -75,7 +78,9 @@ def check_portable(base):
                 (bundle / name).write_bytes(name.encode())
                 zipped.write(bundle / name, f"{bundle.name}/{name}")
     verify_archive(archive, bundle, resources)
-    for extra in ("Translation/", "_internal/model.GGuF", r"bin\LLAMA-server.EXE"):
+    for extra in ("Translation/", "_internal/model.GGuF", r"bin\LLAMA-server.EXE",
+                  "model.gguf/", "llama.dll", "bin/llama-common.DLL", "_internal/ggml.dll",
+                  "_internal/ggml-cpu-x64.dll", "MTMD.DLL\\"):
         with ZipFile(archive, "w") as zipped:
             zipped.writestr(f"{bundle.name}/{extra}", b"")
         try:

@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -24,6 +25,27 @@ from tools import build_translation_package as builder
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def check_lease(data, source):
+    assert tr.is_installed(data)
+    metadata = tr.verify_install(data)
+    with tr.use_install(data) as shared:
+        assert shared == metadata
+    for action in (lambda: tr.uninstall_package(data), lambda: tr.install_package(source, data)):
+        try:
+            action()
+        except tr.TranslationError as exc:
+            assert "正在安装或使用" in str(exc), exc
+        else:
+            raise AssertionError("并发写入未阻止")
+
+
+def hold_lease(data, source, manifest_hash, pipe):
+    with patch("translation.package.MANIFEST_SHA256", manifest_hash), tr.use_install(data):
+        check_lease(data, source)
+        pipe.send("ready")
+        pipe.recv()
 
 
 class OfflineInstall(unittest.TestCase):
@@ -65,8 +87,15 @@ class OfflineInstall(unittest.TestCase):
         return tr.install_package(self.source, self.data, **kwargs)
 
     def test_portable_directory(self):
-        settings = SimpleNamespace(data_directory=lambda: self.data)
+        def data_directory(*, create=True):
+            if create:
+                self.data.mkdir(exist_ok=True)
+            return self.data
+
+        settings = SimpleNamespace(data_directory=data_directory)
         with patch.dict(sys.modules, settings=settings):
+            self.assertFalse(tr.is_installed())
+            self.assertFalse(self.data.exists())
             self.assertTrue(tr.install_package(self.source))
             self.assertEqual(tr.verify_install().model, self.model)
             tr.uninstall_package()
@@ -82,7 +111,7 @@ class OfflineInstall(unittest.TestCase):
         self.assertFalse(tr.is_installed(self.data))
         self.assertTrue(self.install())
         self.assertTrue(tr.is_installed(self.data))
-        metadata = tr.verify_install(self.data)
+        metadata = tr.verify_install(self.data / "unused" / "..")
         self.assertEqual(metadata.model, self.model)
         self.assertEqual(metadata.executable, self.dest / "llama-server.exe")
         self.assertTrue(metadata.executable.is_absolute())
@@ -120,7 +149,7 @@ class OfflineInstall(unittest.TestCase):
             builder.build(self.base / "inputs", self.base / "bad.zip")
         self.assertFalse((self.base / "bad.zip").exists())
 
-    def reject(self, entries, reason, *, encrypted=False):
+    def reject(self, entries, reason, *, encrypted=False, oversized=False):
         with ZipFile(self.source, "w") as archive:
             for name, data in entries:
                 archive.writestr(builder.info(name) if isinstance(name, str) else name, data)
@@ -128,6 +157,15 @@ class OfflineInstall(unittest.TestCase):
         if encrypted:
             start = data.index(b"PK\x01\x02") + 8
             data = data[:start] + b"\x01" + data[start + 1:]
+            self.source.write_bytes(data)
+        if oversized:
+            # 中央目录首条的压缩和展开大小相同，但总量超过 ZIP 大小。
+            start = data.index(b"PK\x01\x02") + 20
+            data = data[:start] + len(data).to_bytes(4, "little") * 2 + data[start + 8:]
+            self.source.write_bytes(data)
+        if b"model.gguf!.txt" in data:
+            # ZipInfo 构造时会截断 NUL，需直接改写归档。
+            data = data.replace(b"model.gguf!.txt", b"model.gguf\x00.txt")
             self.source.write_bytes(data)
         # 只在测试中替换外层摘要，确保真正走到内部白名单、属性和落盘哈希检查。
         with patch("translation.package.ARCHIVE_BYTES", len(data)), \
@@ -146,6 +184,7 @@ class OfflineInstall(unittest.TestCase):
         with self.assertWarns(UserWarning):
             self.reject(entries[:-1] + [entries[0]], "重复")
         for name in ("../escape", r"..\escape", "/abs", "C:/bad", "model.gguf:stream",
+                     r"\\server\share\x", "model.gguf!.txt",
                      "NUL.txt", "COM1", "MODEL.GGUF", "model.gguf.", "pacKage.json"):
             with self.subTest(name=name):
                 self.reject(entries[1:] + [(name, b"x")], "未授权")
@@ -159,6 +198,10 @@ class OfflineInstall(unittest.TestCase):
             item.external_attr = attr
             self.reject([(item, b"x")] + entries[1:], "链接")
         self.reject(entries, "加密", encrypted=True)
+        item = builder.info(entries[0][0])
+        item.compress_type = ZIP_DEFLATED
+        self.reject([(item, b"x")] + entries[1:], "非标准条目")
+        self.reject(entries, "展开大小超限", oversized=True)
         self.reject({**self.files, "package.json": b"x" * 16385}.items(), "超限")
         self.reject({**self.files, "model.gguf": b"x" * 100000}.items(), "大小不符")
         self.reject({**self.files, "package.json": b"{}"}.items(), "清单摘要")
@@ -179,23 +222,83 @@ class OfflineInstall(unittest.TestCase):
             self.install()
         self.assertEqual(self.source.read_bytes(), self.original)
 
-    def test_cross_process_lease(self):
+    def test_invalid_source(self):
+        for source in (self.base, self.base / "missing.zip"):
+            with self.assertRaisesRegex(tr.TranslationError, "无法读取选中的离线 ZIP"):
+                tr.install_package(source, self.data)
+            self.assertFalse(self.data.exists())
+
+    def test_read_only_status(self):
+        self.assertFalse(tr.is_installed(self.data))
+        self.assertFalse(self.data.exists())
+        self.data.mkdir()
+        self.data.chmod(0o555)
+        try:
+            self.assertFalse(tr.is_installed(self.data))
+            self.assertFalse(self.root.exists())
+        finally:
+            self.data.chmod(0o755)
+        self.root.mkdir()
+        self.assertFalse(tr.is_installed(self.data))
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.install()
+        shutil.copytree(self.dest, self.backup)
+        with patch("translation.package._hash", side_effect=AssertionError("状态查询读取了模型")):
+            self.assertTrue(tr.is_installed(self.data))
+        self.assertTrue(self.backup.exists())
+
+    def test_lease_error(self):
+        self.install()
+        for error in (ConnectionRefusedError(), TimeoutError(), BrokenPipeError()):
+            with self.assertRaises(type(error)) as raised, tr.use_install(self.data):
+                raise error
+            self.assertIs(raised.exception, error)
+        tr.uninstall_package(self.data)
+
+    def test_recovery_needs_exclusive_lock(self):
         self.install()
         with tr.use_install(self.data):
-            subprocess.run([sys.executable, "-c", """
-import sys
-import translation as tr
-for action in (lambda: tr.uninstall_package(sys.argv[1]),
-               lambda: tr.install_package(sys.argv[2], sys.argv[1])):
-    try:
-        action()
-    except tr.TranslationError as exc:
-        assert '正在安装或使用' in str(exc), exc
-    else:
-        raise AssertionError('并发操作未阻止')
-""", str(self.data), str(self.source)], cwd=ROOT, check=True, timeout=15)
-        tr.verify_install(self.data)
+            self.stage.mkdir()
+            with self.assertRaisesRegex(tr.TranslationError, "正在安装或使用"):
+                tr.verify_install(self.data)
+            self.assertTrue(self.stage.exists())
+        with tr.use_install(self.data):
+            self.assertFalse(self.stage.exists())
+            check_lease(self.data, self.source)
+
+    def test_cross_process_lease(self):
+        self.install()
+        ctx = multiprocessing.get_context("spawn")
+        parent, child = ctx.Pipe()
+        with parent, child, ExitStack() as cleanup:
+            proc = ctx.Process(target=hold_lease, args=(
+                self.data, self.source, digest(self.files["package.json"]), child,
+            ))
+            with tr.use_install(self.data):
+                check_lease(self.data, self.source)
+                proc.start()
+                cleanup.callback(proc.join, 15)
+                cleanup.callback(proc.kill)
+                child.close()
+                self.assertTrue(parent.poll(15))
+                self.assertEqual(parent.recv(), "ready")
+            check_lease(self.data, self.source)
+        self.assertFalse(proc.is_alive())
+        self.assertFalse(self.install())
         tr.uninstall_package(self.data)
+
+    @unittest.skipUnless(os.name == "nt", "仅 NTFS 目录联接")
+    def test_junction(self):
+        self.install()
+        self.dest.rename(self.base / "outside")
+        subprocess.run(["cmd", "/c", "mklink", "/J", self.dest, self.base / "outside"], check=True)
+        try:
+            for action in (tr.verify_install, tr.uninstall_package):
+                with self.assertRaisesRegex(tr.TranslationError, "重解析点"):
+                    action(self.data)
+        finally:
+            self.dest.rmdir()
+        self.assertTrue((self.base / "outside/model.gguf").exists())
 
     def test_unknown_file(self):
         self.install()
@@ -235,10 +338,12 @@ for action in (lambda: tr.uninstall_package(sys.argv[1]),
         self.dest.rename(self.backup)
         self.stage.mkdir()
         (self.stage / "model.gguf").write_bytes(b"partial")
+        self.assertFalse(tr.is_installed(self.data))
+        self.assertTrue(self.stage.exists() and self.backup.exists())
+        tr.verify_install(self.data)
         self.assertTrue(tr.is_installed(self.data))
         self.assertFalse(self.stage.exists())
         self.assertFalse(self.backup.exists())
-        tr.verify_install(self.data)
         shutil.copytree(self.dest, self.backup)
         self.model.unlink()
         tr.verify_install(self.data)

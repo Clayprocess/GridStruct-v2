@@ -6,10 +6,11 @@ from pathlib import Path
 from PySide6.QtCore import QSettings
 
 
-def data_directory() -> Path:
+def data_directory(*, create=True) -> Path:
     root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
     path = root / "user-data"
-    path.mkdir(parents=True, exist_ok=True)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
     return path
 
 

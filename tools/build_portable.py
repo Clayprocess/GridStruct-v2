@@ -144,10 +144,13 @@ def verify_archive(archive, bundle, resource_hashes):
 
     with ZipFile(archive) as zipped:
         for name in zipped.namelist():
-            parts = [part.rstrip(" .").casefold() for part in name.replace("\\", "/").split("/")]
+            path = name.rstrip("/\\").replace("\\", "/")
+            parts = [part.rstrip(" .").casefold() for part in path.split("/")]
             filename = parts[-1]
             if ("translation" in parts or filename.endswith(".gguf")
-                    or (filename.startswith("llama-") and filename.endswith(".exe"))):
+                    or (filename.startswith("llama-") and filename.endswith(".exe"))
+                    or (filename.startswith(("llama", "ggml")) and filename.endswith(".dll"))
+                    or filename == "mtmd.dll"):
                 raise RuntimeError(f"主包夹带翻译扩展：{name}")
         invalid = zipped.testzip()
         if invalid is not None:

@@ -26,7 +26,7 @@ jobs:
           cache-dependency-path: requirements.txt
       - run: python -m pip install -r requirements.txt
       - run: python -m pip check
-      - run: python -c "import main, document_main, table.controller, rapidocr, onnxruntime"
+      - run: python -c "import main, document_main, table.controller, translation, rapidocr, onnxruntime"
 
   regression:
     name: Python 3.12 离屏回归
@@ -44,6 +44,10 @@ jobs:
         run: python -m pytest -v -m "not windows_integration"
       - name: 冒烟（含离线模型识别与明暗渲染）
         run: python tools/smoke_check.py
+      - name: 离线翻译包安装、恢复与跨进程读写锁
+        run: python tools/check_translation_package.py
+      - name: 翻译启动隔离与主便携包检查
+        run: python tools/check_translation_model_entry.py
       - name: 识别窗口与离线 OCR
         run: python tools/check_ocr_windows.py
       - name: 截图 OCR 状态与编辑

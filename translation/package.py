@@ -1,6 +1,6 @@
 """独立离线包。仅在应用请求默认目录时加载设置，离线构包与校验无需 Qt。"""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -9,6 +9,32 @@ from pathlib import Path
 import shutil
 import stat
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    class _Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+            ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.LockFileEx.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    ]
+    _kernel32.UnlockFileEx.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(_Overlapped),
+    ]
+    _LOCKFILE_FAIL_IMMEDIATELY = 1
+    _LOCKFILE_EXCLUSIVE_LOCK = 2
+    _ERROR_LOCK_VIOLATION = 33
+else:
+    import fcntl
 
 SCHEMA = 2
 PACKAGE_ID = "hy-mt3-1.8b-i1-q3_k_m-llama-b12927-win-x64-v2"
@@ -169,58 +195,109 @@ def _recover(dest, stage, backup, cancel):
             _remove(stage)
 
 
+def _root(data_dir):
+    if data_dir is None:
+        from settings import data_directory
+        data_dir = data_directory(create=False)
+    return Path(os.path.abspath(data_dir)) / "translation"
+
+
 @contextmanager
-def _locked(data_dir, source=None, cancel=None):
-    try:
-        if data_dir is None:
-            from settings import data_directory
-            data_dir = data_directory()
-        root = Path(data_dir).absolute() / "translation"
-        dest = root / PACKAGE_ID
-        stage = root / f".{PACKAGE_ID}.stage"
-        backup = root / f".{PACKAGE_ID}.backup"
-        lock = root / ".install.lock"
-        root.parent.mkdir(parents=True, exist_ok=True)
-        _plain(root.parent, directory=True)
-        root.mkdir(mode=0o700, exist_ok=True)
-        _plain(root, directory=True)
-        if source is not None:
-            original = source.resolve()
-            if any(original.is_relative_to(p.resolve()) for p in (dest, stage, backup)):
-                raise TranslationError("请将原 ZIP 移出受管版本或暂存目录后再导入。")
-        if os.path.lexists(lock):
-            _plain(lock)
-        # 锁文件保留，关闭句柄或进程退出即释放，避免删除再创建引起双锁。
-        with lock.open("a+b") as stream:
+def _file_lock(stream, *, exclusive):
+    busy = "离线包正在安装或使用，请先停止翻译再试。"
+    if os.name == "nt":
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        offset = _Overlapped()
+        flags = _LOCKFILE_FAIL_IMMEDIATELY
+        if exclusive:
+            flags |= _LOCKFILE_EXCLUSIVE_LOCK
+        if not _kernel32.LockFileEx(handle, flags, 0, 1, 0, ctypes.byref(offset)):
+            error = ctypes.get_last_error()
+            if error == _ERROR_LOCK_VIOLATION:
+                raise TranslationError(busy)
+            raise ctypes.WinError(error)
+        try:
+            yield
+        finally:
+            if not _kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(offset)):
+                raise TranslationError(f"离线包解锁失败：{ctypes.WinError(ctypes.get_last_error())}")
+    else:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(stream, mode | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise TranslationError(busy) from exc
+        try:
+            yield
+        finally:
             try:
-                if os.name == "nt":
-                    import msvcrt
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(stream, fcntl.LOCK_UN)
             except OSError as exc:
-                raise TranslationError("离线包正在安装或使用，请先停止翻译再试。") from exc
-            _recover(dest, stage, backup, cancel)
-            yield dest, stage, backup
-    except OSError as exc:
-        raise TranslationError(f"离线包操作失败，请检查文件占用和读写权限，或将程序移至可写目录：{exc}") from exc
+                raise TranslationError(f"离线包解锁失败：{exc}") from exc
+
+
+def _operation_error(exc):
+    return TranslationError(f"离线包操作失败，请检查文件占用和读写权限，或将程序移至可写目录：{exc}")
+
+
+@contextmanager
+def _locked(data_dir, *, exclusive, source=None, cancel=None):
+    with ExitStack() as files, ExitStack() as lease:
+        try:
+            root = _root(data_dir)
+            dest = root / PACKAGE_ID
+            stage = root / f".{PACKAGE_ID}.stage"
+            backup = root / f".{PACKAGE_ID}.backup"
+            lock = root / ".install.lock"
+            root.parent.mkdir(parents=True, exist_ok=True)
+            _plain(root.parent, directory=True)
+            root.mkdir(mode=0o700, exist_ok=True)
+            _plain(root, directory=True)
+            if source is not None:
+                original = source.resolve()
+                if any(original.is_relative_to(p.resolve()) for p in (dest, stage, backup)):
+                    raise TranslationError("请将原 ZIP 移出受管版本或暂存目录后再导入。")
+            if os.path.lexists(lock):
+                _plain(lock)
+            # 锁文件保留，避免删除再创建引起双锁。
+            stream = files.enter_context(lock.open("a+b"))
+            lease.enter_context(_file_lock(stream, exclusive=exclusive))
+            if exclusive:
+                _recover(dest, stage, backup, cancel)
+            else:
+                # 切换锁的间隙允许其他写者进入，重新取得共享锁后必须复查。
+                while os.path.lexists(stage) or os.path.lexists(backup):
+                    lease.close()
+                    with _file_lock(stream, exclusive=True):
+                        _recover(dest, stage, backup, cancel)
+                    lease.enter_context(_file_lock(stream, exclusive=False))
+        except OSError as exc:
+            raise _operation_error(exc) from exc
+        yield dest, stage, backup
 
 
 def is_installed(data_dir=None):
     """仅表示发现安装目录，启动服务仍需完整校验。"""
-    with _locked(data_dir) as (dest, _, _):
-        return dest.exists()
+    root = _root(data_dir)
+    try:
+        for directory in (root.parent, root, root / PACKAGE_ID):
+            _plain(directory, directory=True)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return False
+    return True
 
 
 @contextmanager
 def use_install(data_dir=None, cancel=None):
     """服务持有此上下文直至子进程退出。同一驻留期只在进入时校验一次。"""
-    with _locked(data_dir, cancel=cancel) as (dest, _, _):
-        if not dest.exists():
-            raise TranslationError("尚未安装离线包。")
-        yield _verify(dest, cancel)
+    with _locked(data_dir, exclusive=False, cancel=cancel) as (dest, _, _):
+        try:
+            if not os.path.lexists(dest):
+                raise TranslationError("尚未安装离线包。")
+            metadata = _verify(dest, cancel)
+        except OSError as exc:
+            raise _operation_error(exc) from exc
+        yield metadata
 
 
 def verify_install(data_dir=None, cancel=None):
@@ -261,29 +338,42 @@ def _extract(stream, stage, cancel):
 def install_package(source, data_dir=None, cancel=None):
     """只读本地 ZIP。新装或修复返回 True，已完整安装返回 False。"""
     source = Path(source)
-    with _locked(data_dir, source, cancel) as (dest, stage, backup), source.open("rb") as stream:
-        if (os.fstat(stream.fileno()).st_size != ARCHIVE_BYTES
-                or _hash(stream, cancel) != ARCHIVE_SHA256):
-            raise TranslationError("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
-        if dest.exists() and _healthy(dest, cancel):
-            return False
-        if shutil.disk_usage(dest.parent).free < ARCHIVE_BYTES + 16 * 1024 * 1024:
-            raise TranslationError("磁盘空间不足，无法暂存完整离线包。")
-        stage.mkdir(mode=0o700)
-        try:
-            _extract(stream, stage, cancel)
-            _verify(stage, cancel)
-            _check(cancel)
-            _publish(stage, dest, backup)
-        finally:
-            if stage.exists():
-                _remove(stage)
-        return True
+    try:
+        if not stat.S_ISREG(source.stat().st_mode):
+            raise TranslationError("无法读取选中的离线 ZIP，请选择普通文件。")
+        stream = source.open("rb")
+    except OSError as exc:
+        raise TranslationError(f"无法读取选中的离线 ZIP：{exc}") from exc
+    try:
+        with stream, _locked(data_dir, exclusive=True, source=source, cancel=cancel) as paths:
+            dest, stage, backup = paths
+            if (os.fstat(stream.fileno()).st_size != ARCHIVE_BYTES
+                    or _hash(stream, cancel) != ARCHIVE_SHA256):
+                raise TranslationError("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
+            if dest.exists() and _healthy(dest, cancel):
+                return False
+            if shutil.disk_usage(dest.parent).free < ARCHIVE_BYTES + 16 * 1024 * 1024:
+                raise TranslationError("磁盘空间不足，无法暂存完整离线包。")
+            stage.mkdir(mode=0o700)
+            try:
+                _extract(stream, stage, cancel)
+                _verify(stage, cancel)
+                _check(cancel)
+                _publish(stage, dest, backup)
+            finally:
+                if stage.exists():
+                    _remove(stage)
+            return True
+    except OSError as exc:
+        raise _operation_error(exc) from exc
 
 
 def uninstall_package(data_dir=None):
-    with _locked(data_dir) as (dest, stage, _):
-        if dest.exists():
-            _contents(dest)
-            dest.rename(stage)
-            _remove(stage)
+    try:
+        with _locked(data_dir, exclusive=True) as (dest, stage, _):
+            if dest.exists():
+                _contents(dest)
+                dest.rename(stage)
+                _remove(stage)
+    except OSError as exc:
+        raise _operation_error(exc) from exc
