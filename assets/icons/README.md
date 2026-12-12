@@ -23,3 +23,5 @@ Lucide 没有合适图形的几个按钮，按 Lucide 同样的规格自绘（24
 `circle-check`（确认）、`combine`（跨页续表）、`list-ordered`（统一金额）、
 `table-2`（网格方案）。原图工具与行列选择光标由 QPainter 绘制透明细线，
 不包含原型验证时使用过的 Microsoft Excel 私有光标资源。
+
+`search.svg` 用于设置搜索框，按同一 24×24、2px 圆头线条规格自绘。

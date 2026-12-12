@@ -1,6 +1,6 @@
 # 离屏渲染自查：把演示窗口抓成 PNG，Codex/人工看图验收。
 # 用法：QT_QPA_PLATFORM=offscreen python tools/render_check.py
-# 演示窗口输出到临时目录，设置六页与消息、菜单输出到 .scratch/settings/。
+# 演示窗口输出到临时目录，设置七页与消息、菜单输出到 .scratch/qml_settings/。
 
 import os, sys
 from pathlib import Path
@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory, gettempdir
 from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from PySide6.QtCore import QSettings, QPoint, Qt
+from PySide6.QtCore import QSettings, QPoint, QRectF, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -36,24 +36,28 @@ def render(mode: str, path: str):
 def check_checkbox_focus(dialog, mode):
     box = dialog._snap_only
     original = box.isChecked()
-    color = QColor(T.THEMES[mode]["table_focus"])
+    color = QColor(T.GEMINI[mode]["accent"])
     for checked in (False, True):
         box.setChecked(checked)
-        dialog._nav.setFocus()
-        before = box.grab().toImage()
-        QTest.keyClick(dialog._nav, Qt.Key_Tab)
-        assert box.hasFocus()
-        after = box.grab().toImage()
+        dialog._root.navigate(1)
+        QTest.qWait(T.MOTION_BASE + 30)
+        before = dialog._view.grabFramebuffer()
+        QTest.keyClick(dialog._view, Qt.Key_Tab)
+        assert box.hasActiveFocus() and box.property("visualFocus")
+        after = dialog._view.grabFramebuffer()
         assert before.size() == after.size()
+        top = box.mapToScene(box.boundingRect().topLeft())
+        scale = after.width() / dialog.width()
         assert sum(after.pixelColor(x, y) == color and before.pixelColor(x, y) != color
-                   for x in range(after.height()) for y in range(after.height())) >= 30, (mode, checked)
-    dialog._nav.setFocus()
+                   for x in range(int((top.x() - 6) * scale), int((top.x() + box.width() + 6) * scale))
+                   for y in range(int((top.y() - 6) * scale), int((top.y() + box.height() + 6) * scale))) >= 30
+    dialog._root.navigate(1)
     box.setChecked(original)
 
 
 def render_settings():
     app = QApplication.instance() or QApplication([])
-    output = Path(__file__).resolve().parents[1] / ".scratch" / "settings"
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "qml_settings"
     output.mkdir(parents=True, exist_ok=True)
     path = "C:/" + "GridStruct/测试目录/" * 12 + "本月截图"
     with TemporaryDirectory() as folder:
@@ -61,29 +65,39 @@ def render_settings():
         settings.setValue("screenshot_dir", path)
         with patch("settings.dialog.get_settings", return_value=settings), \
                 patch("settings.dialog._read_autostart", return_value=None):
-            dialog = SettingsDialog()
+            dialog = SettingsDialog(apply_hotkeys=lambda _: None)
         for mode in ("light", "dark"):
             apply_theme(app, mode)
             dialog.show()
             dialog.activateWindow()
-            dialog._nav.setFocus()
+            dialog._theme.setCurrentIndex(dialog._theme.findData(mode))
             for width, height in ((640, 440), (760, 540)):
                 dialog.resize(width, height)
-                for row in range(6):
-                    dialog._nav.setCurrentRow(row)
-                    # 卡片换行后滚动区在下一轮布局中确定最终宽度。
-                    app.processEvents()
-                    app.processEvents()
-                    page = dialog._pages.currentWidget()
+                for row in range(7):
+                    dialog._root.navigate(row)
+                    QTest.qWait(T.MOTION_BASE + 30)
+                    scroll = dialog._item("scroll")
                     assert dialog.width() == width and dialog.height() == height
-                    assert page.horizontalScrollBar().maximum() == 0
+                    assert scroll.property("contentWidth") == scroll.width()
                     assert dialog.grab().save(str(output / f"{mode}-{width}-{row}.png"))
                     if row == 1:
                         check_checkbox_focus(dialog, mode)
                     if row == 2:
                         edit = dialog._shot_dir
-                        assert edit.toolTip() == path and edit.cursorPosition() == len(path)
-                        assert edit.rect().contains(edit.cursorRect().center())
+                        edit.forceActiveFocus()
+                        QTest.qWait(30)
+                        assert edit.property("text") == path and edit.property("cursorPosition") == len(path)
+                        assert QRectF(0, 0, edit.width(), edit.height()).contains(edit.property("cursorRectangle"))
+                    if scroll.property("contentHeight") > scroll.height():
+                        scroll.setProperty("contentY", scroll.property("contentHeight") - scroll.height())
+                        QTest.qWait(40)
+                        assert dialog.grab().save(str(output / f"{mode}-{width}-{row}-end.png"))
+            search = dialog._item("search")
+            search.forceActiveFocus()
+            for query, name in (("启动", "search"), ("zzzzzz", "empty")):
+                search.setProperty("text", query)
+                QTest.qWait(T.MOTION_BASE + 30)
+                assert dialog.grab().save(str(output / f"{mode}-{name}.png"))
             for name, message in (
                 ("discard", MessageDialog(None, "退出截图", "未保存的标注将丢失。", confirm_text="丢弃标注",
                                           destructive=True, checkbox_text="不再提醒")),
@@ -105,7 +119,7 @@ def render_settings():
             menu.close()
             tray.deleteLater()
         dialog.close()
-    print(f"设置六页、菜单、消息明暗截图 {output}")
+    print(f"设置七页、菜单、消息明暗截图 {output}")
 
 
 if __name__ == "__main__":

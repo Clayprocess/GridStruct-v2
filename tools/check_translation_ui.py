@@ -40,7 +40,7 @@ def wait(app, condition, message):
     deadline = monotonic() + 20
     while not condition():
         if monotonic() >= deadline:
-            stages = [w._package_result.text() for w in app.topLevelWidgets()
+            stages = [w._package_result.property("text") for w in app.topLevelWidgets()
                       if isinstance(w, SettingsDialog) and w.isVisible()]
             raise AssertionError((message, stages))
         sleep(.01)
@@ -428,9 +428,10 @@ def open_settings(panel):
 
 def interrupt_confirmation(settings, title, interrupt):
     if title == "检查更新":
-        settings._nav.setCurrentItem(settings._nav.findItems("关于", Qt.MatchExactly)[0])
-    button = next(b for b in settings.findChildren(QPushButton) if b.text() == title)
-    settings._pages.currentWidget().ensureWidgetVisible(button)
+        settings._root.navigate(6)
+    button = settings._item("update" if title == "检查更新" else "uninstall")
+    assert button.property("text") == title
+    button.forceActiveFocus()
     assert button.isVisible() and button.isEnabled()
     events = []
     settings.rejected.connect(lambda: events.append("取消设置"))
@@ -511,7 +512,7 @@ def check_failed_reimport(path):
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
             settings._import_zip.click()
             wait(app, settings._import_zip.isEnabled, "坏 ZIP 未返回")
-        error = settings._package_result.text()
+        error = settings._package_result.property("text")
         settings.reject()
         flush(app)
         assert tr.is_installed() and error and panel.error.text() == error
@@ -553,19 +554,19 @@ def check_install_reopen():
             before = config.value("ocr/direct_copy")
             settings._ocr_copy.toggle()
             settings._package_action("import", "test.zip")
-            wait(app, lambda: settings._package_result.text() == "正在校验测试包", "未进入导入")
+            wait(app, lambda: settings._package_result.property("text") == "正在校验测试包", "未进入导入")
             settings.reject()
             flush(app)
             assert panel.status.text() == "正在校验测试包" and not panel.copy.isEnabled()
             settings = open_settings(panel)
-            assert not settings._import_zip.isEnabled() and settings._package_result.text() == "正在校验测试包"
-            assert settings._download.text() == "下载扩展包" and not settings._download.isEnabled()
+            assert not settings._import_zip.isEnabled() and settings._package_result.property("text") == "正在校验测试包"
+            assert settings._download.property("text") == "下载扩展包" and not settings._download.isEnabled()
             resume.set()
             wait(app, settings._import_zip.isEnabled, "重开后未收到结果")
             if fail:
-                assert settings._package_result.text() == panel.error.text() == "测试包校验失败"
+                assert settings._package_result.property("text") == panel.error.text() == "测试包校验失败"
             else:
-                assert settings._package_status.text() == "已安装"
+                assert settings._root.property("packageInfo")["status"] == "已安装"
                 wait(app, panel.copy.isEnabled, "安装完成后未翻译")
             settings.reject()
             flush(app)
@@ -605,9 +606,9 @@ def check_package(base):
         settings.show_translation()
         settings.show()
         flush(app)
-        assert settings._package_status.text() == "未安装"
+        assert settings._root.property("packageInfo")["status"] == "未安装"
         assert not fixture.data.exists()
-        assert settings._package_page.horizontalScrollBar().maximum() == 0
+        assert settings._item("scroll").property("contentWidth") == settings._item("scroll").width()
         for source in (base / "broken.zip", fixture.source):
             if source != fixture.source:
                 source.write_bytes(b"ZIP")
@@ -616,15 +617,15 @@ def check_package(base):
                 settings._import_zip.click()
                 wait(app, settings._import_zip.isEnabled, f"{source.name} 导入未结束")
             assert source.read_bytes() == original
-            assert tr.is_installed() == (source == fixture.source), settings._package_result.text()
-        assert settings._package_status.text() == "已安装"
-        settings._import_zip.setFocus()
-        QTest.keyClick(settings._import_zip, Qt.Key_Tab)
-        assert settings.focusWidget() is settings._release
+            assert tr.is_installed() == (source == fixture.source), settings._package_result.property("text")
+        assert settings._root.property("packageInfo")["status"] == "已安装"
+        settings._import_zip.forceActiveFocus()
+        QTest.keyClick(settings._view, Qt.Key_Tab)
+        assert settings._release.hasActiveFocus()
         themes(settings, "settings")
         settings._release.click()
         wait(app, settings._release.isEnabled, "未完成释放")
-        assert "已释放" in settings._package_result.text()
+        assert "已释放" in settings._package_result.property("text")
 
         def uninstall():
             confirmation = []
@@ -643,7 +644,7 @@ def check_package(base):
 
         with tr.use_install():
             uninstall()
-            assert tr.is_installed() and "正在安装或使用" in settings._package_result.text()
+            assert tr.is_installed() and "正在安装或使用" in settings._package_result.property("text")
         uninstall()
         assert not tr.is_installed() and fixture.source.read_bytes() == fixture.original
         close(app, settings)
@@ -677,7 +678,7 @@ def check_windows_release(root):
         settings.show()
         settings._release.click()
         wait(app, settings._release.isEnabled, "未通知另一个入口的 host")
-        assert "已释放" in settings._package_result.text()
+        assert "已释放" in settings._package_result.property("text")
         tr.uninstall_package(data)
         close(app, settings)
     print("PASS 未连接客户端通过 Windows 管道释放共享模型")

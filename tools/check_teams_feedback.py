@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication
 
 from settings import SettingsDialog, VERSION
 from styles import apply_theme, tokens as T
@@ -29,9 +29,8 @@ def main():
             for address in ("", "invalid", recipient):
                 settings.setValue("feedback/email", address)
                 dialog = SettingsDialog()
-                dialog._nav.setCurrentRow(dialog._nav.count() - 1)
-                about = dialog._pages.currentWidget()
-                buttons = {button.text(): button for button in about.findChildren(QPushButton)}
+                dialog._root.navigate(6)
+                buttons = {b.property("text"): b for b in map(dialog._item, ("copy", "teams", "help"))}
                 buttons["复制反馈模板"].click()
                 template = app.clipboard().text()
                 assert template.splitlines() == [
@@ -55,7 +54,7 @@ def main():
                     assert "复制反馈模板" in warning.call_args.args[2]
                 else:
                     assert not teams.isEnabled()
-                    assert any("尚未配置" in label.text() for label in about.findChildren(QLabel))
+                    assert "尚未配置" in dialog._item("feedbackRow").property("hint")
                     teams.click()
                     launch.assert_not_called()
                 dialog.resize(640, 440)
@@ -64,16 +63,16 @@ def main():
                     dialog.show()
                     app.processEvents()
                     assert not dialog.grab().isNull()
-                    dialog._nav.setFocus()
-                    QTest.keyClick(dialog._nav, Qt.Key_Tab)
-                    assert app.focusWidget() is buttons["使用说明"]
+                    dialog._root.navigate(6)
+                    QTest.keyClick(dialog._view, Qt.Key_Tab)
+                    assert buttons["使用说明"].hasActiveFocus()
                     launch.reset_mock()
                     launch.return_value = True
                     QTest.keyClick(app.focusWidget(), Qt.Key_Return)
                     launch.assert_called_once_with(QUrl("https://github.com/Clayprocess/GridStruct-v2#readme"))
                     assert dialog.isVisible() and not dialog.result()
                     launch.reset_mock()
-                    assert buttons["复制反馈模板"].x() - teams.geometry().right() - 1 == T.SPACE_2
+                    assert buttons["复制反馈模板"].x() - teams.x() - teams.width() == T.SPACE_2
                 dialog.close()
     print("PASS: Teams 中国区聊天、特殊字符、预填版本、无收件人和打开失败时的复制入口")
 

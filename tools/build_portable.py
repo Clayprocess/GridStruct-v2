@@ -102,8 +102,11 @@ def verify_bundle(bundle):
     runtime = bundle / "_internal"
     if any(runtime.rglob("icuuc.dll")):
         raise RuntimeError("包内第三方 icuuc.dll 会遮蔽 Qt 所需的 Windows 系统 ICU。")
+    if any("webengine" in path.name.lower() for path in runtime.rglob("*")):
+        raise RuntimeError("便携包不得包含 WebEngine。")
     resources = list((ROOT / "assets" / "icons").glob("*.svg")) + list((ROOT / "assets" / "app").glob("*.svg"))
     resources += [ROOT / "assets" / "models" / name for name in MODELS]
+    resources += list((ROOT / "qml").rglob("*.qml"))
     hashes = {}
     for source in resources:
         relative = source.relative_to(ROOT)
@@ -126,7 +129,8 @@ def verify_bundle(bundle):
             "from pathlib import Path",
             "root = Path(sys.argv[1])",
             "handles = [os.add_dll_directory(str(root / part)) for part in ('', 'PySide6', 'shiboken6')]",
-            "loaded = [ctypes.WinDLL(str(root / 'PySide6' / name)) for name in ('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll')]",
+            "names = ('Core', 'Gui', 'Widgets', 'Qml', 'Quick', 'QuickWidgets', 'QuickControls2')",
+            "loaded = [ctypes.WinDLL(str(root / 'PySide6' / f'Qt6{name}.dll')) for name in names]",
         )), str(runtime)],
         check=True,
     )
@@ -141,6 +145,9 @@ def verify_archive(archive, bundle, resource_hashes):
     for model in MODELS:
         relative = f"assets/models/{model}"
         expected[f"_internal/{relative}"] = resource_hashes[relative]
+    for relative, digest in resource_hashes.items():
+        if relative.startswith("qml/"):
+            expected[f"_internal/{relative}"] = digest
 
     with ZipFile(archive) as zipped:
         for name in zipped.namelist():

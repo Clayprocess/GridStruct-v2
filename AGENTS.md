@@ -8,7 +8,14 @@
 4. **模块边界见 README 表格**。跨模块默认调用各模块 `__init__.py` 暴露的接口；README 明确列出的公开子模块也可直接导入，当前 `ui.motion` 是共享动效公开接口。
 5. 中文注释，英文标识符。Python 3.10+。
 
-## UI 规范（shadcn 翻译版）
+## Qt Quick (QML)
+
+- QML 统一放在根目录 `qml/`，通用控件放在 `qml/components/`。任何路径片段不得含 `translation`（便携包禁带离线包）。
+- 业务模块通过 `from qml import GeminiView` 加载页面。由 `qml/bridge.py` 把 `styles/tokens.py` 的明暗配色、间距、圆角和字号注入上下文 `g`，QML 禁止硬编码颜色。图标使用 `GeminiIcon`，动效用 `g.duration` 和 `Easing.OutCubic`，跟随 `ui.motion.motion_enabled()`。
+- 使用 Qt Quick Controls Basic。禁止 WebEngine。新增 Qt 模块时同步检查 `tools/hooks/hook-PySide6.QtQml.py` 的打包白名单，两个入口共用同一份运行时。
+- 设置窗口仍继承 `BaseDialog`，QML 只暂存编辑值，保存和回滚由 `SettingsDialog` 负责。离屏回归运行 `tools/check_qml_settings.py`、`tools/check_settings_save.py` 和 `tools/render_check.py`。
+
+## Widgets UI 规范（shadcn 翻译版）
 
 - 按钮分 5 种，用 dynamic property `class` 区分：`primary` / `secondary` / `outline` / `ghost` / `destructive`
   ```python

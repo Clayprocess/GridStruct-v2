@@ -627,9 +627,11 @@ def check_live_theme(app):
         icon_matches(dialog._schemes.itemIcon(0), "table-2", "table_foreground")
         icon_matches(pane._copy.icon(), "copy", "primary_foreground")
         icon_matches(dialog._zoom._bar._fit.icon(), "maximize", "table_foreground")
-        nav = preferences._nav.item(0).icon()
-        icon_matches(nav, "settings", "foreground")
-        icon_matches(nav, "settings", "primary_foreground", QIcon.Selected)
+        items = preferences._item("search").parentItem().childItems()
+        nav = next(item for item in items if item.objectName() == "nav0")
+        assert nav.property("chosen")
+        source = nav.findChild(type(nav), "icon0").property("source")
+        assert source.toString() == f"image://lucide/{mode}/text/settings"
         for editor in (cached._text, text):
             assert any(mark.format.underlineColor() == QColor(colors["pending_line"])
                        for mark in editor.extraSelections()), mode

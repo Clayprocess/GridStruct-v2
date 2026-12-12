@@ -1,0 +1,23 @@
+import QtQuick
+import "../components"
+
+GeminiPillButton {
+    id: input
+    property string sequence: ""
+    function setKeySequence(value) { sequence = value }
+    function clear() { sequence = "" }
+    text: sequence || "未设置"
+    onClicked: forceActiveFocus(Qt.TabFocusReason)
+    Keys.onShortcutOverride: event => {
+        if (![Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab].includes(event.key))
+            event.accepted = true
+    }
+    Keys.onPressed: event => {
+        if ([Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab].includes(event.key))
+            return
+        event.accepted = true
+        if (![Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta].includes(event.key))
+            recorded(event.key, event.modifiers)
+    }
+    signal recorded(int key, int modifiers)
+}

@@ -323,24 +323,26 @@ def cancelled_settings():
             dialog.resize(640, 440)
             dialog.show()
             flush()
-            nav = dialog._nav
+            view = dialog._view
+            nav = view.quickWindow().activeFocusItem()
             assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
-            assert nav.hasFocus()
-            QTest.keyClick(nav, Qt.Key_Tab)
-            assert dialog._theme.hasFocus()
+            assert nav.objectName() == "nav0"
+            QTest.keyClick(view, Qt.Key_Tab)
+            assert dialog._theme.hasActiveFocus()
             dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
             assert app.property("theme_mode") == "dark" and s.value("theme") == "light"
-            QTest.keyClick(dialog._theme, Qt.Key_Backtab)
-            assert nav.hasFocus() and nav.property("keyboardFocus")
-            for row in range(1, 6):
-                QTest.keyClick(nav, Qt.Key_Down)
+            QTest.keyClick(view, Qt.Key_Backtab)
+            assert nav.hasActiveFocus() and nav.property("visualFocus")
+            for row in range(1, 7):
+                QTest.keyClick(view, Qt.Key_Down)
                 flush()
-                assert nav.hasFocus() and dialog._pages.currentIndex() == row
-            QTest.keyClick(nav, Qt.Key_Up)
-            QTest.keyClick(nav, Qt.Key_Tab)
-            edit = dialog._hotkeys["screenshot"]
-            assert edit.hasFocus()
-            QTest.keyClick(edit, Qt.Key_Escape)
+                assert view.quickWindow().activeFocusItem().objectName() == f"nav{row}"
+                assert dialog._root.property("page") == row
+            QTest.keyClick(view, Qt.Key_Up)
+            QTest.keyClick(view, Qt.Key_Up)
+            QTest.keyClick(view, Qt.Key_Tab)
+            assert dialog._hotkeys["screenshot"].hasActiveFocus()
+            QTest.keyClick(view, Qt.Key_Escape)
             flush()
             assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
             assert s.value("theme") == "light", "cancel persisted theme"
@@ -351,8 +353,8 @@ def cancelled_settings():
             dialog = SettingsDialog()
             dialog.show()
             flush()
-            assert [b.text() for b in dialog.findChildren(QPushButton) if b.isDefault()] == ["保存设置"]
-            QTest.keyClick(dialog._nav, Qt.Key_Return)
+            assert dialog._item("save").property("primary")
+            QTest.keyClick(dialog._view, Qt.Key_Return)
             assert dialog.result() == QDialog.Accepted and s.contains("image_format")
             dialog.deleteLater()
 
@@ -891,7 +893,7 @@ def hotkey_settings():
             # 识别文档的热键可选：空着合法，设了也不能和截图撞。
             assert dialog._check_hotkeys()
             dialog._hotkeys["document"].setKeySequence("Ctrl+Shift+A")
-            assert not dialog._check_hotkeys() and dialog._hotkey_error.text()
+            assert not dialog._check_hotkeys() and dialog._root.property("hotkeyError")
             dialog._hotkeys["document"].setKeySequence("Ctrl+Alt+D")
             dialog._save()
             assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "Ctrl+Alt+D"}]
@@ -956,7 +958,7 @@ def saved_settings():
              patch("settings.dialog._write_autostart") as autostart:
             dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-            dialog._img_fmt.setCurrentText("jpg")
+            dialog._img_fmt.setCurrentIndex(dialog._img_fmt.findData("jpg"))
             dialog._save()
             assert s.value("theme") == "dark" and s.value("image_format") == "jpg"
             assert app.property("theme_mode") == "dark"

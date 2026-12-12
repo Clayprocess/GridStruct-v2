@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
-    "translation",
+    "translation", "qml",
     "capture", "annotate", "pin", "ocr", "table", "export", "settings", "tray", "styles", "ui",
 }
 HEX_COLOR = re.compile(
@@ -35,7 +35,10 @@ def test_architecture():
 
     violations = []
     for path in paths:
-        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"), filename=str(path))
+        source = (ROOT / path).read_text(encoding="utf-8")
+        if "webengine" in source.lower():
+            violations.append(f"{path}  禁止 WebEngine")
+        tree = ast.parse(source, filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "setStyleSheet" and path != Path("styles/theme.py"):
@@ -46,6 +49,8 @@ def test_architecture():
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 for module in _imported_modules(node, submodules):
                     package, dot, _ = module.partition(".")
+                    if path.parts[0] == "qml" and package in PACKAGES - {"qml", "ui", "styles"}:
+                        violations.append(f"{path}:{node.lineno}  QML 桥不得依赖业务模块 {package}")
                     if path.parts[0] == "translation" and package in {"PySide6", "ocr", "table"}:
                         violations.append(f"{path}:{node.lineno}  离线包不应依赖 {package}")
                     if path.parts[0] == "styles" and package == "ui":
@@ -56,3 +61,18 @@ def test_architecture():
                             and module != "ui.motion"):
                         violations.append(f"{path}:{node.lineno}  请通过 {package} 的公开接口访问 {module}")
     assert not violations, "\n" + "\n".join(violations)
+
+
+def test_qml_architecture():
+    bridge = (ROOT / "qml/bridge.py").read_text(encoding="utf-8")
+    assert "from styles import tokens" in bridge and 'setContextProperty("g"' in bridge
+    assert "motion_enabled()" in bridge
+    literal = re.compile(r"""(?:\bcolor|Color)\s*:\s*["']|Qt\.(?:rgba|hsla|hsva|color)\(""")
+    views = sorted((ROOT / "qml").rglob("*.qml"))
+    assert views
+    for path in views:
+        source = path.read_text(encoding="utf-8")
+        assert "translation" not in path.relative_to(ROOT).as_posix().lower(), path
+        assert "webengine" not in source.lower(), path
+        assert not HEX_COLOR.search(source) and not literal.search(source), path
+        assert not re.search(r"(?:font\.pixelSize|radius|spacing)\s*:\s*[1-9]", source), path
