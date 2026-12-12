@@ -4,14 +4,13 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, S
 from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
-    QHBoxLayout, QLabel, QSizePolicy, QSplitter, QToolButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 from styles import tokens as T
 from ui import (
     FloatingTools, PreviewZoom, TranslationPreview, ZoomBar, paint_svg, show_toast,
     subscribe_theme, tinted_icon, workbench_icon,
 )
-from ui.motion import animation
 from .editor import OCRTextEdit
 from .layer import add_text_layer
 from .layout import LAYOUTS
@@ -131,12 +130,13 @@ class OCRReviewPane(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
         self._preview = _ImagePreview()
-        self._preview.setMinimumWidth(200)
+        self._preview.setMinimumWidth(T.WORKBENCH_IMAGE_MIN)
         self._zoom = self._preview.zoom
         self._text = _ReadingEditor(self._mode)
         self._text.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setMinimumHeight(T.WORKBENCH_CANVAS_MIN_HEIGHT)
         self.splitter.addWidget(self._preview)
         self.splitter.addWidget(self._text)
         self.splitter.setSizes([450, 550])
@@ -307,17 +307,7 @@ class OCRReviewPane(QWidget):
         item = self._preview.scene().focusItem()
         selected = item.textCursor().selectedText().replace("\u2029", "\n") if isinstance(item, QGraphicsTextItem) else ""
         panel = TranslationPreview.from_editor(self, self._text, selected)
-        # 小窗口先让原图缩窄，正文仍保留工具条和可编辑区。
-        minimum = self._preview.minimumWidth()
-        self._preview.setMinimumWidth(T.TRANSLATION_SOURCE_MIN)
-        panel.dismissed.connect(lambda: self._preview.setMinimumWidth(minimum))
-        panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        self._body.addWidget(panel, 1)
-        expand = animation(panel, b"maximumWidth")
-        expand.setStartValue(0)
-        expand.setEndValue(T.TRANSLATION_WIDTH)
-        expand.start()
-        panel.show()
+        panel.show_in(self._body)
 
     def _copy_all(self):
         text = self._document.text()

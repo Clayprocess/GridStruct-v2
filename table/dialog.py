@@ -13,7 +13,7 @@ from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QPointF, QSignalB
 from PySide6.QtGui import QColor, QIcon, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
-    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QStyledItemDelegate,
+    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -220,6 +220,7 @@ class TableDialog(BaseDialog):
 
         self._splitter = QSplitter(Qt.Horizontal)
         self._splitter.setChildrenCollapsible(False)
+        self._splitter.setMinimumHeight(T.WORKBENCH_CANVAS_MIN_HEIGHT)
         self._splitter.addWidget(self._area)
         self._splitter.addWidget(self._result_view)
         self._area.setMinimumWidth(T.WORKBENCH_SOURCE_MIN)
@@ -573,21 +574,7 @@ class TableDialog(BaseDialog):
         bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
         right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
         panel = TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right))
-        panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self._table_body.addWidget(panel, 1)
-        self._place_translation()
-        panel.show()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self._table_pane is not None:
-            self._place_translation()
-
-    def _place_translation(self):
-        narrow = self.width() < T.TRANSLATION_TABLE_MIN
-        self._table_body.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
-        for panel in self._table_pane.findChildren(TranslationPreview):
-            panel.setMaximumHeight(T.TRANSLATION_TABLE_HEIGHT if narrow else self.height())
+        panel.show_in(self._table_body)
 
     def _preview_amounts(self):
         TranslationPreview.dismiss(self._table_pane)

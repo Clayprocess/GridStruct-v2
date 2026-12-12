@@ -2,18 +2,19 @@
 
 import csv
 from io import StringIO
+from os.path import commonprefix
 from threading import Event
-from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu, QPlainTextEdit,
-    QPushButton, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
+    QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
 )
 
 from styles import tokens as T
 from .icons import tinted_icon
+from .motion import animation, fade_in
 from .theme import subscribe_theme
 
 
@@ -201,15 +202,12 @@ class _Translate(TranslationTask):
         direction = self.direction or detect_direction(text)
         stages = {"verifying": "正在校验扩展包…", "loading": "正在加载模型…", "translating": "正在翻译…"}
         preview = ""
-        last = 0
 
         def delta(chunk):
-            nonlocal preview, last
+            # 两个增量可能紧接着到达后长时间停顿，不能依赖下一次回调补发尾段。
+            nonlocal preview
             preview += chunk
-            now = monotonic()
-            if now - last >= .05:
-                self.updated.emit(index, preview, "未完成", False)
-                last = now
+            self.updated.emit(index, preview, "未完成", False)
 
         return self.client.translate(
             text, *direction, self.cancel, on_delta=delta,
@@ -248,13 +246,6 @@ class _Comparison(QTableWidget):
         if text := self._selected_text():
             QApplication.clipboard().setText(text)
 
-    def keyPressEvent(self, event):
-        if event.matches(QKeySequence.Copy):
-            self._copy_selection()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
     def contextMenuEvent(self, event):
         menu = QMenu(self)
         copy = menu.addAction("复制选中译文")
@@ -291,6 +282,7 @@ class TranslationPreview(QFrame):
         self.setObjectName("TranslationPreview")
         self.setAccessibleName("参考译文")
         QShortcut(QKeySequence("Escape"), self, self.close)
+        self._body = None
         owner.installEventFilter(self)
         self.cells = cells
         self.extent = extent
@@ -301,7 +293,7 @@ class TranslationPreview(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.SPACE_3, T.SPACE_2, T.SPACE_3, T.SPACE_2)
         layout.setSpacing(T.SPACE_2)
-        header = QHBoxLayout()
+        self._header = header = QHBoxLayout()
         title = QLabel("表格对照" if cells else "参考译文")
         title.setProperty("class", "grouptitle")
         header.addWidget(title)
@@ -326,6 +318,8 @@ class TranslationPreview(QFrame):
             self.output.setReadOnly(True)
             self.output.setAccessibleName("译文")
             self.output.setTabChangesFocus(True)
+        self.output.installEventFilter(self)
+        self.direction.installEventFilter(self)
         layout.addWidget(self.output, 1)
         self.status = QLabel()
         self.status.setProperty("class", "muted")
@@ -335,7 +329,7 @@ class TranslationPreview(QFrame):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
             layout.addWidget(label)
-        actions = QHBoxLayout()
+        self._actions = actions = QHBoxLayout()
         self.settings = QPushButton("打开设置")
         self.settings.clicked.connect(self._settings)
         actions.addWidget(self.settings)
@@ -361,10 +355,71 @@ class TranslationPreview(QFrame):
         self.direction.currentIndexChanged.connect(self._start)
         self._start()
 
+    def show_in(self, body):
+        self._body = body
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        body.addWidget(self, 1)
+        self._expand = animation(self, b"maximumWidth")
+        self._place()
+        if body.direction() == QHBoxLayout.TopToBottom:
+            fade_in(self)
+        elif not self.cells:
+            self._expand.setStartValue(0)
+            self._expand.setEndValue(T.TRANSLATION_WIDTH)
+            self._expand.start()
+        self.show()
+
+    def _place(self):
+        owner = self.parentWidget()
+        splitter = self._body.itemAt(0).widget()
+        minimum = (T.TRANSLATION_TABLE_MIN if self.cells else
+                   splitter.minimumSizeHint().width() + self._body.spacing() + T.TRANSLATION_WIDTH)
+        below = owner.width() < minimum
+        self._expand.stop()
+        self._body.setDirection(QHBoxLayout.TopToBottom if below else QHBoxLayout.LeftToRight)
+        # 上方分栏有最小高度，下方译文只能分到剩余空间。操作并入标题行，避免挤掉译文。
+        if below and self._actions.parent() is not self._header:
+            self.layout().removeItem(self._actions)
+            self._header.insertLayout(self._header.count() - 1, self._actions)
+        elif not below and self._actions.parent() is self._header:
+            self._header.removeItem(self._actions)
+            self.layout().addLayout(self._actions)
+        self.setMaximumWidth(owner.width() if below or self.cells else T.TRANSLATION_WIDTH)
+        if below:
+            # 有自动换行的状态栏会使 Qt 高度提示超过剩余空间，需显式限制面板上限。
+            owner.layout().activate()
+            room = self._body.geometry().height() - splitter.minimumHeight() - self._body.spacing()
+            self.setMaximumHeight(max(0, min(T.TRANSLATION_BOTTOM_HEIGHT, room)))
+        else:
+            self.setMaximumHeight(owner.height())
+
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Hide and obj is self.parentWidget():
-            self.close()
+        if obj is self.parentWidget():
+            if event.type() == QEvent.Resize and self._body is not None:
+                self._place()
+            elif event.type() == QEvent.Hide:
+                self.close()
+        elif event.type() == QEvent.KeyPress and event.matches(QKeySequence.Copy):
+            # 原生表格会复制当前列，文本框无选区时也可能直接吃掉复制。
+            self._copy_focused()
+            event.accept()
+            return True
         return False
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.Copy):
+            self._copy_focused()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _copy_focused(self):
+        if self.cells and self.output.selectionModel().hasSelection():
+            self.output._copy_selection()
+        elif not self.cells and self.output.textCursor().hasSelection():
+            self.output.copy()
+        elif self.copy.isEnabled():
+            self._copy()
 
     def hideEvent(self, event):
         if self._settings_dialog is not None:
@@ -491,11 +546,9 @@ class TranslationPreview(QFrame):
             self.copy.setEnabled(bool(result.strip()))
 
     def _append_text(self, result):
+        # 与 QTextDocument.toPlainText 使用相同的换行和不换行空格表示。
+        result = result.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
         current = self.output.toPlainText()
-        if not result.startswith(current):
-            # 服务最终返回时会清理首尾空白。
-            self.output.setPlainText(result)
-            return
         if result == current:
             return
         scroll = self.output.verticalScrollBar()
@@ -503,13 +556,24 @@ class TranslationPreview(QFrame):
         selected = self.output.textCursor()
         anchor, position = selected.anchor(), selected.position()
         follow = not selected.hasSelection() and top == scroll.maximum()
+
+        # 服务收尾会 strip，先减去前导空白，再仅替换公共前缀之后的尾段。
+        leading = 0 if result[:1].isspace() else len(current) - len(current.lstrip())
+        kept = current[leading:]
+        if not result.startswith(kept):
+            kept = commonprefix((kept, result))
         cursor = QTextCursor(self.output.document())
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertText(result[len(current):])
-        # 在选区末端插入时 Qt 会把新字一起选中，按原生 UTF-16 位置还原。
-        if selected.hasSelection():
-            selected.setPosition(anchor)
-            selected.setPosition(position, QTextCursor.KeepAnchor)
+        if leading:
+            cursor.setPosition(leading, QTextCursor.KeepAnchor)
+            cursor.removeSelectedText()
+        # Python 下标按码点计数，Qt 选区按 UTF-16 单元计数，保留原来的拖选方向。
+        end = len(kept.encode("utf-16-le")) // 2
+        cursor.setPosition(end)
+        cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+        cursor.insertText(result[len(kept):])
+        if anchor != position:
+            selected.setPosition(max(0, min(anchor - leading, end)))
+            selected.setPosition(max(0, min(position - leading, end)), QTextCursor.KeepAnchor)
             self.output.setTextCursor(selected)
         scroll.setValue(scroll.maximum() if follow else top)
 

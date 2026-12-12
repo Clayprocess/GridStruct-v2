@@ -321,10 +321,12 @@ class AnnotationWindow(QWidget):
             self._toolbar.ocr_editor.next_pending()
             event.accept()
             return True
-        if obj.window() is self._toolbar and any(
-                obj is panel or panel.isAncestorOf(obj) for panel in self._toolbar.findChildren(TranslationPreview)):
-            # 译文区的复制归只读控件，不能走复制截图并结束的出口。
-            return False
+        if obj.window() is self._toolbar:
+            # 按钮未处理的按键会沿父级冒泡，接收事件的卡片不一定是实际焦点。
+            focus = self._toolbar.focusWidget()
+            if any(panel.isVisible() and (panel.isAncestorOf(focus) or panel.isAncestorOf(obj) or obj is panel)
+                   for panel in self._toolbar.findChildren(TranslationPreview)):
+                return False
         if obj is self._toolbar.ocr_editor:
             # 在识别全文里打字：Enter 换行，字母、Shift+数字、Ctrl+Z、Ctrl+C 都归编辑框，不切工具、不撤销标注。
             return False
