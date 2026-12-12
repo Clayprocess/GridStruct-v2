@@ -12,7 +12,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Thread
 from time import monotonic, sleep
 
 from .package import PACKAGE_ID, TranslationCancelled, TranslationError
@@ -128,23 +128,33 @@ def run_host():
     return 0
 
 
-def _open_pipe(name, start):
-    pipe = windows.connect(name)
+def _check_cancel(cancel):
+    if cancel and cancel():
+        raise TranslationCancelled("已取消翻译。")
+
+
+def _open_pipe(name, start, cancel=None):
+    _check_cancel(cancel)
+    pipe = windows.connect(name, cancel=cancel)
     if pipe is not None or not start:
         return pipe
-    with windows.startup_lock(name):
-        pipe = windows.connect(name)
+    with windows.startup_lock(name, cancel=cancel):
+        _check_cancel(cancel)
+        pipe = windows.connect(name, cancel=cancel)
         if pipe is not None:
             return pipe
+        command = _host_command()
+        _check_cancel(cancel)
         try:
-            child = subprocess.Popen(_host_command(), creationflags=subprocess.CREATE_NO_WINDOW)
+            child = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
         except OSError as exc:
             raise TranslationError("共享翻译服务启动失败。") from exc
         # 首发入口不控制 host 生命周期，仅负责在自己仍运行时回收进程句柄。
         Thread(target=child.wait, daemon=True).start()
         end = monotonic() + 8
         while monotonic() < end:
-            pipe = windows.connect(name)
+            _check_cancel(cancel)
+            pipe = windows.connect(name, cancel=cancel)
             if pipe is not None:
                 return pipe
             if child.poll() is not None:
@@ -153,20 +163,33 @@ def _open_pipe(name, start):
         raise TranslationError("共享翻译服务启动超时。")
 
 
-def _connect(*, start=True):
+def _connect(*, start=True, cancel=None):
+    _check_cancel(cancel)
     name = _endpoint()
     for attempt in range(2):
         pipe = None
         try:
-            pipe = _open_pipe(name, start)
+            _check_cancel(cancel)
+            pipe = _open_pipe(name, start, cancel=cancel)
+            _check_cancel(cancel)
             if pipe is None:
                 return None
-            if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
+            end = monotonic() + 3
+            while True:
+                _check_cancel(cancel)
+                remaining = end - monotonic()
+                if remaining <= 0:
+                    raise TranslationError("共享翻译服务握手超时。")
+                if pipe.poll(min(.05, remaining)):
+                    break
+            _check_cancel(cancel)
+            if _receive(pipe) != ["", "hello", name]:
                 raise TranslationError("共享翻译服务版本不匹配。")
             return pipe
         except (EOFError, BrokenPipeError, ConnectionResetError):
             if pipe is not None:
                 pipe.close()
+            _check_cancel(cancel)
             if attempt:
                 raise
             # 上一个 host 刚好随最后一个客户端退出。仅握手可重试，不能重发翻译。
@@ -182,7 +205,8 @@ class TranslationClient:
 
     def __init__(self):
         self._pipe = None
-        self._lock = Lock()
+        self._state = Condition()
+        self._actions = set()
         self._stop = Event()
 
     def _close(self):
@@ -191,37 +215,45 @@ class TranslationClient:
             self._pipe = None
 
     @contextmanager
-    def _session(self, *, stop=False):
-        if stop:
-            self._stop.set()
-        if not self._lock.acquire(blocking=stop):
-            raise TranslationError("翻译服务正忙，请稍后重试。")
-        complete = False
-        try:
+    def _session(self, action):
+        with self._state:
+            if action == "stop":
+                self._stop.set()
+                self._state.wait_for(lambda: not self._actions)
+            elif action == "warmup" and (self._actions or self._stop.is_set()):
+                yield False
+                return
+            elif action in self._actions or "stop" in self._actions or self._stop.is_set():
+                raise TranslationError("翻译服务正忙，请稍后重试。")
+            self._actions.add(action)
             self._stop.clear()
-            yield
-            complete = True
+        try:
+            yield True
         except (OSError, EOFError, ValueError) as exc:
             raise TranslationError("共享翻译服务已断开，请重试。") from exc
         finally:
-            if not complete:
-                self._close()
-            self._lock.release()
+            with self._state:
+                self._actions.remove(action)
+                self._state.notify_all()
 
     def shutdown(self):
-        with self._session(stop=True):
+        with self._session("stop"):
             self._close()
 
     def release(self):
-        with self._session(stop=True):
+        with self._session("stop"):
             temporary = self._pipe is None
             if temporary and os.name == "nt":
                 self._pipe = _connect(start=False)
             if self._pipe:
                 rid = secrets.token_hex(16)
-                _send(self._pipe, rid, "release")
-                if not self._pipe.poll(5) or _receive(self._pipe) != [rid, "result", ""]:
-                    raise TranslationError("未能确认翻译服务释放。")
+                try:
+                    _send(self._pipe, rid, "release")
+                    if not self._pipe.poll(5) or _receive(self._pipe) != [rid, "result", ""]:
+                        raise TranslationError("未能确认翻译服务释放。")
+                except (OSError, EOFError, ValueError, TranslationError):
+                    self._close()
+                    raise
                 if temporary:
                     self._close()
 
@@ -233,24 +265,37 @@ class TranslationClient:
         self._request("warmup", None, cancel)
 
     def _request(self, action, payload, cancel, on_delta=None, on_stage=None):
-        with self._session():
-            def interrupted():
-                return self._stop.is_set() or cancel is not None and cancel.is_set()
+        def interrupted():
+            return self._stop.is_set() or cancel is not None and cancel.is_set()
 
-            if not self._pipe and not interrupted():
-                self._pipe = _connect()
-            if interrupted():
-                kind, value = "cancelled", ""
-            else:
-                kind, value = self._exchange(action, payload, interrupted, on_delta, on_stage)
+        with self._session(action) as reserved:
+            if not reserved:
+                return
+            # 同一入口也让 host 仲裁前台名额。预热占着管道时另开一条，避免交错读写。
+            with self._state:
+                pipe, self._pipe = self._pipe, None
+            complete = False
+            try:
+                if not pipe and not interrupted():
+                    pipe = _connect(cancel=interrupted)
+                if interrupted():
+                    kind, value = "cancelled", ""
+                else:
+                    kind, value = self._exchange(pipe, action, payload, interrupted, on_delta, on_stage)
+                complete = True
+            finally:
+                with self._state:
+                    if complete and self._pipe is None:
+                        self._pipe = pipe
+                    elif pipe:
+                        pipe.close()
         if kind == "cancelled" or cancel is not None and cancel.is_set():
             raise TranslationCancelled("已取消翻译。")
         if kind == "error":
             raise TranslationError(value)
         return value
 
-    def _exchange(self, action, payload, interrupted, on_delta, on_stage):
-        pipe = self._pipe
+    def _exchange(self, pipe, action, payload, interrupted, on_delta, on_stage):
         rid = secrets.token_hex(16)
         _send(pipe, rid, action, payload)
         cancelled = False

@@ -62,6 +62,7 @@ class TranslationService:
         self.stall_timeout = stall_timeout
         self._state = Condition()
         self._active = None
+        self._foreground = None
         self._server = None
         self._resources = ExitStack()
         self._idle_until = 0
@@ -76,7 +77,7 @@ class TranslationService:
         # 空闲时子进程也可能崩溃，不能等下次使用才归还租约。
         with self._state:
             while self._server is server:
-                if self._active:
+                if self._active or self._foreground:
                     self._state.wait()
                     continue
                 left = self._idle_until - monotonic()
@@ -87,6 +88,9 @@ class TranslationService:
 
     def release(self):
         with self._state:
+            if self._foreground:
+                self._foreground.release.set()
+                self._state.notify_all()
             request = self._active
             if request:
                 request.release.set()
@@ -119,9 +123,24 @@ class TranslationService:
     def _run(self, cancel, translation=None, on_delta=None, on_stage=None):
         request = _Request(cancel, self.timeout)
         with self._state:
-            if self._active:
-                raise TranslationError("翻译服务正忙，请稍后重试。")
-            self._active = request
+            if translation:
+                if self._foreground:
+                    raise TranslationError("翻译服务正忙，请稍后重试。")
+                # 等预热期间即占用唯一前台名额，取消等待不能回收预热持有的资源。
+                self._foreground = request
+                try:
+                    while self._active:
+                        self._state.wait(min(.05, request.remaining()))
+                    request.check()
+                    self._active = request
+                finally:
+                    if self._active is not request:
+                        self._foreground = None
+                        self._state.notify_all()
+            elif self._active or self._foreground:
+                return
+            else:
+                self._active = request
         on_stage = on_stage or (lambda stage: None)
         generating = False
         try:
@@ -180,4 +199,6 @@ class TranslationService:
                     self._idle_until = monotonic() + self.idle_seconds
                 finally:
                     self._active = None
+                    if translation:
+                        self._foreground = None
                     self._state.notify_all()

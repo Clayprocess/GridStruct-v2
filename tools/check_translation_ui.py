@@ -342,6 +342,7 @@ def check_install_reopen():
             assert panel.status.text() == "正在校验测试包" and not panel.copy.isEnabled()
             settings = open_settings(panel)
             assert not settings._import_zip.isEnabled() and settings._package_result.text() == "正在校验测试包"
+            assert settings._download.text() == "下载扩展包" and not settings._download.isEnabled()
             resume.set()
             wait(app, settings._import_zip.isEnabled, "重开后未收到结果")
             if fail:

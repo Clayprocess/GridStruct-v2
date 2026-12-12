@@ -12,7 +12,7 @@ import subprocess
 import sys
 from time import monotonic
 
-from .package import TranslationError
+from .package import TranslationCancelled, TranslationError
 
 _ptr = c.c_void_p
 _size = c.c_size_t
@@ -214,15 +214,28 @@ def check_peer(sock, pid):
     raise TranslationError("本机翻译连接不属于受监护进程。")
 
 
+def _check_cancel(cancel):
+    if cancel and cancel():
+        raise TranslationCancelled("已取消翻译。")
+
+
 @contextmanager
-def startup_lock(name):
+def startup_lock(name, cancel=None):
+    _check_cancel(cancel)
     create = _api(_kernel, "CreateMutexW", HANDLE, _ptr, BOOL, LPCWSTR)
     with private_access() as access:
         mutex = _check(create(c.byref(access), False, "Local\\" + name))
     try:
-        if _winapi.WaitForSingleObject(mutex, 10000) not in (0, 128):
-            raise TranslationError("等待共享翻译服务启动超时。")
+        end = monotonic() + 10
+        while True:
+            _check_cancel(cancel)
+            remaining = end - monotonic()
+            if remaining <= 0:
+                raise TranslationError("等待共享翻译服务启动超时。")
+            if _winapi.WaitForSingleObject(mutex, min(50, int(remaining * 1000))) in (0, 128):
+                break
         try:
+            _check_cancel(cancel)
             yield
         finally:
             _check(_api(_kernel, "ReleaseMutex", BOOL, HANDLE)(mutex))
@@ -253,11 +266,12 @@ def _check_pipe(pipe, server):
         _winapi.CloseHandle(process)
 
 
-def connect(name):
+def connect(name, cancel=None):
     from multiprocessing.connection import PipeConnection
     path = "\\\\.\\pipe\\" + name
     deadline = monotonic() + 3
     while True:
+        _check_cancel(cancel)
         try:
             handle = _winapi.CreateFile(
                 path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
@@ -268,10 +282,11 @@ def connect(name):
         except OSError as exc:
             if exc.winerror != _winapi.ERROR_PIPE_BUSY:
                 raise
+        _check_cancel(cancel)
         if monotonic() >= deadline:
             raise TranslationError("共享翻译服务连接繁忙，请稍后重试。")
         try:
-            _winapi.WaitNamedPipe(path, 100)
+            _winapi.WaitNamedPipe(path, 50)
         except FileNotFoundError:
             return None
         except OSError as exc:
@@ -281,6 +296,7 @@ def connect(name):
     try:
         _winapi.SetNamedPipeHandleState(handle, _winapi.PIPE_READMODE_MESSAGE, None, None)
         _check_pipe(pipe, server=True)
+        _check_cancel(cancel)
     except (OSError, TranslationError):
         pipe.close()
         raise
@@ -327,3 +343,71 @@ def accept_clients(name, finished):
 
 def reset_dll_directory():
     _check(_api(_kernel, "SetDllDirectoryW", BOOL, LPCWSTR)(None))
+
+
+# FILE_FLAG_OPEN_REPARSE_POINT 禁止跟随末级链接。写入期间不共享删除权，
+# 目录与文件不能被改名调包；改名、删除直接作用于原句柄。
+class _FileInfo(c.Structure):
+    _fields_ = [
+        ("attributes", DWORD), ("times", DWORD * 6), ("volume", DWORD),
+        ("high", DWORD), ("low", DWORD), ("links", DWORD), ("index", DWORD * 2),
+    ]
+
+
+def cache_identity(handle, directory=False):
+    info = _FileInfo()
+    query = _api(_kernel, "GetFileInformationByHandle", BOOL, HANDLE, _ptr)
+    _check(query(handle, c.byref(info)))
+    if (info.attributes & 0x400 or bool(info.attributes & 0x10) != directory
+            or not directory and info.links != 1):
+        raise TranslationError("下载缓存不能是链接、重解析点或特殊文件。")
+    length = 0 if directory else (info.high << 32) | info.low
+    return info.volume, tuple(info.index), length
+
+
+def _cache_handle(path, access, share, create=False):
+    create_file = _api(_kernel, "CreateFileW", HANDLE, LPCWSTR, DWORD, DWORD, _ptr, DWORD, DWORD, HANDLE)
+    handle = create_file(str(path), access, share, None, 1 if create else 3, 0x02200000, None)
+    _check(handle != _ptr(-1).value)
+    return handle
+
+
+def cache_path_identity(path, directory=False):
+    handle = _cache_handle(path, 0, 7)
+    try:
+        return cache_identity(handle, directory)
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def pin_directory(path, stack):
+    handle = _cache_handle(path, 0x80000000, 3)
+    stack.callback(_winapi.CloseHandle, handle)
+    return cache_identity(handle, directory=True)
+
+
+def open_cache(path, writable, create):
+    handle = _cache_handle(path, 0xC0010000 if writable else 0x80000000,
+                           1 if writable else 7, create)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_RDWR if writable else os.O_RDONLY))
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+def change_cache(handle, destination=None):
+    update = _api(_kernel, "SetFileInformationByHandle", BOOL, HANDLE, DWORD, _ptr, DWORD)
+    if destination is None:
+        delete = c.c_ubyte(1)
+        _check(update(handle, 4, c.byref(delete), c.sizeof(delete)))  # FileDispositionInfo
+        return
+    name = str(destination).encode("utf-16-le")
+
+    class Rename(c.Structure):
+        _fields_ = [("replace", BOOL), ("root", HANDLE), ("length", DWORD),
+                    ("name", c.c_char * (len(name) + 2))]
+
+    info = Rename(length=len(name))
+    c.memmove(c.addressof(info) + Rename.name.offset, name, len(name))
+    _check(update(handle, 3, c.byref(info), c.sizeof(info)))  # FileRenameInfo

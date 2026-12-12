@@ -1,4 +1,4 @@
-"""只读翻译快照。每进程串行使用一个客户端，窗口只消费本次任务的信号。"""
+"""只读翻译快照。每进程共用一个客户端，窗口只消费本次任务的信号。"""
 
 import csv
 from io import StringIO
@@ -38,6 +38,8 @@ class _Session(QObject):
         self.package_success = True
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
+        self.preload = QThreadPool(self)
+        self.warming = None
         self.active = None
         self.idle = QTimer(self, singleShot=True, interval=300_000)
         self.idle.setTimerType(Qt.PreciseTimer)
@@ -45,8 +47,9 @@ class _Session(QObject):
         app.aboutToQuit.connect(self.shutdown)
 
     def warmup(self, ocr_busy):
-        if not self.active:
-            _Warmup(ocr_busy).start()
+        if not self.active and not self.warming:
+            self.warming = _Warmup(ocr_busy)
+            self.warming.start()
 
     def submit(self, task):
         if self.active:
@@ -57,7 +60,10 @@ class _Session(QObject):
                     and not self.active.cancel.is_set()):
                 task.finished.emit("另一窗口正在翻译，请先取消或稍后重试。", False)
                 return
-            self.active.cancel.set()
+            if self.active is not self.warming:
+                self.active.cancel.set()
+        if task.action and self.warming:
+            self.warming.cancel.set()
         self.idle.stop()
         self.active = task
         task.setParent(self)
@@ -67,7 +73,17 @@ class _Session(QObject):
             task.progress.connect(self._package_progress)
             messages = {"import": "正在准备导入…", "download": "正在连接下载源…", "discard": "正在清除下载缓存…"}
             self._package_progress(messages.get(task.action, "正在释放翻译内存…"))
-        self.pool.start(task.execute)
+        if task is self.warming:
+            self.preload.start(task.execute)
+        elif task.action and self.warming:
+            # 包管理需等预热归还租约；前台翻译交给共享服务等待并复用模型。
+            self.pool.start(lambda: self._after_warmup(task))
+        else:
+            self.pool.start(task.execute)
+
+    def _after_warmup(self, task):
+        self.preload.waitForDone()
+        task.execute()
 
     @Slot(str)
     def _package_progress(self, message):
@@ -78,13 +94,16 @@ class _Session(QObject):
     @Slot(str, bool)
     def _finished(self, message, success):
         task = self.sender()
+        if task is self.warming:
+            self.warming = None
         if task is self.active:
             self.active = None
-            self.idle.start()
             if task.action:
                 self.package_message = message
                 self.package_success = success
                 self.packageChanged.emit()
+        if not self.active and not self.warming:
+            self.idle.start()
         task.deleteLater()
 
     @Slot()
@@ -92,8 +111,12 @@ class _Session(QObject):
         self.idle.stop()
         if self.active:
             self.active.cancel.set()
-        self.pool.waitForDone()
-        self.client.shutdown()
+        if self.warming:
+            self.warming.cancel.set()
+        if self.preload.waitForDone(250) and self.pool.waitForDone(500):
+            self.client.shutdown()
+        else:
+            self.pool.start(self.client.shutdown)
 
 
 class TranslationTask(QObject):
@@ -130,12 +153,15 @@ class _Warmup(TranslationTask):
         super().__init__()
         self.ocr_busy = ocr_busy
 
+    def is_set(self):
+        return self.cancel.is_set() or self.ocr_busy()
+
     def run(self):
         thread = QThread.currentThread()
         thread.setPriority(QThread.LowPriority)
         try:
-            if not self.ocr_busy() and not self.cancel.is_set():
-                self.client.warmup(self.cancel)
+            if not self.is_set():
+                self.client.warmup(self)
         finally:
             thread.setPriority(QThread.NormalPriority)
         return ""

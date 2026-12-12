@@ -426,7 +426,7 @@ class SettingsDialog(BaseDialog):
         self._package_result.hide()
         actions = QVBoxLayout()
         buttons = QHBoxLayout()
-        self._download = QPushButton()
+        self._download = QPushButton("下载扩展包")
         self._download.clicked.connect(self._toggle_download)
         self._import_zip = QPushButton("从 ZIP 导入离线包…")
         self._import_zip.clicked.connect(self._choose_package)
@@ -500,10 +500,10 @@ class SettingsDialog(BaseDialog):
         downloading = busy and self._session.package_action == "download"
         self._download.setEnabled(not busy or downloading and not self._session.active.cancel.is_set())
         if not busy:
-            from translation import can_resume_download
-            resumable = can_resume_download()
+            from translation import download_state
+            resumable, clearable = download_state()
             self._download.setText("继续下载" if resumable else "下载扩展包")
-            self._discard.setVisible(resumable)
+            self._discard.setVisible(clearable)
         else:
             self._discard.hide()
             if downloading:
