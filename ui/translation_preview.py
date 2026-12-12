@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
+from .menu import menu_icon
 from .icons import tinted_icon
 from .theme import subscribe_theme
 
@@ -265,7 +266,7 @@ class _Comparison(QTableWidget):
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
-        copy = menu.addAction("复制选中译文")
+        copy = menu.addAction(menu_icon("copy"), "复制选中译文")
         copy.setShortcut(QKeySequence.Copy)
         copy.setEnabled(bool(self._selected_text()))
         copy.triggered.connect(self._copy_selection)
@@ -275,6 +276,7 @@ class _Comparison(QTableWidget):
 
 class TranslationPreview(QFrame):
     dismissed = Signal()
+    compactLayoutChanged = Signal()
     changed = Signal()
 
     @staticmethod
@@ -300,6 +302,7 @@ class TranslationPreview(QFrame):
         self.setObjectName("TranslationPreview")
         self.setAccessibleName("参考译文")
         QShortcut(QKeySequence("Escape"), self, self.close)
+        self.compact = compact
         self.spatial = owner.objectName() in ("OCRReview", "TableReviewPane")
         if self.spatial:
             self.setObjectName("ReferenceCard")
@@ -386,6 +389,10 @@ class TranslationPreview(QFrame):
             self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
             self.collapse.setMinimumSize(30, 30)
         elif compact:
+            layout.setContentsMargins(0, T.SPACE_2, 0, 0)
+            self.copy.setProperty("class", "outline")
+            self.copy.setToolTip("复制当前译文，继续核对截图")
+            self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
             header.insertLayout(header.count() - 1, actions)
         else:
             layout.addLayout(actions)
@@ -396,6 +403,12 @@ class TranslationPreview(QFrame):
         self._session.packageChanged.connect(self._package_changed)
         self.direction.currentIndexChanged.connect(self._start)
         self._start()
+
+    def set_body_visible(self, visible):
+        """矮屏切回原文时只收起译文正文和说明，保留任务与复制按钮。"""
+        self.output.setVisible(visible)
+        for label in (self.status, self.error):
+            label.setVisible(visible and bool(label.text()))
 
     def measure(self, width, scale, *, preview=False):
         # 不隐藏离屏的宿主，hideEvent 只用于真正撤销本次翻译。
@@ -465,7 +478,8 @@ class TranslationPreview(QFrame):
     def _theme(self, mode):
         colors = T.THEMES[mode]
         role = "table_foreground" if self.spatial else "primary_foreground"
-        icon = tinted_icon("copy", colors[role], icon=QIcon())
+        color = T.GEMINI[mode]["text"] if self.compact else colors[role]
+        icon = tinted_icon("copy", color, icon=QIcon())
         self.copy.setIcon(tinted_icon("copy", colors["muted_foreground"], icon=icon, mode=QIcon.Disabled))
         self.copy.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self.collapse.setIcon(tinted_icon("x", colors["muted_foreground"], T.ICON_SIZE))
@@ -516,8 +530,12 @@ class TranslationPreview(QFrame):
         self.status.setVisible(not error)
         self.error.setText(message if error else "")
         self.error.setVisible(error)
+        if self.compact:
+            self.copy.setText("复制已有译文" if message.startswith("未完成") else "复制译文")
         self.cancel.setVisible(bool(self.task))
         self.retry.setVisible(not self.task and self.settings.isHidden())
+        if self.compact and self.isVisible():
+            self.compactLayoutChanged.emit()
         if self.spatial:
             self.status.setVisible(not error and message != "已完成")
             self.retry.setVisible(not self.task and self.settings.isHidden() and message != "已完成")
@@ -674,4 +692,5 @@ class TranslationPreview(QFrame):
             text = _tsv(grid)
         else:
             text = self.output.toPlainText()
-        QApplication.clipboard().setText(text)
+        if text.strip():
+            QApplication.clipboard().setText(text)

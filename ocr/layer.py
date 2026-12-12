@@ -4,7 +4,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPolygonF, QTextCursor, QTransform
 from PySide6.QtWidgets import QApplication, QGraphicsObject, QGraphicsTextItem, QMenu
 from styles import tokens as T
-from ui import show_toast, tinted_icon
+from ui import show_toast, menu_icon
 from .model import OCRDocument
 
 
@@ -125,11 +125,10 @@ class _SelectableTextItem(QGraphicsTextItem):
             self._layer.document.focus(self._ids)
             menu = QMenu(event.widget())
             selected = self.textCursor().selectedText().replace("\u2029", "\n")
-            copy = menu.addAction("复制选中文字", lambda: QApplication.clipboard().setText(selected))
+            copy = menu.addAction(menu_icon("copy"), "复制选中文字", lambda: QApplication.clipboard().setText(selected))
             copy.setEnabled(bool(selected))
-            menu.addAction("复制这一行", lambda: QApplication.clipboard().setText(self.toPlainText()))
-            mode = QApplication.instance().property("theme_mode") or "light"
-            menu.addAction(tinted_icon("open-wb", T.THEMES[mode]["popover_foreground"]),
+            menu.addAction(menu_icon("mode-text"), "复制这一行", lambda: QApplication.clipboard().setText(self.toPlainText()))
+            menu.addAction(menu_icon("open-wb"),
                            "打开识别工作台", self._layer.on_show_results)
             menu.exec(event.screenPos())
             menu.deleteLater()

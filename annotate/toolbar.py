@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from settings import get_settings
-from ui import TranslationPreview, floating_window_type, round_corners, subscribe_theme, tinted_icon
+from ui import TranslationPreview, floating_window_type, menu_icon, round_corners, subscribe_theme, tinted_icon
 from ui.motion import SelectionPill, Spinner, animation, fade_in, tween
 
 # 主区按 PixPin 3.5.5.1 默认工具条排列：同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
@@ -98,9 +98,9 @@ def _menu_text(item_id, label):
 
 _ICON_SIZE = T.TOOLBAR_ICON_SIZE
 _CARET_SIZE = T.CARET_SIZE
-_GAP = 8  # 工具条与选区之间的间距
+_GAP = T.SPACE_2  # 工具条与选区之间的间距
 # 主工具条与二级面板是两张独立卡片，中间留缝（同 PixPin：二级面板在主条下方、左缘对齐、宽度随工具变化）。
-_CARD_GAP = 6
+_CARD_GAP = T.OVERLAY_GAP
 
 
 class _DragHandle(QWidget):
@@ -113,7 +113,7 @@ class _DragHandle(QWidget):
         self._hover = 0.0
         self._anim = tween(self, T.MOTION_FAST)
         self._anim.valueChanged.connect(self._set_hover)
-        self.setFixedWidth(14)
+        self.setFixedWidth(T.GEMINI_METRICS["rowPadding"])
         self.setCursor(Qt.OpenHandCursor)
         self.setToolTip("拖动移动工具条，双击回到选区旁")
 
@@ -202,7 +202,7 @@ class FloatPanel(QWidget):
         self._menu_icons: list[tuple[object, str]] = []
 
         self._root_layout = QVBoxLayout(self)
-        self._root_layout.setContentsMargins(8, 6, 8, 10)
+        self._root_layout.setContentsMargins(T.SPACE_2, T.OVERLAY_PAD, T.SPACE_2, T.OVERLAY_PAD + T.SPACE_1)
         self._root_layout.setSpacing(_CARD_GAP)
         self._options = None
         self._options_above = False
@@ -225,15 +225,16 @@ class FloatPanel(QWidget):
         self._button_layout.addStretch()
         self._root_layout.addWidget(self._button_container)
         layout = QHBoxLayout(buttons)
-        layout.setContentsMargins(2, 6, 6, 6)
-        layout.setSpacing(2)
+        buttons.setFixedHeight(T.OVERLAY_HEIGHT)
+        layout.setContentsMargins(T.OVERLAY_PAD, T.OVERLAY_PAD, T.OVERLAY_PAD, T.OVERLAY_PAD)
+        layout.setSpacing(T.OVERLAY_SPACING)
         # 拖动过的主条留在原处（_manual 是主条左上角的屏幕坐标），选区再变也不跟着跳；双击拖柄复位。
         self._manual: QPoint | None = None
         self._near: QRect | None = None
         layout.addWidget(_DragHandle(self))
 
         # 标注工具：单选互斥。每组一个按钮，记住组内上次用的工具。选中底块在按钮间滑动。
-        self._pill = SelectionPill(buttons, "secondary", "border")
+        self._pill = SelectionPill(buttons)
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
         settings = get_settings()
@@ -259,9 +260,24 @@ class FloatPanel(QWidget):
         layout.addWidget(undo)
         layout.addWidget(self._make_separator())
 
+        self._more = QToolButton()
+        self._more.setObjectName("MoreOptions")
+        self._more.setToolTip("更多操作")
+        self._more.setPopupMode(QToolButton.InstantPopup)
+        self._more.setMenu(round_corners(QMenu(self._more)))
+        self._more.setFixedSize(T.GEMINI_METRICS["control"], T.GEMINI_METRICS["control"])
+        self._more.setIconSize(QSize(_ICON_SIZE, _ICON_SIZE))
+        self._more.hide()
+        self._overflow = {}
         for action_id, label, icon_name in ACTIONS + _END_BUTTONS:
+            if action_id == CANCEL_ID:
+                layout.addWidget(self._more)
             btn = self._make_button(action_id, label, icon_name)
             layout.addWidget(btn)
+            if action_id in ("longshot", "table", "pin", "save"):
+                action = self._more.menu().addAction(_menu_text(action_id, label), btn.click)
+                self._overflow[action_id] = action
+                self._menu_icons.append((action, icon_name))
             btn.clicked.connect(
                 lambda _checked=False, aid=action_id: self.actionTriggered.emit(aid)
             )
@@ -284,24 +300,28 @@ class FloatPanel(QWidget):
         card = QWidget(self)
         card.setObjectName("FloatPanelCard")
         self._ocr_feedback = card
+        card.setFixedWidth(T.OCR_CARD_WIDTH)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 6, 10, 10)
+        inset = T.GEMINI_METRICS["rowPadding"]
+        layout.setContentsMargins(inset, T.OVERLAY_PAD, inset, T.SPACE_2)
         layout.setSpacing(T.SPACE_2)
 
         header = QHBoxLayout()
-        header.setSpacing(T.SPACE_2)
+        header.setSpacing(T.SPACE_1)
         self._ocr_spinner = Spinner(card)
         header.addWidget(self._ocr_spinner)
         self._ocr_status = QLabel()
-        self._ocr_status.setObjectName("OCRStatus")
+        self._ocr_status.setObjectName("OCRHeading")
         self._ocr_status.setWordWrap(True)
         header.addWidget(self._ocr_status, 1)
         self._ocr_hint = QLabel()
         self._ocr_hint.setObjectName("OCRStatus")
-        header.addWidget(self._ocr_hint)
         layout.addLayout(header)
 
-        tools = QHBoxLayout()
+        self._ocr_notes = QWidget(card)
+        self._ocr_notes.setObjectName("OCRNotes")
+        tools = QHBoxLayout(self._ocr_notes)
+        tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(T.SPACE_2)
         self._ocr_pending = QLabel()
         self._ocr_pending.setObjectName("OCRPending")
@@ -323,45 +343,56 @@ class FloatPanel(QWidget):
         for action_id in ("ocr_cancel", "ocr"):
             self._ocr_buttons[action_id].clicked.connect(lambda _=False, aid=action_id: self.actionTriggered.emit(aid))
         tools.addStretch()
+        tools.addWidget(self._ocr_hint)
         self._translate = QToolButton()
         self._translate.setText("翻译")
         self._translate.setProperty("class", "ghost")
         self._translate.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._translate.setToolTip("离线翻译选中文字，未选中时翻译全文")
         self._translate.clicked.connect(lambda: self.actionTriggered.emit("ocr_translate"))
-        tools.addWidget(self._translate)
+        self._translate.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self._ocr_layout_caption = QLabel("排版")
         self._ocr_layout_caption.setObjectName("OCRStatus")
-        tools.addWidget(self._ocr_layout_caption)
+        header.addWidget(self._ocr_layout_caption)
         self._ocr_layout = QComboBox()
+        self._ocr_layout.setAccessibleName("排版")
         self._ocr_layout.setToolTip("段落：一段合成一行；原样换行：保留截图里的换行；一行：全部接成一行")
         for mode, label, tip in LAYOUTS:
             self._ocr_layout.addItem(label, mode)
         self._ocr_layout.activated.connect(self._choose_ocr_layout)
-        tools.addWidget(self._ocr_layout)
-        layout.addLayout(tools)
+        header.addWidget(self._ocr_layout)
+        header.addWidget(self._translate)
+        self._swap_text = QToolButton()
+        self._swap_text.setCheckable(True)
+        self._swap_text.hide()
+        self._swap_text.clicked.connect(self._fit_translation)
+        header.addWidget(self._swap_text)
+        layout.addWidget(self._ocr_notes)
 
         self.ocr_editor = OCRTextEdit(self._mode, card)
         self.ocr_editor.marksChanged.connect(self._update_ocr_card)
         layout.addWidget(self.ocr_editor)
 
-        footer = QHBoxLayout()
-        footer.setSpacing(T.SPACE_2)
         self._ocr_edit_hint = QLabel()
         self._ocr_edit_hint.setObjectName("OCRStatus")
-        footer.addWidget(self._ocr_edit_hint, 1)
-        self._open_workbench = open_window = QPushButton("打开识别工作台并结束截图")
+        tools.addWidget(self._ocr_edit_hint)
+        self._open_workbench = open_window = QPushButton("工作台")
         open_window.setToolTip("打开识别工作台并结束截图，继续对照原图核对全文")
         open_window.clicked.connect(lambda: self.actionTriggered.emit("ocr_results"))
-        self._copy_full = copy = QPushButton("复制全文并结束")
-        copy.setProperty("class", "primary")
+        self._copy_full = copy = QPushButton("复制全文")
         copy.setToolTip("复制上面的全文并结束截图")
         copy.clicked.connect(lambda: self.actionTriggered.emit("ocr_copy"))
-        footer.addWidget(open_window)
-        footer.addWidget(copy)
-        layout.addLayout(footer)
-        self._ocr_full = (self._ocr_layout_caption, self._ocr_layout, self.ocr_editor, self._ocr_hint,
-                          self._ocr_edit_hint, self._translate, open_window, copy)
+        for button in (copy, open_window):
+            button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+            header.addWidget(button)
+        self._collapse = QToolButton()
+        self._collapse.setToolTip("收起识别卡片，保留全文（再次点击文字识别展开）")
+        self._collapse.setAccessibleName("收起识别卡片")
+        self._collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+        self._collapse.clicked.connect(self._collapse_ocr)
+        header.addWidget(self._collapse)
+        self._ocr_full = (self._ocr_layout_caption, self._ocr_layout, self.ocr_editor, self._ocr_notes,
+                          self._translate, open_window, copy, self._collapse)
         self._ocr_linked = False
         self._ocr_fitted = None
         for widget in self._ocr_full:
@@ -387,34 +418,59 @@ class FloatPanel(QWidget):
     def paintEvent(self, _event) -> None:
         # 圆角卡片背景：WA_TranslucentBackground 下 QSS 不绘制自身背景，
         # 这里用 QPainter 手绘（颜色取自 tokens，与 QSS 同源）。主条、二级面板、识别状态各一张卡片。
-        t = T.THEMES[self._mode]
+        g = T.GEMINI[self._mode]
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
         for row in (self._button_row, self._options, self._ocr_feedback):
             if row is None or row.isHidden():
                 continue
             geometry = self._row_rect(row)
             if row is self._options:
-                # 面板刚显示、还没开始展开时布局未排好，不画卡片，否则会闪出一个小圆点。
                 if self._card_end is None:
                     continue
                 geometry = self._card if self._card is not None else geometry
-            if geometry.height() < 4:
+            if geometry.height() < T.SPACE_1:
                 continue
-            rect = QRectF(geometry).adjusted(-1, -1, 1, 1)
-            painter.setPen(Qt.NoPen)
-            layers = len(T.FLOAT_PANEL_SHADOW_ALPHAS)
-            for index, alpha in enumerate(T.FLOAT_PANEL_SHADOW_ALPHAS):
-                spread = layers - index
-                painter.setBrush(QColor(0, 0, 0, alpha))
-                painter.drawRoundedRect(rect.translated(0, 2).adjusted(-spread, -spread, spread, spread),
-                                        T.RADIUS_LG + spread, T.RADIUS_LG + spread)
-            # 描边用“外圈填描边色、内圈填底色”两次填充，不用 1px 画笔：画笔线居中压在边界上，
-            # 125%/150% 缩放时落在半个物理像素上，圆角处发虚、深浅不一。
-            painter.setBrush(QColor(t["border"]))
-            painter.drawRoundedRect(rect, T.RADIUS_LG, T.RADIUS_LG)
-            painter.setBrush(QColor(t["popover"]))
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), T.RADIUS_LG - 1, T.RADIUS_LG - 1)
+            rect = QRectF(geometry)
+            radius = T.OPTION_RADIUS if row is self._options else T.OVERLAY_RADIUS
+            layers = T.FLOAT_PANEL_SHADOW_ALPHAS[self._mode]
+            # 每张卡的阴影只占相邻间距的一半，不叠成黑线。
+            painter.save()
+            half = _CARD_GAP // 2
+            clip = self.rect()
+            margins = self._root_layout.contentsMargins()
+            if geometry.top() > margins.top():
+                clip.setTop(geometry.top() - half)
+            if geometry.bottom() < self.rect().bottom() - margins.bottom():
+                clip.setBottom(geometry.bottom() + half)
+            painter.setClipRect(clip)
+            for index, alpha in enumerate(layers):
+                spread = len(layers) - index
+                painter.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
+                shadow = rect.translated(0, T.SHADOW_OFFSET).adjusted(-spread, -spread, spread, spread)
+                painter.drawRoundedRect(shadow, radius + spread, radius + spread)
+            painter.restore()
+            painter.setBrush(QColor(g["edge"]))
+            painter.drawRoundedRect(rect, radius, radius)
+            line = T.HAIRLINE
+            inner = rect.adjusted(line, line, -line, -line)
+            painter.setBrush(QColor(g["sheet"]))
+            painter.drawRoundedRect(inner, radius - line, radius - line)
+            if row is self._ocr_feedback:
+                self._paint_translation(painter, inner, g)
+
+    def _paint_translation(self, painter, inner, g):
+        for panel in self._ocr_feedback.findChildren(TranslationPreview):
+            if panel.isVisible():
+                top = self._row_rect(panel).top()
+                painter.save()
+                painter.setClipRect(inner.adjusted(0, top - inner.top(), 0, 0))
+                painter.setBrush(QColor(g["secondarySheet"]))
+                painter.drawRoundedRect(inner, T.OVERLAY_RADIUS - T.HAIRLINE, T.OVERLAY_RADIUS - T.HAIRLINE)
+                inset = T.GEMINI_METRICS["inset"]
+                painter.fillRect(QRectF(inner.left() + inset, top, inner.width() - 2 * inset, T.HAIRLINE), QColor(g["line"]))
+                painter.restore()
 
     def _row_rect(self, row):
         return QRect(row.mapTo(self, QPoint()), row.size())
@@ -475,7 +531,15 @@ class FloatPanel(QWidget):
         btn.setAccessibleName(label)
         btn.setCheckable(checkable)
         btn.setAutoRaise(True)
-        btn.setProperty("class", "ghost")
+        control = T.GEMINI_METRICS["control"]
+        if btn_id == CONFIRM_ID:
+            btn.setObjectName("CopyCapture")
+            btn.setProperty("class", "primary")
+            btn.setFixedHeight(control)
+            btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        else:
+            btn.setProperty("class", "ghost")
+            btn.setFixedSize(control, control)
         btn.setIconSize(QSize(_ICON_SIZE, _ICON_SIZE))
         self._buttons[btn_id] = btn
         self._icon_names[btn_id] = icon_name
@@ -488,12 +552,15 @@ class FloatPanel(QWidget):
         caret.setToolTip("切换" + "、".join(tool[1] for tool in tools))
         caret.setAccessibleName(caret.toolTip())
         caret.setAutoRaise(True)
-        caret.setMinimumSize(20, 32)
+        caret.setFixedSize(T.TOOL_CARET_WIDTH, T.GEMINI_METRICS["control"])
         caret.setIconSize(QSize(_CARET_SIZE, _CARET_SIZE))
         caret.setPopupMode(QToolButton.InstantPopup)
         menu = round_corners(QMenu(caret))
+        menu.setObjectName("ActionChecks")
         for tool_id, label, icon_name in tools:
-            action = menu.addAction(_menu_text(tool_id, label), lambda tid=tool_id: self._pick(tid))
+            action = menu.addAction(_menu_text(tool_id, label), lambda _=False, tid=tool_id: self._pick(tid))
+            action.setCheckable(True)
+            menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self.selected_tool() == tid))
             self._menu_icons.append((action, icon_name))
         caret.setMenu(menu)
         self._carets.append(caret)
@@ -503,6 +570,7 @@ class FloatPanel(QWidget):
         sep = QFrame(self)
         sep.setObjectName("FloatPanelSeparator")
         sep.setFrameShape(QFrame.VLine)
+        sep.setFixedHeight(T.TOOL_SEPARATOR_HEIGHT)
         return sep
 
     # ---- 对外接口 ----
@@ -536,19 +604,76 @@ class FloatPanel(QWidget):
             widget.setVisible(document is not None)
         self._update_ocr_card()
 
+    def _collapse_ocr(self):
+        TranslationPreview.dismiss(self._ocr_feedback)
+        self._ocr_feedback.hide()
+        self.set_position_near(self._near)
+
+    def expand_ocr(self):
+        if self.ocr_document is None:
+            return False
+        if self._ocr_feedback.isHidden():
+            self._ocr_feedback.show()
+            self.set_position_near(self._near)
+            return True
+        if self.ocr_editor.isHidden():
+            self._swap_text.click()
+            return True
+        return False
+
     def show_translation(self, selected):
         card = self._ocr_feedback
         panel = TranslationPreview.from_editor(card, self.ocr_editor, selected, compact=True)
-        panel.setFixedHeight(T.TRANSLATION_CAPTURE_HEIGHT)
+        panel.output.ensurePolished()
+        panel.output.setFixedHeight(self._translation_minimum(panel))
         card.layout().addWidget(panel)
         panel.dismissed.connect(self._fit_translation)
+        panel.compactLayoutChanged.connect(self._fit_translation)
         panel.show()
         self._fit_translation()
         fade_in(panel)
 
+    @staticmethod
+    def _translation_minimum(panel):
+        output = panel.output
+        return round(output.fontMetrics().lineSpacing() * T.OCR_TARGET_LINES
+                     + 2 * output.document().documentMargin() + T.SPACE_1)
+
     def _fit_translation(self):
         self._ocr_feedback.layout().activate()
         self.set_position_near(self._near)
+
+    def _fit_bodies(self, panel, room, full_room):
+        # 头部、工具选项、提示和阴影不参与正文比例。两侧都放不下时允许整体平移。
+        target = panel.output
+        minimum = self._translation_minimum(panel)
+        required = self._ocr_minimum + minimum
+        body = max(required, min(T.OCR_BODY_MAX, room + target.height()))
+        height = min(self._ocr_preferred_height, body - minimum,
+                     max(self._ocr_minimum, round(body * T.OCR_SOURCE_SHARE)))
+        target_height = body - height
+        if not panel.task:
+            # 流式追加不重排，结束后把短译文空出的高度还给原文。
+            natural = (target.document().lineCount() * target.fontMetrics().lineSpacing()
+                       + 2 * target.document().documentMargin() + T.SPACE_1)
+            target_height = min(target_height, max(minimum, round(natural)))
+            height = min(self._ocr_preferred_height, body - target_height)
+        if full_room + target.height() < required:
+            # 极矮屏保留两个编辑器及其选区。仅切正文，复制入口始终在原来的位置。
+            source = self._swap_text.isChecked()
+            self._swap_text.setText("查看译文" if source else "查看原文")
+            self._swap_text.show()
+            self._translate.hide()
+            self._ocr_layout_caption.hide()
+            self.ocr_editor.setVisible(source)
+            self._ocr_notes.hide()
+            panel.set_body_visible(not source)
+        else:
+            self._swap_text.setChecked(False)
+        target.setFixedHeight(target_height)
+        panel.layout().activate()
+        panel.updateGeometry()
+        return height
 
     def _choose_ocr_layout(self, index):
         if self.ocr_editor.choose_layout(self._ocr_layout.itemData(index)):
@@ -572,10 +697,12 @@ class FloatPanel(QWidget):
         margins = editor.contentsMargins()
         chrome = margins.top() + margins.bottom() + 2 * editor.frameWidth()
         card = self._ocr_feedback.layout().contentsMargins()
-        width = (self._button_row.sizeHint().width() - card.left() - card.right()
+        width = (self._ocr_feedback.width() - card.left() - card.right()
                  - margins.left() - margins.right() - 2 * editor.frameWidth()
                  - editor.verticalScrollBar().sizeHint().width())
-        height = min(max(editor.content_height(width), line * 3), line * 8)
+        minimum = line * T.OCR_SOURCE_LINES + 2 * editor.document().documentMargin()
+        self._ocr_minimum = round(minimum + chrome)
+        height = min(max(editor.content_height(width), minimum), line * 8)
         self._ocr_preferred_height = round(height + chrome)
         editor.setFixedHeight(self._ocr_preferred_height)
         if self._near is not None and self.isVisible():
@@ -585,6 +712,7 @@ class FloatPanel(QWidget):
         document = self.ocr_document
         if document is None:
             self._ocr_pending.hide()
+            self._swap_text.hide()
             self._ocr_buttons["ocr_next"].hide()
             return
         count = len(self.ocr_editor.pending_spans())
@@ -593,8 +721,10 @@ class FloatPanel(QWidget):
         self._ocr_buttons["ocr_next"].setVisible(count > 0)
         self._ocr_layout.setCurrentIndex(self._ocr_layout.findData(document.layout))
         self._ocr_hint.setText("点原图文字定位，滑选后 Ctrl+C 仅复制选区" if self._ocr_linked else "")
-        hint = "已修改，按当前全文复制" if document.draft is not None else "可直接改字"
-        self._ocr_edit_hint.setText(f"{hint} · Enter 换行")
+        edited = document.draft is not None
+        self._ocr_hint.setVisible(self._ocr_linked and not edited)
+        self._ocr_edit_hint.setText("已修改，按当前全文复制 · Enter 换行" if edited else "全文仍可修改、复制")
+        self._ocr_edit_hint.setVisible(edited or not self._ocr_linked)
 
     @Slot(str)
     def refresh_icons(self, mode: str) -> None:
@@ -604,26 +734,32 @@ class FloatPanel(QWidget):
         self._mode = mode
         self.ocr_editor.set_mode(mode)
         t = T.THEMES[mode]
-        self._translate.setIcon(tinted_icon("languages", t["foreground"]))
-        self._open_workbench.setIcon(tinted_icon("open-wb", t["foreground"]))
-        self._copy_full.setIcon(tinted_icon("copy", t["primary_foreground"]))
+        g = T.GEMINI[mode]
+        self._more.setIcon(tinted_icon("more", g["text"], _ICON_SIZE))
+        self._translate.setIcon(tinted_icon("languages", g["text"]))
+        self._open_workbench.setIcon(tinted_icon("open-wb", g["text"]))
+        self._copy_full.setIcon(tinted_icon("copy", g["text"]))
+        self._collapse.setIcon(tinted_icon("chevron-down", g["note"]))
         # Qt 自动生成的禁用图标在深色主题里几乎和正常态一样亮，禁用色自己给：弱化色再往底色淡一半。
         muted, base = QColor(t["muted_foreground"]), QColor(t["popover"])
         disabled = QColor((muted.red() + base.red()) // 2, (muted.green() + base.green()) // 2,
                           (muted.blue() + base.blue()) // 2).name()
         for btn_id, btn in self._buttons.items():
             name = self._icon_names[btn_id]
-            icon = tinted_icon(name, t["foreground"], _ICON_SIZE, QIcon())
+            color = T.GEMINI_METRICS["white"] if btn_id == CONFIRM_ID else T.GEMINI[mode]["text"]
+            icon = tinted_icon(name, color, _ICON_SIZE, QIcon())
             btn.setIcon(tinted_icon(name, disabled, _ICON_SIZE, icon, QIcon.Disabled))
         for caret in self._carets:
             caret.setIcon(tinted_icon("chevron-down", t["muted_foreground"], _CARET_SIZE))
         for action, icon_name in self._menu_icons:
-            action.setIcon(tinted_icon(icon_name, t["popover_foreground"]))
+            action.setIcon(menu_icon(icon_name))
         self.update()  # 卡片背景色也在 paintEvent 里取自主题，需重绘
 
     def hide_action(self, action_id: str) -> None:
         """当前场景用不上的操作按钮（如贴图标注时的长截图）直接不显示，免得点了没反应。"""
         self._buttons[action_id].hide()
+        if action_id in self._overflow:
+            self._overflow[action_id].setVisible(False)
 
     def set_undo_enabled(self, enabled: bool) -> None:
         self._buttons["undo"].setEnabled(enabled)
@@ -632,6 +768,7 @@ class FloatPanel(QWidget):
         # 选字时 Ctrl+C 只复制文字不结束，只有按钮和 Enter 会复制文字并结束。
         label = "复制选中文字" if selected else "复制截图"
         button = self._buttons[CONFIRM_ID]
+        button.setText("复制选字" if selected else label)
         button.setAccessibleName(label)
         button.setToolTip(f"{label}并结束（{'Enter' if selected else 'Ctrl+C / Enter'}）")
 
@@ -721,14 +858,36 @@ class FloatPanel(QWidget):
         screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
         geo = screen.availableGeometry()
         margins = self._root_layout.contentsMargins()
+        available = geo.width() - margins.left() - margins.right()
+        compact = available < T.OVERLAY_COMPACT_WIDTH
+        for key, action in self._overflow.items():
+            self._buttons[key].setVisible(action.isVisible() and not compact)
+        self._more.setVisible(compact)
+        self._button_row.layout().activate()
+        self._button_row.updateGeometry()
+        if self._options is not None and not self._options.isHidden():
+            self._options.fit_width(available)
+            self._options.layout().activate()
+            self._options.updateGeometry()
         self._button_layout.setContentsMargins(0, 0, 0, 0)
         # 改子布局边距不会让外层布局的尺寸缓存失效，不刷新就会沿用上一个工具的留白宽度。
+        self._button_layout.activate()
         self._button_container.updateGeometry()
         has_card = self.ocr_document is not None and self._ocr_feedback.isVisible()
+        panel = next((p for p in self._ocr_feedback.findChildren(TranslationPreview) if p.isVisible()), None)
         if has_card:
-            # 换排版会立即改变编辑框高度，先让卡片和外层布局同步到同一尺寸。
+            # 从单段切回双段前先还原布局，避免把隐藏正文的高度重复计入可用空间。
+            self.ocr_editor.show()
+            self._swap_text.hide()
+            self._translate.show()
+            self._ocr_layout_caption.show()
+            self._ocr_notes.show()
+            if panel:
+                panel.set_body_visible(True)
+                panel.layout().activate()
+            self._ocr_feedback.layout().activate()
             self._ocr_feedback.updateGeometry()
-            self._root_layout.activate()
+        self._root_layout.activate()
         size = self.sizeHint()
         bar = self._button_row.sizeHint()
         bar_width = bar.width() + margins.left() + margins.right()
@@ -763,18 +922,15 @@ class FloatPanel(QWidget):
         above = bar_y + bar.height() + margins.bottom() - geo.top()
         # 手拖主条到屏幕中间时，两边可能都容不下全文和选项。只缩短可滚动正文，保持主条锚点。
         if has_card:
-            panel = next((p for p in self._ocr_feedback.findChildren(TranslationPreview) if p.isVisible()), None)
+            fixed = size.height() - self.ocr_editor.height()
+            room = max(above, below) - fixed
             if panel:
-                # 工具选项也展开时，先为原文留一块可滚动的区域，余量给译文。
-                fixed = size.height() - panel.height() - self.ocr_editor.height()
-                available = geo.height() - fixed - self.ocr_editor.minimumSizeHint().height()
-                panel.setFixedHeight(min(T.TRANSLATION_CAPTURE_HEIGHT, max(0, available)))
-                self._ocr_feedback.layout().activate()
-                self._ocr_feedback.updateGeometry()
-                size = self.sizeHint()
-            room = max(above, below) - (size.height() - self.ocr_editor.height())
-            height = min(self._ocr_preferred_height, max(room, self.ocr_editor.minimumSizeHint().height()))
+                height = self._fit_bodies(panel, room, geo.height() - fixed)
+            else:
+                self._swap_text.setChecked(False)
+                height = min(self._ocr_preferred_height, max(room, self._ocr_minimum))
             self.ocr_editor.setFixedHeight(height)
+            self._ocr_feedback.layout().activate()
             self._ocr_feedback.updateGeometry()
             self._root_layout.activate()
             size = self.sizeHint()

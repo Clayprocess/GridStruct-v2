@@ -207,36 +207,30 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
     window = pin.show_pin(source, QPoint(100, 100))
     states = []
     try:
-        for state in ("inactive", "active", "locked", "click_through"):
+        for state in ("inactive", "hover", "active", "locked", "click_through"):
             window.set_locked(state == "locked")
             window.set_click_through(state == "click_through")
             flush(app)
             window._hud.hide()
-            with patch.object(window, "isActiveWindow", return_value=state == "active"):
+            with (patch.object(window, "isActiveWindow", return_value=state == "active"),
+                  patch.object(window, "underMouse", return_value=state == "hover")):
                 image = render_pin(window, dpr, theme)
-                assert_frame(image, window._content.geometry(), ("pin frame", state, theme, dpr))
                 box = physical(window._content.geometry(), dpr)
-                blue = QColor(T.IMAGE_EDGE_COLOR)
-                for x in range(box.left(), box.right() + 1):
-                    for y in (box.top() - 1, box.bottom() + 1):
-                        assert image.pixelColor(x, y) == blue, (state, dpr, x, y)
-                for y in range(box.top(), box.bottom() + 1):
-                    for x in (box.left() - 1, box.right() + 1):
-                        assert image.pixelColor(x, y) == blue, (state, dpr, x, y)
-                color = window._state_color()
-                assert color == (None if state == "inactive" else QColor(T.PIN_STATE_COLORS[state]))
+                edge = QColor(T.PIN_STATE_COLORS[state])
+                thickness = 2 if state == "active" else 1
+                for distance in range(1, thickness + 1):
+                    for x in range(box.left(), box.right() + 1):
+                        for y in (box.top() - distance, box.bottom() + distance):
+                            assert image.pixelColor(x, y) == edge, (state, dpr, x, y)
+                    for y in range(box.top(), box.bottom() + 1):
+                        for x in (box.left() - distance, box.right() + distance):
+                            assert image.pixelColor(x, y) == edge, (state, dpr, x, y)
+                assert image.pixelColor(box.center().x(), box.top() - thickness - 1) != edge
                 shadow = at(image, 2, window.height() // 2)
-                if state == "inactive":
-                    background = QColor(T.THEMES[theme]["background"])
-                    assert all(value <= base for value, base in zip(shadow.getRgb()[:3], background.getRgb()[:3]))
-                    assert shadow.red() == shadow.green()
-                    assert abs(shadow.blue() - shadow.red()) <= abs(background.blue() - background.red())
-                elif state == "active":
-                    assert shadow.blue() > shadow.green() > shadow.red()
-                elif state == "locked":
-                    assert shadow.red() > shadow.green() > shadow.blue()
-                else:
-                    assert shadow.green() > shadow.red() and shadow.green() > shadow.blue()
+                background = QColor(T.THEMES[theme]["background"])
+                assert all(value <= base for value, base in zip(shadow.getRgb()[:3], background.getRgb()[:3]))
+                assert shadow.red() == shadow.green()
+                assert abs(shadow.blue() - shadow.red()) <= abs(background.blue() - background.red())
                 actual = pixels(image.copy(physical(window._content.geometry(), dpr)))
                 expected = pixels(source.toImage())
                 assert actual == expected, ("pin source covered", state, dpr)
@@ -247,7 +241,8 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
         QTest.keyClick(window._content, Qt.Key_1)
         window._hud.hide()
         image = render_pin(window, dpr, theme)
-        assert_frame(image, window._content.geometry(), ("rotated/scaled pin", theme, dpr))
+        box = physical(window._content.geometry(), dpr)
+        assert image.pixelColor(box.left() - 1, box.center().y()) == QColor(T.PIN_STATE_COLORS[window._edge_state()])
         assert pixels(window._base.toImage()) == pixels(source.toImage())
         expected = pixels(rotated(source))
         window.copy()
@@ -268,7 +263,7 @@ def main():
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    assert T.PIN_STATE_COLORS["active"] == T.IMAGE_EDGE_COLOR
+    assert T.IMAGE_EDGE_COLOR not in T.PIN_STATE_COLORS.values()
     checks = []
     with TemporaryDirectory(prefix="image-edge-qt-") as temporary, ExitStack() as stack:
         directory = Path(temporary)
@@ -296,7 +291,7 @@ def main():
                         pins = pin_checks(app, helpers, dpr, source_mode, theme, directory)
                         montage(capture + annotation + pins,
                                 OUTPUT / f"edges-{theme}-source-{source_mode}-dpr-{dpr}.png", theme)
-                        checks.append(f"{theme}/{source_mode}/DPR {dpr}: capture 6 states+screen edge, annotation position/export/pin, pin 4 states+rotation")
+                        checks.append(f"{theme}/{source_mode}/DPR {dpr}: capture 6 states+screen edge, annotation position/export/pin, pin 5 states+rotation")
             assert not pin._open_pins
         finally:
             if ocr_controller._service is not None:

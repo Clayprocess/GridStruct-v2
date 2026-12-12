@@ -17,6 +17,7 @@ from .tools import TOOL_CLASSES, TextTool
 from .commands import (AddMarkCommand, RemoveMarkCommand, MoveMarksCommand, SerialIndexCommand,
                        ArrowCommentCommand, ArrowCurveCommand, StyleMarksCommand)
 from styles import tokens as T
+from ui import menu_icon
 from settings import get_settings
 
 _TOOL_ONLY_STYLE = ("wheel_enabled", "serial_start", "serial_global", "serial_auto_renumber")
@@ -408,7 +409,7 @@ class AnnotationCanvas(QGraphicsView):
                 hit.setSelected(True)
             if self._scene.selectedItems():
                 menu = QMenu(self)
-                delete = menu.addAction("删除选中标注")
+                delete = menu.addAction(menu_icon("trash"), "删除选中标注")
                 if menu.exec(e.globalPosition().toPoint()) is delete:
                     self._undo.push(RemoveMarkCommand(self._scene, self._scene.selectedItems()))
         else:

@@ -10,11 +10,11 @@ from PySide6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene,
     QGraphicsTextItem, QFrame,
 )
-from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QRectF, QSize, Signal, QTimer, Slot
+from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTransform
+from PySide6.QtCore import Qt, QEvent, QPoint, QRect, QRectF, QSize, Signal, QTimer, Slot
 
 from styles import tokens as T
-from ui import floating_window_type, MessageDialog, motion, subscribe_theme, tinted_icon, show_message
+from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, show_message
 
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
@@ -30,10 +30,6 @@ _RESTORE_MOUSE = "右键托盘 → 恢复所有贴图鼠标操作"
 
 def _theme():
     return T.THEMES[QApplication.instance().property("theme_mode") or "light"]
-
-
-def _fg_icon(name):
-    return tinted_icon(name, _theme()["foreground"])
 
 
 class _ConfirmDialog(MessageDialog):
@@ -115,39 +111,48 @@ class _PinBase(QWidget):
         if event.type() == QEvent.ActivationChange:
             self.update()
 
-    def _state_color(self):
-        # 参照 PixPin：阴影颜色表达贴图状态，多张贴图并排时一眼看出哪张在操作、哪张已穿透。
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
+    def _edge_state(self):
         if self._click_through:
-            return QColor(T.PIN_STATE_COLORS["click_through"])
+            return "click_through"
         if self._locked:
-            return QColor(T.PIN_STATE_COLORS["locked"])
-        if self.isActiveWindow():
-            return QColor(T.PIN_STATE_COLORS["active"])
-        return None
+            return "locked"
+        if self.isActiveWindow() or self._drag_off is not None:
+            return "active"
+        return "hover" if self.underMouse() else "inactive"
 
     def paintEvent(self, _event):
-        t = _theme()
-        state = self._state_color()
-        card = QRectF(self.rect()).adjusted(_SHADOW + 0.5, _SHADOW + 0.5, -_SHADOW - 0.5, -_SHADOW - 0.5)
+        state = self._edge_state()
+        edge = QColor(T.PIN_STATE_COLORS[state])
+        card = QRectF(self.rect()).adjusted(_FRAME, _FRAME, -_FRAME, -_FRAME)
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(Qt.NoPen)
-            # 由外向内叠加半透明圆角矩形，近似柔和投影，避免引入图形效果的离屏开销。
             for inset, alpha in enumerate(T.PIN_SHADOW_ALPHAS):
                 spread = _SHADOW - inset
-                color = QColor(state) if state is not None else QColor(0, 0, 0)
-                # 彩色光晕比黑影淡，需要加倍 alpha 才看得出。
-                color.setAlpha(alpha * 2 if state is not None else alpha)
-                p.setBrush(color)
+                p.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
                 p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
                                   self._radius + spread, self._radius + spread)
             if self.kind == "image":
-                # 直角外框按物理像素对齐，避免分数缩放下与底色混合。
+                # 与 Qt 子窗口相同，分别对原点和尺寸取整。外扩物理像素，不改变贴图和 OCR 坐标。
+                scale = p.deviceTransform().m11()
+                p.scale(1 / scale, 1 / scale)
                 p.setRenderHint(QPainter.Antialiasing, False)
-                p.fillRect(self.rect().adjusted(_SHADOW, _SHADOW, -_SHADOW, -_SHADOW), QColor(T.IMAGE_EDGE_COLOR))
+                inner = QRect((card.topLeft() * scale).toPoint(), (card.size() * scale).toSize())
+                width = T.PIN_ACTIVE_WIDTH if state == "active" else T.HAIRLINE
+                outer = inner.adjusted(-width, -width, width, width)
+                p.setClipRegion(QRegion(outer) - QRegion(inner))
+                p.fillRect(outer, edge)
                 return
-            p.setBrush(QColor(t["popover"]))
-            p.setPen(QPen(state or QColor(t["border"]), 1))
+            p.setBrush(QColor(_theme()["popover"]))
+            p.setPen(QPen(edge, T.HAIRLINE))
             p.drawRoundedRect(card, self._radius, self._radius)
 
     def _resize_content(self):
@@ -283,6 +288,7 @@ class _PinBase(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and not self._locked:
             self._drag_off = event.globalPosition().toPoint() - self.pos()
+            self.update()
         elif event.button() == Qt.MiddleButton:
             self.toggle_original(self.mapFromGlobal(event.globalPosition().toPoint()))
 
@@ -293,6 +299,7 @@ class _PinBase(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._drag_off = None
+            self.update()
 
     def moveEvent(self, event):
         super().moveEvent(event)
@@ -330,52 +337,57 @@ class _PinBase(QWidget):
     def _show_menu(self, pos):
         if self._closing or self._closed:
             return
+        menu = self._build_menu()
+        menu.exec(pos)
+        menu.deleteLater()
+
+    def _build_menu(self):
         menu = QMenu(self)
+        menu.setObjectName("ActionChecks")
         editing = self.kind == "text" and not self._content.isReadOnly()
-        menu.addAction(_fg_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字", self.copy)
+        menu.addAction(menu_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字", self.copy)
+        menu.addAction(menu_icon("save-as"), "保存为文件", self._save)
+        menu.addSeparator()
         if self.kind == "text":
             if self._content.textCursor().hasSelection():
-                menu.addAction("复制选中文字", self._content.copy)
+                menu.addAction(menu_icon("copy"), "复制选中文字", self._content.copy)
             if editing:
-                menu.addAction("结束编辑（保留内容）", "Esc", lambda: self._content.setReadOnly(True))
+                menu.addAction(menu_icon("check"), "结束编辑（保留内容）", "Esc", lambda: self._content.setReadOnly(True))
             else:
-                menu.addAction(_fg_icon("pencil"), "编辑文字", self._edit_text)
+                menu.addAction(menu_icon("pencil"), "编辑文字", self._edit_text)
         else:
-            menu.addAction(_fg_icon("pencil"), "标注", "Space", lambda: self.annotateRequested.emit(self))
-            clockwise = menu.addAction(_fg_icon("rotate-cw"), "顺时针旋转 90°", "1", lambda: self._rotate(90))
-            counter = menu.addAction(_fg_icon("rotate-ccw"), "逆时针旋转 90°", "2", lambda: self._rotate(-90))
+            menu.addAction(menu_icon("pencil"), "标注", "Space", lambda: self.annotateRequested.emit(self))
+            clockwise = menu.addAction(menu_icon("rotate-cw"), "顺时针旋转 90°", "1", lambda: self._rotate(90))
+            counter = menu.addAction(menu_icon("rotate-ccw"), "逆时针旋转 90°", "2", lambda: self._rotate(-90))
             clockwise.setEnabled(not self._locked)
             counter.setEnabled(not self._locked)
-        menu.addSeparator()
-        if self.kind == "image":
             if self._ocr_controller is not None and self._ocr_controller.running:
-                menu.addAction(_fg_icon("x"), "取消识别", self._ocr_controller.cancel)
+                menu.addAction(menu_icon("x"), "取消识别", self._ocr_controller.cancel)
             else:
-                menu.addAction(_fg_icon("open-wb" if self._document else "scan-text"),
+                menu.addAction(menu_icon("open-wb" if self._document else "scan-text"),
                                "打开识别工作台" if self._document else "文本识别",
                                self._recognize)
             if self._document:
-                menu.addAction("重新识别（替换已改的文字）", self._rerun_ocr)
-            menu.addAction(_fg_icon("table"), "表格识别", self._recognize_table)
-        menu.addAction(_fg_icon("save-as"), "保存为文件", self._save)
+                menu.addAction(menu_icon("scan-text"), "重新识别（替换已改的文字）", self._rerun_ocr)
+            menu.addAction(menu_icon("table"), "表格识别", self._recognize_table)
         menu.addSeparator()
-        top = menu.addAction(_fg_icon("pin"), "窗口置顶")
+        top = menu.addAction(menu_icon("pin"), "窗口置顶")
         top.setShortcut("T")
         top.setCheckable(True)
         top.setChecked(self._topmost)
         top.triggered.connect(self.set_topmost)
-        lock = menu.addAction(_fg_icon("lock"), "锁定")
+        lock = menu.addAction(menu_icon("lock"), "锁定")
         lock.setShortcut("L")
         lock.setCheckable(True)
         lock.setChecked(self._locked)
         lock.triggered.connect(self.set_locked)
-        through = menu.addAction(f"鼠标穿透（{_RESTORE_MOUSE}）")
+        through = menu.addAction(menu_icon("mouse"), f"鼠标穿透（{_RESTORE_MOUSE}）")
         through.setCheckable(True)
         through.setChecked(self._click_through)
         through.triggered.connect(self.set_click_through)
-        opacity = menu.addMenu("调整透明度")
-        opacity.addAction("增加 10%", lambda: self.set_opacity(self._opacity + 0.1))
-        opacity.addAction("减少 10%", lambda: self.set_opacity(self._opacity - 0.1))
+        opacity = menu.addMenu(menu_icon("opacity"), "调整透明度")
+        opacity.addAction(menu_icon("plus"), "增加 10%", lambda: self.set_opacity(self._opacity + 0.1))
+        opacity.addAction(menu_icon("minus"), "减少 10%", lambda: self.set_opacity(self._opacity - 0.1))
         opacity.addSeparator()
         for percent in range(100, 0, -10):
             action = opacity.addAction(f"{percent}%")
@@ -383,9 +395,8 @@ class _PinBase(QWidget):
             action.setChecked(round(self._opacity * 100) == percent)
             action.triggered.connect(lambda checked=False, value=percent: self.set_opacity(value / 100))
         menu.addSeparator()
-        menu.addAction(_fg_icon("x"), "关闭贴图", "" if editing else "Esc", self.close)
-        menu.exec(pos)
-        menu.deleteLater()
+        menu.addAction(menu_icon("x"), "关闭贴图", "" if editing else "Esc", self.close)
+        return menu
 
     def state(self):
         return {
@@ -703,7 +714,7 @@ class PinTextWindow(_PinBase):
     kind = "text"
     # 文字区之外的内边距就是拖动把手，文字本身留给滑选和编辑。
     _padding = _TEXT_PADDING
-    _radius = T.RADIUS_LG
+    _radius = T.OPTION_RADIUS
 
     def __init__(self, text: str):
         super().__init__()

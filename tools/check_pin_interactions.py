@@ -106,7 +106,7 @@ def menu_action(window, label, point=QPoint(3, 3)):
                     groups.append([])
                 else:
                     groups[-1].append(action.text())
-            if (len(groups) != 4 or "保存为文件" not in groups[1] or "锁定" not in groups[2]
+            if (len(groups) != 4 or "保存为文件" not in groups[0] or "锁定" not in groups[2]
                     or groups[-1] != ["关闭贴图"] or "右键托盘 → 恢复所有贴图鼠标操作" not in "".join(groups[2])):
                 errors.append(f"贴图菜单分组或恢复入口错误：{groups}")
             if window.kind == "image" and window._document and "打开识别工作台" not in groups[1]:
@@ -117,7 +117,7 @@ def menu_action(window, label, point=QPoint(3, 3)):
         else:
             if "旋转" in label:
                 icon = matches[0].icon().pixmap(16, 16).toImage()
-                color = QColor(T.THEMES[QApplication.instance().property("theme_mode")]["foreground"])
+                color = QColor(T.GEMINI[QApplication.instance().property("theme_mode")]["text"])
                 if not any(icon.pixelColor(x, y) == color for x in range(icon.width()) for y in range(icon.height())):
                     errors.append(f"图标未使用主题前景色：{label}")
             matches[0].trigger()

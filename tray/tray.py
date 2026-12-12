@@ -1,8 +1,9 @@
 """系统托盘：单击截图，右键按创建、贴图、设置与帮助、退出分组。"""
 
+from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
-from ui import app_icon
+from ui import app_icon, menu_icon, round_corners, subscribe_theme
 
 TRAY_TOOLTIP = "GridStruct-V2"
 
@@ -14,12 +15,19 @@ _MENU_GROUPS = (
 )
 
 
+_ICONS = {
+    "screenshot": "screenshot", "document": "scan-text", "selection": "languages",
+    "pin": "pin", "restore_pin_input": "mouse", "settings": "settings", "update": "download",
+    "about": "info", "exit": "x",
+}
+
+
 class _TrayIcon(QSystemTrayIcon):
     def __init__(self, app, callbacks):
         super().__init__(app_icon(app.property("theme_mode")), app)
         self.setToolTip(TRAY_TOOLTIP)
         self._actions = {}
-        menu = QMenu()
+        menu = round_corners(QMenu())
         for group in _MENU_GROUPS:
             items = [(key, text) for key, text in group if key in callbacks]
             if items and self._actions:
@@ -28,9 +36,15 @@ class _TrayIcon(QSystemTrayIcon):
                 action = menu.addAction(text)
                 action.triggered.connect(lambda _checked=False, cb=callbacks[key]: cb())
                 self._actions[key] = (action, text)
+        subscribe_theme(self._refresh_icons)
         self.setContextMenu(menu)
         if "screenshot" in callbacks:
             self.activated.connect(lambda reason: callbacks["screenshot"]() if reason == QSystemTrayIcon.Trigger else None)
+
+    @Slot(str)
+    def _refresh_icons(self, _mode):
+        for key, (action, _) in self._actions.items():
+            action.setIcon(menu_icon(_ICONS[key]))
 
     def set_hotkey(self, name, shortcut):
         # 制表符后只显示右侧提示，不通过 QAction 再注册一遍快捷键。

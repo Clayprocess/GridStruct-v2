@@ -15,7 +15,7 @@ QML_COLOR = re.compile(r"""(?:\bcolor|Color)\s*:\s*["']|Qt\.(?:rgba|hsla|hsva|co
 # 名字直接传给加载函数，或先传给一层按钮工厂。
 ICON_ARGUMENT = {
     "tinted_icon": 0, "workbench_icon": 0, "icon_image": 0, "paint_svg": 1, "_icon_url": 0,
-    "_fg_icon": 0, "_symbol": 0, "themed_icon": 0, "_label_button": 1, "_tool_button": 1,
+    "menu_icon": 0, "_symbol": 0, "themed_icon": 0, "_label_button": 1, "_tool_button": 1,
 }
 
 

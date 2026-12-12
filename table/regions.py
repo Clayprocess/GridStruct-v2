@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QWidget
 
 from styles import tokens as T
+from ui import menu_icon
 from .analysis import reading_order
 
 MIN_REGION = 16          # 新画的框两边都短于它视为误点，不留
@@ -275,7 +276,7 @@ class RegionCanvas(QWidget):
         self.selected = index
         self.update()
         menu = QMenu(self)
-        menu.addAction("删除这个框", self.remove_selected)
+        menu.addAction(menu_icon("trash"), "删除这个框", self.remove_selected)
         menu.exec(event.globalPos())
         menu.deleteLater()
 

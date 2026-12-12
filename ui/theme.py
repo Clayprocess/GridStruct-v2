@@ -1,15 +1,18 @@
 """应用完成调色板和 QSS 切换后，通知持有位图或自绘内容的控件。"""
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .icons import app_icon
+from .menu import prepare_menu
 
 
 class _ThemeUpdates(QObject):
     changed = Signal(str)
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Polish and isinstance(watched, QMenu):
+            prepare_menu(watched)
         if (event.type() == QEvent.DynamicPropertyChange and watched is self.parent()
                 and event.propertyName() == b"theme_mode"):
             mode = watched.property("theme_mode")

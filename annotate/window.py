@@ -151,7 +151,7 @@ class AnnotationWindow(QWidget):
     def _on_tool(self, tool_id):
         if self._text_layer is not None:
             self._remove_text_layer()
-            self._show_ocr_status("已切换到标注，全文仍可修改、复制", True)
+            self._show_ocr_status("已切换到标注", True)
         self._canvas.set_tool_by_id(tool_id)
 
     def _remove_text_layer(self):
@@ -235,6 +235,8 @@ class AnnotationWindow(QWidget):
                 self._canvas._undo.setClean()
             self._focus_canvas()
         elif action == "ocr":
+            if self._toolbar.expand_ocr():
+                return
             if self._ocr_edited() and not ask_confirmation(
                     self, "重新识别", "重新识别会替换当前结果，改过的文字将丢失。",
                     confirm_text="重新识别", destructive=True):
@@ -318,6 +320,7 @@ class AnnotationWindow(QWidget):
             event.accept()
             return True
         if event.key() == Qt.Key_F8 and self._toolbar.ocr_document is not None:
+            self._toolbar.expand_ocr()
             self._toolbar.ocr_editor.next_pending()
             event.accept()
             return True

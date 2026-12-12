@@ -330,6 +330,46 @@ def check_manual_direction():
     close(app, dialog)
 
 
+def check_capture_heights():
+    from ocr import OCRDocument, OCRResult
+    window, _ = capture.open_window(app, capture.sample())
+    bar = window._toolbar
+    lines = [OCRResult(QRect(12, 10 * i, 480, 9), "Invoice amount " * 6, .95) for i in range(18)]
+    document = OCRDocument(lines, window._render())
+    assert window._ocr.adopt_document(document, window._render())
+    panel = preview(window, bar._translate)
+    streaming(panel)
+    assert panel.copy.text() == "复制已有译文"
+    window.select_tool("rect")
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
+        for bounds in (QRect(0, 0, 1024, 800), QRect(-640, 0, 640, 480), QRect(0, 0, 800, 360),
+                       QRect(0, 0, 640, 360)):
+            screen.return_value.availableGeometry.return_value = bounds
+            bar.set_manual_position(bounds.topLeft())
+            bar.set_position_near(window.geometry())
+            flush(app)
+            assert bounds.contains(bar.geometry()), (bounds, bar.geometry())
+            assert panel.output.isVisible() and panel.output.height() >= bar._translation_minimum(panel)
+            if bounds.width() == 1024:
+                assert (bar.ocr_editor.height(), panel.output.height()) == (154, 126)
+            if bounds.width() == 640:
+                assert bar._more.isVisible()
+                assert all(action.isVisible() for action in bar._overflow.values())
+                assert bar._buttons["ocr"].isVisible() and bar._buttons["confirm"].isVisible()
+            if bar._swap_text.isVisible():
+                bar._swap_text.click()
+                assert bounds.contains(bar.geometry()), (bounds, bar.geometry())
+                assert bar.ocr_editor.isVisible() and bar.ocr_editor.height() >= bar._ocr_minimum
+                assert not panel.output.isVisible() and panel.copy.isVisible()
+                copied(panel, "译文")
+                bar._swap_text.click()
+                assert panel.output.isVisible() and panel.output.textCursor().selectedText() == "译"
+            else:
+                assert bar.ocr_editor.isVisible() and bar.ocr_editor.height() >= bar._ocr_minimum
+    window.close()
+    flush(app)
+
+
 def check_capture():
     window, doc = capture.open_window(app, capture.sample())
     pixels, original = window._render().toImage(), doc.text()
@@ -1078,6 +1118,7 @@ def main():
             run_case(check_burst)
             run_case(check_stream_selection)
             run_case(check_small_windows)
+            run_case(check_capture_heights)
             run_case(check_capture)
         finally:
             client.advance.set()

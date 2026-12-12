@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import (
     BaseDialog, RecognitionModeBar, TranslationPreview,
-    show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
+    menu_icon, show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -207,8 +207,9 @@ class TableDialog(BaseDialog):
 
     def _title_menu(self):
         menu = QMenu(self)
+        menu.setObjectName("ActionChecks")
         pin = self._mode_bar._pin
-        action = menu.addAction(pin.icon(), "窗口置顶", pin.click)
+        action = menu.addAction(menu_icon("pin"), "窗口置顶", pin.click)
         action.setCheckable(True)
         action.setChecked(pin.isChecked())
         menu.aboutToHide.connect(menu.deleteLater)
