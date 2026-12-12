@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 from PySide6.QtTest import QTest
 from styles import apply_theme, tokens as T
 
@@ -111,6 +111,34 @@ def check_state_contract(app):
     flush(app)
 
 
+def check_direct_copy(app):
+    from settings import get_settings
+    settings = get_settings()
+    settings.setValue("ocr/direct_copy", True)
+    window, _ = open_window(app, sample())
+    controller = window._ocr
+    with patch.object(controller._service, "requested"):
+        for automatic in (True, False):
+            app.clipboard().setText("保留")
+            controller.start(window._render(), automatic=automatic)
+            controller._finished(controller._request, records(), "")
+            flush(app)
+            assert app.clipboard().text() == ("保留" if automatic else controller.document.text())
+            assert ("已复制全文" in window._toolbar._ocr_status.text()) == (not automatic)
+    copied = app.clipboard().text()
+    controller.document.set_layout("lines")
+    assert "已复制全文" not in window._toolbar._ocr_status.text()
+    assert app.clipboard().text() == copied
+    settings.remove("ocr/direct_copy")
+    window._toolbar._ocr_feedback.findChildren(QPushButton)[0].click()
+    assert not window.isVisible()
+    dialog = controller._dialogs[-1]
+    flush(app)
+    assert dialog.isVisible() and dialog.entry_document is controller.document
+    dialog.close()
+    flush(app)
+
+
 def check_card(app):
     window, document = open_window(app, sample())
     panel = window._toolbar
@@ -121,6 +149,9 @@ def check_card(app):
     assert panel._ocr_status.text() == "已识别 3 处文字", panel._ocr_status.text()
     assert panel._ocr_pending.text() == "低置信度 1 处" and panel._ocr_pending.isVisible()
     assert "定位" in panel._ocr_hint.text()
+    assert "Ctrl+C 仅复制选区" in panel._ocr_hint.text()
+    assert [b.text() for b in panel._ocr_feedback.findChildren(QPushButton)] == [
+        "打开识别工作台并结束截图", "复制全文并结束"]
     # 卡片在主条下方，整条不压住选区。
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() > panel._button_row.mapTo(panel, QPoint()).y()
     assert panel.geometry().top() > window.geometry().bottom()
@@ -149,7 +180,7 @@ def check_card(app):
     QTest.keyClick(editor, Qt.Key_Return)
     QTest.keyClicks(editor, "ok")
     assert window.isVisible() and document.draft is not None and document.draft.endswith("\nok"), document.draft
-    assert "已修改" in panel._ocr_hint.text()
+    assert "已修改" in panel._ocr_edit_hint.text()
     QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
     assert not editor.toPlainText().endswith("ok")
     QTest.keyClicks(editor, "ok")
@@ -159,6 +190,7 @@ def check_card(app):
         panel._ocr_layout.setCurrentIndex(panel._ocr_layout.findData("lines"))
         panel._choose_ocr_layout(panel._ocr_layout.currentIndex())
         assert asked.called and document.layout == "paragraph" and panel._ocr_layout.currentData() == "paragraph"
+        assert asked.call_args.kwargs["destructive"] is True
         assert document.draft.endswith("ok")
 
     # 改过字时 Esc 要确认，提示里说清楚丢的是文字；取消就留在截图里。
@@ -171,6 +203,7 @@ def check_card(app):
             patch.object(window._ocr, "start") as start_ocr:
         window.trigger_action("ocr")
         assert asked.called and not start_ocr.called
+        assert asked.call_args.kwargs["destructive"] is True
 
     # 改过字再标注：文字保留、可复制，不再和截图定位。
     window.select_tool("rect")
@@ -181,10 +214,10 @@ def check_card(app):
     assert window._ocr.document is document and panel.ocr_document is document
     assert "不再对照截图定位" in panel._ocr_status.text()
 
-    # “复制文字”：复制改过的全文并结束截图，不发图片输出。
+    # 复制改过的全文并结束截图，不发图片输出。
     finished = []
     window.finished.connect(finished.append)
-    window.trigger_action("ocr_copy")
+    panel._ocr_feedback.findChildren(QPushButton)[1].click()
     assert QApplication.clipboard().text() == document.draft and not finished
     flush(app)
 
@@ -226,6 +259,34 @@ def check_flip(app):
     panel = window._toolbar
     assert panel.geometry().bottom() < window.geometry().top(), (panel.geometry(), window.geometry())
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() < panel._button_row.mapTo(panel, QPoint()).y()
+    window.close()
+    flush(app)
+
+
+def check_tall_card(app):
+    from annotate import AnnotationWindow
+    from ocr import OCRDocument, OCRResult
+    screen = app.primaryScreen().availableGeometry()
+    anchor = screen.center() - QPoint(320, 24)
+    window = AnnotationWindow(sample(), screen.topLeft(), toolbar_pos=anchor)
+    window.show()
+    QTest.qWait(T.MOTION_BASE + 50)
+    flush(app)
+    panel = window._toolbar
+    before = panel._button_row.mapToGlobal(QPoint())
+    lines = [OCRResult(QRect(10, 10 * i, 480, 9), "Invoice amount " * 5, .9) for i in range(20)]
+    document = OCRDocument(lines, window._render())
+    assert window._ocr.adopt_document(document, window._render())
+    flush(app)
+    window.select_tool("arrow")
+    flush(app)
+    assert panel._button_row.mapToGlobal(QPoint()) == before
+    assert screen.contains(panel.geometry()), (screen, panel.geometry())
+    assert panel.ocr_editor.verticalScrollBar().maximum() > 0
+    panel.set_manual_position(screen.topLeft() + QPoint(10, 10))
+    panel.set_position_near(window.geometry())
+    flush(app)
+    assert panel.ocr_editor.height() == panel._ocr_preferred_height
     window.close()
     flush(app)
 
@@ -283,15 +344,18 @@ def main():
     with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
         try:
             check_state_contract(app)
+            check_direct_copy(app)
             check_card(app)
             check_short(app)
             check_flip(app)
+            check_tall_card(app)
             check_corners(app)
             screenshots(app)
         finally:
             # 没进事件循环不会发 aboutToQuit，手动让 OCR 服务线程收尾，否则进程退出时 Qt 中止（退出码 134）。
             app.aboutToQuit.emit()
     print("PASS: OCR state contract: 9 states keep their text, stateChanged stays str, toolbar/pin show waiting/retry per state")
+    print("PASS: manual direct copy, automatic OCR preserves clipboard, detached workbench, tall card at manual anchor")
     print("PASS: card shows editable full text, layout/pending/F8, locate both ways with the screenshot")
     print("PASS: typing keys stay in the text box, Esc/re-OCR/re-layout confirm when edited, copy text ends capture")
     print("PASS: edited text survives annotating (no locate), unedited is invalidated; flips above when no room")

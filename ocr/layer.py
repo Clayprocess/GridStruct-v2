@@ -128,7 +128,7 @@ class _SelectableTextItem(QGraphicsTextItem):
             copy = menu.addAction("复制选中文字", lambda: QApplication.clipboard().setText(selected))
             copy.setEnabled(bool(selected))
             menu.addAction("复制这一行", lambda: QApplication.clipboard().setText(self.toPlainText()))
-            menu.addAction("打开文字识别窗口…", self._layer.on_show_results)
+            menu.addAction("打开识别工作台", self._layer.on_show_results)
             menu.exec(event.screenPos())
             menu.deleteLater()
             event.accept()

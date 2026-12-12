@@ -12,7 +12,7 @@ import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QImage, QPixmap, QTransform, QFontDatabase, QPainter, QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 from capture.longshot import ImageStitcher, LongShotBar, LongShotFlow, MAX_STITCH_LENGTH
 from styles import apply_theme, tokens as T
 
@@ -305,6 +305,12 @@ def check_controls():
             flow._enter_recovery()
         flow._bar.show()
         flush()
+        buttons = flow._bar.findChildren(QPushButton)
+        primary = [b for b in buttons if b.property("class") == "primary"]
+        assert len(primary) == 1 and primary[0].isVisible() and primary[0].isEnabled()
+        assert primary[0].text() == ("开始" if state == "ready" else "停止并使用")
+        cancel = next(b for b in buttons if b.text() == "取消")
+        assert cancel.y() == primary[0].y() and cancel.x() < primary[0].x()
         control = flow._bar._toggle if state in ("running", "recovering") else flow._bar.mode
         control.setFocus()
         hook = flow._hook
@@ -339,6 +345,13 @@ def check_controls():
         assert available.contains(bar.geometry()) and not bar.geometry().intersects(region), region
     bar.place_near(available, available)
     assert available.contains(bar.geometry()), "全屏区域也要保持控制条可操作"
+    narrow = QRect(0, 0, 300, 640)
+    bar.place_near(narrow, narrow)
+    wide = texture(800, 200)
+    bar.set_preview(wide, wide, horizontal=True)
+    flush()
+    assert narrow.contains(bar.geometry())
+    assert bar._preview.pixmap().width() <= bar._preview.width() < 320
     bar.close()
     flush()
 
@@ -358,7 +371,7 @@ def check_controls():
     flow.cancel()
     flow.deleteLater()
     flush()
-    print("PASS: Esc at all control states; popup first; placement; pause/resume original target")
+    print("PASS: one primary per stage, narrow preview, Esc at all control states, popup first, placement and resume")
 
 
 check_pixels()

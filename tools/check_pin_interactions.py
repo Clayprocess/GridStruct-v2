@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QGraphicsTextItem, QMenu
+from PySide6.QtWidgets import QApplication, QGraphicsTextItem, QMenu, QPushButton
 
 import pin
 from ocr import OCRDocument, OCRResult
@@ -97,8 +97,20 @@ def menu_action(window, label, point=QPoint(3, 3)):
         if not isinstance(menu, QMenu):
             errors.append("未显示真实 QMenu")
             return
-        if label == "文本识别" and any(action.text().startswith(("复核识别结果", "重新识别")) for action in menu.actions()):
+        if label == "文本识别" and any(action.text().startswith(("打开识别工作台", "重新识别")) for action in menu.actions()):
             errors.append("无识别结果时不应显示复核或重新识别")
+        if label in ("结束编辑", "关闭贴图"):
+            groups = [[]]
+            for action in menu.actions():
+                if action.isSeparator():
+                    groups.append([])
+                else:
+                    groups[-1].append(action.text())
+            if (len(groups) != 4 or "保存为文件" not in groups[1] or "锁定" not in groups[2]
+                    or groups[-1] != ["关闭贴图"] or "托盘 → 贴图 → 恢复所有贴图鼠标操作" not in "".join(groups[2])):
+                errors.append(f"贴图菜单分组或恢复入口错误：{groups}")
+            if window.kind == "image" and window._document and "打开识别工作台" not in groups[1]:
+                errors.append("有识别结果的图片贴图缺少工作台入口")
         matches = [action for action in menu.actions() if action.text().startswith(label)]
         if len(matches) != 1 or not matches[0].isEnabled():
             errors.append(f"菜单项不可用：{label}")
@@ -196,9 +208,40 @@ def restore_probe(folder):
     print("PASS independent Python process: real restore_pins, rotation/OCR/pixels/state retained, session and source unchanged")
 
 
+def check_destructive_dialog(dialog):
+    assert dialog.focusWidget().text() == "取消" and dialog.focusWidget().isDefault()
+    assert [b.text() for b in dialog.findChildren(QPushButton)
+            if b.property("class") == "destructive"] == [dialog.windowTitle()]
+    return 0
+
+
+def check_reduced_motion(app):
+    with patch("ui.motion.motion_enabled", return_value=False):
+        for window in (pin.PinWindow(sample()), pin.PinTextWindow("text")):
+            closed = []
+            window.closed.connect(closed.append)
+            window.show()
+            window.set_opacity(.6)
+            window.hide()
+            flush(app)
+            assert not closed
+            window.show()
+            assert abs(window.windowOpacity() - .6) < .01
+            with patch("pin.window._ConfirmDialog.exec", check_destructive_dialog):
+                assert not window.close() and window.isVisible()
+            window._allow_close = True
+            window.close()
+            window.close()
+            assert closed == [window]
+            flush(app)
+            assert len(closed) == 1
+    print("PASS reduced motion: hide retains pins, cancel keeps content, repeated close emits closed once")
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
+    check_reduced_motion(app)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     engine = Engine()
     service = ocr_controller._Service(app)
@@ -212,6 +255,7 @@ def main():
             with (patch("pin.data_directory", return_value=directory),
                   patch("settings.data_directory", return_value=directory),
                   patch("settings.get_settings", return_value=settings),
+                  patch("ui.motion.motion_enabled", return_value=True),
                   patch.object(ocr_controller, "_get_service", return_value=service),
                   patch.object(ocr_controller, "OCREngine", return_value=engine),
                   patch("pin.window._ConfirmDialog.exec", side_effect=AssertionError("空白双击不应弹确认")) as confirm,
@@ -359,6 +403,11 @@ def main():
                 key(text, Qt.Key_1)
                 key(text, Qt.Key_2)
                 assert "12" in text._content.toPlainText() and "rotation" not in text.state()
+                key(text, Qt.Key_Escape)
+                assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
+                text._edit_text()
+                menu_action(text, "结束编辑")
+                assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
                 text._allow_close = True
                 text.close()
                 flush(app, 180)
@@ -483,9 +532,11 @@ def main():
                     engine.plans.append(plan)
                     if document:
                         base, layer = window._base, window._text_layer
-                        with patch("pin.window._ConfirmDialog.exec", return_value=0) as cancel:
+                        with patch("pin.window._ConfirmDialog.exec", check_destructive_dialog), \
+                                patch("pin.window._ConfirmDialog", wraps=pin.window._ConfirmDialog) as cancel:
                             menu_action(window, "重新识别")
                             cancel.assert_called_once()
+                            assert cancel.call_args.kwargs["destructive"] is True
                         assert window._rotation == 90 and window._base is base and window.pin_id == old_id
                         assert window._document is document and window._text_layer is layer
                         with patch("pin.window._ConfirmDialog.exec", return_value=1):

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QComboBox, QProgressBar,
 )
 from PySide6.QtGui import QPixmap, QTransform, QPainter, QColor, QPen, QCursor, QRegion
-from PySide6.QtCore import Qt, QEvent, QRect, QPoint, QPointF, Signal, QObject, QTimer
+from PySide6.QtCore import Qt, QEvent, QRect, QPoint, QPointF, QSize, Signal, QObject, QTimer
 from styles import tokens as T
 from ui import floating_window_type, show_message
 from .screen import ScreenManager, capture_virtual_desktop
@@ -52,7 +52,7 @@ class _LongShotMask(QWidget):
             dim.setAlpha(90)
             painter.fillRect(self.rect(), dim)
             painter.setClipping(False)
-            painter.setPen(QPen(QColor(T.ANNOTATION_COLORS[4]), 2))
+            painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 2))
             painter.drawRect(self._region.adjusted(1, 1, -1, -1))
 
 
@@ -68,6 +68,8 @@ class LongShotBar(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("长截图")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
+        layout.setSpacing(T.SPACE_2)
         controls = QHBoxLayout()
         self.mode = QComboBox()
         self.mode.addItem("手动滚动", "manual")
@@ -75,12 +77,8 @@ class LongShotBar(QWidget):
         self.direction = QComboBox()
         self.direction.addItem("垂直", "vertical")
         self.direction.addItem("水平", "horizontal")
-        self._toggle = QPushButton("开始")
-        self._toggle.setProperty("class", "primary")
-        self._toggle.clicked.connect(self.toggled.emit)
         controls.addWidget(self.mode)
         controls.addWidget(self.direction)
-        controls.addWidget(self._toggle)
         layout.addLayout(controls)
         self._status = QLabel("选择模式和方向，点击开始。绿框表示当前采集位置。")
         self._status.setWordWrap(True)
@@ -89,17 +87,19 @@ class LongShotBar(QWidget):
         self._preview.setAlignment(Qt.AlignCenter)
         self._preview.setFixedSize(320, 180)
         layout.addWidget(self._preview, alignment=Qt.AlignCenter)
-        actions = QHBoxLayout()
-        self._finish_button = QPushButton("停止并使用当前结果")
-        self._finish_button.setProperty("class", "primary")
-        self._finish_button.setEnabled(False)
-        self._finish_button.clicked.connect(self.finished.emit)
+        self._actions = QHBoxLayout()
+        self._actions.addStretch()
         no = QPushButton("取消")
         no.setProperty("class", "outline")
         no.clicked.connect(self.cancelled.emit)
-        actions.addWidget(self._finish_button)
-        actions.addWidget(no)
-        layout.addLayout(actions)
+        self._actions.addWidget(no)
+        self._toggle = QPushButton()
+        self._toggle.clicked.connect(self.toggled.emit)
+        self._finish_button = QPushButton("停止并使用")
+        self._finish_button.clicked.connect(self.finished.emit)
+        self._actions.addWidget(self._finish_button)
+        layout.addLayout(self._actions)
+        self.set_running(False, started=False)
         self._progress = QProgressBar()
         self._progress.setRange(0, 0)
         self._progress.hide()
@@ -118,6 +118,9 @@ class LongShotBar(QWidget):
     def place_near(self, region, available):
         """优先放在采集区外；空间不足时选遮挡面积最小的位置。"""
         gap = T.SPACE_3
+        self.setFixedWidth(min(410, available.width()))
+        self._preview.setFixedSize(QSize(320, 180).scaled(self.width() - 2 * gap, 180, Qt.KeepAspectRatio))
+        self.adjustSize()
         w, h = self.width(), self.height()
         candidates = (
             QPoint(region.right() + gap, region.center().y() - h // 2),
@@ -143,7 +146,14 @@ class LongShotBar(QWidget):
 
     def set_running(self, running, started=True):
         self._toggle.setText("暂停" if running else ("继续" if started else "开始"))
+        # 开始后把暂停/继续移到左侧，右端留给取消和使用结果。
+        self._actions.insertWidget(0 if started else 2, self._toggle)
+        self._finish_button.setVisible(started)
         self._finish_button.setEnabled(started)
+        for button, primary in ((self._toggle, not started), (self._finish_button, started)):
+            button.setProperty("class", "primary" if primary else "outline")
+            button.style().unpolish(button)
+            button.style().polish(button)
         self.mode.setEnabled(not running)
         self.direction.setEnabled(not started)
 
@@ -154,10 +164,10 @@ class LongShotBar(QWidget):
 
     def set_preview(self, pixmap, viewport, horizontal=False, viewport_start=None):
         # 预览只用于定位视口；快速缩放避免长图持续占用 GUI 线程，导出仍保留原像素。
-        preview = pixmap.scaled(320, 180, Qt.KeepAspectRatio, Qt.FastTransformation)
+        preview = pixmap.scaled(self._preview.size(), Qt.KeepAspectRatio, Qt.FastTransformation)
         preview.setDevicePixelRatio(1)
         with QPainter(preview) as painter:
-            painter.setPen(QPen(QColor(T.ANNOTATION_COLORS[4]), 2))
+            painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 2))
             if horizontal:
                 span = viewport.width() / pixmap.width() * preview.width()
                 start = (pixmap.width() - viewport.width()) if viewport_start is None else viewport_start
@@ -403,8 +413,8 @@ class LongShotFlow(QObject):
             show_message(self._bar, "无法开始长截图", "无法将操作条从截图中排除，请检查 Windows 截图支持。")
             self._cleanup()
             return
-        self._bar.set_preview(self._last_frame, self._last_frame)
         self._position_bar()
+        self._bar.set_preview(self._last_frame, self._last_frame)
         from .wheelhook import WheelHook
         self._hook = WheelHook()
         if not self._hook.start():
@@ -718,7 +728,7 @@ class LongShotFlow(QObject):
         self._pause("已达到 29000 像素上限；当前结果已保留，请停止并使用结果。")
         self._bar._toggle.setEnabled(False)
         show_message(self._bar, "已达到长截图上限",
-                     "拼接方向最多采集 29000 个物理像素。\n当前结果已保留，不能继续采集；点击“停止并使用当前结果”进入标注。")
+                     "拼接方向最多采集 29000 个物理像素。\n当前结果已保留，不能继续采集；点击“停止并使用”进入标注。")
 
     def _finish(self):
         if not self._started:

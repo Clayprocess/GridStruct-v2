@@ -684,8 +684,10 @@ class _ScreenOverlay(QWidget):
         self.setScreen(frame.screen)
         self.setGeometry(frame.geometry)
         from annotate import PipettePopup
-        self.loupe = PipettePopup(frame.pixmap, hint="Shift: 切换颜色格式 · C: 复制颜色值",
-                                  origin=frame.physical_origin)
+        hint = "Shift 切换颜色格式 · C 复制颜色"
+        if controller._keep_open:
+            hint += " · Ctrl+C 复制截图"
+        self.loupe = PipettePopup(frame.pixmap, hint=hint, origin=frame.physical_origin)
 
     def hover_region(self):
         c = self.controller
