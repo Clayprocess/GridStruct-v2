@@ -10,12 +10,13 @@ from multiprocessing import BufferTooShort
 import os
 from pathlib import Path
 import secrets
+from struct import Struct
 import subprocess
 import sys
 from threading import Condition, Event, Thread
 from time import monotonic, sleep
 
-from .package import PACKAGE_ID, TranslationCancelled, TranslationError
+from .package import PACKAGE_ID, TranslationCancelled, TranslationError, _plain
 from .service import TranslationService, prompt_for
 
 if os.name == "nt":
@@ -133,6 +134,31 @@ def _check_cancel(cancel):
         raise TranslationCancelled("已取消翻译。")
 
 
+_STARTING = Struct("<Id")
+
+
+def _alive(pid):
+    if os.name == "nt":
+        return windows.process_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _pending_start(path):
+    if not os.path.lexists(path):
+        return None
+    if _plain(path) == _STARTING.size:
+        with path.open("rb") as stream:
+            pid, end = _STARTING.unpack(stream.read(_STARTING.size))
+        if 0 < pid <= 0x7FFFFFFF and 0 < end - monotonic() <= 8 and _alive(pid):
+            return pid, end
+    path.unlink()
+    return None
+
+
 def _open_pipe(name, start, cancel=None):
     _check_cancel(cancel)
     pipe = windows.connect(name, cancel=cancel)
@@ -143,23 +169,36 @@ def _open_pipe(name, start, cancel=None):
         pipe = windows.connect(name, cancel=cancel)
         if pipe is not None:
             return pipe
-        command = _host_command()
-        _check_cancel(cancel)
-        try:
-            child = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
-        except OSError as exc:
-            raise TranslationError("共享翻译服务启动失败。") from exc
-        # 首发入口不控制 host 生命周期，仅负责在自己仍运行时回收进程句柄。
-        Thread(target=child.wait, daemon=True).start()
-        end = monotonic() + 8
+        # 只在启动锁内读写。首个客户端取消后，下一入口接管同一进程的等待。
+        folder = _root() / "user-data"
+        folder.mkdir(exist_ok=True)
+        _plain(folder, directory=True)
+        record = folder / f".{name}.starting"
+        pending = _pending_start(record)
+        if pending:
+            pid, end = pending
+        else:
+            command = _host_command()
+            _check_cancel(cancel)
+            with record.open("xb") as stream:
+                try:
+                    child = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
+                except OSError as exc:
+                    raise TranslationError("共享翻译服务启动失败。") from exc
+                Thread(target=child.wait, daemon=True).start()
+                pid, end = child.pid, monotonic() + 8
+                stream.write(_STARTING.pack(pid, end))
         while monotonic() < end:
             _check_cancel(cancel)
             pipe = windows.connect(name, cancel=cancel)
             if pipe is not None:
+                record.unlink()
                 return pipe
-            if child.poll() is not None:
+            if not _alive(pid):
+                record.unlink()
                 raise TranslationError("共享翻译服务启动失败。")
             sleep(0.05)
+        record.unlink()
         raise TranslationError("共享翻译服务启动超时。")
 
 

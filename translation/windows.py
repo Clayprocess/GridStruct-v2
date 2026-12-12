@@ -243,6 +243,19 @@ def startup_lock(name, cancel=None):
         _winapi.CloseHandle(mutex)
 
 
+def process_alive(pid):
+    try:
+        process = _winapi.OpenProcess(0x100000 | 0x1000, False, pid)
+    except OSError as exc:
+        if exc.winerror == 87:  # ERROR_INVALID_PARAMETER，进程已不存在。
+            return False
+        raise
+    try:
+        return _winapi.WaitForSingleObject(process, 0) == 258
+    finally:
+        _winapi.CloseHandle(process)
+
+
 def _check_pipe(pipe, server):
     name = "GetNamedPipeServerProcessId" if server else "GetNamedPipeClientProcessId"
     pid = DWORD()

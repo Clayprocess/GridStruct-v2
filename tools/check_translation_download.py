@@ -58,7 +58,8 @@ class Handler(BaseHTTPRequestHandler):
             code = code()
         self.send_response(code)
         for key, value in headers.items():
-            self.send_header(key, value)
+            for item in value if isinstance(value, tuple) else (value,):
+                self.send_header(key, item)
         self.end_headers()
         if isinstance(body, tuple):
             self.wfile.write(body[0])
@@ -255,7 +256,8 @@ class Download(unittest.TestCase):
     def test_resume(self):
         self.interrupted()
         self.assertTrue(tr.can_resume_download(self.data))
-        self.reply(206, self.body[123:], **{"Content-Range": f"bytes 123-{self.size - 1}/{self.size}"})
+        self.reply(206, self.body[123:], **{"Content-Range": f"bytes 123-{self.size - 1}/{self.size}",
+                                            "Content-Type": ("Application/Zip", "application/zip")})
         self.installed()
         headers = self.server.requests[-1][1]
         self.assertEqual(headers["Range"], "bytes=123-")
@@ -263,7 +265,7 @@ class Download(unittest.TestCase):
 
     def test_reset(self):
         self.interrupted()
-        self.reply(200, ETag='"second"')
+        self.reply(200, ETag='"second"', **{"Content-Type": 'application/zip; name="a,b.zip"'})
         self.installed()
         self.assertEqual(self.server.requests[-1][1]["Range"], "bytes=123-")
 
@@ -300,6 +302,25 @@ class Download(unittest.TestCase):
                 with self.assertRaisesRegex(tr.TranslationError, "SHA-256"):
                     self.download()
                 self.clean()
+
+    def test_invalid_media_type(self):
+        for status, mime in ((200, "multipart/byteranges; boundary=xyz"),
+                             (206, "application/zip, multipart/byteranges; boundary=xyz"),
+                             (206, "application/zip; name=x, multipart/mixed"),
+                             (200, "application /zip"),
+                             (200, ("application/zip", "text/html"))):
+            with self.subTest(status=status, mime=mime):
+                self.interrupted()
+                headers = {"Content-Type": mime, "ETag": '"first"'}
+                if status == 206:
+                    headers["Content-Range"] = f"bytes 123-{self.size - 1}/{self.size}"
+                self.reply(status, b"--xyz" * 10, **headers)
+                with self.assertRaisesRegex(tr.TranslationError, "Content-Type"):
+                    self.download()
+                self.clean()
+                self.interrupted()
+                self.assertNotIn("Range", self.server.requests[-1][1])
+                tr.discard_download(self.data)
 
     def test_bad_ranges(self):
         for value in ("invalid", f"bytes 0-{self.size - 1}/{self.size}",
@@ -462,7 +483,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             cancel.set()
             with self.assertRaises(tr.TranslationCancelled):
                 task.result(timeout=2)
-            self.assertLess(monotonic() - start, 2)
+            self.assertLess(monotonic() - start, .1)
         self.clean()
 
     def test_stream_pause(self):
@@ -479,6 +500,65 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
         self.assertTrue(tr.can_resume_download(self.data))
         tr.discard_download(self.data)
         self.clean()
+
+    def test_queued_cancel_preserves_busy_or_changed_cache(self):
+        from translation import package
+        self.interrupted()
+        identity = tr.download_identity(self.data)
+        self.server.requests.clear()
+
+        def cancel():
+            with self.assertRaisesRegex(tr.TranslationCancelled, "正被占用而保留"):
+                self.download(cancel=lambda: True, queued_identity=identity)
+            self.assertFalse(self.server.requests)
+
+        with package._locked(self.data, exclusive=True):
+            cancel()
+        self.assertTrue(tr.can_resume_download(self.data))
+        replacement = self.data / "new.part"
+        replacement.write_bytes(b"x" * 123)
+        replacement.replace(self.cache / "package.part")
+        cancel()
+        self.assertEqual((self.cache / "package.part").read_bytes(), b"x" * 123)
+        self.assertTrue(tr.can_resume_download(self.data))
+
+    def test_queued_cancel(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from settings import SettingsDialog
+        from tools import check_translation_ui as ui
+        from ui import TranslationTask
+
+        app = QApplication.instance() or QApplication([])
+        ui.app = app
+        config = QSettings(str(self.data.parent / "test.ini"), QSettings.IniFormat)
+        self.interrupted()
+        self.server.requests.clear()
+        running, release = Event(), Event()
+
+        def preload(cancel):
+            running.set()
+            release.wait(2)
+
+        with patch("settings.data_directory", return_value=self.data), \
+                patch("settings.dialog.get_settings", return_value=config), \
+                patch.object(tr.TranslationClient, "warmup", side_effect=preload):
+            dialog = SettingsDialog()
+            self.assertEqual(dialog._download.text(), "继续下载")
+            TranslationTask.session().warmup(lambda: False)
+            self.assertTrue(running.wait(1))
+            dialog._download.click()
+            QTest.qWait(100)
+            self.assertEqual(dialog._download.text(), "取消下载")
+            dialog._download.click()
+            release.set()
+            ui.wait(app, dialog._import_zip.isEnabled, "未取消")
+            self.assertEqual(dialog._package_result.text(), "已取消下载。")
+            self.assertFalse(self.server.requests)
+            self.assertEqual(tr.download_state(), (False, False))
+            self.clean()
+            dialog.reject()
 
     def test_ui(self):
         from PySide6.QtCore import QSettings, Qt

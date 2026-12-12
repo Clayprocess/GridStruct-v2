@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Lock, Thread
 import time
 import unittest
 from unittest.mock import Mock, call, patch
@@ -456,6 +456,58 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaisesRegex(tr.TranslationError, "消息过长"):
             host._receive(pipe)
         pipe.recv_bytes.assert_called_once_with(256 * 1024)
+
+    def test_cancel_after_launch(self):
+        from translation import host
+
+        lock = Lock()
+        started, waiting, cancel = Event(), Event(), Event()
+        a, b = tr.TranslationClient(), tr.TranslationClient()
+        pipe, remote = Pipe()
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            stack.enter_context(patch.object(host, "_root", return_value=root))
+            stack.enter_context(patch.object(host, "_endpoint", return_value="test"))
+            windows = stack.enter_context(patch.object(host, "windows", create=True))
+            stack.enter_context(patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True))
+            launch = stack.enter_context(patch.object(subprocess, "Popen"))
+            child = Mock(pid=os.getpid())
+            child.poll.return_value = None
+
+            def launch_child(*args, **kwargs):
+                nonlocal ready
+                ready = time.monotonic() + .45
+                started.set()
+                return child
+
+            def startup(name, cancel=None):
+                if lock.locked():
+                    waiting.set()
+                return lock
+
+            ready = float("inf")
+            launch.side_effect = launch_child
+            windows.startup_lock.side_effect = startup
+            windows.connect.side_effect = lambda name, cancel: pipe if time.monotonic() >= ready else None
+            service = Mock()
+            service.translate.return_value = "译文"
+            with ThreadPoolExecutor(3) as pool:
+                server = pool.submit(host._serve, remote, service)
+                try:
+                    first = pool.submit(a.warmup, cancel)
+                    self.assertTrue(started.wait(1))
+                    second = pool.submit(b.translate, "hello", "en", "zh")
+                    self.assertTrue(waiting.wait(1))
+                    time.sleep(.1)
+                    cancel.set()
+                    with self.assertRaises(tr.TranslationCancelled):
+                        first.result(timeout=.2)
+                    self.assertEqual(second.result(timeout=2), "译文")
+                    self.assertEqual(launch.call_count, 1)
+                finally:
+                    b.shutdown()
+                    pipe.close()
+                server.result(timeout=1)
 
     def test_cancel_before_host_start(self):
         from translation import host

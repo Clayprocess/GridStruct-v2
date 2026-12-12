@@ -61,11 +61,27 @@ def can_resume_download(data_dir=None):
     return download_state(data_dir)[0]
 
 
-def discard_download(data_dir=None):
+def _identity(cache):
+    return cache.directory, {name: (cache.expected[name], os.fstat(stream.fileno()).st_mtime_ns)
+                             for name, stream in cache.files.items()}
+
+
+def download_identity(data_dir=None):
+    """排队前记录残件身份，避免取消时清掉另一入口刚下载的内容。"""
+    try:
+        with open_cache(package._root(data_dir)) as cache:
+            return _identity(cache) if cache.files else ()
+    except (OSError, TranslationError):
+        return ()
+
+
+def discard_download(data_dir=None, *, expected=None):
     try:
         with package._locked(data_dir, exclusive=True) as (dest, _, _):
             if os.path.lexists(dest.parent / ".download"):
                 with open_cache(dest.parent, writable=True) as cache:
+                    if expected is not None and cache.files and _identity(cache) != expected:
+                        raise TranslationError("下载缓存已改变。")
                     cache.clear()
     except OSError as exc:
         raise package._operation_error(exc) from exc
@@ -124,15 +140,30 @@ def _progress(offset, total):
     return f"正在下载：{size}（{offset * 100 // total}%）"
 
 
+_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_QUOTED = r'"(?:[\t !#-\[\]-~\x80-\xff]|\\[\t -~\x80-\xff])*"'
+_MEDIA_TYPE = re.compile(rf"({_TOKEN}/{_TOKEN})((?:[ \t]*;[ \t]*{_TOKEN}=(?:{_TOKEN}|{_QUOTED}))*)")
+
+
+def _check_media_type(headers):
+    types = set()
+    for value in headers.get_all("Content-Type", []):
+        match = _MEDIA_TYPE.fullmatch(value.strip(" \t"))
+        if not match or match[1].lower().startswith("multipart/"):
+            raise TranslationError("下载响应的 Content-Type 无效，请重新下载。")
+        types.add((match[1].lower(), match[2].strip()))
+    if len(types) > 1:
+        raise TranslationError("下载响应的 Content-Type 不唯一，请重新下载。")
+
+
 def _receive(response, cache, offset, tag, cancel, on_stage):
     total = package.ARCHIVE_BYTES
     headers = response.headers
     tags = headers.get_all("ETag", [])
     etag = tags[0] if len(tags) == 1 else None
+    if response.status in {200, 206}:
+        _check_media_type(headers)
     if response.status == 206:
-        if any(mime.partition(";")[0].strip().lower() == "multipart/byteranges"
-               for mime in headers.get_all("Content-Type", [])):
-            raise TranslationError("不支持多段续传响应，请重新下载。")
         expected = f"bytes {offset}-{total - 1}/{total}"
         if (not 0 < offset < total or headers.get_all("Content-Range") != [expected]
                 or tags and etag != tag):
@@ -180,10 +211,16 @@ def _transfer(cache, cancel, on_stage):
         _receive(response, cache, 0, None, cancel, on_stage)
 
 
-def download_package(data_dir=None, cancel=None, *, on_stage=None):
+def download_package(data_dir=None, cancel=None, *, on_stage=None, queued_identity=None):
     """显式下载并安装。断网时仅保留可续传的已写字节。"""
     try:
-        _check(cancel)
+        if cancel and cancel():
+            if queued_identity is not None:
+                try:
+                    discard_download(data_dir, expected=queued_identity)
+                except TranslationError as exc:
+                    raise package.TranslationCancelled("已取消下载，但未完成缓存正被占用而保留。") from exc
+            raise package.TranslationCancelled("已取消下载。")
         with (package._locked(data_dir, exclusive=True, cancel=cancel) as lease,
               open_cache(lease[0].parent, writable=True, create=True) as cache):
             preserve = False

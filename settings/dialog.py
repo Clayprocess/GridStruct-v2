@@ -227,12 +227,15 @@ class _PackageTask(TranslationTask):
     def __init__(self, action, path):
         super().__init__()
         self.action, self.path = action, path
+        if action == "download":
+            from translation import download_identity
+            self.identity = download_identity()
 
     def run(self):
         from translation import install_package, uninstall_package
         if self.action == "download":
             from translation import download_package
-            download_package(cancel=self.cancel.is_set, on_stage=self.progress.emit)
+            download_package(cancel=self.cancel.is_set, on_stage=self.progress.emit, queued_identity=self.identity)
             return "下载完成，已安装并通过校验。"
         if self.action == "discard":
             from translation import discard_download
