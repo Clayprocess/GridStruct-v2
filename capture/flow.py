@@ -207,6 +207,7 @@ class ScreenshotFlow(QObject):
         if self._panel is not None:
             toolbar_pos = self._panel.manual_position()
             self._panel.close()
+            self._panel.deleteLater()
             self._panel = None
         self._shot = None
 
@@ -250,3 +251,4 @@ class ScreenshotFlow(QObject):
             window.close()
         if panel is not None:
             panel.close()
+            panel.deleteLater()

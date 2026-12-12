@@ -11,10 +11,10 @@ from PySide6.QtWidgets import (
     QFileDialog, QWidget, QApplication, QKeySequenceEdit, QListWidget, QListWidgetItem,
     QStackedWidget, QScrollArea, QFrame,
 )
-from PySide6.QtCore import QSettings, Qt, QUrl, QUrlQuery, QSize
+from PySide6.QtCore import QSettings, Qt, QUrl, QUrlQuery, QSize, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence, QIcon
 
-from ui import BaseDialog, ask_confirmation, show_message, show_toast, tinted_icon
+from ui import BaseDialog, ask_confirmation, show_message, show_toast, subscribe_theme, tinted_icon
 from styles import apply_theme
 from styles import tokens as T
 from tray import HOTKEY_DEFAULTS, parse_hotkey
@@ -203,7 +203,7 @@ class SettingsDialog(BaseDialog):
             self._pages.addWidget(getattr(self, build)(title))
         self._nav.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._nav.setCurrentRow(0)
-        self._tint_nav()
+        subscribe_theme(self._tint_nav)
 
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
@@ -233,9 +233,10 @@ class SettingsDialog(BaseDialog):
         layout.addWidget(self._nav)
         layout.addWidget(body, 1)
 
-    def _tint_nav(self):
+    @Slot(str)
+    def _tint_nav(self, mode):
         """导航图标随主题和选中态换色：选中项是主色底，图标要反白。"""
-        t = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
+        t = T.THEMES[mode]
         for row, (_title, name, _build) in enumerate(_PAGES):
             icon = tinted_icon(name, t["foreground"], 36, QIcon())
             self._nav.item(row).setIcon(tinted_icon(name, t["primary_foreground"], 36, icon, QIcon.Selected))
@@ -274,7 +275,6 @@ class SettingsDialog(BaseDialog):
     def _on_theme_changed(self, _idx: int):
         mode = self._theme.currentData()
         apply_theme(QApplication.instance(), mode)
-        self._tint_nav()
 
     def reject(self):
         apply_theme(QApplication.instance(), self._original_theme)

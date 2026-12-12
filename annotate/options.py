@@ -3,7 +3,7 @@
 样式选项一律画成图形（形状、端点、对齐、效果预览），文字只留在提示和下拉列表里。
 """
 
-from PySide6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, QTimer
+from PySide6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, QTimer, Slot
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication, QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSpinBox, QToolButton,
@@ -11,14 +11,14 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import paint_svg, painted_icon, round_corners, tinted_icon
+from ui import paint_svg, painted_icon, round_corners, subscribe_theme, tinted_icon
 from ui.motion import SelectionPill, fade_in
 from .items import ArrowMarkItem, LineMarkItem, MarkStyle, SerialMarkItem, arrow_heads
 
 _COLOR_NAMES = ("红", "黑", "白", "蓝", "绿", "黄")
 # 粗细预设覆盖默认值 3，其余值用旁边的数字框或滚轮微调。
 _WIDTH_PRESETS = ((3, "细"), (6, "中"), (10, "粗"))
-_SWATCH = 16
+_SWATCH = T.ICON_SIZE
 
 
 def _theme():
@@ -71,12 +71,14 @@ def _dot_icon(diameter):
 
 def _two_state(draw, size=_ICON):
     """未选中用弱化色、选中用前景色，和分段控件里文字的两态一致。"""
-    t = _theme()
-    icon = QIcon()
-    for state, key in ((QIcon.Off, "muted_foreground"), (QIcon.On, "foreground")):
-        color = QColor(t[key])
-        painted_icon(size, lambda p, r, c=color: draw(p, c, r), icon, QIcon.Normal, state)
-    return icon
+    def render():
+        t = _theme()
+        icon = QIcon()
+        for state, key in ((QIcon.Off, "muted_foreground"), (QIcon.On, "foreground")):
+            color = QColor(t[key])
+            painted_icon(size, lambda p, r, c=color: draw(p, c, r), icon, QIcon.Normal, state)
+        return icon
+    return render
 
 
 def _lucide(name):
@@ -298,9 +300,21 @@ class ToolOptions(QWidget):
         self._layout.setContentsMargins(8, 6, 8, 6)
         self._layout.setSpacing(4)
         self._bindings = []
+        self._icons = []
         self._tool_id = ""
         canvas.optionsChanged.connect(self.sync_tool)
         self.setVisible(False)
+        subscribe_theme(self._refresh_icons, initial=False)
+
+    def _bind_icon(self, button, render):
+        self._icons.append((button, render))
+        button.setIcon(render())
+
+    @Slot(str)
+    def _refresh_icons(self, _mode):
+        # 不重放数值与字体绑定，保留尚未提交的输入及焦点。
+        for button, render in self._icons:
+            button.setIcon(render())
 
     def sync_tool(self, tool_id):
         if tool_id != self._tool_id:
@@ -314,6 +328,7 @@ class ToolOptions(QWidget):
             if item.widget() is not None:
                 item.widget().deleteLater()
         self._bindings.clear()
+        self._icons.clear()
         self._tool_id = tool_id
         self.setVisible(bool(tool_id))
         if not tool_id:
@@ -434,7 +449,7 @@ class ToolOptions(QWidget):
         buttons = {}
         for name, color in zip(_COLOR_NAMES, T.ANNOTATION_COLORS):
             button = self._swatch_button(row, name)
-            button.setIcon(_swatch_icon(color))
+            self._bind_icon(button, lambda c=color: _swatch_icon(c))
             button.clicked.connect(lambda _=False, c=color: self._pick_preset(key, c))
             group.addButton(button)
             buttons[color] = button
@@ -464,6 +479,7 @@ class ToolOptions(QWidget):
         button.setIconSize(_SWATCH_BOX)
         button.clicked.connect(lambda: self._choose_color(key))
         (row.layout() if row is not None else self._layout).addWidget(button)
+        self._icons.append((button, lambda: _swatch_icon(getattr(self._canvas.style, key), current=True)))
         self._bind(key, button, lambda value: button.setIcon(_swatch_icon(value, current=True)))
         return button
 
@@ -477,7 +493,7 @@ class ToolOptions(QWidget):
             button.setCheckable(True)
             button.setToolTip(f"{name}（{value}）")
             button.setIconSize(_SWATCH_BOX)
-            button.setIcon(_dot_icon(diameter))
+            self._bind_icon(button, lambda d=diameter: _dot_icon(d))
             button.clicked.connect(lambda _=False, v=value: self._canvas.update_style("width", v))
             group.addButton(button)
             presets[value] = button
@@ -522,7 +538,7 @@ class ToolOptions(QWidget):
         button.setObjectName("Segment")
         button.setProperty("pill", True)
         button.setToolTip(tip)
-        button.setIcon(icon)
+        self._bind_icon(button, icon)
         button.setIconSize(_ICON)
         button.setCheckable(True)
         button.toggled.connect(lambda on: on and pill.track(button))
@@ -563,7 +579,11 @@ class ToolOptions(QWidget):
         column.setSpacing(2)
         group = QButtonGroup(panel)
         items = {}
-        list_color = QColor(_theme()["popover_foreground"])
+
+        def render(value, role):
+            color = QColor(_theme()[role])
+            return painted_icon(_PREVIEW, lambda p, r: preview(p, color, r, value))
+
         for label, value in values:
             item = QToolButton()
             item.setObjectName("PickerItem")
@@ -574,7 +594,7 @@ class ToolOptions(QWidget):
             item.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             item.setText(label)
             item.setIconSize(_PREVIEW)
-            item.setIcon(painted_icon(_PREVIEW, lambda p, r, v=value: preview(p, list_color, r, v)))
+            self._bind_icon(item, lambda v=value: render(v, "popover_foreground"))
             item.clicked.connect(lambda _=False, v=value: (menu.close(), self._canvas.update_style(key, v)))
             group.addButton(item)
             column.addWidget(item)
@@ -586,11 +606,11 @@ class ToolOptions(QWidget):
         menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self._canvas, self._canvas.restore_focus))
         button.setMenu(menu)
         self._layout.addWidget(button)
-        color = QColor(_theme()["foreground"])
+        self._icons.append((button, lambda: render(getattr(self._canvas.style, key), "foreground")))
 
         def refresh(value):
             items[value].setChecked(True)
-            button.setIcon(painted_icon(_PREVIEW, lambda p, r: preview(p, color, r, value)))
+            button.setIcon(render(value, "foreground"))
 
         self._bind(key, button, refresh)
 
@@ -608,7 +628,7 @@ class ToolOptions(QWidget):
         button = QToolButton()
         button.setObjectName("Segment")
         button.setToolTip(tip)
-        button.setIcon(icon)
+        self._bind_icon(button, icon)
         button.setIconSize(_ICON)
         button.setCheckable(True)
         button.toggled.connect(lambda value: self._canvas.update_style(key, value))
@@ -620,7 +640,7 @@ class ToolOptions(QWidget):
         button = QToolButton()
         button.setObjectName("Segment")
         button.setToolTip(tip)
-        button.setIcon(icon)
+        self._bind_icon(button, icon)
         button.setIconSize(_ICON)
         button.setCheckable(True)
         button.toggled.connect(lambda value: self._canvas.update_style(key, value))
@@ -638,7 +658,7 @@ class ToolOptions(QWidget):
         for icon_name, delta in (("minus", -1), ("plus", 1)):
             button = QToolButton()
             button.setObjectName("Segment")
-            button.setIcon(tinted_icon(icon_name, _theme()["foreground"], _SWATCH))
+            self._bind_icon(button, lambda name=icon_name: tinted_icon(name, _theme()["foreground"], _SWATCH))
             button.setIconSize(_ICON)
             button.setToolTip(f"选中的序号{'减' if delta < 0 else '加'} 1")
             button.clicked.connect(lambda _=False, d=delta: self._canvas.adjust_serial(d))
@@ -649,7 +669,8 @@ class ToolOptions(QWidget):
             return
         button = QToolButton()
         button.setToolTip("更多选项")
-        button.setIcon(tinted_icon("settings", _theme()["foreground"], 16))
+        self._bind_icon(button, lambda: tinted_icon("settings", _theme()["foreground"], T.ICON_SIZE))
+        button.setIconSize(_ICON)
         button.setPopupMode(QToolButton.InstantPopup)
         button.setObjectName("MoreOptions")
         menu = round_corners(QMenu(button))

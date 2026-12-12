@@ -21,7 +21,7 @@ from PySide6.QtCore import Qt, QSharedMemory, QTimer
 
 from styles import apply_theme
 from styles import tokens as T
-from ui import app_icon, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
+from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
 from ui.motion import enable_menu_effects
 from tray import create_tray, GlobalHotkey, HOTKEY_DEFAULTS, parse_hotkey
 from annotate import confirm_discard_all
@@ -61,7 +61,7 @@ def main() -> int:
         print("[GridStruct-V2] 已有实例在运行，退出。")
         return 0
 
-    app.setWindowIcon(app_icon())
+    install_theme_updates(app)
     app.setQuitOnLastWindowClosed(False)  # 常驻托盘：无窗口时不退出
     ScreenManager.instance()
     try:
@@ -85,7 +85,9 @@ def main() -> int:
         open_document()
 
     def _open_settings():
-        SettingsDialog(apply_hotkeys=_apply_hotkeys).exec()
+        dialog = SettingsDialog(apply_hotkeys=_apply_hotkeys)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _exit():
         # 贴图标注、长截图结果标注不盖住任务栏，托盘可点：先按 Esc 的规则确认未保存的标注。

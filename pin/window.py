@@ -11,10 +11,10 @@ from PySide6.QtWidgets import (
     QGraphicsTextItem, QFrame,
 )
 from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QRectF, QSize, Signal, QPropertyAnimation, QEasingCurve, QTimer
+from PySide6.QtCore import Qt, QEvent, QPoint, QRectF, QSize, Signal, QPropertyAnimation, QEasingCurve, QTimer, Slot
 
 from styles import tokens as T
-from ui import floating_window_type, MessageDialog, tinted_icon, show_message
+from ui import floating_window_type, MessageDialog, subscribe_theme, tinted_icon, show_message
 
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
@@ -32,7 +32,7 @@ def _theme():
 
 
 def _fg_icon(name):
-    return tinted_icon(name, _theme()["foreground"], 16)
+    return tinted_icon(name, _theme()["foreground"])
 
 
 class _ConfirmDialog(MessageDialog):
@@ -81,6 +81,12 @@ class _PinBase(QWidget):
         self._hud_timer = QTimer(self)
         self._hud_timer.setSingleShot(True)
         self._hud_timer.timeout.connect(self._hud.hide)
+        subscribe_theme(self._refresh_theme, initial=False)
+
+    @Slot(str)
+    def _refresh_theme(self, _mode):
+        self.update()
+        self._hud.update()
 
     @property
     def _origin(self):

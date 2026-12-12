@@ -48,6 +48,8 @@ def test_architecture():
                     package, dot, _ = module.partition(".")
                     if path.parts[0] == "translation" and package in {"PySide6", "ocr", "table"}:
                         violations.append(f"{path}:{node.lineno}  离线包不应依赖 {package}")
+                    if path.parts[0] == "styles" and package == "ui":
+                        violations.append(f"{path}:{node.lineno}  样式层不应反向导入界面模块")
                     if path.parts[0] == "ocr" and package == "table":
                         violations.append(f"{path}:{node.lineno}  OCR 不应反向导入表格模块")
                     if (dot and package in PACKAGES and package != path.parts[0]

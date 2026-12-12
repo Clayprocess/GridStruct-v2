@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from settings import get_settings
 from styles import apply_theme
-from ui import app_icon, set_taskbar_app_id, show_message
+from ui import install_theme_updates, set_taskbar_app_id, show_message
 from ui.motion import enable_menu_effects
 
 
@@ -20,7 +20,7 @@ def main() -> int:
     set_taskbar_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("GridStruct-V2 识别文档")
-    app.setWindowIcon(app_icon())
+    install_theme_updates(app)
     try:
         config = get_settings()
     except OSError as exc:
