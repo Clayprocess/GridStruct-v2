@@ -16,9 +16,11 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from styles import tokens as T
 
 
 def result(rect, text):
@@ -32,7 +34,7 @@ def result(rect, text):
 
 def blank():
     image = QImage(400, 200, QImage.Format_RGB32)
-    image.fill(QColor("#ffffff"))
+    image.fill(QColor(T.PAPER_BACKGROUND))
     return image
 
 
@@ -124,6 +126,40 @@ def check_export_note_snapshot(app):
     app.processEvents()
 
 
+def check_resize_during_reanalysis(app):
+    from table.dialog import TableDialog
+    dialog = TableDialog(blank())
+    first, second = QRect(20, 20, 100, 40), QRect(200, 100, 100, 40)
+    dialog.apply_analysis((), (result(first, "first"), result(second, "second")))
+    dialog.show()
+    app.processEvents()
+    original = dialog._review
+    original.edit(0, 0, "人工校对")
+    dialog._select_table(1)
+    moved = second.translated(10, 0)
+    dialog._resize_table_bounds(moved)
+    dialog._select_table(0)
+    pending, restore = dialog._state.regions, dialog._state.restore
+    canvas = dialog._canvas
+    assert pending == [moved] and not dialog._regions_button.isEnabled()
+    assert canvas.isEnabled() and canvas._corner_at(100, 40) is None
+    start = QPoint(round(120 * canvas.scale), round(60 * canvas.scale))
+    end = start + QPoint(15, 10)
+    QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+    QTest.mouseMove(canvas, end)
+    assert canvas._bounds_drag is None
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=end)
+    # 即使直接收到改框信号，也不能覆盖表 2 的队列或恢复快照。
+    canvas.boundsChanged.emit(first.adjusted(0, 0, 15, 10))
+    assert dialog._state.regions is pending and dialog._state.restore is restore
+    dialog.apply_analysis((), (result(moved, "new"),))
+    assert dialog._review is original and original.document.rows == (("人工校对",),)
+    assert dialog._state.tables[1].review.document.rows == (("new",),)
+    assert dialog._regions_button.isEnabled() and canvas._corner_at(100, 40) == "rb"
+    dialog.close()
+    app.processEvents()
+
+
 def check_regions_failure_restores(app):
     from table.dialog import TableDialog
     dialog = TableDialog(blank())
@@ -144,7 +180,7 @@ def check_regions_failure_restores(app):
     assert dialog._state.table.rect == QRect(0, 0, 100, 40), "恢复的是改框前的表格和外框"
     assert "重新分析失败" in dialog._status.text()
     # 恢复后可以再改框重试。
-    assert dialog._regions_button.isEnabled()
+    assert dialog._regions_button.isEnabled() and dialog._canvas._corner_at(0, 0) == "lt"
     dialog.close()
     app.processEvents()
 
@@ -160,12 +196,14 @@ def main():
             check_redo_while_dragging(app)
             check_canvas_tool_switch(app)
             check_export_note_snapshot(app)
+            check_resize_during_reanalysis(app)
             check_regions_failure_restores(app)
         finally:
             app.aboutToQuit.emit()
     print("PASS: an interrupted line drag never resurrects the pre-drag state over later edits")
     print("PASS: redo while a line drag is unfinished commits the drag, no error, no extra undo step")
     print("PASS: export note is computed from the same snapshot as the exported content")
+    print("PASS: resizing cannot replace a pending re-analysis or overwrite another table's edits")
     print("PASS: failed re-analysis after editing a frame restores the previous table and its edits")
 
 

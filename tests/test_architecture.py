@@ -45,6 +45,8 @@ def test_architecture():
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 for module in _imported_modules(node, submodules):
                     package, dot, _ = module.partition(".")
+                    if path.parts[0] == "ocr" and package == "table":
+                        violations.append(f"{path}:{node.lineno}  OCR 不应反向导入表格模块")
                     if (dot and package in PACKAGES and package != path.parts[0]
                             and module != "ui.motion"):
                         violations.append(f"{path}:{node.lineno}  请通过 {package} 的公开接口访问 {module}")

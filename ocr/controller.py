@@ -6,8 +6,8 @@ from threading import Event
 from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import QApplication
+from recognition import OCRResultDialog
 from .engine import OCREngine
-from .dialog import OCRResultDialog
 from .layout import saved_layout
 from .model import OCRDocument
 
@@ -319,8 +319,9 @@ class OCRController(QObject):
         """
         if self._document is None or not self._document:
             return
-        if self._dialogs and self._dialogs[-1]._document is self._document:
+        if self._dialogs and self._dialogs[-1].entry_document is self._document:
             dialog = self._dialogs[-1]
+            dialog.set_mode("text")
             if dialog.isMinimized():
                 dialog.setWindowState(dialog.windowState() & ~Qt.WindowMinimized)
             dialog.show()

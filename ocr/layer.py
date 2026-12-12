@@ -11,7 +11,7 @@ from .model import OCRDocument
 class _SelectableTextItem(QGraphicsTextItem):
     selectionChanged = Signal(object, str)
 
-    def __init__(self, result, layer):
+    def __init__(self, result, layer, dpr):
         super().__init__(result.text, layer)
         self._ids = (result.item_id,)
         self._layer = layer
@@ -27,7 +27,6 @@ class _SelectableTextItem(QGraphicsTextItem):
         bounds = self.boundingRect()
         source = QPolygonF([bounds.topLeft(), bounds.topRight(), bounds.bottomRight(), bounds.bottomLeft()])
         if result.polygon:
-            dpr = layer.document.image.devicePixelRatio()
             target = QPolygonF([QPointF(x / dpr, y / dpr) for x, y in result.polygon])
         else:
             box = result.box
@@ -139,7 +138,7 @@ class _SelectableTextItem(QGraphicsTextItem):
 class _TextLayer(QGraphicsObject):
     selectionChanged = Signal(object, str)
 
-    def __init__(self, document, mode, on_show_results):
+    def __init__(self, document, mode, on_show_results, dpr):
         super().__init__()
         self.document = document
         self.mode = mode
@@ -147,7 +146,7 @@ class _TextLayer(QGraphicsObject):
         self.setZValue(1000)
         # 识别结果的文字不会再变（改字只进全文），文字层建一次就够。
         # 自定义图元要留 Python 引用，否则包装对象被回收，重写的 paint 和事件随之失效。
-        self._items = [_SelectableTextItem(result, self) for result in document.results
+        self._items = [_SelectableTextItem(result, self, dpr) for result in document.results
                        if result.text and not result.box.isEmpty()]
         self.document.focused.connect(self._focus)
         self._focus(document.focused_ids)
@@ -166,9 +165,11 @@ class _TextLayer(QGraphicsObject):
             item.update()
 
 
-def add_text_layer(scene, results, mode="light", on_show_results=None):
-    """添加共享文字层；旧列表调用沿用原有语义，原图导出不含选字反馈。"""
+def add_text_layer(scene, results, mode="light", on_show_results=None, *, dpr=None):
+    """文件页只缓存文字证据，四点框按当前显示的原图 DPR 换算。"""
     document = results if isinstance(results, OCRDocument) else OCRDocument(results)
-    layer = _TextLayer(document, mode, on_show_results)
+    if dpr is None:
+        dpr = document.image.devicePixelRatio()
+    layer = _TextLayer(document, mode, on_show_results, dpr)
     scene.addItem(layer)
     return layer
