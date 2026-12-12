@@ -194,7 +194,7 @@ def check_selection_settings(app, config):
     config.setValue("selection/clipboard", "invalid")
     with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
             patch("settings.dialog._read_autostart", return_value=None), \
-            patch.object(app, "apply_selection", create=True) as apply:
+            patch.object(app, "apply_selection", return_value=None, create=True) as apply:
         dialog = SettingsDialog(apply_hotkeys=lambda _: None)
         dialog.show()
         dialog._root.navigate(5)
@@ -207,7 +207,10 @@ def check_selection_settings(app, config):
         assert (auto.width(), auto.height()) == (42, 24)
         assert (thumb.parentItem().width(), thumb.parentItem().height()) == (36, 16)
         assert (thumb.width(), thumb.height(), thumb.x()) == (21, 12, 2)
-        for query, selected, other in (("圆标", auto, copy), ("剪贴板", copy, auto)):
+        search.setProperty("text", "剪贴板")
+        QTest.qWait(40)
+        assert auto.isVisible() and copy.isVisible()
+        for query, selected, other in (("圆标", auto, copy), ("剪贴板兼容", copy, auto)):
             search.setProperty("text", query)
             QTest.qWait(40)
             assert selected.isVisible() and selected.isEnabled() and not other.isVisible()
@@ -224,6 +227,23 @@ def check_selection_settings(app, config):
             dialog._save()
             assert not dialog.result() and SettingsDialog.selection_options(config) == (False, False)
             apply.assert_not_called()
+        from selection import SelectionController
+        controller = SelectionController(app)
+        with patch("selection.gesture.register", return_value=False), \
+                patch.object(app, "apply_selection", controller.configure), \
+                patch("settings.dialog.show_message") as warning, patch("settings.dialog._restore_autostart"):
+            dialog._save()
+            assert not dialog.result() and not auto.isChecked() and not controller.monitor
+            assert not controller.clipboard and SettingsDialog.selection_options(config) == (False, False)
+            assert "监听" in warning.call_args.args[2]
+            assert dialog._root.property("page") == 5
+        with patch("selection.gesture.register", side_effect=[True, False, True]):
+            assert not controller.configure(True, False)
+            assert "注销" in controller.configure(False, True)
+            assert controller.monitor and not controller.clipboard
+            assert not controller.configure(False, False)
+        controller.shutdown()
+        auto.setChecked(True)
         dialog._save()
         assert dialog.result() and SettingsDialog.selection_options(config) == (True, True)
         apply.assert_called_once_with(True, True)

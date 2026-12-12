@@ -178,12 +178,18 @@ def main() -> int:
     flow.beforeCapture.connect(selection.dismiss)
     app.apply_selection = selection.configure
     if sys.platform == "win32":
-        selection.configure(*SettingsDialog.selection_options(config))
+        auto, fallback = SettingsDialog.selection_options(config)
+        problem = selection.configure(auto, fallback)
+        if problem:
+            selection.configure(False, fallback)
+            config.setValue("selection/auto", False)
+            config.sync()
+            show_message(None, "未启用划词圆标", problem)
         QTimer.singleShot(0, selection.prepare)
 
-    def _select_text():
+    def _select_text(*, hotkey=False):
         if flow.idle and not app.activeModalWidget():
-            selection.trigger()
+            selection.trigger(hotkey=hotkey)
 
     def _open_pin():
         show_pin_from_clipboard()
@@ -228,7 +234,9 @@ def main() -> int:
     tray_icon.show()
     print("[GridStruct-V2] 托盘已创建")
 
-    _apply_hotkeys, screenshot_key = _bind_hotkeys(hotkey, callbacks, config, tray_icon)
+    # 托盘菜单和桌面检查沿用零剪贴板入口，只有已注册的划词热键能申请兼容复制。
+    bindings = dict(callbacks, selection=lambda: _select_text(hotkey=True))
+    _apply_hotkeys, screenshot_key = _bind_hotkeys(hotkey, bindings, config, tray_icon)
 
     # 翻译预览也能打开完整设置页，保存时仍需同步托盘热键。
     app.apply_hotkeys = _apply_hotkeys

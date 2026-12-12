@@ -417,7 +417,7 @@ Rectangle {
                     GeminiRow {
                         title: "划词后显示翻译圆标"
                         keywords: "自动悬浮 双击 拖选"
-                        hint: selectionSection.unavailable || "在其他应用中拖选或双击选中文字，点击圆标即可翻译。"
+                        hint: selectionSection.unavailable || "拖选或双击选词后，点击圆标翻译。自动划词只通过 Windows UIA 读取选区，不访问剪贴板。"
                         Toggle {
                             objectName: "selectionAuto"
                             label: "划词后显示翻译圆标"
@@ -427,7 +427,7 @@ Rectangle {
                     GeminiRow {
                         title: "允许剪贴板兼容取词"
                         keywords: "划词翻译 Ctrl+C 微信 复制 兜底"
-                        hint: selectionSection.unavailable || "快捷键或自动划词读不到选区时，尝试按 Ctrl+C 并恢复剪贴板。复制记录可能留在剪贴板历史中。终端、代码编辑器和密码框会跳过。"
+                        hint: selectionSection.unavailable || "默认关闭。仅按划词快捷键且 UIA 读不到选区时，尝试 Ctrl+C 并恢复原内容。系统剪贴板历史可能留存文字。其他应用锁定剪贴板或内容变化时，可能无法恢复。"
                         Toggle {
                             objectName: "selectionClipboard"
                             label: "允许剪贴板兼容取词"

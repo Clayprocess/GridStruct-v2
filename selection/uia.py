@@ -49,6 +49,7 @@ class CopyTarget:
     hwnd: int
     focus: int
     pids: frozenset[int]
+    runtime_id: tuple[int, ...]
 
 
 _EXCLUDED = frozenset("""
@@ -244,13 +245,35 @@ def focused_window(hwnd):
         return info.focus
 
 
-def _copy_target(hwnd, pid, owner, app_pid):
+def _runtime_id(stack, element):
+    # 同一 HWND 可承载多个网页输入框。跨请求只传 UIA 标识，不保留 COM 指针。
+    array = _get(element, 4)  # GetRuntimeId
+    if not array.value:
+        return ()
+    ole = C.oledll.oleaut32
+    stack.callback(ole.SafeArrayDestroy, array)
+    if _ole.SafeArrayGetDim(array) != 1 or _ole.SafeArrayGetElemsize(array) != C.sizeof(c_int):
+        return ()
+    lower, upper = C.c_long(), C.c_long()
+    ole.SafeArrayGetLBound(array, 1, byref(lower))
+    ole.SafeArrayGetUBound(array, 1, byref(upper))
+    if upper.value - lower.value >= 128:
+        return ()
+    values = []
+    for index in range(lower.value, upper.value + 1):
+        value = c_int()
+        ole.SafeArrayGetElement(array, byref(C.c_long(index)), byref(value))
+        values.append(value.value)
+    return tuple(values)
+
+
+def _copy_target(hwnd, pid, owner, app_pid, runtime_id):
     focus = focused_window(hwnd)
-    if not focus:
+    if not focus or not runtime_id:
         return None
     pids = frozenset((pid, owner, window_pid(focus)))
     if app_pid not in pids and all(_allowed(p, copying=True) for p in pids):
-        return CopyTarget(hwnd, focus, pids)
+        return CopyTarget(hwnd, focus, pids, runtime_id)
 
 
 def _client_area(stack, automation, hwnd, point):
@@ -267,7 +290,16 @@ def _client_area(stack, automation, hwnd, point):
     if hit.value != 1:  # HTCLIENT
         return False
     item = _interface(stack, _get(automation, 7, pos))
-    return _integer(item, 21) not in (50014, 50027, 50037, 50038) and not _integer(item, 35)
+    return _integer(item, 21) not in (50000, 50014, 50027, 50037, 50038) and not _integer(item, 35)
+
+
+def _near_selection(rect, point):
+    if not rect:
+        return False
+    x, y, width, height = rect
+    # 松手可能比实际字形略靠外。没有可见选区坐标时只保留主动取词。
+    return (width > 0 and height > 0 and x - 8 <= point[0] <= x + width + 8
+            and y - 8 <= point[1] <= y + height + 8)
 
 
 def _automation(stack):
@@ -293,21 +325,24 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
                 return None
             if stopped():
                 return None
-            focus = focused_window(hwnd) if clipboard else None
+            focus = focused_window(hwnd) if clipboard and points is None else None
             element = _interface(stack, _get(automation, 8))  # GetFocusedElement
             owner = _integer(element, 20)
             if owner == app_pid or owner != pid and not _allowed(owner):
                 return None
 
             def fallback():
+                target = _copy_target(hwnd, pid, owner, app_pid, _runtime_id(stack, element))
+                if not target or target.focus != focus:
+                    return None
                 current = _interface(stack, _get(automation, 8))
                 if (_get(automation, 3, element, current, kind=c_int).value
                         and not _integer(current, 35) and not stopped()):
-                    target = _copy_target(hwnd, pid, owner, app_pid)
-                    if target and target.focus == focus:
-                        return target
+                    return target
 
             result = _selected(stack, element, stopped, fallback if focus else None)
+            if points and result and not _near_selection(result.rect, points[-1]):
+                return None
             return result if foreground() == hwnd else None
     except OSError:
         return None

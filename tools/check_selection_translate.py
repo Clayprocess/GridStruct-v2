@@ -62,9 +62,20 @@ def check_gestures():
         user.WindowFromPoint.return_value = 21
         for hit in (2, 6, 7, 1):
             user.SendMessageTimeoutW.side_effect = lambda *args: setattr(args[-1]._obj, "value", hit) or 1
-            for control in (50014, 50027, 50037, 50020):
+            for control in (50000, 50014, 50027, 50037, 50020):
                 value.side_effect = [control, 0]
                 assert uia._client_area(None, None, 20, (1, 2)) == (hit == 1 and control == 50020)
+    with patch.object(uia, "_automation"), patch.object(uia, "_client_area", return_value=True), \
+            patch.object(uia, "_interface"), patch.object(uia, "_get"), patch.object(uia, "_allowed", return_value=True), \
+            patch.object(uia, "window_pid", return_value=19), patch.object(uia, "_integer", return_value=19), \
+            patch.object(uia, "foreground", return_value=10), patch.object(uia, "_selected") as selected:
+        stale = uia.Selection("旧选区", (350, 350, 100, 20))
+        selected.return_value = stale
+        assert not uia.read(10, lambda: False, points=((20, 10), (80, 10)))
+        assert uia.read(10, lambda: False, points=((450, 350), (350, 360))) == stale
+        assert uia.read(10, lambda: False) == stale
+        selected.return_value = uia.Selection("无位置")
+        assert not uia.read(10, lambda: False, points=((20, 10), (80, 10)))
 
 
 def check_copy_guard():
@@ -86,7 +97,7 @@ def check_copy_guard():
     with patch.object(uia, "focused_window", return_value=30), patch.object(uia, "window_pid", return_value=3):
         for denied in (1, 2, 3):
             with patch.object(uia, "_allowed", side_effect=lambda pid, copying: pid != denied):
-                assert not uia._copy_target(10, 1, 2, 9)
+                assert not uia._copy_target(10, 1, 2, 9, (1, 2))
     with patch.object(uia, "_user", create=True) as user:
         def get_info(_, info):
             info._obj.active = 10
@@ -100,12 +111,52 @@ def check_copy_guard():
         assert uia.focused_window(10) == 20
 
 
+def check_copy_focus():
+    from selection import clipboard
+
+    def read():
+        return uia.read(10, lambda: False, clipboard=True, app_pid=99)
+
+    with patch.object(uia, "foreground", return_value=10), patch.object(uia, "window_pid", return_value=7), \
+            patch.object(uia, "_allowed", return_value=True), patch.object(uia, "focused_window", return_value=11), \
+            patch.object(uia, "_automation"), patch.object(uia, "_interface", lambda stack, obj: obj), \
+            patch.object(uia, "_ranges", return_value=None), patch.object(uia, "_runtime_id", side_effect=lambda s, e: e), \
+            patch.object(uia, "_get") as get, patch.object(uia, "_integer") as integer, \
+            patch.object(clipboard, "_user", create=True) as user, patch.object(clipboard, "_snapshot") as snapshot, \
+            patch.object(clipboard, "_kernel", create=True), \
+            patch.object(clipboard, "_send_copy", return_value=False) as send:
+        user.GetAsyncKeyState.return_value = 0
+        user.GetClipboardSequenceNumber.return_value = 42
+        get.side_effect = lambda obj, slot, *args, **kw: element if slot == 8 else ctypes.c_int(args[0] == args[1])
+        integer.side_effect = lambda obj, slot: 7 if slot == 20 else password
+
+        def change(saved):
+            nonlocal element, password
+            if case == "missing":
+                element = ()
+            if case in ("new", "newPassword"):
+                element = (7, 2)
+            if case in ("password", "newPassword"):
+                password = 1
+            return True
+
+        snapshot.side_effect = change
+        for case in ("password", "newPassword", "new", "missing", "unchanged"):
+            element, password = (7, 1), 0
+            target = read()
+            assert isinstance(target, uia.CopyTarget)
+            send.reset_mock()
+            clipboard.copy_selection(target, 100, lambda: False, lambda original: read() == original)
+            assert send.call_count == int(case == "unchanged"), case
+
+
 def check_clipboard():
     from selection import clipboard
 
-    target = uia.CopyTarget(10, 11, frozenset({19}))
+    target = uia.CopyTarget(10, 11, frozenset({19}), (19, 1))
     original = {13: "原内容".encode("utf-16-le"), 0xc100: b"<b>HTML</b>", 8: bytes(range(256))}
     memory = {}
+
     def allocate(value):
         handle = len(memory) + 1
         memory[handle] = ctypes.create_string_buffer(value)
@@ -116,52 +167,124 @@ def check_clipboard():
             patch.object(clipboard, "_user", create=True) as user, \
             patch.object(clipboard, "_kernel", create=True) as kernel, \
             patch.object(clipboard, "_duplicate", create=True) as duplicate, \
+            patch.object(clipboard, "sleep") as sleep, patch.object(clipboard, "monotonic", side_effect=lambda: now), \
             patch.object(uia, "_allowed", return_value=True), patch.object(uia, "foreground", return_value=10), \
             patch.object(uia, "focused_window", return_value=11) as focus, \
             patch.object(uia, "window_pid", side_effect=lambda h: 19 if h in (10, 11, 12) else 20):
         kernel.GlobalSize.side_effect = lambda h: len(memory[h.value])
+        kernel.GetTickCount.return_value = 42
+        user.GetLastInputInfo.side_effect = lambda info: setattr(info._obj, "time", 43 if case == "input" else 42) or 1
         kernel.GlobalLock.side_effect = lambda h: ctypes.addressof(memory[h.value])
         duplicate.side_effect = lambda h, fmt, flags: allocate(memory[h.value].raw[:-1])
         user.GetAsyncKeyState.return_value = 0
         user.GetClipboardFormatNameW.side_effect = lambda fmt, name, n: setattr(name, "value", "HTML Format")
         user.CountClipboardFormats.side_effect = lambda: len(data)
         user.EnumClipboardFormats.side_effect = lambda fmt: next(formats)
-        user.GetClipboardData.side_effect = lambda fmt: data.get(fmt)
-        user.EmptyClipboard.side_effect = lambda: data.clear() or True
-        user.SetClipboardData.side_effect = lambda fmt, h: data.setdefault(fmt, h.value)
+        user.GetClipboardSequenceNumber.side_effect = lambda: sequence
+        user.GetClipboardOwner.side_effect = lambda: owner
+        user.OpenClipboard.side_effect = lambda w: sequence == 1 or now >= locked_until
 
-        def send(n, events, size):
-            assert n == 4
-            assert [(e.keyboard.key, e.keyboard.flags) for e in events] == [(17, 0), (67, 0), (67, 2), (17, 2)]
+        def write():
+            nonlocal sequence
+            sequence += 1
             data.clear()
             if case != "nontext":
                 data[13] = allocate(("选" * 3001 + "\0").encode("utf-16-le"))
+
+        def send(n, events, size):
+            assert n == 4
+            assert all(event.keyboard.time == 42 for event in events)
+            assert [(e.keyboard.key, e.keyboard.flags) for e in events] == [(17, 0), (67, 0), (67, 2), (17, 2)]
+            if case not in ("late", "unchanged"):
+                write()
             return 4
 
+        def tick(delay):
+            nonlocal now
+            now += delay
+            if (case == "late" and now >= .6 and sequence == 1) or (case == "same" and sequence == 2):
+                write()
+
+        def get(fmt):
+            if case == "during" and sequence == 2:
+                write()
+            if case == "error" and sequence == 2:
+                raise OSError("读取失败")
+            return data.get(fmt)
+
+        def empty():
+            nonlocal owner, sequence
+            data.clear()
+            owner = 100
+            sequence += 1
+            return True
+
+        def restore(fmt, handle):
+            nonlocal sequence
+            if failing and (case == "failAll" or fmt == 8):
+                return 0
+            sequence += 1
+            data[fmt] = handle.value
+            return handle.value
+
+        def recheck(original):
+            nonlocal sequence
+            if case == "changed":
+                sequence += 1
+            return case != "timeout"
+
+        user.GetClipboardData.side_effect = get
+        user.EmptyClipboard.side_effect = empty
+        user.SetClipboardData.side_effect = restore
         user.SendInput.side_effect = send
-        for case in ("normal", "nontext", "busy", "changed", "focus", "unknown", "cancel", "foreign", "empty"):
+        sleep.side_effect = tick
+        for case in ("normal", "nontext", "changed", "focus", "unknown", "cancel", "foreign", "empty",
+                     "same", "during", "after", "otherWindow", "late", "busy", "failAll", "failDIB",
+                     "locked", "retryChanged", "error", "timeout", "input", "unchanged"):
             data = {fmt: allocate(value) for fmt, value in original.items()}
             if case == "empty":
                 data.clear()
             if case == "unknown":
                 data[15] = allocate(b"files")
             formats = iter(data)
+            now, sequence = 0, 1
+            locked_until = 1.6 if case == "busy" else 4 if case == "locked" else 0
+            failing = case in ("failAll", "failDIB", "retryChanged")
+            owner = {"foreign": 13, "otherWindow": 12}.get(case, 11)
             user.reset_mock()
+            kernel.reset_mock()
             focus.return_value = 99 if case == "focus" else 11
-            user.GetClipboardOwner.return_value = 13 if case == "foreign" else 12
-            user.OpenClipboard.side_effect = [True, False, True] if case == "busy" else [True, True]
-            user.GetClipboardSequenceNumber.side_effect = [1, 2] if case == "changed" else [1, 1, 2, 2]
-            result = clipboard.copy_selection(target, 100, lambda: case == "cancel")
-            if case in ("changed", "focus", "unknown", "cancel"):
+
+            def cancelled():
+                return case == "cancel" or case == "after" and sequence > 1
+
+            result = clipboard.copy_selection(target, 100, cancelled, recheck)
+            if case in ("changed", "focus", "unknown", "cancel", "timeout"):
                 user.SendInput.assert_not_called()
                 assert result is None
-            elif case == "foreign":
+                continue
+            user.SendInput.assert_called_once()
+            if case in ("foreign", "same", "during", "after", "otherWindow", "input", "unchanged"):
                 user.EmptyClipboard.assert_not_called()
-                assert result is None
+                assert result is None and 13 in data
+                continue
+            if failing or case == "locked":
+                assert isinstance(result, clipboard.Recovery) and result.saved
+                kernel.GlobalFree.assert_not_called()
+                assert user.OpenClipboard.call_count >= 5
+                if case == "retryChanged":
+                    write()
+                    assert not result.retry() and result.changed and 13 in data
+                    result.release()
+                    kernel.GlobalFree.assert_called_once()
+                    continue
+                locked_until, failing = 0, False
+                assert result.retry() and not result.saved
+                user.EmptyClipboard.assert_called_once()
             else:
-                user.SendInput.assert_called_once()
-                assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == ({} if case == "empty" else original)
-                assert result == (None if case == "nontext" else uia.Selection("选" * 3000, None, True))
+                empty_result = case in ("nontext", "late", "busy", "error")
+                assert result == (None if empty_result else uia.Selection("选" * 3000, None, True)), case
+            assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == ({} if case == "empty" else original)
 
 
 def check_badge(app):
@@ -172,7 +295,7 @@ def check_badge(app):
             patch.object(gesture, "register"), patch.object(gesture, "_external", return_value=None), \
             patch("selection.card.translation_installed", return_value=(True, "")), \
             patch.object(TranslationTask.session().client, "translate", stream.translate):
-        ctrl.configure(True, False)
+        ctrl.configure(True, True)
         with patch.object(gesture, "_external", return_value=(10, 0, 0, 800, 800)):
             ctrl.monitor.input("down", (10, 10), 0)
             ctrl.monitor.input("up", (10, 10), 10)
@@ -296,11 +419,12 @@ def _test_worker(ready, entered, pipe):
     ready.set()
 
     def read(hwnd, stopped, **options):
+        assert not (options["points"] and options["clipboard"])
         if hwnd == 1:
             entered.set()
             Event().wait()
         if hwnd == 3:
-            return uia.CopyTarget(3, 4, frozenset({5})) if options["clipboard"] else None
+            return uia.CopyTarget(3, 4, frozenset({5}), (1, 2)) if options["clipboard"] else None
         return uia.Selection("Invoice 100", None, True)
     with patch.object(uia, "read", read):
         uia.serve(pipe)
@@ -366,33 +490,66 @@ def check_reader(app):
 
 
 def check_copy_interruption(app):
+    from selection import clipboard
+
     started = Event()
     finish = Event()
 
-    def delayed(target, window, cancelled):
+    def delayed(target, window, cancelled, recheck):
         started.set()
         assert finish.wait(3) and cancelled()
         return uia.Selection("迟到的选区")
 
+    def verified(target, window, cancelled, recheck):
+        assert recheck(target)
+        return uia.Selection("兼容取词")
+
     with test_controller(app) as (ctrl, _, _), patch.object(uia, "foreground", return_value=3), \
-            patch("selection.clipboard.copy_selection", return_value=uia.Selection("兼容取词")) as copy, \
+            patch("selection.clipboard.copy_selection", side_effect=verified) as copy, \
+            patch("selection.gesture.register", return_value=True), \
             patch("selection.card.translation_installed", return_value=(False, "")):
-        ctrl.trigger()
+        ctrl.trigger(hotkey=True)
         wait(app, lambda: not ctrl.timer.isActive(), "未结束普通取词")
+        copy.assert_not_called()
+        ctrl.configure(True, True)
+        ctrl.probe(3, ((20, 20), (50, 20)))
+        wait(app, lambda: not ctrl.timer.isActive(), "自动取词未结束")
+        assert not ctrl.badge and not ctrl.card
         copy.assert_not_called()
         ctrl.configure(False, True)
         ctrl.trigger()
+        wait(app, lambda: not ctrl.timer.isActive(), "托盘取词未结束")
+        copy.assert_not_called()
+        ctrl.trigger(hotkey=True)
         wait(app, lambda: ctrl.card and ctrl.card.isVisible(), "快捷键兼容取词未打开译文卡")
         assert ctrl.card.source == "兼容取词"
         ctrl.dismiss()
         copy.side_effect = delayed
-        ctrl.trigger()
+        ctrl.trigger(hotkey=True)
         wait(app, started.is_set, "未开始复制")
         check_capture(app, ctrl)
         assert ctrl.cancel_copy.is_set()
         finish.set()
         wait(app, lambda: not ctrl.copy_job, "未完成剪贴板清理")
         assert not ctrl.card.isVisible()
+        recovery = Mock(spec=clipboard.Recovery)
+        recovery.retry.return_value = True
+        copy.side_effect = None
+        copy.return_value = recovery
+        with patch("selection.controller.ask_confirmation", return_value=True) as warning:
+            ctrl.trigger(hotkey=True)
+            wait(app, lambda: warning.called, "未提示恢复失败")
+            recovery.retry.assert_called_once()
+            recovery.release.assert_called_once()
+        assert not ctrl.card.isVisible()
+        with patch.object(ctrl, "pipe") as pipe:
+            pipe.poll.return_value = False
+            try:
+                ctrl._recheck(uia.CopyTarget(3, 4, frozenset({5}), (1, 2)))
+            except clipboard.RecheckFailed:
+                pipe.recv.assert_not_called()
+            else:
+                raise AssertionError("超时后不能继续发送复制")
         ctrl.card.deleteLater()
 
 
@@ -693,6 +850,7 @@ def main():
         check_uia_ranges()
         check_gestures()
         check_copy_guard()
+        check_copy_focus()
         check_clipboard()
         check_badge(app)
         check_copy_interruption(app)

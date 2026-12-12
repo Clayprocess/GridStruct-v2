@@ -90,8 +90,10 @@ class Monitor(QWidget):
 
     def stop(self):
         self.reset()
-        register(None)
+        if not register(None):
+            return False
         self.deleteLater()
+        return True
 
     def reset(self):
         self.delay.stop()

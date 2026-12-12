@@ -402,14 +402,27 @@ class SettingsDialog(BaseDialog):
         for key, value in values.items():
             self._s.setValue(key, value)
         self._s.sync()
+        apply_selection = getattr(QApplication.instance(), "apply_selection", None)
+        problem = None
         if self._s.status() != QSettings.NoError:
-            # 没写进磁盘：内存里的配置、已注册的快捷键、注册表里的自启都回到打开设置前。
+            problem = "配置目录不可写，请将应用解压到有写入权限的目录。"
+        elif "selection/auto" in values and apply_selection:
+            problem = apply_selection(*self.selection_options(self._s))
+            if problem:
+                self._selection_auto.setChecked(not values["selection/auto"])
+                self._root.navigate(5)
+        if problem:
+            # 写入或监听失败都要回滚。监听失败时配置已写盘，恢复后还要再同步。
             for key in values:
                 if key in before:
                     self._s.setValue(key, before[key])
                 else:
                     self._s.remove(key)
-            message = "配置目录不可写，请将应用解压到有写入权限的目录。" + self._restore_hotkeys(restore_hotkeys)
+            if self._s.status() == QSettings.NoError:
+                self._s.sync()
+                if self._s.status() != QSettings.NoError:
+                    problem += "\n未能恢复配置文件，请检查目录写入权限。"
+            message = problem + self._restore_hotkeys(restore_hotkeys)
             if autostart:
                 try:
                     _restore_autostart(self._original_autostart)
@@ -417,9 +430,6 @@ class SettingsDialog(BaseDialog):
                     message += f"\n开机自启未能恢复：{exc}，请重新设置。"
             show_message(self, "无法保存设置", message)
             return
-        apply_selection = getattr(QApplication.instance(), "apply_selection", None)
-        if "selection/auto" in values and apply_selection:
-            apply_selection(*self.selection_options(self._s))
         self.accept()
         if self._language.currentData() != self._original_language:
             show_message(self.parentWidget(), "语言设置已保存", "重启 GridStruct-V2 后应用新的语言设置。")
