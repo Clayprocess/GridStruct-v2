@@ -50,7 +50,7 @@ GridStruct v2：对标 PixPin 的截图/贴图/标注/OCR 工具，PySide6 自�
 |---|------|
 | UI 框架 | PySide6（Qt Widgets，不用 QML） |
 | 设计语言 | shadcn zinc 翻译版（`styles/tokens.py` 唯一真值源） |
-| 图标 | Lucide SVG（33 个已下载，`ui/icons.py` 加载） |
+| 图标 | Google Material Symbols Rounded 离线 SVG（含专用长截图，见 `assets/icons/README.md`） |
 | OCR 模型 | **PP-OCRv6 small**（det small + rec small，onnxruntime；无 cls 模型，复用 v5 cls——RapidOCR ≥3.9 自动处理） |
 | OCR 集成 | RapidOCR ≥3.9.0（Python，Apache 2.0），in-process 本地跑，离线可用 |
 | 模型打包 | 打进 zip 包（~50MB 模型，开箱即用；v6 单模型覆盖 50 语种，无需按语言下载） |

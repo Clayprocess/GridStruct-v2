@@ -282,11 +282,11 @@ def build_demo(mode: str) -> QMainWindow:
     # 工具条按钮
     layout.addWidget(QLabel("工具条"))
     trow = QHBoxLayout()
-    for name, tip in [("square", "矩形"), ("circle", "椭圆"),
-                      ("arrow-up-right", "箭头"), ("pencil", "画笔"),
-                      ("type", "文字"), ("eraser", "擦除")]:
+    for icon_name, tip in [("square", "矩形"), ("circle", "椭圆"),
+                           ("arrow-up-right", "箭头"), ("pencil", "画笔"),
+                           ("type", "文字"), ("eraser", "擦除")]:
         tb = QToolButton()
-        tb.setIcon(themed_icon(name, mode))
+        tb.setIcon(themed_icon(icon_name, mode))
         tb.setToolTip(tip)
         tb.setCheckable(True)
         trow.addWidget(tb)

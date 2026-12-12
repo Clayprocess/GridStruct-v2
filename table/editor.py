@@ -525,9 +525,9 @@ class GridCanvas(QWidget):
         mode = QApplication.instance().property("theme_mode") or "light"
         color = T.THEMES[mode]["foreground"]
         previews = {}
-        for orientation, position, name, label in (("h", round(y), "table-rows-split", "在此添加横线"),
-                                                   ("v", round(x), "table-columns-split", "在此添加竖线")):
-            action = menu.addAction(tinted_icon(name, color), label)
+        for orientation, position, icon_name, label in (("h", round(y), "table-rows-split", "在此添加横线"),
+                                                        ("v", round(x), "table-columns-split", "在此添加竖线")):
+            action = menu.addAction(tinted_icon(icon_name, color), label)
             action.triggered.connect(lambda _checked=False, axis=orientation, value=position: self._add_line(axis, value))
             action.setEnabled(self._can_add(orientation, position))
             previews[action] = (orientation, position)

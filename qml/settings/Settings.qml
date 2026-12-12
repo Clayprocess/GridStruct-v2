@@ -391,6 +391,7 @@ Rectangle {
                                 spacing: g.small
                                 GeminiPillButton {
                                     objectName: "download"
+                                    glyph: root.packageInfo.downloading ? "stop" : "download"
                                     text: root.packageInfo.download || "下载扩展包"
                                     enabled: !!root.packageInfo.canDownload
                                 }
@@ -417,7 +418,7 @@ Rectangle {
                         hint: "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。"
                         keywords: "卸载"
                         stacked: true
-                        GeminiPillButton { objectName: "release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
+                        GeminiPillButton { objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
                         GeminiPillButton { objectName: "uninstall"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
                     }
                     GeminiRow {

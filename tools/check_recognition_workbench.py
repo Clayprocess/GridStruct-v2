@@ -619,19 +619,21 @@ def check_live_theme(app):
             expected = tinted_icon(name, colors[role], size).pixmap(QSize(size, size), 1.0).toImage()
             assert actual == expected, (mode, name, role, kind, state)
 
-        icon_matches(dialog._mode_bar._buttons["table"].icon(), "table-2", "table_foreground", state=QIcon.On)
+        icon_matches(dialog._mode_bar._buttons["table"].icon(), "table", "table_foreground", state=QIcon.On)
+        icon_matches(dialog._mode_bar._buttons["text"].icon(), "mode-text", "table_muted")
+        icon_matches(dialog._export.icon(), "export", "table_foreground")
         icon_matches(dialog._mode_bar._pin.icon(), "pin", "table_muted")
         icon_matches(dialog._table_picker._back.icon(), "chevron-left", "table_foreground")
         icon_matches(dialog._copy_button.icon(), "copy", "muted_foreground", QIcon.Disabled)
-        icon_matches(dialog._tabs.tabIcon(1), "table-2", "table_foreground")
-        icon_matches(dialog._schemes.itemIcon(0), "table-2", "table_foreground")
+        icon_matches(dialog._tabs.tabIcon(1), "table", "table_foreground")
+        icon_matches(dialog._schemes.itemIcon(0), "table", "table_foreground")
         icon_matches(pane._copy.icon(), "copy", "primary_foreground")
         icon_matches(dialog._zoom._bar._fit.icon(), "maximize", "table_foreground")
         items = preferences._item("search").parentItem().childItems()
         nav = next(item for item in items if item.objectName() == "nav0")
         assert nav.property("chosen")
         source = nav.findChild(type(nav), "icon0").property("source")
-        assert source.toString() == f"image://lucide/{mode}/text/settings"
+        assert source.toString() == f"image://icons/{mode}/text/settings"
         for editor in (cached._text, text):
             assert any(mark.format.underlineColor() == QColor(colors["pending_line"])
                        for mark in editor.extraSelections()), mode

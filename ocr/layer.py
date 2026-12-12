@@ -4,7 +4,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPolygonF, QTextCursor, QTransform
 from PySide6.QtWidgets import QApplication, QGraphicsObject, QGraphicsTextItem, QMenu
 from styles import tokens as T
-from ui import show_toast
+from ui import show_toast, tinted_icon
 from .model import OCRDocument
 
 
@@ -128,7 +128,9 @@ class _SelectableTextItem(QGraphicsTextItem):
             copy = menu.addAction("复制选中文字", lambda: QApplication.clipboard().setText(selected))
             copy.setEnabled(bool(selected))
             menu.addAction("复制这一行", lambda: QApplication.clipboard().setText(self.toPlainText()))
-            menu.addAction("打开识别工作台", self._layer.on_show_results)
+            mode = QApplication.instance().property("theme_mode") or "light"
+            menu.addAction(tinted_icon("open-wb", T.THEMES[mode]["popover_foreground"]),
+                           "打开识别工作台", self._layer.on_show_results)
             menu.exec(event.screenPos())
             menu.deleteLater()
             event.accept()

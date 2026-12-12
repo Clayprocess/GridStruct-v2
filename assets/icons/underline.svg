@@ -1,14 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M6 4v6a6 6 0 0 0 12 0V4" />
-  <line x1="4" x2="20" y1="20" y2="20" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 960" width="24" height="24" fill="currentColor"><path d="M240 840Q223 840 211.5 828.5Q200 817 200 800Q200 783 211.5 771.5Q223 760 240 760H720Q737 760 748.5 771.5Q760 783 760 800Q760 817 748.5 828.5Q737 840 720 840ZM267 450V171Q267 150 282.5 135Q298 120 319 120Q340 120 355 135Q370 150 370 171V456Q370 512 398 547Q426 582 480 582Q534 582 562 547Q590 512 590 456V171Q590 150 605.5 135Q621 120 642 120Q663 120 678 135Q693 150 693 171V450Q693 554 637 617Q581 680 480 680Q379 680 323 617Q267 554 267 450Z"/></svg>

@@ -3,7 +3,7 @@
 ## 硬约束
 
 1. **视觉唯一真值源是 `styles/tokens.py`**。任何地方不许手写颜色十六进制，必须从 tokens 取。需要新颜色先加到 tokens 再用。
-2. **图标优先用 `assets/icons/` 里的 Lucide SVG**，通过 `ui/icons.py` 加载。缺少合适图形时，允许按相同线宽、端点和尺寸规格自绘 SVG，并在 `assets/icons/README.md` 说明用途；不用 emoji 代替。色块、控件状态、数值标签和样式预览可用 QPainter 或真实图元绘制，位图图标通过 `painted_icon` 适配高 DPI，颜色仍从 tokens 取。
+2. **动作图标唯一来源为 `assets/icons/` 内的 Google Material Symbols Rounded 静态 SVG**（`opsz=24, wght=400, FILL=0, GRAD=0`，专用长截图见资产 README）。Widgets 通过 `ui` 的 `tinted_icon`、`workbench_icon` 或 `paint_svg` 加载，QSS 共用 `styles` 的 `icon_source` 和 `tint_svg`。禁止内联 SVG、系统替代图标、emoji、附加图标库和运行时字体。增改资产同步 `tools/icon_manifest.json`。应用点阵标识、系统窗口按钮、网格辅助光标、色块和真实样式预览独立处理，位图预览用 `painted_icon`，颜色仍从 tokens 取。
 3. **QSS 只许出现在 `styles/theme.py`**（由 tokens 生成）。业务代码里不许 `setStyleSheet`。
 4. **模块边界见 README 表格**。跨模块默认调用各模块 `__init__.py` 暴露的接口；README 明确列出的公开子模块也可直接导入，当前 `ui.motion` 是共享动效公开接口。
 5. 中文注释，英文标识符。Python 3.10+。
@@ -11,7 +11,7 @@
 ## Qt Quick (QML)
 
 - QML 统一放在根目录 `qml/`，通用控件放在 `qml/components/`。任何路径片段不得含 `translation`（便携包禁带离线包）。
-- 业务模块通过 `from qml import GeminiView` 加载页面。由 `qml/bridge.py` 把 `styles/tokens.py` 的明暗配色、间距、圆角和字号注入上下文 `g`，QML 禁止硬编码颜色。图标使用 `GeminiIcon`，动效用 `g.duration` 和 `Easing.OutCubic`，跟随 `ui.motion.motion_enabled()`。
+- 业务模块通过 `from qml import GeminiView` 加载页面。由 `qml/bridge.py` 把 `styles/tokens.py` 的明暗配色、间距、圆角和字号注入上下文 `g`，QML 禁止硬编码颜色。图标只使用 `GeminiIcon`（`image://icons/<mode>/<role>/<key>`，由 Qt Quick 换算物理尺寸），动效用 `g.duration` 和 `Easing.OutCubic`，跟随 `ui.motion.motion_enabled()`。
 - 使用 Qt Quick Controls Basic。禁止 WebEngine。新增 Qt 模块时同步检查 `tools/hooks/hook-PySide6.QtQml.py` 的打包白名单，两个入口共用同一份运行时。
 - 设置窗口仍继承 `BaseDialog`，QML 只暂存编辑值，保存和回滚由 `SettingsDialog` 负责。离屏回归运行 `tools/check_qml_settings.py`、`tools/check_settings_save.py` 和 `tools/render_check.py`。
 

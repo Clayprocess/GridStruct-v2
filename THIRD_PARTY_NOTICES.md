@@ -4,7 +4,7 @@ GridStruct-V2 自有代码使用 [MIT 许可证](LICENSE)。下列组件、图�
 
 ## 图标
 
-`assets/icons/` 中的 Lucide 图标使用 ISC 许可。上游清单列出的 Feather 衍生图标还保留 Cole Bemis 的 MIT 声明。项目自绘图标见该目录的 README。[Lucide 原文与 Feather 清单](licenses/Lucide.txt) · [上游](https://github.com/lucide-icons/lucide/blob/main/LICENSE)
+Google Material Symbols Rounded，Copyright 2026 Google LLC. All Rights Reserved. 采用 [Apache License 2.0](licenses/Apache-2.0.txt)。从固定轴字体提取 66 枚轮廓，翻转 Y 轴并转换为使用 currentColor 的静态 SVG。另有 GridStruct 专用长截图图形。[上游](https://github.com/google/material-design-icons) · [字体来源、摘要及修改说明](licenses/Material-Symbols.txt)
 
 ## 本地模型
 

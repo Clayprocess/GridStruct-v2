@@ -100,8 +100,8 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 | `qml/` | Qt Quick 主题桥、共享控件、划词卡与设置视图 | `GeminiView`，通过上下文 `g` 消费设计 tokens |
 | `settings/` | 设置窗口、便携 INI 和数据目录 | `SettingsDialog`、`get_settings`、`data_directory` |
 | `tray/` | 托盘入口和 Windows 全局热键 | `create_tray`、`GlobalHotkey` |
-| `styles/` | 设计 tokens 与主题 | `tokens`、`apply_theme`；视觉值只定义在 `styles/tokens.py`，QSS 只写在 `styles/theme.py` |
-| `ui/` | 通用图标、对话框与动效 | 两个入口在首次应用主题前调用 `install_theme_updates(app)`，窗口用 `subscribe_theme(slot)` 绑定 QObject 实例槽，立即同步并接收实际明暗模式（已初始化可传 `initial=False`）。图标与组件有 `workbench_icon`、`tinted_icon`、`painted_icon`、`paint_svg`、`BaseDialog`、`PreviewZoom`、`FloatingTools`、`ZoomBar`、`RecognitionModeBar`；公开子模块 `ui.motion` 提供共享动效，可直接导入。SVG 优先用 Lucide，允许遵循相同规格的自绘资源（见 `assets/icons/README.md`）与控件效果预览 |
+| `styles/` | 设计 tokens 与主题 | `tokens`、`apply_theme`、`icon_source`、`tint_svg`；视觉值只定义在 `styles/tokens.py`，QSS 只写在 `styles/theme.py` |
+| `ui/` | 通用图标、对话框与动效 | 两个入口在首次应用主题前调用 `install_theme_updates(app)`，窗口用 `subscribe_theme(slot)` 绑定 QObject 实例槽，立即同步并接收实际明暗模式（已初始化可传 `initial=False`）。图标与组件有 `workbench_icon`、`tinted_icon`、`painted_icon`、`paint_svg`、`BaseDialog`、`PreviewZoom`、`FloatingTools`、`ZoomBar`、`RecognitionModeBar`；公开子模块 `ui.motion` 提供共享动效，可直接导入。动作图标统一使用 [Google Material Symbols Rounded 离线 SVG](assets/icons/README.md)，QML 的 `GeminiIcon` 通过 `image://icons/<mode>/<role>/<key>` 复用 `icon_image` 物理像素渲染 |
 
 设置窗口和划词卡用 PySide6 Qt Quick 和 Qt Quick Controls Basic，其余窗口沿用 Qt Widgets。Widgets 通过动态属性选择按钮样式，业务模块不直接写 QSS。
 

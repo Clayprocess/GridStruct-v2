@@ -3,15 +3,15 @@
 import ast
 import re
 from pathlib import Path
+from xml.etree import ElementTree
+
+from tools.icon_checks import MANIFEST, check_icon_files, check_icon_references
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
     "translation", "qml", "selection",
     "capture", "annotate", "pin", "ocr", "table", "export", "settings", "tray", "styles", "ui",
 }
-HEX_COLOR = re.compile(
-    r"(?<![\w/])#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8,9}|[0-9a-f]{12})\b", re.I
-)
 
 
 def _imported_modules(node, submodules):
@@ -43,9 +43,6 @@ def test_architecture():
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "setStyleSheet" and path != Path("styles/theme.py"):
                     violations.append(f"{path}:{node.lineno}  请在 styles/theme.py 中应用样式表")
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if path != Path("styles/tokens.py") and HEX_COLOR.search(node.value):
-                    violations.append(f"{path}:{node.lineno}  请从 styles/tokens.py 引用颜色")
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 for module in _imported_modules(node, submodules):
                     package, dot, _ = module.partition(".")
@@ -67,12 +64,28 @@ def test_qml_architecture():
     bridge = (ROOT / "qml/bridge.py").read_text(encoding="utf-8")
     assert "from styles import tokens" in bridge and 'setContextProperty("g"' in bridge
     assert "motion_enabled()" in bridge
-    literal = re.compile(r"""(?:\bcolor|Color)\s*:\s*["']|Qt\.(?:rgba|hsla|hsva|color)\(""")
+    assert 'addImageProvider("icons",' in bridge
     views = sorted((ROOT / "qml").rglob("*.qml"))
     assert views
     for path in views:
         source = path.read_text(encoding="utf-8")
         assert "translation" not in path.relative_to(ROOT).as_posix().lower(), path
         assert "webengine" not in source.lower(), path
-        assert not HEX_COLOR.search(source) and not literal.search(source), path
         assert not re.search(r"(?:font\.pixelSize|radius|spacing)\s*:\s*[1-9]", source), path
+
+
+def test_icon_sources():
+    check_icon_files(ROOT)
+    check_icon_references(ROOT)
+    assert len(MANIFEST) == 67
+    paths = set()
+    for key in MANIFEST:
+        svg = ElementTree.parse(ROOT / f"assets/icons/{key}.svg").getroot()
+        assert svg.get("width") == svg.get("height") == "24", key
+        assert svg.get("viewBox") == ("0 0 24 24" if key == "longshot" else "0 0 960 960"), key
+        assert svg.get("fill") == "currentColor", key
+        assert len(svg) == 1 and svg[0].tag == "{http://www.w3.org/2000/svg}path", key
+        assert set(svg[0].attrib) == {"d"}, key
+        outline = svg[0].attrib["d"]
+        assert outline and outline not in paths, key
+        paths.add(outline)

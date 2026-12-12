@@ -1,15 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M12 4v16" />
-  <path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2" />
-  <path d="M9 20h6" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 960" width="24" height="24" fill="currentColor"><path d="M420 280H260Q235 280 217.5 262.5Q200 245 200 220Q200 195 217.5 177.5Q235 160 260 160H700Q725 160 742.5 177.5Q760 195 760 220Q760 245 742.5 262.5Q725 280 700 280H540V740Q540 765 522.5 782.5Q505 800 480 800Q455 800 437.5 782.5Q420 765 420 740Z"/></svg>

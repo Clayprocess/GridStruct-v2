@@ -366,6 +366,7 @@ def check_card(app, config):
             assert item("copy").isEnabled()
             click(card, item("copy"))
             assert app.clipboard().text() == expected
+            assert item("copy").property("glyph") == "check"
 
         assert app.clipboard().text() == "原有剪贴板内容"
         assert stream.calls[0][:3] == ("Invoice 100", "en", "zh")
@@ -373,6 +374,8 @@ def check_card(app, config):
         ctrl.trigger()
         QTest.qWait(30)
         assert card.isVisible() and len(stream.calls) == 1 and not stream.calls[0][3].is_set()
+        assert item("stop").property("glyph") == "stop"
+        assert item("copy").property("glyph") == "copy"
         copy("译")
         output = item("output")
         output.select(0, 1)

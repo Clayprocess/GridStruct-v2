@@ -1,0 +1,6 @@
+Material Symbols Rounded, Copyright 2026 Google LLC. All Rights Reserved.
+Apache License 2.0 (see Apache-2.0.txt). Source https://github.com/google/material-design-icons
+Google Fonts opsz=24 wght=400 FILL=0 GRAD=0. Outlines extracted, Y axis flipped and serialized as static SVG with currentColor. No font runtime.
+https://fonts.gstatic.com/s/materialsymbolsrounded/v392/syl0-zNym6YjUruM-QrEh7-nyTnjDwKNJ_190FjpZIvDmUSVOK7BDB_Qb9vUSzq3wzLK-P0J-V_Zs-QtQth3-jOcbTCVpeRL2w5rwZu2rIelXxI.ttf
+sha256 db22eb93b8c103c843542ab8bc38ae4dc796215344a0e973946ced51841739a3
+longshot.svg is a GridStruct-specific design.

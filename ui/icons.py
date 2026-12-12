@@ -1,39 +1,21 @@
-# Lucide 图标加载器（MIT）。
-# Lucide SVG 使用 stroke="currentColor"，tinted_icon() 会把 currentColor
-# 替换为目标色再渲染，保证图标颜色跟随主题。
+"""按主题与显示缩放渲染离线图标和应用标识。"""
 
+from functools import cache
 import os
 import sys
-from PySide6.QtGui import QIcon, QPixmap
+
 from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtGui import QPainter
 
-from styles import tokens as T
-
-ICON_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "icons")
-ICON_DIR = os.path.abspath(ICON_DIR)
+from styles import icon_source, tint_svg, tokens as T
 
 _cache: dict = {}
 
 
-def _load_svg(name: str) -> str:
-    path = os.path.join(ICON_DIR, f"{name}.svg")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"icon not found: {name} (assets/icons/{name}.svg)")
-    with open(path, encoding="utf-8") as f:
-        return f.read()
-
-
-def icon(name: str) -> QIcon:
-    """原样加载 SVG（Lucide 默认 currentColor，多为深色线条）。"""
-    key = ("raw", name)
-    if key not in _cache:
-        path = os.path.join(ICON_DIR, f"{name}.svg")
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"icon not found: {name}")
-        _cache[key] = QIcon(path)
-    return _cache[key]
+@cache
+def _svg_bytes(name: str, color: str) -> bytes:
+    return tint_svg(icon_source(name), color)
 
 
 # Windows 常见的显示缩放档位。每档按实际像素单独画一张：只给 1 倍图，
@@ -47,34 +29,48 @@ def painted_icon(size: QSize, draw, icon: QIcon | None = None,
     if icon is None:
         icon = QIcon()
     for scale in _SCALES:
-        pm = QPixmap(round(size.width() * scale), round(size.height() * scale))
-        pm.setDevicePixelRatio(scale)
+        pm = QPixmap(size * scale)
         pm.fill(Qt.transparent)
         with QPainter(pm) as p:
             p.setRenderHint(QPainter.Antialiasing)
+            p.scale(pm.width() / size.width(), pm.height() / size.height())
             draw(p, QRectF(0, 0, size.width(), size.height()))
+        pm.setDevicePixelRatio(scale)
         icon.addPixmap(pm, mode, state)
     return icon
 
 
 def paint_svg(painter: QPainter, name: str, color: str, rect: QRectF) -> None:
     """把图标按矢量直接画进 rect，不经过中间位图。"""
-    key = ("svg", name, color)
-    if key not in _cache:
-        svg = _load_svg(name).replace("currentColor", color)
-        _cache[key] = QSvgRenderer(bytearray(svg.encode("utf-8")))
-    _cache[key].render(painter, rect)
+    # QML provider 可能在其他线程绘制，只共用字节，不跨线程共享渲染器。
+    QSvgRenderer(_svg_bytes(name, color)).render(painter, rect)
+
+
+def icon_image(name: str, color: str, pixels: QSize) -> QImage:
+    """两端直接画到相同的物理像素画布，避免中间缩放改变轮廓边缘。"""
+    image = QImage(pixels, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    with QPainter(image) as painter:
+        paint_svg(painter, name, color, QRectF(image.rect()))
+    return image
 
 
 def tinted_icon(name: str, color: str, size: int = T.ICON_SIZE, icon: QIcon | None = None,
                 mode=QIcon.Normal, state=QIcon.Off) -> QIcon:
     """按 styles/tokens.py 提供的颜色渲染图标；传入 icon 时把这一态追加上去（不缓存）。"""
-    if icon is not None:
-        return painted_icon(QSize(size, size), lambda p, r: paint_svg(p, name, color, r), icon, mode, state)
     key = ("tinted", name, color, size)
-    if key not in _cache:
-        _cache[key] = painted_icon(QSize(size, size), lambda p, r: paint_svg(p, name, color, r))
-    return _cache[key]
+    if icon is None and key in _cache:
+        return _cache[key]
+    result = QIcon() if icon is None else icon
+    for scale in _SCALES:
+        # QSize 与 Qt Quick 共用 qRound，18 × 125% 取 23。
+        pixels = QSize(size, size) * scale
+        pm = QPixmap.fromImage(icon_image(name, color, pixels))
+        pm.setDevicePixelRatio(scale)
+        result.addPixmap(pm, mode, state)
+    if icon is None:
+        _cache[key] = result
+    return result
 
 
 def workbench_icon(name: str, mode: str) -> QIcon:
@@ -113,13 +109,13 @@ def _app_variant(size: int) -> str:
 
 def app_icon_pixmap(size: int, mode: str = "light", color: str | None = None) -> QPixmap:
     """点阵只用一种颜色，无底色无描边：默认取主题前景色（浅色主题黑、深色主题白）。"""
-    with open(os.path.join(APP_DIR, f"{_app_variant(size)}.svg"), encoding="utf-8") as f:
-        svg = f.read().replace("currentColor", color or T.THEMES[mode]["foreground"])
+    with open(os.path.join(APP_DIR, f"{_app_variant(size)}.svg"), "rb") as f:
+        svg = tint_svg(f.read(), color or T.THEMES[mode]["foreground"])
     pm = QPixmap(QSize(size, size))
     pm.fill(Qt.transparent)
     with QPainter(pm) as p:
         p.setRenderHint(QPainter.Antialiasing)
-        QSvgRenderer(bytearray(svg.encode("utf-8"))).render(p, QRectF(0, 0, size, size))
+        QSvgRenderer(svg).render(p, QRectF(0, 0, size, size))
     return pm
 
 

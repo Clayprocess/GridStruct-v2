@@ -38,7 +38,7 @@ TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
     (ADD_HORIZONTAL, "添加横线（也可 Shift+单击）", "table-rows-split", "H"),
     (ADD_VERTICAL, "添加竖线（也可 Ctrl+单击）", "table-columns-split", "V"),
-    (DELETE, "删除线（也可 Alt+单击）", "eraser", "D"),
+    (DELETE, "删除网格线（也可 Alt+单击）", "eraser", "D"),
 )
 STAGES = {
     "loading": "首次加载本地文字模型…",
@@ -181,7 +181,7 @@ class TableDialog(BaseDialog):
         # 从文字入口打开时，表格面板要到首次切换才创建。
         if self._table_pane is None:
             return
-        icon = workbench_icon("table-2", mode)
+        icon = workbench_icon("table", mode)
         for index in range(self._tabs.count()):
             self._tabs.setTabIcon(index, icon)
         for index in range(self._schemes.count()):
@@ -534,7 +534,7 @@ class TableDialog(BaseDialog):
             self._progress.setRange(0, len(self.pages))
             row.addWidget(self._progress)
             self._sync_page_progress()
-        self._export = self._label_button("导出", "download", self._export_file)
+        self._export = self._label_button("导出", "export", self._export_file)
         self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制当前整表及已接续表，保留合并 (Ctrl+Shift+C)")
         self._export.setProperty("class", "outline")
         self._copy_button.setProperty("class", "primary")
@@ -868,7 +868,7 @@ class TableDialog(BaseDialog):
         while self._tabs.count() > len(state.tables):
             self._tabs.removeTab(self._tabs.count() - 1)
         while self._tabs.count() < len(state.tables):
-            self._tabs.addTab(workbench_icon("table-2", self._mode), "")
+            self._tabs.addTab(workbench_icon("table", self._mode), "")
         for index, table in enumerate(state.tables):
             self._tabs.setTabText(index, region_label(index) + ("" if table.review is not None else " …"))
             self._tabs.setTabToolTip(index, "接在上一页最后一张表后面" if table.joined and index == 0 else "")
@@ -964,11 +964,11 @@ class TableDialog(BaseDialog):
         table = self._current
         self._schemes.clear()
         for candidate in (table.suggestion.selected, *table.suggestion.alternatives):
-            self._schemes.addItem(workbench_icon("table-2", self._mode), STRATEGY_LABELS[candidate.strategy], candidate.grid)
+            self._schemes.addItem(workbench_icon("table", self._mode), STRATEGY_LABELS[candidate.strategy], candidate.grid)
         if table.suggestion.selected.strategy != "manual":
             grid = table.review.document.grid
             manual = GridSpec((0, grid.horizontal_lines[-1]), (0, grid.vertical_lines[-1]))
-            self._schemes.addItem(workbench_icon("table-2", self._mode), STRATEGY_LABELS["manual"], manual)
+            self._schemes.addItem(workbench_icon("table", self._mode), STRATEGY_LABELS["manual"], manual)
         if restored_grid is not None:
             table.scheme = next((i for i in range(self._schemes.count())
                                  if self._schemes.itemData(i) == restored_grid), 0)

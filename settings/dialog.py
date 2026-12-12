@@ -277,6 +277,7 @@ class SettingsDialog(BaseDialog):
             "message": error or message,
             "error": success is False or bool(error),
             "busy": busy,
+            "downloading": downloading,
             "percent": int(progress[1]) if progress else -1,
             "clearable": clearable,
             "download": "取消下载" if downloading else "继续下载" if resumable else "下载扩展包",

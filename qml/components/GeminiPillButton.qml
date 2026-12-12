@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 Button {
     id: button
     property bool primary: false
+    property string glyph
     implicitWidth: Math.max(g.buttonMin, label.implicitWidth + g.large * 2)
     implicitHeight: g.control
     padding: 0
@@ -13,6 +14,14 @@ Button {
     Keys.onEnterPressed: clicked()
     contentItem: GeminiText {
         id: label
+        leftPadding: button.glyph ? g.iconSize + g.small : 0
+        Loader {
+            active: !!button.glyph
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: (parent.width - label.implicitWidth) / 2
+            sourceComponent: GeminiIcon { name: button.glyph }
+        }
         horizontalAlignment: Text.AlignHCenter
         text: button.text
         color: button.primary ? g.white : g.text

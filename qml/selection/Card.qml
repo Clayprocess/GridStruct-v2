@@ -88,7 +88,7 @@ Rectangle {
         spacing: g.tiny
         IconButton {
             objectName: "stop"
-            glyph: "square"
+            glyph: "stop"
             text: "停止翻译"
             visible: root.running
             onClicked: root.stopRequested()
@@ -102,7 +102,7 @@ Rectangle {
         }
         IconButton {
             objectName: "close"
-            text: "关闭"
+            text: "关闭译文"
             glyph: "x"
             onClicked: root.dismissRequested()
         }

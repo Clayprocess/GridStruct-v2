@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import paint_svg, painted_icon, round_corners, subscribe_theme, tinted_icon
+from ui import painted_icon, round_corners, subscribe_theme, tinted_icon
 from ui.motion import SelectionPill, fade_in
 from .items import ArrowMarkItem, LineMarkItem, MarkStyle, SerialMarkItem, arrow_heads
 
@@ -81,8 +81,12 @@ def _two_state(draw, size=_ICON):
     return render
 
 
-def _lucide(name):
-    return _two_state(lambda p, c, r: paint_svg(p, name, c.name(), r))
+def _symbol(name):
+    def render():
+        theme = _theme()
+        icon = tinted_icon(name, theme["muted_foreground"], icon=QIcon())
+        return tinted_icon(name, theme["foreground"], icon=icon, state=QIcon.On)
+    return render
 
 
 def _fill_icon(mode):
@@ -372,12 +376,12 @@ class ToolOptions(QWidget):
             self._separator()
             self._font()
             self._spin("font_size", 6, 96, "字号", _font_size_glyph)
-            for key, tip, name in (("text_bold", "加粗", "bold"), ("text_italic", "斜体", "italic"),
-                                   ("text_underline", "下划线", "underline")):
-                self._flag(key, tip, _lucide(name))
-            self._segment("text_alignment", [("左对齐", "left", _lucide("text-align-start")),
-                                             ("居中", "center", _lucide("text-align-center")),
-                                             ("右对齐", "right", _lucide("text-align-end"))])
+            for key, tip, icon_name in (("text_bold", "加粗", "bold"), ("text_italic", "斜体", "italic"),
+                                        ("text_underline", "下划线", "underline")):
+                self._flag(key, tip, _symbol(icon_name))
+            self._segment("text_alignment", [("左对齐", "left", _symbol("text-align-start")),
+                                             ("居中", "center", _symbol("text-align-center")),
+                                             ("右对齐", "right", _symbol("text-align-end"))])
             self._toggle("text_background", "文字背景", _text_background_icon(), "background_color")
             self._toggle("text_outline", "文字描边", _text_outline_icon(), "outline_color")
         elif tool_id == "serial":
@@ -390,10 +394,10 @@ class ToolOptions(QWidget):
             self._serial_adjust()
             more += [("serial_auto_renumber", "删除后重新编号"), ("serial_global", "跨截图连续编号")]
         elif tool_id == "mosaic":
-            self._segment("mosaic_shape", [("画笔涂抹", "brush", _lucide("brush")),
-                                           ("矩形框选", "rect", _lucide("square-dashed"))])
+            self._segment("mosaic_shape", [("画笔涂抹", "brush", _symbol("brush")),
+                                           ("矩形框选", "rect", _symbol("square-dashed"))])
             self._separator()
-            self._segment("mosaic_mode", [("像素化", "pixel", _lucide("checkerboard")),
+            self._segment("mosaic_mode", [("像素化", "pixel", _symbol("checkerboard")),
                                           ("模糊", "blur", _blur_icon())])
             self._spin("mosaic_strength", 2, 40, "马赛克强度", _strength_glyph)
             size = self._spin("mosaic_size", 8, 120, "画笔大小", _size_glyph)
@@ -559,7 +563,7 @@ class ToolOptions(QWidget):
         # 同 PixPin：矩形和椭圆是同一个几何工具，形状在这里切换；只在画新图形时出现，选中已有图形时不改它的形状。
         frame, group, pill = self._segment_frame()
         for tip, shape, icon_name in (("矩形", "rect", "square"), ("椭圆", "ellipse", "circle")):
-            button = self._segment_button(frame, group, pill, tip, _lucide(icon_name))
+            button = self._segment_button(frame, group, pill, tip, _symbol(icon_name))
             button.setChecked(shape == tool_id)
             button.clicked.connect(lambda _=False, s=shape: self._canvas.set_tool_by_id(s))
 

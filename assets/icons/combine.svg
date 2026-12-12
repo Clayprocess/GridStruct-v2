@@ -1,18 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M14 3a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1" />
-  <path d="M19 3a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1" />
-  <path d="m7 15 3 3" />
-  <path d="m7 21 3-3H5a2 2 0 0 1-2-2v-2" />
-  <rect x="14" y="14" width="7" height="7" rx="1" />
-  <rect x="3" y="3" width="7" height="7" rx="1" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 960" width="24" height="24" fill="currentColor"><path d="M480 616 284 812Q273 823 256.5 823.5Q240 824 228 812Q217 801 217 784Q217 767 228 756L393 590Q416 567 428 538Q440 509 440 477V273L404 309Q393 320 376.5 320Q360 320 348 308Q337 297 337 280Q337 263 348 252L452 148Q464 136 480 136Q496 136 508 148L612 252Q623 263 623.5 279.5Q624 296 612 308Q601 319 584 319Q567 319 556 308L520 273V477Q520 509 532 538Q544 567 567 590L732 756Q743 767 743.5 783.5Q744 800 732 812Q721 823 704 823Q687 823 676 812Z"/></svg>

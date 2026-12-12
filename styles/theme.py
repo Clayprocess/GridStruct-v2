@@ -2,6 +2,7 @@
 # 用法：apply_theme(app, "light" | "dark" | "system")
 # 业务代码不许手写 setStyleSheet，一律走这里。
 
+import hashlib
 import tempfile
 from pathlib import Path
 
@@ -9,20 +10,19 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 from . import tokens as T
+from .resources import icon_source, tint_svg
 
-_ICON_DIR = Path(__file__).resolve().parents[1] / "assets" / "icons"
-# QSS 的 image: url() 只认文件，Lucide 的 currentColor 又不被 Qt SVG 支持，
-# 所以按主题色写出染色副本供样式表引用。
+# QSS 的 image: url() 只认文件，源图更新时必须换 URL，避免沿用上一版本的缓存。
 _TINTED_DIR = Path(tempfile.gettempdir()) / "gridstruct-v2-icons"
 
 
-def _icon_url(name: str, color: str, stroke: int = 2) -> str:
-    path = _TINTED_DIR / f"{name}-{color.lstrip('#')}-{stroke}.svg"
+def _icon_url(name: str, color: str) -> str:
+    source = icon_source(name)
+    digest = hashlib.sha256(source).hexdigest()
+    path = _TINTED_DIR / f"{name}-{digest}-{color.lstrip('#')}.svg"
     if not path.exists():
-        svg = (_ICON_DIR / f"{name}.svg").read_text(encoding="utf-8")
-        svg = svg.replace("currentColor", color).replace('stroke-width="2"', f'stroke-width="{stroke}"')
         _TINTED_DIR.mkdir(exist_ok=True)
-        path.write_text(svg, encoding="utf-8")
+        path.write_bytes(tint_svg(source, color))
     # QSS url() 要正斜杠，Windows 路径需转换。
     return path.as_posix()
 
@@ -246,7 +246,7 @@ QCheckBox::indicator:hover {{
 QCheckBox::indicator:checked {{
     background: {t['primary']};
     border-color: {t['primary']};
-    image: url({_icon_url("check", t["primary_foreground"], stroke=3)});
+    image: url({_icon_url("check", t["primary_foreground"])});
 }}
 QCheckBox::indicator:focus, QCheckBox::indicator:checked:focus {{
     width: 14px; height: 14px;
