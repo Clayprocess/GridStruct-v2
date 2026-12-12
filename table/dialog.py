@@ -13,7 +13,7 @@ from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QPointF, QSignalB
 from PySide6.QtGui import QColor, QIcon, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
-    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSplitter, QStackedWidget, QStyledItemDelegate,
+    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QStyledItemDelegate,
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -225,7 +225,10 @@ class TableDialog(BaseDialog):
         self._area.setMinimumWidth(T.WORKBENCH_SOURCE_MIN)
         self._result_view.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
         self._splitter.setSizes([720, 880])
-        layout.addWidget(self._splitter, 1)
+        self._table_body = QHBoxLayout()
+        self._table_body.setSpacing(T.SPACE_2)
+        self._table_body.addWidget(self._splitter, 2)
+        layout.addLayout(self._table_body, 1)
         layout.addLayout(self._build_footer())
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), (QKeySequence.Redo, self._redo),
@@ -569,7 +572,22 @@ class TableDialog(BaseDialog):
         # 合并格只翻译锚点，复制时仍需保留右侧和下方被覆盖的空格。
         bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
         right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
-        TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right)).show()
+        panel = TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right))
+        panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self._table_body.addWidget(panel, 1)
+        self._place_translation()
+        panel.show()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._table_pane is not None:
+            self._place_translation()
+
+    def _place_translation(self):
+        narrow = self.width() < T.TRANSLATION_TABLE_MIN
+        self._table_body.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
+        for panel in self._table_pane.findChildren(TranslationPreview):
+            panel.setMaximumHeight(T.TRANSLATION_TABLE_HEIGHT if narrow else self.height())
 
     def _preview_amounts(self):
         TranslationPreview.dismiss(self._table_pane)

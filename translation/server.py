@@ -174,7 +174,7 @@ class Server:
                         if event.get("stop_type") == "eos" and event.get("truncated") is False:
                             return
                         break
-        raise TranslationError("译文截断或未完整生成，已禁止复制。")
+        raise TranslationError("译文截断或未完整生成，请重试。")
 
     def stopped(self):
         # 禁用 slots，仅读取无原文的聚合计数。无法确认停止就回收实例。

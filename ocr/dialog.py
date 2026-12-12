@@ -4,13 +4,14 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, S
 from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
-    QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QSizePolicy, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 from styles import tokens as T
 from ui import (
     FloatingTools, PreviewZoom, TranslationPreview, ZoomBar, paint_svg, show_toast,
     subscribe_theme, tinted_icon, workbench_icon,
 )
+from ui.motion import animation
 from .editor import OCRTextEdit
 from .layer import add_text_layer
 from .layout import LAYOUTS
@@ -139,7 +140,10 @@ class OCRReviewPane(QWidget):
         self.splitter.addWidget(self._preview)
         self.splitter.addWidget(self._text)
         self.splitter.setSizes([450, 550])
-        layout.addWidget(self.splitter, 1)
+        self._body = QHBoxLayout()
+        self._body.setSpacing(T.SPACE_2)
+        self._body.addWidget(self.splitter, 2)
+        layout.addLayout(self._body, 1)
 
         self._tools = FloatingTools(self._text)
         self._pending = QLabel()
@@ -302,7 +306,18 @@ class OCRReviewPane(QWidget):
     def _translate_text(self):
         item = self._preview.scene().focusItem()
         selected = item.textCursor().selectedText().replace("\u2029", "\n") if isinstance(item, QGraphicsTextItem) else ""
-        TranslationPreview.from_editor(self, self._text, selected)
+        panel = TranslationPreview.from_editor(self, self._text, selected)
+        # 小窗口先让原图缩窄，正文仍保留工具条和可编辑区。
+        minimum = self._preview.minimumWidth()
+        self._preview.setMinimumWidth(T.TRANSLATION_SOURCE_MIN)
+        panel.dismissed.connect(lambda: self._preview.setMinimumWidth(minimum))
+        panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self._body.addWidget(panel, 1)
+        expand = animation(panel, b"maximumWidth")
+        expand.setStartValue(0)
+        expand.setEndValue(T.TRANSLATION_WIDTH)
+        expand.start()
+        panel.show()
 
     def _copy_all(self):
         text = self._document.text()

@@ -1,4 +1,4 @@
-"""同步工作线程接口。增量仅供预览，只有正常返回值可复制。"""
+"""同步工作线程接口。只向客户端发送可展示的增量。"""
 
 from contextlib import ExitStack
 from http.client import HTTPException
@@ -7,7 +7,6 @@ from threading import Condition, Event, Thread, current_thread
 from time import monotonic
 
 from . import package
-from .integrity import integrity_warning
 from .package import TranslationCancelled, TranslationError
 from .server import Server
 
@@ -160,23 +159,33 @@ class TranslationService:
             request.stage = "首字"
             request.progress_deadline = monotonic() + self.first_timeout
             generating = True
+            sent = 0
             result = ""
             for delta in self._server.stream(prompt, request):
                 request.check()
                 result += delta
                 if re.search(r"</?think\b", result, re.I):
-                    raise TranslationError("译文包含思考块，已禁止复制。")
+                    raise TranslationError("模型返回了思考块，翻译已停止。")
                 request.stage = "生成停滞"
                 request.progress_deadline = monotonic() + self.stall_timeout
                 if on_delta:
-                    on_delta(delta)
+                    # 标签可能按字符拆包。留住末尾尚未判明的前缀，普通小于号在下一包补发。
+                    end = len(result)
+                    start = result.rfind("<", sent)
+                    if start >= 0:
+                        suffix = result[start:].lower()
+                        if "<think>".startswith(suffix) or "</think>".startswith(suffix):
+                            end = start
+                    if end > sent:
+                        on_delta(result[sent:end])
+                        sent = end
             generating = False
             request.check()
+            if on_delta and sent < len(result):
+                on_delta(result[sent:])
             result = result.strip()
             if not result:
                 raise TranslationError("模型未生成译文。")
-            if warning := integrity_warning(text, result):
-                raise TranslationError(warning)
             request.check()
             return result
         except (OSError, HTTPException, ValueError) as exc:

@@ -400,6 +400,11 @@ QToolTip {{
    （WA_TranslucentBackground 下 QSS 不绘制自身背景），颜色取自 tokens */
 /* 卡片里的行容器都不能自己铺底：普通 QWidget 会按上面的全局规则画方形底色，
    四个直角从圆角卡片里露出来，看着就是圆角发毛、不平滑。 */
+QFrame#TranslationPreview {{
+    background: {t['popover']};
+    border: 1px solid {t['border']};
+    border-radius: {T.RADIUS_LG}px;
+}}
 QWidget#FloatPanelRow, QWidget#FloatPanelBar, QWidget#FloatPanelCard {{
     background: transparent;
 }}

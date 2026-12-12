@@ -14,8 +14,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
-from PySide6.QtGui import QTextCursor
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt, QTimer
+from PySide6.QtGui import QContextMenuEvent, QKeySequence, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange
 
@@ -24,9 +24,9 @@ import translation as tr
 from settings import SettingsDialog, get_settings
 from styles import apply_theme
 from tools import check_ocr_capture_card as capture
-from tools.check_recognition_workbench import ready_dialog, flush, close
+from tools.check_recognition_workbench import analyzed, ready_dialog, flush, close
 from tools.check_translation_package import OfflineInstall
-from tools.check_translation_service import BLOCKED, COPYABLE, SKIPPED, TRANSLATABLE
+from tools.check_translation_service import WARNINGS, COPYABLE, SKIPPED, TRANSLATABLE
 from ui import MessageDialog, TranslationPreview
 
 OUTPUT = ROOT / ".scratch" / "translation"
@@ -87,8 +87,7 @@ class Stream:
             on_delta("迟到")
             return "迟到"
         if self.result == "host-error":
-            on_delta("100")
-            raise tr.TranslationError(tr.integrity_warning(text, "译文100"))
+            raise tr.TranslationError("连接中断")
         return self.result
 
 
@@ -96,14 +95,49 @@ def preview(owner, button):
     client.advance.clear()
     button.click()
     flush(app)
-    return next(p for p in owner.findChildren(TranslationPreview) if p.isVisible())
+    panel = next(p for p in owner.findChildren(TranslationPreview) if p.isVisible())
+    assert not panel.isWindow() and panel.window() in (owner.window(), getattr(owner, "_toolbar", None))
+    assert app.activeModalWidget() is None
+    return panel
+
+
+def copied(panel, text):
+    assert panel.copy.isEnabled()
+    panel.copy.click()
+    assert app.clipboard().text() == text
+    app.clipboard().setText("原剪贴板")
+
+
+def copy_selection(widget, expected):
+    widget.setFocus()
+    QTest.keySequence(widget, QKeySequence(QKeySequence.Copy))
+    assert app.clipboard().text() == expected, app.clipboard().text()
+    app.clipboard().setText("原剪贴板")
+
+
+def copy_menu(table, expected):
+    point = table.visualItemRect(table.currentItem()).center()
+    event = QContextMenuEvent(QContextMenuEvent.Mouse, point, table.viewport().mapToGlobal(point))
+    app.sendEvent(table.viewport(), event)
+    menu = app.activePopupWidget()
+    action, = menu.actions()
+    assert action.isEnabled()
+    action.trigger()
+    menu.close()
+    assert app.clipboard().text() == expected
+    app.clipboard().setText("原剪贴板")
 
 
 def streaming(panel):
     wait(app, lambda: panel.output.toPlainText() == "译", "未显示首字")
+    assert panel.output.isReadOnly() and "未完成" in panel.status.text()
+    copied(panel, "译")
+    select(panel.output, 1)
     client.advance.set()
     wait(app, lambda: panel.output.toPlainText() == "译文", "未显示增量")
-    assert not panel.copy.isEnabled()
+    assert panel.output.textCursor().selectedText() == "译"
+    copy_selection(panel.output, "译")
+    copied(panel, "译文")
     return client.calls[-1][-1]
 
 
@@ -124,20 +158,26 @@ def check_text():
     original = pane._document.text(), editor.document().availableUndoSteps()
     panel = preview(pane, pane._translate)
     stopped = streaming(panel)
+    themes(dialog, "workbench-text")
+    assert panel.x() >= pane.splitter.geometry().right()
     assert client.calls[-1][:3] == ("hello", "en", "zh")
     panel.direction.setCurrentIndex(2)
     assert stopped.is_set()
     wait(app, lambda: client.calls[-1][1:3] == ("zh", "en"), "未按手选方向重启")
     stop = client.calls[-1][-1]
+    wait(app, lambda: panel.output.toPlainText() == "译文", "切换后未生成")
     panel.cancel.click()
     assert stop.is_set()
     QTest.qWait(120)
-    assert not panel.copy.isEnabled() and "迟到" not in panel.output.toPlainText()
-    QTest.keyClick(panel, Qt.Key_Escape)
+    copied(panel, "译文")
+    assert "未完成" in panel.status.text()
+    panel.output.setFocus()
+    QTest.keyClick(panel.output, Qt.Key_Escape)
     assert dialog.isVisible() and not panel.isVisible()
     assert (pane._document.text(), editor.document().availableUndoSteps()) == original
     assert editor.textCursor().selectedText() == "hello"
-    for interrupt in (lambda: dialog.show_page(1), lambda: dialog.set_mode("table"), dialog.close):
+    for interrupt in (lambda: editor.insertPlainText("改"), lambda: dialog.show_page(1),
+                      lambda: dialog.set_mode("table"), dialog.close):
         dialog.show_page(0)
         dialog.set_mode("text")
         panel = preview(pane, pane._translate)
@@ -156,11 +196,13 @@ def check_manual_direction():
     panel = preview(pane, pane._translate)
     wait(app, panel.error.isVisible, "无方向未提示")
     assert "手动选择" in panel.error.text() and not panel.copy.isEnabled()
+    panel.copy.click()
+    assert app.clipboard().text() == "原剪贴板"
     client.result = "123"
     client.finish.set()
     client.advance.set()
     panel.direction.setCurrentIndex(1)
-    wait(app, panel.copy.isEnabled, "手选方向未完成")
+    wait(app, lambda: panel.task is None, "手选方向未完成")
     assert client.calls[-1][:3] == ("123", "en", "zh")
     assert app.clipboard().text() == "原剪贴板"
     panel.copy.click()
@@ -178,7 +220,25 @@ def check_capture():
     select(bar.ocr_editor, 7)
     panel = preview(window, bar._translate)
     stop = streaming(panel)
-    themes(panel, "text")
+    themes(bar, "capture-inline")
+    assert bar._ocr_feedback.isAncestorOf(panel) and panel.y() > bar.ocr_editor.y()
+    bounds = bar.screen().availableGeometry()
+    for point in (bounds.center(), bounds.bottomRight(), bounds.topLeft()):
+        bar.set_manual_position(point)
+        bar.set_position_near(window.geometry())
+        flush(app)
+        assert bounds.contains(bar.frameGeometry()), (point, bar.frameGeometry(), bounds)
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
+        compact = QRect(0, 0, 900, 480)
+        screen.return_value.availableGeometry.return_value = compact
+        window.select_tool("rect")
+        bar.set_position_near(window.geometry())
+        flush(app)
+        assert compact.contains(bar.geometry()) and panel.output.viewport().height() > 0
+    QTest.keyClick(panel.output, Qt.Key_Escape)
+    assert window.isVisible() and stop.is_set() and not panel.isVisible()
+    panel = preview(window, bar._translate)
+    stop = streaming(panel)
     assert client.calls[-1][0] == "Invoice"
     assert window._render().toImage() == pixels and doc.text() == original
     assert app.clipboard().text() == "原剪贴板" and window._canvas._undo.isClean()
@@ -186,6 +246,13 @@ def check_capture():
         window._on_action("ocr")
         assert stop.is_set() and not panel.isVisible()
     window.close()
+    flush(app)
+    window, doc = capture.open_window(app, capture.sample())
+    panel = preview(window, window._toolbar._translate)
+    stop = streaming(panel)
+    assert client.calls[-1][0] == doc.text()
+    window.close()
+    assert stop.is_set()
     flush(app)
 
 
@@ -198,7 +265,7 @@ def themes(widget, name):
         image = widget.grab().toImage()
         assert image.save(str(OUTPUT / f"{theme}-{name}.png"))
         images.append(image)
-    assert images[0].pixelColor(2, 2) != images[1].pixelColor(2, 2)
+    assert images[0].pixelColor(24, 24) != images[1].pixelColor(24, 24)
 
 
 def open_settings(panel):
@@ -298,7 +365,8 @@ def check_failed_reimport(path):
         error = settings._package_result.text()
         settings.reject()
         flush(app)
-        assert tr.is_installed() and error and panel.error.text() == error and not panel.copy.isEnabled()
+        assert tr.is_installed() and error and panel.error.text() == error
+        copied(panel, "译文")
         assert panel.retry.isVisible() and panel.retry.isEnabled()
         panel.retry.click()
         wait(app, panel.copy.isEnabled, "旧包重试失败")
@@ -366,7 +434,7 @@ def check_package(base):
     with patch("translation.package._hash", side_effect=AssertionError("提前哈希")):
         panel = preview(pane, pane._translate)
         assert not panel.copy.isEnabled() and "未安装" in panel.status.text()
-        assert panel.screen().availableGeometry().contains(panel.frameGeometry())
+        assert pane.rect().contains(panel.geometry())
         assert panel.settings.isVisible() and not (base / "translation").exists()
         settings = open_settings(panel)
         assert not settings._autostart.isEnabled()
@@ -466,33 +534,38 @@ def check_windows_release(root):
     print("PASS 未连接客户端通过 Windows 管道释放共享模型")
 
 
-def check_copy_gate():
+def check_copy_reference():
     dialog = ready_dialog(app)
     dialog.set_mode("text")
     pane = dialog.text_pane
     client.finish.set()
-    for source, result in BLOCKED + COPYABLE:
-        safe = (source, result) in COPYABLE
+    for source, result in WARNINGS + COPYABLE:
         pane._text.selectAll()
         pane._text.insertPlainText(source)
         client.result = result
         panel = preview(pane, pane._translate)
+        if source == "$12.00":
+            wait(app, panel.error.isVisible, "需手选方向")
+            panel.direction.setCurrentIndex(1)
         client.advance.set()
         wait(app, lambda: panel.task is None, source)
-        assert panel.copy.isEnabled() == safe and panel.output.toPlainText() == result, (source, result)
-        if safe:
-            panel.copy.click()
-            assert app.clipboard().text() == result
-            app.clipboard().setText("原剪贴板")
-        else:
-            assert "禁止复制" in panel.error.text()
-            panel.copy.click()
-            assert app.clipboard().text() == "原剪贴板"
+        assert not panel.error.isVisible() and panel.output.toPlainText() == result, (source, result)
+        assert ("可对照原文" in panel.status.text()) == ((source, result) in WARNINGS)
+        assert panel.status.property("class") == "muted"
+        panel.output.selectAll()
+        copy_selection(panel.output, result)
+        copied(panel, result)
         panel.close()
+    client.result = "host-error"
+    panel = preview(pane, pane._translate)
+    client.advance.set()
+    wait(app, panel.error.isVisible, "断流未提示")
+    assert "未完成" in panel.error.text()
+    copied(panel, "译文")
     close(app, dialog)
     client.result = "译文"
     client.finish.clear()
-    print("PASS 编号、金额符号、币种禁止复制，单位与范围保留")
+    print("PASS 编号、金额符号、币种差异轻提示，选中与整段复制、断流保留")
 
 
 def check_cell_editor():
@@ -540,11 +613,26 @@ def check_table_snapshot():
         before = len(client.calls)
         panel = preview(dialog, dialog._translate)
         client.advance.set()
-        wait(app, panel.copy.isEnabled, normal)
+        wait(app, lambda: panel.task is None, normal)
         assert [call[0] for call in client.calls[before:]] == [normal]
         for i, value in enumerate(skipped):
             assert panel.output.item(i, 2).text() == value and "跳过" in panel.output.item(i, 3).text()
         panel.close()
+
+    for column in range(2):
+        table.item(0, column).setText("Item name")
+    table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 1), True)
+    client.result = '数量 "10"\t件'
+    panel = preview(dialog, dialog._translate)
+    client.advance.set()
+    wait(app, lambda: panel.task is None, "两格差异未汇总")
+    assert "2 格可对照原文" in panel.status.text()
+    copied(panel, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n')
+    panel.output.selectAll()
+    copy_selection(panel.output, '"数量 ""10""\t件"\r\n"数量 ""10""\t件"\r\n')
+    panel.collapse.click()
+    assert not panel.isVisible()
+    client.result = "译文"
 
     grid = replace(dialog._review.document.grid, merges=(CellMerge(0, 0, 2, 2),))
     dialog._grid_changed(grid, True)
@@ -556,7 +644,7 @@ def check_table_snapshot():
         before = len(client.calls)
         panel = preview(dialog, dialog._translate)
         client.advance.set()
-        wait(app, panel.copy.isEnabled, "合并单元格")
+        wait(app, lambda: panel.task is None, "合并单元格")
         assert len(client.calls) == before + 1 and panel.output.rowCount() == 1
         panel.copy.click()
         assert app.clipboard().text().splitlines() == ["译文\t", "\t"]
@@ -568,8 +656,21 @@ def check_table_snapshot():
             dialog._tool_buttons[ADD_HORIZONTAL].click()
             assert dialog._canvas.tool == ADD_HORIZONTAL
         assert not panel.isVisible()
-    close(app, dialog)
     client.finish.clear()
+    close(app, dialog)
+    dialog = ready_dialog(app)
+    table = dialog._table
+    page = dialog.pages[0]
+    tokens, tables = analyzed(page.image, page.results)
+    dialog.apply_analysis(tokens, tables * 2)
+    table.item(0, 0).setText("Item name")
+    table.clearSelection()
+    panel = preview(dialog, dialog._translate)
+    wait(app, panel.copy.isEnabled, "切表前未开始")
+    stop = client.calls[-1][-1]
+    dialog._tabs.setCurrentIndex(1)
+    assert stop.is_set() and not panel.isVisible()
+    close(app, dialog)
     print("PASS 全中文日期、大写金额、全角公式原样跳过，合并格尺寸及绘图前收起预览")
 
 
@@ -597,9 +698,10 @@ def check_table(base):
     wait(app, lambda: panel.output.item(0, 2).text() == "译", "表格未显示首字")
     client.advance.set()
     wait(app, lambda: panel.output.item(0, 2).text() == "译文", "表格未显示增量")
-    assert "1/4" in panel.status.text()
+    assert "1/4" in panel.status.text() and "未完成" in panel.status.text()
+    copied(panel, "译文\t\r\n\t\r\n")
     client.finish.set()
-    wait(app, panel.copy.isEnabled, "未完成表格")
+    wait(app, lambda: panel.task is None, "未完成表格")
     assert len(client.calls) == before + 1
     assert all("跳过" in panel.output.item(i, 3).text() for i in (1, 2, 3))
     assert snapshot() == original and app.clipboard().text() == "原剪贴板"
@@ -608,23 +710,36 @@ def check_table(base):
     app.clipboard().setText("原剪贴板")
     client.result = "金额 100"
     panel.retry.click()
-    wait(app, panel.error.isVisible, "金额风险未提示")
-    assert "金额" in panel.error.text() and not panel.copy.isEnabled()
-    assert "禁止复制" in panel.output.item(0, 3).text()
+    wait(app, lambda: panel.task is None, "未完成核对")
+    assert not panel.error.isVisible() and "1 格可对照原文" in panel.status.text()
+    assert "可对照" in panel.output.item(0, 3).text()
     panel.output.setCurrentCell(0, 2)
-    QTest.keyClick(panel.output, Qt.Key_C, Qt.ControlModifier)
-    themes(panel, "table")
-    assert not panel.copy.isEnabled() and app.clipboard().text() == "原剪贴板"
+    copy_selection(panel.output, "金额 100")
+    copy_menu(panel.output, "金额 100")
+    themes(dialog, "workbench-table")
+    assert panel.x() > dialog._splitter.x() + dialog._splitter.width() - 1
+    dialog.resize(860, 700)
+    flush(app)
+    assert panel.y() >= dialog._splitter.geometry().bottom()
+    themes(dialog, "table-narrow")
+    copied(panel, "金额 100\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
     assert snapshot() == original
     client.result = "host-error"
     panel.retry.click()
-    wait(app, panel.error.isVisible, "host 风险未标出")
-    assert not panel.copy.isEnabled() and "禁止复制" in panel.output.item(0, 3).text()
-    panel.close()
+    wait(app, panel.error.isVisible, "断流未标出")
+    assert "未完成" in panel.error.text()
+    copied(panel, "译文\t\r\n\t\r\n")
+    QTest.keyClick(panel.output, Qt.Key_Escape)
+    assert not panel.isVisible() and dialog.isVisible()
     client.result = "译文"
     client.finish.clear()
+    table.clearSelection()
+    panel = preview(dialog, dialog._translate)
+    wait(app, panel.copy.isEnabled, "金额预览前未开始")
+    stop = client.calls[-1][-1]
     table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 1, 1), True)
     dialog._preview_amounts()
+    assert stop.is_set() and not panel.isVisible()
     assert dialog._amount_preview and not dialog._translate.isVisible()
     dialog._cancel_amounts()
     assert snapshot() == original
@@ -645,7 +760,7 @@ def check_table(base):
             QTest.keyClick(table.focusWidget(), Qt.Key_Escape)
             assert dialog._translate.isEnabled()
     close(app, dialog)
-    print("PASS 跳过、TSV、风险拦截、原表导出、切页、模式、编辑及关窗")
+    print("PASS 跳过、TSV、差异提醒、原表导出、切页、模式、编辑及关窗")
 
 
 def main():
@@ -669,7 +784,7 @@ def main():
             shutdown.reset_mock()
             stack.enter_context(patch.object(tr.TranslationClient, "translate", side_effect=client.translate))
             stack.enter_context(patch("translation.is_installed", return_value=True))
-            check_copy_gate()
+            check_copy_reference()
             check_cell_editor()
             check_table_snapshot()
             check_table(base)

@@ -239,9 +239,10 @@ class AnnotationWindow(QWidget):
                     self, "重新识别", "重新识别会替换当前结果，改过的文字将丢失。",
                     confirm_text="重新识别", destructive=True):
                 return
+            TranslationPreview.dismiss(self)
             self._ocr.start(self._render())
         elif action == "ocr_translate":
-            TranslationPreview.from_editor(self, self._toolbar.ocr_editor, self._ocr_selected_text)
+            self._toolbar.show_translation(self._ocr_selected_text)
         elif action == "ocr_results":
             self._open_ocr_results()
         elif action == "ocr_copy":
@@ -320,6 +321,10 @@ class AnnotationWindow(QWidget):
             self._toolbar.ocr_editor.next_pending()
             event.accept()
             return True
+        if obj.window() is self._toolbar and any(
+                obj is panel or panel.isAncestorOf(obj) for panel in self._toolbar.findChildren(TranslationPreview)):
+            # 译文区的复制归只读控件，不能走复制截图并结束的出口。
+            return False
         if obj is self._toolbar.ocr_editor:
             # 在识别全文里打字：Enter 换行，字母、Shift+数字、Ctrl+Z、Ctrl+C 都归编辑框，不切工具、不撤销标注。
             return False

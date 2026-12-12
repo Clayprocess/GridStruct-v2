@@ -1,6 +1,7 @@
 """只读快照规则。数字一致不代表否定、术语和语义正确。"""
 
 from calendar import monthrange
+from dataclasses import dataclass
 import re
 import unicodedata
 
@@ -103,5 +104,15 @@ def _fields(text):
 
 def integrity_warning(source, result):
     if _fields(source) != _fields(result):
-        return "金额、符号、日期或编号与原文不一致，请逐项核对，已禁止复制。"
+        return "数字、符号、日期或编号可能有变化，可对照原文"
     return ""
+
+
+@dataclass(frozen=True)
+class TranslationResult:
+    text: str
+    warning: str = ""
+
+
+def check_result(source: str, text: str) -> TranslationResult:
+    return TranslationResult(text, integrity_warning(source, text))
