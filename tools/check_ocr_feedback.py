@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 
 from annotate import AnnotationWindow
 from pin import PinWindow
-from ocr import OCRResult
+from ocr import OCRResult, OCRState
 from styles import apply_theme, tokens as T
 
 
@@ -30,11 +30,6 @@ def _check_tool_focus(app, service):
     pixmap.fill(T.LIGHT["background"])
     capture = DesktopCapture([ScreenFrame(screen, screen.geometry(), pixmap, QPoint())])
     flow = ScreenshotFlow(app, "light")
-    with patch("capture.flow.capture_virtual_desktop", return_value=capture):
-        flow.start()
-    flow._win._sel = QRect(120, 120, 640, 240)
-    flow._win.confirm()
-    owner = flow._ann
     blocker = QWidget()
     blocker.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint)
     blocker.setWindowTitle("GridStruct 外部前台窗口")
@@ -45,28 +40,33 @@ def _check_tool_focus(app, service):
             if elapsed:
                 QTest.qWait(10)
             hwnd = foreground()
-            assert hwnd in expected, f"{stage}：前台为 {hwnd}，预期 {expected}"
+            assert hwnd == expected, f"{stage}：前台为 {hwnd}，预期 {expected}"
 
     try:
+        with patch("capture.flow.capture_virtual_desktop", return_value=capture):
+            flow.start()
+        flow._win._sel = QRect(120, 120, 640, 240)
+        flow._win.confirm()
+        owner = flow._ann
         QTest.qWait(160)
         assert owner.windowType() == Qt.Tool, "验收必须保留正式 Tool 类型"
         assert foreground() == int(owner.winId()), "进入标注后前台不是标注窗口"
         assert flow._win._frozen, "进入标注后遮罩未冻结"
-        session = (int(owner.winId()), int(owner._toolbar.winId()))
+        owner_hwnd = int(owner.winId())
         controller = owner._ocr
         for index in range(14):
             external = index >= 12
             stage = f"第 {index + 1} 轮 OCR" + ("取消" if index % 2 else "完成")
             controller.start(owner._canvas.render_to_pixmap())
-            check_foreground(session, 30, stage + "前")
-            expected = session
+            check_foreground(owner_hwnd, 30, stage + "前")
+            expected = owner_hwnd
             if external:
                 blocker.show()
                 blocker.raise_()
                 blocker.activateWindow()
                 QTest.qWait(40)
-                expected = (int(blocker.winId()),)
-                assert foreground() in expected, "未能激活外部窗口"
+                expected = int(blocker.winId())
+                assert foreground() == expected, "未能激活外部窗口"
             assert controller.running, f"{stage}：任务未运行"
             if index % 2:
                 controller.cancel()
@@ -75,6 +75,11 @@ def _check_tool_focus(app, service):
                 service.finished.emit(controller._request, results, "")
             check_foreground(expected, 80, stage + "后")
             assert not controller.running and flow._win._frozen, f"{stage}：任务未结束或遮罩已解冻"
+            if index % 2:
+                assert controller.state is OCRState.CANCELLED, f"{stage}：终态为 {controller.state}"
+            else:
+                assert controller.state is OCRState.COMPLETED, f"{stage}：终态为 {controller.state}"
+                assert controller.document, f"{stage}：缺少识别结果"
             if external:
                 blocker.close()
                 owner.raise_()
@@ -118,19 +123,24 @@ def main():
             layout.addWidget(QLabel("从可见按钮启动，核对正式 Tool 窗口的真实前台 HWND。"))
             button = QPushButton("运行焦点验收")
             layout.addWidget(button)
+            result = 1
+
             def run_focus_check():
+                nonlocal result
                 button.setEnabled(False)
                 try:
                     _check_tool_focus(app, service)
                 except Exception as error:
                     print(f"FAIL native focus: {error}", flush=True)
-                    app.exit(1)
                 else:
-                    app.exit(0)
+                    result = 0
+                app.quit()
+
             button.clicked.connect(run_focus_check)
             anchor.show()
             QTimer.singleShot(200, button.click)
-            return app.exec()
+            app.exec()
+            return result
         for mode in ("light", "dark"):
             apply_theme(app, mode)
             pixmap = QPixmap(640, 240)
