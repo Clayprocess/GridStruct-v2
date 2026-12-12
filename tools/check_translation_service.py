@@ -437,6 +437,20 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(tr.integrity_warning("2025年02月01日", "2025 02 01"))
         self.assertFalse(tr.integrity_warning("编号 ABC", "ID ABC"))
 
+    def test_integrity_gate(self):
+        self.translate()
+        for source, result in (
+            ("编号 123-ABC", "ID 123-XYZ"), ("编号 INV-007", "ID INV-008"),
+            ("金额 - 100.00", "Amount 100.00"), ("应付 ￥ 100", "Amount $ 100"),
+            ("金额 + 50", "Amount 50"), ("100 -$200", "100 $200"),
+        ):
+            with self.subTest(source=source), patch.object(self.service._server, "stream", return_value=[result]):
+                with self.assertRaisesRegex(tr.TranslationError, "禁止复制"):
+                    self.service.translate(source, "zh", "en")
+        for currency in "￥$€£¥":
+            self.assertTrue(tr.integrity_warning(currency + " 100", "100"))
+            self.assertFalse(tr.integrity_warning(currency + " 100", currency + "100"))
+
     def test_equivalent_fields(self):
         for zh, en in (
             ("这里没有人工智能。", "There is no AI here."),
@@ -465,6 +479,10 @@ class ServiceTest(unittest.TestCase):
             ("24 小时，6 位，3 天，2 倍", "24-hour, 6-digit, 3-day, 2x"),
             ("第 2.1 节，订单号 12345", "Section 2.1 - Order #12345"),
             ("范围 10 至 20", "Range 10 - 20"),
+            ("A 至 10", "A - 10"),
+            ("金额 - 100.00", "Amount -100.00"),
+            ("金额 + 50", "Amount + 50"),
+            ("编号 123-ABC", "ID 123-ABC"),
         ):
             with self.subTest(en=en):
                 self.assertFalse(tr.integrity_warning(zh, en))
@@ -509,7 +527,8 @@ class ServiceTest(unittest.TestCase):
     def test_skip_digits(self):
         for text in ("一般情况", "统一管理", "第一季度", "十分重要", "两方协议", "零售"):
             self.assertFalse(tr.skip_reason(text), text)
-        for text in ("100元", "-$12.50", "INV-007", "数量１２", "第①条"):
+        for text in ("100元", "-$12.50", "INV-007", "数量１２", "第①条",
+                     "二〇二五年五月一日", "壹佰元整", "壹圆伍角贰分", "＝SUM(A:B)"):
             self.assertTrue(tr.skip_reason(text), text)
 
 

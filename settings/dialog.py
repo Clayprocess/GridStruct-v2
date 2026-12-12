@@ -85,11 +85,12 @@ def _restore_autostart(entry):
 def _autostart_command() -> str:
     executable = Path(sys.executable)
     if getattr(sys, "frozen", False):
-        return list2cmdline([str(executable)])
+        return list2cmdline([str(executable.with_name("GridStruct-V2.exe"))])
     pythonw = executable.with_name("pythonw.exe")
     return list2cmdline([str(pythonw), "-X", "utf8", str(Path(__file__).resolve().parents[1] / "main.py")])
 
 
+_TRAY_HINT = "开机自启与全局快捷键请在托盘「设置」中修改"
 _HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档"}
 # 导航顺序：页面名、Lucide 图标、构建方法名。
 _PAGES = (("通用", "settings", "_general_page"), ("截图", "scan", "_shot_page"),
@@ -242,7 +243,7 @@ class _PackageTask(TranslationTask):
 
 class SettingsDialog(BaseDialog):
     def __init__(self, parent=None, apply_hotkeys=None):
-        """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时只保存配置。"""
+        """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
         super().__init__(parent)
         self._apply_hotkeys = apply_hotkeys
         # 模态设置会禁用贴图输入，必须位于已有置顶贴图之上。
@@ -334,7 +335,9 @@ class SettingsDialog(BaseDialog):
             # 保存失败时把注册表恢复成打开设置时的样子。
             self._original_autostart = _read_autostart()
             self._autostart.setChecked(bool(self._original_autostart))
-        page.group("启动").check(self._autostart)
+        if self._apply_hotkeys is None:
+            self._autostart.setEnabled(False)
+        page.group("启动").check(self._autostart, _TRAY_HINT if self._apply_hotkeys is None else "")
         return page
 
     def _on_theme_changed(self, _idx: int):
@@ -431,7 +434,9 @@ class SettingsDialog(BaseDialog):
         self._package_result.hide()
         card._layout.addWidget(self._package_result)
         self._package_page = page
-        self._package_done("", True)
+        self._session = TranslationTask.session()
+        self._session.packageChanged.connect(self._refresh_package)
+        self._refresh_package()
         return page
 
     def show_translation(self):
@@ -451,26 +456,21 @@ class SettingsDialog(BaseDialog):
             self._package_action("uninstall")
 
     def _package_action(self, action, path=None):
-        for button in (self._import_zip, self._release, self._uninstall):
-            button.setEnabled(False)
-        self._package_result.setText("正在准备导入…" if path else "正在释放翻译内存…")
-        self._package_result.show()
-        self._package_page.ensureWidgetVisible(self._package_result)
-        task = _PackageTask(action, path)
-        task.progress.connect(self._package_result.setText)
-        task.finished.connect(self._package_done)
-        task.start()
+        _PackageTask(action, path).start()
 
-    @Slot(str, bool)
-    def _package_done(self, message, success):
+    @Slot()
+    def _refresh_package(self):
+        message = self._session.package_message
+        success = self._session.package_success
+        busy = success is None
         installed, error = translation_installed()
         self._package_status.setText("已安装" if installed else "未安装")
-        self._import_zip.setEnabled(True)
-        self._release.setEnabled(True)
-        self._uninstall.setEnabled(installed)
+        self._import_zip.setEnabled(not busy)
+        self._release.setEnabled(not busy)
+        self._uninstall.setEnabled(installed and not busy)
         self._package_result.setText(error or message)
         self._package_result.setVisible(bool(error or message))
-        self._package_result.setProperty("class", "muted" if success and not error else "error")
+        self._package_result.setProperty("class", "muted" if success is not False and not error else "error")
         self._package_result.style().polish(self._package_result)
         if self._package_result.isVisible():
             self._package_page.ensureWidgetVisible(self._package_result)
@@ -495,7 +495,11 @@ class SettingsDialog(BaseDialog):
             card.row(label, edit)
         defaults = QPushButton("恢复默认")
         defaults.clicked.connect(self._reset_hotkeys)
-        card.widget(defaults, "点击输入框后按下新组合键。保存后立即生效。新组合被占用时保留原热键。识别文档默认不设快捷键，可从托盘打开。")
+        if self._apply_hotkeys is None:
+            card.setEnabled(False)
+            card.widget(defaults, _TRAY_HINT)
+        else:
+            card.widget(defaults, "点击输入框后按下新组合键。保存后立即生效。新组合被占用时保留原热键。识别文档默认不设快捷键，可从托盘打开。")
         self._hotkey_error = QLabel()
         self._hotkey_error.setProperty("class", "error")
         self._hotkey_error.setWordWrap(True)
@@ -593,26 +597,28 @@ class SettingsDialog(BaseDialog):
 
     def _save(self):
         """快捷键、开机自启先生效再写配置；任何一步失败，已生效的部分都恢复原样，不留“提示失败却改了一半”。"""
-        if not self._check_hotkeys():
-            self._nav.setCurrentRow(4)
-            show_message(self, "热键无效", self._hotkey_error.text())
-            return
         previous_hotkeys = {}
-        for name, default in HOTKEY_DEFAULTS.items():
-            text = self._s.value(f"hotkey/{name}", default)
-            try:
-                parse_hotkey(text)
-            except ValueError:
-                # 与启动时的配置回退一致，回滚必须恢复实际使用的组合。
-                text = default
-            previous_hotkeys[name] = text
-        texts = self._hotkey_texts()
-        problem = self._apply_hotkeys(texts) if self._apply_hotkeys is not None else None
-        if problem:
-            self._nav.setCurrentRow(4)
-            show_message(self, "快捷键冲突", problem)
-            return
-        autostart = sys.platform == "win32"
+        texts = {}
+        if self._apply_hotkeys is not None:
+            if not self._check_hotkeys():
+                self._nav.setCurrentRow(4)
+                show_message(self, "热键无效", self._hotkey_error.text())
+                return
+            for name, default in HOTKEY_DEFAULTS.items():
+                text = self._s.value(f"hotkey/{name}", default)
+                try:
+                    parse_hotkey(text)
+                except ValueError:
+                    # 与启动时的配置回退一致，回滚必须恢复实际使用的组合。
+                    text = default
+                previous_hotkeys[name] = text
+            texts = self._hotkey_texts()
+            problem = self._apply_hotkeys(texts)
+            if problem:
+                self._nav.setCurrentRow(4)
+                show_message(self, "快捷键冲突", problem)
+                return
+        autostart = self._apply_hotkeys is not None and sys.platform == "win32"
         if autostart:
             try:
                 _write_autostart(self._autostart.isChecked())

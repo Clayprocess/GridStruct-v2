@@ -5,8 +5,9 @@
 用法：python -X utf8 tools/check_settings_save.py。只用临时配置，假装是 Windows 以走到开机自启分支，注册表写入是假的。
 """
 
+from contextlib import nullcontext
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -79,6 +80,49 @@ def check_restore_writes_original():
     assert calls == [("PixShot", stable, 2), ("PixShot", None)], calls
 
 
+def check_frozen_entries(folder):
+    from settings import SettingsDialog
+    from settings.dialog import _autostart_command
+
+    config = QSettings(str(Path(folder) / "frozen.ini"), QSettings.IniFormat)
+    config.setValue("hotkey/screenshot", "F4")
+    main = PureWindowsPath(r"C:\Program Files\GridStruct\GridStruct-V2.exe")
+    registry = {"PixShot": (f'"{main}"', 1)}
+    writes = []
+
+    def write(key, name, reserved, kind, value):
+        writes.append(value)
+        registry[name] = (value, kind)
+
+    fake = SimpleNamespace(HKEY_CURRENT_USER=0, KEY_SET_VALUE=0, REG_SZ=1,
+                           OpenKey=lambda *_: nullcontext(), CreateKeyEx=lambda *_: nullcontext(),
+                           QueryValueEx=lambda key, name: registry[name], SetValueEx=write)
+    system = SimpleNamespace(platform="win32", frozen=True, executable=str(main))
+    with patch.dict(sys.modules, {"winreg": fake}), patch("settings.dialog.sys", system), \
+            patch("settings.dialog.Path", PureWindowsPath), patch("settings.dialog.get_settings", return_value=config):
+        apply = Mock(return_value=None)
+        tray = SettingsDialog(apply_hotkeys=apply)
+        tray._save()
+        assert tray.result() and tray._autostart.isEnabled()
+        apply.assert_called_once_with({"screenshot": "F4", "document": ""})
+        assert writes == [_autostart_command()] and writes[0].strip('"') == str(main)
+        tray.deleteLater()
+
+        system.executable = str(main.with_name("GridStruct-V2 识别文档.exe"))
+        assert _autostart_command() == writes[0]
+        document = SettingsDialog()
+        assert not document._autostart.isEnabled()
+        assert all(not edit.isEnabled() for edit in document._hotkeys.values())
+        # 即便禁用的控件被程序修改，也不能用未经托盘验证的值覆盖配置。
+        document._hotkeys["screenshot"].setKeySequence("F5")
+        document._autostart.setChecked(False)
+        document._save()
+        assert document.result() and config.value("hotkey/screenshot") == "F4"
+        assert config.value("autostart", type=bool)
+        assert len(writes) == 1 and registry["PixShot"] == (writes[0], 1)
+        document.deleteLater()
+
+
 def check_tray(app, folder):
     from main import _bind_hotkeys
     from settings import SettingsDialog
@@ -143,6 +187,7 @@ def main():
     apply_theme(app, "light")
     check_restore_writes_original()
     with TemporaryDirectory() as folder:
+        check_frozen_entries(folder)
         check_tray(app, folder)
         check_sync_failure(folder, None, True)
         # 自启原本指向另一个目录的版本，在这里关掉：回滚要写回那条原命令，不能换成当前程序的路径。

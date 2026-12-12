@@ -27,10 +27,15 @@ def translation_installed():
 
 
 class _Session(QObject):
+    packageChanged = Signal()
+
     def __init__(self, app):
         super().__init__(app)
         from translation import TranslationClient
         self.client = TranslationClient()
+        self.package_action = ""
+        self.package_message = ""
+        self.package_success = True
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.active = None
@@ -52,14 +57,28 @@ class _Session(QObject):
         self.active = task
         task.setParent(self)
         task.finished.connect(self._finished)
+        if not isinstance(task, _Translate):
+            self.package_action = task.action
+            task.progress.connect(self._package_progress)
+            self._package_progress("正在准备导入…" if task.action == "import" else "正在释放翻译内存…")
         self.pool.start(task.execute)
 
-    @Slot()
-    def _finished(self):
+    @Slot(str)
+    def _package_progress(self, message):
+        self.package_message = message
+        self.package_success = None
+        self.packageChanged.emit()
+
+    @Slot(str, bool)
+    def _finished(self, message, success):
         task = self.sender()
         if task is self.active:
             self.active = None
             self.idle.start()
+            if not isinstance(task, _Translate):
+                self.package_message = message
+                self.package_success = success
+                self.packageChanged.emit()
         task.deleteLater()
 
     @Slot()
@@ -79,9 +98,13 @@ class TranslationTask(QObject):
         super().__init__()
         self.cancel = Event()
 
-    def start(self):
+    @staticmethod
+    def session():
         app = QApplication.instance()
-        session = app.findChild(_Session) or _Session(app)
+        return app.findChild(_Session) or _Session(app)
+
+    def start(self):
+        session = self.session()
         self.client = session.client
         session.submit(self)
 
@@ -188,7 +211,7 @@ class TranslationPreview(BaseDialog):
         editor.document_model.changed.connect(panel.close)
         panel.show()
 
-    def __init__(self, owner, *, text="", cells=()):
+    def __init__(self, owner, *, text="", cells=(), extent=None):
         self.dismiss(owner)
         super().__init__(owner)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -196,6 +219,8 @@ class TranslationPreview(BaseDialog):
         self.resize(*T.TRANSLATION_SIZE)
         owner.installEventFilter(self)
         self.cells = cells
+        self.extent = extent
+        self._settings_dialog = None
         self.task = None
         self.risks = set()
         self.texts = tuple(cell[3] for cell in cells) if cells else (text,)
@@ -264,6 +289,8 @@ class TranslationPreview(BaseDialog):
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         subscribe_theme(self._theme)
+        self._session = TranslationTask.session()
+        self._session.packageChanged.connect(self._package_changed)
         self.direction.currentIndexChanged.connect(self._start)
         self._start()
 
@@ -281,6 +308,8 @@ class TranslationPreview(BaseDialog):
         return False
 
     def hideEvent(self, event):
+        if self._settings_dialog is not None:
+            self._settings_dialog.reject()
         self._cancel()
         super().hideEvent(event)
 
@@ -297,9 +326,30 @@ class TranslationPreview(BaseDialog):
         from settings import SettingsDialog
         dialog = SettingsDialog(self, apply_hotkeys=getattr(QApplication.instance(), "apply_hotkeys", None))
         dialog.show_translation()
-        dialog.exec()
-        dialog.deleteLater()
-        if self.isVisible():
+        self._settings_dialog = dialog
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.finished.connect(self._settings_finished)
+        dialog.open()
+
+    @Slot()
+    def _settings_finished(self):
+        self._settings_dialog = None
+        if self.isVisible() and not self.settings.isHidden():
+            self._start()
+
+    @Slot()
+    def _package_changed(self):
+        if not self.isVisible():
+            return
+        session = self._session
+        if session.package_action == "import":
+            if session.package_success is True:
+                self._start()
+            else:
+                self._cancel()
+                self.settings.show()
+                self._state(session.package_message, error=session.package_success is False)
+        elif session.package_action == "uninstall" and session.package_success:
             self._start()
 
     def _cancel(self):
@@ -328,8 +378,15 @@ class TranslationPreview(BaseDialog):
                 self.output.item(i, 3).setText("")
         else:
             self.output.clear()
+        session = self._session
+        if session.package_action == "import" and session.package_success is None:
+            self.settings.show()
+            self._state(session.package_message)
+            return
         installed, error = translation_installed()
         self.settings.setVisible(not installed)
+        if not installed and session.package_action == "import" and session.package_success is False:
+            error = session.package_message
         if not installed:
             self._state(error or "未安装离线翻译扩展包，请在设置中导入本地 ZIP。", bool(error))
             return
@@ -375,7 +432,8 @@ class TranslationPreview(BaseDialog):
         if self.cells:
             rows, columns, *_ = zip(*self.cells)
             top, left = min(rows), min(columns)
-            grid = [[""] * (max(columns) - left + 1) for _ in range(max(rows) - top + 1)]
+            bottom, right = self.extent or (max(rows) + 1, max(columns) + 1)
+            grid = [[""] * (right - left) for _ in range(top, bottom)]
             for index, (r, c, _, _) in enumerate(self.cells):
                 grid[r - top][c - left] = self.output.item(index, 2).text()
             stream = StringIO(newline="")

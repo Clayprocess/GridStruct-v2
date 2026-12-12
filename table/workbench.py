@@ -138,11 +138,15 @@ class TablePicker(QFrame):
 
 
 class AmountDelegate(MultilineDelegate):
-    editing = Signal()
+    editing = Signal(bool)
 
     def createEditor(self, parent, option, index):
-        self.editing.emit()
+        self.editing.emit(True)
         return super().createEditor(parent, option, index)
+
+    def destroyEditor(self, editor, index):
+        super().destroyEditor(editor, index)
+        self.editing.emit(False)
 
     def paint(self, painter, option, index):
         colors = T.THEMES[QApplication.instance().property("theme_mode") or "light"]

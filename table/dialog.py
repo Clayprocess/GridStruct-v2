@@ -203,7 +203,7 @@ class TableDialog(BaseDialog):
 
         self._table = ResultTable()
         delegate = AmountDelegate(self._table)
-        delegate.editing.connect(lambda: TranslationPreview.dismiss(self._table_pane))
+        delegate.editing.connect(self._cell_editing)
         self._table.setItemDelegate(delegate)
         self._table.setWordWrap(True)
         self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -465,6 +465,8 @@ class TableDialog(BaseDialog):
 
     def _choose_tool(self, tool):
         target = SELECT if self._canvas.tool == tool else tool
+        if target != SELECT:
+            TranslationPreview.dismiss(self._table_pane)
         self._canvas.set_tool(target)
         self._sync_tool_buttons()
 
@@ -495,8 +497,8 @@ class TableDialog(BaseDialog):
         self._selected_count.setProperty("optional", True)
         self._amount_button = self._label_button("统一金额", "list-ordered", self._preview_amounts,
                                                tip="自动识别选区金额格式，原表预览；有歧义的值不修改")
-        self._translate = self._label_button("翻译", "languages", self._translate_table,
-                                             tip="离线翻译选中格，未选中时翻译当前表")
+        self._translate = self._label_button("翻译", "languages", self._translate_table)
+        self._cell_editing(False)
         self._amount_group = self._review_tools.group(self._selected_count, self._amount_button, self._translate)
         self._amount_summary = QLabel()
         self._amount_apply = self._label_button("应用", "check", self._apply_amounts)
@@ -550,6 +552,13 @@ class TableDialog(BaseDialog):
         self._amount_button.setEnabled(count > 0 and not self._amount_preview)
         self._review_tools.place()
 
+    @Slot(bool)
+    def _cell_editing(self, editing):
+        if editing:
+            TranslationPreview.dismiss(self._table_pane)
+        self._translate.setEnabled(not editing)
+        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译选中格，未选中时翻译当前表")
+
     def _translate_table(self):
         document = self._review.document
         positions = self._selected_cells() or (
@@ -557,7 +566,10 @@ class TableDialog(BaseDialog):
             if not document.grid.is_covered(r, c)
         )
         cells = tuple((r, c, f"{_column_name(c)}{r + 1}", document.cell(r, c).text) for r, c in positions)
-        TranslationPreview(self._table_pane, cells=cells).show()
+        # 合并格只翻译锚点，复制时仍需保留右侧和下方被覆盖的空格。
+        bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
+        right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
+        TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right)).show()
 
     def _preview_amounts(self):
         TranslationPreview.dismiss(self._table_pane)
@@ -987,6 +999,7 @@ class TableDialog(BaseDialog):
 
     def _toggle_regions(self, checked):
         if checked:
+            TranslationPreview.dismiss(self._table_pane)
             self._save_position()
             self._regions_mode = True
             self._build_canvas()
