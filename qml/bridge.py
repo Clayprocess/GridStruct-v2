@@ -1,13 +1,13 @@
-"""为嵌入 Widgets 的 Qt Quick 页面提供主题、动效和 Lucide 图标。"""
+"""为嵌入 Widgets 的 Qt Quick 页面提供主题、动效和离线图标。"""
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Slot
+from PySide6.QtCore import Qt, QUrl, Slot
 from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtQuickWidgets import QQuickWidget
 
 from styles import tokens as T
-from ui import subscribe_theme, tinted_icon
+from ui import icon_image, subscribe_theme
 import ui.motion
 
 
@@ -17,10 +17,9 @@ class _Icons(QQuickImageProvider):
 
     def requestImage(self, identifier, size, requested):
         mode, role, name = identifier.split("/")
-        size.setWidth(T.ICON_SIZE)
-        size.setHeight(T.ICON_SIZE)
-        icon = tinted_icon(name, T.GEMINI[mode][role], T.ICON_SIZE)
-        return icon.pixmap(QSize(T.ICON_SIZE, T.ICON_SIZE), requested.width() / T.ICON_SIZE).toImage()
+        size.setWidth(requested.width())
+        size.setHeight(requested.height())
+        return icon_image(name, T.GEMINI[mode][role], requested)
 
 
 class GeminiView(QQuickWidget):
@@ -28,7 +27,7 @@ class GeminiView(QQuickWidget):
         super().__init__(parent)
         self.setResizeMode(QQuickWidget.SizeRootObjectToView)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.engine().addImageProvider("lucide", _Icons())
+        self.engine().addImageProvider("icons", _Icons())
         subscribe_theme(self._refresh)
         self.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / source)))
         if self.status() == QQuickWidget.Error:

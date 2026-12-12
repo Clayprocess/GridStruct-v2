@@ -1,15 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <line x1="19" x2="10" y1="4" y2="4" />
-  <line x1="14" x2="5" y1="20" y2="20" />
-  <line x1="15" x2="9" y1="4" y2="20" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 960" width="24" height="24" fill="currentColor"><path d="M250 760Q229 760 214.5 745.5Q200 731 200 710Q200 689 214.5 674.5Q229 660 250 660H360L480 300H370Q349 300 334.5 285.5Q320 271 320 250Q320 229 334.5 214.5Q349 200 370 200H670Q691 200 705.5 214.5Q720 229 720 250Q720 271 705.5 285.5Q691 300 670 300H580L460 660H550Q571 660 585.5 674.5Q600 689 600 710Q600 731 585.5 745.5Q571 760 550 760Z"/></svg>

@@ -7,7 +7,7 @@
 # 约束（AGENTS.md）：
 # - 样式全部走 styles/theme.py，本文件不写任何 setStyleSheet；
 # - 颜色全部走 styles/tokens.py；
-# - 图标都在 assets/icons/，经 ui/icons.py 加载；Lucide 没有的几个按同样线宽自绘，见该目录 README。
+# - 图标都在 assets/icons/，经 ui/icons.py 加载，见该目录 README。
 
 import os as _os
 import sys as _sys
@@ -36,7 +36,7 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
     ("text", [("text", "文字", "type")]),
     ("serial", [("serial", "序号", "circle-number")]),
     ("mosaic", [("mosaic", "马赛克", "checkerboard")]),
-    ("eraser", [("eraser", "橡皮擦", "eraser")]),
+    ("eraser", [("eraser", "擦除标注", "eraser")]),
 ]
 _GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools}
 _TOOL_INFO = {tool[0]: tool[1:] for _group, tools in TOOL_GROUPS for tool in tools}
@@ -62,21 +62,21 @@ def shortcut_tool(event, current_tool=None):
             return tools[(position + 1) % len(tools)][0]
     return group
 
-# 操作 id -> (中文名, Lucide 图标名)。撤销单独一组，其余是输出。
+# 操作 id -> (中文名, 图标名)。撤销单独一组，其余是输出。
 UNDO_ACTION = ("undo", "撤销", "undo-2")
 ACTIONS: list[tuple[str, str, str]] = [
     ("longshot", "长截图", "longshot"),
     ("ocr", "文字识别", "scan-text"),
     ("table", "表格识别", "table"),
     ("pin", "贴图", "pin"),
-    ("save", "保存", "save"),
+    ("save", "保存", "save-as"),
 ]
 
 # 同 PixPin 没有单独的“确认”：最右的复制就是完成，与 Enter 同效；关闭紧挨在它左边。
 CONFIRM_ID = "confirm"
 CANCEL_ID = "cancel"
 _END_BUTTONS: list[tuple[str, str, str]] = [
-    (CANCEL_ID, "关闭", "x"),
+    (CANCEL_ID, "退出截图", "x"),
     (CONFIRM_ID, "复制截图", "copy"),
 ]
 _SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S", "ocr": "Shift+O",
@@ -350,10 +350,10 @@ class FloatPanel(QWidget):
         self._ocr_edit_hint = QLabel()
         self._ocr_edit_hint.setObjectName("OCRStatus")
         footer.addWidget(self._ocr_edit_hint, 1)
-        open_window = QPushButton("打开识别工作台并结束截图")
+        self._open_workbench = open_window = QPushButton("打开识别工作台并结束截图")
         open_window.setToolTip("打开识别工作台并结束截图，继续对照原图核对全文")
         open_window.clicked.connect(lambda: self.actionTriggered.emit("ocr_results"))
-        copy = QPushButton("复制全文并结束")
+        self._copy_full = copy = QPushButton("复制全文并结束")
         copy.setProperty("class", "primary")
         copy.setToolTip("复制上面的全文并结束截图")
         copy.clicked.connect(lambda: self.actionTriggered.emit("ocr_copy"))
@@ -488,6 +488,7 @@ class FloatPanel(QWidget):
         caret.setToolTip("切换" + "、".join(tool[1] for tool in tools))
         caret.setAccessibleName(caret.toolTip())
         caret.setAutoRaise(True)
+        caret.setMinimumSize(20, 32)
         caret.setIconSize(QSize(_CARET_SIZE, _CARET_SIZE))
         caret.setPopupMode(QToolButton.InstantPopup)
         menu = round_corners(QMenu(caret))
@@ -602,8 +603,10 @@ class FloatPanel(QWidget):
             raise ValueError(f"unknown theme mode: {mode}")
         self._mode = mode
         self.ocr_editor.set_mode(mode)
-        self._translate.setIcon(tinted_icon("languages", T.THEMES[mode]["foreground"]))
         t = T.THEMES[mode]
+        self._translate.setIcon(tinted_icon("languages", t["foreground"]))
+        self._open_workbench.setIcon(tinted_icon("open-wb", t["foreground"]))
+        self._copy_full.setIcon(tinted_icon("copy", t["primary_foreground"]))
         # Qt 自动生成的禁用图标在深色主题里几乎和正常态一样亮，禁用色自己给：弱化色再往底色淡一半。
         muted, base = QColor(t["muted_foreground"]), QColor(t["popover"])
         disabled = QColor((muted.red() + base.red()) // 2, (muted.green() + base.green()) // 2,
@@ -615,7 +618,7 @@ class FloatPanel(QWidget):
         for caret in self._carets:
             caret.setIcon(tinted_icon("chevron-down", t["muted_foreground"], _CARET_SIZE))
         for action, icon_name in self._menu_icons:
-            action.setIcon(tinted_icon(icon_name, t["popover_foreground"], _ICON_SIZE))
+            action.setIcon(tinted_icon(icon_name, t["popover_foreground"]))
         self.update()  # 卡片背景色也在 paintEvent 里取自主题，需重绘
 
     def hide_action(self, action_id: str) -> None:

@@ -69,11 +69,11 @@ def check_portable(base):
         relative = f"assets/models/{name}"
         files.append(f"_internal/{relative}")
         resources[relative] = sha256(ROOT / relative)
-    for path in (ROOT / "qml").rglob("*.qml"):
+    for path in [*(ROOT / "qml").rglob("*.qml"), *(ROOT / "assets/icons").iterdir()]:
         relative = path.relative_to(ROOT).as_posix()
         files.append(f"_internal/{relative}")
         resources[relative] = sha256(path)
-    assert "qml/selection/Card.qml" in resources
+    assert "qml/selection/Card.qml" in resources and "assets/icons/stop.svg" in resources
     archive = base / "portable.zip"
     with ZipFile(archive, "w") as zipped:
         for name in files:
@@ -94,7 +94,15 @@ def check_portable(base):
             assert "夹带翻译" in str(exc), exc
         else:
             raise AssertionError(f"未拒绝：{extra}")
-    print("PASS 合成便携包保留三份实际模型、设置与划词卡 QML，并拒绝翻译资产")
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr(f"{bundle.name}/_internal/assets/icons/index.html", b"")
+    try:
+        verify_archive(archive, bundle, resources)
+    except RuntimeError as exc:
+        assert "超出清单" in str(exc), exc
+    else:
+        raise AssertionError("未拒绝图标预览页")
+    print("PASS 合成便携包保留实际模型、图标及 QML，并拒绝翻译资产和图标预览页")
 
 
 if __name__ == "__main__":

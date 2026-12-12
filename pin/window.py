@@ -351,12 +351,13 @@ class _PinBase(QWidget):
             if self._ocr_controller is not None and self._ocr_controller.running:
                 menu.addAction(_fg_icon("x"), "取消识别", self._ocr_controller.cancel)
             else:
-                menu.addAction(_fg_icon("scan-text"), "打开识别工作台" if self._document else "文本识别",
+                menu.addAction(_fg_icon("open-wb" if self._document else "scan-text"),
+                               "打开识别工作台" if self._document else "文本识别",
                                self._recognize)
             if self._document:
                 menu.addAction("重新识别（替换已改的文字）", self._rerun_ocr)
             menu.addAction(_fg_icon("table"), "表格识别", self._recognize_table)
-        menu.addAction(_fg_icon("save"), "保存为文件", self._save)
+        menu.addAction(_fg_icon("save-as"), "保存为文件", self._save)
         menu.addSeparator()
         top = menu.addAction(_fg_icon("pin"), "窗口置顶")
         top.setShortcut("T")

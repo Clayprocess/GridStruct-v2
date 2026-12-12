@@ -41,7 +41,7 @@ class RecognitionModeBar(QWidget):
         layout.setContentsMargins(3, 3, 3, 3)
         layout.setSpacing(2)
         self._pill = _ModePill(self._capsule, "table_card", "table_border")
-        for mode, label, icon in (("text", "文字", "type"), ("table", "表格", "table-2")):
+        for mode, label, icon in (("text", "文字", "mode-text"), ("table", "表格", "table")):
             button = QToolButton(self._capsule)
             button.setObjectName("RecognitionModeSegment")
             button.setProperty("class", "ghost")

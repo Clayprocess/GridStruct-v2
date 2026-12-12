@@ -1,13 +1,1 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <rect width="18" height="18" x="3" y="3" rx="2" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 960" width="24" height="24" fill="currentColor"><path d="M160 800Q127 800 103.5 776.5Q80 753 80 720V240Q80 207 103.5 183.5Q127 160 160 160H800Q833 160 856.5 183.5Q880 207 880 240V720Q880 753 856.5 776.5Q833 800 800 800ZM160 720H800Q800 720 800 720Q800 720 800 720V240Q800 240 800 240Q800 240 800 240H160Q160 240 160 240Q160 240 160 240V720Q160 720 160 720Q160 720 160 720ZM160 720Q160 720 160 720Q160 720 160 720V240Q160 240 160 240Q160 240 160 240Q160 240 160 240Q160 240 160 240V720Q160 720 160 720Q160 720 160 720Z"/></svg>
