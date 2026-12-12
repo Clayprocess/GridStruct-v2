@@ -14,7 +14,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from settings import SettingsDialog, VERSION
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 
 
 def main():
@@ -57,11 +57,14 @@ def main():
                     assert any("尚未配置" in label.text() for label in about.findChildren(QLabel))
                     teams.click()
                     launch.assert_not_called()
-                for mode in ("light", "dark"):
+                dialog.resize(640, 440)
+                for mode in ("light", "dark", "light"):
                     apply_theme(app, mode)
                     dialog.show()
                     app.processEvents()
                     assert not dialog.grab().isNull()
+                    assert T.THEMES[mode]["foreground"] in dialog._help_link.text()
+                    assert buttons["复制反馈模板"].x() - teams.geometry().right() - 1 == T.SPACE_2
                 dialog.close()
     print("PASS: Teams 中国区聊天、特殊字符、预填版本、无收件人和打开失败时的复制入口")
 

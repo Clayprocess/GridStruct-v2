@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QWidget, QApplication, QKeySequenceEdit, QListWidget, QListWidgetItem,
     QStackedWidget, QScrollArea, QFrame,
 )
-from PySide6.QtCore import QSettings, Qt, QUrl, QUrlQuery, QSize, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, QUrlQuery, QSize, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence, QIcon
 
 from ui import BaseDialog, ask_confirmation, show_message, show_toast, subscribe_theme, tinted_icon
@@ -100,12 +100,37 @@ def _divider() -> QFrame:
     return line
 
 
+class _Navigation(QListWidget):
+    def _focus_ring(self, keyboard):
+        if self.property("keyboardFocus") != keyboard:
+            self.setProperty("keyboardFocus", keyboard)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.viewport().update()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._focus_ring(event.reason() != Qt.MouseFocusReason)
+
+    def mousePressEvent(self, event):
+        self._focus_ring(False)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        self._focus_ring(True)
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            event.ignore()  # 交回对话框的默认保存键。
+            return
+        super().keyPressEvent(event)
+
+
 class _Card(QFrame):
     """一组设置：圆角卡片，行与行之间一条细线；名称在左、控件在右侧对齐列。"""
 
     def __init__(self):
         super().__init__()
         self.setObjectName("SettingsCard")
+        self._rows = []
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(T.SPACE_4 + T.SPACE_1, T.SPACE_1, T.SPACE_4 + T.SPACE_1, T.SPACE_1)
         self._layout.setSpacing(0)
@@ -127,14 +152,24 @@ class _Card(QFrame):
 
     def row(self, name: str, control, hint: str = ""):
         line = QHBoxLayout()
-        line.setSpacing(T.SPACE_4)
-        line.addWidget(QLabel(name), 1)
+        self._rows.append(line)
+        label = QLabel(name)
+        line.addWidget(label, 1)
         if isinstance(control, QWidget):
             control.setFixedWidth(T.SETTINGS_CONTROL_WIDTH)
+            label.setBuddy(control)
             line.addWidget(control)
         else:
             line.addLayout(control, 2)
         self._add(line, hint)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # 窄卡片把控件移到标题下方，路径和反馈按钮都能使用整行。
+        narrow = self.width() < 2 * T.SETTINGS_CONTROL_WIDTH
+        for line in self._rows:
+            line.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
+            line.setSpacing(T.SPACE_2 if narrow else T.SPACE_4)
 
     def check(self, box: QCheckBox, hint: str = ""):
         line = QHBoxLayout()
@@ -153,6 +188,7 @@ class _Page(QScrollArea):
     def __init__(self, title: str):
         super().__init__()
         self.setObjectName("SettingsScroll")
+        self.setFocusPolicy(Qt.NoFocus)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -192,24 +228,25 @@ class SettingsDialog(BaseDialog):
         self._original_theme = self._s.value("theme", "system")
         self._original_language = self._s.value("language", "system")
 
-        self._nav = QListWidget()
+        self._nav = _Navigation()
         self._nav.setObjectName("SettingsNav")
         self._nav.setFixedWidth(T.SETTINGS_NAV_WIDTH)
-        self._nav.setIconSize(QSize(18, 18))
-        self._nav.setFocusPolicy(Qt.NoFocus)
+        self._nav.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+        self._nav.setFocusPolicy(Qt.StrongFocus)
+        self._nav.setAttribute(Qt.WA_MacShowFocusRect, False)
+        self._nav.setAccessibleName("设置分类")
         self._pages = QStackedWidget()
         for title, _icon, build in _PAGES:
             self._nav.addItem(QListWidgetItem(title))
             self._pages.addWidget(getattr(self, build)(title))
         self._nav.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._nav.setCurrentRow(0)
-        subscribe_theme(self._tint_nav)
+        subscribe_theme(self._refresh_theme)
 
         cancel = QPushButton("取消")
         cancel.clicked.connect(self.reject)
-        ok = QPushButton("确定")
+        ok = QPushButton("保存设置")
         ok.setProperty("class", "primary")
-        ok.setDefault(True)
         ok.clicked.connect(self._save)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(T.SPACE_4 + T.SPACE_2, T.SPACE_3, T.SPACE_4 + T.SPACE_2, T.SPACE_3)
@@ -232,14 +269,20 @@ class SettingsDialog(BaseDialog):
         layout.setSpacing(0)
         layout.addWidget(self._nav)
         layout.addWidget(body, 1)
+        ok.setDefault(True)
 
     @Slot(str)
-    def _tint_nav(self, mode):
+    def _refresh_theme(self, mode):
         """导航图标随主题和选中态换色：选中项是主色底，图标要反白。"""
         t = T.THEMES[mode]
         for row, (_title, name, _build) in enumerate(_PAGES):
-            icon = tinted_icon(name, t["foreground"], 36, QIcon())
-            self._nav.item(row).setIcon(tinted_icon(name, t["primary_foreground"], 36, icon, QIcon.Selected))
+            icon = tinted_icon(name, t["foreground"], T.SETTINGS_NAV_ITEM, QIcon())
+            tinted_icon(name, t["primary_foreground"], T.SETTINGS_NAV_ITEM, icon, QIcon.Selected)
+            self._nav.item(row).setIcon(icon)
+        # QLabel 富文本会缓存首次排版的链接颜色，换肤时随导航一起刷新。
+        self._help_link.setText(
+            f'<a href="https://github.com/Clayprocess/GridStruct-v2#readme">'
+            f'<font color="{t["foreground"]}">使用说明</font></a>')
 
     # ---------- 通用 ----------
 
@@ -306,6 +349,9 @@ class SettingsDialog(BaseDialog):
         row = QHBoxLayout()
         row.setSpacing(T.SPACE_2)
         self._shot_dir = QLineEdit(self._s.value("screenshot_dir", ""))
+        self._shot_dir.setAccessibleName("保存目录")
+        self._shot_dir.setToolTip(self._shot_dir.text())
+        self._shot_dir.textChanged.connect(self._shot_dir.setToolTip)
         self._shot_dir.setPlaceholderText("默认：图片文件夹")
         browse = QPushButton("浏览")
         browse.setProperty("class", "secondary")
@@ -348,6 +394,7 @@ class SettingsDialog(BaseDialog):
             edit = QKeySequenceEdit(QKeySequence(self._s.value(f"hotkey/{name}", HOTKEY_DEFAULTS[name]),
                                                  QKeySequence.PortableText))
             edit.setMaximumSequenceLength(1)
+            edit.installEventFilter(self)
             if not HOTKEY_DEFAULTS[name]:
                 # 默认不设的可选热键可以清空，清空即只走托盘；Qt 自带占位文字是英文。
                 edit.setClearButtonEnabled(True)
@@ -357,13 +404,20 @@ class SettingsDialog(BaseDialog):
             card.row(label, edit)
         defaults = QPushButton("恢复默认")
         defaults.clicked.connect(self._reset_hotkeys)
-        card.widget(defaults, "点击输入框后按下新组合键。确定后立即生效；新组合被占用时保留原热键。识别文档默认不设快捷键，可从托盘打开。")
+        card.widget(defaults, "点击输入框后按下新组合键。保存后立即生效。新组合被占用时保留原热键。识别文档默认不设快捷键，可从托盘打开。")
         self._hotkey_error = QLabel()
         self._hotkey_error.setProperty("class", "error")
         self._hotkey_error.setWordWrap(True)
         page._layout.insertWidget(page._layout.count() - 1, self._hotkey_error)
         self._check_hotkeys()
         return page
+
+    def eventFilter(self, watched, event):
+        # QKeySequenceEdit 会把 Esc 录成不受支持的组合，保留整个窗口的取消键。
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape and not event.modifiers():
+            self.reject()
+            return True
+        return super().eventFilter(watched, event)
 
     def _reset_hotkeys(self):
         for name, edit in self._hotkeys.items():
@@ -402,9 +456,10 @@ class SettingsDialog(BaseDialog):
         page = _Page(title)
         card = page.group("GridStruct-V2")
         card.row("当前版本", QLabel(f"{_VERSION} · Windows 便携版"))
-        links = QLabel('<a href="https://github.com/Clayprocess/GridStruct-v2#readme">使用说明</a>')
-        links.setOpenExternalLinks(True)
-        card.row("帮助", links)
+        self._help_link = QLabel()
+        self._help_link.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        self._help_link.setOpenExternalLinks(True)
+        card.row("帮助", self._help_link)
         recipient = self._s.value("feedback/email", "", type=str).strip()
         teams = QPushButton("打开 Teams")
         teams.setEnabled(bool(re.fullmatch(r"[^@\s,;]+@[^@\s,;]+", recipient)))
@@ -417,6 +472,7 @@ class SettingsDialog(BaseDialog):
 
         copy.clicked.connect(copy_template)
         actions = QHBoxLayout()
+        actions.setSpacing(T.SPACE_2)
         actions.addWidget(teams)
         actions.addWidget(copy)
         hint = ("在公司 Teams 中编辑并发送。无法登录时，可复制模板另行反馈。"

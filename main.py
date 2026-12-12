@@ -45,6 +45,51 @@ def _ensure_single_instance(key: str = _SINGLE_INSTANCE_KEY) -> QSharedMemory | 
     raise OSError(mem.errorString())
 
 
+def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
+    bound = {}  # 名称 -> (注册 id 或 None, 组合键文本)
+
+    def set_binding(name, hid, text):
+        bound[name] = (hid, text)
+        tray_icon.set_hotkey(name, text if hid is not None else "")
+
+    for name, default in HOTKEY_DEFAULTS.items():
+        text = config.value(f"hotkey/{name}", default)
+        try:
+            if text or HOTKEY_DEFAULTS[name]:
+                parse_hotkey(text)
+        except ValueError:
+            # 配置被手改坏时退回默认键，不能让截图入口失效。
+            text = default
+        set_binding(name, hotkey.register(text, callbacks[name]) if text else None, text)
+
+    def _apply_hotkeys(texts):
+        """设置确认前调用：新组合全部注册成功才替换旧的，任何一个失败都保留旧热键并返回原因。"""
+        added = {}
+        for name, text in texts.items():
+            hid, current = bound[name]
+            if text == current and (hid is not None or not text):
+                continue
+            if not text:
+                # 清空可选热键：只释放旧的，不注册新的。
+                added[name] = None
+                continue
+            new = hotkey.register(text, callbacks[name], warn=False)
+            if new is None:
+                for done in added.values():
+                    if done is not None:
+                        hotkey.release(done)
+                return f"[{text}] 无法注册，可能已被其他程序占用，请换一个组合。"
+            added[name] = new
+        for name, new in added.items():
+            if bound[name][0] is not None:
+                hotkey.release(bound[name][0])
+            set_binding(name, new, texts[name])
+        return None
+
+    hid, text = bound["screenshot"]
+    return _apply_hotkeys, text if hid is not None else ""
+
+
 def main() -> int:
     desktop_check = "--desktop-check" in sys.argv
     set_taskbar_app_id()
@@ -118,48 +163,14 @@ def main() -> int:
     tray_icon.show()
     print("[GridStruct-V2] 托盘已创建")
 
-    bound = {}  # 名称 -> (注册 id 或 None, 组合键文本)
-    for name, default in HOTKEY_DEFAULTS.items():
-        text = config.value(f"hotkey/{name}", default)
-        try:
-            if text or HOTKEY_DEFAULTS[name]:
-                parse_hotkey(text)
-        except ValueError:
-            # 配置被手改坏时退回默认键，不能让截图入口失效。
-            text = default
-        bound[name] = (hotkey.register(text, callbacks[name]) if text else None, text)
+    _apply_hotkeys, screenshot_key = _bind_hotkeys(hotkey, callbacks, config, tray_icon)
 
     # 没有主窗口，第一次启动时用托盘气泡告诉用户程序在哪、怎么开始；只提示一次。
     if not config.value("hint/tray_intro_shown", False, type=bool):
-        hid, text = bound["screenshot"]
-        start = f"按 {text} 截图" if hid is not None else "单击托盘图标截图"
+        start = f"按 {screenshot_key} 截图" if screenshot_key else "单击托盘图标截图"
         tray_icon.showMessage("GridStruct-V2 已在托盘运行", f"{start}，右键托盘图标打开识别、设置等功能。",
                               app_icon(mode), 8000)
         config.setValue("hint/tray_intro_shown", True)
-
-    def _apply_hotkeys(texts):
-        """设置确认前调用：新组合全部注册成功才替换旧的，任何一个失败都保留旧热键并返回原因。"""
-        added = {}
-        for name, text in texts.items():
-            hid, current = bound[name]
-            if text == current and (hid is not None or not text):
-                continue
-            if not text:
-                # 清空可选热键：只释放旧的，不注册新的。
-                added[name] = None
-                continue
-            new = hotkey.register(text, callbacks[name], warn=False)
-            if new is None:
-                for done in added.values():
-                    if done is not None:
-                        hotkey.release(done)
-                return f"[{text}] 无法注册，可能已被其他程序占用，请换一个组合。"
-            added[name] = new
-        for name, new in added.items():
-            if bound[name][0] is not None:
-                hotkey.release(bound[name][0])
-            bound[name] = (new, texts[name])
-        return None
 
     QTimer.singleShot(0, restore_pins)
     app.aboutToQuit.connect(save_pins)

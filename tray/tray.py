@@ -1,6 +1,4 @@
-# 系统托盘图标与右键菜单（P0-A）。
-# 图标：应用标识点阵，按当前主题前景色染色（ui/icons.py）。
-# 样式：QMenu 的 QSS 由 styles/theme.py 全局提供，这里不写任何样式。
+"""系统托盘：单击截图，右键按创建、贴图、设置与帮助、退出分组。"""
 
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
@@ -8,47 +6,38 @@ from ui import app_icon
 
 TRAY_TOOLTIP = "GridStruct-V2"
 
-# 右键菜单项：(callbacks key, 显示文本)，按显示顺序
-MENU_ITEMS: list[tuple[str, str]] = [
-    ("screenshot", "截图"),
-    ("pin", "贴图"),
-    ("document", "识别文档…"),
-    ("settings", "设置"),
-    ("update", "检查更新"),
-    ("about", "关于"),
-    ("exit", "退出"),
-]
-
-# 在这些 key 的菜单项之后加分隔线
-_SEPARATOR_AFTER = {"document", "update"}
+_MENU_GROUPS = (
+    (("screenshot", "截图"), ("document", "识别文档…")),
+    (("pin", "从剪贴板贴图 / 文字"), ("restore_pin_input", "恢复所有贴图鼠标操作")),
+    (("settings", "设置"), ("update", "检查更新"), ("about", "关于")),
+    (("exit", "退出"),),
+)
 
 
-def create_tray(app, callbacks: dict | None) -> QSystemTrayIcon:
-    """创建托盘图标并返回（调用方负责 show()）。
+class _TrayIcon(QSystemTrayIcon):
+    def __init__(self, app, callbacks):
+        super().__init__(app_icon(app.property("theme_mode")), app)
+        self.setToolTip(TRAY_TOOLTIP)
+        self._actions = {}
+        menu = QMenu()
+        for group in _MENU_GROUPS:
+            items = [(key, text) for key, text in group if key in callbacks]
+            if items and self._actions:
+                menu.addSeparator()
+            for key, text in items:
+                action = menu.addAction(text)
+                action.triggered.connect(lambda _checked=False, cb=callbacks[key]: cb())
+                self._actions[key] = (action, text)
+        self.setContextMenu(menu)
+        if "screenshot" in callbacks:
+            self.activated.connect(lambda reason: callbacks["screenshot"]() if reason == QSystemTrayIcon.Trigger else None)
 
-    callbacks: key 见 MENU_ITEMS；没有回调的菜单项不显示。
-    截图菜单项约定用 callbacks["screenshot"]。
-    """
-    callbacks = callbacks or {}
-    tray = QSystemTrayIcon(app_icon(app.property("theme_mode")), app)
-    tray.setToolTip(TRAY_TOOLTIP)
+    def set_hotkey(self, name, shortcut):
+        # 制表符后只显示右侧提示，不通过 QAction 再注册一遍快捷键。
+        action, label = self._actions[name]
+        action.setText(f"{label}\t{shortcut}" if shortcut else label)
 
-    menu = QMenu()
-    for key, text in MENU_ITEMS:
-        if key not in callbacks:
-            continue
-        cb = callbacks[key]
-        if key == "pin" and "restore_pin_input" in callbacks:
-            submenu = menu.addMenu(text)
-            action = submenu.addAction("从剪贴板贴图 / 文字")
-            submenu.addAction("恢复所有贴图鼠标操作").triggered.connect(callbacks["restore_pin_input"])
-        else:
-            action = menu.addAction(text)
-        # triggered(bool) -> 零参槽：Qt 允许槽参数少于信号参数
-        action.triggered.connect(lambda _checked=False, _cb=cb: _cb())
-        if key in _SEPARATOR_AFTER:
-            menu.addSeparator()
-    tray.setContextMenu(menu)
-    if "screenshot" in callbacks:
-        tray.activated.connect(lambda reason: callbacks["screenshot"]() if reason == QSystemTrayIcon.Trigger else None)
-    return tray
+
+def create_tray(app, callbacks: dict | None) -> _TrayIcon:
+    """只显示有回调的菜单项，调用方负责 show()。"""
+    return _TrayIcon(app, callbacks or {})
