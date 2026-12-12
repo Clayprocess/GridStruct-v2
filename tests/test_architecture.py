@@ -6,6 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
+    "translation",
     "capture", "annotate", "pin", "ocr", "table", "export", "settings", "tray", "styles", "ui",
 }
 HEX_COLOR = re.compile(
@@ -45,6 +46,8 @@ def test_architecture():
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 for module in _imported_modules(node, submodules):
                     package, dot, _ = module.partition(".")
+                    if path.parts[0] == "translation" and package in {"PySide6", "ocr", "table"}:
+                        violations.append(f"{path}:{node.lineno}  离线包不应依赖 {package}")
                     if path.parts[0] == "styles" and package == "ui":
                         violations.append(f"{path}:{node.lineno}  样式层不应反向导入界面模块")
                     if path.parts[0] == "ocr" and package == "table":
