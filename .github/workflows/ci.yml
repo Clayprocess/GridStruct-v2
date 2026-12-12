@@ -50,6 +50,8 @@ jobs:
         run: python tools/check_translation_model_entry.py
       - name: 常驻翻译、流式响应与进程监护
         run: python tools/check_translation_service.py
+      - name: 只读翻译预览、离线导入和共享服务释放
+        run: python tools/check_translation_ui.py
       - name: 识别窗口与离线 OCR
         run: python tools/check_ocr_windows.py
       - name: 截图 OCR 状态与编辑

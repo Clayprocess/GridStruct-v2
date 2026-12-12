@@ -16,14 +16,21 @@ def detect_direction(text):
 
 
 _IDENTIFIER = re.compile(r"编号|编码|账号|序号|单号|合同号|代码|\bno(?=[.:#])|\b(?:id|ref|sku|iban|bic)\b", re.I)
+_CN_DATE = re.compile(r"[〇零一二三四五六七八九]{4}年[一二三四五六七八九十]{1,2}月[一二三四五六七八九十]{1,3}日")
+_CN_AMOUNT = re.compile(
+    r"(?:人民币(?:[(（]大写[)）])?)?[零壹贰叁肆伍陆柒捌玖拾佰仟万亿]+[元圆角分整][零壹贰叁肆伍陆柒捌玖角分整正]*"
+)
 
 
 def skip_reason(text):
     """表格没有类型标签，沿用试用版保守策略，单个英文词也跳过。"""
-    value = text.strip()
+    value = unicodedata.normalize("NFKC", text).strip()
     if not value:
         return "空白"
-    if value.startswith(("=", "+", "-", "@")) or any(
+    compact = re.sub(r"[ \t]+", "", value)
+    if _CN_DATE.fullmatch(compact):
+        return "日期"
+    if _CN_AMOUNT.fullmatch(compact) or value.startswith(("=", "+", "-", "@")) or any(
         unicodedata.category(c) == "Sc" or c in "%％‰" for c in value
     ):
         return "金额或公式"
@@ -49,13 +56,15 @@ _DATE = (
     rf"|{_MONTH}\s+{_EN_DAY},?\s+{_YEAR}|{_EN_DAY}\s+{_MONTH}\s+{_YEAR})"
     r"(?![A-Za-z\d_/.-]))"
 )
-_ID_PREFIX = re.compile(rf"(?:{_IDENTIFIER.pattern})[\s.:#]*$", re.I)
+_ID_PREFIX = re.compile(rf"(?:{_IDENTIFIER.pattern}|(?:编号|编码|单号)为|\b(?:number|reference)\b)[\s.:#]*$", re.I)
 # 仅在匹配时用 ¤ 代表任意货币符号，比对时仍取原币种。
 _FIELDS = re.compile(
     rf"(?P<date>{_DATE})"
     r"|[A-Za-z\d]+(?:[-_/.][A-Za-z\d]+|(?<=\d)(?:,\d{3}(?!\d)|:\d+))*"
-    r"|\((?=\s*¤?\s*\d+(?:[,.]\d+)*\s*[¤%‰]?\s*\))"
-    r"|[+±¤-](?=[+±¤-]?\d)|(?<=\d)[%‰¤]"
+    r"|\((?=[ \t]*¤?[ \t]*\d+(?:[,.]\d+)*[ \t]*[¤%‰]?[ \t]*\))"
+    r"|(?P<separator>(?<=[A-Za-z\d])[ \t]+-[ \t]+(?=\d))"
+    r"|[+±¤-](?=[ \t]*(?:[+±¤-][ \t]*)?\d)"
+    r"|(?<=\d)(?:[%‰]|[ \t]*¤)"
 )
 
 
@@ -77,11 +86,14 @@ def _fields(text):
     masked = "".join("¤" if unicodedata.category(c) == "Sc" else c for c in text)
     fields = []
     for match in _FIELDS.finditer(masked):
-        word = text[match.start():match.end()]
+        if match["separator"]:
+            # 10 - 20、A - 10 两侧都有空白；100 -50 的负号属于第二个数。
+            continue
+        word = text[match.start():match.end()].lstrip(" \t")
         if match["date"]:
             fields.append(_date(word))
-        elif unit := re.fullmatch(r"(\d+)(?:-[a-z]+|x)", word, re.I):
-            fields.append(unit[1])
+        elif unit := re.fullmatch(r"(\d+)(?:-[A-Z]?[a-z]+|[xX])", word):
+            fields.append(word if _ID_PREFIX.search(text, 0, match.start()) else unit[1])
         elif any(c.isdecimal() for c in word) or not word[0].isalpha():
             fields.append(word)
         elif word.isupper() and _ID_PREFIX.search(text, 0, match.start()):

@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import (
-    BaseDialog, FloatingTools, PreviewZoom, RecognitionModeBar, show_message, show_toast, standard_window,
-    subscribe_theme, tinted_icon, workbench_icon,
+    BaseDialog, FloatingTools, PreviewZoom, RecognitionModeBar, TranslationPreview,
+    show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -202,7 +202,9 @@ class TableDialog(BaseDialog):
         self._zoom = PreviewZoom(self._area, self, self, shortcut=False)
 
         self._table = ResultTable()
-        self._table.setItemDelegate(AmountDelegate(self._table))
+        delegate = AmountDelegate(self._table)
+        delegate.editing.connect(self._cell_editing)
+        self._table.setItemDelegate(delegate)
         self._table.setWordWrap(True)
         self._table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
@@ -292,6 +294,8 @@ class TableDialog(BaseDialog):
             super().keyPressEvent(event)
             return
         event.accept()
+        if TranslationPreview.dismiss(self):
+            return
         if self.mode == "text":
             if self.text_pane is not None:
                 self.text_pane.cancel_selection()
@@ -461,6 +465,8 @@ class TableDialog(BaseDialog):
 
     def _choose_tool(self, tool):
         target = SELECT if self._canvas.tool == tool else tool
+        if target != SELECT:
+            TranslationPreview.dismiss(self._table_pane)
         self._canvas.set_tool(target)
         self._sync_tool_buttons()
 
@@ -491,7 +497,9 @@ class TableDialog(BaseDialog):
         self._selected_count.setProperty("optional", True)
         self._amount_button = self._label_button("统一金额", "list-ordered", self._preview_amounts,
                                                tip="自动识别选区金额格式，原表预览；有歧义的值不修改")
-        self._amount_group = self._review_tools.group(self._selected_count, self._amount_button)
+        self._translate = self._label_button("翻译", "languages", self._translate_table)
+        self._cell_editing(False)
+        self._amount_group = self._review_tools.group(self._selected_count, self._amount_button, self._translate)
         self._amount_summary = QLabel()
         self._amount_apply = self._label_button("应用", "check", self._apply_amounts)
         self._amount_cancel = self._label_button("取消", "x", self._cancel_amounts)
@@ -544,7 +552,27 @@ class TableDialog(BaseDialog):
         self._amount_button.setEnabled(count > 0 and not self._amount_preview)
         self._review_tools.place()
 
+    @Slot(bool)
+    def _cell_editing(self, editing):
+        if editing:
+            TranslationPreview.dismiss(self._table_pane)
+        self._translate.setEnabled(not editing)
+        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译选中格，未选中时翻译当前表")
+
+    def _translate_table(self):
+        document = self._review.document
+        positions = self._selected_cells() or (
+            (r, c) for r, row in enumerate(document.cells) for c in range(len(row))
+            if not document.grid.is_covered(r, c)
+        )
+        cells = tuple((r, c, f"{_column_name(c)}{r + 1}", document.cell(r, c).text) for r, c in positions)
+        # 合并格只翻译锚点，复制时仍需保留右侧和下方被覆盖的空格。
+        bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
+        right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
+        TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right)).show()
+
     def _preview_amounts(self):
+        TranslationPreview.dismiss(self._table_pane)
         self._canvas.set_tool(SELECT)
         self._sync_tool_buttons()
         self._commit_editor()
@@ -847,6 +875,7 @@ class TableDialog(BaseDialog):
 
     def _show_table(self):
         """按当前页、当前表重建画布和右侧表格。"""
+        TranslationPreview.dismiss(self._table_pane)
         self._sync_tabs()
         self._build_canvas()
         if _ready(self._current):
@@ -970,6 +999,7 @@ class TableDialog(BaseDialog):
 
     def _toggle_regions(self, checked):
         if checked:
+            TranslationPreview.dismiss(self._table_pane)
             self._save_position()
             self._regions_mode = True
             self._build_canvas()
@@ -1032,6 +1062,7 @@ class TableDialog(BaseDialog):
         self._refresh()
 
     def _refresh(self):
+        TranslationPreview.dismiss(self._table_pane)
         document = self._review.document
         grid = document.grid
         table = self._table

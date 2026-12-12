@@ -5,6 +5,10 @@
 import sys
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--translation-host"]:
+        from translation import run_host
+        sys.exit(run_host())
+
     from dpi import initialize_dpi_awareness
     initialize_dpi_awareness()
 

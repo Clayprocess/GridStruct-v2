@@ -93,17 +93,15 @@ class MessageDialog(BaseDialog):
 
 def show_message(parent, title, text):
     dialog = MessageDialog(parent, title, text)
-    result = dialog.exec()
-    dialog.deleteLater()
-    return result
+    dialog.setAttribute(Qt.WA_DeleteOnClose)
+    return dialog.exec()
 
 
 def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消", destructive=False):
     dialog = MessageDialog(parent, title, text, confirm_text=confirm_text, cancel_text=cancel_text,
                            destructive=destructive)
-    accepted = dialog.exec() == QDialog.Accepted
-    dialog.deleteLater()
-    return accepted
+    dialog.setAttribute(Qt.WA_DeleteOnClose)
+    return dialog.exec() == QDialog.Accepted
 
 
 def standard_window(dialog):

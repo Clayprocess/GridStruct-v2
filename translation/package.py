@@ -335,7 +335,7 @@ def _extract(stream, stage, cancel):
         raise TranslationError(f"离线 ZIP 已损坏：{exc}") from exc
 
 
-def install_package(source, data_dir=None, cancel=None):
+def install_package(source, data_dir=None, cancel=None, *, on_stage=None):
     """只读本地 ZIP。新装或修复返回 True，已完整安装返回 False。"""
     source = Path(source)
     try:
@@ -347,6 +347,8 @@ def install_package(source, data_dir=None, cancel=None):
     try:
         with stream, _locked(data_dir, exclusive=True, source=source, cancel=cancel) as paths:
             dest, stage, backup = paths
+            if on_stage:
+                on_stage("正在校验离线 ZIP…")
             if (os.fstat(stream.fileno()).st_size != ARCHIVE_BYTES
                     or _hash(stream, cancel) != ARCHIVE_SHA256):
                 raise TranslationError("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
@@ -356,7 +358,11 @@ def install_package(source, data_dir=None, cancel=None):
                 raise TranslationError("磁盘空间不足，无法暂存完整离线包。")
             stage.mkdir(mode=0o700)
             try:
+                if on_stage:
+                    on_stage("正在解压至暂存目录…")
                 _extract(stream, stage, cancel)
+                if on_stage:
+                    on_stage("正在核对模型与运行时文件…")
                 _verify(stage, cancel)
                 _check(cancel)
                 _publish(stage, dest, backup)

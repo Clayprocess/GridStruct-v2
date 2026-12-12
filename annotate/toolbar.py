@@ -323,6 +323,13 @@ class FloatPanel(QWidget):
         for action_id in ("ocr_cancel", "ocr"):
             self._ocr_buttons[action_id].clicked.connect(lambda _=False, aid=action_id: self.actionTriggered.emit(aid))
         tools.addStretch()
+        self._translate = QToolButton()
+        self._translate.setText("翻译")
+        self._translate.setProperty("class", "ghost")
+        self._translate.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._translate.setToolTip("离线翻译选中文字，未选中时翻译全文")
+        self._translate.clicked.connect(lambda: self.actionTriggered.emit("ocr_translate"))
+        tools.addWidget(self._translate)
         self._ocr_layout_caption = QLabel("排版")
         self._ocr_layout_caption.setObjectName("OCRStatus")
         tools.addWidget(self._ocr_layout_caption)
@@ -354,7 +361,7 @@ class FloatPanel(QWidget):
         footer.addWidget(copy)
         layout.addLayout(footer)
         self._ocr_full = (self._ocr_layout_caption, self._ocr_layout, self.ocr_editor, self._ocr_hint,
-                          self._ocr_edit_hint, open_window, copy)
+                          self._ocr_edit_hint, self._translate, open_window, copy)
         self._ocr_linked = False
         self._ocr_fitted = None
         for widget in self._ocr_full:
@@ -581,6 +588,7 @@ class FloatPanel(QWidget):
             raise ValueError(f"unknown theme mode: {mode}")
         self._mode = mode
         self.ocr_editor.set_mode(mode)
+        self._translate.setIcon(tinted_icon("languages", T.THEMES[mode]["foreground"]))
         t = T.THEMES[mode]
         # Qt 自动生成的禁用图标在深色主题里几乎和正常态一样亮，禁用色自己给：弱化色再往底色淡一半。
         muted, base = QColor(t["muted_foreground"]), QColor(t["popover"])

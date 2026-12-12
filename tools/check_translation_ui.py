@@ -1,0 +1,691 @@
+"""三处只读预览共用真实 Qt 事件循环，模拟客户端故意在取消后返回。"""
+
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtGui import QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange
+
+from table import export
+import translation as tr
+from settings import SettingsDialog, get_settings
+from styles import apply_theme
+from tools import check_ocr_capture_card as capture
+from tools.check_recognition_workbench import ready_dialog, flush, close
+from tools.check_translation_package import OfflineInstall
+from tools.check_translation_service import BLOCKED, COPYABLE, SKIPPED, TRANSLATABLE
+from ui import MessageDialog, TranslationPreview
+
+OUTPUT = ROOT / ".scratch" / "translation"
+
+
+def wait(app, condition, message):
+    # ZIP 校验与管道握手在 Python 工作线程中，轮询期间显式释放 GIL。
+    deadline = monotonic() + 20
+    while not condition():
+        if monotonic() >= deadline:
+            stages = [w._package_result.text() for w in app.topLevelWidgets()
+                      if isinstance(w, SettingsDialog) and w.isVisible()]
+            raise AssertionError((message, stages))
+        sleep(.01)
+        flush(app)
+
+
+def check_entry():
+    from translation import host
+    assert host._host_command() == [sys.executable, str(ROOT / "main.py"), "--translation-host"]
+    with patch.object(sys, "frozen", True, create=True):
+        assert host._host_command() == [str(Path(sys.executable).resolve().parent / "GridStruct-V2.exe"),
+                                        "--translation-host"]
+    for filename in ("main.py", "document_main.py"):
+        code = """
+import runpy, sys
+from unittest.mock import patch
+sys.argv = [sys.argv[1], "--translation-host"]
+with patch("translation.run_host", return_value=37) as host:
+    try:
+        runpy.run_path(sys.argv[0], run_name="__main__")
+    except SystemExit as exc:
+        assert exc.code == 37
+    host.assert_called_once_with()
+    assert "PySide6" not in sys.modules
+"""
+        subprocess.run([sys.executable, "-c", code, filename], cwd=ROOT, check=True, timeout=15)
+
+
+class Stream:
+    def __init__(self):
+        self.calls = []
+        self.advance = Event()
+        self.finish = Event()
+        self.result = "译文"
+
+    def translate(self, text, source, target, cancel, *, on_delta, on_stage):
+        self.calls.append((text, source, target, cancel))
+        on_stage("translating")
+        on_delta("译")
+        while not self.advance.wait(.01) and not cancel.is_set():
+            continue
+        sleep(.06)
+        on_delta("文")
+        while not self.finish.wait(.01) and not cancel.is_set():
+            continue
+        if cancel.is_set():
+            on_delta("迟到")
+            return "迟到"
+        if self.result == "host-error":
+            on_delta("100")
+            raise tr.TranslationError(tr.integrity_warning(text, "译文100"))
+        return self.result
+
+
+def preview(owner, button):
+    client.advance.clear()
+    button.click()
+    flush(app)
+    return next(p for p in owner.findChildren(TranslationPreview) if p.isVisible())
+
+
+def streaming(panel):
+    wait(app, lambda: panel.output.toPlainText() == "译", "未显示首字")
+    client.advance.set()
+    wait(app, lambda: panel.output.toPlainText() == "译文", "未显示增量")
+    assert not panel.copy.isEnabled()
+    return client.calls[-1][-1]
+
+
+def select(editor, count):
+    cursor = editor.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(count, QTextCursor.KeepAnchor)
+    editor.setTextCursor(cursor)
+
+
+def check_text():
+    dialog = ready_dialog(app, 2)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    editor = pane._text
+    editor.insertPlainText("hello ")
+    select(editor, 5)
+    original = pane._document.text(), editor.document().availableUndoSteps()
+    panel = preview(pane, pane._translate)
+    stopped = streaming(panel)
+    assert client.calls[-1][:3] == ("hello", "en", "zh")
+    panel.direction.setCurrentIndex(2)
+    assert stopped.is_set()
+    wait(app, lambda: client.calls[-1][1:3] == ("zh", "en"), "未按手选方向重启")
+    stop = client.calls[-1][-1]
+    panel.cancel.click()
+    assert stop.is_set()
+    QTest.qWait(120)
+    assert not panel.copy.isEnabled() and "迟到" not in panel.output.toPlainText()
+    QTest.keyClick(panel, Qt.Key_Escape)
+    assert dialog.isVisible() and not panel.isVisible()
+    assert (pane._document.text(), editor.document().availableUndoSteps()) == original
+    assert editor.textCursor().selectedText() == "hello"
+    for interrupt in (lambda: dialog.show_page(1), lambda: dialog.set_mode("table"), dialog.close):
+        dialog.show_page(0)
+        dialog.set_mode("text")
+        panel = preview(pane, pane._translate)
+        stop = streaming(panel)
+        interrupt()
+        assert stop.is_set() and not panel.isVisible()
+    close(app, dialog)
+
+
+def check_manual_direction():
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    pane._text.selectAll()
+    pane._text.insertPlainText("123")
+    panel = preview(pane, pane._translate)
+    wait(app, panel.error.isVisible, "无方向未提示")
+    assert "手动选择" in panel.error.text() and not panel.copy.isEnabled()
+    client.result = "123"
+    client.finish.set()
+    client.advance.set()
+    panel.direction.setCurrentIndex(1)
+    wait(app, panel.copy.isEnabled, "手选方向未完成")
+    assert client.calls[-1][:3] == ("123", "en", "zh")
+    assert app.clipboard().text() == "原剪贴板"
+    panel.copy.click()
+    assert app.clipboard().text() == "123"
+    app.clipboard().setText("原剪贴板")
+    client.finish.clear()
+    client.result = "译文"
+    close(app, dialog)
+
+
+def check_capture():
+    window, doc = capture.open_window(app, capture.sample())
+    pixels, original = window._render().toImage(), doc.text()
+    bar = window._toolbar
+    select(bar.ocr_editor, 7)
+    panel = preview(window, bar._translate)
+    stop = streaming(panel)
+    themes(panel, "text")
+    assert client.calls[-1][0] == "Invoice"
+    assert window._render().toImage() == pixels and doc.text() == original
+    assert app.clipboard().text() == "原剪贴板" and window._canvas._undo.isClean()
+    with patch.object(window._ocr._service, "requested"):
+        window._on_action("ocr")
+        assert stop.is_set() and not panel.isVisible()
+    window.close()
+    flush(app)
+
+
+def themes(widget, name):
+    images = []
+    for theme in ("light", "dark"):
+        apply_theme(app, theme)
+        flush(app)
+        QTest.qWait(180)
+        image = widget.grab().toImage()
+        assert image.save(str(OUTPUT / f"{theme}-{name}.png"))
+        images.append(image)
+    assert images[0].pixelColor(2, 2) != images[1].pixelColor(2, 2)
+
+
+def open_settings(panel):
+    panel.settings.click()
+    flush(app)
+    settings = app.activeModalWidget()
+    assert isinstance(settings, SettingsDialog) and settings._import_zip.isVisible()
+    assert settings.windowModality() == Qt.WindowModal
+    return settings
+
+
+def interrupt_confirmation(settings, title, interrupt):
+    if title == "检查更新":
+        settings._nav.setCurrentItem(settings._nav.findItems("关于", Qt.MatchExactly)[0])
+    button = next(b for b in settings.findChildren(QPushButton) if b.text() == title)
+    settings._pages.currentWidget().ensureWidgetVisible(button)
+    assert button.isVisible() and button.isEnabled()
+    events = []
+    settings.rejected.connect(lambda: events.append("取消设置"))
+    timeout = QTimer(singleShot=True, interval=3000)
+
+    def interrupt_modal():
+        message = app.activeModalWidget()
+        timeout.timeout.connect(message.reject)
+        events.append((isinstance(message, MessageDialog), message.windowTitle()))
+        message.rejected.connect(lambda: events.append("取消确认"))
+        interrupt()
+        # 在 exec() 返回前处理父窗的延迟销毁，复现嵌套循环中的中断。
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    timeout.start()
+    QTimer.singleShot(0, interrupt_modal)
+    button.click()
+    assert timeout.isActive(), (title, events)
+    timeout.stop()
+    expected = "卸载离线翻译扩展包" if title == "卸载扩展包" else title
+    assert events == [(True, expected), "取消确认", "取消设置"], events
+
+
+def check_settings_interrupts(fixture=None, title=None):
+    from capture import ScreenshotFlow
+    get_settings().setValue("theme", "light")
+    apply_theme(app, "light")
+    for action in ("最小化", "切页", "改正文", "关闭", "取消截图"):
+        if action == "取消截图":
+            flow = ScreenshotFlow(app)
+            owner, _ = capture.open_window(app, capture.sample())
+            flow._ann = owner
+            panel = preview(owner, owner._toolbar._translate)
+            interrupt = flow.cancel
+        else:
+            owner = ready_dialog(app, 2)
+            owner.set_mode("text")
+            pane = owner.text_pane
+            panel = preview(pane, pane._translate)
+            interrupt = {"最小化": owner.showMinimized, "切页": lambda: owner.show_page(1),
+                         "改正文": lambda: pane._text.insertPlainText("改"), "关闭": owner.close}[action]
+        original = app.styleSheet(), app.palette()
+        if fixture:
+            # 预览仍显示设置入口时，另一个入口已安装本地包。
+            assert panel.settings.isVisible()
+            fixture.install()
+        settings = open_settings(panel)
+        settings._theme.setCurrentIndex(settings._theme.findData("dark"))
+        assert app.property("theme_mode") == "dark"
+        if title:
+            interrupt_confirmation(settings, title, interrupt)
+        else:
+            interrupt()
+        flush(app)
+        assert app.activeModalWidget() is None, action
+        assert app.property("theme_mode") == app.property("theme_preference") == "light", action
+        assert (app.styleSheet(), app.palette()) == original, action
+        if fixture:
+            assert tr.is_installed() and tr.verify_install().model == fixture.model
+            tr.uninstall_package()
+        if action not in ("取消截图", "关闭"):
+            close(app, owner)
+    print("PASS 设置随窗口中断、主题与调色板回滚", title or "设置页")
+
+
+def check_failed_reimport(path):
+    owner = ready_dialog(app)
+    owner.set_mode("text")
+    pane = owner.text_pane
+    pane._text.selectAll()
+    pane._text.insertPlainText("hello")
+    with patch.object(tr.TranslationClient, "translate", return_value="译文") as translate:
+        panel = preview(pane, pane._translate)
+        wait(app, panel.copy.isEnabled, "首次翻译未完成")
+        settings = SettingsDialog()
+        settings.show_translation()
+        settings.show()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+            settings._import_zip.click()
+            wait(app, settings._import_zip.isEnabled, "坏 ZIP 未返回")
+        error = settings._package_result.text()
+        settings.reject()
+        flush(app)
+        assert tr.is_installed() and error and panel.error.text() == error and not panel.copy.isEnabled()
+        assert panel.retry.isVisible() and panel.retry.isEnabled()
+        panel.retry.click()
+        wait(app, panel.copy.isEnabled, "旧包重试失败")
+        assert translate.call_count == 2 and panel.output.toPlainText() == "译文"
+        close(app, settings)
+    close(app, owner)
+    print("PASS 独立设置导入失败后，已有包仍可重试")
+
+
+def check_install_reopen():
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    pane._text.selectAll()
+    pane._text.insertPlainText("hello")
+    panel = preview(pane, pane._translate)
+    installed = False
+    config = get_settings()
+    for fail in (True, False):
+        resume = Event()
+
+        def install(path, *, cancel, on_stage):
+            nonlocal installed
+            on_stage("正在校验测试包")
+            assert resume.wait(10)
+            if fail:
+                raise tr.TranslationError("测试包校验失败")
+            installed = True
+            return True
+
+        with patch("translation.install_package", side_effect=install), \
+                patch("translation.is_installed", side_effect=lambda: installed), \
+                patch.object(tr.TranslationClient, "translate", return_value="译文"):
+            settings = open_settings(panel)
+            before = config.value("ocr/direct_copy")
+            settings._ocr_copy.toggle()
+            settings._package_action("import", "test.zip")
+            wait(app, lambda: settings._package_result.text() == "正在校验测试包", "未进入导入")
+            settings.reject()
+            flush(app)
+            assert panel.status.text() == "正在校验测试包" and not panel.copy.isEnabled()
+            settings = open_settings(panel)
+            assert not settings._import_zip.isEnabled() and settings._package_result.text() == "正在校验测试包"
+            resume.set()
+            wait(app, settings._import_zip.isEnabled, "重开后未收到结果")
+            if fail:
+                assert settings._package_result.text() == panel.error.text() == "测试包校验失败"
+            else:
+                assert settings._package_status.text() == "已安装"
+                wait(app, panel.copy.isEnabled, "安装完成后未翻译")
+            settings.reject()
+            flush(app)
+            assert config.value("ocr/direct_copy") == before
+            if fail:
+                assert panel.error.text() == "测试包校验失败" and not panel.copy.isEnabled()
+    close(app, dialog)
+    print("PASS 安装中关闭重开、进度及失败与完成同步")
+
+
+def check_package(base):
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    with patch("translation.package._hash", side_effect=AssertionError("提前哈希")):
+        panel = preview(pane, pane._translate)
+        assert not panel.copy.isEnabled() and "未安装" in panel.status.text()
+        assert panel.screen().availableGeometry().contains(panel.frameGeometry())
+        assert panel.settings.isVisible() and not (base / "translation").exists()
+        settings = open_settings(panel)
+        assert not settings._autostart.isEnabled()
+        assert all(not edit.isEnabled() for edit in settings._hotkeys.values())
+        settings.reject()
+        flush(app)
+        with patch.object(app, "apply_hotkeys", lambda _: None, create=True):
+            settings = open_settings(panel)
+            assert all(edit.isEnabled() for edit in settings._hotkeys.values())
+            settings.reject()
+    close(app, dialog)
+    fixture = OfflineInstall()
+    with ExitStack() as stack:
+        stack.callback(fixture.doCleanups)
+        fixture.setUp()
+        stack.enter_context(patch("settings.data_directory", return_value=fixture.data))
+        settings = SettingsDialog()
+        settings.resize(640, 440)
+        settings.show_translation()
+        settings.show()
+        flush(app)
+        assert settings._package_status.text() == "未安装"
+        assert not fixture.data.exists()
+        assert settings._package_page.horizontalScrollBar().maximum() == 0
+        for source in (base / "broken.zip", fixture.source):
+            if source != fixture.source:
+                source.write_bytes(b"ZIP")
+            original = source.read_bytes()
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
+                settings._import_zip.click()
+                wait(app, settings._import_zip.isEnabled, f"{source.name} 导入未结束")
+            assert source.read_bytes() == original
+            assert tr.is_installed() == (source == fixture.source), settings._package_result.text()
+        assert settings._package_status.text() == "已安装"
+        settings._import_zip.setFocus()
+        QTest.keyClick(settings._import_zip, Qt.Key_Tab)
+        assert settings.focusWidget() is settings._release
+        themes(settings, "settings")
+        settings._release.click()
+        wait(app, settings._release.isEnabled, "未完成释放")
+        assert "已释放" in settings._package_result.text()
+
+        def uninstall():
+            confirmation = []
+
+            def confirm():
+                message = app.activeModalWidget()
+                button = next(b for b in message.findChildren(QPushButton) if b.text() == "卸载扩展包")
+                confirmation.append((isinstance(message, MessageDialog), message.focusWidget().text(),
+                                     button.property("class")))
+                button.click()
+
+            QTimer.singleShot(80, confirm)
+            settings._uninstall.click()
+            assert confirmation == [(True, "取消", "destructive")]
+            wait(app, settings._release.isEnabled, "卸载未结束")
+
+        with tr.use_install():
+            uninstall()
+            assert tr.is_installed() and "正在安装或使用" in settings._package_result.text()
+        uninstall()
+        assert not tr.is_installed() and fixture.source.read_bytes() == fixture.original
+        close(app, settings)
+        with patch("settings.dialog.QDesktopServices.openUrl") as open_url:
+            for title in ("卸载扩展包", "检查更新"):
+                check_settings_interrupts(fixture, title)
+            open_url.assert_not_called()
+        fixture.install()
+        check_failed_reimport(base / "broken.zip")
+    print("PASS 未安装引导、ZIP 原件、Tab、在用拦截和危险确认")
+
+
+def check_windows_release(root):
+    from tools import check_translation_service as service
+    from translation import host
+    data = root / "user-data"
+    command = [sys._base_executable, str(Path(service.__file__).resolve()), "--test-host",
+               str(root), service.sample(data)]
+    with patch.object(host, "_host_command", return_value=command), ExitStack() as stack:
+        other = tr.TranslationClient()
+        stack.callback(other.shutdown)
+        assert other.translate("hello", "en", "zh") == "译文"
+        try:
+            tr.uninstall_package(data)
+        except tr.TranslationError as exc:
+            assert "正在安装或使用" in str(exc)
+        else:
+            raise AssertionError("共享服务未持有租约")
+        settings = SettingsDialog()
+        settings.show_translation()
+        settings.show()
+        settings._release.click()
+        wait(app, settings._release.isEnabled, "未通知另一个入口的 host")
+        assert "已释放" in settings._package_result.text()
+        tr.uninstall_package(data)
+        close(app, settings)
+    print("PASS 未连接客户端通过 Windows 管道释放共享模型")
+
+
+def check_copy_gate():
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    client.finish.set()
+    for source, result in BLOCKED + COPYABLE:
+        safe = (source, result) in COPYABLE
+        pane._text.selectAll()
+        pane._text.insertPlainText(source)
+        client.result = result
+        panel = preview(pane, pane._translate)
+        client.advance.set()
+        wait(app, lambda: panel.task is None, source)
+        assert panel.copy.isEnabled() == safe and panel.output.toPlainText() == result, (source, result)
+        if safe:
+            panel.copy.click()
+            assert app.clipboard().text() == result
+            app.clipboard().setText("原剪贴板")
+        else:
+            assert "禁止复制" in panel.error.text()
+            panel.copy.click()
+            assert app.clipboard().text() == "原剪贴板"
+        panel.close()
+    close(app, dialog)
+    client.result = "译文"
+    client.finish.clear()
+    print("PASS 编号、金额符号、币种禁止复制，单位与范围保留")
+
+
+def check_cell_editor():
+    for strong in (False, True):
+        dialog = ready_dialog(app)
+        table, button, review = dialog._table, dialog._translate, dialog._review
+        if strong:
+            button.setFocusPolicy(Qt.StrongFocus)
+        table.item(0, 0).setText("one")
+        table.item(0, 0).setText("two")
+        dialog._undo_button.click()
+        assert len(review._undo) == len(review._redo) == 1
+        original = review.document, tuple(review._undo), tuple(review._redo)
+        table.setCurrentCell(0, 0)
+        table.setFocus()
+        table.editItem(table.item(0, 0))
+        flush(app)
+        editor = table.focusWidget()
+        editor.setPlainText("draft")
+        assert not button.isEnabled() and "完成或取消" in button.toolTip()
+        QTest.mouseClick(button, Qt.LeftButton)
+        flush(app)
+        assert editor.hasFocus() and editor.toPlainText() == "draft"
+        assert table.item(0, 0).text() == "one" and not dialog.findChildren(TranslationPreview)
+        assert original == (review.document, tuple(review._undo), tuple(review._redo))
+        QTest.keyClick(editor, Qt.Key_Escape)
+        assert button.isEnabled() and "离线翻译" in button.toolTip()
+        close(app, dialog)
+    print("PASS 单元格草稿与撤销重做历史保留")
+
+
+def check_table_snapshot():
+    from dataclasses import replace
+    from table.editor import ADD_HORIZONTAL
+    from table.model import CellMerge
+
+    dialog = ready_dialog(app)
+    table = dialog._table
+    client.finish.set()
+    for index, normal in enumerate(TRANSLATABLE):
+        skipped = tuple(SKIPPED[(index + i) % len(SKIPPED)] for i in range(3))
+        for i, value in enumerate((*skipped, normal)):
+            table.item(*divmod(i, 2)).setText(value)
+        table.clearSelection()
+        before = len(client.calls)
+        panel = preview(dialog, dialog._translate)
+        client.advance.set()
+        wait(app, panel.copy.isEnabled, normal)
+        assert [call[0] for call in client.calls[before:]] == [normal]
+        for i, value in enumerate(skipped):
+            assert panel.output.item(i, 2).text() == value and "跳过" in panel.output.item(i, 3).text()
+        panel.close()
+
+    grid = replace(dialog._review.document.grid, merges=(CellMerge(0, 0, 2, 2),))
+    dialog._grid_changed(grid, True)
+    table.item(0, 0).setText("Item name")
+    for selected in (False, True):
+        table.clearSelection()
+        if selected:
+            table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), True)
+        before = len(client.calls)
+        panel = preview(dialog, dialog._translate)
+        client.advance.set()
+        wait(app, panel.copy.isEnabled, "合并单元格")
+        assert len(client.calls) == before + 1 and panel.output.rowCount() == 1
+        panel.copy.click()
+        assert app.clipboard().text().splitlines() == ["译文\t", "\t"]
+        app.clipboard().setText("原剪贴板")
+        if selected:
+            dialog._regions_button.click()
+            assert dialog._regions_mode
+        else:
+            dialog._tool_buttons[ADD_HORIZONTAL].click()
+            assert dialog._canvas.tool == ADD_HORIZONTAL
+        assert not panel.isVisible()
+    close(app, dialog)
+    client.finish.clear()
+    print("PASS 全中文日期、大写金额、全角公式原样跳过，合并格尺寸及绘图前收起预览")
+
+
+def check_table(base):
+    from zipfile import ZipFile
+    dialog = ready_dialog(app, 2)
+    table = dialog._table
+    review = dialog._review
+    for i, text in enumerate(("Item name", "AB-CD", "=SUM(A1)", "1,234.56")):
+        table.item(*divmod(i, 2)).setText(text)
+    table.clearSelection()
+
+    def snapshot():
+        document = review.document
+        path = base / "original.xlsx"
+        export.save(document, str(path))
+        with ZipFile(path) as archive:
+            sheets = [archive.read(name) for name in archive.namelist() if name.startswith("xl/")]
+        return (document, tuple(review._undo), tuple(review._redo), dict(dialog._amount_preview),
+                export.to_tsv(document), export.to_html(document), sheets)
+
+    original = snapshot()
+    before = len(client.calls)
+    panel = preview(dialog, dialog._translate)
+    wait(app, lambda: panel.output.item(0, 2).text() == "译", "表格未显示首字")
+    client.advance.set()
+    wait(app, lambda: panel.output.item(0, 2).text() == "译文", "表格未显示增量")
+    assert "1/4" in panel.status.text()
+    client.finish.set()
+    wait(app, panel.copy.isEnabled, "未完成表格")
+    assert len(client.calls) == before + 1
+    assert all("跳过" in panel.output.item(i, 3).text() for i in (1, 2, 3))
+    assert snapshot() == original and app.clipboard().text() == "原剪贴板"
+    panel.copy.click()
+    assert app.clipboard().text().splitlines() == ["译文\tAB-CD", "=SUM(A1)\t1,234.56"]
+    app.clipboard().setText("原剪贴板")
+    client.result = "金额 100"
+    panel.retry.click()
+    wait(app, panel.error.isVisible, "金额风险未提示")
+    assert "金额" in panel.error.text() and not panel.copy.isEnabled()
+    assert "禁止复制" in panel.output.item(0, 3).text()
+    panel.output.setCurrentCell(0, 2)
+    QTest.keyClick(panel.output, Qt.Key_C, Qt.ControlModifier)
+    themes(panel, "table")
+    assert not panel.copy.isEnabled() and app.clipboard().text() == "原剪贴板"
+    assert snapshot() == original
+    client.result = "host-error"
+    panel.retry.click()
+    wait(app, panel.error.isVisible, "host 风险未标出")
+    assert not panel.copy.isEnabled() and "禁止复制" in panel.output.item(0, 3).text()
+    panel.close()
+    client.result = "译文"
+    client.finish.clear()
+    table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 1, 1), True)
+    dialog._preview_amounts()
+    assert dialog._amount_preview and not dialog._translate.isVisible()
+    dialog._cancel_amounts()
+    assert snapshot() == original
+    for action in (lambda: dialog.show_page(1), lambda: dialog.set_mode("text"),
+                   lambda: table.item(0, 1).setText("XYZ"), lambda: table.editItem(table.item(0, 0)), dialog.close):
+        dialog.show_page(0)
+        dialog.set_mode("table")
+        table.clearSelection()
+        table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 0), True)
+        panel = preview(dialog, dialog._translate)
+        assert panel.output.rowCount() == 1
+        client.advance.set()
+        wait(app, lambda: panel.output.item(0, 2).text() == "译文", "未翻译选区")
+        stop = client.calls[-1][-1]
+        action()
+        assert stop.is_set() and not panel.isVisible()
+        if not dialog._translate.isEnabled():
+            QTest.keyClick(table.focusWidget(), Qt.Key_Escape)
+            assert dialog._translate.isEnabled()
+    close(app, dialog)
+    print("PASS 跳过、TSV、风险拦截、原表导出、切页、模式、编辑及关窗")
+
+
+def main():
+    check_entry()
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    apply_theme(app, "light")
+    app.clipboard().setText("原剪贴板")
+    with TemporaryDirectory() as folder, ExitStack() as stack:
+        base = Path(folder)
+        stack.enter_context(patch("settings.storage.data_directory", return_value=base))
+        stack.enter_context(patch("settings.data_directory", return_value=base))
+        stack.enter_context(patch("translation.host._root", return_value=base))
+        shutdown = stack.enter_context(patch.object(tr.TranslationClient, "shutdown",
+                                                   autospec=True, side_effect=tr.TranslationClient.shutdown))
+        try:
+            check_package(base)
+            check_settings_interrupts()
+            check_install_reopen()
+            if os.name == "nt":
+                check_windows_release(base)
+            shutdown.reset_mock()
+            stack.enter_context(patch.object(tr.TranslationClient, "translate", side_effect=client.translate))
+            stack.enter_context(patch("translation.is_installed", return_value=True))
+            check_copy_gate()
+            check_cell_editor()
+            check_table_snapshot()
+            check_table(base)
+            check_text()
+            check_manual_direction()
+            check_capture()
+        finally:
+            client.advance.set()
+            client.finish.set()
+            app.aboutToQuit.emit()
+        shutdown.assert_called_once()
+        print("PASS 截图/工作台首字、增量、方向、取消、迟到结果、退出断开")
+
+
+if __name__ == "__main__":
+    app = QApplication([])
+    client = Stream()
+    with patch.object(sys, "excepthook") as errors:
+        main()
+        assert not errors.called, errors.call_args_list

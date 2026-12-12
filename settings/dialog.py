@@ -14,7 +14,10 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, QUrlQuery, QSize, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence, QIcon
 
-from ui import BaseDialog, ask_confirmation, show_message, show_toast, subscribe_theme, tinted_icon
+from ui import (
+    BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, subscribe_theme,
+    tinted_icon, translation_installed,
+)
 from styles import apply_theme
 from styles import tokens as T
 from tray import HOTKEY_DEFAULTS, parse_hotkey
@@ -82,11 +85,12 @@ def _restore_autostart(entry):
 def _autostart_command() -> str:
     executable = Path(sys.executable)
     if getattr(sys, "frozen", False):
-        return list2cmdline([str(executable)])
+        return list2cmdline([str(executable.with_name("GridStruct-V2.exe"))])
     pythonw = executable.with_name("pythonw.exe")
     return list2cmdline([str(pythonw), "-X", "utf8", str(Path(__file__).resolve().parents[1] / "main.py")])
 
 
+_TRAY_HINT = "开机自启与全局快捷键请在托盘「设置」中修改"
 _HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档"}
 # 导航顺序：页面名、Lucide 图标、构建方法名。
 _PAGES = (("通用", "settings", "_general_page"), ("截图", "scan", "_shot_page"),
@@ -219,9 +223,27 @@ class _Page(QScrollArea):
         return card
 
 
+class _PackageTask(TranslationTask):
+    def __init__(self, action, path):
+        super().__init__()
+        self.action, self.path = action, path
+
+    def run(self):
+        from translation import install_package, uninstall_package
+        if self.action == "import":
+            changed = install_package(self.path, cancel=self.cancel.is_set, on_stage=self.progress.emit)
+            return "导入完成。" if changed else "已安装，文件校验通过。"
+        self.client.release()
+        if self.action == "uninstall":
+            self.progress.emit("正在卸载扩展包…")
+            uninstall_package()
+            return "已卸载扩展包。"
+        return "已释放翻译内存，或当前没有加载模型。"
+
+
 class SettingsDialog(BaseDialog):
     def __init__(self, parent=None, apply_hotkeys=None):
-        """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时只保存配置。"""
+        """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
         super().__init__(parent)
         self._apply_hotkeys = apply_hotkeys
         # 模态设置会禁用贴图输入，必须位于已有置顶贴图之上。
@@ -313,7 +335,9 @@ class SettingsDialog(BaseDialog):
             # 保存失败时把注册表恢复成打开设置时的样子。
             self._original_autostart = _read_autostart()
             self._autostart.setChecked(bool(self._original_autostart))
-        page.group("启动").check(self._autostart)
+        if self._apply_hotkeys is None:
+            self._autostart.setEnabled(False)
+        page.group("启动").check(self._autostart, _TRAY_HINT if self._apply_hotkeys is None else "")
         return page
 
     def _on_theme_changed(self, _idx: int):
@@ -383,7 +407,73 @@ class SettingsDialog(BaseDialog):
         self._ocr_pin = QCheckBox("贴图后自动识别文字")
         self._ocr_pin.setChecked(self._s.value("ocr/auto_pin", True, type=bool))
         group.check(self._ocr_pin, "先显示贴图再在后台识别，识别失败不影响贴图；完成后可滑选、双击复制文字。")
+
+        card = page.group("离线翻译扩展包")
+        self._package_status = QLabel()
+        self._package_status.setTextFormat(Qt.PlainText)
+        self._package_status.setWordWrap(True)
+        actions = QHBoxLayout()
+        actions.addWidget(self._package_status, 1)
+        self._import_zip = QPushButton("从 ZIP 导入离线包…")
+        self._import_zip.clicked.connect(self._choose_package)
+        actions.addWidget(self._import_zip)
+        card._add(actions, "中 ↔ 英 · Hy-MT3 1.8B v2 · 约 1 GB · 纯 CPU 离线运行。"
+                  "\n存放在 user-data/translation/，不联网。许可见包内 LICENSE-MODEL.txt 和 LICENSE-RUNTIME.txt。")
+        actions = QHBoxLayout()
+        self._release = QPushButton("立即释放翻译内存")
+        self._release.clicked.connect(lambda: self._package_action("release"))
+        self._uninstall = QPushButton("卸载扩展包")
+        self._uninstall.clicked.connect(self._confirm_uninstall)
+        actions.addWidget(self._release)
+        actions.addWidget(self._uninstall)
+        actions.addStretch()
+        card._add(actions, "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。")
+        self._package_result = QLabel()
+        self._package_result.setWordWrap(True)
+        self._package_result.setTextFormat(Qt.PlainText)
+        self._package_result.hide()
+        card._layout.addWidget(self._package_result)
+        self._package_page = page
+        self._session = TranslationTask.session()
+        self._session.packageChanged.connect(self._refresh_package)
+        self._refresh_package()
         return page
+
+    def show_translation(self):
+        self._nav.setCurrentRow(self._pages.indexOf(self._package_page))
+        self._import_zip.setFocus()
+        self._package_page.ensureWidgetVisible(self._import_zip)
+
+    def _choose_package(self):
+        path, _ = QFileDialog.getOpenFileName(self, "从 ZIP 导入离线包", "", "离线扩展包 (*.zip)")
+        if path:
+            self._package_action("import", path)
+
+    def _confirm_uninstall(self):
+        if ask_confirmation(self, "卸载离线翻译扩展包",
+                            "将停止两个入口的翻译并删除本地扩展包，保留导入时的 ZIP。",
+                            confirm_text="卸载扩展包", destructive=True):
+            self._package_action("uninstall")
+
+    def _package_action(self, action, path=None):
+        _PackageTask(action, path).start()
+
+    @Slot()
+    def _refresh_package(self):
+        message = self._session.package_message
+        success = self._session.package_success
+        busy = success is None
+        installed, error = translation_installed()
+        self._package_status.setText("已安装" if installed else "未安装")
+        self._import_zip.setEnabled(not busy)
+        self._release.setEnabled(not busy)
+        self._uninstall.setEnabled(installed and not busy)
+        self._package_result.setText(error or message)
+        self._package_result.setVisible(bool(error or message))
+        self._package_result.setProperty("class", "muted" if success is not False and not error else "error")
+        self._package_result.style().polish(self._package_result)
+        if self._package_result.isVisible():
+            self._package_page.ensureWidgetVisible(self._package_result)
 
     # ---------- 快捷键 ----------
 
@@ -405,7 +495,11 @@ class SettingsDialog(BaseDialog):
             card.row(label, edit)
         defaults = QPushButton("恢复默认")
         defaults.clicked.connect(self._reset_hotkeys)
-        card.widget(defaults, "点击输入框后按下新组合键。保存后立即生效。新组合被占用时保留原热键。识别文档默认不设快捷键，可从托盘打开。")
+        if self._apply_hotkeys is None:
+            card.setEnabled(False)
+            card.widget(defaults, _TRAY_HINT)
+        else:
+            card.widget(defaults, "点击输入框后按下新组合键。保存后立即生效。新组合被占用时保留原热键。识别文档默认不设快捷键，可从托盘打开。")
         self._hotkey_error = QLabel()
         self._hotkey_error.setProperty("class", "error")
         self._hotkey_error.setWordWrap(True)
@@ -503,26 +597,28 @@ class SettingsDialog(BaseDialog):
 
     def _save(self):
         """快捷键、开机自启先生效再写配置；任何一步失败，已生效的部分都恢复原样，不留“提示失败却改了一半”。"""
-        if not self._check_hotkeys():
-            self._nav.setCurrentRow(4)
-            show_message(self, "热键无效", self._hotkey_error.text())
-            return
         previous_hotkeys = {}
-        for name, default in HOTKEY_DEFAULTS.items():
-            text = self._s.value(f"hotkey/{name}", default)
-            try:
-                parse_hotkey(text)
-            except ValueError:
-                # 与启动时的配置回退一致，回滚必须恢复实际使用的组合。
-                text = default
-            previous_hotkeys[name] = text
-        texts = self._hotkey_texts()
-        problem = self._apply_hotkeys(texts) if self._apply_hotkeys is not None else None
-        if problem:
-            self._nav.setCurrentRow(4)
-            show_message(self, "快捷键冲突", problem)
-            return
-        autostart = sys.platform == "win32"
+        texts = {}
+        if self._apply_hotkeys is not None:
+            if not self._check_hotkeys():
+                self._nav.setCurrentRow(4)
+                show_message(self, "热键无效", self._hotkey_error.text())
+                return
+            for name, default in HOTKEY_DEFAULTS.items():
+                text = self._s.value(f"hotkey/{name}", default)
+                try:
+                    parse_hotkey(text)
+                except ValueError:
+                    # 与启动时的配置回退一致，回滚必须恢复实际使用的组合。
+                    text = default
+                previous_hotkeys[name] = text
+            texts = self._hotkey_texts()
+            problem = self._apply_hotkeys(texts)
+            if problem:
+                self._nav.setCurrentRow(4)
+                show_message(self, "快捷键冲突", problem)
+                return
+        autostart = self._apply_hotkeys is not None and sys.platform == "win32"
         if autostart:
             try:
                 _write_autostart(self._autostart.isChecked())

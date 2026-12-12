@@ -22,6 +22,54 @@ import translation as tr
 from translation import package
 
 
+BLOCKED = (
+    ("账户 A -100.00 元", "Account A 100.00 yuan"),
+    ("变动额 100\t-50", "Changes 100\t50"),
+    ("余额变动 100 -50", "Balance changes 100 50"),
+    ("金额 USD+100", "Amount USD 100"),
+    ("金额 -  100.00", "Amount 100.00"),
+    ("金额 +  100", "Amount 100"),
+    ("应付 ￥  100", "Amount $  100"),
+    ("金额 100 ￥", "Amount 100 $"),
+    ("金额 100\t\t￥", "Amount 100"),
+    ("金额 -\t￥  100", "Amount ￥100"),
+    ("编号为 123-ABC", "The number is 123-XYZ"),
+    ("编号 123-ABC", "ID 123-XYZ"),
+    ("编号 INV-007", "ID INV-008"),
+    ("2025-02-01-ABC", "2025-02-01-XYZ"),
+    ("编码为 123-abc", "Reference 123-xyz"),
+    ("单号为 123-abc", "Number 123-xyz"),
+    ("金额 - 100.00", "Amount 100.00"),
+    ("应付 ￥ 100", "Amount $ 100"),
+    ("金额 + 50", "Amount 50"),
+)
+COPYABLE = (
+    ("编号 123-ABC", "Number 123-ABC"),
+    ("编号 123-ABC", "Reference 123-ABC"),
+    ("编号为 123-abc", "Number 123-abc"),
+    ("编号 123-abc", "Reference 123-abc"),
+    ("金额 100  ￥", "Amount 100¥"),
+    ("24 小时", "24-hour"),
+    ("24 小时支持", "24-Hour Support"),
+    ("2 倍", "2x"),
+    ("2 倍速度", "2X speed"),
+    ("范围 10 至 20", "Range 10 - 20"),
+    ("项目 A 至 10", "Item A - 10"),
+    ("这里没有人工智能。", "There is no AI here."),
+    ("2025年02月01日", "February 1, 2025"),
+    ("February 1, 2025", "2025年02月01日"),
+)
+SKIPPED = (
+    "二〇二五年五月一日", "二〇二五年 五月 一日", "二〇二五年十二月三十一日",
+    "壹佰元整", "壹佰元 整", "人民币 壹佰元整", "人民币（大写）壹佰元整",
+    "壹亿贰仟万元伍角陆分", "＝SUM(A:B)", " ＝SUM(A:B) ",
+)
+TRANSLATABLE = (
+    "一般情况", "统一管理", "第一季度", "十分重要", "两方协议", "零售", "No data available",
+    "一元复始", "今年计划", "每月报告", "元旦假期", "入职年月日", "元件清单",
+)
+
+
 def argument(name):
     return sys.argv[sys.argv.index(name) + 1]
 
@@ -437,15 +485,25 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(tr.integrity_warning("2025年02月01日", "2025 02 01"))
         self.assertFalse(tr.integrity_warning("编号 ABC", "ID ABC"))
 
+    def test_integrity_gate(self):
+        self.translate()
+        for source, result in BLOCKED + (("100 -$200", "100 $200"),):
+            with self.subTest(source=source), patch.object(self.service._server, "stream", return_value=[result]):
+                with self.assertRaisesRegex(tr.TranslationError, "禁止复制"):
+                    self.service.translate(source, "zh", "en")
+        for currency in "￥$€£¥":
+            self.assertTrue(tr.integrity_warning(currency + " 100", "100"))
+            self.assertFalse(tr.integrity_warning(currency + " 100", currency + "100"))
+        for symbol in ("-", "+", "￥"):
+            self.assertFalse(tr.integrity_warning(symbol + "\n100", "100"))
+        self.assertFalse(tr.integrity_warning("100\n￥", "100"))
+
     def test_equivalent_fields(self):
-        for zh, en in (
-            ("这里没有人工智能。", "There is no AI here."),
+        for zh, en in COPYABLE + (
             ("没有确定按钮", "No OK button"),
             ("未找到常见问题", "No FAQ found"),
             ("不含增值税", "No VAT included"),
             ("无需显卡", "No GPU required"),
-            ("24 小时支持", "24-Hour Support"),
-            ("2 倍速度", "2X speed"),
             ("2025年02月01日生效", "Effective Feb. 1st, 2025"),
             ("2025年9月2日", "2nd Sept. 2025"),
             ("2025年9月3日", "Sep 3rd 2025"),
@@ -464,7 +522,10 @@ class ServiceTest(unittest.TestCase):
             ("警告，合计", "WARNING: TOTAL"),
             ("24 小时，6 位，3 天，2 倍", "24-hour, 6-digit, 3-day, 2x"),
             ("第 2.1 节，订单号 12345", "Section 2.1 - Order #12345"),
-            ("范围 10 至 20", "Range 10 - 20"),
+            ("A 至 10", "A - 10"),
+            ("金额 - 100.00", "Amount -100.00"),
+            ("金额 + 50", "Amount + 50"),
+            ("编号 123-ABC", "ID 123-ABC"),
         ):
             with self.subTest(en=en):
                 self.assertFalse(tr.integrity_warning(zh, en))
@@ -507,10 +568,11 @@ class ServiceTest(unittest.TestCase):
             self.assertTrue(tr.skip_reason(text), text)
 
     def test_skip_digits(self):
-        for text in ("一般情况", "统一管理", "第一季度", "十分重要", "两方协议", "零售"):
-            self.assertFalse(tr.skip_reason(text), text)
-        for text in ("100元", "-$12.50", "INV-007", "数量１２", "第①条"):
-            self.assertTrue(tr.skip_reason(text), text)
+        for text in TRANSLATABLE + ("二〇二五年\n五月一日", "人民币\n壹佰元整"):
+            self.assertEqual(tr.skip_reason(text), "", text)
+        for text in SKIPPED + ("100元", "-$12.50", "INV-007", "数量１２", "第①条", "壹圆伍角贰分"):
+            with self.subTest(text=text):
+                self.assertTrue(tr.skip_reason(text))
 
 
 def test_host():

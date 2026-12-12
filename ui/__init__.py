@@ -12,7 +12,10 @@ from .floating_tools import FloatingTools
 from .zoom import PreviewZoom, ZoomBar
 from .recognition_modes import RecognitionModeBar
 
+from .translation_preview import TranslationPreview, translation_installed, TranslationTask
+
 __all__ = [
+    "TranslationPreview", "translation_installed", "TranslationTask",
     "install_theme_updates", "subscribe_theme", "workbench_icon",
     "BaseDialog", "MessageDialog", "show_message", "ask_confirmation", "standard_window", "topmost_button",
     "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "set_taskbar_app_id", "tinted_icon", "paint_svg",

@@ -319,7 +319,7 @@ def cancelled_settings():
         s.sync()
         apply_theme(app, "light")
         with patch("settings.dialog.get_settings", return_value=s), patch("settings.dialog._write_autostart") as write:
-            dialog = SettingsDialog()
+            dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog.resize(640, 440)
             dialog.show()
             flush()
@@ -923,7 +923,7 @@ def capture_settings_defaults():
         # 空便携配置不会触发从本机注册表的首次迁移。
         Path(folder, "settings.ini").touch()
         for saved in (False, True):
-            dialog = SettingsDialog()
+            dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             assert dialog._guides.isChecked() == saved and dialog._confirm_exit.isChecked() == saved
             assert dialog._snap_only.isChecked() == saved and dialog._same_color.isChecked() != saved
             assert dialog._hotkey_texts()["screenshot"] == ("Ctrl+Alt+S" if saved else "Ctrl+1")
@@ -954,7 +954,7 @@ def saved_settings():
         s.setValue("theme", "light")
         with patch("settings.dialog.get_settings", return_value=s), \
              patch("settings.dialog._write_autostart") as autostart:
-            dialog = SettingsDialog()
+            dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
             dialog._img_fmt.setCurrentText("jpg")
             dialog._save()
