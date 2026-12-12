@@ -87,10 +87,9 @@ def key(window, value, modifiers=Qt.NoModifier):
     QApplication.processEvents()
 
 
-def menu_action(window, label):
+def menu_action(window, label, point=QPoint(3, 3)):
     """发送真实右键菜单事件，在嵌套事件循环中触发真实 QAction。"""
     view = window._content
-    point = QPoint(3, 3)
     errors = []
 
     def choose():
@@ -98,6 +97,8 @@ def menu_action(window, label):
         if not isinstance(menu, QMenu):
             errors.append("未显示真实 QMenu")
             return
+        if label == "文本识别" and any(action.text().startswith(("复核识别结果", "重新识别")) for action in menu.actions()):
+            errors.append("无识别结果时不应显示复核或重新识别")
         matches = [action for action in menu.actions() if action.text().startswith(label)]
         if len(matches) != 1 or not matches[0].isEnabled():
             errors.append(f"菜单项不可用：{label}")
@@ -271,6 +272,10 @@ def main():
                     QTest.mouseClick(view, Qt.LeftButton, pos=blank)
                     assert window._content.scene().focusItem() is None
                     assert not window._text_layer.childItems()[0].textCursor().hasSelection()
+                    menu_action(window, "复制这一行", check_alignment(window))
+                    assert document.focused_ids and window._content.scene().focusItem() is None
+                    QTest.mouseClick(view, Qt.LeftButton, pos=blank)
+                    assert not document.focused_ids
                     before = window.pos()
                     key(window, Qt.Key_Right)
                     assert window.pos() == before + QPoint(1, 0)
@@ -459,9 +464,9 @@ def main():
                 assert not pin_toast.called
                 checks.append("Space → real AnnotationWindow → Return: oriented canvas, replacement has zero rotation, no double turn, placement/scale/opacity retained")
 
-                for rerun in (False, True):
+                for raw_results in (None, [], results()):
                     source = sample(1.25)
-                    document = OCRDocument(results(), source.toImage()) if rerun else None
+                    document = OCRDocument(raw_results, source.toImage()) if raw_results is not None else None
                     window = pin.show_pin(source, QPoint(150, 120), document)
                     assert pin.save_pins()
                     window.zoom(1.25)
@@ -476,8 +481,19 @@ def main():
                         assert not table.call_args.kwargs and window._rotation == 90
                     plan = Plan()
                     engine.plans.append(plan)
-                    with patch("pin.window._ConfirmDialog.exec", return_value=1):
-                        menu_action(window, "重新识别" if rerun else "文本识别")
+                    if document:
+                        base, layer = window._base, window._text_layer
+                        with patch("pin.window._ConfirmDialog.exec", return_value=0) as cancel:
+                            menu_action(window, "重新识别")
+                            cancel.assert_called_once()
+                        assert window._rotation == 90 and window._base is base and window.pin_id == old_id
+                        assert window._document is document and window._text_layer is layer
+                        with patch("pin.window._ConfirmDialog.exec", return_value=1):
+                            menu_action(window, "重新识别")
+                    else:
+                        with patch("pin.window._ConfirmDialog.exec") as dialog:
+                            menu_action(window, "文本识别")
+                            dialog.assert_not_called()
                     assert window._document is None and window._text_layer is None
                     assert window._rotation == 0 and window.pin_id != old_id
                     assert window.geometry() == before and window._scale == 1.25

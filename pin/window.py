@@ -336,9 +336,9 @@ class _PinBase(QWidget):
             if self._ocr_controller is not None and self._ocr_controller.running:
                 menu.addAction(_fg_icon("x"), "取消识别", self._ocr_controller.cancel)
             else:
-                menu.addAction(_fg_icon("scan-text"), "复核识别结果" if self._document is not None else "文本识别",
+                menu.addAction(_fg_icon("scan-text"), "复核识别结果" if self._document else "文本识别",
                                self._recognize)
-            if self._document is not None:
+            if self._document:
                 menu.addAction("重新识别（替换已改的文字）", self._rerun_ocr)
             menu.addAction(_fg_icon("table"), "表格识别", self._recognize_table)
         menu.addAction(_fg_icon("save"), "保存为文件", self._save)
@@ -432,7 +432,9 @@ class _PinImageView(QGraphicsView):
                 cursor.clearSelection()
                 item.setTextCursor(cursor)
                 item.clearFocus()
-                self.parentWidget()._document.focus(())
+            document = self.parentWidget()._document
+            if document is not None:
+                document.focus(())
             self._moving_pin = True
             self.parentWidget().mousePressEvent(event)
         else:
@@ -562,7 +564,7 @@ class PinWindow(_PinBase):
 
     def _recognize(self):
         self._ensure_ocr_controller()
-        if self._document is not None:
+        if self._document:
             self._ocr_controller.show_results()
         else:
             self._start_manual_ocr()
