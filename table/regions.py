@@ -241,6 +241,8 @@ class RegionCanvas(QWidget):
         if mode != "new":
             self.regions[self.selected].setRect(*original.getRect())
         self._drag = None
+        if mode == "move":
+            self.setCursor(Qt.OpenHandCursor)
         self.update()
         return True
 

@@ -283,7 +283,7 @@ class TableDialog(BaseDialog):
                 self.resize(self.size().boundedTo(bounds.size().shrunkBy(margins)))
                 frame = self.frameGeometry()
                 frame.moveCenter(bounds.center())
-                self.move(frame.topLeft())
+                self.move(max(frame.left(), bounds.left()), max(frame.top(), bounds.top()))
             self._restore_view()
 
     def keyPressEvent(self, event):
@@ -306,8 +306,8 @@ class TableDialog(BaseDialog):
         else:
             self._zoom.stop_pan()
             self._result_view.stop_interaction()
-            self._canvas.cancel_action()
-            self._table.clearSelection()
+            if not self._canvas.cancel_action():
+                self._table.clearSelection()
 
     def _display_table_pane(self):
         if self._table_pane is None:
@@ -895,6 +895,7 @@ class TableDialog(BaseDialog):
             canvas.toolFinished.connect(self._sync_tool_buttons)
             canvas.boundsChanged.connect(self._resize_table_bounds)
             canvas.gridChanged.connect(self._grid_changed)
+            canvas.gridPreviewCanceled.connect(self._cancel_grid_preview)
             canvas.selectionChanged.connect(self._refresh_actions)
             canvas.cellSelected.connect(self._select_in_table)
         scale = self._canvas.scale if self._canvas is not None else None
@@ -1021,6 +1022,10 @@ class TableDialog(BaseDialog):
             self._sync_join_label()
 
     # ---- 状态同步 ----
+
+    def _cancel_grid_preview(self):
+        self._review.cancel_grid_preview()
+        self._refresh()
 
     def _grid_changed(self, grid, final):
         self._review.set_grid(grid, final=final)

@@ -65,7 +65,10 @@ class FloatingTools(QFrame):
             label.show()
         for button in buttons:
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        available = self._area.viewport().width() - (16 if self._bottom else 24)
+        inset = T.SPACE_2 if self._bottom else T.SPACE_3
+        if not self._bottom and self._area.viewportMargins().top():
+            inset = 0
+        available = self._area.viewport().width() - 2 * inset
         for button in reversed(buttons):
             if measure().width() <= available:
                 break
@@ -89,7 +92,7 @@ class FloatingTools(QFrame):
             y = viewport.top() - self._area.viewportMargins().top()
         else:
             y = viewport.top() + T.SPACE_3
-        self.move(viewport.left() + (T.SPACE_2 if self._bottom else T.SPACE_3), y)
+        self.move(viewport.left() + inset, y)
         self.raise_()
 
     def eventFilter(self, watched, event):

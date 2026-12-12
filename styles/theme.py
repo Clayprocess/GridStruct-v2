@@ -663,14 +663,14 @@ QWidget#OCRReview QFrame#ZoomBar, QWidget#TableWorkbench QFrame#ZoomBar {{ backg
 QWidget#TableWorkbench QFrame#ZoomBar QToolButton {{ min-width: 20px; min-height: 20px; padding: 3px; }}
 QWidget#OCRReview QToolButton#ZoomLevel, QWidget#TableWorkbench QToolButton#ZoomLevel {{ min-width: 36px; color: {t['table_muted']}; }}
 /* 工作台的对象名优先级高于普通 class，填充按钮必须同时覆盖前景和底色。 */
-QToolButton[class="primary"], QWidget#TableWorkbench QToolButton[class="primary"] {{
+QToolButton[class="primary"], QWidget#OCRReview QToolButton[class="primary"], QWidget#TableWorkbench QToolButton[class="primary"] {{
     background: {t['primary']}; color: {t['primary_foreground']}; border-color: transparent;
 }}
-QToolButton[class="primary"]:hover, QWidget#TableWorkbench QToolButton[class="primary"]:hover,
-QToolButton[class="primary"]:pressed, QWidget#TableWorkbench QToolButton[class="primary"]:pressed {{
-    background: {t['primary_hover']}; color: {t['primary_foreground']};
+QToolButton[class="primary"]:hover, QWidget#OCRReview QToolButton[class="primary"]:hover, QWidget#TableWorkbench QToolButton[class="primary"]:hover,
+QToolButton[class="primary"]:pressed, QWidget#OCRReview QToolButton[class="primary"]:pressed, QWidget#TableWorkbench QToolButton[class="primary"]:pressed {{
+    background: {t['primary_hover']}; color: {t['primary_foreground']}; border-color: transparent;
 }}
-QToolButton[class="primary"]:disabled, QWidget#TableWorkbench QToolButton[class="primary"]:disabled {{
+QToolButton[class="primary"]:disabled, QWidget#OCRReview QToolButton[class="primary"]:disabled, QWidget#TableWorkbench QToolButton[class="primary"]:disabled {{
     background: {t['muted']}; color: {t['muted_foreground']};
 }}
 QToolButton[class="destructive"] {{

@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetSelectionRange
@@ -24,6 +24,7 @@ from ui import install_theme_updates, tinted_icon
 from styles import apply_theme, tokens as T
 from table import TableDialog, open_document, open_table
 from table.analysis import TableResult, tokens_from_results
+from table.editor import ADD_HORIZONTAL, SELECT
 from table.grid import Candidate, Suggestion
 from table.model import GridSpec, Rect, Token
 from table.pages import ImagePage
@@ -360,6 +361,33 @@ def check_multiple_tables_and_dpr(app):
     close(app, dialog)
 
 
+def check_manual_zoom(app):
+    dialog = ready_dialog(app, pages=2)
+    for mode in ("table", "text"):
+        dialog.set_mode(mode)
+        splitter, zoom, _ = dialog._view_parts()
+        # 加宽页码输入框，让表格栏在允许的最小宽度下也能触发换行。
+        dialog._page_input.setFixedWidth(160 if mode == "table" else 40)
+        splitter.setSizes([700, 800])
+        flush(app)
+        zoom.set_scale(1.5)
+        flush(app)
+        center = zoom.capture_view(1)[1]
+        splitter.setSizes([200, 1200])
+        flush(app)
+        area = dialog._page_tools.parent()
+        assert dialog._page_tools.geometry().bottom() < zoom._bar.y()
+        assert zoom.scale == 1.5 and not zoom.fitted
+        delta = zoom.capture_view(1)[1] - center
+        bar = area.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        flush(app)
+        bottom = zoom._target.from_content(QPointF(600, 800)).y() + area.viewport().y()
+        assert bottom <= dialog._page_tools.y(), (mode, bottom, dialog._page_tools.y())
+        assert delta.manhattanLength() < 2, (mode, delta)
+    close(app, dialog)
+
+
 def check_reading(app):
     dialog = ready_dialog(app, pages=2)
     dialog.set_mode("text")
@@ -370,6 +398,7 @@ def check_reading(app):
     document.set_draft(original)
     text.setFocus()
     assert text.graphicsProxyWidget() is None and text.parentWidget() is pane.splitter
+    assert pane._tools.x() == text.viewport().x()
     assert pane._copy.property("class") == "primary"
     pane.splitter.setSizes([200, 1200])
     flush(app)
@@ -474,15 +503,43 @@ def check_escape_and_size(app):
     canvas = dialog._canvas
     dialog._zoom.set_scale(1.)
     start = QPoint(round(320 * canvas.scale), round(155 * canvas.scale))
-    QTest.mousePress(canvas, Qt.LeftButton, pos=start)
-    grid = canvas.grid
-    QTest.mouseMove(canvas, start + QPoint(12, 0))
-    assert canvas.grid != grid
-    QTest.keyClick(canvas, Qt.Key_Escape)
-    QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
-    assert canvas.grid == grid == dialog._review.document.grid and not dialog._review.can_undo
+    review = dialog._review
+    review.edit(0, 0, "first")
+    review.edit(1, 1, "second")
+    review.undo()
+    dialog._refresh()
+    original = review.document
+    assert len(review._undo) == len(review._redo) == 1
+    for move in (True, False):
+        QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+        assert canvas._dragging
+        if move:
+            QTest.mouseMove(canvas, start + QPoint(12, 0))
+            assert canvas.grid != original.grid
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
+        depths = len(review._undo), len(review._redo)
+        assert depths == (1, 1), (move, depths)
+        assert canvas.grid == original.grid and review.document == original and review._base is None
+    table.selectRow(0)
+    selected = table.selectedIndexes()
+    button = dialog._tool_buttons[ADD_HORIZONTAL]
+    button.click()
+    button.setFocus()
+    assert selected and canvas.tool == ADD_HORIZONTAL
+    QTest.keyClick(button, Qt.Key_Escape)
+    assert canvas.tool == SELECT and table.selectedIndexes() == selected
+    QTest.keyClick(button, Qt.Key_Escape)
+    assert not table.selectedIndexes()
     dialog._regions_button.click()
     canvas = dialog._canvas
+    start = canvas.regions[0].center() * canvas.scale
+    QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+    QTest.mouseMove(canvas, start + QPoint(10, 0))
+    assert canvas.cursor().shape() == Qt.ClosedHandCursor
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    assert canvas.cursor().shape() == Qt.OpenHandCursor
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
     start = QPoint(round(700 * canvas.scale), round(400 * canvas.scale))
     QTest.mousePress(canvas, Qt.LeftButton, pos=start)
     QTest.mouseMove(canvas, start + QPoint(40, 40))
@@ -671,7 +728,7 @@ def main():
             for check in (check_entry_and_same_window, check_interrupted_edit_and_shortcuts,
                           check_switch_focus_shortcuts_and_arrows, check_grid_region_and_amount_interrupt,
                           check_pages_late_callback_and_view, check_text_first_pages_and_callbacks,
-                          check_polygon_alignment, check_reading, check_escape_and_size,
+                          check_polygon_alignment, check_manual_zoom, check_reading, check_escape_and_size,
                           check_multiple_tables_and_dpr, check_live_theme, check_legacy_and_render):
                 check(app)
                 print("PASS:", check.__name__, flush=True)

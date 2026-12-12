@@ -7,7 +7,7 @@
 to_content(视口点) 与 from_content(内容点) 让缩放前后鼠标下的那一点不动，pans_at(视口点) 判断是不是空白处。
 """
 
-from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, QSize, Qt, Slot
+from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, QRect, QSize, Qt, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QToolButton
 
@@ -85,6 +85,7 @@ class PreviewZoom(QObject):
         self.set_scale(self.scale * factor, anchor)
 
     def set_scale(self, scale, anchor=None):
+        self._manual_margin = self.vertical_margin
         self._fit = False
         anchor = self._area.viewport().rect().center() if anchor is None else anchor
         point = self._target.to_content(anchor)
@@ -123,6 +124,11 @@ class PreviewZoom(QObject):
             self._bar.place()
             if self._fit:
                 self.fit()
+            elif self.vertical_margin != self._manual_margin:
+                # 页码条换行改变留白，按原倍率重新布局并保留缩窄前的原图中心。
+                old_center = QRect(QPoint(), event.oldSize()).center()
+                point = self._target.to_content(old_center)
+                self.restore_view((self.scale, point), 1)
         return False
 
     def _start_pan(self, widget, event):

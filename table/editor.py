@@ -30,6 +30,7 @@ def _color(name):
 class GridCanvas(QWidget):
     """gridChanged(grid, final)：拖动中 final=False 只用于实时预览，松手时再记一次撤销。"""
     gridChanged = Signal(object, bool)
+    gridPreviewCanceled = Signal()
     cellSelected = Signal(int, int)
     selectionChanged = Signal()
     toolFinished = Signal()
@@ -550,21 +551,28 @@ class GridCanvas(QWidget):
 
     # ---- 键盘 ----
 
-    def cancel_action(self):
+    def cancel_action(self) -> bool:
         if self._bounds_drag is not None:
             self._cancel_bounds_drag()
             self._tool_cursor()
         elif self._dragging is not None:
+            self._dragging = None
             self.grid = self._drag_start_grid
-            self.set_tool(SELECT)
+            self._set_hovered(None)
+            self._tool_cursor()
+            self.update()
+            self.gridPreviewCanceled.emit()
         elif self.tool != SELECT:
             self.set_tool(SELECT)
             self.toolFinished.emit()
-        elif self._selected or self._keyboard_line:
-            self._selected.clear()
-            self._anchor = self._keyboard_line = None
-            self.selectionChanged.emit()
-            self.update()
+        else:
+            if self._selected or self._keyboard_line:
+                self._selected.clear()
+                self._anchor = self._keyboard_line = None
+                self.selectionChanged.emit()
+                self.update()
+            return False
+        return True
 
     def keyPressEvent(self, event):
         key, modifiers = event.key(), event.modifiers()
