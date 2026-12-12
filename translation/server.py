@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import subprocess
 import tempfile
@@ -47,6 +48,33 @@ def _stop(process):
             process.wait()
 
 
+class _RequestSocket(socket.socket):
+    """在 HTTPResponse 的缓冲区下方轮询，覆盖响应头、分块长度和不完整的行。"""
+
+    def __init__(self, request):
+        super().__init__()
+        self.request = request
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        while True:
+            remaining = self.request.remaining()
+            readable, _, _ = select.select([self], [], [], min(remaining, 0.05))
+            if readable:
+                return super().recv_into(buffer, nbytes, flags)
+
+
+def _lines(response):
+    pending = bytearray()
+    while block := response.read1(8192):
+        parts = block.split(b"\n")
+        pending.extend(parts[0])
+        if len(parts) > 1:
+            yield bytes(pending)
+            yield from parts[1:-1]
+            pending = bytearray(parts[-1])
+    # 无换行的末尾不算完整 SSE 事件。
+
+
 class Server:
     def __init__(self, metadata, resources):
         with socket.socket() as sock:
@@ -68,15 +96,19 @@ class Server:
         resources.callback(_stop, self.process)
 
     @contextmanager
-    def _connect(self, request, timeout):
+    def _connect(self, request):
         # http.client 不处理代理或重定向。禁止验明身份后透明重连。
-        conn = HTTPConnection(_LOOPBACK, self.port, timeout=timeout)
+        conn = HTTPConnection(_LOOPBACK, self.port, timeout=0.3)
         conn.auto_open = False
         try:
-            conn.connect()
             if request:
-                request.connection = conn.sock
+                conn.sock = _RequestSocket(request)
+                conn.sock.settimeout(min(request.remaining(), 0.25))
+                conn.sock.connect((_LOOPBACK, self.port))
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 request.check()
+            else:
+                conn.connect()
             if os.name == "nt":
                 from .windows import check_peer
                 check_peer(conn.sock, self.process.pid)
@@ -84,8 +116,6 @@ class Server:
                 raise TranslationError("本机翻译进程已退出。")
             yield conn
         finally:
-            if request:
-                request.connection = None
             conn.close()
 
     def _identified(self, conn):
@@ -102,11 +132,11 @@ class Server:
         while self.process.poll() is None:
             request.check()
             try:
-                with self._connect(request, 2) as conn:
+                with self._connect(request) as conn:
                     if self._identified(conn):
                         self.key_file.unlink()
                         return
-            except ConnectionRefusedError:
+            except (ConnectionRefusedError, TimeoutError):
                 # 模型加载前有一段尚未 bind 的时间。
                 request.check()
             time.sleep(0.05)
@@ -118,7 +148,7 @@ class Server:
             "temperature": 0.7, "top_p": 0.6, "top_k": 20, "min_p": 0,
             "repeat_penalty": 1.05, "repeat_last_n": 8192, "seed": 42,
         }).encode()
-        with self._connect(request, 300) as conn:
+        with self._connect(request) as conn:
             if not self._identified(conn):
                 raise TranslationError("本机翻译进程尚未就绪。")
             request.check()
@@ -126,11 +156,11 @@ class Server:
             with conn.getresponse() as response:
                 if response.status != 200:
                     raise TranslationError("本机翻译请求失败。")
-                for line in response:
+                for line in _lines(response):
                     request.check()
                     if not line.strip():
                         continue
-                    if not line.startswith(b"data:") or not line.endswith(b"\n"):
+                    if not line.startswith(b"data:"):
                         break
                     event = json.loads(line[5:])
                     if (not isinstance(event, dict) or type(event.get("stop")) is not bool
@@ -150,7 +180,7 @@ class Server:
         end = time.monotonic() + 0.6
         try:
             while time.monotonic() < end:
-                with self._connect(None, 0.3) as conn:
+                with self._connect(None) as conn:
                     conn.request("GET", "/metrics", headers=self.headers)
                     with conn.getresponse() as response:
                         if response.status != 200:

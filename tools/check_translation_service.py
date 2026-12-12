@@ -5,15 +5,15 @@ from contextlib import ExitStack
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from multiprocessing import Pipe
+from multiprocessing import BufferTooShort, Pipe
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -41,6 +41,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers["Authorization"] == self.server.auth
         if self.path == "/props":
+            data = Path(argument("-m")).parents[2]
+            if (data / "delay-props").exists():
+                (data / "prefill").touch()
+                time.sleep(6)
+                return
             self.reply(json.dumps({"model_alias": argument("--alias")}).encode())
         elif self.path == "/metrics":
             count = int(self.server.processing.is_set())
@@ -67,8 +72,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/other")
             self.end_headers()
             return
+        if mode in {"prefill", "partial"}:
+            self.server.processing.set()
+            if mode == "partial":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'data: {"content":')
+            (Path(argument("-m")).parents[2] / "prefill").touch()
+            time.sleep(6)  # 计算期间既不读 socket，也不响应客户端 FIN。
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        if mode == "chunked":
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            # 一个汉字跨 HTTP 分块，最后一块含多个 SSE 行。
+            data = ('data: {"content":"译","stop":false}\r\n\r\n'
+                    'data: {"content":"文","stop":true,"stop_type":"eos","truncated":false}\n\n').encode()
+            split = data.index("译".encode()) + 1
+            for chunk in (data[:split], data[split:]):
+                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+            self.wfile.write(b"0\r\n\r\n")
+            return
         self.send_header("Connection", "close")
         self.end_headers()
         if mode in {"stall", "silent", "stuck"}:
@@ -219,6 +244,47 @@ class ServiceTest(unittest.TestCase):
                 result.result(timeout=2)
         tr.uninstall_package(self.data)
 
+    def test_chunked(self):
+        self.assertEqual(self.translate("chunked"), "译文")
+
+    def test_ready_cancel(self):
+        (self.data / "delay-props").touch()
+        self.check_cancel_without_recv("hello")
+
+    def test_prefill_cancel(self):
+        self.check_cancel_without_recv("partial")
+
+    def check_cancel_without_recv(self, mode):
+        cancel = Event()
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.translate, mode, cancel=cancel)
+            end = time.monotonic() + 10
+            while not (self.data / "prefill").exists():
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.02)
+            cancel.set()
+            with self.assertRaises(tr.TranslationCancelled):
+                result.result(timeout=3)
+        self.assertIsNone(self.service._server)
+        tr.uninstall_package(self.data)
+
+    def test_prefill_timeout_before_headers(self):
+        self.translate()
+        self.service.first_timeout = 0.4
+        start = time.monotonic()
+        with self.assertRaisesRegex(tr.TranslationError, "首字超时"):
+            self.translate("prefill")
+        self.assertTrue((self.data / "prefill").exists())
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertIsNone(self.service._server)
+
+    def test_launch_failure(self):
+        from translation import server
+        with patch.object(server, "_launch", side_effect=OSError), self.assertRaisesRegex(
+                tr.TranslationError, "启动失败"):
+            self.translate()
+        tr.uninstall_package(self.data)
+
     def test_two_clients(self):
         from translation import host
         with patch.object(host, "_endpoint", return_value="test"), ExitStack() as stack:
@@ -265,6 +331,36 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(events, ["正确"])
             client.shutdown()
 
+    def test_pre_cancel_preserves_pipe(self):
+        client = tr.TranslationClient()
+        client._pipe, remote = Pipe()
+        with remote, client._pipe as pipe:
+            cancel = Event()
+            cancel.set()
+            with self.assertRaises(tr.TranslationCancelled):
+                client.translate("hello", "en", "zh", cancel)
+            self.assertIs(client._pipe, pipe)
+            self.assertFalse(remote.poll())
+
+    def test_pipe_limit(self):
+        from translation import host
+        pipe = Mock()
+        pipe.recv_bytes.side_effect = BufferTooShort
+        with self.assertRaisesRegex(tr.TranslationError, "消息过长"):
+            host._receive(pipe)
+        pipe.recv_bytes.assert_called_once_with(256 * 1024)
+
+    def test_handshake_retry(self):
+        from translation import host
+        stale, current = Mock(), Mock()
+        stale.recv_bytes.side_effect = EOFError
+        current.recv_bytes.return_value = b'["","hello","test"]'
+        with patch.object(host, "_endpoint", return_value="test"), patch.object(
+                host, "_open_pipe", side_effect=[stale, current]) as connect:
+            self.assertIs(host._connect(start=False), current)
+            stale.close.assert_called_once()
+            connect.assert_called_with("test", False)
+
     def test_timeout(self):
         self.service.first_timeout = self.service.stall_timeout = 0.25
         for mode in ("silent", "stall", "stuck"):
@@ -309,11 +405,48 @@ class ServiceTest(unittest.TestCase):
         good = "Amount -$1,234.00, ID INV-007, 2026/01/02"
         self.assertFalse(tr.integrity_warning(source, good))
         for old, new in (("-", ""), ("$", ""), ("234", "243"), ("INV", "ABC"),
-                         ("007", "7"), ("01/02", "02/01"), ("/", "-")):
+                         ("007", "7"), ("01/02", "02/01")):
             self.assertTrue(tr.integrity_warning(source, good.replace(old, new)))
         self.assertTrue(tr.integrity_warning("编号 ABC", "ID XYZ"))
         self.assertTrue(tr.integrity_warning("2025年02月01日", "2025 02 01"))
         self.assertFalse(tr.integrity_warning("编号 ABC", "ID ABC"))
+
+    def test_equivalent_fields(self):
+        for zh, en in (
+            ("说明（见附件）", "Notes (see attachment)"),
+            ("日期为2025年02月01日", "Dated February 1, 2025"),
+            ("2025年2月1日", "2025-02-01"),
+            ("2025年02月01日", "1 February 2025"),
+            ("2025年02月01日", "2025/02/01"),
+            ("2025/02/01", "2025-02-01"),
+            ("金额￥１００，税率５０％", "Amount ¥100, tax 50%"),
+            ("（＄１００）", "($100)"),
+            ("＋５０，−１２，﹣３", "+50, -12, -3"),
+            ("点击确定继续", "Click OK to continue"),
+            ("在美国使用人工智能助手", "Use the AI assistant in the US"),
+            ("警告，合计", "WARNING: TOTAL"),
+            ("24 小时，6 位，3 天，2 倍", "24-hour, 6-digit, 3-day, 2x"),
+            ("第 2.1 节，订单号 12345", "Section 2.1 - Order #12345"),
+            ("范围 10 至 20", "Range 10 - 20"),
+        ):
+            with self.subTest(en=en):
+                self.assertFalse(tr.integrity_warning(zh, en))
+                self.assertFalse(tr.integrity_warning(en, zh))
+
+    def test_changed_fields(self):
+        for source, result in (
+            ("￥100", "¥101"), ("-$12.50", "$12.50"), ("50％", "50"),
+            ("($100)", "$100"), ("(100)", "100"), ("00120", "120"),
+            ("INV-007", "INV-008"), ("A123", "B123"),
+            ("2025年02月01日", "January 2, 2025"),
+        ):
+            self.assertTrue(tr.integrity_warning(source, result), source)
+
+    def test_skip_digits(self):
+        for text in ("一般情况", "统一管理", "第一季度", "十分重要", "两方协议", "零售"):
+            self.assertFalse(tr.skip_reason(text), text)
+        for text in ("100元", "-$12.50", "INV-007", "数量１２", "第①条"):
+            self.assertTrue(tr.skip_reason(text), text)
 
 
 def test_host():
@@ -328,13 +461,72 @@ def test_host():
 
 @unittest.skipUnless(os.name == "nt", "Windows 登录 SID、命名管道与 Job Object")
 class WindowsHostTest(unittest.TestCase):
+    def test_busy_is_not_missing(self):
+        import _winapi
+        import ctypes as c
+        from translation import windows
+
+        busy = c.WinError(_winapi.ERROR_PIPE_BUSY)
+        timeout = c.WinError(_winapi.ERROR_SEM_TIMEOUT)
+        with (
+            patch.object(_winapi, "CreateFile", side_effect=[busy, busy, 42]),
+            patch.object(_winapi, "WaitNamedPipe", side_effect=[timeout, None]) as wait,
+            patch.object(_winapi, "SetNamedPipeHandleState"),
+            patch.object(windows, "_check_pipe"),
+            patch("multiprocessing.connection.PipeConnection") as pipe,
+        ):
+            self.assertIs(windows.connect("test"), pipe.return_value)
+            self.assertEqual(wait.call_count, 2)
+            pipe.assert_called_once_with(42)
+
+    def test_peer_port_mask(self):
+        import ctypes as c
+        import socket
+        from translation import windows
+
+        sock = Mock()
+        sock.getpeername.return_value = ("127.0.0.1", 1234)
+        sock.getsockname.return_value = ("127.0.0.1", 5678)
+        loopback = int.from_bytes(socket.inet_aton("127.0.0.1"), "little")
+        rows = (c.c_uint32 * 7)(1, 5, loopback, 0xabcd0000 | socket.htons(1234),
+                               loopback, 0x56780000 | socket.htons(5678), 42)
+
+        def table(buffer, size, *args):
+            if buffer is None:
+                c.cast(size, c.POINTER(c.c_uint32))[0] = c.sizeof(rows)
+                return 122
+            c.memmove(buffer, rows, c.sizeof(rows))
+            return 0
+
+        with patch.object(windows, "_tcp_table", table):
+            windows.check_peer(sock, 42)
+            with self.assertRaises(tr.TranslationError):
+                windows.check_peer(sock, 43)
+
+    def test_secret_handle_and_exited_process(self):
+        from translation import windows
+        with TemporaryDirectory() as folder, patch.object(
+                windows.msvcrt, "open_osfhandle", side_effect=OSError):
+            key = Path(folder) / "key"
+            with self.assertRaises(OSError):
+                windows.write_secret(key, "test")
+            key.unlink()  # 独占句柄泄漏时 Windows 会拒绝删除。
+        process = windows._Process()
+        process.returncode = 0
+        with patch.object(windows, "_generate_ctrl") as send:
+            process.terminate()
+            send.assert_not_called()
+
     def test_last_disconnect(self):
         self.check_exit(kill=False)
 
     def test_job_on_host_crash(self):
         self.check_exit(kill=True)
 
-    def check_exit(self, *, kill):
+    def test_release_from_unused_client(self):
+        self.check_exit(kill=False, release=True)
+
+    def check_exit(self, *, kill, release=False):
         import _winapi
         from translation import host
         with ExitStack() as stack:
@@ -344,16 +536,39 @@ class WindowsHostTest(unittest.TestCase):
             command = [sys._base_executable, str(Path(__file__).resolve()), "--test-host",
                        str(root), manifest]
             stack.enter_context(patch.object(host, "_root", return_value=root))
-            stack.enter_context(patch.object(host, "_host_command", return_value=command))
+            launch = stack.enter_context(patch.object(host, "_host_command", return_value=command))
             a, b = tr.TranslationClient(), tr.TranslationClient()
             stack.callback(a.shutdown)
             stack.callback(b.shutdown)
+            if release:
+                b.release()
+                launch.assert_not_called()
+            else:
+                barrier = Barrier(2)
+
+                def connect(client):
+                    barrier.wait(timeout=5)
+                    client._pipe = host._connect()
+
+                with ThreadPoolExecutor(2) as pool:
+                    list(pool.map(connect, (a, b)))
             self.assertEqual(a.translate("hello", "en", "zh"), "译文")
+            launch.assert_called_once()
             pid = (data / "server.pid").read_text()
             server = _winapi.OpenProcess(0x100000, False, int(pid))
             stack.callback(_winapi.CloseHandle, server)
             owner = _winapi.OpenProcess(0x100001, False, int((root / "host.pid").read_text()))
             stack.callback(_winapi.CloseHandle, owner)
+            if release:
+                with self.assertRaisesRegex(tr.TranslationError, "正在安装或使用"):
+                    tr.uninstall_package(data)
+                b.release()
+                self.assertIsNone(b._pipe)
+                tr.uninstall_package(data)
+                a.shutdown()
+                self.assertEqual(_winapi.WaitForSingleObject(owner, 5000), 0)
+                self.assertEqual(_winapi.WaitForSingleObject(server, 3000), 0)
+                return
             self.assertEqual(b.translate("world", "en", "zh"), "译文")
             a.shutdown()
             self.assertEqual(b.translate("hello", "en", "zh"), "译文")

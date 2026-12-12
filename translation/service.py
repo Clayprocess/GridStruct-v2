@@ -3,7 +3,6 @@
 from contextlib import ExitStack
 from http.client import HTTPException
 import re
-import socket
 from threading import Condition, Event, Thread, current_thread
 from time import monotonic
 
@@ -36,33 +35,19 @@ class _Request:
         self.progress_deadline = self.deadline
         self.stage = "总时长"
         self.release = Event()
-        self.done = Event()
-        self.connection = None
-
-    def failure(self):
-        if self.release.is_set() or self.cancel is not None and self.cancel.is_set():
-            return TranslationCancelled("已取消翻译。")
-        now = monotonic()
-        if now >= self.deadline:
-            return TranslationError("本机翻译总时长超时。")
-        if now >= self.progress_deadline:
-            return TranslationError(f"本机翻译{self.stage}超时。")
 
     def check(self):
-        if error := self.failure():
-            raise error
+        if self.release.is_set() or self.cancel is not None and self.cancel.is_set():
+            raise TranslationCancelled("已取消翻译。")
+        now = monotonic()
+        if now >= self.deadline:
+            raise TranslationError("本机翻译总时长超时。")
+        if now >= self.progress_deadline:
+            raise TranslationError(f"本机翻译{self.stage}超时。")
 
-    def interrupt_io(self):
-        # HTTPResponse 持有 makefile，单独 close HTTPConnection 无法唤醒阻塞读取。
-        while not self.done.wait(0.025):
-            if self.failure():
-                stream = self.connection
-                if stream is not None:
-                    try:
-                        stream.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        return  # 请求线程已关闭这个连接。
-                return
+    def remaining(self):
+        self.check()
+        return max(0, min(self.deadline, self.progress_deadline) - monotonic())
 
 
 class TranslationService:
@@ -132,8 +117,6 @@ class TranslationService:
                 raise TranslationError("翻译服务正忙，请稍后重试。")
             self._active = request
         on_stage = on_stage or (lambda stage: None)
-        watchdog = Thread(target=request.interrupt_io, daemon=True)
-        watchdog.start()
         generating = False
         try:
             request.check()
@@ -169,13 +152,13 @@ class TranslationService:
             return result
         except (OSError, HTTPException, ValueError) as exc:
             request.check()
+            if self._server is None:
+                raise TranslationError("本机翻译运行时启动失败，请检查离线包与运行权限。") from exc
             raise TranslationError("本机翻译连接中断或响应无效，请重试。") from exc
         except TranslationError:
             request.check()
             raise
         finally:
-            request.done.set()
-            watchdog.join()
             # 断流后核实推理已停可能需要几百毫秒，此时新请求仍要立即报忙。
             reusable = self._server and self._server.process.poll() is None
             if reusable and generating and not request.release.is_set():

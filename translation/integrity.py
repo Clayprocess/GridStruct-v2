@@ -26,7 +26,7 @@ def skip_reason(text):
         unicodedata.category(c) == "Sc" or c in "%％‰" for c in value
     ):
         return "金额或公式"
-    if any(c.isnumeric() for c in value):
+    if any(c.isdigit() for c in value):
         return "含数字"
     if (_IDENTIFIER.search(value) or re.search(r"[A-Za-z]+[-_/][A-Za-z]+", value)
             or re.fullmatch(r"[A-Za-z]+[.!]?", value) or value.isascii() and value.isupper()):
@@ -34,23 +34,43 @@ def skip_reason(text):
     return "" if any(c.isalpha() for c in value) else "非文字"
 
 
-# 连写编号保留整个串；标点只在数字之间比较，避免把句末逗号当金额分隔符。
+_MONTHS = "January February March April May June July August September October November December".split()
+_MONTH = "(?i:" + "|".join(_MONTHS) + ")"
+_DATE = (
+    r"\d{4}年\d{1,2}月\d{1,2}日|\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    rf"|{_MONTH}\s+\d{{1,2}},?\s+\d{{4}}|\d{{1,2}}\s+{_MONTH}\s+\d{{4}}"
+)
+_ID_PREFIX = re.compile(rf"(?:{_IDENTIFIER.pattern})[\s.:#]*$", re.I)
+# 仅在匹配时用 ¤ 代表任意货币符号，比对时仍取原币种。
 _FIELDS = re.compile(
-    r"\d+年\d+月(?:\d+日)?|\d+月\d+日"
-    r"|[A-Za-z\d]+(?:[-_/.][A-Za-z\d]+|(?<=\d)[,:]\d+)*"
-    r"|[^\w\s]"
+    rf"(?P<date>{_DATE})"
+    r"|[A-Za-z\d]+(?:[-_/.][A-Za-z\d]+|(?<=\d)(?:,\d{3}(?!\d)|:\d+))*"
+    r"|\((?=\s*¤?\s*\d+(?:[,.]\d+)*\s*[¤%‰]?\s*\))"
+    r"|[+±¤-](?=[+±¤-]?\d)|(?<=\d)[%‰¤]"
 )
 
 
+def _date(value):
+    numbers = [int(n) for n in re.findall(r"\d+", value)]
+    if month := re.search(_MONTH, value):
+        day, year = numbers
+        return year, _MONTHS.index(month[0].title()) + 1, day
+    return tuple(numbers)
+
+
 def _fields(text):
+    text = unicodedata.normalize("NFKC", text).replace("−", "-")
+    masked = "".join("¤" if unicodedata.category(c) == "Sc" else c for c in text)
     fields = []
-    for word in _FIELDS.findall(text):
-        if any(c.isdecimal() for c in word):
+    for match in _FIELDS.finditer(masked):
+        word = text[match.start():match.end()]
+        if match["date"]:
+            fields.append(_date(word))
+        elif unit := re.fullmatch(r"(\d+)(?:-[a-z]+|x)", word):
+            fields.append(unit[1])
+        elif any(c.isdecimal() for c in word) or not word[0].isalpha():
             fields.append(word)
-        elif len(word) == 1 and (unicodedata.category(word) == "Sc" or word in "+＋−－﹣%％‰±#№-()（）"):
-            fields.append(word)
-        # 保守保留全大写缩写及纯字母编号，排除编号标签本身。
-        elif len(word) > 1 and word.isupper() and not _IDENTIFIER.fullmatch(word):
+        elif word.isupper() and _ID_PREFIX.search(text, 0, match.start()):
             fields.append(word)
     return fields
 

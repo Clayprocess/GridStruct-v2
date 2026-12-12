@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
+from multiprocessing import BufferTooShort
 import os
 from pathlib import Path
 import secrets
@@ -46,7 +47,10 @@ def _send(pipe, request_id, kind, payload=""):
 
 def _receive(pipe):
     # 不在 IPC 边界反序列化 pickle。
-    message = json.loads(pipe.recv_bytes(65536))
+    try:
+        message = json.loads(pipe.recv_bytes(256 * 1024))
+    except BufferTooShort as exc:
+        raise TranslationError("翻译管道消息过长。") from exc
     if (not isinstance(message, list) or len(message) != 3
             or not isinstance(message[0], str) or not isinstance(message[1], str)):
         raise TranslationError("翻译管道消息无效。")
@@ -121,33 +125,50 @@ def run_host():
     return 0
 
 
-def _connect():
-    name = _endpoint()
+def _open_pipe(name, start):
     pipe = windows.connect(name)
-    if pipe is None:
-        with windows.startup_lock(name):
+    if pipe is not None or not start:
+        return pipe
+    with windows.startup_lock(name):
+        pipe = windows.connect(name)
+        if pipe is not None:
+            return pipe
+        try:
+            child = subprocess.Popen(_host_command(), creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as exc:
+            raise TranslationError("共享翻译服务启动失败。") from exc
+        # 首发入口不控制 host 生命周期，仅负责在自己仍运行时回收进程句柄。
+        Thread(target=child.wait, daemon=True).start()
+        end = monotonic() + 8
+        while monotonic() < end:
             pipe = windows.connect(name)
-            if pipe is None:
-                child = subprocess.Popen(_host_command(), creationflags=subprocess.CREATE_NO_WINDOW)
-                # 首发入口不控制 host 生命周期，仅负责在自己仍运行时回收进程句柄。
-                Thread(target=child.wait, daemon=True).start()
-                end = monotonic() + 8
-                while monotonic() < end:
-                    pipe = windows.connect(name)
-                    if pipe:
-                        break
-                    if child.poll() is not None:
-                        raise TranslationError("共享翻译服务启动失败。")
-                    sleep(0.05)
-                if pipe is None:
-                    raise TranslationError("共享翻译服务启动超时。")
-    try:
-        if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
-            raise TranslationError("共享翻译服务版本不匹配。")
-    except (EOFError, OSError, ValueError, TranslationError):
-        pipe.close()
-        raise
-    return pipe
+            if pipe is not None:
+                return pipe
+            if child.poll() is not None:
+                raise TranslationError("共享翻译服务启动失败。")
+            sleep(0.05)
+        raise TranslationError("共享翻译服务启动超时。")
+
+
+def _connect(*, start=True):
+    name = _endpoint()
+    for attempt in range(2):
+        pipe = _open_pipe(name, start)
+        if pipe is None:
+            return None
+        try:
+            if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
+                raise TranslationError("共享翻译服务版本不匹配。")
+            return pipe
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            pipe.close()
+            if attempt:
+                raise
+            # 上一个 host 刚好随最后一个客户端退出。仅握手可重试，不能重发翻译。
+            sleep(0.05)
+        except (OSError, ValueError, TranslationError):
+            pipe.close()
+            raise
 
 
 class TranslationClient:
@@ -187,11 +208,16 @@ class TranslationClient:
 
     def release(self):
         with self._session(stop=True):
+            temporary = self._pipe is None
+            if temporary and os.name == "nt":
+                self._pipe = _connect(start=False)
             if self._pipe:
                 rid = secrets.token_hex(16)
                 _send(self._pipe, rid, "release")
                 if not self._pipe.poll(5) or _receive(self._pipe) != [rid, "result", ""]:
                     raise TranslationError("未能确认翻译服务释放。")
+                if temporary:
+                    self._close()
 
     def translate(self, text, source, target, cancel=None, *, on_delta=None, on_stage=None):
         prompt_for(text, source, target)
@@ -199,37 +225,38 @@ class TranslationClient:
             def interrupted():
                 return self._stop.is_set() or cancel is not None and cancel.is_set()
 
-            if interrupted():
-                raise TranslationCancelled("已取消翻译。")
-            if not self._pipe:
+            if not self._pipe and not interrupted():
                 self._pipe = _connect()
             if interrupted():
-                raise TranslationCancelled("已取消翻译。")
-            pipe = self._pipe
-            rid = secrets.token_hex(16)
-            _send(pipe, rid, "translate", [text, source, target])
-            cancelled = False
-            deadline = monotonic() + 305
-            while True:
-                if not cancelled and interrupted():
-                    cancelled = True
-                    _send(pipe, rid, "cancel")
-                    deadline = monotonic() + 4
-                if monotonic() >= deadline:
-                    raise TranslationError("共享翻译服务响应超时。")
-                if not pipe.poll(0.025):
-                    continue
-                incoming, kind, value = _receive(pipe)
-                if incoming != rid:
-                    continue
-                if kind in {"result", "cancelled", "error"}:
-                    cancelled = cancelled or interrupted()
-                    break
-                callback = {"delta": on_delta, "stage": on_stage}.get(kind)
-                if callback and not cancelled and not interrupted():
-                    callback(value)
-        if cancelled or kind == "cancelled" or cancel is not None and cancel.is_set():
+                kind, value = "cancelled", ""
+            else:
+                kind, value = self._exchange([text, source, target], interrupted, on_delta, on_stage)
+        if kind == "cancelled" or cancel is not None and cancel.is_set():
             raise TranslationCancelled("已取消翻译。")
         if kind == "error":
             raise TranslationError(value)
         return value
+
+    def _exchange(self, payload, interrupted, on_delta, on_stage):
+        pipe = self._pipe
+        rid = secrets.token_hex(16)
+        _send(pipe, rid, "translate", payload)
+        cancelled = False
+        deadline = monotonic() + 305
+        while True:
+            if not cancelled and interrupted():
+                cancelled = True
+                _send(pipe, rid, "cancel")
+                deadline = monotonic() + 4
+            if monotonic() >= deadline:
+                raise TranslationError("共享翻译服务响应超时。")
+            if not pipe.poll(0.025):
+                continue
+            incoming, kind, value = _receive(pipe)
+            if incoming != rid:
+                continue
+            if kind in {"result", "cancelled", "error"}:
+                return ("cancelled" if cancelled or interrupted() else kind), value
+            callback = {"delta": on_delta, "stage": on_stage}.get(kind)
+            if callback and not cancelled and not interrupted():
+                callback(value)

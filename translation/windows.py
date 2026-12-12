@@ -10,6 +10,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+from time import monotonic
 
 from .package import TranslationError
 
@@ -17,6 +18,7 @@ _ptr = c.c_void_p
 _size = c.c_size_t
 _kernel = c.WinDLL("kernel32", use_last_error=True)
 _advapi = c.WinDLL("advapi32", use_last_error=True)
+_iphlpapi = c.WinDLL("iphlpapi", use_last_error=True)
 
 
 def _api(lib, name, result, *args):
@@ -24,6 +26,15 @@ def _api(lib, name, result, *args):
     fn.argtypes = args
     fn.restype = result
     return fn
+
+
+_local_free = _api(_kernel, "LocalFree", HANDLE, HANDLE)
+_generate_ctrl = _api(_kernel, "GenerateConsoleCtrlEvent", BOOL, DWORD, DWORD)
+_attach_console = _api(_kernel, "AttachConsole", BOOL, DWORD)
+_free_console = _api(_kernel, "FreeConsole", BOOL)
+_console_cp = _api(_kernel, "GetConsoleCP", c.c_uint)
+_delete_attrs = _api(_kernel, "DeleteProcThreadAttributeList", None, _ptr)
+_tcp_table = _api(_iphlpapi, "GetExtendedTcpTable", DWORD, _ptr, _ptr, BOOL, DWORD, DWORD, DWORD)
 
 
 def _check(ok):
@@ -59,7 +70,7 @@ def logon_sid(process=-1):
         try:
             return value.value
         finally:
-            _kernel.LocalFree(value)
+            _local_free(value)
     finally:
         _winapi.CloseHandle(token.value)
 
@@ -73,7 +84,7 @@ def private_access():
     try:
         yield _Security(c.sizeof(_Security), descriptor, False)
     finally:
-        _kernel.LocalFree(descriptor)
+        _local_free(descriptor)
 
 
 def write_secret(path, key):
@@ -81,7 +92,12 @@ def write_secret(path, key):
     with private_access() as access:
         handle = create(str(path), 0x40000000, 0, c.byref(access), 1, 0x100, None)
         _check(handle != _ptr(-1).value)
-    with os.fdopen(msvcrt.open_osfhandle(handle, os.O_WRONLY), "w") as stream:
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+    with os.fdopen(fd, "w") as stream:
         stream.write(key)
 
 
@@ -115,12 +131,14 @@ class _Process(c.Structure):
             return self.returncode
 
     def terminate(self):
+        if self.poll() is not None:
+            return
         # 只向本次创建的独立进程组发送 CTRL_BREAK，不能广播到其他程序。
-        if not _kernel.GenerateConsoleCtrlEvent(1, self.pid) and _kernel.AttachConsole(self.pid):
+        if not _generate_ctrl(1, self.pid) and _attach_console(self.pid):
             try:
-                _kernel.GenerateConsoleCtrlEvent(1, self.pid)
+                _generate_ctrl(1, self.pid)
             finally:
-                _kernel.FreeConsole()
+                _free_console()
 
     def wait(self, timeout=None):
         ms = 0xffffffff if timeout is None else int(timeout * 1000)
@@ -161,7 +179,7 @@ def launch(command, directory, resources):
                       DWORD, _ptr, LPCWSTR, _ptr, _ptr)
         flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.BELOW_NORMAL_PRIORITY_CLASS
                  | 0x80000 | 0x400)  # EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
-        if not _kernel.GetConsoleCP():
+        if not _console_cp():
             flags |= subprocess.CREATE_NO_WINDOW
         line = c.create_unicode_buffer(subprocess.list2cmdline(command))
         _check(create(command[0], line, None, None, False, flags, block, str(directory),
@@ -170,17 +188,15 @@ def launch(command, directory, resources):
         resources.callback(_winapi.CloseHandle, proc.handle)
         return proc
     finally:
-        _kernel.DeleteProcThreadAttributeList(attrs)
+        _delete_attrs(attrs)
 
 
 def check_peer(sock, pid):
     # 校验已建立连接的反向四元组，避免端口释放至 bind 间被其他进程抢占。
-    table = _api(c.WinDLL("iphlpapi"), "GetExtendedTcpTable", DWORD,
-                 _ptr, _ptr, BOOL, DWORD, DWORD, DWORD)
     size = DWORD()
     buffer = None
     while True:
-        error = table(buffer, c.byref(size), False, socket.AF_INET, 5, 0)
+        error = _tcp_table(buffer, c.byref(size), False, socket.AF_INET, 5, 0)
         if error != 122:
             break
         buffer = c.create_string_buffer(size.value)
@@ -191,7 +207,9 @@ def check_peer(sock, pid):
     loopback = int.from_bytes(socket.inet_aton("127.0.0.1"), "little")
     count = DWORD.from_buffer(buffer).value
     for row in ((DWORD * 6) * count).from_buffer(buffer, 4):
-        if tuple(row) == (5, loopback, local, loopback, remote, pid):
+        # MIB_TCPROW_OWNER_PID 的端口只有低 16 位有效，按网络字节序比较。
+        if (row[0], row[1], row[2] & 0xFFFF, row[3], row[4] & 0xFFFF, row[5]) == (
+                5, loopback, local, loopback, remote, pid):
             return
     raise TranslationError("本机翻译连接不属于受监护进程。")
 
@@ -237,16 +255,28 @@ def _check_pipe(pipe, server):
 
 def connect(name):
     from multiprocessing.connection import PipeConnection
-    try:
-        handle = _winapi.CreateFile(
-            "\\\\.\\pipe\\" + name, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
-            0, 0, _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED | 0x110000, 0)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        if exc.winerror == _winapi.ERROR_PIPE_BUSY:
+    path = "\\\\.\\pipe\\" + name
+    deadline = monotonic() + 3
+    while True:
+        try:
+            handle = _winapi.CreateFile(
+                path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
+                0, 0, _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED | 0x110000, 0)
+            break
+        except FileNotFoundError:
             return None
-        raise
+        except OSError as exc:
+            if exc.winerror != _winapi.ERROR_PIPE_BUSY:
+                raise
+        if monotonic() >= deadline:
+            raise TranslationError("共享翻译服务连接繁忙，请稍后重试。")
+        try:
+            _winapi.WaitNamedPipe(path, 100)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if exc.winerror != _winapi.ERROR_SEM_TIMEOUT:
+                raise
     pipe = PipeConnection(handle)
     try:
         _winapi.SetNamedPipeHandleState(handle, _winapi.PIPE_READMODE_MESSAGE, None, None)
@@ -264,30 +294,35 @@ def accept_clients(name, finished):
                   DWORD, DWORD, DWORD, _ptr)
     flags = _winapi.PIPE_ACCESS_DUPLEX | _winapi.FILE_FLAG_OVERLAPPED
     mode = _winapi.PIPE_TYPE_MESSAGE | _winapi.PIPE_READMODE_MESSAGE | 8  # REJECT_REMOTE_CLIENTS
-    first = _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE
+
+    def listener(first=0):
+        handle = create("\\\\.\\pipe\\" + name, flags | first, mode, 255, 65536, 65536,
+                        0, c.byref(access))
+        _check(handle != _ptr(-1).value)
+        return PipeConnection(handle)
+
     with private_access() as access:
-        while not finished():
-            handle = create("\\\\.\\pipe\\" + name, flags | first, mode, 255, 65536, 65536,
-                            0, c.byref(access))
-            _check(handle != _ptr(-1).value)
-            first = 0
-            pipe = PipeConnection(handle)
-            try:
-                pending = _winapi.ConnectNamedPipe(handle, overlapped=True)
-                while _winapi.WaitForSingleObject(pending.event, 100) == 258:
-                    if finished():
-                        pending.cancel()
-                        pending.GetOverlappedResult(True)
-                        pipe.close()
-                        return
-                _, error = pending.GetOverlappedResult(True)
-                if error:
-                    raise c.WinError(error)
-                _check_pipe(pipe, server=False)
-            except (OSError, TranslationError):
-                pipe.close()
-                continue  # 对端已退出或身份不符，拒绝这条连接。
-            yield pipe
+        standby = listener(_winapi.FILE_FLAG_FIRST_PIPE_INSTANCE)
+        try:
+            while not finished():
+                # 和 PipeListener 一样，等待当前连接前就备好下一实例。
+                pipe, standby = standby, listener()
+                try:
+                    pending = _winapi.ConnectNamedPipe(pipe.fileno(), overlapped=True)
+                    while _winapi.WaitForSingleObject(pending.event, 100) == 258:
+                        if finished():
+                            pending.cancel()
+                            break  # 若接入先于取消完成，仍须服务该客户端。
+                    _, error = pending.GetOverlappedResult(True)
+                    if error:
+                        raise c.WinError(error)
+                    _check_pipe(pipe, server=False)
+                except (OSError, TranslationError):
+                    pipe.close()
+                    continue  # 对端已退出或身份不符，拒绝这条连接。
+                yield pipe
+        finally:
+            standby.close()
 
 
 def reset_dll_directory():
