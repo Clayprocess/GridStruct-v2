@@ -1,6 +1,7 @@
 """三处只读预览共用真实 Qt 事件循环，模拟客户端故意在取消后返回。"""
 
 from contextlib import ExitStack
+import faulthandler
 import os
 from pathlib import Path
 import subprocess
@@ -8,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
+import traceback
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -15,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt, QTimer
-from PySide6.QtGui import QContextMenuEvent, QKeySequence, QTextCursor
+from PySide6.QtGui import QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange,
@@ -33,6 +35,16 @@ from tools.check_translation_service import WARNINGS, COPYABLE, SKIPPED, TRANSLA
 from ui import MessageDialog, TranslationPreview
 
 OUTPUT = ROOT / ".scratch" / "translation"
+
+
+def stage(name):
+    # Windows runner 重定向 stdout 后会整段缓冲；即使 Qt 提前退出也要留下最后一步。
+    print(f"RUN {name}", file=sys.stderr, flush=True)
+
+
+def run_case(check, *args):
+    stage(check.__name__)
+    check(*args)
 
 
 def wait(app, condition, message):
@@ -166,7 +178,7 @@ def check_text():
     panel = preview(pane, pane._translate)
     stopped = streaming(panel)
     themes(dialog, "workbench-text")
-    assert panel.x() >= pane.splitter.geometry().right()
+    assert panel.x() >= dialog.space.cards["result"].right()
     assert client.calls[-1][:3] == ("hello", "en", "zh")
     panel.direction.setCurrentIndex(2)
     assert stopped.is_set()
@@ -251,9 +263,9 @@ def check_burst():
 
     with patch.object(tr.TranslationClient, "translate", side_effect=first_then_pause):
         panel = preview(dialog, dialog._translate)
-        wait(app, lambda: panel.output.item(1, 2).text() == "译", "第二格未独立刷新")
+        wait(app, lambda: panel.output.entries[1].text() == "译", "第二格未独立刷新")
         client.advance.set()
-        wait(app, lambda: panel.output.item(1, 2).text() == "译文", "第二格丢失尾段")
+        wait(app, lambda: panel.output.entries[1].text() == "译文", "第二格丢失尾段")
         panel.cancel.click()
         copied(panel, "第一格\t译文\r\n")
     close(app, dialog)
@@ -460,6 +472,7 @@ def check_settings_interrupts(fixture=None, title=None):
     get_settings().setValue("theme", "light")
     apply_theme(app, "light")
     for action in ("最小化", "切页", "改正文", "关闭", "取消截图"):
+        stage(f"{title or '设置页'} / {action}")
         if action == "取消截图":
             flow = ScreenshotFlow(app)
             owner, _ = capture.open_window(app, capture.sample())
@@ -577,6 +590,17 @@ def check_install_reopen():
     print("PASS 安装中关闭重开、进度及失败与完成同步")
 
 
+def release_model(settings):
+    stage("释放翻译模型")
+    assert settings._release.isEnabled()
+    settings._release.click()
+    session = settings._session
+    wait(app, lambda: session.package_action == "release" and session.package_success is not None
+         and settings._release.isEnabled(), "未完成释放")
+    result = settings._package_result.property("text")
+    assert session.package_success and "已释放" in result, result
+
+
 def check_package(base):
     dialog = ready_dialog(app)
     dialog.set_mode("text")
@@ -610,6 +634,7 @@ def check_package(base):
         assert not fixture.data.exists()
         assert settings._item("scroll").property("contentWidth") == settings._item("scroll").width()
         for source in (base / "broken.zip", fixture.source):
+            stage(f"导入 {source.name}")
             if source != fixture.source:
                 source.write_bytes(b"ZIP")
             original = source.read_bytes()
@@ -623,11 +648,10 @@ def check_package(base):
         QTest.keyClick(settings._view, Qt.Key_Tab)
         assert settings._release.hasActiveFocus()
         themes(settings, "settings")
-        settings._release.click()
-        wait(app, settings._release.isEnabled, "未完成释放")
-        assert "已释放" in settings._package_result.property("text")
+        release_model(settings)
 
         def uninstall():
+            stage("卸载确认")
             confirmation = []
 
             def confirm():
@@ -667,6 +691,7 @@ def check_windows_release(root):
         other = tr.TranslationClient()
         stack.callback(other.shutdown)
         assert other.translate("hello", "en", "zh") == "译文"
+        pid = int((root / "host.pid").read_text())
         try:
             tr.uninstall_package(data)
         except tr.TranslationError as exc:
@@ -676,11 +701,12 @@ def check_windows_release(root):
         settings = SettingsDialog()
         settings.show_translation()
         settings.show()
-        settings._release.click()
-        wait(app, settings._release.isEnabled, "未通知另一个入口的 host")
-        assert "已释放" in settings._package_result.property("text")
+        flush(app)
+        release_model(settings)
         tr.uninstall_package(data)
         close(app, settings)
+    # 最后一个客户端断开后，等本次测试的 host 退出再复用临时目录。
+    wait(app, lambda: not host._alive(pid), "共享翻译服务未退出")
     print("PASS 未连接客户端通过 Windows 管道释放共享模型")
 
 
@@ -766,7 +792,7 @@ def check_table_snapshot():
         wait(app, lambda: panel.task is None, normal)
         assert [call[0] for call in client.calls[before:]] == [normal]
         for i, value in enumerate(skipped):
-            assert panel.output.item(i, 2).text() == value and "跳过" in panel.output.item(i, 3).text()
+            assert panel.output.entries[i].text() == value and "跳过" in panel.output.entries[i].data(Qt.UserRole)
         panel.close()
 
     for column in range(2):
@@ -797,7 +823,8 @@ def check_table_snapshot():
         panel = preview(dialog, dialog._translate)
         client.advance.set()
         wait(app, lambda: panel.task is None, "合并单元格")
-        assert len(client.calls) == before + 1 and panel.output.rowCount() == 1
+        assert len(client.calls) == before + 1 and len(panel.output.entries) == 1
+        assert panel.output.rowSpan(0, 0) == panel.output.columnSpan(0, 0) == 2
         panel.output.clearSelection()
         copy_selection(panel.output, "译文\t\r\n\t\r\n")
         panel.copy.click()
@@ -849,9 +876,9 @@ def check_table(base):
     original = snapshot()
     before = len(client.calls)
     panel = preview(dialog, dialog._translate)
-    wait(app, lambda: panel.output.item(0, 2).text() == "译", "表格未显示首字")
+    wait(app, lambda: panel.output.entries[0].text() == "译", "表格未显示首字")
     client.advance.set()
-    wait(app, lambda: panel.output.item(0, 2).text() == "译文", "表格未显示增量")
+    wait(app, lambda: panel.output.entries[0].text() == "译文", "表格未显示增量")
     assert "1/4" in panel.status.text() and "未完成" in panel.status.text()
     copied(panel, "译文\t\r\n\t\r\n")
     panel.output.clearSelection()
@@ -859,7 +886,7 @@ def check_table(base):
     client.finish.set()
     wait(app, lambda: panel.task is None, "未完成表格")
     assert len(client.calls) == before + 1
-    assert all("跳过" in panel.output.item(i, 3).text() for i in (1, 2, 3))
+    assert all("跳过" in panel.output.entries[i].data(Qt.UserRole) for i in (1, 2, 3))
     assert snapshot() == original and app.clipboard().text() == "原剪贴板"
     panel.copy.click()
     assert app.clipboard().text().splitlines() == ["译文\tAB-CD", "=SUM(A1)\t1,234.56"]
@@ -873,15 +900,15 @@ def check_table(base):
     panel.retry.click()
     wait(app, lambda: panel.task is None, "未完成核对")
     assert not panel.error.isVisible() and "1 格可对照原文" in panel.status.text()
-    assert "可对照" in panel.output.item(0, 3).text()
-    panel.output.setCurrentCell(0, 2)
+    assert "可对照" in panel.output.entries[0].data(Qt.UserRole)
+    panel.output.setCurrentCell(0, 0)
     copy_selection(panel.output, "金额 100")
     copy_menu(panel.output, "金额 100")
     themes(dialog, "workbench-table")
-    assert panel.x() > dialog._splitter.x() + dialog._splitter.width() - 1
+    assert panel.x() > dialog.space.cards["result"].right()
     dialog.resize(860, 700)
     flush(app)
-    assert panel.y() >= dialog._splitter.geometry().bottom()
+    assert panel.y() >= dialog.space.cards["result"].bottom()
     themes(dialog, "table-narrow")
     copied(panel, "金额 100\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
     assert snapshot() == original
@@ -914,10 +941,10 @@ def check_table(base):
         panel = preview(dialog, dialog._translate)
         assert panel.texts == ("Item name",), (reason, panel.texts)
         stop = panel.task.cancel
-        wait(app, lambda: panel.output.item(0, 2).text() == "译", reason + "前未收到选区首字")
+        wait(app, lambda: panel.output.entries[0].text() == "译", reason + "前未收到选区首字")
         assert client.calls[-1][-1] is stop
         client.advance.set()
-        wait(app, lambda: panel.output.item(0, 2).text() == "译文", reason + "前未收到选区增量")
+        wait(app, lambda: panel.output.entries[0].text() == "译文", reason + "前未收到选区增量")
         action()
         assert stop.is_set() and not panel.isVisible()
         if not dialog._translate.isEnabled():
@@ -947,12 +974,12 @@ def check_small_windows():
             flush(app)
             assert (dialog.width(), dialog.height()) == (width, height)
             if width < 800:
-                assert panel.y() > pane.splitter.geometry().bottom()
-                assert panel.width() == pane.splitter.width()
+                assert panel.y() > dialog.space.cards["result"].bottom()
+                assert panel.width() == dialog.space.cards["result"].width()
             else:
-                assert panel.x() > pane.splitter.geometry().right()
-            assert pane.preview.rect().contains(pane.zoom._bar.geometry())
-            clickable(pane.zoom._bar._icons[0][0])
+                assert panel.x() > dialog.space.cards["result"].right()
+            dialog.space.show_card("reference")
+            assert not pane.preview.verticalScrollBar().isVisible()
             for button in (panel.copy, panel.cancel, panel.collapse):
                 clickable(button)
             assert dialog.grab().save(str(OUTPUT / f"{mode}-text-{width}.png"))
@@ -967,14 +994,11 @@ def check_small_windows():
 
         def unobstructed(height):
             assert dialog.width() == 860 and dialog.height() == height
-            for top, bottom, zoom in ((dialog._source_tools, dialog._page_tools, dialog._zoom._bar),
-                                      (dialog._review_tools, dialog._table_picker, dialog._result_view._bar)):
-                assert top.isVisible() and bottom.isVisible() and zoom.isVisible()
-                assert not bottom.geometry().intersects(zoom.geometry())
-                assert top.geometry().bottom() < min(bottom.y(), zoom.y())
-                for widget in (top, bottom, zoom):
-                    assert widget.parentWidget().rect().contains(widget.geometry()), widget.geometry()
-
+            for top, bottom in ((dialog._source_tools, dialog._page_tools),
+                                (dialog._review_tools, dialog._table_picker)):
+                assert top.isVisible() and bottom.isVisible()
+                assert not top.geometry().intersects(bottom.geometry())
+            assert not dialog._table.verticalScrollBar().isVisible()
         assert dialog._tabs.count() == 17
         unobstructed(450)
         # 混合行高，让不同平台的字体度量下都需要滚动，末行保留单行。
@@ -988,28 +1012,25 @@ def check_small_windows():
         client.finish.clear()
         QTest.qWait(T.MOTION_BASE + 30)
         table = panel.output
-        assert table.rowCount() == 4 and all(table.item(i, 2).text() == "译文" for i in range(4))
+        assert len(table.entries) == 4 and all(table.entries[i].text() == "译文" for i in range(4))
         assert table.verticalScrollMode() == QAbstractItemView.ScrollPerPixel
         for height in (450, 400, 600, 450):
             if height == 600:
                 dialog.resize(1280, height)
                 flush(app)
-                assert panel.x() > dialog._splitter.geometry().right()
+                assert panel.x() > dialog.space.cards["result"].right()
             dialog.resize(860, height)
             flush(app)
             unobstructed(height)
-            assert panel.y() > dialog._splitter.geometry().bottom()
+            assert panel.y() > dialog.space.cards["result"].bottom()
+            dialog.space.show_card("reference")
             assert table.horizontalHeader().isVisible()
-            assert table.viewport().height() >= table.rowHeight(3) > 0
+            assert table.viewport().height() >= table.rowHeight(1) > 0
             clickable(panel.copy)
             if height <= 450:
-                scroll = table.verticalScrollBar()
-                assert scroll.maximum() > 0
-                scroll.setValue(0)
+                assert not table.verticalScrollBar().isVisible()
                 assert table.rowAt(0) == 0
-                scroll.setValue(scroll.maximum())
-                flush(app)
-                assert table.viewport().rect().contains(table.visualItemRect(table.item(3, 2)))
+                assert table.viewport().rect().contains(table.visualItemRect(table.entries[3]))
                 assert dialog.grab().save(str(OUTPUT / f"{mode}-table-short-{height}.png"))
         panel.close()
         flush(app)
@@ -1028,7 +1049,7 @@ def check_small_windows():
 
 
 def main():
-    check_entry()
+    run_case(check_entry)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     apply_theme(app, "light")
     app.clipboard().setText("原剪贴板")
@@ -1040,35 +1061,51 @@ def main():
         shutdown = stack.enter_context(patch.object(tr.TranslationClient, "shutdown",
                                                    autospec=True, side_effect=tr.TranslationClient.shutdown))
         try:
-            check_package(base)
-            check_settings_interrupts()
-            check_install_reopen()
+            run_case(check_package, base)
+            run_case(check_settings_interrupts)
+            run_case(check_install_reopen)
             if os.name == "nt":
-                check_windows_release(base)
+                run_case(check_windows_release, base)
             shutdown.reset_mock()
             stack.enter_context(patch.object(tr.TranslationClient, "translate", side_effect=client.translate))
             stack.enter_context(patch("translation.is_installed", return_value=True))
-            check_copy_reference()
-            check_cell_editor()
-            check_table_snapshot()
-            check_table(base)
-            check_text()
-            check_manual_direction()
-            check_burst()
-            check_stream_selection()
-            check_small_windows()
-            check_capture()
+            run_case(check_copy_reference)
+            run_case(check_cell_editor)
+            run_case(check_table_snapshot)
+            run_case(check_table, base)
+            run_case(check_text)
+            run_case(check_manual_direction)
+            run_case(check_burst)
+            run_case(check_stream_selection)
+            run_case(check_small_windows)
+            run_case(check_capture)
         finally:
             client.advance.set()
             client.finish.set()
             app.aboutToQuit.emit()
+            app.clipboard().clear()
         shutdown.assert_called_once()
         print("PASS 截图/工作台首字、增量、方向、取消、迟到结果、退出断开")
 
 
 if __name__ == "__main__":
+    faulthandler.enable()
+    stage("初始化 Qt")
     app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    if os.name == "nt" and app.platformName() == "offscreen":
+        # 与工作台和 OCR 回归一致，离屏插件不会自动加载 Windows 系统字体。
+        for filename in ("arial.ttf", "msyh.ttc"):
+            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / filename))
     client = Stream()
-    with patch.object(sys, "excepthook") as errors:
+    errors = []
+
+    def report_error(kind, value, tb):
+        # PySide 将信号和定时器中的异常交给 excepthook，不会抛回调用者。
+        traceback.print_exception(kind, value, tb, file=sys.stderr)
+        sys.stderr.flush()
+        errors.append(f"{kind.__name__}: {value}")
+
+    with patch.object(sys, "excepthook", report_error):
         main()
-        assert not errors.called, errors.call_args_list
+        assert not errors, errors

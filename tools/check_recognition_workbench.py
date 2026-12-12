@@ -130,7 +130,7 @@ def check_interrupted_edit_and_shortcuts(app):
     table = dialog._table
     item = table.item(0, 1)
     table.setCurrentItem(item)
-    dialog._result_view.focus_table()
+    dialog._table.focus_table()
     table.editItem(item)
     flush(app)
     editor = table.focusWidget()
@@ -204,7 +204,7 @@ def check_switch_focus_shortcuts_and_arrows(app):
     QTest.mouseClick(dialog._mode_bar._buttons["table"], Qt.LeftButton)
     flush(app)
     dialog._table.setCurrentCell(0, 1)
-    dialog._result_view.focus_table()
+    dialog._table.focus_table()
     QTest.keyClick(dialog._table, Qt.Key_Left)
     assert dialog.mode == "table" and dialog._table.currentColumn() == 0, "表格方向键被模式开关截获"
     close(app, dialog)
@@ -251,8 +251,8 @@ def check_grid_region_and_amount_interrupt(app):
 
 def check_pages_late_callback_and_view(app):
     dialog = ready_dialog(app, pages=2)
-    dialog._splitter.setSizes([600, 850])
-    dialog._zoom.set_scale(1.2)
+    original = dialog.space.cards["source"].width()
+    dialog.space.set_scale(1.2)
     dialog.set_mode("text")
     first = dialog.text_pane._document
     first.set_draft(first.text() + " page-one-draft")
@@ -268,9 +268,9 @@ def check_pages_late_callback_and_view(app):
     dialog.show_page(0)
     assert dialog.text_pane._document is first and "page-one-draft" in first.text()
     dialog.set_mode("table")
-    assert abs(dialog._zoom.scale - 1.2) < .01, "模式往返丢失原图比例"
-    sizes = dialog._splitter.sizes()
-    assert abs(sizes[0] / sum(sizes) - 600 / 1450) < .08, ("分栏比例丢失", sizes)
+    assert abs(dialog.space.scale - 1.2) < .01, "模式往返丢失原图比例"
+    flush(app)
+    assert abs(dialog.space.cards["source"].width() - original * 1.2) <= 1
     capsule = dialog._mode_bar._capsule
     assert abs(capsule.geometry().center().x() - dialog._mode_bar.rect().center().x()) <= 1
     close(app, dialog)
@@ -283,11 +283,11 @@ def check_text_first_pages_and_callbacks(app):
     dialog = TableDialog(pages, initial_mode="text")
     dialog.show()
     flush(app)
-    assert dialog._page_tools.parent() is dialog._waiting
+    assert dialog._page_tools.parent() is dialog.space
     dialog.set_stage("loading", 0)
     assert "加载" in dialog._wait_label.text()
     dialog.apply_text_results(records, 0, image)
-    assert dialog._page_tools.parent() is dialog.text_pane.preview
+    assert dialog._page_tools.parent() is dialog.space
     dialog.apply_analysis(*analyzed(image, records), page=0)
     dialog._next_page.click()
     assert dialog._page_input.text() == "2" and dialog.text_pane is None
@@ -299,13 +299,13 @@ def check_text_first_pages_and_callbacks(app):
     assert "坏页" in dialog._wait_label.text()
     dialog.set_mode("table")
     assert "坏页" in dialog._status.text() and dialog._progress.value() == 2
-    placeholder = dialog._result_view._placeholder
+    placeholder = dialog._table._placeholder
     assert placeholder.isVisible() and not dialog._review_tools.isVisible()
-    assert placeholder.geometry() == dialog._result_view.viewport().geometry()
-    assert dialog._page_tools.parent() is dialog._area
+    assert placeholder.geometry() == dialog._table.rect()
+    assert dialog._page_tools.parent() is dialog.space
     dialog._previous_page.click()
     assert dialog._page_input.text() == "1" and dialog._review.document.cell(0, 0).text == "Item"
-    assert not dialog._result_view._placeholder.isVisible() and dialog._review_tools.isVisible()
+    assert not dialog._table._placeholder.isVisible() and dialog._review_tools.isVisible()
     close(app, dialog)
 
 
@@ -342,15 +342,14 @@ def check_multiple_tables_and_dpr(app):
     dialog._select_table(1)
     dialog._review.edit(0, 0, "second-table-edit")
     dialog._refresh()
-    dialog._zoom.set_scale(1.6)
-    for bar in (dialog._area.horizontalScrollBar(), dialog._area.verticalScrollBar()):
-        bar.setValue(round(bar.maximum() * .55))
-    center = dialog.to_content(dialog._area.viewport().rect().center())
+    dialog.space.set_scale(1.6)
+    center = QPointF(dialog._canvas.mapFrom(dialog._area.viewport(), dialog._area.viewport().rect().center())) / dialog._canvas.scale
+    scale = dialog._canvas.scale
     dialog.set_mode("text")
     flush(app)
     pane = dialog.text_pane
     actual = pane.preview.mapToScene(pane.preview.viewport().rect().center()) * image.devicePixelRatio()
-    assert abs(pane.zoom.scale / image.devicePixelRatio() - 1.6) < .02, "DPR跨模式缩放错误"
+    assert abs(pane.preview.transform().m11() / image.devicePixelRatio() - scale) < .02, "DPR跨模式缩放错误"
     assert (actual - center).manhattanLength() < 12, ("DPR跨模式中心漂移", center, actual)
     pane._document.set_draft(pane._document.text() + " shared-page-draft")
     dialog.set_mode("table")
@@ -365,26 +364,16 @@ def check_manual_zoom(app):
     dialog = ready_dialog(app, pages=2)
     for mode in ("table", "text"):
         dialog.set_mode(mode)
-        splitter, zoom, _ = dialog._view_parts()
-        # 加宽页码输入框，让表格栏在允许的最小宽度下也能触发换行。
-        dialog._page_input.setFixedWidth(160 if mode == "table" else 40)
-        splitter.setSizes([700, 800])
+        dialog.space.set_scale(1.5)
         flush(app)
-        zoom.set_scale(1.5)
+        dialog.resize(880, 610)
         flush(app)
-        center = zoom.capture_view(1)[1]
-        splitter.setSizes([200, 1200])
-        flush(app)
-        area = dialog._page_tools.parent()
-        assert dialog._page_tools.geometry().bottom() < zoom._bar.y()
-        assert zoom.scale == 1.5 and not zoom.fitted
-        delta = zoom.capture_view(1)[1] - center
-        bar = area.verticalScrollBar()
-        bar.setValue(bar.maximum())
-        flush(app)
-        bottom = zoom._target.from_content(QPointF(600, 800)).y() + area.viewport().y()
-        assert bottom <= dialog._page_tools.y(), (mode, bottom, dialog._page_tools.y())
-        assert delta.manhattanLength() < 2, (mode, delta)
+        assert dialog.space.scale == 1.5
+        assert dialog.space.heads["source"].contains(dialog._page_tools.geometry())
+        dialog.space.pan(QPoint(0, -120))
+        assert not dialog._page_tools.geometry().intersects(dialog.space.footer)
+        dialog.space.reset()
+        assert dialog.space.scale == 1.
     close(app, dialog)
 
 
@@ -397,24 +386,19 @@ def check_reading(app):
     original = "A long line of text " * 40 + "\n" + document.text() + "\nlast" * 80
     document.set_draft(original)
     text.setFocus()
-    assert text.graphicsProxyWidget() is None and text.parentWidget() is pane.splitter
-    assert pane._tools.x() == text.viewport().x()
+    assert text.graphicsProxyWidget() is None and text.parentWidget() is pane
+    assert pane._tools.x() == text.x()
     assert pane._copy.property("class") == "primary"
-    pane.splitter.setSizes([200, 1200])
+    dialog.resize(860, 550)
     flush(app)
-    assert dialog._page_tools.geometry().bottom() < pane.zoom._bar.y()
-    pane.splitter.setSizes([1000, 450])
-    flush(app)
-
     def first_line():
         return text.document().firstBlock().layout().lineAt(0)
 
     narrow = first_line().textLength()
-    pane.splitter.setSizes([450, 1000])
+    dialog.resize(1550, 850)
     flush(app)
     assert first_line().textLength() > narrow
-    assert not dialog._page_tools.geometry().intersects(pane.zoom._bar.geometry())
-    assert dialog._page_tools.geometry().bottom() == pane.zoom._bar.geometry().bottom()
+    assert dialog.space.heads["source"].contains(dialog._page_tools.geometry())
     pane._copy.click()
     assert QApplication.clipboard().text() == original
     text.moveCursor(QTextCursor.End)
@@ -423,33 +407,33 @@ def check_reading(app):
     pos = text.textCursor()
     depth = text.document().availableUndoSteps()
     height = first_line().height()
-    source_scale = pane.zoom.scale
-    bar = text._bar
+    source_scale = pane.preview.transform().m11()
 
     def wheel(delta, modifiers):
         pt = text.viewport().rect().center()
         event = QWheelEvent(pt, text.viewport().mapToGlobal(pt), QPoint(), QPoint(0, delta),
                             Qt.NoButton, modifiers, Qt.NoScrollPhase, False)
         app.sendEvent(text.viewport(), event)
+        QTest.qWait(160)
         flush(app)
 
     wheel(120, Qt.ControlModifier)
     larger = first_line().height()
-    assert larger > height and bar._level.text() == "125%", (height, larger, bar._level.text())
+    assert larger > height and dialog.space.overlay.hud == "画布 108%", (height, larger)
     for mode in ("dark", "light"):
         apply_theme(app, mode)
         flush(app)
         assert first_line().height() == larger and text.document().availableUndoSteps() == depth > 0
         assert text.textCursor().position() == pos.position() and text.textCursor().anchor() == pos.anchor()
-        assert pane._document is document and pane.zoom.scale == source_scale
+        assert pane._document is document and pane.preview.transform().m11() > source_scale
         assert any(mark.format.underlineColor() == QColor(T.THEMES[mode]["pending_line"])
                    for mark in text.extraSelections())
-    bar.layout().itemAt(2).widget().click()
+    dialog.space.set_scale(1.5)
     assert first_line().height() > larger
-    bar.layout().itemAt(0).widget().click()
+    dialog.space.set_scale(1.08)
     QTest.keyClick(app.focusWidget(), Qt.Key_0, Qt.ControlModifier)
     flush(app)
-    assert first_line().height() == height and bar._level.text() == "100%"
+    assert first_line().height() == height and dialog.space.overlay.hud == "画布 100%"
     assert text.textCursor().selectedText() == "draft"
     dialog.show_page(1)
     dialog.show_page(0)
@@ -461,13 +445,10 @@ def check_reading(app):
         text.moveCursor(end)
         flush(app)
         assert text.viewport().rect().contains(text.cursorRect().center())
-        for overlay in (pane._tools, bar):
-            assert not overlay.geometry().intersects(text.viewport().geometry())
-            if text.verticalScrollBar().isVisible():
-                assert not overlay.geometry().intersects(text.verticalScrollBar().parentWidget().geometry())
-    before = text.verticalScrollBar().value()
+        assert not pane._tools.geometry().intersects(text.geometry())
+        assert not text.verticalScrollBar().isVisible()
     wheel(120, Qt.NoModifier)
-    assert text.verticalScrollBar().value() < before and text.scale == 1
+    assert text.scale == dialog.space.scale == 1.08
     close(app, dialog)
 
 
@@ -477,7 +458,7 @@ def check_escape_and_size(app):
     dialog.show()
     flush(app)
     assert dialog.screen().availableGeometry().contains(dialog.frameGeometry()), dialog.frameGeometry()
-    assert dialog.windowTitle() == "截图 · 识别工作台"
+    assert dialog.windowTitle() == "GridStruct"
     QTest.keyClick(dialog, Qt.Key_Escape)
     assert dialog.isVisible()
     dialog.apply_analysis(*analyzed(image, records))
@@ -485,7 +466,7 @@ def check_escape_and_size(app):
     table = dialog._table
     item = table.item(0, 1)
     table.setCurrentItem(item)
-    dialog._result_view.focus_table()
+    dialog._table.focus_table()
     table.editItem(item)
     flush(app)
     editor = table.focusWidget()
@@ -501,7 +482,7 @@ def check_escape_and_size(app):
     QTest.keyClick(app.focusWidget(), Qt.Key_Escape)
     assert not table.selectedIndexes() and not dialog._canvas._selected and dialog.isVisible()
     canvas = dialog._canvas
-    dialog._zoom.set_scale(1.)
+    dialog.space.set_scale(2.)
     start = QPoint(round(320 * canvas.scale), round(155 * canvas.scale))
     review = dialog._review
     review.edit(0, 0, "first")
@@ -586,12 +567,12 @@ def check_live_theme(app):
     dialog._refresh()
     dialog._table.setCurrentCell(1, 1)
     dialog._preview_amounts()
-    dialog._zoom.set_scale(1.6)
+    dialog.space.set_scale(1.6)
     dialog._area.horizontalScrollBar().setValue(190)
     flush(app)
     assert dialog._amount_preview and review.can_undo and dialog._tabs.currentIndex() == 1
     assert not dialog._copy_button.isEnabled() and dialog._amount_preview_group.isVisible()
-    assert dialog._zoom.capture_view(1) is not None and text.textCursor().hasSelection()
+    assert dialog.space.scale == 1. and text.textCursor().hasSelection()
     assert (0, 1) in review.pending_cells()
     with patch("settings.dialog._read_autostart", return_value=None):
         preferences = SettingsDialog()
@@ -601,7 +582,7 @@ def check_live_theme(app):
     def snapshot():
         cursor = text.textCursor()
         return (dialog.winId(), dialog.mode, dialog._index, dialog._tabs.currentIndex(),
-                dialog._table, dialog._canvas, dialog._zoom, dialog._zoom.capture_view(1),
+                dialog._table, dialog._canvas, dialog.space, (dialog.space.scale, dialog.space.offset.toPoint()),
                 dialog._selected_cells(), dialog._review.document, len(review._undo),
                 dialog._amount_preview.copy(), dialog._amount_preview_group.isVisible(),
                 pane._text, text.toPlainText(), pane._document.draft, cursor.position(),
@@ -627,8 +608,9 @@ def check_live_theme(app):
         icon_matches(dialog._copy_button.icon(), "copy", "muted_foreground", QIcon.Disabled)
         icon_matches(dialog._tabs.tabIcon(1), "table", "table_foreground")
         icon_matches(dialog._schemes.itemIcon(0), "table", "table_foreground")
-        icon_matches(pane._copy.icon(), "copy", "primary_foreground")
-        icon_matches(dialog._zoom._bar._fit.icon(), "maximize", "table_foreground")
+        colors = {**colors, "white": T.GEMINI_METRICS["white"]}
+        icon_matches(pane._copy.icon(), "copy", "white")
+        icon_matches(dialog._sidebar.icon(), "sidebar", "table_foreground")
         items = preferences._item("search").parentItem().childItems()
         nav = next(item for item in items if item.objectName() == "nav0")
         assert nav.property("chosen")
@@ -679,7 +661,7 @@ def check_legacy_and_render(app):
     assert legacy.mode == "text" and legacy.text_pane._preview.isHidden()
     legacy.show()
     flush(app)
-    assert legacy.text_pane._text.width() == legacy.text_pane.splitter.width()
+    assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * legacy.space.inset
     assert "没有原图" in legacy._mode_bar._buttons["table"].toolTip()
     assert not legacy._mode_bar._buttons["table"].isEnabled(), "纯文字历史开放了无原图表格模式"
     legacy.text_pane._copy_all()
@@ -691,13 +673,13 @@ def check_legacy_and_render(app):
         for path in paths:
             assert image.save(path)
         dialog = open_document(paths=paths)
-        assert dialog.windowTitle() == "第一页.png · 识别工作台"
+        assert dialog._source_name.toolTip() == "第一页.png"
         dialog.apply_text_results(records, 0, image)
         dialog.set_mode("text")
         pane = dialog.text_pane
         pane._text.insertPlainText("draft")
         dialog.show_page(1)
-        assert dialog.windowTitle() == "第二页.png · 识别工作台"
+        assert dialog._source_name.toolTip() == "第二页.png"
         assert pane._pixmap is None and "第 2 页" in dialog._wait_label.text()
         dialog.show_page(0)
         assert dialog.text_pane is pane and pane._pixmap is not None
@@ -713,7 +695,7 @@ def check_legacy_and_render(app):
             flush(app)
             if mode == "text":
                 copy = dialog.text_pane._copy
-                assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.THEMES[theme]["primary"])
+                assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[theme]["copy"])
             QTest.qWait(T.MOTION_BASE + 20)
             assert dialog.grab().save(str(OUTPUT / f"{theme}-{mode}.png"))
         close(app, dialog)

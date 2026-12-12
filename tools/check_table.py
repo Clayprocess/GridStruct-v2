@@ -243,7 +243,7 @@ def check_dialog(app):
         assert (table.rowCount(), table.columnCount()) == (5, 4) and table.columnSpan(0, 1) == 3
         # 拖第 2 条竖线到 C 列中间：360→450 后“1,350”仍在 C 列（中心 410 < 450）。
         # 小屏适配后多个原图像素会落在同一逻辑像素；精确落线用原大验收。
-        dialog._zoom.set_scale(1.)
+        dialog.space.set_scale((720 + 32) / dialog.space.cards["source"].width())
         scale = canvas.scale
         start = QPoint(round(360 * scale), round(130 * scale))
         QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
@@ -358,11 +358,11 @@ def check_reanalysis_races(app):
     app.processEvents()
     editor = table.focusWidget()
     assert isinstance(editor, QPlainTextEdit)
-    assert app.focusWidget() is dialog._result_view and dialog._result_view.scene().hasFocus()
+    assert app.focusWidget() is editor and editor.hasFocus()
     editor.setPlainText("user change in progress")
     dialog.apply_analysis((), (result(QRect(200, 100, 100, 40), "new"),))
     app.processEvents()
-    assert app.focusWidget() is dialog._result_view and table.focusWidget() is editor and editor.toPlainText() == "user change in progress", "重算完成不得销毁输入框"
+    assert app.focusWidget() is editor and table.focusWidget() is editor and editor.toPlainText() == "user change in progress", "重算完成不得销毁输入框"
     dialog._commit_editor()
     assert dialog._review.document.rows[0][0] == "user change in progress", dialog._review.document.rows
     assert dialog._tabs.count() == 2 and dialog._tabs.tabText(1) == "表2"
@@ -377,12 +377,12 @@ def check_reanalysis_races(app):
     app.processEvents()
     editor = table.focusWidget()
     assert isinstance(editor, QPlainTextEdit)
-    assert app.focusWidget() is dialog._result_view and dialog._result_view.scene().hasFocus()
+    assert app.focusWidget() is editor and editor.hasFocus()
     editor.setPlainText("typing while it fails")
     with patch("table.dialog.show_message"):
         dialog.show_error("结构模型出错")
     app.processEvents()
-    assert app.focusWidget() is dialog._result_view and table.focusWidget() is editor and editor.toPlainText() == "typing while it fails", "重算失败不得销毁输入框"
+    assert app.focusWidget() is editor and table.focusWidget() is editor and editor.toPlainText() == "typing while it fails", "重算失败不得销毁输入框"
     assert dialog._state.current == 1 and "重新分析失败" in dialog._status.text()
     dialog._commit_editor()
     assert dialog._review.document.rows[0][0] == "typing while it fails", dialog._review.document.rows
@@ -722,7 +722,7 @@ def check_document(app, mode):
             patch("table.controller.show_message") as message:
         dialog = open_document()
     assert "坏图.png" in message.call_args.args[2]
-    assert dialog.windowTitle() == "报表.pdf · 识别工作台"
+    assert dialog._source_name.toolTip() == "报表.pdf" and dialog.windowTitle() == "GridStruct"
     # 按文件名排序，PDF 两页依次展开。
     assert [page.label for page in dialog.pages] == ["报表.pdf 第 1 页", "报表.pdf 第 2 页", "附页.png"], \
         [page.label for page in dialog.pages]

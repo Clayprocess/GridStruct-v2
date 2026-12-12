@@ -60,39 +60,38 @@ def check(mode):
     assert copy.text() == "复制表格" and copy.property("class") == "primary"
     assert export.text() == "导出" and export.property("class") == "outline"
     assert 0 < copy.x() - export.geometry().right() <= T.SPACE_2 + 1
-    colors = T.THEMES[mode]
-    assert copy.grab().toImage().pixelColor(8, 8) == QColor(colors["primary"])
-    assert copy.palette().buttonText().color() == QColor(colors["primary_foreground"])
+    assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[mode]["copy"])
+    assert copy.palette().buttonText().color() == QColor(T.GEMINI_METRICS["white"])
     copy.setDown(True)
-    assert copy.grab().toImage().pixelColor(8, 8) == QColor(colors["primary_hover"])
+    assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[mode]["copyHover"])
     copy.setDown(False)
     dialog.resize(760, 500)
     app.processEvents()
-    assert dialog._source_tools.width() <= dialog._area.viewport().width() - 24
-    assert dialog._review_tools.width() <= dialog._result_view.viewport().width() - 24
-    assert not dialog._page_tools.geometry().intersects(dialog._zoom._bar.geometry())
+    assert dialog.space.heads["source"].contains(dialog._source_tools.geometry())
+    assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
+    assert not dialog._page_tools.geometry().intersects(dialog._source_tools.geometry())
     dialog.resize(1600, 900)
     app.processEvents()
     assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 1)
-    dialog._result_view.zoom_by(1.25)
-    dialog._result_view.focus_table()
+    dialog.space.set_scale(1.25)
+    dialog._table.focus_table()
     QTest.keyClick(app.focusWidget(), Qt.Key_0, Qt.ControlModifier)
-    assert dialog._result_view.fitted, 'Ctrl+0作用于右侧，不与左侧冲突'
-    dialog._zoom.zoom_by(1.25)
+    assert dialog.space.scale == 1, 'Ctrl+0 重置整个画布'
+    dialog.space.set_scale(1.25)
     dialog._canvas.setFocus()
     QTest.keyClick(dialog._canvas, Qt.Key_0, Qt.ControlModifier)
-    assert dialog._zoom.fitted
-    dialog._splitter.setSizes([480, 1100])
+    assert dialog.space.scale == 1
+    dialog.resize(950, 600)
     app.processEvents()
-    assert dialog._source_tools.width() <= dialog._area.viewport().width() - 24
-    dialog._splitter.setSizes([1100, 400])
+    assert dialog.space.heads["source"].contains(dialog._source_tools.geometry())
+    dialog.resize(830, 600)
     app.processEvents()
-    assert dialog._review_tools.width() <= dialog._result_view.viewport().width() - 24
-    dialog._splitter.setSizes([720, 880])
+    assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
+    dialog.resize(1600, 900)
     dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
     dialog._preview_amounts()
-    assert not copy.isEnabled() and copy.grab().toImage().pixelColor(8, 8) == QColor(colors["muted"])
-    assert copy.palette().buttonText().color() == QColor(colors["muted_foreground"])
+    assert not copy.isEnabled() and copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[mode]["pill"])
+    assert copy.palette().buttonText().color() == QColor(T.GEMINI[mode]["note"])
     assert dialog._review.document == document
     assert len([v for v in dialog._amount_preview.values() if v.status == 'changed']) == 1
     assert len([v for v in dialog._amount_preview.values() if v.status == 'ambiguous']) == 1
@@ -178,7 +177,7 @@ def check_amount_review():
     dialog._redo_button.click()
     assert dialog._review.document == after
     dialog._table.setCurrentCell(1, 1)
-    dialog._result_view.focus_table()
+    dialog._table.focus_table()
     QTest.keyClick(app.focusWidget(), Qt.Key_F8)
     assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 2)
     with TemporaryDirectory() as folder:
@@ -424,11 +423,10 @@ def check_table_picker(mode):
     app.processEvents()
     picker = dialog._table_picker
     assert picker.isVisible() and dialog._tabs.count() == 17
-    assert dialog._review_tools.width() <= dialog._result_view.viewport().width() - 24
-    assert not picker.geometry().intersects(dialog._result_view._bar.geometry())
-    for widget in (dialog._source_tools, dialog._page_tools, dialog._zoom._bar):
-        assert not widget.geometry().intersects(dialog._area.widget().geometry().translated(
-            dialog._area.viewport().pos()).adjusted(0, dialog._canvas.y(), 0, -dialog._canvas.y()))
+    assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
+    assert not picker.geometry().intersects(dialog._translate.geometry())
+    for widget in (dialog._source_tools, dialog._page_tools):
+        assert not widget.geometry().intersects(dialog._area.geometry())
     before = picker.geometry(), picker._back.geometry(), picker._forward.geometry()
     widths = [dialog._tabs.tabRect(index).width() for index in range(17)]
     assert len(set(widths)) == 1
@@ -465,7 +463,7 @@ def check_table_picker(mode):
     dialog.grab().save(str(output / f'{mode}-many-tables-narrow.png'))
     dialog.resize(1800, 900)
     app.processEvents()
-    assert not picker.geometry().intersects(dialog._result_view._bar.geometry())
+    assert not picker.geometry().intersects(dialog._translate.geometry())
     dialog.grab().save(str(output / f'{mode}-many-tables-wide.png'))
     dialog.show_page(1)
     assert not picker.isVisible(), '单表不显示表格标签'
