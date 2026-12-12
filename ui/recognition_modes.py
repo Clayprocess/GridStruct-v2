@@ -1,6 +1,6 @@
 """文字与表格工作台共用的居中模式栏。"""
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QSizePolicy, QToolButton, QWidget
 
@@ -8,6 +8,7 @@ from styles import tokens as T
 from .dialogs import topmost_button
 from .icons import tinted_icon
 from .motion import SelectionPill
+from .theme import subscribe_theme
 
 
 class _ModePill(SelectionPill):
@@ -53,7 +54,8 @@ class RecognitionModeBar(QWidget):
             button.setFocusPolicy(Qt.StrongFocus)
             button.setAttribute(Qt.WA_MacShowFocusRect, False)
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            button.setIconSize(QSize(16, 16))
+            button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+            button.installEventFilter(self)
             button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
             button.setProperty("mode", mode)
             button.setProperty("mode_icon", icon)
@@ -65,15 +67,17 @@ class RecognitionModeBar(QWidget):
             table.setEnabled(False)
             table.setToolTip("此历史记录没有原图，无法切换为表格识别")
             table.setAccessibleDescription(table.toolTip())
-        QApplication.instance().installEventFilter(self)
         key = "window/ocr_topmost" if initial_mode == "text" else "window/table_topmost"
         self._pin = topmost_button(window, key)
         self._pin.setParent(self)
         self._pin.setProperty("class", "ghost")
+        self._pin.setProperty("mode_icon", "pin")
         self._pin.setObjectName("RecognitionModePin")
         self._pin.setFixedSize(T.SPACE_4 * 2, T.SPACE_4 * 2)
         self._pin.setFocusPolicy(Qt.StrongFocus)
+        self._pin.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self.set_mode(initial_mode)
+        subscribe_theme(self._refresh_icons)
 
     def sizeHint(self):
         return QSize(self._capsule.width() + T.SPACE_4 * 4, self.height())
@@ -87,7 +91,7 @@ class RecognitionModeBar(QWidget):
         for name, button in self._buttons.items():
             button.setChecked(name == mode)
         self._pill.track(self._buttons[mode])
-        self._refresh_icons()
+        self._pill.update()
 
     def _request(self, mode):
         # 切换可能需要窗口先保存草稿；只有调用方确认后才移动选中块。
@@ -95,17 +99,15 @@ class RecognitionModeBar(QWidget):
         if mode != self._mode:
             self.modeRequested.emit(mode)
 
-    def _refresh_icons(self):
-        theme = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
-        for mode, button in self._buttons.items():
-            color = theme["table_foreground" if mode == self._mode else "table_muted"]
-            icon = tinted_icon(button.property("mode_icon"), color, 16)
-            icon = tinted_icon(button.property("mode_icon"), theme["table_muted"], 16,
-                               icon, QIcon.Disabled, QIcon.Off)
+    @Slot(str)
+    def _refresh_icons(self, mode):
+        theme = T.THEMES[mode]
+        for button in (*self._buttons.values(), self._pin):
+            name = button.property("mode_icon")
+            icon = tinted_icon(name, theme["table_muted"], T.ICON_SIZE, QIcon())
+            tinted_icon(name, theme["table_foreground"], T.ICON_SIZE, icon, QIcon.Normal, QIcon.On)
+            tinted_icon(name, theme["table_muted"], T.ICON_SIZE, icon, QIcon.Disabled)
             button.setIcon(icon)
-        icon = tinted_icon("pin", theme["table_muted"], 16, QIcon(), QIcon.Normal, QIcon.Off)
-        self._pin.setIcon(tinted_icon("pin", theme["table_foreground"], 16,
-                                     icon, QIcon.Normal, QIcon.On))
         self._pill.update()
 
     def resizeEvent(self, event):
@@ -117,10 +119,7 @@ class RecognitionModeBar(QWidget):
                            (self.height() - self._capsule.height()) // 2)
 
     def eventFilter(self, watched, event):
-        if watched is QApplication.instance():
-            if event.type() == QEvent.DynamicPropertyChange and event.propertyName() == b"theme_mode":
-                self._refresh_icons()
-        elif watched in self._buttons.values():
+        if watched in self._buttons.values():
             if event.type() in (QEvent.FocusIn, QEvent.FocusOut):
                 keyboard = event.type() == QEvent.FocusIn and event.reason() in (
                     Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason, Qt.OtherFocusReason)

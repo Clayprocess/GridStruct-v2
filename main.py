@@ -21,7 +21,7 @@ from PySide6.QtCore import Qt, QSharedMemory, QTimer
 
 from styles import apply_theme
 from styles import tokens as T
-from ui import app_icon, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
+from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
 from ui.motion import enable_menu_effects
 from tray import create_tray, GlobalHotkey, HOTKEY_DEFAULTS, parse_hotkey
 from annotate import confirm_discard_all
@@ -61,7 +61,7 @@ def main() -> int:
         print("[GridStruct-V2] 已有实例在运行，退出。")
         return 0
 
-    app.setWindowIcon(app_icon())
+    install_theme_updates(app)
     app.setQuitOnLastWindowClosed(False)  # 常驻托盘：无窗口时不退出
     ScreenManager.instance()
     try:

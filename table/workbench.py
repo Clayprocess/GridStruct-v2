@@ -1,13 +1,14 @@
 """表格校对的表格切换和金额预览；不持有校对文档。"""
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QFont, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QStyle, QStyleOptionViewItem, QToolButton, QApplication, QScrollArea, QTabBar
 
 from styles import tokens as T
-from ui import MultilineDelegate, tinted_icon
+from ui import MultilineDelegate, subscribe_theme, workbench_icon
 
 AMOUNT_ROLE = Qt.UserRole + 17
+PENDING_ROLE = Qt.UserRole + 18
 
 
 class TableTabs(QTabBar):
@@ -20,7 +21,7 @@ class TableTabs(QTabBar):
         self.setExpanding(False)
         self.setUsesScrollButtons(False)
         self.setElideMode(Qt.ElideNone)
-        self.setIconSize(QSize(16, 16))
+        self.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self.setAccessibleName("当前页的表格")
 
     def tabSizeHint(self, index):
@@ -43,7 +44,7 @@ class TablePicker(QFrame):
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(2, 2, 2, 2)
         self._row.setSpacing(2)
-        self._back = self._arrow("chevron-left", "向左滚动工作表标签", -1)
+        self._back = self._arrow("向左滚动工作表标签", -1)
         self._scroll = QScrollArea(self)
         self._scroll.setObjectName("TableTabViewport")
         self._scroll.setFrameShape(QFrame.NoFrame)
@@ -52,7 +53,7 @@ class TablePicker(QFrame):
         self._scroll.setFixedHeight(28)
         self._scroll.setWidget(tabs)
         self._row.addWidget(self._scroll, 1)
-        self._forward = self._arrow("chevron-right", "向右滚动工作表标签", 1)
+        self._forward = self._arrow("向右滚动工作表标签", 1)
         self._scroll.horizontalScrollBar().valueChanged.connect(self._sync_arrows)
         self._scroll.horizontalScrollBar().rangeChanged.connect(self._sync_arrows)
         tabs.currentChanged.connect(lambda _index: QTimer.singleShot(0, self.reveal_current))
@@ -60,12 +61,17 @@ class TablePicker(QFrame):
         zoom_bar.installEventFilter(self)
         self.hide()
 
-    def _arrow(self, icon, label, direction):
+        subscribe_theme(self._refresh_icons)
+
+    @Slot(str)
+    def _refresh_icons(self, mode):
+        self._back.setIcon(workbench_icon("chevron-left", mode))
+        self._forward.setIcon(workbench_icon("chevron-right", mode))
+
+    def _arrow(self, label, direction):
         button = QToolButton(self)
         button.setObjectName("TableTabArrow")
-        mode = QApplication.instance().property("theme_mode") or "light"
-        button.setIcon(tinted_icon(icon, T.THEMES[mode]["table_foreground"]))
-        button.setIconSize(QSize(16, 16))
+        button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         button.setFixedSize(24, 28)
         button.setToolTip(label)
         button.setAccessibleName(label)
@@ -133,43 +139,32 @@ class TablePicker(QFrame):
 
 class AmountDelegate(MultilineDelegate):
     def paint(self, painter, option, index):
+        colors = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
         preview = index.data(AMOUNT_ROLE)
-        if preview is None or preview.status not in ("changed", "ambiguous"):
-            opt = QStyleOptionViewItem(option)
-            self.initStyleOption(opt, index)
-            current = bool(opt.state & QStyle.State_HasFocus)
-            opt.state &= ~QStyle.State_HasFocus
-            text = opt.text
-            opt.text = ""
-            opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
-            colors = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
-            painter.save()
-            painter.setClipRect(option.rect)
-            selected = bool(opt.state & QStyle.State_Selected)
-            background = index.data(Qt.BackgroundRole)
-            if not selected and background is not None:
-                painter.fillRect(option.rect, background)
-            foreground = index.data(Qt.ForegroundRole)
-            painter.setPen(QColor(colors["table_selected_foreground"] if selected else colors["table_foreground"]) if foreground is None or selected else foreground)
-            painter.setFont(opt.font)
-            painter.drawText(option.rect.adjusted(6, 2, -6, -2), int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
-            if current:
-                painter.setPen(QPen(QColor(colors["table_focus"]), 1))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
-            painter.restore()
-            return
-        mode = QApplication.instance().property("theme_mode") or "light"
-        colors = T.THEMES[mode]
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        opt.text = ""
+        current = bool(opt.state & QStyle.State_HasFocus)
         opt.state &= ~QStyle.State_HasFocus
+        text = opt.text
+        opt.text = ""
         opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
         painter.save()
         painter.setClipRect(option.rect)
         rect = option.rect.adjusted(6, 2, -6, -2)
-        if preview.status == "ambiguous":
+        if preview is None or preview.status not in ("changed", "ambiguous"):
+            selected = bool(opt.state & QStyle.State_Selected)
+            foreground = "table_selected_foreground" if selected else "table_foreground"
+            if not selected and index.data(PENDING_ROLE):
+                painter.fillRect(option.rect, QColor(colors["table_pending"]))
+                foreground = "table_pending_foreground"
+            painter.setPen(QColor(colors[foreground]))
+            painter.setFont(opt.font)
+            painter.drawText(rect, int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
+            if current:
+                painter.setPen(QPen(QColor(colors["table_focus"]), 1))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
+        elif preview.status == "ambiguous":
             painter.fillRect(option.rect, QColor(colors["table_pending"]))
             painter.setPen(QColor(colors["table_pending_foreground"]))
             painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, preview.before + " ?")

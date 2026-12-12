@@ -14,11 +14,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QTextCursor
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetSelectionRange
 from ocr import OCRDocument, OCRResult, OCRResultDialog
+from settings import SettingsDialog, get_settings
+from ui import install_theme_updates, tinted_icon
 from styles import apply_theme, tokens as T
 from table import TableDialog, open_table
 from table.analysis import TableResult, tokens_from_results
@@ -132,7 +134,15 @@ def check_interrupted_edit_and_shortcuts(app):
     flush(app)
     editor = table.focusWidget()
     assert isinstance(editor, QPlainTextEdit), "没有进入真实格内编辑器"
-    editor.setPlainText("120")
+    editor.insertPlainText("120")
+    editor.selectAll()
+    depth = editor.document().availableUndoSteps()
+    for mode in ("dark", "light"):
+        apply_theme(app, mode)
+        flush(app)
+        assert table.focusWidget() is editor and editor.textCursor().selectedText() == "120"
+        assert editor.document().availableUndoSteps() == depth and depth > 0
+        assert item.text() == "12O", "换肤提前提交了格内输入"
     dialog.set_mode("text")
     assert dialog._states[0].table.review.document.cell(0, 1).text == "120", "切模式丢失未提交格内改字"
     text = dialog.text_pane._text
@@ -343,6 +353,109 @@ def check_multiple_tables_and_dpr(app):
     close(app, dialog)
 
 
+def check_live_theme(app):
+    settings = get_settings()
+    settings.setValue("theme", "light")
+    settings.sync()
+    apply_theme(app, "light")
+    dialog = ready_dialog(app, pages=2)
+    dialog.set_mode("text")
+    cached = dialog.text_pane
+    dialog.show_page(1)
+    pane = dialog.text_pane
+    text = pane._text
+    text.moveCursor(QTextCursor.End)
+    text.insertPlainText(" draft")
+    cursor = text.textCursor()
+    cursor.movePosition(QTextCursor.PreviousWord, QTextCursor.KeepAnchor)
+    text.setTextCursor(cursor)
+    assert cursor.hasSelection() and text.document().availableUndoSteps()
+    dialog.set_mode("table")
+    page = dialog.pages[1]
+    tokens, (table,) = analyzed(page.image, page.results)
+    dialog.apply_analysis(tokens, (table, replace(table, rect=QRect(650, 130, 400, 160))), page=1)
+    dialog._tabs.setCurrentIndex(1)
+    review = dialog._review
+    review.edit(0, 0, "edited")
+    dialog._refresh()
+    dialog._table.setCurrentCell(1, 1)
+    dialog._preview_amounts()
+    dialog._zoom.set_scale(1.6)
+    dialog._area.horizontalScrollBar().setValue(190)
+    flush(app)
+    assert dialog._amount_preview and review.can_undo and dialog._tabs.currentIndex() == 1
+    assert not dialog._copy_button.isEnabled() and dialog._amount_preview_group.isVisible()
+    assert dialog._zoom.capture_view(1) is not None and text.textCursor().hasSelection()
+    assert (0, 1) in review.pending_cells()
+    with patch("settings.dialog._read_autostart", return_value=None):
+        preferences = SettingsDialog()
+    preferences.show()
+    flush(app)
+
+    def snapshot():
+        cursor = text.textCursor()
+        return (dialog.winId(), dialog.mode, dialog._index, dialog._tabs.currentIndex(),
+                dialog._table, dialog._canvas, dialog._zoom, dialog._zoom.capture_view(1),
+                dialog._selected_cells(), dialog._review.document, len(review._undo),
+                dialog._amount_preview.copy(), dialog._amount_preview_group.isVisible(),
+                pane._text, text.toPlainText(), pane._document.draft, cursor.position(),
+                cursor.anchor(), text.document().availableUndoSteps())
+
+    original = snapshot()
+
+    def verify(mode):
+        flush(app)
+        assert app.property("theme_mode") == mode and snapshot() == original, mode
+        colors = T.THEMES[mode]
+
+        def icon_matches(icon, name, role, kind=QIcon.Normal, state=QIcon.Off, size=T.ICON_SIZE):
+            actual = icon.pixmap(QSize(size, size), 1.0, kind, state).toImage()
+            expected = tinted_icon(name, colors[role], size).pixmap(QSize(size, size), 1.0).toImage()
+            assert actual == expected, (mode, name, role, kind, state)
+
+        icon_matches(dialog._mode_bar._buttons["table"].icon(), "table-2", "table_foreground", state=QIcon.On)
+        icon_matches(dialog._mode_bar._pin.icon(), "pin", "table_muted")
+        icon_matches(dialog._table_picker._back.icon(), "chevron-left", "table_foreground")
+        icon_matches(dialog._copy_button.icon(), "copy", "table_muted", QIcon.Disabled)
+        icon_matches(dialog._tabs.tabIcon(1), "table-2", "table_foreground")
+        icon_matches(dialog._schemes.itemIcon(0), "table-2", "table_foreground")
+        icon_matches(pane._copy.icon(), "copy", "table_foreground")
+        icon_matches(dialog._zoom._bar._fit.icon(), "maximize", "table_foreground")
+        nav = preferences._nav.item(0).icon()
+        icon_matches(nav, "settings", "foreground", size=36)
+        icon_matches(nav, "settings", "primary_foreground", QIcon.Selected, size=36)
+        for editor in (cached._text, text):
+            assert any(mark.format.underlineColor() == QColor(colors["pending_line"])
+                       for mark in editor.extraSelections()), mode
+        # 读实际格子像素，避免只验证主题字段，漏掉代理仍在绘制旧颜色的情况。
+        grid = dialog._table
+        rect = grid.visualItemRect(grid.item(0, 1))
+        image = grid.viewport().grab(rect).toImage()
+        assert image.pixelColor(3, 3) == QColor(colors["table_pending"]), mode
+        foreground = QColor(colors["table_pending_foreground"])
+        assert any(image.pixelColor(x, y) == foreground
+                   for y in range(image.height()) for x in range(image.width())), mode
+
+    verify("light")
+    preferences._theme.setCurrentIndex(preferences._theme.findData("dark"))
+    verify("dark")
+    preferences.reject()
+    verify("light")
+    with patch("styles.theme._system_is_dark", return_value=False) as dark:
+        key = dialog._mode_bar._pin.icon().cacheKey()
+        apply_theme(app, "system")
+        assert dialog._mode_bar._pin.icon().cacheKey() == key
+        dark.return_value = True
+        app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+        verify("dark")
+        dark.return_value = False
+        app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
+        verify("light")
+    assert get_settings().value("theme") == "light"
+    preferences.deleteLater()
+    close(app, dialog)
+
+
 def check_legacy_and_render(app):
     legacy = OCRResultDialog([OCRResult(QRect(0, 0, 100, 20), "legacy", .99)])
     assert legacy.mode == "text" and legacy.text_pane._preview.isHidden()
@@ -353,7 +466,6 @@ def check_legacy_and_render(app):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for theme in ("light", "dark"):
         apply_theme(app, theme)
-        app.setProperty("theme_mode", theme)
         dialog = ready_dialog(app)
         for mode in ("table", "text"):
             dialog.set_mode(mode)
@@ -364,6 +476,10 @@ def check_legacy_and_render(app):
 
 def main():
     app = QApplication.instance() or QApplication([])
+    install_theme_updates(app)
+    if sys.platform == "win32" and app.platformName() == "offscreen":
+        # Windows 离屏插件不会自动发现字体，待核格需要实际绘制文字。
+        QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / "arial.ttf"))
     apply_theme(app, "light")
     with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)), \
             patch("table.controller.analyze", side_effect=fake_analyze):
@@ -372,7 +488,7 @@ def main():
                           check_switch_focus_shortcuts_and_arrows, check_grid_region_and_amount_interrupt,
                           check_pages_late_callback_and_view, check_text_first_pages_and_callbacks,
                           check_polygon_alignment,
-                          check_multiple_tables_and_dpr, check_legacy_and_render):
+                          check_multiple_tables_and_dpr, check_live_theme, check_legacy_and_render):
                 check(app)
                 print("PASS:", check.__name__, flush=True)
         finally:

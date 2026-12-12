@@ -4,8 +4,9 @@
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox
-from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import Qt
 from styles import tokens as T
+from .motion import animation
 
 
 class BaseDialog(QDialog):
@@ -14,9 +15,7 @@ class BaseDialog(QDialog):
         self.setWindowTitle("GridStruct-V2")
         # 截图遮罩和贴图始终置顶，提示必须在它们上方才能完成当前操作。
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade.setDuration(120)
-        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade = animation(self, b"windowOpacity", T.MOTION_FAST)
 
     def showEvent(self, event):
         super().showEvent(event)

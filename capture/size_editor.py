@@ -1,9 +1,9 @@
 """点击选区尺寸提示弹出的宽高输入框。"""
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QWidget
+from PySide6.QtCore import QSize, Qt, Slot
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QWidget
 from styles import tokens as T
-from ui import tinted_icon
+from ui import subscribe_theme, tinted_icon
 
 
 class SizeEditor(QWidget):
@@ -33,13 +33,17 @@ class SizeEditor(QWidget):
         self._lock.setProperty("class", "ghost")
         self._lock.setCheckable(True)
         self._lock.setToolTip("锁定宽高比")
-        mode = QApplication.instance().property("theme_mode") or "light"
-        self._lock.setIcon(tinted_icon("lock", T.THEMES[mode]["foreground"], 16))
+        self._lock.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+        subscribe_theme(self._refresh_icon)
         layout.addWidget(self._lock)
         self._w.valueChanged.connect(lambda value: self._follow(self._h, value / self._ratio))
         self._h.valueChanged.connect(lambda value: self._follow(self._w, value * self._ratio))
         self._w.selectAll()
         self._w.setFocus()
+
+    @Slot(str)
+    def _refresh_icon(self, mode):
+        self._lock.setIcon(tinted_icon("lock", T.THEMES[mode]["foreground"], T.ICON_SIZE))
 
     def _spin(self, value, name):
         spin = QSpinBox()

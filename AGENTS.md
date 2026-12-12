@@ -14,7 +14,7 @@
   ```python
   btn.setProperty("class", "primary")
   ```
-- 主工具条按钮用 `QToolButton` + `ghost` 样式，图标 16px，hover 显示文字 tooltip。组切换小箭头用 `QToolButton#ToolCaret` 专用样式和 12px 图标；二级面板控件用各自的 QSS objectName 样式。
+- 截图主工具条按钮用 `QToolButton` + `ghost` 样式，保留 18px 图标，其余常规工具统一 16px，hover 显示文字 tooltip。组切换小箭头用 `QToolButton#ToolCaret` 专用样式和 12px 图标；二级面板控件用各自的 QSS objectName 样式。
 - 对话框继承 `ui/dialogs.py` 的 `BaseDialog`（统一样式、按钮排布）。
 - 深色/浅色切换走 `styles/theme.py::apply_theme(app, mode)`，`mode` ∈ {"light", "dark", "system"}。
 
