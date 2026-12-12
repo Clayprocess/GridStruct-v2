@@ -110,7 +110,12 @@ class _Navigation(QListWidget):
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
-        self._focus_ring(event.reason() != Qt.MouseFocusReason)
+        self._focus_ring(event.reason() in (
+            Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason, Qt.OtherFocusReason))
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._focus_ring(False)
 
     def mousePressEvent(self, event):
         self._focus_ring(False)
@@ -276,13 +281,9 @@ class SettingsDialog(BaseDialog):
         """导航图标随主题和选中态换色：选中项是主色底，图标要反白。"""
         t = T.THEMES[mode]
         for row, (_title, name, _build) in enumerate(_PAGES):
-            icon = tinted_icon(name, t["foreground"], T.SETTINGS_NAV_ITEM, QIcon())
-            tinted_icon(name, t["primary_foreground"], T.SETTINGS_NAV_ITEM, icon, QIcon.Selected)
+            icon = tinted_icon(name, t["foreground"], T.ICON_SIZE, QIcon())
+            tinted_icon(name, t["primary_foreground"], T.ICON_SIZE, icon, QIcon.Selected)
             self._nav.item(row).setIcon(icon)
-        # QLabel 富文本会缓存首次排版的链接颜色，换肤时随导航一起刷新。
-        self._help_link.setText(
-            f'<a href="https://github.com/Clayprocess/GridStruct-v2#readme">'
-            f'<font color="{t["foreground"]}">使用说明</font></a>')
 
     # ---------- 通用 ----------
 
@@ -456,9 +457,9 @@ class SettingsDialog(BaseDialog):
         page = _Page(title)
         card = page.group("GridStruct-V2")
         card.row("当前版本", QLabel(f"{_VERSION} · Windows 便携版"))
-        self._help_link = QLabel()
-        self._help_link.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
-        self._help_link.setOpenExternalLinks(True)
+        self._help_link = QPushButton("使用说明")
+        self._help_link.setProperty("class", "ghost")
+        self._help_link.clicked.connect(self._open_help)
         card.row("帮助", self._help_link)
         recipient = self._s.value("feedback/email", "", type=str).strip()
         teams = QPushButton("打开 Teams")
@@ -482,6 +483,11 @@ class SettingsDialog(BaseDialog):
         updates.clicked.connect(lambda: check_updates(self))
         card.widget(updates, "截图、贴图与中英文 OCR 均在本机处理。")
         return page
+
+    def _open_help(self):
+        url = QUrl("https://github.com/Clayprocess/GridStruct-v2#readme")
+        if not QDesktopServices.openUrl(url):
+            show_message(self, "无法打开使用说明", "请检查默认浏览器设置。")
 
     def _open_feedback(self, recipient):
         url = QUrl("https://teams.microsoftonline.cn/l/chat/0/0")

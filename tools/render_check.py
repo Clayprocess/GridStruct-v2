@@ -8,12 +8,14 @@ from tempfile import TemporaryDirectory, gettempdir
 from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from PySide6.QtCore import QSettings, QPoint
+from PySide6.QtCore import QSettings, QPoint, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from settings import SettingsDialog
 from ui import MessageDialog
 from tray import create_tray
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 from main import build_demo
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -29,6 +31,24 @@ def render(mode: str, path: str):
     assert pm.save(path)
     print(f"{mode}: {path} ({pm.width()}x{pm.height()})")
     w.close()
+
+
+def check_checkbox_focus(dialog, mode):
+    box = dialog._snap_only
+    original = box.isChecked()
+    color = QColor(T.THEMES[mode]["table_focus"])
+    for checked in (False, True):
+        box.setChecked(checked)
+        dialog._nav.setFocus()
+        before = box.grab().toImage()
+        QTest.keyClick(dialog._nav, Qt.Key_Tab)
+        assert box.hasFocus()
+        after = box.grab().toImage()
+        assert before.size() == after.size()
+        assert sum(after.pixelColor(x, y) == color and before.pixelColor(x, y) != color
+                   for x in range(after.height()) for y in range(after.height())) >= 30, (mode, checked)
+    dialog._nav.setFocus()
+    box.setChecked(original)
 
 
 def render_settings():
@@ -58,6 +78,8 @@ def render_settings():
                     assert dialog.width() == width and dialog.height() == height
                     assert page.horizontalScrollBar().maximum() == 0
                     assert dialog.grab().save(str(output / f"{mode}-{width}-{row}.png"))
+                    if row == 1:
+                        check_checkbox_focus(dialog, mode)
                     if row == 2:
                         edit = dialog._shot_dir
                         assert edit.toolTip() == path and edit.cursorPosition() == len(path)

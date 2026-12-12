@@ -43,16 +43,24 @@ class MessageDialog(BaseDialog):
         layout.setContentsMargins(T.SPACE_4, T.SPACE_4, T.SPACE_4, T.SPACE_4)
         layout.setSpacing(T.SPACE_3)
         width = 480
+        self.ensurePolished()
         metrics = self.fontMetrics()
         bounds = metrics.boundingRect(QRect(0, 0, width, 0), Qt.TextWordWrap, text)
         if bounds.height() > metrics.lineSpacing() * 6 or bounds.width() > width:
             # 多文件错误与无空格的长路径允许逐字折行、滚动和复制，操作始终留在底部。
-            details = QPlainTextEdit()
+            details = QPlainTextEdit(self)
             details.setAccessibleName(title)
             details.setReadOnly(True)
             details.setTabChangesFocus(True)
             details.setPlainText(text)
-            details.setFixedSize(width, metrics.lineSpacing() * 10 + T.SPACE_4)
+            details.ensurePolished()
+            margins = details.contentsMargins()
+            # QPlainTextEdit 的文档高度以行计，用普通文档按相同折行规则测算像素高度。
+            measure = details.document().clone()
+            measure.setTextWidth(width - margins.left() - margins.right() - details.verticalScrollBar().sizeHint().width())
+            limit = metrics.lineSpacing() * 10 + 2 * measure.documentMargin()
+            height = int(min(measure.size().height(), limit))
+            details.setFixedSize(width, height + margins.top() + margins.bottom() + T.SPACE_1)
             layout.addWidget(details)
         else:
             message = QLabel(text)

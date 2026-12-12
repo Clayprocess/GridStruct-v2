@@ -248,6 +248,10 @@ QCheckBox::indicator:checked {{
     border-color: {t['primary']};
     image: url({_icon_url("check", t["primary_foreground"], stroke=3)});
 }}
+QCheckBox::indicator:focus, QCheckBox::indicator:checked:focus {{
+    width: 14px; height: 14px;
+    border: 2px solid {t['table_focus']};
+}}
 QCheckBox::indicator:disabled {{
     border-color: {t['border']};
     background: {t['muted']};
@@ -367,6 +371,9 @@ QMenu::item {{
     border-radius: {T.RADIUS_SM}px;
     min-height: {T.SPACE_4}px;
     padding: {T.SPACE_2}px {T.SPACE_4 + T.SPACE_2}px {T.SPACE_2}px {T.SPACE_3}px;
+}}
+QMenu::item:disabled {{
+    color: {t['muted_foreground']};
 }}
 QMenu::item:selected:enabled {{
     background-color: {t['table_selection']};

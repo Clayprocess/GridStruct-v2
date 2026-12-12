@@ -10,7 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt, QUrl
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from settings import SettingsDialog, VERSION
@@ -63,7 +64,15 @@ def main():
                     dialog.show()
                     app.processEvents()
                     assert not dialog.grab().isNull()
-                    assert T.THEMES[mode]["foreground"] in dialog._help_link.text()
+                    dialog._nav.setFocus()
+                    QTest.keyClick(dialog._nav, Qt.Key_Tab)
+                    assert app.focusWidget() is buttons["使用说明"]
+                    launch.reset_mock()
+                    launch.return_value = True
+                    QTest.keyClick(app.focusWidget(), Qt.Key_Return)
+                    launch.assert_called_once_with(QUrl("https://github.com/Clayprocess/GridStruct-v2#readme"))
+                    assert dialog.isVisible() and not dialog.result()
+                    launch.reset_mock()
                     assert buttons["复制反馈模板"].x() - teams.geometry().right() - 1 == T.SPACE_2
                 dialog.close()
     print("PASS: Teams 中国区聊天、特殊字符、预填版本、无收件人和打开失败时的复制入口")
