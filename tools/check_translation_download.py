@@ -565,7 +565,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication, QWidget
         from tools import check_translation_ui as ui
-        from ui import TranslationPreview
+        from ui import TranslationPreview, TranslationTask
 
         app = QApplication.instance() or QApplication([])
         ui.app = app
@@ -627,6 +627,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             dialog._download.click()
             dialog.reject()
             ui.wait(app, panel.copy.isEnabled, "下载后未自动翻译")
+            ui.wait(app, lambda: TranslationTask.session().active is None, "翻译任务未收尾")
             translate.assert_called_once()
             self.assertEqual(panel.output.toPlainText(), "译文")
             self.clean()
