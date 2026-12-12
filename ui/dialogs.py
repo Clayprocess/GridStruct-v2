@@ -124,7 +124,11 @@ def set_topmost(window, on):
     这里只改 QWindow 的标志（Windows 上 Qt 用 SetWindowPos 切换 TOPMOST），控件记录同步改，不重建。
     """
     flags = window.windowFlags()
-    flags = flags | Qt.WindowStaysOnTopHint if on else flags & ~Qt.WindowStaysOnTopHint
+    if on:
+        flags |= Qt.WindowStaysOnTopHint
+    else:
+        # PySide6 6.12 的枚举取反会丢失工作台自定义标题栏和关闭按钮的高位标志。
+        flags = Qt.WindowType(int(flags) & ~int(Qt.WindowStaysOnTopHint))
     handle = window.windowHandle()
     if handle is None:
         window.setWindowFlags(flags)
