@@ -56,6 +56,23 @@ def check(mode):
     apply_theme(app, mode)
     dialog = make_dialog()
     document = dialog._review.document
+    copy, export = dialog._copy_button, dialog._export
+    assert copy.text() == "复制表格" and copy.property("class") == "primary"
+    assert export.text() == "导出" and export.property("class") == "outline"
+    assert 0 < copy.x() - export.geometry().right() <= T.SPACE_2 + 1
+    colors = T.THEMES[mode]
+    assert copy.grab().toImage().pixelColor(8, 8) == QColor(colors["primary"])
+    assert copy.palette().buttonText().color() == QColor(colors["primary_foreground"])
+    copy.setDown(True)
+    assert copy.grab().toImage().pixelColor(8, 8) == QColor(colors["primary_hover"])
+    copy.setDown(False)
+    dialog.resize(760, 500)
+    app.processEvents()
+    assert dialog._source_tools.width() <= dialog._area.viewport().width() - 24
+    assert dialog._review_tools.width() <= dialog._result_view.viewport().width() - 24
+    assert not dialog._page_tools.geometry().intersects(dialog._zoom._bar.geometry())
+    dialog.resize(1600, 900)
+    app.processEvents()
     assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 1)
     dialog._result_view.zoom_by(1.25)
     dialog._result_view.focus_table()
@@ -74,6 +91,8 @@ def check(mode):
     dialog._splitter.setSizes([720, 880])
     dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
     dialog._preview_amounts()
+    assert not copy.isEnabled() and copy.grab().toImage().pixelColor(8, 8) == QColor(colors["muted"])
+    assert copy.palette().buttonText().color() == QColor(colors["muted_foreground"])
     assert dialog._review.document == document
     assert len([v for v in dialog._amount_preview.values() if v.status == 'changed']) == 1
     assert len([v for v in dialog._amount_preview.values() if v.status == 'ambiguous']) == 1
@@ -407,6 +426,9 @@ def check_table_picker(mode):
     assert picker.isVisible() and dialog._tabs.count() == 17
     assert dialog._review_tools.width() <= dialog._result_view.viewport().width() - 24
     assert not picker.geometry().intersects(dialog._result_view._bar.geometry())
+    for widget in (dialog._source_tools, dialog._page_tools, dialog._zoom._bar):
+        assert not widget.geometry().intersects(dialog._area.widget().geometry().translated(
+            dialog._area.viewport().pos()).adjusted(0, dialog._canvas.y(), 0, -dialog._canvas.y()))
     before = picker.geometry(), picker._back.geometry(), picker._forward.geometry()
     widths = [dialog._tabs.tabRect(index).width() for index in range(17)]
     assert len(set(widths)) == 1

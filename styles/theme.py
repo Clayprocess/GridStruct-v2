@@ -636,7 +636,7 @@ QLabel#OCRPending {{
 QWidget#OCRReview QComboBox {{ color: {t['table_foreground']}; background: transparent; border: none; padding: 4px 6px; }}
 QTextEdit#OCRFullText[review="true"] {{
     background: {t['table_card']}; color: {t['table_foreground']}; border: 1px solid {t['table_border']};
-    border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: {T.SPACE_4}px; font-size: {T.FONT_LG}px;
+    border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: {T.SPACE_3}px;
 }}
 QTextEdit#OCRFullText[review="true"]:focus {{ border-color: {t['table_focus']}; }}
 QWidget#TableReviewPane, QWidget#OCRReview, QWidget#TableWorkbench {{ background: {t['table_card']}; color: {t['table_foreground']}; }}
@@ -644,7 +644,7 @@ QWidget#OCRReview QGraphicsView, QWidget#TableWorkbench QScrollArea#TableCanvasA
     background: {t['table_surface']}; border: 1px solid {t['table_border']};
     border-radius: {T.TABLE_CONTROL_RADIUS}px;
 }}
-QWidget#TableWorkbench QScrollArea#TableCanvasArea > QWidget#qt_scrollarea_viewport {{ background: {t['table_surface']}; }}
+QWidget#TableWorkbench QScrollArea#TableCanvasArea > QWidget#qt_scrollarea_viewport, QWidget#TableCanvasPadding {{ background: {t['table_surface']}; }}
 QFrame#TableFloatingTools {{
     background: {t['table_card']}; border: 1px solid {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px;
 }}
@@ -654,6 +654,7 @@ QWidget#OCRReview QToolButton, QWidget#TableWorkbench QToolButton {{
     color: {t['table_foreground']}; background: transparent; border: 1px solid transparent;
     border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; min-height: 22px;
 }}
+QWidget#TableWorkbench QFrame#TableFloatingTools QToolButton {{ padding: {T.SPACE_1}px {T.SPACE_1 - 1}px; }}
 QWidget#OCRReview QToolButton:hover, QWidget#TableWorkbench QToolButton:hover {{ background: {t['table_hover']}; border-color: {t['table_border']}; }}
 QWidget#OCRReview QToolButton:checked, QWidget#TableWorkbench QToolButton:checked {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; border-color: {t['table_focus']}; }}
 QWidget#OCRReview QToolButton:disabled, QWidget#TableWorkbench QToolButton:disabled {{ color: {t['table_muted']}; }}

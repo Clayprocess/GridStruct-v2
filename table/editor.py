@@ -443,6 +443,7 @@ class GridCanvas(QWidget):
             return
         line = self._line_at(x, y)
         if line is not None:
+            self._drag_start_grid = self.grid
             self._dragging = line
             self._keyboard_line = None
             self.setCursor(Qt.SizeVerCursor if line[0] == "h" else Qt.SizeHorCursor)
@@ -549,19 +550,27 @@ class GridCanvas(QWidget):
 
     # ---- 键盘 ----
 
-    def keyPressEvent(self, event):
-        key, modifiers = event.key(), event.modifiers()
-        if key == Qt.Key_Escape and self._bounds_drag is not None:
+    def cancel_action(self):
+        if self._bounds_drag is not None:
             self._cancel_bounds_drag()
             self._tool_cursor()
-        elif key == Qt.Key_Escape and self.tool != SELECT:
+        elif self._dragging is not None:
+            self.grid = self._drag_start_grid
+            self.set_tool(SELECT)
+        elif self.tool != SELECT:
             self.set_tool(SELECT)
             self.toolFinished.emit()
-        elif key == Qt.Key_Escape and (self._selected or self._keyboard_line):
+        elif self._selected or self._keyboard_line:
             self._selected.clear()
-            self._keyboard_line = None
+            self._anchor = self._keyboard_line = None
             self.selectionChanged.emit()
             self.update()
+
+    def keyPressEvent(self, event):
+        key, modifiers = event.key(), event.modifiers()
+        # 普通选区交给工作台统一清掉左右两侧，工具和拖动则先就地取消。
+        if key == Qt.Key_Escape and (self._bounds_drag or self._dragging or self.tool != SELECT):
+            self.cancel_action()
         elif key in (Qt.Key_Delete, Qt.Key_Backspace) and self._keyboard_line is not None:
             self._remove_line(*self._keyboard_line)
         elif key in ARROWS and modifiers & Qt.ControlModifier:

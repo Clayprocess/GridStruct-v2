@@ -128,10 +128,8 @@ def _connect_analysis(dialog):
     dialog.analysisRequested.connect(lambda: None if dialog in _active else _submit_next(dialog))
 
 
-def _open(pages, title=None, *, text_document=None):
+def _open(pages, *, text_document=None):
     dialog = TableDialog(pages, text_document=text_document, initial_mode="table")
-    if title:
-        dialog.setWindowTitle(title)
     _connect_analysis(dialog)
     dialog.show()
     dialog.raise_()
@@ -189,8 +187,7 @@ def open_document(parent=None, paths=None):
     if not pages:
         show_message(parent, "无法识别文档", "\n".join(problems) or "所选文件里没有可识别的页面。")
         return None
-    title = f"{Path(paths[0]).name}{' 等' if len(paths) > 1 else ''} · 识别文档"
-    dialog = _open(pages, title)
+    dialog = _open(pages)
     for pdf in {page.source for page in pages if isinstance(page.source, QPdfDocument)}:
         # PDF 句柄跟着窗口走，关窗即释放文件。
         pdf.setParent(dialog)

@@ -93,6 +93,11 @@ DARK.update({
     "table_hover": "#373d47", "table_focus": "#8abbff", "table_tab_active": "#76c99d",
 })
 TABLE_CONTROL_RADIUS = 9
+WORKBENCH_RESULT_MIN = 360
+WORKBENCH_SOURCE_MIN = 360
+WORKBENCH_SCHEME_WIDTH = 128
+WORKBENCH_SCHEME_COMPACT = 48
+WORKBENCH_MAX_SIZE = (1600, 900)
 
 # PDF 透明页面按白纸合成，原始内容不随界面主题变色。
 PAPER_BACKGROUND = "#ffffff"
