@@ -83,16 +83,16 @@ def check_edges():
     # 每组显式指定应着色/应保持截图原色的像素；旋转覆盖四条边和负坐标。
     cases = [
         ("staggered", [QRect(0, 0, 240, 180), QRect(240, 80, 240, 180)],
-         QRect(0, 0, 240, 180), [(238, 30), (241, 120)], [(236, 30), (238, 120)]),
+         QRect(0, 0, 240, 180), [(241, 120)], [(238, 30), (236, 30), (238, 120)]),
         ("gap", [QRect(0, 0, 240, 180), QRect(260, 0, 240, 180)],
-         QRect(0, 0, 240, 180), [(238, 90)], [(236, 90)]),
+         QRect(0, 0, 240, 180), [], [(238, 90), (236, 90)]),
         ("cross-screen", [QRect(0, 0, 240, 180), QRect(240, 80, 240, 180)],
          QRect(20, 90, 400, 70), [(239, 88), (240, 88)], [(239, 120), (240, 120)]),
         ("hole", [QRect(0, 0, 300, 80), QRect(0, 80, 80, 160),
                   QRect(220, 80, 80, 160), QRect(0, 240, 300, 80)],
-         QRect(0, 80, 80, 160), [(78, 150)], [(76, 150)]),
+         QRect(0, 80, 80, 160), [], [(78, 150), (76, 150)]),
         ("partial-room", [QRect(0, 0, 240, 180)],
-         QRect(20, 20, 219, 140), [(237, 90), (238, 90), (239, 90)], [(236, 90)]),
+         QRect(20, 20, 219, 140), [(239, 90)], [(237, 90), (238, 90), (236, 90)]),
         ("interior", [QRect(0, 0, 240, 180)],
          QRect(30, 30, 160, 120), [(190, 80), (191, 80), (192, 80)], [(189, 80)]),
     ]
@@ -110,7 +110,7 @@ def check_edges():
                         c._snap_shown = target if mode == "snap" else QRect()
                         c._drag_mode = "create" if mode == "create" else None
                         images = [render(w, dpr) for w, dpr in zip(c._windows, dprs)]
-                        for points, expected in ((blue, QColor(T.CAPTURE_ACCENT)),
+                        for points, expected in ((blue, QColor(T.IMAGE_EDGE_COLOR)),
                                                  (clear, QColor(T.LIGHT["background"]))):
                             for x, y in points:
                                 point = rotate_point(QPoint(x, y), turns)

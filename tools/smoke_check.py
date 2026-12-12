@@ -475,7 +475,7 @@ def screenshot_lifecycle():
             flow._win._sel = QRect(-760, 50, 300, 200)
             flow._win.confirm()
             window = flow._ann
-            assert window.pos() == QPoint(-760, 50), window.pos()
+            assert window._canvas.viewport().mapToGlobal(QPoint()) == QPoint(-760, 50)
             window._on_action("confirm")
             flush()
             assert (copied[-1].toImage().convertToFormat(QImage.Format_RGBA8888)
