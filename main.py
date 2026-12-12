@@ -32,7 +32,7 @@ from annotate import confirm_discard_all
 from capture import ScreenshotFlow, ScreenManager
 
 from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
-from settings import SettingsDialog, VERSION, get_settings, check_updates
+from settings import SettingsDialog, VERSION, get_settings, check_updates, translation_warmup_enabled
 
 APP_NAME = "GridStruct-V2"
 # 显示名称变化时仍与旧包共享单实例锁，避免争抢全局热键。
@@ -92,6 +92,19 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
 
     hid, text = bound["screenshot"]
     return _apply_hotkeys, text if hid is not None else ""
+
+
+def _schedule_translation_warmup(config):
+    def start():
+        from ocr import OCREngine
+        from ui import TranslationTask, translation_installed
+
+        if (translation_warmup_enabled(config)
+                and not OCREngine.busy() and translation_installed()[0]):
+            TranslationTask.session().warmup(OCREngine.busy)
+
+    if translation_warmup_enabled(config):
+        QTimer.singleShot(8000, start)
 
 
 def main() -> int:
@@ -180,6 +193,7 @@ def main() -> int:
         config.setValue("hint/tray_intro_shown", True)
 
     QTimer.singleShot(0, restore_pins)
+    _schedule_translation_warmup(config)
     app.aboutToQuit.connect(save_pins)
     app.aboutToQuit.connect(flow.cancel)
 

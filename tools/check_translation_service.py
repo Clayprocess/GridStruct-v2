@@ -1,7 +1,7 @@
 """合成已安装包与真实回环 SSE 子进程，不需要权重和桌面。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9,8 +9,9 @@ from multiprocessing import BufferTooShort, Pipe
 import os
 from pathlib import Path
 import sys
+import subprocess
 from tempfile import TemporaryDirectory
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Lock, Thread
 import time
 import unittest
 from unittest.mock import Mock, call, patch
@@ -333,11 +334,12 @@ class ServiceTest(unittest.TestCase):
             self.translate()
         tr.uninstall_package(self.data)
 
-    def test_two_clients(self):
+    @contextmanager
+    def clients(self, count):
         from translation import host
         with patch.object(host, "_endpoint", return_value="test"), ExitStack() as stack:
             clients = []
-            for _ in range(2):
+            for _ in range(count):
                 client = tr.TranslationClient()
                 client._pipe, remote = Pipe()
                 worker = Thread(target=host._serve, args=(remote, self.service), daemon=True)
@@ -346,12 +348,69 @@ class ServiceTest(unittest.TestCase):
                 stack.callback(client.shutdown)
                 self.assertEqual(host._receive(client._pipe), ["", "hello", "test"])
                 clients.append(client)
-            a, b = clients
+            yield clients
+
+    def test_foreground_during_warmup(self):
+        from translation import host, server
+        for phase in ("verify", "load", "ready", "same-client"):
+            with self.subTest(phase=phase), self.clients(3) as (a, b, c), ThreadPoolExecutor(2) as pool:
+                self.service.release()
+                entered, resume = Event(), Event()
+                obj, attr = (package, "_verify") if phase == "verify" else (server.Server, "ready")
+                original = getattr(obj, attr)
+
+                def pause(*args):
+                    entered.set()
+                    assert resume.wait(5)
+                    return original(*args)
+
+                with patch.object(obj, attr, pause), ExitStack() as stack:
+                    self.verify.reset_mock()
+                    if phase == "same-client":
+                        pipe, b._pipe = b._pipe, None
+                        stack.enter_context(patch.object(host, "_connect", return_value=pipe))
+                        b = a
+                    warmup = pool.submit(a.warmup)
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        if phase == "ready":
+                            resume.set()
+                            warmup.result(timeout=5)
+                        else:
+                            cancel = Event()
+                            waiting = pool.submit(b.translate, "hello", "en", "zh", cancel)
+                            time.sleep(.12)
+                            cancel.set()
+                            with self.assertRaises(tr.TranslationCancelled):
+                                waiting.result(timeout=.5)
+                        result = pool.submit(b.translate, "hello", "en", "zh")
+                        if phase != "ready":
+                            time.sleep(.12)
+                            self.assertFalse(result.done())
+                            with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                                c.translate("other", "en", "zh")
+                    finally:
+                        resume.set()
+                    warmup.result(timeout=5)
+                    pid = self.service._server.process.pid
+                    self.assertEqual(result.result(timeout=5), "译文")
+                    self.assertEqual(self.service._server.process.pid, pid)
+                    self.assertEqual(self.verify.call_count, 1)
+                a.release()
+
+    def test_two_clients(self):
+        with self.clients(2) as (a, b):
+            with patch("translation.server.Server.stream", side_effect=AssertionError("预热不能推理")):
+                a.warmup()
+                b.warmup()
+            self.assertEqual(self.verify.call_count, 1)
+            self.assertIsNone(self.service._server.process.poll())
             cancel, first = Event(), Event()
             with ThreadPoolExecutor(1) as pool:
                 result = pool.submit(a.translate, "stall", "en", "zh", cancel,
                                      on_delta=lambda _: first.set())
                 self.assertTrue(first.wait(10))
+                b.warmup()
                 with self.assertRaisesRegex(tr.TranslationError, "忙"):
                     b.translate("hello", "en", "zh")
                 cancel.set()
@@ -398,6 +457,104 @@ class ServiceTest(unittest.TestCase):
             host._receive(pipe)
         pipe.recv_bytes.assert_called_once_with(256 * 1024)
 
+    def test_cancel_after_launch(self):
+        from translation import host
+
+        lock = Lock()
+        started, waiting, cancel = Event(), Event(), Event()
+        a, b = tr.TranslationClient(), tr.TranslationClient()
+        pipe, remote = Pipe()
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(TemporaryDirectory()))
+            stack.enter_context(patch.object(host, "_root", return_value=root))
+            stack.enter_context(patch.object(host, "_endpoint", return_value="test"))
+            windows = stack.enter_context(patch.object(host, "windows", create=True))
+            stack.enter_context(patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True))
+            launch = stack.enter_context(patch.object(subprocess, "Popen"))
+            child = Mock(pid=os.getpid())
+            child.poll.return_value = None
+
+            def launch_child(*args, **kwargs):
+                nonlocal ready
+                ready = time.monotonic() + .45
+                started.set()
+                return child
+
+            def startup(name, cancel=None):
+                if lock.locked():
+                    waiting.set()
+                return lock
+
+            ready = float("inf")
+            launch.side_effect = launch_child
+            windows.startup_lock.side_effect = startup
+            windows.connect.side_effect = lambda name, cancel: pipe if time.monotonic() >= ready else None
+            service = Mock()
+            service.translate.return_value = "译文"
+            with ThreadPoolExecutor(3) as pool:
+                server = pool.submit(host._serve, remote, service)
+                try:
+                    first = pool.submit(a.warmup, cancel)
+                    self.assertTrue(started.wait(1))
+                    second = pool.submit(b.translate, "hello", "en", "zh")
+                    self.assertTrue(waiting.wait(1))
+                    time.sleep(.1)
+                    cancel.set()
+                    with self.assertRaises(tr.TranslationCancelled):
+                        first.result(timeout=.2)
+                    self.assertEqual(second.result(timeout=2), "译文")
+                    self.assertEqual(launch.call_count, 1)
+                finally:
+                    b.shutdown()
+                    pipe.close()
+                server.result(timeout=1)
+
+    def test_cancel_before_host_start(self):
+        from translation import host
+        for phase in ("hello", "lock", "acquired"):
+            with self.subTest(phase=phase), ExitStack() as stack:
+                cancel, entered, release = Event(), Event(), Event()
+                client = tr.TranslationClient()
+                pipe, remote = Pipe()
+                stack.enter_context(remote)
+                stack.enter_context(pipe)
+                stack.enter_context(patch.object(host, "_endpoint", return_value="test"))
+                launch = stack.enter_context(patch.object(subprocess, "Popen"))
+                windows = stack.enter_context(patch.object(host, "windows", create=True))
+
+                def connect(name, cancel=None):
+                    if phase == "hello":
+                        entered.set()
+                        return pipe
+
+                @contextmanager
+                def startup(name, cancel=None):
+                    entered.set()
+                    while not release.wait(.01):
+                        if cancel and cancel():
+                            raise tr.TranslationCancelled("取消")
+                    yield
+
+                windows.connect.side_effect = connect
+                windows.startup_lock.side_effect = startup
+                with ThreadPoolExecutor(1) as pool:
+                    task = pool.submit(client.warmup, cancel)
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        start = time.monotonic()
+                        cancel.set()
+                        if phase == "acquired":
+                            release.set()
+                        with self.assertRaises(tr.TranslationCancelled):
+                            task.result(timeout=.3)
+                        self.assertLess(time.monotonic() - start, .3)
+                    finally:
+                        release.set()
+                        remote.close()
+                launch.assert_not_called()
+                if phase == "hello":
+                    self.assertTrue(pipe.closed)
+
     def test_handshake_retry(self):
         from translation import host
         stale, current = Mock(), Mock()
@@ -407,7 +564,7 @@ class ServiceTest(unittest.TestCase):
                 host, "_open_pipe", side_effect=[stale, current]) as connect:
             self.assertIs(host._connect(start=False), current)
             stale.close.assert_called_once()
-            connect.assert_called_with("test", False)
+            connect.assert_called_with("test", False, cancel=None)
 
     def test_open_pipe_retry(self):
         from translation import host
@@ -416,7 +573,7 @@ class ServiceTest(unittest.TestCase):
         with patch.object(host, "_endpoint", return_value="test"), patch.object(
                 host, "_open_pipe", side_effect=[BrokenPipeError, current]) as connect:
             self.assertIs(host._connect(), current)
-            self.assertEqual(connect.call_args_list, [call("test", True)] * 2)
+            self.assertEqual(connect.call_args_list, [call("test", True, cancel=None)] * 2)
             connect.side_effect = ConnectionResetError
             with self.assertRaises(ConnectionResetError):
                 host._connect()
@@ -587,6 +744,22 @@ def test_host():
 
 @unittest.skipUnless(os.name == "nt", "Windows 登录 SID、命名管道与 Job Object")
 class WindowsHostTest(unittest.TestCase):
+    def test_cancel_real_startup_lock(self):
+        from translation import windows
+        cancel = Event()
+        name = f"GridStruct-test-{os.getpid()}"
+
+        def compete():
+            with windows.startup_lock(name, cancel.is_set):
+                self.fail("不应取得启动锁")
+
+        with ThreadPoolExecutor(1) as pool, windows.startup_lock(name):
+            waiting = pool.submit(compete)
+            time.sleep(.1)
+            cancel.set()
+            with self.assertRaises(tr.TranslationCancelled):
+                waiting.result(timeout=.3)
+
     def test_busy_is_not_missing(self):
         import _winapi
         import ctypes as c

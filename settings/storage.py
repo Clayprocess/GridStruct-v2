@@ -29,3 +29,8 @@ def get_settings() -> QSettings:
         if settings.status() != QSettings.NoError:
             raise OSError(f"无法写入便携配置：{path}")
     return settings
+
+
+def translation_warmup_enabled(settings):
+    # QSettings 的 bool 转换也会把不认识的非空字符串判为真。
+    return str(settings.value("translation/warmup", False)).lower() == "true"

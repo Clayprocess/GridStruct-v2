@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QWidget, QApplication, QKeySequenceEdit, QListWidget, QListWidgetItem,
     QStackedWidget, QScrollArea, QFrame,
 )
-from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, QUrlQuery, QSize, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, QUrlQuery, QSize, QTimer, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence, QIcon
 
 from ui import (
@@ -21,7 +21,7 @@ from ui import (
 from styles import apply_theme
 from styles import tokens as T
 from tray import HOTKEY_DEFAULTS, parse_hotkey
-from .storage import get_settings
+from .storage import get_settings, translation_warmup_enabled
 
 _ORG, _APP = "GridStruct", "GridStruct"
 _VERSION = "0.2.4"
@@ -227,9 +227,20 @@ class _PackageTask(TranslationTask):
     def __init__(self, action, path):
         super().__init__()
         self.action, self.path = action, path
+        if action == "download":
+            from translation import download_identity
+            self.identity = download_identity()
 
     def run(self):
         from translation import install_package, uninstall_package
+        if self.action == "download":
+            from translation import download_package
+            download_package(cancel=self.cancel.is_set, on_stage=self.progress.emit, queued_identity=self.identity)
+            return "下载完成，已安装并通过校验。"
+        if self.action == "discard":
+            from translation import discard_download
+            discard_download()
+            return "已清除未完成的下载。"
         if self.action == "import":
             changed = install_package(self.path, cancel=self.cancel.is_set, on_stage=self.progress.emit)
             return "导入完成。" if changed else "已安装，文件校验通过。"
@@ -412,13 +423,26 @@ class SettingsDialog(BaseDialog):
         self._package_status = QLabel()
         self._package_status.setTextFormat(Qt.PlainText)
         self._package_status.setWordWrap(True)
-        actions = QHBoxLayout()
-        actions.addWidget(self._package_status, 1)
+        self._package_result = QLabel()
+        self._package_result.setWordWrap(True)
+        self._package_result.setTextFormat(Qt.PlainText)
+        self._package_result.hide()
+        actions = QVBoxLayout()
+        buttons = QHBoxLayout()
+        self._download = QPushButton("下载扩展包")
+        self._download.clicked.connect(self._toggle_download)
         self._import_zip = QPushButton("从 ZIP 导入离线包…")
         self._import_zip.clicked.connect(self._choose_package)
-        actions.addWidget(self._import_zip)
-        card._add(actions, "中 ↔ 英 · Hy-MT3 1.8B v2 · 约 1 GB · 纯 CPU 离线运行。"
-                  "\n存放在 user-data/translation/，不联网。许可见包内 LICENSE-MODEL.txt 和 LICENSE-RUNTIME.txt。")
+        buttons.addWidget(self._package_status, 1)
+        buttons.addWidget(self._download)
+        buttons.addWidget(self._import_zip)
+        actions.addLayout(buttons)
+        self._discard = QPushButton("清除未完成的下载")
+        self._discard.clicked.connect(lambda: self._package_action("discard"))
+        actions.addWidget(self._discard, 0, Qt.AlignLeft)
+        actions.addWidget(self._package_result)
+        card._add(actions, "中 ↔ 英 · Hy-MT3 1.8B v2 · 约 1 GB · 本地 CPU 翻译。仅点击下载时连接 GitHub。"
+                  "\n存放在 user-data/translation/，许可见包内 LICENSE-MODEL.txt 和 LICENSE-RUNTIME.txt。")
         actions = QHBoxLayout()
         self._release = QPushButton("立即释放翻译内存")
         self._release.clicked.connect(lambda: self._package_action("release"))
@@ -428,11 +452,11 @@ class SettingsDialog(BaseDialog):
         actions.addWidget(self._uninstall)
         actions.addStretch()
         card._add(actions, "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。")
-        self._package_result = QLabel()
-        self._package_result.setWordWrap(True)
-        self._package_result.setTextFormat(Qt.PlainText)
-        self._package_result.hide()
-        card._layout.addWidget(self._package_result)
+        self._warmup = QCheckBox("启动后延迟预热离线翻译（默认关闭）")
+        self._warmup.setChecked(translation_warmup_enabled(self._s))
+        self._warmup.setEnabled(self._apply_hotkeys is not None)
+        card.check(self._warmup, "下次托盘启动后加载已安装的模型，识别忙时跳过。空闲 5 分钟后释放。"
+                   if self._apply_hotkeys is not None else "请在托盘「设置」中调整预热。")
         self._package_page = page
         self._session = TranslationTask.session()
         self._session.packageChanged.connect(self._refresh_package)
@@ -441,8 +465,21 @@ class SettingsDialog(BaseDialog):
 
     def show_translation(self):
         self._nav.setCurrentRow(self._pages.indexOf(self._package_page))
-        self._import_zip.setFocus()
-        self._package_page.ensureWidgetVisible(self._import_zip)
+        self._download.setFocus()
+        # 预览打开设置时布局还未完成，等滚动范围确定再定位整组操作。
+        QTimer.singleShot(0, self, self._show_package)
+
+    def _show_package(self):
+        scroll = self._package_page.verticalScrollBar()
+        scroll.setValue(scroll.maximum())
+        self._package_page.ensureWidgetVisible(self._download)
+
+    def _toggle_download(self):
+        if self._session.package_success is None:
+            self._session.active.cancel.set()
+            self._download.setEnabled(False)
+        else:
+            self._package_action("download")
 
     def _choose_package(self):
         path, _ = QFileDialog.getOpenFileName(self, "从 ZIP 导入离线包", "", "离线扩展包 (*.zip)")
@@ -463,6 +500,17 @@ class SettingsDialog(BaseDialog):
         message = self._session.package_message
         success = self._session.package_success
         busy = success is None
+        downloading = busy and self._session.package_action == "download"
+        self._download.setEnabled(not busy or downloading and not self._session.active.cancel.is_set())
+        if not busy:
+            from translation import download_state
+            resumable, clearable = download_state()
+            self._download.setText("继续下载" if resumable else "下载扩展包")
+            self._discard.setVisible(clearable)
+        else:
+            self._discard.hide()
+            if downloading:
+                self._download.setText("取消下载")
         installed, error = translation_installed()
         self._package_status.setText("已安装" if installed else "未安装")
         self._import_zip.setEnabled(not busy)
@@ -472,7 +520,7 @@ class SettingsDialog(BaseDialog):
         self._package_result.setVisible(bool(error or message))
         self._package_result.setProperty("class", "muted" if success is not False and not error else "error")
         self._package_result.style().polish(self._package_result)
-        if self._package_result.isVisible():
+        if not busy and self._package_result.isVisible():
             self._package_page.ensureWidgetVisible(self._package_result)
 
     # ---------- 快捷键 ----------
@@ -639,6 +687,8 @@ class SettingsDialog(BaseDialog):
             "ocr/auto_pin": self._ocr_pin.isChecked(),
             "capture/confirm_exit": self._confirm_exit.isChecked(),
         })
+        if self._apply_hotkeys is not None:
+            values["translation/warmup"] = self._warmup.isChecked()
         if autostart:
             values["autostart"] = self._autostart.isChecked()
         before = {key: self._s.value(key) for key in values if self._s.contains(key)}

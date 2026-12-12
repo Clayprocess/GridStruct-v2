@@ -29,6 +29,10 @@ class OCREngine:
             cls._instance._lock = Lock()
         return cls._instance
 
+    @classmethod
+    def busy(cls):
+        return cls._instance is not None and cls._instance._lock.locked()
+
     def _ensure(self):
         if self._engine is not None:
             return
