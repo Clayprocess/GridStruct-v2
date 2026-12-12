@@ -143,14 +143,14 @@ GEMINI = {
         "selected": "#DFDFE3", "hover": "#E6E6EA", "card": "#F5F5F7",
         "text": "#1D1D1F", "note": "#6E6E73", "line": "#0F000000",
         "accent": "#4A8FF5", "off": "#D6D6DA", "pill": "#EBEBEF",
-        "error": LIGHT["error_text"],
+        "comboBorder": "#00000000", "error": LIGHT["error_text"],
     },
     "dark": {
-        "sidebar": "#1C1C1E", "canvas": "#141416", "search": "#2C2C2E",
-        "selected": "#323236", "hover": "#29292C", "card": "#202023",
-        "text": "#F2F2F7", "note": "#98989F", "line": "#12FFFFFF",
-        "accent": "#5A9BF6", "off": "#3A3A3E", "pill": "#2C2C2E",
-        "error": DARK["error_text"],
+        "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
+        "selected": "#303136", "hover": "#29292C", "card": "#191A1D",
+        "text": "#F2F2F7", "note": "#8E9098", "line": "#12FFFFFF",
+        "accent": "#5579F0", "off": "#3A3B40", "pill": "#1F2023",
+        "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
     },
 }
 GEMINI_METRICS = {

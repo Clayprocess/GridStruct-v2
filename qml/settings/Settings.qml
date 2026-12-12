@@ -13,11 +13,6 @@ Rectangle {
     property string version
     property string hotkeyError
     property var packageInfo: ({})
-    onPackageInfoChanged: {
-        // 释放或卸载按钮可能在第二屏，任务结束时把结果带回视口。
-        if (!packageInfo.busy && packageInfo.message && result.visible)
-            Qt.callLater(ensureVisible, result)
-    }
     readonly property string trayHint: "请在托盘的「设置」中修改。"
     readonly property var pages: [
         ["常规", "settings"], ["截图", "scan"], ["保存", "save"], ["文字识别", "scan-text"],
@@ -40,11 +35,11 @@ Rectangle {
         let y = item.mapToItem(cards, 0, 0).y
         if (y < scroll.contentY + g.small)
             scroll.contentY = Math.max(0, y - g.small)
-        else if (y + item.height + g.small > scroll.contentY + scroll.height)
-            scroll.contentY = y + item.height + g.small - scroll.height
+        else if (y + item.height + g.small > scroll.contentY + scroll.availableHeight)
+            scroll.contentY = y + item.height + g.small - scroll.availableHeight
     }
     onQueryChanged: scroll.contentY = 0
-    Keys.onEscapePressed: cancel()
+    Keys.onEscapePressed: event => { if (!event.isAutoRepeat) cancel() }
     Keys.onReturnPressed: save()
     Keys.onEnterPressed: save()
     Shortcut { sequences: [StandardKey.Find]; onActivated: { search.forceActiveFocus(); search.selectAll() } }
@@ -142,13 +137,58 @@ Rectangle {
             y: g.header + root.topInset
             height: parent.height - y - g.header
             contentWidth: width
-            contentHeight: cards.height + g.small
+            readonly property real availableHeight: height - feedback.height
+            contentHeight: cards.height + g.small + feedback.height
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar {
                 width: g.small
                 background: null
                 contentItem: Rectangle { color: g.off; radius: width / 2 }
+            }
+            // 固定在视口底部，搜索和滚动只影响设置行。底部留出同高空间，末行可完整滚入。
+            Rectangle {
+                id: feedback
+                parent: scroll
+                anchors.bottom: parent.bottom
+                width: parent.width - g.margin
+                height: visible ? notice.height + g.medium : 0
+                z: 1
+                color: g.canvas
+                readonly property bool busy: !!root.packageInfo.busy
+                onBusyChanged: if (!busy) recent.restart()
+                visible: !!root.packageInfo.message && (root.page === 5 || packageSection.visible || busy || recent.running)
+                Timer { id: recent; interval: 5000 }
+                MouseArea { anchors.fill: parent }
+                Column {
+                    id: notice
+                    x: g.margin
+                    y: g.medium
+                    width: parent.width - x
+                    spacing: g.small
+                    Rectangle {
+                        objectName: "progress"
+                        width: parent.width
+                        height: g.tiny
+                        radius: height / 2
+                        visible: root.packageInfo.percent >= 0
+                        color: g.off
+                        Rectangle {
+                            width: parent.width * (root.packageInfo.percent || 0) / 100
+                            height: parent.height
+                            radius: height / 2
+                            color: g.accent
+                        }
+                    }
+                    GeminiText {
+                        objectName: "packageResult"
+                        width: parent.width
+                        note: true
+                        color: root.packageInfo.error ? g.error : g.note
+                        text: root.packageInfo.message || ""
+                        visible: !!text
+                    }
+                }
             }
             Column {
                 id: cards
@@ -262,16 +302,29 @@ Rectangle {
                 Section {
                     id: shortcuts
                     category: 4
+                    function exitRecording() {
+                        const target = root.query ? search : navigation.itemAt(category)
+                        target.forceActiveFocus(Qt.TabFocusReason)
+                    }
                     enabled: root.tray
                     keywords: "全局快捷键 热键"
                     GeminiRow {
                         title: "截图"
-                        ShortcutInput { objectName: "screenshot"; Accessible.name: "截图快捷键" }
+                        ShortcutInput {
+                            objectName: "screenshot"
+                            Accessible.name: "截图快捷键"
+                            onCancelled: shortcuts.exitRecording()
+                        }
                     }
                     GeminiRow {
                         title: "识别文档"
                         keywords: "清除"
-                        ShortcutInput { id: document; objectName: "document"; Accessible.name: "识别文档快捷键" }
+                        ShortcutInput {
+                            id: document
+                            objectName: "document"
+                            Accessible.name: "识别文档快捷键"
+                            onCancelled: shortcuts.exitRecording()
+                        }
                         GeminiPillButton { text: "清除"; enabled: !!document.sequence; onClicked: document.clear() }
                     }
                     GeminiRow {
@@ -289,6 +342,7 @@ Rectangle {
                     text: root.hotkeyError
                 }
                 Section {
+                    id: packageSection
                     category: 5
                     GeminiRow {
                         id: offline
@@ -316,29 +370,6 @@ Rectangle {
                                 objectName: "discard"
                                 text: "清除未完成的下载"
                                 visible: !!root.packageInfo.clearable
-                            }
-                            Rectangle {
-                                objectName: "progress"
-                                width: parent.width
-                                height: g.tiny
-                                radius: height / 2
-                                visible: root.packageInfo.percent >= 0
-                                color: g.off
-                                Rectangle {
-                                    width: parent.width * (root.packageInfo.percent || 0) / 100
-                                    height: parent.height
-                                    radius: height / 2
-                                    color: g.accent
-                                }
-                            }
-                            GeminiText {
-                                id: result
-                                objectName: "packageResult"
-                                width: parent.width
-                                note: true
-                                color: root.packageInfo.error ? g.error : g.note
-                                text: root.packageInfo.message || ""
-                                visible: !!text
                             }
                         }
                     }

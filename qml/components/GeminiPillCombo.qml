@@ -15,6 +15,7 @@ ComboBox {
     hoverEnabled: true
     background: Rectangle {
         radius: height / 2
+        border.color: g.comboBorder
         color: control.hovered || control.down ? g.selected : g.pill
         Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
     }

@@ -343,6 +343,8 @@ def cancelled_settings():
             QTest.keyClick(view, Qt.Key_Tab)
             assert dialog._hotkeys["screenshot"].hasActiveFocus()
             QTest.keyClick(view, Qt.Key_Escape)
+            assert dialog.isVisible() and not dialog._hotkeys["screenshot"].hasActiveFocus()
+            QTest.keyClick(view, Qt.Key_Escape)
             flush()
             assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
             assert s.value("theme") == "light", "cancel persisted theme"

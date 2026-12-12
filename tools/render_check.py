@@ -75,11 +75,19 @@ def render_settings():
                 dialog.resize(width, height)
                 for row in range(7):
                     dialog._root.navigate(row)
-                    QTest.qWait(T.MOTION_BASE + 30)
+                    # 离屏首帧可能延迟，等导航过渡的最后一帧实际绘制后再取色。
+                    QTest.qWait(T.MOTION_BASE * 2)
                     scroll = dialog._item("scroll")
                     assert dialog.width() == width and dialog.height() == height
                     assert scroll.property("contentWidth") == scroll.width()
-                    assert dialog.grab().save(str(output / f"{mode}-{width}-{row}.png"))
+                    image = dialog.grab().toImage()
+                    items = dialog._item("search").parentItem().childItems()
+                    nav = next(item for item in items if item.objectName() == f"nav{row}")
+                    point = nav.boundingRect().center()
+                    point.setX(nav.width() - T.GEMINI_METRICS["inset"])
+                    sample = nav.mapToScene(point) * image.devicePixelRatio()
+                    assert image.pixelColor(sample.toPoint()) == QColor(T.GEMINI[mode]["selected"])
+                    assert image.save(str(output / f"{mode}-{width}-{row}.png"))
                     if row == 1:
                         check_checkbox_focus(dialog, mode)
                     if row == 2:

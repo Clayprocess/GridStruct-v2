@@ -7,13 +7,13 @@ from subprocess import list2cmdline
 
 from PySide6.QtWidgets import QFileDialog, QApplication, QVBoxLayout
 from PySide6.QtCore import QSettings, Qt, QUrl, QUrlQuery, Slot
-from PySide6.QtGui import QDesktopServices, QKeySequence
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtQuick import QQuickItem
 
 from qml import GeminiView
 from ui import BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, translation_installed
 from styles import apply_theme
-from tray import HOTKEY_DEFAULTS, parse_hotkey
+from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import get_settings, translation_warmup_enabled
 
 _VERSION = "0.2.4"
@@ -281,7 +281,7 @@ class SettingsDialog(BaseDialog):
 
     @Slot(int, int)
     def _record(self, key, modifiers):
-        self.sender().setKeySequence(QKeySequence(key | modifiers).toString(QKeySequence.PortableText))
+        self.sender().setKeySequence(hotkey_text(key, modifiers))
 
     def _reset_hotkeys(self):
         for name, edit in self._hotkeys.items():
@@ -297,19 +297,20 @@ class SettingsDialog(BaseDialog):
 
     def _check_hotkeys(self) -> bool:
         """边录边校验，确定前就把非法组合和两键重复指出来。"""
-        texts = self._hotkey_texts()
+        used = set()
         problem = ""
-        for name, text in texts.items():
+        for name, text in self._hotkey_texts().items():
             if not text and not HOTKEY_DEFAULTS[name]:
                 continue
             try:
-                parse_hotkey(text)
+                combination = parse_hotkey(text)
             except ValueError as error:
                 problem = f"{_HOTKEY_LABELS[name]}：{error}"
                 break
-        used = [text for text in texts.values() if text]
-        if not problem and len(set(used)) < len(used):
-            problem = "不同功能不能用同一个组合"
+            if combination in used:
+                problem = "不同功能不能用同一个组合"
+                break
+            used.add(combination)
         self._root.setProperty("hotkeyError", problem)
         return not problem
 

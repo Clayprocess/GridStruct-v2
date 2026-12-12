@@ -1,10 +1,12 @@
 """离屏操作真实设置页，覆盖搜索中断、热键录入、主题回滚与销毁。"""
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,7 +15,10 @@ from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+import translation as tr
 from settings import SettingsDialog
+from tools.check_translation_package import OfflineInstall
+from tools.check_translation_ui import wait
 from styles import apply_theme
 
 
@@ -23,6 +28,96 @@ def click(dialog, item):
     QTest.qWait(30)
 
 
+def check_package_results(app):
+    fixture = OfflineInstall()
+    with ExitStack() as stack:
+        stack.callback(fixture.doCleanups)
+        fixture.setUp()
+        fixture.install()
+        stack.enter_context(patch("settings.data_directory", return_value=fixture.data))
+        # 隔离 Windows 共享管道，只对临时目录执行真实的包读锁与卸载。
+        stack.enter_context(patch.object(tr.TranslationClient, "release"))
+        confirm = stack.enter_context(patch("settings.dialog.ask_confirmation", return_value=True))
+        dialog = SettingsDialog()
+        stack.callback(dialog.deleteLater)
+        stack.callback(dialog.reject)
+        dialog.resize(640, 440)
+        dialog.show_translation()
+        dialog.show()
+        search = dialog._item("search")
+        scroll = dialog._item("scroll")
+        result = dialog._package_result
+
+        def action(query, button, expected):
+            search.forceActiveFocus()
+            search.setProperty("text", query)
+            QTest.qWait(40)
+            assert button.isVisible() and button.isEnabled() and not dialog._download.isVisible()
+            click(dialog, button)
+            wait(app, dialog._release.isEnabled, "扩展包操作未结束")
+            QTest.qWait(40)
+            assert expected in result.property("text"), result.property("text")
+            bounds = result.mapRectToItem(scroll, result.boundingRect())
+            assert result.isVisible() and scroll.boundingRect().contains(bounds), (query, bounds)
+
+        with tr.use_install():
+            action("卸载", dialog._uninstall, "正在安装或使用")
+            assert tr.is_installed()
+        action("释放", dialog._release, "已释放")
+        action("卸载", dialog._uninstall, "已卸载")
+        assert confirm.call_count == 2 and not tr.is_installed()
+        assert fixture.source.read_bytes() == fixture.original
+
+
+def check_keypad(config, write):
+    register = Mock(return_value=None)
+    with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None), patch("settings.dialog.show_message"):
+        dialog = SettingsDialog(apply_hotkeys=register)
+        dialog._root.navigate(4)
+        dialog.show()
+        QTest.qWait(30)
+        edit = dialog._hotkeys["document"]
+        click(dialog, edit)
+        QTest.keyClick(dialog._view, Qt.Key_1, Qt.ControlModifier | Qt.KeypadModifier)
+        dialog._save()
+        register.assert_not_called()
+        assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Ctrl+1"}
+        # 旧版配置可能同时包含主键盘和小键盘的两种写法。
+        edit.setKeySequence("Ctrl+Num+1")
+        dialog._save()
+        assert dialog.isVisible() and "同一个组合" in dialog._root.property("hotkeyError")
+        register.assert_not_called()
+        write.assert_not_called()
+        assert not config.allKeys()
+        dialog.reject()
+        dialog.deleteLater()
+
+
+def check_recording_escape(app, config):
+    dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    dialog.show()
+    dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+    dialog._root.navigate(1)
+    QTest.qWait(30)
+    click(dialog, dialog._guides)
+    dialog._root.navigate(4)
+    QTest.qWait(30)
+    edit = dialog._hotkeys["screenshot"]
+    click(dialog, edit)
+    assert edit.hasActiveFocus()
+    QTest.keyClick(dialog._view, Qt.Key_F3)
+    assert dialog._hotkey_texts()["screenshot"] == "F3"
+    QTest.keyClick(dialog._view, Qt.Key_Escape)
+    assert dialog.isVisible() and not edit.hasActiveFocus()
+    assert dialog._guides.isChecked() and app.property("theme_preference") == "dark"
+    assert dialog._hotkey_texts()["screenshot"] == "Ctrl+1"
+    QTest.keyClick(dialog._view, Qt.Key_Escape)
+    assert not dialog.isVisible() and app.property("theme_preference") == "light"
+    assert not config.allKeys()
+    dialog.deleteLater()
+
+
 def main():
     app = QApplication([])
     apply_theme(app, "light")
@@ -30,6 +125,9 @@ def main():
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_keypad(config, write)
+        check_recording_escape(app, config)
+        check_package_results(app)
         for close in ("cancel", "escape", "close"):
             dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog.setAttribute(Qt.WA_DeleteOnClose)
@@ -90,7 +188,7 @@ def main():
         assert not config.contains("translation/warmup")
         write.assert_not_called()
         dialog.deleteLater()
-    print("PASS 设置搜索、快捷键录制、直达翻译、关闭回滚与延迟销毁")
+    print("PASS 搜索结果反馈、热键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
 
 
 if __name__ == "__main__":
