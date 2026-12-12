@@ -25,7 +25,7 @@ _TEXT_PADDING = 12
 _TEXT_MIN_WIDTH = 160
 _TEXT_MAX_WIDTH = 480
 _TEXT_MAX_HEIGHT = 360
-_RESTORE_MOUSE = "托盘 → 贴图 → 恢复所有贴图鼠标操作"
+_RESTORE_MOUSE = "右键托盘 → 恢复所有贴图鼠标操作"
 
 
 def _theme():

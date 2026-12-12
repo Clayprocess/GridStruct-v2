@@ -283,10 +283,46 @@ def check_tall_card(app):
     assert panel._button_row.mapToGlobal(QPoint()) == before
     assert screen.contains(panel.geometry()), (screen, panel.geometry())
     assert panel.ocr_editor.verticalScrollBar().maximum() > 0
+
+    # 主条手拖到屏幕中间，再把紧凑段落切换为十行原文。
+    panel.set_manual_position(QPoint(anchor.x(), screen.center().y() - 19))
+    panel.set_position_near(window.geometry())
+    lines = [OCRResult(QRect(10, 18 * i, 480, 16), "Invoice", .9) for i in range(10)]
+    document = OCRDocument(lines, window._render())
+    assert window._ocr.adopt_document(document, window._render())
+    flush(app)
+    window.select_tool("arrow")
+    flush(app)
+    assert panel._options.isVisible()
+    assert document.layout == "paragraph"
+    before = panel._button_row.mapToGlobal(QPoint())
+    short_height = panel.ocr_editor.height()
+    assert screen.contains(panel.geometry()), (screen, panel.geometry())
+    panel._choose_ocr_layout(panel._ocr_layout.findData("lines"))
+    flush(app)
+    assert document.layout == "lines" and panel.ocr_editor.height() > short_height
+    assert panel._button_row.mapToGlobal(QPoint()) == before
+    assert screen.contains(panel.geometry()), (screen, panel.geometry())
+    assert panel.ocr_editor.height() < panel._ocr_preferred_height
+
+    # 复位时选区下方只够压缩后的卡片，上方能放下完整卡片和箭头选项。
+    selection = QRect(100, 550, 560, 100)
+    panel.set_position_near(selection)
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
+        compressed = panel.height() - panel._options.height() - panel._root_layout.spacing()
+        missing = panel._ocr_preferred_height - panel.ocr_editor.height()
+        taller = QRect(0, 0, 800, selection.bottom() + 8 + compressed + missing // 2)
+        screen_at.return_value.availableGeometry.return_value = taller
+        panel.reset_position()
+        flush(app)
+        assert taller.contains(panel.geometry())
+        assert panel.geometry().bottom() < selection.top(), panel.geometry()
+        assert panel.ocr_editor.height() == panel._ocr_preferred_height
     panel.set_manual_position(screen.topLeft() + QPoint(10, 10))
     panel.set_position_near(window.geometry())
     flush(app)
     assert panel.ocr_editor.height() == panel._ocr_preferred_height
+    panel._choose_ocr_layout(panel._ocr_layout.findData("paragraph"))
     window.close()
     flush(app)
 

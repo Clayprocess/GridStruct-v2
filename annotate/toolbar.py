@@ -699,6 +699,11 @@ class FloatPanel(QWidget):
         self._button_layout.setContentsMargins(0, 0, 0, 0)
         # 改子布局边距不会让外层布局的尺寸缓存失效，不刷新就会沿用上一个工具的留白宽度。
         self._button_container.updateGeometry()
+        has_card = self.ocr_document is not None and self._ocr_feedback.isVisible()
+        if has_card:
+            # 换排版会立即改变编辑框高度，先让卡片和外层布局同步到同一尺寸。
+            self._ocr_feedback.updateGeometry()
+            self._root_layout.activate()
         size = self.sizeHint()
         bar = self._button_row.sizeHint()
         bar_width = bar.width() + margins.left() + margins.right()
@@ -719,7 +724,11 @@ class FloatPanel(QWidget):
             bar_above = bar_y + bar.height() + margins.bottom() > geo.bottom() + 1
             # 识别全文卡片很高：下方连卡片放不下、上方放得下时整条翻到选区上方，卡片不压住截图（Clay 2026-11-05 定）。
             # 二级面板不这样做：换工具时主条跳到另一边太晃。
-            card = self._ocr_feedback.sizeHint().height() + _CARD_GAP if self.ocr_document is not None else 0
+            card = 0
+            if has_card:
+                # 复位时按未压缩的正文估算，手拖时的限高只适用于原来的锚点。
+                card = (self._ocr_feedback.sizeHint().height() + _CARD_GAP
+                        + self._ocr_preferred_height - self.ocr_editor.height())
             if card and not bar_above and bar_y + bar.height() + card + margins.bottom() > geo.bottom() + 1:
                 bar_above = above_y - card - margins.top() >= geo.top()
             if bar_above:
@@ -728,7 +737,7 @@ class FloatPanel(QWidget):
         below = geo.bottom() + 1 - bar_y + margins.top()
         above = bar_y + bar.height() + margins.bottom() - geo.top()
         # 手拖主条到屏幕中间时，两边可能都容不下全文和选项。只缩短可滚动正文，保持主条锚点。
-        if self.ocr_document is not None:
+        if has_card:
             room = max(above, below) - (size.height() - self.ocr_editor.height())
             height = min(self._ocr_preferred_height, max(room, self.ocr_editor.minimumSizeHint().height()))
             self.ocr_editor.setFixedHeight(height)

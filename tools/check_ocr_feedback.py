@@ -155,7 +155,7 @@ def main():
                     errors.append(f"{mode}/{type(window).__name__}: 识别完成后无可见提示：{text}")
                 if isinstance(window, AnnotationWindow):
                     buttons = [b for b in window.findChildren(QAbstractButton)
-                               if b.isVisible() and b.text() == "在窗口中打开"]
+                               if b.isVisible() and b.text() == "打开识别工作台并结束截图"]
                     if not buttons:
                         errors.append(f"{mode}/AnnotationWindow: 没有可见全文入口")
                     window.select_tool("arrow")
@@ -180,7 +180,7 @@ def main():
                     service.finished.emit(controller._request, results, "")
                     app.processEvents()
                     buttons = [b for b in window.findChildren(QAbstractButton)
-                               if b.isVisible() and b.text() == "在窗口中打开"]
+                               if b.isVisible() and b.text() == "打开识别工作台并结束截图"]
                     closed = []
                     window.destroyed.connect(lambda: closed.append(True))
                     buttons[0].click()

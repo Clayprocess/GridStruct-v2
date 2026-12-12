@@ -430,7 +430,7 @@ class LongShotFlow(QObject):
         if self._layout_changed or (self._started and self._stitcher.height >= MAX_STITCH_LENGTH):
             return
         if self._running:
-            self._pause("已暂停；可继续采集，或停止并使用当前结果。")
+            self._pause("已暂停；可继续采集，或点击“停止并使用”。")
             return
         if not self._started:
             self._horizontal = self._bar.direction.currentData() == "horizontal"
@@ -550,7 +550,7 @@ class LongShotFlow(QObject):
             return
         # 已拼接帧依赖原来的物理尺寸；布局变化后只能交付旧结果或重新框选。
         self._layout_changed = True
-        self._pause("显示器布局或缩放已变化；当前结果已保留，请停止并使用结果，或取消后重新框选。")
+        self._pause("显示器布局或缩放已变化；当前结果已保留，请点击“停止并使用”，或取消后重新框选。")
         self._bar._toggle.setEnabled(False)
         for mask in self._masks:
             mask.close()
@@ -654,7 +654,7 @@ class LongShotFlow(QObject):
         try:
             frame = self._grab()
         except (OSError, RuntimeError) as exc:
-            self._pause("捕获失败，当前结果已保留；请重试或停止并使用当前结果。")
+            self._pause("捕获失败，当前结果已保留；请重试或点击“停止并使用”。")
             show_message(self._bar, "长截图捕获失败", str(exc))
             return
         if self._layout_changed:
@@ -725,7 +725,7 @@ class LongShotFlow(QObject):
     def _stop_at_limit(self):
         from ui import show_message
         self._long_warning_shown = True
-        self._pause("已达到 29000 像素上限；当前结果已保留，请停止并使用结果。")
+        self._pause("已达到 29000 像素上限；当前结果已保留，请点击“停止并使用”。")
         self._bar._toggle.setEnabled(False)
         show_message(self._bar, "已达到长截图上限",
                      "拼接方向最多采集 29000 个物理像素。\n当前结果已保留，不能继续采集；点击“停止并使用”进入标注。")

@@ -107,7 +107,7 @@ def menu_action(window, label, point=QPoint(3, 3)):
                 else:
                     groups[-1].append(action.text())
             if (len(groups) != 4 or "保存为文件" not in groups[1] or "锁定" not in groups[2]
-                    or groups[-1] != ["关闭贴图"] or "托盘 → 贴图 → 恢复所有贴图鼠标操作" not in "".join(groups[2])):
+                    or groups[-1] != ["关闭贴图"] or "右键托盘 → 恢复所有贴图鼠标操作" not in "".join(groups[2])):
                 errors.append(f"贴图菜单分组或恢复入口错误：{groups}")
             if window.kind == "image" and window._document and "打开识别工作台" not in groups[1]:
                 errors.append("有识别结果的图片贴图缺少工作台入口")
@@ -208,10 +208,10 @@ def restore_probe(folder):
     print("PASS independent Python process: real restore_pins, rotation/OCR/pixels/state retained, session and source unchanged")
 
 
-def check_destructive_dialog(dialog):
+def check_destructive_dialog(dialog, confirm_text=None):
     assert dialog.focusWidget().text() == "取消" and dialog.focusWidget().isDefault()
     assert [b.text() for b in dialog.findChildren(QPushButton)
-            if b.property("class") == "destructive"] == [dialog.windowTitle()]
+            if b.property("class") == "destructive"] == [confirm_text or dialog.windowTitle()]
     return 0
 
 
@@ -242,6 +242,9 @@ def main():
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     check_reduced_motion(app)
+    with patch("pin.save_pins", return_value=False), patch(
+            "pin._ConfirmDialog.exec", lambda dialog: check_destructive_dialog(dialog, "放弃更改并退出")):
+        assert not pin.shutdown_pins()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     engine = Engine()
     service = ocr_controller._Service(app)
