@@ -53,42 +53,48 @@ def _receive(pipe):
     return message
 
 
+def _handle(pipe, service, executor):
+    # 原文和最终结果只在本次调用内持有，不能留到下次读管道。
+    rid, kind, payload = _receive(pipe)
+    if kind == "cancel":
+        return  # 结果与取消交错，不能中断下一条。
+    if kind == "release":
+        service.release()
+        _send(pipe, rid, "result")
+        return
+    if kind != "translate" or not isinstance(payload, list) or len(payload) != 3:
+        raise TranslationError("翻译请求无效。")
+    cancel = Event()
+    result = executor.submit(
+        service.translate, *payload, cancel,
+        on_delta=lambda text: _send(pipe, rid, "delta", text),
+        on_stage=lambda stage: _send(pipe, rid, "stage", stage),
+    )
+    try:
+        while not result.done():
+            if pipe.poll(0.025):
+                incoming, action, _ = _receive(pipe)
+                if incoming == rid and action == "cancel":
+                    cancel.set()
+        text = result.result()
+    except TranslationCancelled as exc:
+        _send(pipe, rid, "cancelled", str(exc))
+    except TranslationError as exc:
+        _send(pipe, rid, "error", str(exc))
+    else:
+        _send(pipe, rid, "result", text)
+    finally:
+        cancel.set()  # 客户端断开时只中断自己的请求。
+
+
 def _serve(pipe, service):
     with pipe, ThreadPoolExecutor(1) as executor:
-        cancel = Event()
         try:
             _send(pipe, "", "hello", _endpoint())
             while True:
-                rid, kind, payload = _receive(pipe)
-                if kind == "cancel":
-                    continue  # 结果与取消交错，不能中断下一条。
-                if kind == "release":
-                    service.release()
-                    _send(pipe, rid, "result")
-                    continue
-                if kind != "translate" or not isinstance(payload, list) or len(payload) != 3:
-                    return
-                cancel.clear()
-                result = executor.submit(
-                    service.translate, *payload, cancel,
-                    on_delta=lambda text: _send(pipe, rid, "delta", text),
-                    on_stage=lambda stage: _send(pipe, rid, "stage", stage),
-                )
-                while not result.done():
-                    if pipe.poll(0.025):
-                        incoming, action, _ = _receive(pipe)
-                        if incoming == rid and action == "cancel":
-                            cancel.set()
-                try:
-                    text = result.result()
-                except TranslationCancelled as exc:
-                    _send(pipe, rid, "cancelled", str(exc))
-                except TranslationError as exc:
-                    _send(pipe, rid, "error", str(exc))
-                else:
-                    _send(pipe, rid, "result", text)
+                _handle(pipe, service, executor)
         except (EOFError, OSError, ValueError, TranslationError):
-            cancel.set()  # 客户端崩溃、断开或协议错误，只终止这条连接的请求。
+            return  # 对端退出或协议错误，关闭这条连接。
 
 
 def run_host():
@@ -102,7 +108,7 @@ def run_host():
     deadline = monotonic() + 10
 
     def finished():
-        return (clients or monotonic() >= deadline) and not any(t.is_alive() for t in clients)
+        return (bool(clients) or monotonic() >= deadline) and not any(t.is_alive() for t in clients)
 
     try:
         for pipe in windows.accept_clients(name, finished):
@@ -123,6 +129,8 @@ def _connect():
             pipe = windows.connect(name)
             if pipe is None:
                 child = subprocess.Popen(_host_command(), creationflags=subprocess.CREATE_NO_WINDOW)
+                # 首发入口不控制 host 生命周期，仅负责在自己仍运行时回收进程句柄。
+                Thread(target=child.wait, daemon=True).start()
                 end = monotonic() + 8
                 while monotonic() < end:
                     pipe = windows.connect(name)
@@ -133,9 +141,12 @@ def _connect():
                     sleep(0.05)
                 if pipe is None:
                     raise TranslationError("共享翻译服务启动超时。")
-    if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
+    try:
+        if not pipe.poll(3) or _receive(pipe) != ["", "hello", name]:
+            raise TranslationError("共享翻译服务版本不匹配。")
+    except (EOFError, OSError, ValueError, TranslationError):
         pipe.close()
-        raise TranslationError("共享翻译服务版本不匹配。")
+        raise
     return pipe
 
 
@@ -185,17 +196,22 @@ class TranslationClient:
     def translate(self, text, source, target, cancel=None, *, on_delta=None, on_stage=None):
         prompt_for(text, source, target)
         with self._session():
-            if cancel is not None and cancel.is_set():
+            def interrupted():
+                return self._stop.is_set() or cancel is not None and cancel.is_set()
+
+            if interrupted():
                 raise TranslationCancelled("已取消翻译。")
             if not self._pipe:
                 self._pipe = _connect()
+            if interrupted():
+                raise TranslationCancelled("已取消翻译。")
             pipe = self._pipe
             rid = secrets.token_hex(16)
             _send(pipe, rid, "translate", [text, source, target])
             cancelled = False
             deadline = monotonic() + 305
             while True:
-                if not cancelled and (self._stop.is_set() or cancel is not None and cancel.is_set()):
+                if not cancelled and interrupted():
                     cancelled = True
                     _send(pipe, rid, "cancel")
                     deadline = monotonic() + 4
@@ -207,9 +223,10 @@ class TranslationClient:
                 if incoming != rid:
                     continue
                 if kind in {"result", "cancelled", "error"}:
+                    cancelled = cancelled or interrupted()
                     break
                 callback = {"delta": on_delta, "stage": on_stage}.get(kind)
-                if callback and not cancelled:
+                if callback and not cancelled and not interrupted():
                     callback(value)
         if cancelled or kind == "cancelled" or cancel is not None and cancel.is_set():
             raise TranslationCancelled("已取消翻译。")

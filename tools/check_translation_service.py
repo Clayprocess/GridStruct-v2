@@ -168,6 +168,32 @@ class ServiceTest(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(tr.TranslationError):
                 self.translate(mode)
 
+    def test_identity_and_revalidation(self):
+        self.translate()
+        self.service._server.alias = "wrong-instance"
+        with self.assertRaisesRegex(tr.TranslationError, "身份"):
+            self.translate()
+        self.service.release()
+        model = self.data / "translation" / tr.PACKAGE_ID / "model.gguf"
+        model.write_bytes(b"x" * model.stat().st_size)
+        with self.assertRaisesRegex(tr.TranslationError, "损坏"):
+            self.translate()
+        self.assertEqual(self.verify.call_count, 2)
+        tr.uninstall_package(self.data)
+
+    def test_cancel_verification(self):
+        cancel = Event()
+        original = package._hash
+
+        def interrupted(stream, check):
+            cancel.set()
+            return original(stream, check)
+
+        with patch.object(package, "_hash", interrupted), self.assertRaises(tr.TranslationCancelled):
+            self.translate(cancel=cancel)
+        self.assertFalse((self.data / "server.pid").exists())
+        tr.uninstall_package(self.data)
+
     def test_cancel_and_busy(self):
         cancel, first = Event(), Event()
         with ThreadPoolExecutor(1) as pool:
@@ -223,6 +249,22 @@ class ServiceTest(unittest.TestCase):
             b.release()
             tr.uninstall_package(self.data)
 
+    def test_late_event(self):
+        from translation import host
+        client = tr.TranslationClient()
+        client._pipe, remote = Pipe()
+        with remote, ThreadPoolExecutor(1) as pool:
+            events = []
+            result = pool.submit(client.translate, "hello", "en", "zh", on_delta=events.append)
+            rid, _, _ = host._receive(remote)
+            host._send(remote, "expired", "delta", "过期")
+            host._send(remote, "expired", "result", "过期")
+            host._send(remote, rid, "delta", "正确")
+            host._send(remote, rid, "result", "正确")
+            self.assertEqual(result.result(timeout=3), "正确")
+            self.assertEqual(events, ["正确"])
+            client.shutdown()
+
     def test_timeout(self):
         self.service.first_timeout = self.service.stall_timeout = 0.25
         for mode in ("silent", "stall", "stuck"):
@@ -269,6 +311,9 @@ class ServiceTest(unittest.TestCase):
         for old, new in (("-", ""), ("$", ""), ("234", "243"), ("INV", "ABC"),
                          ("007", "7"), ("01/02", "02/01"), ("/", "-")):
             self.assertTrue(tr.integrity_warning(source, good.replace(old, new)))
+        self.assertTrue(tr.integrity_warning("编号 ABC", "ID XYZ"))
+        self.assertTrue(tr.integrity_warning("2025年02月01日", "2025 02 01"))
+        self.assertFalse(tr.integrity_warning("编号 ABC", "ID ABC"))
 
 
 def test_host():

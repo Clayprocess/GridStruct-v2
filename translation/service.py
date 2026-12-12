@@ -176,11 +176,13 @@ class TranslationService:
         finally:
             request.done.set()
             watchdog.join()
+            # 断流后核实推理已停可能需要几百毫秒，此时新请求仍要立即报忙。
+            reusable = self._server and self._server.process.poll() is None
+            if reusable and generating and not request.release.is_set():
+                reusable = self._server.stopped()
             with self._state:
                 try:
-                    if (not self._server or request.release.is_set()
-                            or self._server.process.poll() is not None
-                            or generating and not self._server.stopped()):
+                    if not reusable or request.release.is_set():
                         self._drop()
                     self._idle_until = monotonic() + self.idle_seconds
                 finally:

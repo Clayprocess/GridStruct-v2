@@ -36,19 +36,21 @@ def skip_reason(text):
 
 # 连写编号保留整个串；标点只在数字之间比较，避免把句末逗号当金额分隔符。
 _FIELDS = re.compile(
-    r"[A-Za-z\d]+(?:[-_/.][A-Za-z\d]+|(?<=\d)[,:]\d+)*"
-    r"|-(?=\s*[\d$¥€£￥])|(?<=\d)-|[(（](?=\s*[\d$¥€£￥])|(?<=\d)[)）]"
+    r"\d+年\d+月(?:\d+日)?|\d+月\d+日"
+    r"|[A-Za-z\d]+(?:[-_/.][A-Za-z\d]+|(?<=\d)[,:]\d+)*"
     r"|[^\w\s]"
 )
 
 
 def _fields(text):
     fields = []
-    for match in _FIELDS.finditer(text):
-        word = match.group()
-        if (any(c.isdecimal() for c in word) or word in {"USD", "CNY", "RMB", "EUR", "GBP"}
-                or len(word) == 1 and (unicodedata.category(word) == "Sc" or word in "+＋−－﹣%％‰±#№-()（）")
-                or re.fullmatch(r"[A-Z]+[-_/][A-Z]+", word)):
+    for word in _FIELDS.findall(text):
+        if any(c.isdecimal() for c in word):
+            fields.append(word)
+        elif len(word) == 1 and (unicodedata.category(word) == "Sc" or word in "+＋−－﹣%％‰±#№-()（）"):
+            fields.append(word)
+        # 保守保留全大写缩写及纯字母编号，排除编号标签本身。
+        elif len(word) > 1 and word.isupper() and not _IDENTIFIER.fullmatch(word):
             fields.append(word)
     return fields
 

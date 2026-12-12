@@ -93,7 +93,8 @@ class Server:
         with conn.getresponse() as response:
             if response.status == 503:
                 return False
-            if response.status != 200 or json.loads(response.read()).get("model_alias") != self.alias:
+            props = json.loads(response.read()) if response.status == 200 else None
+            if not isinstance(props, dict) or props.get("model_alias") != self.alias:
                 raise TranslationError("本机翻译进程身份不符。")
             return True
 
@@ -107,7 +108,7 @@ class Server:
                         return
             except ConnectionRefusedError:
                 # 模型加载前有一段尚未 bind 的时间。
-                pass
+                request.check()
             time.sleep(0.05)
         raise TranslationError("翻译运行时启动失败，请检查本机兼容性。")
 
