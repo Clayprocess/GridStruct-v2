@@ -48,6 +48,10 @@ jobs:
         run: python tools/check_ocr_windows.py
       - name: 截图 OCR 状态与编辑
         run: python tools/check_ocr_capture_card.py
+      - name: 贴图旋转、双击交互与会话恢复
+        run: python tools/check_pin_interactions.py
+      - name: 截图、标注与贴图外框像素
+        run: python tools/check_image_edges.py
       - name: 设置保存失败回滚
         run: python tools/check_settings_save.py
       - name: 表格编辑中断

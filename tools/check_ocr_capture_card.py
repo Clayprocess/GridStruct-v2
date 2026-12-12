@@ -199,15 +199,18 @@ def check_card(app):
 
 
 def check_short(app):
-    # 选区很矮（比滚动视图默认最小 64px 还矮）：窗口和截图一样大，识别前后都没有上下白边。
+    # 矮选区仍占满画布；1px 蓝色外框不挤占源图，也不引入上下白边。
     pixmap = QPixmap(420, 30)
     pixmap.fill(QColor("#1e2a4a"))
     window, _document = open_window(app, pixmap)
     for _stage in ("adopted", "status only"):
-        assert window.size() == pixmap.size() and window._canvas.size() == pixmap.size(), window.size()
+        assert window._canvas.size() == pixmap.size(), window._canvas.size()
+        assert window.width() == pixmap.width() + 2 and window.height() == pixmap.height() + 2
         image = window.grab().toImage()
         for y in (0, image.height() - 1):
-            assert image.pixelColor(image.width() // 2, y).name() == "#1e2a4a", (y, image.pixelColor(image.width() // 2, y).name())
+            assert image.pixelColor(image.width() // 2, y) == QColor(T.IMAGE_EDGE_COLOR)
+        for y in (1, image.height() - 2):
+            assert image.pixelColor(image.width() // 2, y) == pixmap.toImage().pixelColor(0, 0)
         window._ocr.invalidate("图像内容已变化，原识别结果已失效；请重新识别。")
         flush(app)
     window.close()

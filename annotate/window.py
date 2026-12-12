@@ -3,8 +3,8 @@
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox,
 )
-from PySide6.QtGui import QPixmap, QKeySequence
-from PySide6.QtCore import Qt, QPoint, QRect, Signal, QTimer, QEvent
+from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
+from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 
 from .canvas import AnnotationCanvas
 from .toolbar import FloatPanel, shortcut_tool
@@ -19,6 +19,7 @@ from ocr import OCRController, OCRDocument, add_text_layer
 
 # 开着的标注窗口：托盘退出前逐个按 Esc 的规则确认。
 _open_windows = []
+_FRAME = 1
 
 
 def confirm_discard_all():
@@ -66,11 +67,12 @@ class AnnotationWindow(QWidget):
             self._canvas.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             self._canvas.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(_FRAME, _FRAME, _FRAME, _FRAME)
         layout.setSpacing(0)
         layout.addWidget(self._canvas)
-        self.resize(pixmap.deviceIndependentSize().toSize())
-        self.move(pos)
+        # 外框独占窗口边距；画布仍落在原截图坐标，边缘表格线不被描边覆盖。
+        self.resize(pixmap.deviceIndependentSize().toSize() + QSize(2 * _FRAME, 2 * _FRAME))
+        self.move(pos - QPoint(_FRAME, _FRAME))
 
         self._toolbar = FloatPanel(mode=theme_mode, parent=self)
         self._toolbar.set_copy_text_selected(False)
@@ -116,6 +118,11 @@ class AnnotationWindow(QWidget):
         self._fade.setEndValue(1.0)
         self._fade.start()
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor(T.IMAGE_EDGE_COLOR))
+
     def _position_toolbar(self):
         if self._scrollable:
             available = self.screen().availableGeometry()
@@ -126,9 +133,9 @@ class AnnotationWindow(QWidget):
                         available.width())
             height = min(round(rect.height()) + self._canvas.horizontalScrollBar().sizeHint().height(),
                          height_limit)
-            x = max(available.left(), min(self.x(), available.right() - width + 1))
-            y = max(available.top(), min(self.y(), available.top() + height_limit - height))
-            self.setGeometry(x, y, width, height)
+            x = max(available.left(), min(self.x() + _FRAME, available.right() - width + 1))
+            y = max(available.top(), min(self.y() + _FRAME, available.top() + height_limit - height))
+            self.setGeometry(x - _FRAME, y - _FRAME, width + 2 * _FRAME, height + 2 * _FRAME)
         self._toolbar.set_position_near(self.geometry())
 
     def _scroll_to_start(self):
