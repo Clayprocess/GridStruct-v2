@@ -94,7 +94,7 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 | `recognition.py` | 组合文字文档和统一工作台 | `OCRResultDialog` 兼容旧调用，仍从 `ocr` 公开导出 |
 | `table/` | 表格网格分析、网格编辑与校对窗口（含识别文档的多页）、表格导出 | `open_table`、`open_document`、`open_text_workbench`、`TableDialog`；文字框来自 `ocr` 的 `OCREngine`/`OCRResult`，网格与文档是纯数据（`table/model.py`） |
 | `export/` | 截图图片保存 | `save_image`；当前支持 PNG/JPG；表格的 xlsx/CSV 导出在 `table/` |
-| `translation/` | 截图识别卡片与工作台（文字、表格）的只读中英翻译 | `download_package()` 显式下载，`can_resume_download()` 只读检查，`discard_download()` 清除残件，`install_package(zip_path)` 默认安装至 `user-data/translation/<package_id>`，`is_installed` 仅查存在，`verify_install` 全量诊断，`use_install` 校验并持锁至服务退出，`uninstall_package` 卸载，`TranslationClient` 通过 `run_host()` 共享推理，增量仅预览，空闲 5 分钟释放 |
+| `translation/` | 截图识别卡片与工作台（文字、表格）的只读中英翻译 | `download_package()` 显式下载，`can_resume_download()` 只读检查，`discard_download()` 清除残件，`install_package(zip_path)` 默认安装至 `user-data/translation/<package_id>`，`is_installed` 仅查存在，`verify_install` 全量诊断，`use_install` 校验并持锁至服务退出，`uninstall_package` 卸载，`TranslationClient` 通过 `run_host()` 共享推理，用 `check_result(source, text)` 获取 `TranslationResult` 及差异提示，空闲 5 分钟释放 |
 | `settings/` | 设置窗口、便携 INI 和数据目录 | `SettingsDialog`、`get_settings`、`data_directory` |
 | `tray/` | 托盘入口和 Windows 全局热键 | `create_tray`、`GlobalHotkey` |
 | `styles/` | 设计 tokens 与主题 | `tokens`、`apply_theme`；视觉值只定义在 `styles/tokens.py`，QSS 只写在 `styles/theme.py` |
@@ -104,7 +104,7 @@ UI 使用 PySide6 Qt Widgets，不使用 QML。业务模块通过动态属性选
 
 ## 范围外功能
 
-公式识别、动图/文件/LaTeX 贴图、单文件 EXE 属于 P1；本轮不实现 AI 自动打码、曲线等扩展标注功能。主包不含翻译资产。在「设置 → 文字识别」手动下载或从 ZIP 导入离线扩展包（Hy-MT3 1.8B，约 1 GB，Windows x64 CPU），也可立即释放两个入口共用的翻译内存或卸载。只有点击下载才会连接 GitHub 获取固定发行包，断网后有强 ETag 时可继续下载，主动取消会删除残件。两种安装方式使用相同的本地校验。托盘设置可开启启动后延迟预热（默认关闭），识别忙时跳过。翻译默认取选区，未选择时取当前全文或当前表，跳过的格保留原值。译文仅供核对，金额、日期或编号等校验失败时禁止复制。数字一致也请人工核对否定与术语。开发者可用 `python tools/build_translation_package.py --inputs 已备资产目录 --output 扩展包.zip` 离线构包并试安装。
+公式识别、动图/文件/LaTeX 贴图、单文件 EXE 属于 P1；本轮不实现 AI 自动打码、曲线等扩展标注功能。主包不含翻译资产。在「设置 → 文字识别」手动下载或从 ZIP 导入离线扩展包（Hy-MT3 1.8B，约 1 GB，Windows x64 CPU），也可立即释放两个入口共用的翻译内存或卸载。只有点击下载才会连接 GitHub 获取固定发行包，断网后有强 ETag 时可继续下载，主动取消会删除残件。两种安装方式使用相同的本地校验。托盘设置可开启启动后延迟预热（默认关闭），识别忙时跳过。翻译默认取选区，未选择时取当前全文或当前表，跳过的格保留原值。工作台侧栏与截图卡片中的参考译文可随时选中和复制。生成中或中断的片段会标记未完成，金额、日期或编号等差异仅作提示，复制时不包含提示语。数字一致也请人工核对否定与术语。开发者可用 `python tools/build_translation_package.py --inputs 已备资产目录 --output 扩展包.zip` 离线构包并试安装。
 
 不做会员、登录、订阅、云同步、兑换码、工业条码、TTS、摄像头画中画、录屏剪辑和多语种切换界面。当前不提供可浏览的贴图历史库；可修改的全局快捷键为截图和识别文档。
 

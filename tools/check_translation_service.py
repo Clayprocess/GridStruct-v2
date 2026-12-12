@@ -23,7 +23,8 @@ import translation as tr
 from translation import package
 
 
-BLOCKED = (
+WARNINGS = (
+    ("$12.00", "12.00美元"),
     ("账户 A -100.00 元", "Account A 100.00 yuan"),
     ("变动额 100\t-50", "Changes 100\t50"),
     ("余额变动 100 -50", "Balance changes 100 50"),
@@ -237,10 +238,23 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNotNone(child.poll())
         tr.uninstall_package(self.data)
 
-    def test_not_copyable(self):
-        for mode in ("limit", "empty", "truncated", "think", "disconnect", "redirect", "risk 007"):
+    def test_invalid_output(self):
+        for mode in ("limit", "empty", "truncated", "think", "disconnect", "redirect"):
             with self.subTest(mode=mode), self.assertRaises(tr.TranslationError):
                 self.translate(mode)
+
+    def test_split_thinking_tag(self):
+        self.assertEqual(self.translate("risk 007"), "译7")
+        for chunks in (["译<", "th", "ink>内部"], ["译", "</THI", "NK>"]):
+            seen = []
+            with patch.object(self.service._server, "stream", return_value=chunks):
+                with self.assertRaisesRegex(tr.TranslationError, "思考块"):
+                    self.translate(on_delta=seen.append)
+            self.assertEqual("".join(seen), "译")
+        with patch.object(self.service._server, "stream", return_value=["x <", " y"]):
+            seen = []
+            self.assertEqual(self.translate(on_delta=seen.append), "x < y")
+            self.assertEqual("".join(seen), "x < y")
 
     def test_identity_and_revalidation(self):
         self.translate()
@@ -642,12 +656,17 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(tr.integrity_warning("2025年02月01日", "2025 02 01"))
         self.assertFalse(tr.integrity_warning("编号 ABC", "ID ABC"))
 
-    def test_integrity_gate(self):
+    def test_reference_result(self):
         self.translate()
-        for source, result in BLOCKED + (("100 -$200", "100 $200"),):
+        for source, result in WARNINGS + (("100 -$200", "100 $200"),):
             with self.subTest(source=source), patch.object(self.service._server, "stream", return_value=[result]):
-                with self.assertRaisesRegex(tr.TranslationError, "禁止复制"):
-                    self.service.translate(source, "zh", "en")
+                translated = self.service.translate(source, "zh", "en")
+                self.assertEqual(translated, result)
+                checked = tr.check_result(source, translated)
+                self.assertIsInstance(checked, tr.TranslationResult)
+                self.assertEqual(checked.text, result)
+                self.assertIn("可对照原文", checked.warning)
+        self.assertEqual(tr.check_result("hello", "你好"), tr.TranslationResult("你好"))
         for currency in "￥$€£¥":
             self.assertTrue(tr.integrity_warning(currency + " 100", "100"))
             self.assertFalse(tr.integrity_warning(currency + " 100", currency + "100"))

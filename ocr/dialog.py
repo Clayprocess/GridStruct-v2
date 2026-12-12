@@ -130,16 +130,20 @@ class OCRReviewPane(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
         self._preview = _ImagePreview()
-        self._preview.setMinimumWidth(200)
+        self._preview.setMinimumWidth(T.WORKBENCH_IMAGE_MIN)
         self._zoom = self._preview.zoom
         self._text = _ReadingEditor(self._mode)
         self._text.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setMinimumHeight(T.WORKBENCH_CANVAS_MIN_HEIGHT)
         self.splitter.addWidget(self._preview)
         self.splitter.addWidget(self._text)
         self.splitter.setSizes([450, 550])
-        layout.addWidget(self.splitter, 1)
+        self._body = QHBoxLayout()
+        self._body.setSpacing(T.SPACE_2)
+        self._body.addWidget(self.splitter, 2)
+        layout.addLayout(self._body, 1)
 
         self._tools = FloatingTools(self._text)
         self._pending = QLabel()
@@ -302,7 +306,8 @@ class OCRReviewPane(QWidget):
     def _translate_text(self):
         item = self._preview.scene().focusItem()
         selected = item.textCursor().selectedText().replace("\u2029", "\n") if isinstance(item, QGraphicsTextItem) else ""
-        TranslationPreview.from_editor(self, self._text, selected)
+        panel = TranslationPreview.from_editor(self, self._text, selected)
+        panel.show_in(self._body)
 
     def _copy_all(self):
         text = self._document.text()

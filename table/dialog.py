@@ -220,12 +220,16 @@ class TableDialog(BaseDialog):
 
         self._splitter = QSplitter(Qt.Horizontal)
         self._splitter.setChildrenCollapsible(False)
+        self._splitter.setMinimumHeight(T.TABLE_CANVAS_MIN_HEIGHT)
         self._splitter.addWidget(self._area)
         self._splitter.addWidget(self._result_view)
         self._area.setMinimumWidth(T.WORKBENCH_SOURCE_MIN)
         self._result_view.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
         self._splitter.setSizes([720, 880])
-        layout.addWidget(self._splitter, 1)
+        self._table_body = QHBoxLayout()
+        self._table_body.setSpacing(T.SPACE_2)
+        self._table_body.addWidget(self._splitter, 2)
+        layout.addLayout(self._table_body, 1)
         layout.addLayout(self._build_footer())
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), (QKeySequence.Redo, self._redo),
@@ -569,7 +573,8 @@ class TableDialog(BaseDialog):
         # 合并格只翻译锚点，复制时仍需保留右侧和下方被覆盖的空格。
         bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
         right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
-        TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right)).show()
+        panel = TranslationPreview(self._table_pane, cells=cells, extent=(bottom, right))
+        panel.show_in(self._table_body)
 
     def _preview_amounts(self):
         TranslationPreview.dismiss(self._table_pane)

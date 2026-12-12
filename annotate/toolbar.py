@@ -24,8 +24,8 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from settings import get_settings
-from ui import floating_window_type, round_corners, subscribe_theme, tinted_icon
-from ui.motion import SelectionPill, Spinner, animation, tween
+from ui import TranslationPreview, floating_window_type, round_corners, subscribe_theme, tinted_icon
+from ui.motion import SelectionPill, Spinner, animation, fade_in, tween
 
 # 主区按 PixPin 3.5.5.1 默认工具条排列：同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
 # 马赛克的像素化/模糊是样式不是工具，留在二级面板里切换。
@@ -535,6 +535,20 @@ class FloatPanel(QWidget):
             widget.setVisible(document is not None)
         self._update_ocr_card()
 
+    def show_translation(self, selected):
+        card = self._ocr_feedback
+        panel = TranslationPreview.from_editor(card, self.ocr_editor, selected, compact=True)
+        panel.setFixedHeight(T.TRANSLATION_CAPTURE_HEIGHT)
+        card.layout().addWidget(panel)
+        panel.dismissed.connect(self._fit_translation)
+        panel.show()
+        self._fit_translation()
+        fade_in(panel)
+
+    def _fit_translation(self):
+        self._ocr_feedback.layout().activate()
+        self.set_position_near(self._near)
+
     def _choose_ocr_layout(self, index):
         if self.ocr_editor.choose_layout(self._ocr_layout.itemData(index)):
             self.ocr_editor.setFocus()
@@ -746,6 +760,15 @@ class FloatPanel(QWidget):
         above = bar_y + bar.height() + margins.bottom() - geo.top()
         # 手拖主条到屏幕中间时，两边可能都容不下全文和选项。只缩短可滚动正文，保持主条锚点。
         if has_card:
+            panel = next((p for p in self._ocr_feedback.findChildren(TranslationPreview) if p.isVisible()), None)
+            if panel:
+                # 工具选项也展开时，先为原文留一块可滚动的区域，余量给译文。
+                fixed = size.height() - panel.height() - self.ocr_editor.height()
+                available = geo.height() - fixed - self.ocr_editor.minimumSizeHint().height()
+                panel.setFixedHeight(min(T.TRANSLATION_CAPTURE_HEIGHT, max(0, available)))
+                self._ocr_feedback.layout().activate()
+                self._ocr_feedback.updateGeometry()
+                size = self.sizeHint()
             room = max(above, below) - (size.height() - self.ocr_editor.height())
             height = min(self._ocr_preferred_height, max(room, self.ocr_editor.minimumSizeHint().height()))
             self.ocr_editor.setFixedHeight(height)
@@ -757,7 +780,9 @@ class FloatPanel(QWidget):
         self._set_options_above(fits_above if bar_above else not fits_below)
         self.resize(size)
         self._root_layout.activate()
-        self.move(x, bar_y - self._button_row.mapTo(self, QPoint()).y())
+        y = bar_y - self._button_row.mapTo(self, QPoint()).y()
+        # 展开译文后，两侧都不够高时优先保证全文和译文仍在屏内。
+        self.move(x, max(geo.top(), min(y, geo.bottom() + 1 - self.height())))
         self._reveal_options()
         self.update()
 

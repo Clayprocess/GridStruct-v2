@@ -2,19 +2,19 @@
 
 import csv
 from io import StringIO
+from os.path import commonprefix
 from threading import Event
-from time import monotonic
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QKeySequence
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
+    QPlainTextEdit, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
 )
 
 from styles import tokens as T
-from .dialogs import BaseDialog
 from .icons import tinted_icon
+from .motion import animation, fade_in
 from .theme import subscribe_theme
 
 
@@ -168,6 +168,7 @@ class _Warmup(TranslationTask):
 
 
 class _Translate(TranslationTask):
+    streamed = Signal(int, str)
     updated = Signal(int, str, str, bool)
 
     def __init__(self, texts, direction, table):
@@ -175,8 +176,8 @@ class _Translate(TranslationTask):
         self.texts, self.direction, self.table = texts, direction, table
 
     def run(self):
-        from translation import TranslationCancelled, TranslationError, integrity_warning, skip_reason
-        warnings = []
+        from translation import TranslationCancelled, TranslationError, check_result, skip_reason
+        warnings = 0
         for index, text in enumerate(self.texts):
             if self.cancel.is_set():
                 raise TranslationCancelled("已取消翻译。")
@@ -189,61 +190,69 @@ class _Translate(TranslationTask):
                 result = self._translate(index, text, prefix)
             except TranslationError as exc:
                 raise TranslationError(prefix + str(exc)) from exc
-            warning = integrity_warning(text, result)
-            self.updated.emit(index, result, warning or "已翻译", bool(warning))
-            if warning:
-                warnings.append(warning)
-        if warnings:
-            raise TranslationError((f"{len(warnings)} 格有风险 · " if self.table else "") + warnings[0])
-        return "翻译完成"
+            checked = check_result(text, result)
+            self.updated.emit(index, checked.text, checked.warning or "已翻译", bool(checked.warning))
+            if checked.warning:
+                if not self.table:
+                    return checked.warning
+                warnings += 1
+        return f"已完成 · {warnings} 格可对照原文" if warnings else "已完成"
 
     def _translate(self, index, text, prefix):
-        from translation import TranslationError, detect_direction, integrity_warning
+        from translation import detect_direction
         direction = self.direction or detect_direction(text)
         stages = {"verifying": "正在校验扩展包…", "loading": "正在加载模型…", "translating": "正在翻译…"}
-        preview = ""
-        last = 0
+        return self.client.translate(
+            text, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
+            on_stage=lambda stage: self.progress.emit(prefix + stages[stage]))
 
-        def delta(chunk):
-            nonlocal preview, last
-            preview += chunk
-            now = monotonic()
-            if now - last >= .05:
-                self.updated.emit(index, preview, "翻译中…", False)
-                last = now
 
-        try:
-            return self.client.translate(
-                text, *direction, self.cancel, on_delta=delta,
-                on_stage=lambda stage: self.progress.emit(prefix + stages[stage]))
-        except TranslationError as exc:
-            # 真正的 host 已在返回前拦截风险译文，利用完整增量标记该格，继续检查其余格。
-            if preview and integrity_warning(text, preview.strip()) == str(exc):
-                return preview.strip()
-            raise
+def _tsv(grid):
+    stream = StringIO(newline="")
+    csv.writer(stream, delimiter="\t", lineterminator="\r\n").writerows(grid)
+    return stream.getvalue()
 
 
 class _Comparison(QTableWidget):
     def __init__(self, cells):
         super().__init__(len(cells), 4)
         self.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.setSelectionMode(QTableWidget.NoSelection)
+        self.setSelectionBehavior(QTableWidget.SelectRows)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalHeaderLabels(["位置", "原文", "译文", "核对"])
         self.verticalHeader().hide()
-        self.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         for i, (_, _, label, text) in enumerate(cells):
             for column, value in enumerate((label, text, "", "")):
                 self.setItem(i, column, QTableWidgetItem(value))
 
-    def keyPressEvent(self, event):
-        # Qt 在无选区时仍可能复制 currentIndex。
-        if not event.matches(QKeySequence.Copy):
-            super().keyPressEvent(event)
+    def _selected_text(self):
+        rows = sorted(index.row() for index in self.selectedIndexes() if index.column() == 2)
+        values = [self.item(row, 2).text() for row in rows]
+        if not any(value.strip() for value in values):
+            return ""
+        return values[0] if len(values) == 1 else _tsv([[value] for value in values])
+
+    def _copy_selection(self):
+        if text := self._selected_text():
+            QApplication.clipboard().setText(text)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        copy = menu.addAction("复制选中译文")
+        copy.setShortcut(QKeySequence.Copy)
+        copy.setEnabled(bool(self._selected_text()))
+        copy.triggered.connect(self._copy_selection)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(event.globalPos())
 
 
-class TranslationPreview(BaseDialog):
+class TranslationPreview(QFrame):
+    dismissed = Signal()
+
     @staticmethod
     def dismiss(owner):
         for panel in owner.findChildren(TranslationPreview):
@@ -253,75 +262,74 @@ class TranslationPreview(BaseDialog):
         return False
 
     @classmethod
-    def from_editor(cls, owner, editor, selected=""):
+    def from_editor(cls, owner, editor, selected="", *, compact=False):
         cursor = editor.textCursor()
         source = cursor.selectedText().replace("\u2029", "\n") or selected or editor.toPlainText()
-        panel = cls(owner, text=source)
+        panel = cls(owner, text=source, compact=compact)
         editor.document_model.changed.connect(panel.close)
-        panel.show()
+        return panel
 
-    def __init__(self, owner, *, text="", cells=(), extent=None):
+    def __init__(self, owner, *, text="", cells=(), extent=None, compact=False):
         self.dismiss(owner)
         super().__init__(owner)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle("离线翻译 · 只读预览")
-        self.resize(*T.TRANSLATION_SIZE)
+        self.setObjectName("TranslationPreview")
+        self.setAccessibleName("参考译文")
+        QShortcut(QKeySequence("Escape"), self, self.close)
+        self._body = None
         owner.installEventFilter(self)
         self.cells = cells
         self.extent = extent
         self._settings_dialog = None
         self.task = None
-        self.risks = set()
+        self._stream_key = None
+        self._chunks = []
+        self._refresh = QTimer(self, singleShot=True, interval=30)
+        self._refresh.timeout.connect(self._flush_delta)
+        self.hints = set()
         self.texts = tuple(cell[3] for cell in cells) if cells else (text,)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_4, T.SPACE_4, T.SPACE_4, T.SPACE_4)
-        layout.setSpacing(T.SPACE_3)
-        header = QHBoxLayout()
-        title = QLabel("表格对照" if cells else "文字对照")
+        layout.setContentsMargins(T.SPACE_3, T.SPACE_2, T.SPACE_3, T.SPACE_2)
+        layout.setSpacing(T.SPACE_2)
+        self._header = header = QHBoxLayout()
+        header.setSpacing(T.SPACE_2)
+        title = QLabel("表格对照" if cells else "参考译文")
         title.setProperty("class", "grouptitle")
         header.addWidget(title)
         header.addStretch()
         self.direction = QComboBox()
         self.direction.setAccessibleName("翻译方向")
-        self.direction.addItem("自动判断（中 ↔ 英）")
+        self.direction.addItem("自动判断")
         self.direction.addItem("英 → 中", ("en", "zh"))
         self.direction.addItem("中 → 英", ("zh", "en"))
         header.addWidget(self.direction)
+        self.collapse = QToolButton()
+        self.collapse.setProperty("class", "ghost")
+        self.collapse.setAccessibleName("收起译文")
+        self.collapse.setToolTip("收起译文 (Esc)")
+        self.collapse.clicked.connect(self.close)
+        header.addWidget(self.collapse)
         layout.addLayout(header)
         if cells:
             self.output = _Comparison(cells)
-            layout.addWidget(self.output, 1)
         else:
-            row = QHBoxLayout()
-            for label in ("原文", "译文"):
-                column = QVBoxLayout()
-                column.addWidget(QLabel(label))
-                view = QPlainTextEdit()
-                view.setReadOnly(True)
-                view.setTextInteractionFlags(Qt.NoTextInteraction)
-                view.setContextMenuPolicy(Qt.NoContextMenu)
-                view.setAccessibleName(label)
-                view.setTabChangesFocus(True)
-                column.addWidget(view)
-                row.addLayout(column)
-                if label == "原文":
-                    view.setPlainText(text)
-                else:
-                    self.output = view
-            layout.addLayout(row, 1)
+            self.output = QPlainTextEdit()
+            self.output.setReadOnly(True)
+            self.output.setAccessibleName("译文")
+            self.output.setTabChangesFocus(True)
+        self.output.installEventFilter(self)
+        self.direction.installEventFilter(self)
+        layout.addWidget(self.output, 1)
         self.status = QLabel()
+        self.status.setProperty("class", "muted")
         self.error = QLabel()
         self.error.setProperty("class", "error")
         for label in (self.status, self.error):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
             layout.addWidget(label)
-        note = QLabel("数字一致不代表否定与术语完全正确，请人工核对。")
-        note.setProperty("class", "muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        actions = QHBoxLayout()
-        self.settings = QPushButton("设置 → 文字识别")
+        self._actions = actions = QHBoxLayout()
+        self.settings = QPushButton("打开设置")
         self.settings.clicked.connect(self._settings)
         actions.addWidget(self.settings)
         actions.addStretch()
@@ -329,12 +337,15 @@ class TranslationPreview(BaseDialog):
         self.retry.clicked.connect(self._start)
         self.cancel = QPushButton("取消翻译")
         self.cancel.clicked.connect(self._cancel)
-        self.copy = QPushButton("复制译文（TSV）" if cells else "复制译文")
+        self.copy = QPushButton("复制 TSV" if cells else "复制译文")
         self.copy.setProperty("class", "primary")
         self.copy.clicked.connect(self._copy)
         for button in (self.retry, self.cancel, self.copy):
             actions.addWidget(button)
-        layout.addLayout(actions)
+        if compact:
+            header.insertLayout(header.count() - 1, actions)
+        else:
+            layout.addLayout(actions)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         subscribe_theme(self._theme)
@@ -343,18 +354,85 @@ class TranslationPreview(BaseDialog):
         self.direction.currentIndexChanged.connect(self._start)
         self._start()
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        bounds = self.parentWidget().screen().availableGeometry()
-        self.resize(self.size().boundedTo(bounds.size().shrunkBy(self.windowHandle().frameMargins())))
-        frame = self.frameGeometry()
-        frame.moveCenter(bounds.center())
-        self.move(frame.topLeft())
+    def show_in(self, body):
+        self._body = body
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        body.addWidget(self, 1)
+        self._expand = animation(self, b"maximumWidth")
+        self._place()
+        if body.direction() == QHBoxLayout.TopToBottom:
+            fade_in(self)
+        elif not self.cells:
+            self._expand.setStartValue(0)
+            self._expand.setEndValue(T.TRANSLATION_WIDTH)
+            self._expand.start()
+        self.show()
+
+    def _place(self):
+        owner = self.parentWidget()
+        splitter = self._body.itemAt(0).widget()
+        minimum = (T.TRANSLATION_TABLE_MIN if self.cells else
+                   splitter.minimumSizeHint().width() + self._body.spacing() + T.TRANSLATION_WIDTH)
+        below = owner.width() < minimum
+        self._expand.stop()
+        self._body.setDirection(QHBoxLayout.TopToBottom if below else QHBoxLayout.LeftToRight)
+        if below != (self._actions.parent() is self._header):
+            self._place_actions(below)
+        self.setMaximumWidth(owner.width() if below or self.cells else T.TRANSLATION_WIDTH)
+        if below:
+            # 通常给上方画布留足空间。矮窗先保住一行译文，画布仍受工具条最小间距约束。
+            owner.layout().activate()
+            room = self._body.geometry().height() - T.WORKBENCH_CANVAS_MIN_HEIGHT - self._body.spacing()
+            self.setMaximumHeight(max(self.minimumHeight(), min(T.TRANSLATION_BOTTOM_HEIGHT, room)))
+        else:
+            self.setMaximumHeight(owner.height())
+
+    def _place_actions(self, below):
+        if below:
+            self.layout().removeItem(self._actions)
+            self._header.insertLayout(self._header.count() - 1, self._actions)
+        else:
+            self._header.removeItem(self._actions)
+            self.layout().addLayout(self._actions)
+        if self.cells:
+            # 下置对照表把状态移到标题旁，给表头和正文腾出空间。
+            for label in (self.status, self.error):
+                if below:
+                    self._header.insertWidget(1, label, 1)
+                else:
+                    self.layout().insertWidget(2, label)
+            inset = T.SPACE_1 if below else T.SPACE_2
+            self.layout().setContentsMargins(T.SPACE_3, inset, T.SPACE_3, inset)
+            self.layout().setSpacing(inset)
+            self.setMinimumHeight(T.TRANSLATION_TABLE_MIN_HEIGHT if below else 0)
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Hide and obj is self.parentWidget():
-            self.close()
+        if obj is self.parentWidget():
+            if event.type() == QEvent.Resize and self._body is not None:
+                self._place()
+            elif event.type() == QEvent.Hide:
+                self.close()
+        elif event.type() == QEvent.KeyPress and event.matches(QKeySequence.Copy):
+            # 原生表格会复制当前列，文本框无选区时也可能直接吃掉复制。
+            self._copy_focused()
+            event.accept()
+            return True
         return False
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.Copy):
+            self._copy_focused()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _copy_focused(self):
+        if self.cells and self.output.selectionModel().hasSelection():
+            self.output._copy_selection()
+        elif not self.cells and self.output.textCursor().hasSelection():
+            self.output.copy()
+        elif self.copy.isEnabled():
+            self._copy()
 
     def hideEvent(self, event):
         if self._settings_dialog is not None:
@@ -364,6 +442,7 @@ class TranslationPreview(BaseDialog):
             self._settings_dialog.reject()
         self._cancel()
         super().hideEvent(event)
+        self.dismissed.emit()
 
     @Slot(str)
     def _theme(self, mode):
@@ -371,8 +450,9 @@ class TranslationPreview(BaseDialog):
         icon = tinted_icon("copy", colors["primary_foreground"], icon=QIcon())
         self.copy.setIcon(tinted_icon("copy", colors["muted_foreground"], icon=icon, mode=QIcon.Disabled))
         self.copy.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
-        for index in self.risks:
-            self.output.item(index, 3).setForeground(QColor(colors["error_text"]))
+        self.collapse.setIcon(tinted_icon("x", colors["muted_foreground"], T.ICON_SIZE))
+        for index in self.hints:
+            self.output.item(index, 3).setForeground(QColor(colors["muted_foreground"]))
 
     def _settings(self):
         from settings import SettingsDialog
@@ -409,8 +489,9 @@ class TranslationPreview(BaseDialog):
     def _cancel(self):
         if self.task:
             self.task.cancel.set()
+            self._end_stream()
             self.task = None
-            self._state("已取消翻译")
+            self._state("未完成 · 已取消翻译")
 
     def _state(self, message, error=False):
         self.status.setText(message if not error else "")
@@ -419,17 +500,18 @@ class TranslationPreview(BaseDialog):
         self.error.setVisible(error)
         self.cancel.setVisible(bool(self.task))
         self.retry.setVisible(not self.task and self.settings.isHidden())
-        self.copy.setEnabled(False)
 
     def _start(self):
         self._cancel()
-        for index in self.risks:
+        self.copy.setEnabled(False)
+        for index in self.hints:
             self.output.item(index, 3).setData(Qt.ForegroundRole, None)
-        self.risks.clear()
+        self.hints.clear()
         if self.cells:
             for i in range(len(self.cells)):
                 self.output.item(i, 2).setText("")
                 self.output.item(i, 3).setText("")
+                self.output.item(i, 3).setToolTip("")
         else:
             self.output.clear()
         session = self._session
@@ -445,42 +527,118 @@ class TranslationPreview(BaseDialog):
             self._state(error or "未安装离线翻译扩展包，请在设置中下载或导入本地 ZIP。", bool(error))
             return
         self.task = _Translate(self.texts, self.direction.currentData(), bool(self.cells))
+        self.task.streamed.connect(self._delta)
         self.task.updated.connect(self._update)
         self.task.progress.connect(self._progress)
         self.task.finished.connect(self._finished)
-        self._state("正在准备翻译…")
+        self._state("未完成 · 正在准备翻译…")
         self.task.start()
 
     @Slot(str)
     def _progress(self, message):
         if self.sender() is self.task:
-            self.status.setText(message)
+            self.status.setText("未完成 · " + message)
+
+    @Slot(int, str)
+    def _delta(self, index, chunk):
+        task = self.sender()
+        if task is not self.task:
+            return
+        # 每格首段立即显示，之后只启动一次短计时，持续输出也不会推迟刷新。
+        key = (task, index)
+        if key != self._stream_key:
+            self._end_stream()
+            self._stream_key = key
+            self._chunks.append(chunk)
+            self._flush_delta()
+        else:
+            self._chunks.append(chunk)
+            if not self._refresh.isActive():
+                self._refresh.start()
+
+    def _flush_delta(self):
+        _, index = self._stream_key
+        self._render_result(index, "".join(self._chunks), "未完成", False)
+
+    def _end_stream(self, *, final=False):
+        # 成功时直接使用服务返回的完整译文，取消或断流才需要补出尾段。
+        if self._refresh.isActive():
+            self._refresh.stop()
+            if not final:
+                self._flush_delta()
+        self._stream_key = None
+        self._chunks.clear()
 
     @Slot(int, str, str, bool)
-    def _update(self, index, result, note, risk):
+    def _update(self, index, result, note, hint):
         if self.sender() is not self.task:
             return
+        self._end_stream(final=True)
+        self._render_result(index, result, note, hint)
+
+    def _render_result(self, index, result, note, hint):
         if self.cells:
             self.output.item(index, 2).setText(result)
-            self.output.item(index, 3).setText(note)
-            self.output.scrollToItem(self.output.item(index, 2))
-            if risk:
-                self.risks.add(index)
-                self._theme(QApplication.instance().property("theme_mode"))
+            label = self.output.item(index, 3)
+            label.setText("可对照原文" if hint else note)
+            if hint:
+                self.hints.add(index)
+                label.setToolTip(note)
+                mode = QApplication.instance().property("theme_mode")
+                label.setForeground(QColor(T.THEMES[mode]["muted_foreground"]))
+            if not self.output.selectionModel().hasSelection():
+                self.output.scrollToItem(self.output.item(index, 2))
+            if result.strip():
+                self.copy.setEnabled(True)
         else:
-            scroll = self.output.verticalScrollBar()
-            top, follow = scroll.value(), scroll.value() == scroll.maximum()
-            self.output.setPlainText(result)
-            scroll.setValue(scroll.maximum() if follow else top)
+            self._append_text(result)
+            self.copy.setEnabled(bool(result.strip()))
+
+    def _append_text(self, result):
+        # 与 QTextDocument.toPlainText 使用相同的换行和不换行空格表示。
+        result = result.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+        current = self.output.toPlainText()
+        if result == current:
+            return
+        scroll = self.output.verticalScrollBar()
+        top = scroll.value()
+        selected = self.output.textCursor()
+        anchor, position = selected.anchor(), selected.position()
+        follow = not selected.hasSelection() and top == scroll.maximum()
+
+        # 服务收尾会 strip，先减去前导空白，再仅替换公共前缀之后的尾段。
+        leading = 0 if result[:1].isspace() else len(current) - len(current.lstrip())
+        kept = current[leading:]
+        if not result.startswith(kept):
+            kept = commonprefix((kept, result))
+        cursor = QTextCursor(self.output.document())
+        if leading:
+            cursor.setPosition(leading, QTextCursor.KeepAnchor)
+            cursor.removeSelectedText()
+        # Python 下标按码点计数，Qt 选区按 UTF-16 单元计数，保留原来的拖选方向。
+        end = len(kept.encode("utf-16-le")) // 2
+        cursor.setPosition(end)
+        cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+        cursor.insertText(result[len(kept):])
+        if anchor != position:
+            selected.setPosition(max(0, min(anchor - leading, end)))
+            selected.setPosition(max(0, min(position - leading, end)), QTextCursor.KeepAnchor)
+            self.output.setTextCursor(selected)
+        scroll.setValue(scroll.maximum() if follow else top)
 
     @Slot(str, bool)
     def _finished(self, message, success):
         if self.sender() is not self.task:
             return
+        self._end_stream()
         cancelled = self.task.cancel.is_set()
         self.task = None
-        self._state("已取消翻译" if cancelled else message, not success and not cancelled)
-        self.copy.setEnabled(success and not cancelled and not self.risks)
+        if cancelled:
+            self._state("未完成 · 已取消翻译")
+        elif not success:
+            self._state("未完成 · " + message, error=True)
+        else:
+            self._state(message)
 
     def _copy(self):
         if self.cells:
@@ -490,10 +648,7 @@ class TranslationPreview(BaseDialog):
             grid = [[""] * (right - left) for _ in range(top, bottom)]
             for index, (r, c, _, _) in enumerate(self.cells):
                 grid[r - top][c - left] = self.output.item(index, 2).text()
-            stream = StringIO(newline="")
-            csv.writer(stream, delimiter="\t", lineterminator="\r\n").writerows(grid)
-            text = stream.getvalue()
+            text = _tsv(grid)
         else:
             text = self.output.toPlainText()
         QApplication.clipboard().setText(text)
-        self.status.setText("已复制译文")
