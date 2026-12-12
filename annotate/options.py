@@ -237,10 +237,37 @@ def _font_size_glyph(p, c, r):
         p.drawRect(QRectF(left + (width - stem) / 2, top, stem, height))
 
 
-def _arrow_preview(p, color, r, arrow_type, heads=None):
+def _endpoint_icon(start, head):
+    color = QColor(_theme()["foreground"])
+
+    def draw(p, r):
+        # 画布箭头会按线长限制头部，缩到菜单尺寸后开口消失。这里单独放大端点，杆线止于开口前。
+        p.translate(r.center())
+        if start:
+            p.scale(-1, 1)
+        unit = r.width() / 8
+        span = 3 * unit
+        p.setPen(QPen(color, unit, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        shaft = {"none": span, "open": -1.5 * unit, "filled": 0}
+        p.drawLine(QPointF(-span, 0), QPointF(shaft[head], 0))
+        if head == "none":
+            return
+        path = QPainterPath()
+        path.moveTo(-unit, -span)
+        path.lineTo(span, 0)
+        path.lineTo(-unit, span)
+        if head == "filled":
+            path.closeSubpath()
+            p.setBrush(color)
+        p.drawPath(path)
+
+    return painted_icon(_ICON, draw)
+
+
+def _arrow_preview(p, color, r, arrow_type):
     style = MarkStyle()
     style.color, style.width, style.arrow_size, style.arrow_type = color, 2, 7, arrow_type
-    style.arrow_start, style.arrow_end = heads or arrow_heads(arrow_type)
+    style.arrow_start, style.arrow_end = arrow_heads(arrow_type)
     item = ArrowMarkItem(style)
     item.set_line(QPointF(r.left() + 3, r.center().y()), QPointF(r.right() - 3, r.center().y()))
     item.paint(p, None, None)
@@ -740,9 +767,7 @@ class ToolOptions(QWidget):
         actions = {}
         for label, value in values:
             action = menu.addAction(label)
-            heads = (value, "none") if key == "arrow_start" else ("none", value)
-            self._bind_icon(action, lambda h=heads: painted_icon(
-                _ICON, lambda p, r: _arrow_preview(p, QColor(_theme()["foreground"]), r, "line", h)))
+            self._bind_icon(action, lambda v=value: _endpoint_icon(key == "arrow_start", v))
             action.setCheckable(True)
             action.triggered.connect(lambda _=False, v=value: self._canvas.update_style(key, v))
             actions[value] = action

@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QApplication, QTextEdit, QToolButton
 
@@ -97,8 +97,21 @@ def check_arrow_menu(app, mode):
     for submenu in menus:
         assert [a.text() for a in submenu.actions()] == ["无", "开放", "实心"]
         check_menu(submenu, mode)
-        icons = [a.icon().pixmap(T.ICON_SIZE).toImage() for a in submenu.actions()]
-        assert icons[0] != icons[1] and icons[1] != icons[2] and icons[0] != icons[2]
+        size = QSize(16, 16)
+        plain, opened, filled = [a.icon().pixmap(size, 1.0).toImage() for a in submenu.actions()]
+        assert plain.size() == opened.size() == filled.size() == size
+        assert plain != opened and plain != filled
+        # 忽略抗锯齿微差，检查半透明阈值下的轮廓，以及箭头内部连续两行的开口。
+        difference = sum((opened.pixelColor(x, y).alpha() >= 128) != (filled.pixelColor(x, y).alpha() >= 128)
+                         for y in range(16) for x in range(16))
+        assert difference >= 24, (mode, submenu.title(), difference)
+        # 两翼应同时可见且朝向正确，不能靠删掉整个箭头来扩大差异。
+        wing = 6 if submenu.title() == "起点样式" else 9
+        assert all(opened.pixelColor(wing, y).alpha() >= 128 for y in (4, 11)), submenu.title()
+        for y in (7, 8):
+            for x in range(6, 10):
+                assert opened.pixelColor(x, y).alpha() <= 16, (mode, submenu.title(), x, y)
+                assert filled.pixelColor(x, y).alpha() >= 240, (mode, submenu.title(), x, y)
     window.close()
     flush(app)
 
