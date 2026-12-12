@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import (
-    BaseDialog, PreviewZoom, RecognitionModeBar, show_message, show_toast, standard_window, tinted_icon,
+    BaseDialog, FloatingTools, PreviewZoom, RecognitionModeBar, show_message, show_toast, standard_window, tinted_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -30,7 +30,7 @@ from .pages import FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
 from .amounts import preview_amount
-from .workbench import AMOUNT_ROLE, AmountDelegate, FloatingTools, TablePicker, TableTabs
+from .workbench import AMOUNT_ROLE, AmountDelegate, TablePicker, TableTabs
 from .result_view import ResultTable, ResultView
 
 TOOLS = (
@@ -87,6 +87,11 @@ class _PageState:
     def analyzed(self):
         return self.tokens is not None
 
+    @property
+    def can_edit_regions(self):
+        # 每页只有一份重算队列和恢复快照，收到结果前不能再次改框。
+        return self.analyzed and self.regions is None
+
 
 def _ready(table):
     return table is not None and table.review is not None
@@ -141,6 +146,21 @@ class TableDialog(BaseDialog):
         self._waiting.setWidget(self._wait_label)
         self._stack.addWidget(self._waiting)
         if len(self.pages) > 1:
+            self._page_tools = FloatingTools(self._waiting, bottom=True)
+            self._previous_page = self._tool_button("上一页 (Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
+            self._next_page = self._tool_button("下一页 (Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
+            self._page_input = QLineEdit()
+            self._page_input.setObjectName("TablePageInput")
+            self._page_input.setAlignment(Qt.AlignCenter)
+            self._page_input.setFixedWidth(10 + 8 * len(str(len(self.pages))))
+            self._page_input.setFixedHeight(28)
+            self._previous_page.setFixedSize(28, 28)
+            self._next_page.setFixedSize(28, 28)
+            self._page_input.setAccessibleName("页码")
+            self._page_input.returnPressed.connect(self._jump_to_page)
+            self._page_total = QLabel(f"/ {len(self.pages)}")
+            self._page_total.setObjectName("TablePageTotal")
+            self._page_tools.group(self._previous_page, self._page_input, self._page_total, self._next_page)
             QShortcut(QKeySequence("Ctrl+PgUp"), self, lambda: self.show_page(self._index - 1))
             QShortcut(QKeySequence("Ctrl+PgDown"), self, lambda: self.show_page(self._index + 1))
         if self.pages:
@@ -374,22 +394,6 @@ class TableDialog(BaseDialog):
         self._undo_button = self._label_button("撤销", "undo-2", self._undo, tip="撤销 (Ctrl+Z)")
         self._redo_button = self._label_button("重做", "redo-2", self._redo, tip="重做 (Ctrl+Y)")
         self._source_tools.group(self._undo_button, self._redo_button)
-        if len(self.pages) > 1:
-            self._page_tools = FloatingTools(self._area, bottom=True)
-            self._previous_page = self._tool_button("上一页 (Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
-            self._next_page = self._tool_button("下一页 (Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
-            self._page_input = QLineEdit()
-            self._page_input.setObjectName("TablePageInput")
-            self._page_input.setAlignment(Qt.AlignCenter)
-            self._page_input.setFixedWidth(10 + 8 * len(str(len(self.pages))))
-            self._page_input.setFixedHeight(28)
-            self._previous_page.setFixedSize(28, 28)
-            self._next_page.setFixedSize(28, 28)
-            self._page_input.setAccessibleName("页码")
-            self._page_input.returnPressed.connect(self._jump_to_page)
-            self._page_total = QLabel(f"/ {len(self.pages)}")
-            self._page_total.setObjectName("TablePageTotal")
-            self._page_tools.group(self._previous_page, self._page_input, self._page_total, self._next_page)
         self._source_tools.place()
 
     def _fit_focused_view(self):
@@ -455,6 +459,7 @@ class TableDialog(BaseDialog):
             self._progress.setFixedWidth(100)
             self._progress.setRange(0, len(self.pages))
             row.addWidget(self._progress)
+            self._sync_page_progress()
         self._export = self._label_button("导出", "download", self._export_file)
         self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制当前表到 Excel / WPS，保留合并 (Ctrl+Shift+C)")
         for button in (self._export, self._copy_button):
@@ -536,7 +541,7 @@ class TableDialog(BaseDialog):
         state.stage = STAGES[stage]
         if self.mode == "text" and state is self._state and self.text_pane is None:
             self._wait_label.setText(state.stage)
-        if state is self._state and not _ready(self._current) and not self._regions_mode:
+        if self._table_pane is not None and state is self._state and not _ready(self._current) and not self._regions_mode:
             self._status.setText(self._page_prefix() + state.stage)
 
     def page_request(self, index):
@@ -627,7 +632,7 @@ class TableDialog(BaseDialog):
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
             return
         state.error = message
-        if index == self._index:
+        if self._table_pane is not None and index == self._index:
             self._status.setText(f"{self._page_prefix()}识别失败：{message}")
         self._update_progress()
         if self.mode == "text" and index == self._index and self.text_pane is None:
@@ -652,7 +657,9 @@ class TableDialog(BaseDialog):
         self._copy_button.setEnabled(enabled)
         self._canvas.setEnabled(enabled or self._regions_mode)
         state = self._state
-        self._regions_button.setEnabled(state.analyzed and state.regions is None)
+        self._regions_button.setEnabled(state.can_edit_regions)
+        if isinstance(self._canvas, GridCanvas):
+            self._canvas.set_bounds_editable(enabled and state.can_edit_regions)
         # 框选时切表会重建画布、丢掉没应用的框，先锁住。
         self._tabs.setEnabled(not self._regions_mode)
         current = self._current
@@ -852,12 +859,17 @@ class TableDialog(BaseDialog):
             row = column = 0
         self._focus_cell(row, column)
 
+    def _sync_page_progress(self):
+        finished = sum(state.analyzed or bool(state.error) for state in self._states)
+        self._progress.setValue(finished)
+        self._progress.setToolTip(f"已分析 {finished} / {len(self.pages)} 页")
+        self._progress.setVisible(finished < len(self.pages))
+
     def _update_progress(self):
+        if self._table_pane is None:
+            return
         if len(self.pages) > 1:
-            finished = sum(state.analyzed or bool(state.error) for state in self._states)
-            self._progress.setValue(finished)
-            self._progress.setToolTip(f"已分析 {finished} / {len(self.pages)} 页")
-            self._progress.setVisible(finished < len(self.pages))
+            self._sync_page_progress()
         if not self._regions_mode:
             self._set_enabled(self._review is not None)
 
@@ -879,6 +891,8 @@ class TableDialog(BaseDialog):
         self._apply_regions(regions)
 
     def _resize_table_bounds(self, bounds):
+        if not self._state.can_edit_regions:
+            return
         self._save_position()
         regions = [table.rect for table in self._state.tables]
         regions[self._state.current] = bounds

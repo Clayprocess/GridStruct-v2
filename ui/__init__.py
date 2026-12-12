@@ -4,8 +4,9 @@ from .desktop_check import floating_window_type, show_desktop_check
 from .toast import show_toast
 from .menu import round_corners
 from .delegates import MultilineDelegate
+from .floating_tools import FloatingTools
 from .zoom import PreviewZoom, ZoomBar
 from .recognition_modes import RecognitionModeBar
 
 __all__ = ["BaseDialog", "MessageDialog", "show_message", "ask_confirmation", "standard_window", "topmost_button",
-           "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "set_taskbar_app_id", "tinted_icon", "paint_svg", "painted_icon", "floating_window_type", "show_desktop_check", "show_toast", "round_corners", "MultilineDelegate", "PreviewZoom", "ZoomBar", "RecognitionModeBar"]
+           "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "set_taskbar_app_id", "tinted_icon", "paint_svg", "painted_icon", "floating_window_type", "show_desktop_check", "show_toast", "round_corners", "MultilineDelegate", "FloatingTools", "PreviewZoom", "ZoomBar", "RecognitionModeBar"]

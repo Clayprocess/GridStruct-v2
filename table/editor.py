@@ -52,6 +52,7 @@ class GridCanvas(QWidget):
         self._preview = None
         self._pointer = None
         self._keyboard_line = None
+        self._bounds_editable = True
         self._bounds_drag = None
         self._bounds_preview = None
         self.setMouseTracking(True)
@@ -91,6 +92,13 @@ class GridCanvas(QWidget):
         self._cancel_bounds_drag()
         self.selectionChanged.emit()
         self.update()
+
+    def set_bounds_editable(self, editable):
+        self._bounds_editable = editable
+        if editable:
+            self.update()
+        else:
+            self._cancel_bounds_drag()
 
     def set_tool(self, tool):
         self._cancel_bounds_drag()
@@ -187,7 +195,7 @@ class GridCanvas(QWidget):
                 painter.drawEllipse(point, radius, radius)
 
     def _draw_bounds_handles(self, painter):
-        if self.tool != SELECT:
+        if self.tool != SELECT or not self._bounds_editable:
             return
         box = QRectF(self._bounds_preview if self._bounds_preview is not None else self.bounds)
         box.translate(-self.bounds.x(), -self.bounds.y())
@@ -203,7 +211,7 @@ class GridCanvas(QWidget):
             painter.drawRect(QRectF(point.x() - radius, point.y() - radius, radius * 2, radius * 2))
 
     def _corner_at(self, x, y):
-        if self.tool != SELECT:
+        if self.tool != SELECT or not self._bounds_editable:
             return None
         slop = 7 / self._scale
         for name, px, py in (("lt", 0, 0), ("rt", self.bounds.width(), 0),

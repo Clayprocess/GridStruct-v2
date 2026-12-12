@@ -267,6 +267,50 @@ def check_pages_late_callback_and_view(app):
 
 
 
+def check_text_first_pages_and_callbacks(app):
+    image, records = sample()
+    pages = [ImagePage(image, label=f"第 {n} 页") for n in (1, 2)]
+    dialog = TableDialog(pages, initial_mode="text")
+    dialog.show()
+    flush(app)
+    assert dialog._page_tools.parent() is dialog._waiting
+    dialog.set_stage("loading", 0)
+    assert "加载" in dialog._wait_label.text()
+    dialog.apply_text_results(records, 0, image)
+    assert dialog._page_tools.parent() is dialog.text_pane.preview
+    dialog.apply_analysis(*analyzed(image, records), page=0)
+    dialog._next_page.click()
+    assert dialog._page_input.text() == "2" and dialog.text_pane is None
+    dialog.show_error("坏页", 1)
+    assert "坏页" in dialog._wait_label.text() and dialog._table_pane is None
+    dialog.set_mode("table")
+    assert "坏页" in dialog._status.text() and dialog._progress.value() == 2
+    assert dialog._page_tools.parent() is dialog._area
+    dialog._previous_page.click()
+    assert dialog._page_input.text() == "1" and dialog._review.document.cell(0, 0).text == "Item"
+    close(app, dialog)
+
+
+def check_polygon_alignment(app):
+    for dpr in (1.25, 1.5, 2):
+        image, records = sample()
+        image.setDevicePixelRatio(dpr)
+        polygon = ((140, 150), (300, 151), (300, 180), (140, 179))
+        record = replace(records[0], polygon=polygon,
+                         box=QRect(round(140 / dpr), round(150 / dpr), round(160 / dpr), round(30 / dpr)))
+        dialog = TableDialog([ImagePage(image, (record,))])
+        dialog.set_mode("text")
+        pane = dialog.text_pane
+        assert pane._document.image.isNull()
+        item, = pane._layer.childItems()
+        rect = item.boundingRect()
+        corners = (rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft())
+        for point, (x, y) in zip(corners, polygon):
+            actual = item.mapToScene(point) * dpr
+            assert (actual - QPoint(x, y)).manhattanLength() < .01, (dpr, actual, x, y)
+        close(app, dialog)
+
+
 def check_multiple_tables_and_dpr(app):
     image, records = sample()
     image.setDevicePixelRatio(1.5)
@@ -326,7 +370,8 @@ def main():
         try:
             for check in (check_entry_and_same_window, check_interrupted_edit_and_shortcuts,
                           check_switch_focus_shortcuts_and_arrows, check_grid_region_and_amount_interrupt,
-                          check_pages_late_callback_and_view,
+                          check_pages_late_callback_and_view, check_text_first_pages_and_callbacks,
+                          check_polygon_alignment,
                           check_multiple_tables_and_dpr, check_legacy_and_render):
                 check(app)
                 print("PASS:", check.__name__, flush=True)

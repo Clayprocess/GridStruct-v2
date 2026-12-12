@@ -2,13 +2,14 @@
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QFocusEvent, QTextCursor
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetItem
 from styles import apply_theme
 from table.result_view import ResultTable, ResultView
@@ -121,7 +122,17 @@ def main():
         output = Path(__file__).resolve().parents[1] / '.scratch' / 'result-view'
         output.mkdir(parents=True, exist_ok=True)
         view.grab().save(str(output / f'{mode}.png'))
-        view.close()
+        view.setAttribute(Qt.WA_DeleteOnClose)
+        destroyed = QSignalSpy(view.destroyed)
+        with patch.object(view, "stop_interaction") as stop:
+            app.applicationStateChanged.emit(Qt.ApplicationInactive)
+            stop.assert_called_once()
+            view.close()
+            app.sendPostedEvents(None, QEvent.DeferredDelete)
+            assert destroyed.count() == 1
+            stop.reset_mock()
+            app.applicationStateChanged.emit(Qt.ApplicationInactive)
+            stop.assert_not_called()
     print("PASS: fitted centering, anchor zoom, cell/row/column drag, edge autoscroll, editing spaces, Space-pan, interruption, preview lock")
 
 

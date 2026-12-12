@@ -91,12 +91,13 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 | `annotate/` | 标注画布、工具、样式和浮动工具条 | `AnnotationWindow`、`AnnotationCanvas`、`MarkStyle`、`FloatPanel`、`create_tool`；输出动作调用其他模块的公开接口 |
 | `pin/` | 图片/文字贴图、窗口管理、会话保存恢复 | `show_pin`、`show_text_pin`、`show_pin_from_clipboard`、`restore_pins`、`save_pins`、`shutdown_pins`、`disable_click_through`；图片识别调用 OCR 接口 |
 | `ocr/` | 原始证据和全文文档、本地推理、后台任务、复核对话框与文字层 | `OCREngine`、`OCRResult`、`OCRDocument`、`OCRController`、`OCRResultDialog`、`OCRReviewPane`、`OCRTextEdit`、`LAYOUTS`、`add_text_layer`、`format_text`；不包含表格/公式识别 |
+| `recognition.py` | 组合文字文档和统一工作台 | `OCRResultDialog` 兼容旧调用，仍从 `ocr` 公开导出 |
 | `table/` | 表格网格分析、网格编辑与校对窗口（含识别文档的多页）、表格导出 | `open_table`、`open_document`、`open_text_workbench`、`TableDialog`；文字框来自 `ocr` 的 `OCREngine`/`OCRResult`，网格与文档是纯数据（`table/model.py`） |
 | `export/` | 截图图片保存 | `save_image`；当前支持 PNG/JPG；表格的 xlsx/CSV 导出在 `table/` |
 | `settings/` | 设置窗口、便携 INI 和数据目录 | `SettingsDialog`、`get_settings`、`data_directory` |
 | `tray/` | 托盘入口和 Windows 全局热键 | `create_tray`、`GlobalHotkey` |
 | `styles/` | 设计 tokens 与主题 | `tokens`、`apply_theme`；视觉值只定义在 `styles/tokens.py`，QSS 只写在 `styles/theme.py` |
-| `ui/` | 通用图标、对话框与动效 | `tinted_icon`、`painted_icon`、`paint_svg`、`BaseDialog`、`PreviewZoom`、`ZoomBar`、`RecognitionModeBar`；公开子模块 `ui.motion` 提供共享动效，可直接导入。SVG 优先用 Lucide，允许遵循相同规格的自绘资源（见 `assets/icons/README.md`）与控件效果预览 |
+| `ui/` | 通用图标、对话框与动效 | `tinted_icon`、`painted_icon`、`paint_svg`、`BaseDialog`、`PreviewZoom`、`FloatingTools`、`ZoomBar`、`RecognitionModeBar`；公开子模块 `ui.motion` 提供共享动效，可直接导入。SVG 优先用 Lucide，允许遵循相同规格的自绘资源（见 `assets/icons/README.md`）与控件效果预览 |
 
 UI 使用 PySide6 Qt Widgets，不使用 QML。业务模块通过动态属性选择按钮样式，不直接写 QSS。
 

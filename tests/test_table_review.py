@@ -14,6 +14,7 @@ from PySide6.QtGui import QImage
 
 from ocr import OCRResult
 from table import export
+from table.amounts import preview_amount
 from table.analysis import _shift, tokens_from_results
 from table.dialog import TableDialog, _cell_tip, _TableState
 from table.model import CONFIRMED, CORRECTED, PENDING, CellMerge, GridSpec, Rect, Token
@@ -55,6 +56,31 @@ def test_amount_formatting_preserves_review_until_confirmation():
         review = TableReview((Token("1.234,56", .5, Rect(5, 5, 105, 25)),), grid)
         review.confirm(0, 0) if action == "confirm" else review.edit(0, 0, "1234,56")
         review.edit_many([(0, 0, "1,234.56")])
+        assert not review.pending_cells()
+
+
+def test_formatting_back_to_original_keeps_human_review():
+    grid = GridSpec((0, 40), (0, 120))
+    token = Token("1,234.56", .5, Rect(5, 5, 105, 25))
+    for status in (CORRECTED, CONFIRMED):
+        review = TableReview((token,), grid)
+        if status == CORRECTED:
+            review.edit(0, 0, "1234.56")
+        else:
+            review.edit_many([(0, 0, "1234.56")])
+            assert review.confirm(0, 0)
+        before = review.document
+        assert before.cell(0, 0).status == status
+        preview = preview_amount(before.cell(0, 0).text)
+        assert preview.status == "changed" and preview.after == token.text
+        review.edit_many([(0, 0, preview.after)])
+        assert review.document.cell(0, 0).status == CONFIRMED
+        assert not review.pending_cells()
+        review.undo()
+        assert review.document == before
+        review.redo()
+        review.set_grid(grid.with_line("v", 110))
+        assert review.document.cell(0, 0).status == CONFIRMED
         assert not review.pending_cells()
 
 

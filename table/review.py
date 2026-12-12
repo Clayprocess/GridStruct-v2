@@ -289,12 +289,15 @@ class TableReview:
             cell = document.cell(row, column)
             if text == cell.text:
                 continue
-            status = CORRECTED if text != cell.original_text else PENDING if cell.needs_review else ""
             corrections = ()
             if cell.status == PENDING:
                 # 格式化不确认 OCR 内容；按原区域保留格式值，重新分格也不能漏掉复核。
                 status = PENDING
                 corrections = (CellCorrection(document.grid.cell_rect(row, column), text, PENDING),)
+            elif text != cell.original_text:
+                status = CORRECTED
+            else:
+                status = CONFIRMED if cell.human else ""
             document = document.with_cell(row, column, replace(cell, text=text, status=status, corrections=corrections))
         if document != self.document:
             self._record(self.document)

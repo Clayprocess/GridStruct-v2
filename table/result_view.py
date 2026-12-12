@@ -1,6 +1,6 @@
 """结果表的可缩放画布；保留原生表格编辑、选区与委托。"""
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QGraphicsProxyWidget, QGraphicsScene,
@@ -99,7 +99,8 @@ class ResultView(QGraphicsView):
         self.table.viewport().installEventFilter(self)
         self.table.horizontalHeader().viewport().installEventFilter(self)
         self.table.verticalHeader().viewport().installEventFilter(self)
-        QApplication.instance().applicationStateChanged.connect(self._application_state)
+        connection = QApplication.instance().applicationStateChanged.connect(self._application_state)
+        self.destroyed.connect(lambda: QObject.disconnect(connection))
         self.table.horizontalHeader().sectionResized.connect(self.refresh_geometry)
         self.table.verticalHeader().sectionResized.connect(self.refresh_geometry)
         self._geometry_timer = QTimer(self)
@@ -191,6 +192,7 @@ class ResultView(QGraphicsView):
         self._scroll_timer.stop()
         self.viewport().unsetCursor()
 
+    @Slot(Qt.ApplicationState)
     def _application_state(self, state):
         if state != Qt.ApplicationActive:
             self.stop_interaction()

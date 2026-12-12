@@ -1,17 +1,16 @@
 """共享识别工作台内的文字校对面板；每页保留编辑器与原生撤销历史。"""
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Slot
-from PySide6.QtGui import QKeySequence, QPainter, QPixmap, QShortcut, QTransform
+from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
     QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 from styles import tokens as T
-from ui import PreviewZoom, paint_svg, show_toast, tinted_icon
+from ui import FloatingTools, PreviewZoom, paint_svg, show_toast, tinted_icon
 from .editor import OCRTextEdit
 from .layer import add_text_layer
 from .layout import LAYOUTS
-from .model import OCRDocument
 
 
 class _ImagePreview(QGraphicsView):
@@ -90,7 +89,6 @@ class _CopySpaceButton(QToolButton):
 class OCRReviewPane(QWidget):
     def __init__(self, document, pixmap, parent=None):
         super().__init__(parent)
-        from table import FloatingTools
         self.setObjectName("OCRReview")
         self._document, self._pixmap = document, pixmap
         self._mode = QApplication.instance().property("theme_mode") or "light"
@@ -163,7 +161,7 @@ class OCRReviewPane(QWidget):
         scene.setSceneRect(0, 0, 0, 0)
         if pixmap is not None:
             scene.addPixmap(pixmap).setTransformationMode(Qt.SmoothTransformation)
-            self._layer = add_text_layer(scene, self._document, self._mode)
+            self._layer = add_text_layer(scene, self._document, self._mode, dpr=pixmap.devicePixelRatio())
             size = pixmap.deviceIndependentSize()
             scene.setSceneRect(0, 0, size.width(), size.height())
         self._preview.setVisible(pixmap is not None)
@@ -254,13 +252,3 @@ class OCRReviewPane(QWidget):
             text = text.replace(" ", "").replace("\u3000", "")
         QApplication.clipboard().setText(text)
         show_toast("已复制全文")
-
-
-def OCRResultDialog(results, parent=None, pixmap=None):
-    """兼容旧调用点；返回唯一公共窗口，由调用者照常 show。"""
-    from table import open_text_workbench
-    image = pixmap.toImage() if pixmap is not None else None
-    document = results if isinstance(results, OCRDocument) else OCRDocument(results, image)
-    if pixmap is None and not document.image.isNull():
-        pixmap = QPixmap.fromImage(document.image)
-    return open_text_workbench(document, pixmap, parent=parent)
