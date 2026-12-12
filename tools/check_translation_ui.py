@@ -17,7 +17,9 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QKeySequence, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange,
+)
 
 from table import TableDialog, export
 from table.pages import ImagePage
@@ -72,16 +74,20 @@ class Stream:
         self.calls = []
         self.chunks = ("译", "文")
         self.advance = Event()
+        self.sent = Event()
         self.finish = Event()
         self.result = "译文"
 
     def translate(self, text, source, target, cancel, *, on_delta, on_stage):
         self.calls.append((text, source, target, cancel))
+        self.sent.clear()
         on_stage("translating")
         on_delta(self.chunks[0])
         while not self.advance.wait(.01) and not cancel.is_set():
             continue
-        on_delta(self.chunks[1])
+        for chunk in self.chunks[1:]:
+            on_delta(chunk)
+        self.sent.set()
         while not self.finish.wait(.01) and not cancel.is_set():
             continue
         if cancel.is_set():
@@ -186,6 +192,72 @@ def check_text():
         interrupt()
         assert stop.is_set() and not panel.isVisible()
     close(app, dialog)
+
+
+def check_burst():
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    client.chunks = ("首",) + ("段",) * 100 + ("末",)
+    full = "".join(client.chunks)
+    for action in ("停顿", "取消", "断流", "完成"):
+        client.result = "host-error" if action == "断流" else full
+        panel = preview(pane, pane._translate)
+        output = panel.output
+        wait(app, lambda: output.toPlainText() == "首", "首段未立即显示")
+        select(output, 1)
+        changes = []
+        output.textChanged.connect(lambda: changes.append(output.toPlainText()))
+        client.advance.set()
+        assert client.sent.wait(3)
+        # 只派发已经排队的跨线程信号，不让定时器提前替取消或结束刷出末段。
+        QCoreApplication.sendPostedEvents(panel, QEvent.MetaCall)
+        assert not changes, (action, len(changes))
+        if action == "停顿":
+            wait(app, lambda: output.toPlainText() == full, "停顿后丢失末段")
+            panel.cancel.click()
+        elif action == "取消":
+            panel.cancel.click()
+        else:
+            client.finish.set()
+            wait(app, lambda: panel.task is None, "突发增量后未收尾")
+            client.finish.clear()
+        assert changes == [full] and output.textCursor().selectedText() == "首"
+        copied(panel, full)
+        if action == "取消":
+            client.advance.clear()
+            panel.retry.click()
+            # 已取消任务的迟到输出不能覆盖新的首段。
+            wait(app, lambda: output.toPlainText() == "首", "新任务未显示首段")
+            QTest.qWait(100)
+            assert output.toPlainText() == "首"
+        panel.close()
+    client.chunks = ("译", "文")
+    client.result = "译文"
+    close(app, dialog)
+    dialog = ready_dialog(app)
+    table = dialog._table
+    table.item(0, 0).setText("First cell")
+    table.item(0, 1).setText("Second cell")
+    table.clearSelection()
+    table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 1), True)
+
+    def first_then_pause(text, *args, **kwargs):
+        if text == "First cell":
+            kwargs["on_delta"]("第")
+            kwargs["on_delta"]("一")
+            return "第一格"
+        return client.translate(text, *args, **kwargs)
+
+    with patch.object(tr.TranslationClient, "translate", side_effect=first_then_pause):
+        panel = preview(dialog, dialog._translate)
+        wait(app, lambda: panel.output.item(1, 2).text() == "译", "第二格未独立刷新")
+        client.advance.set()
+        wait(app, lambda: panel.output.item(1, 2).text() == "译文", "第二格丢失尾段")
+        panel.cancel.click()
+        copied(panel, "第一格\t译文\r\n")
+    close(app, dialog)
+    print("PASS 突发增量合并，停顿、取消、断流和完成不丢末段，重试与换格隔离")
 
 
 def check_stream_selection():
@@ -888,12 +960,12 @@ def check_small_windows():
         dialog = ready_dialog(app, 2)
         page = dialog.pages[0]
         tokens, tables = analyzed(page.image, page.results)
-        dialog.apply_analysis(tokens, tables * 2)
+        dialog.apply_analysis(tokens, tables * 17)
         dialog.resize(860, 450)
         flush(app)
 
-        def unobstructed():
-            assert dialog.width() == 860 and dialog.height() == 450
+        def unobstructed(height):
+            assert dialog.width() == 860 and dialog.height() == height
             for top, bottom, zoom in ((dialog._source_tools, dialog._page_tools, dialog._zoom._bar),
                                       (dialog._review_tools, dialog._table_picker, dialog._result_view._bar)):
                 assert top.isVisible() and bottom.isVisible() and zoom.isVisible()
@@ -902,28 +974,45 @@ def check_small_windows():
                 for widget in (top, bottom, zoom):
                     assert widget.parentWidget().rect().contains(widget.geometry()), widget.geometry()
 
-        unobstructed()
-        dialog._table.item(0, 0).setText("Item name")
+        assert dialog._tabs.count() == 17
+        unobstructed(450)
+        # 混合行高，让不同平台的字体度量下都需要滚动，末行保留单行。
+        for i, value in enumerate(("Item name\nDescription", "Bank name", "Postal\nAddress", "Account type")):
+            dialog._table.item(*divmod(i, 2)).setText(value)
         dialog._table.clearSelection()
+        client.finish.set()
         panel = preview(dialog, dialog._translate)
-        wait(app, panel.copy.isEnabled, "矮表格窗未生成译文")
+        client.advance.set()
+        wait(app, lambda: panel.task is None, "矮表格窗未完成四格翻译")
+        client.finish.clear()
         QTest.qWait(T.MOTION_BASE + 30)
-        unobstructed()
-        assert panel.y() > dialog._splitter.geometry().bottom()
-        assert panel.output.viewport().height() >= panel.output.rowHeight(0)
-        clickable(panel.copy)
-        assert dialog.grab().save(str(OUTPUT / f"{mode}-table-short.png"))
-        short_height = panel.height()
-        dialog.resize(860, 600)
-        flush(app)
-        assert panel.height() > short_height
-        dialog.resize(860, 450)
-        flush(app)
-        unobstructed()
-        assert panel.y() > dialog._splitter.geometry().bottom()
+        table = panel.output
+        assert table.rowCount() == 4 and all(table.item(i, 2).text() == "译文" for i in range(4))
+        assert table.verticalScrollMode() == QAbstractItemView.ScrollPerPixel
+        for height in (450, 400, 600, 450):
+            if height == 600:
+                dialog.resize(1280, height)
+                flush(app)
+                assert panel.x() > dialog._splitter.geometry().right()
+            dialog.resize(860, height)
+            flush(app)
+            unobstructed(height)
+            assert panel.y() > dialog._splitter.geometry().bottom()
+            assert table.horizontalHeader().isVisible()
+            assert table.viewport().height() >= table.rowHeight(3) > 0
+            clickable(panel.copy)
+            if height <= 450:
+                scroll = table.verticalScrollBar()
+                assert scroll.maximum() > 0
+                scroll.setValue(0)
+                assert table.rowAt(0) == 0
+                scroll.setValue(scroll.maximum())
+                flush(app)
+                assert table.viewport().rect().contains(table.visualItemRect(table.item(3, 2)))
+                assert dialog.grab().save(str(OUTPUT / f"{mode}-table-short-{height}.png"))
         panel.close()
         flush(app)
-        unobstructed()
+        unobstructed(450)
         for row in range(dialog._table.rowCount()):
             for column in range(dialog._table.columnCount()):
                 dialog._table.item(row, column).setText("")
@@ -964,6 +1053,7 @@ def main():
             check_table(base)
             check_text()
             check_manual_direction()
+            check_burst()
             check_stream_selection()
             check_small_windows()
             check_capture()

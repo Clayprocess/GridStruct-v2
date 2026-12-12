@@ -220,7 +220,7 @@ class TableDialog(BaseDialog):
 
         self._splitter = QSplitter(Qt.Horizontal)
         self._splitter.setChildrenCollapsible(False)
-        self._splitter.setMinimumHeight(T.WORKBENCH_CANVAS_MIN_HEIGHT)
+        self._splitter.setMinimumHeight(T.TABLE_CANVAS_MIN_HEIGHT)
         self._splitter.addWidget(self._area)
         self._splitter.addWidget(self._result_view)
         self._area.setMinimumWidth(T.WORKBENCH_SOURCE_MIN)

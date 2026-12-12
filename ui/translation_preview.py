@@ -8,8 +8,8 @@ from threading import Event
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu, QPlainTextEdit,
-    QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
+    QPlainTextEdit, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
 )
 
 from styles import tokens as T
@@ -168,6 +168,7 @@ class _Warmup(TranslationTask):
 
 
 class _Translate(TranslationTask):
+    streamed = Signal(int, str)
     updated = Signal(int, str, str, bool)
 
     def __init__(self, texts, direction, table):
@@ -201,16 +202,8 @@ class _Translate(TranslationTask):
         from translation import detect_direction
         direction = self.direction or detect_direction(text)
         stages = {"verifying": "正在校验扩展包…", "loading": "正在加载模型…", "translating": "正在翻译…"}
-        preview = ""
-
-        def delta(chunk):
-            # 两个增量可能紧接着到达后长时间停顿，不能依赖下一次回调补发尾段。
-            nonlocal preview
-            preview += chunk
-            self.updated.emit(index, preview, "未完成", False)
-
         return self.client.translate(
-            text, *direction, self.cancel, on_delta=delta,
+            text, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
             on_stage=lambda stage: self.progress.emit(prefix + stages[stage]))
 
 
@@ -225,6 +218,7 @@ class _Comparison(QTableWidget):
         super().__init__(len(cells), 4)
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionBehavior(QTableWidget.SelectRows)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalHeaderLabels(["位置", "原文", "译文", "核对"])
         self.verticalHeader().hide()
         header = self.horizontalHeader()
@@ -288,12 +282,17 @@ class TranslationPreview(QFrame):
         self.extent = extent
         self._settings_dialog = None
         self.task = None
+        self._stream_key = None
+        self._chunks = []
+        self._refresh = QTimer(self, singleShot=True, interval=30)
+        self._refresh.timeout.connect(self._flush_delta)
         self.hints = set()
         self.texts = tuple(cell[3] for cell in cells) if cells else (text,)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.SPACE_3, T.SPACE_2, T.SPACE_3, T.SPACE_2)
         layout.setSpacing(T.SPACE_2)
         self._header = header = QHBoxLayout()
+        header.setSpacing(T.SPACE_2)
         title = QLabel("表格对照" if cells else "参考译文")
         title.setProperty("class", "grouptitle")
         header.addWidget(title)
@@ -377,21 +376,35 @@ class TranslationPreview(QFrame):
         below = owner.width() < minimum
         self._expand.stop()
         self._body.setDirection(QHBoxLayout.TopToBottom if below else QHBoxLayout.LeftToRight)
-        # 上方分栏有最小高度，下方译文只能分到剩余空间。操作并入标题行，避免挤掉译文。
-        if below and self._actions.parent() is not self._header:
-            self.layout().removeItem(self._actions)
-            self._header.insertLayout(self._header.count() - 1, self._actions)
-        elif not below and self._actions.parent() is self._header:
-            self._header.removeItem(self._actions)
-            self.layout().addLayout(self._actions)
+        if below != (self._actions.parent() is self._header):
+            self._place_actions(below)
         self.setMaximumWidth(owner.width() if below or self.cells else T.TRANSLATION_WIDTH)
         if below:
-            # 有自动换行的状态栏会使 Qt 高度提示超过剩余空间，需显式限制面板上限。
+            # 通常给上方画布留足空间。矮窗先保住一行译文，画布仍受工具条最小间距约束。
             owner.layout().activate()
-            room = self._body.geometry().height() - splitter.minimumHeight() - self._body.spacing()
-            self.setMaximumHeight(max(0, min(T.TRANSLATION_BOTTOM_HEIGHT, room)))
+            room = self._body.geometry().height() - T.WORKBENCH_CANVAS_MIN_HEIGHT - self._body.spacing()
+            self.setMaximumHeight(max(self.minimumHeight(), min(T.TRANSLATION_BOTTOM_HEIGHT, room)))
         else:
             self.setMaximumHeight(owner.height())
+
+    def _place_actions(self, below):
+        if below:
+            self.layout().removeItem(self._actions)
+            self._header.insertLayout(self._header.count() - 1, self._actions)
+        else:
+            self._header.removeItem(self._actions)
+            self.layout().addLayout(self._actions)
+        if self.cells:
+            # 下置对照表把状态移到标题旁，给表头和正文腾出空间。
+            for label in (self.status, self.error):
+                if below:
+                    self._header.insertWidget(1, label, 1)
+                else:
+                    self.layout().insertWidget(2, label)
+            inset = T.SPACE_1 if below else T.SPACE_2
+            self.layout().setContentsMargins(T.SPACE_3, inset, T.SPACE_3, inset)
+            self.layout().setSpacing(inset)
+            self.setMinimumHeight(T.TRANSLATION_TABLE_MIN_HEIGHT if below else 0)
 
     def eventFilter(self, obj, event):
         if obj is self.parentWidget():
@@ -476,6 +489,7 @@ class TranslationPreview(QFrame):
     def _cancel(self):
         if self.task:
             self.task.cancel.set()
+            self._end_stream()
             self.task = None
             self._state("未完成 · 已取消翻译")
 
@@ -513,6 +527,7 @@ class TranslationPreview(QFrame):
             self._state(error or "未安装离线翻译扩展包，请在设置中下载或导入本地 ZIP。", bool(error))
             return
         self.task = _Translate(self.texts, self.direction.currentData(), bool(self.cells))
+        self.task.streamed.connect(self._delta)
         self.task.updated.connect(self._update)
         self.task.progress.connect(self._progress)
         self.task.finished.connect(self._finished)
@@ -524,10 +539,44 @@ class TranslationPreview(QFrame):
         if self.sender() is self.task:
             self.status.setText("未完成 · " + message)
 
+    @Slot(int, str)
+    def _delta(self, index, chunk):
+        task = self.sender()
+        if task is not self.task:
+            return
+        # 每格首段立即显示，之后只启动一次短计时，持续输出也不会推迟刷新。
+        key = (task, index)
+        if key != self._stream_key:
+            self._end_stream()
+            self._stream_key = key
+            self._chunks.append(chunk)
+            self._flush_delta()
+        else:
+            self._chunks.append(chunk)
+            if not self._refresh.isActive():
+                self._refresh.start()
+
+    def _flush_delta(self):
+        _, index = self._stream_key
+        self._render_result(index, "".join(self._chunks), "未完成", False)
+
+    def _end_stream(self, *, final=False):
+        # 成功时直接使用服务返回的完整译文，取消或断流才需要补出尾段。
+        if self._refresh.isActive():
+            self._refresh.stop()
+            if not final:
+                self._flush_delta()
+        self._stream_key = None
+        self._chunks.clear()
+
     @Slot(int, str, str, bool)
     def _update(self, index, result, note, hint):
         if self.sender() is not self.task:
             return
+        self._end_stream(final=True)
+        self._render_result(index, result, note, hint)
+
+    def _render_result(self, index, result, note, hint):
         if self.cells:
             self.output.item(index, 2).setText(result)
             label = self.output.item(index, 3)
@@ -581,6 +630,7 @@ class TranslationPreview(QFrame):
     def _finished(self, message, success):
         if self.sender() is not self.task:
             return
+        self._end_stream()
         cancelled = self.task.cancel.is_set()
         self.task = None
         if cancelled:
