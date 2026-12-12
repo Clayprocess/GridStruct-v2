@@ -39,7 +39,7 @@ def main():
     dialog = TableDialog(image)
     review = TableReview((), grid)
     review.document = document
-    suggestion = Suggestion(Candidate(grid, STRUCTURE, 1.0), (), 1.0, "")
+    suggestion = Suggestion(Candidate(grid, STRUCTURE, 1.0), (), "")
     dialog._state.tables = [_TableState(review=review, suggestion=suggestion, cell=(0, 0))]
     dialog._show_table()
 

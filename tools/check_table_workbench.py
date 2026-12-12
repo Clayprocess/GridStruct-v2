@@ -30,7 +30,7 @@ def sample():
                          Rect(c * 120 + 8, r * 40 + 8, c * 120 + 110, r * 40 + 32))
                    for r, row in enumerate(data) for c, value in enumerate(row))
     return TableResult(QRect(40, 60, 360, 120), tokens,
-                       Suggestion(Candidate(grid, 'structure', 1), (), 1, '合成样本'))
+                       Suggestion(Candidate(grid, 'structure', 1), (), '合成样本'))
 
 
 def make_dialog():
@@ -111,7 +111,7 @@ def check(mode):
     old_result = sample()
     shifted = tuple(replace(t, box=Rect(t.box.left + 5, t.box.top + 5, t.box.right + 5, t.box.bottom + 5)) for t in old_result.tokens)
     new_grid = GridSpec((0, 45, 85, 130), (0, 125, 245, 370))
-    new_result = TableResult(new_bounds, shifted, Suggestion(Candidate(new_grid, 'structure', 1), (), 1, '重分析'))
+    new_result = TableResult(new_bounds, shifted, Suggestion(Candidate(new_grid, 'structure', 1), (), '重分析'))
     dialog.apply_analysis(shifted, (new_result,))
     assert dialog._review.document.cell(1, 2).text == changed.cell(1, 2).text
     assert dialog._review.origin == (new_bounds.x(), new_bounds.y())
@@ -242,7 +242,7 @@ def check_region_history():
         assert dialog._state.regions == [bounds]
         grid = GridSpec((0, 40, 80, 130), columns)
         tokens = tuple(t for t in sample().tokens if t.box.center_x < columns[-1])
-        result = TableResult(bounds, tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+        result = TableResult(bounds, tokens, Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
         dialog.apply_analysis(sample().tokens, (result,))
         after = dialog._review.document
         assert after.cell(1, 1).text == '120'
@@ -300,7 +300,7 @@ def check_region_pair():
             assert dialog._canvas.bounds == first.rect and dialog._table.item(1, 2).text() == '甲'
         else:
             grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 370))
-            result = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+            result = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
             dialog.apply_analysis(first.tokens, (result, result))
             assert dialog._state.tables[0].rect is not dialog._state.tables[1].rect
         assert [t.review.document.cell(1, 2).text for t in dialog._state.tables] == ['甲', '乙']
@@ -341,7 +341,7 @@ def check_scheme_history():
     first = sample()
     bounds = first.rect.adjusted(0, 0, 10, 0)
     grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 370))
-    updated = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+    updated = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
     dialog._resize_table_bounds(bounds)
     dialog.apply_analysis(first.tokens, (updated,))
     assert combo.currentText() == '按表格结构' and dialog._canvas.grid == grid
@@ -353,7 +353,7 @@ def check_scheme_history():
     assert '重分析' in dialog._status.text()
 
     manual = Candidate(GridSpec((0, 120), (0, 360)), 'manual', 0)
-    fallback = Suggestion(manual, (first.suggestion.selected,), 0, '低置信度')
+    fallback = Suggestion(manual, (first.suggestion.selected,), '低置信度')
     dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback),))
     assert combo.count() == 2 and combo.currentText() == '仅外框'
     combo.setCurrentIndex(combo.findText('按表格结构'))
@@ -378,7 +378,7 @@ def check_second_table():
     dialog._resize_table_bounds(bounds)
     assert dialog._state.current == 1
     grid = GridSpec((0, 40, 80, 130), (0, 120, 240, 370))
-    updated = replace(second, rect=bounds, suggestion=Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+    updated = replace(second, rect=bounds, suggestion=Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
     dialog.apply_analysis((), (updated,))
     assert dialog._state.current == 1 and dialog._review.document.cell(1, 2).text == '人工修订'
     dialog._undo()

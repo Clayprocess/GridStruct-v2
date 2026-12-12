@@ -67,7 +67,7 @@ def analyzed(image, records):
     local = tuple(Token(t.text, t.score, Rect(t.box.left - 120, t.box.top - 130,
                                              t.box.right - 120, t.box.bottom - 130)) for t in tokens)
     table = TableResult(QRect(120, 130, 400, 160), local,
-                        Suggestion(Candidate(grid, "structure", 1), (), 1, "合成验收"))
+                        Suggestion(Candidate(grid, "structure", 1), (), "合成验收"))
     return tokens, (table,)
 
 

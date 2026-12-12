@@ -112,7 +112,7 @@ def check_offline():
 def check_pan(app, image):
     grid = GridSpec((0, 200), (0, 300))
     result = TableResult(QRect(200, 300, 300, 200), (),
-                         Suggestion(Candidate(grid, "structure", 1), (), 1, "回归"))
+                         Suggestion(Candidate(grid, "structure", 1), (), "回归"))
     for action in ("page", "regions", "analysis"):
         dialog = TableDialog([ImagePage(image), ImagePage(image)])
         dialog.show()

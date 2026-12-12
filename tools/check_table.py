@@ -336,7 +336,7 @@ def check_reanalysis_races(app):
     def result(rect, text):
         grid = GridSpec((0, 40), (0, 100))
         token = Token(text, .99, Rect(5, 5, 60, 30))
-        return TableResult(rect, (token,), Suggestion(Candidate(grid, "structure", 1), (), 1, "probe"))
+        return TableResult(rect, (token,), Suggestion(Candidate(grid, "structure", 1), (), "probe"))
 
     image = QImage(400, 200, QImage.Format_RGB32)
     image.fill(QColor(T.LIGHT["background"]))
@@ -425,7 +425,7 @@ def check_selection_after_grid_change(app):
     image.fill(QColor(T.LIGHT['background']))
     dialog = TableDialog(image)
     grid = GridSpec((0, 50, 100), (0, 50, 100))
-    dialog.apply_analysis((), (TableResult(None, (), Suggestion(Candidate(grid, 'structure', 1.0), (), 1.0, 'probe')),))
+    dialog.apply_analysis((), (TableResult(None, (), Suggestion(Candidate(grid, 'structure', 1.0), (), 'probe')),))
     canvas = dialog._canvas
     canvas.select_cell(1, 1)
     dialog._scheme_chosen(1)
@@ -554,7 +554,7 @@ def check_review_navigation(app):
               Token("丙", .5, Rect(5, 45, 25, 65)), Token("丁", .5, Rect(65, 45, 85, 65)))
     dialog = TableDialog(image)
     dialog.show()
-    dialog.apply_analysis(tokens, (TableResult(None, tokens, Suggestion(Candidate(grid, "structure", 1), (), 1, "校对导航")),))
+    dialog.apply_analysis(tokens, (TableResult(None, tokens, Suggestion(Candidate(grid, "structure", 1), (), "校对导航")),))
     app.processEvents()
     table = dialog._table
     assert (table.currentRow(), table.currentColumn()) == (0, 0)

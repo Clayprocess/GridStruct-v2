@@ -64,7 +64,7 @@ def create_preview():
     painter.end()
     grid = GridSpec(rows, columns)
     result = TableResult(QRect(60, 230, 880, 520), tuple(tokens),
-                         Suggestion(Candidate(grid, 'structure', 1), (), 1, '合成办公用品样本'))
+                         Suggestion(Candidate(grid, 'structure', 1), (), '合成办公用品样本'))
     dialog = TableDialog([ImagePage(image), ImagePage(image)])
     for index in range(2):
         dialog.apply_analysis(result.tokens, (result,), page=index)

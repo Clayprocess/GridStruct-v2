@@ -29,7 +29,7 @@ def result(rect, text):
     from table.model import GridSpec, Rect, Token
     grid = GridSpec((0, 40), (0, 100))
     token = Token(text, .99, Rect(5, 5, 60, 30))
-    return TableResult(rect, (token,), Suggestion(Candidate(grid, "structure", 1), (), 1, "probe"))
+    return TableResult(rect, (token,), Suggestion(Candidate(grid, "structure", 1), (), "probe"))
 
 
 def blank():
