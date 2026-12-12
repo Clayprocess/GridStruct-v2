@@ -17,12 +17,11 @@ from PySide6.QtWidgets import (
     QPushButton, QToolButton, QLineEdit, QComboBox, QCheckBox,
     QSlider, QTabWidget, QListWidget, QGroupBox, QLabel, QSystemTrayIcon,
 )
-from PySide6.QtCore import Qt, QSharedMemory, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QSharedMemory, QTimer
 
 from styles import apply_theme
 from styles import tokens as T
-from ui import app_icon, tinted_icon, show_desktop_check, show_message
+from ui import app_icon, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
 from ui.motion import enable_menu_effects
 from tray import create_tray, GlobalHotkey, HOTKEY_DEFAULTS, parse_hotkey
 from annotate import confirm_discard_all
@@ -36,37 +35,41 @@ APP_NAME = "GridStruct-V2"
 _SINGLE_INSTANCE_KEY = "PixShot_SingleInstance_v1"
 
 
-def _ensure_single_instance() -> QSharedMemory | None:
-    """单实例：抢到共享内存返回对象，抢不到返回 None（调用方退出）。"""
-    mem = QSharedMemory(_SINGLE_INSTANCE_KEY)
+def _ensure_single_instance(key: str = _SINGLE_INSTANCE_KEY) -> QSharedMemory | None:
+    """持锁对象必须存活到托盘退出；只有锁被占用才返回 None。"""
+    mem = QSharedMemory(key)
     if mem.create(1):
         return mem
-    print("[GridStruct-V2] 已有实例在运行，退出。")
-    return None
+    if mem.error() == QSharedMemory.SharedMemoryError.AlreadyExists:
+        return None
+    raise OSError(mem.errorString())
 
 
 def main() -> int:
     desktop_check = "--desktop-check" in sys.argv
+    set_taskbar_app_id()
     app = QApplication(sys.argv)
     app.setProperty("desktop_check", desktop_check)
     app.setApplicationName(APP_NAME)
+
+    try:
+        mem = _ensure_single_instance()
+    except OSError as exc:
+        show_message(None, "无法检查应用是否已启动", str(exc))
+        return 1
+    if mem is None:
+        print("[GridStruct-V2] 已有实例在运行，退出。")
+        return 0
+
     app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)  # 常驻托盘：无窗口时不退出
     ScreenManager.instance()
-
-    mem = _ensure_single_instance()
-    if mem is None:
-        return 0
-    # mem 必须活到进程结束，故意不释放
-
     try:
         config = get_settings()
     except OSError as exc:
         show_message(None, "无法读取便携配置", f"{exc}\n请将应用放在有写入权限的目录。")
         return 1
     mode = apply_theme(app, config.value("theme", "system"))
-    # 窗口、任务栏按钮和托盘的图标跟主题换色：浅色主题黑点，深色主题白点。
-    app.setWindowIcon(app_icon(mode))
     enable_menu_effects(app)
     print(f"[GridStruct-V2] 启动，主题：{mode}")
 
@@ -83,9 +86,6 @@ def main() -> int:
 
     def _open_settings():
         SettingsDialog(apply_hotkeys=_apply_hotkeys).exec()
-        mode = app.property("theme_mode")
-        app.setWindowIcon(app_icon(mode))
-        tray_icon.setIcon(app_icon(mode))
 
     def _exit():
         # 贴图标注、长截图结果标注不盖住任务栏，托盘可点：先按 Esc 的规则确认未保存的标注。
