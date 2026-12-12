@@ -16,11 +16,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt, QTimer
-from PySide6.QtGui import QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QColor, QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange,
+    QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange, QToolButton,
 )
 
 from table import TableDialog, export
@@ -328,6 +328,86 @@ def check_manual_direction():
     client.finish.clear()
     client.result = "译文"
     close(app, dialog)
+
+
+def check_combo_selection(combo, mode):
+    combo.showPopup()
+    view = combo.view()
+    view.setCurrentIndex(view.model().index(1, 0))
+    flush(app)
+    # Qt 代理可能沿用本体的强反色，即便列表调色板已经正确。检查实际行底。
+    image = view.viewport().grab().toImage()
+    y = round(view.visualRect(view.currentIndex()).center().y() * image.devicePixelRatio())
+    expected = QColor(T.GEMINI[mode]["selected"])
+    assert sum(image.pixelColor(x, y) == expected for x in range(image.width())) > image.width() // 3
+    combo.hidePopup()
+
+
+def check_capture_heights():
+    from ocr import OCRDocument, OCRResult
+    window, _ = capture.open_window(app, capture.sample())
+    bar = window._toolbar
+    lines = [OCRResult(QRect(12, 10 * i, 480, 9), "Invoice amount " * 6, .95) for i in range(18)]
+    document = OCRDocument(lines, window._render())
+    assert window._ocr.adopt_document(document, window._render())
+    panel = preview(window, bar._translate)
+    streaming(panel)
+    assert panel.copy.text() == "复制已有译文"
+    for mode in ("dark", "light"):
+        apply_theme(app, mode)
+        for combo in (bar._ocr_layout, panel.direction):
+            check_combo_selection(combo, mode)
+    window.select_tool("rect")
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
+        for bounds in (QRect(0, 0, 1024, 800), QRect(-640, 0, 640, 480), QRect(0, 0, 800, 360),
+                       QRect(0, 0, 640, 360), QRect(-480, -854, 480, 854), QRect(-600, 0, 600, 960),
+                       QRect(0, 0, 640, 320), QRect(0, 0, 800, 850)):
+            screen.return_value.availableGeometry.return_value = bounds
+            bar.set_manual_position(bounds.topLeft())
+            bar.set_position_near(window.geometry())
+            flush(app)
+            assert bounds.contains(bar.geometry()), (bounds, bar.geometry())
+            for button in (bar._buttons["confirm"], bar._buttons["cancel"], bar._copy_full,
+                           bar._collapse, panel.copy, panel.collapse):
+                rect = QRect(button.mapToGlobal(QPoint()), button.size())
+                assert button.isVisible() and button.isEnabled() and bounds.contains(rect), (button.text(), rect)
+                assert bar.childAt(bar.mapFromGlobal(rect.center())) == button, (button.text(), rect)
+            assert panel.output.isVisible() and panel.output.height() >= bar._translation_minimum(panel)
+            if bounds.width() == 1024:
+                assert (bar.ocr_editor.height(), panel.output.height()) == (154, 126)
+            if bounds.width() == 640:
+                assert bar._more.isVisible()
+                assert all(action.isVisible() for action in bar._overflow.values())
+                assert bar._buttons["ocr"].isVisible() and bar._buttons["confirm"].isVisible()
+            if bar._swap_text.isVisible():
+                bar._swap_text.click()
+                assert bounds.contains(bar.geometry()), (bounds, bar.geometry())
+                assert bar.ocr_editor.isVisible() and bar.ocr_editor.height() >= bar._ocr_minimum
+                assert not panel.output.isVisible() and panel.copy.isVisible()
+                copied(panel, "译文")
+                bar._swap_text.click()
+                assert panel.output.isVisible() and panel.output.textCursor().selectedText() == "译"
+            else:
+                assert bar.ocr_editor.isVisible() and bar.ocr_editor.height() >= bar._ocr_minimum
+        window.select_tool("text")
+        flush(app)
+        for tip in ("文字背景", "文字描边"):
+            button = next(b for b in bar._options.findChildren(QToolButton) if b.toolTip() == tip)
+            if not button.isChecked():
+                button.click()
+            flush(app)
+            assert bounds.contains(bar.geometry()), (tip, bar.geometry())
+        for width in (796, 600, 480, 1024):
+            bounds = QRect(-width, 0, width, 850)
+            screen.return_value.availableGeometry.return_value = bounds
+            bar.set_position_near(window.geometry())
+            flush(app)
+            assert bounds.contains(bar.geometry()), (bounds, bar.geometry())
+            for button in bar._options.findChildren(QToolButton):
+                if button.isVisible():
+                    assert bounds.contains(QRect(button.mapToGlobal(QPoint()), button.size()))
+    window.close()
+    flush(app)
 
 
 def check_capture():
@@ -1078,6 +1158,7 @@ def main():
             run_case(check_burst)
             run_case(check_stream_selection)
             run_case(check_small_windows)
+            run_case(check_capture_heights)
             run_case(check_capture)
         finally:
             client.advance.set()

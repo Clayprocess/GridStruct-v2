@@ -1,0 +1,160 @@
+"""实绘贴图、托盘和文字菜单，检查主题切换、动作图标和中性选中底。"""
+
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import QApplication, QTextEdit, QToolButton
+
+from check_pin_interactions import sample
+from pin.window import PinWindow, PinTextWindow
+from styles import apply_theme, tokens as T
+from tray import create_tray
+from ui import install_theme_updates
+from ui.icons import _SymbolEngine
+
+
+def check_menu(menu, mode):
+    menu.popup(QPoint())
+    actions = [a for a in menu.actions() if not a.isSeparator()]
+    assert actions
+    for action in actions:
+        if not action.text().removesuffix("%").isdigit():
+            assert not action.icon().isNull(), action.text()
+    current = next(a for a in actions if a.isEnabled() and not a.isChecked())
+    menu.setActiveAction(current)
+    QApplication.processEvents()
+    image = menu.grab().toImage()
+    assert menu.testAttribute(Qt.WA_TranslucentBackground)
+    assert image.pixelColor(0, 0).alpha() < 128
+    for action in actions:
+        row = menu.actionGeometry(action)
+        assert row.height() >= 30, (action.text(), row)
+        if action == current or action.isChecked():
+            role = "selected" if action.isChecked() else "hover"
+            color = QColor(T.GEMINI[mode][role])
+            y = row.center().y()
+            assert sum(image.pixelColor(x, y) == color for x in range(row.left(), row.right())) > row.width() // 3
+    menu.close()
+
+
+def check_external_hud(app, tray):
+    for width, height in ((110, 38), (48, 32)):
+        source = QPixmap(width, height)
+        source.fill(QColor(T.PAPER_BACKGROUND))
+        pin = PinWindow(source)
+        pin.show()
+        pin.set_click_through(True)
+        hud = pin._hud
+        bounds = app.primaryScreen().availableGeometry()
+        for corner in (bounds.topLeft(), bounds.bottomRight() - pin.rect().bottomRight()):
+            pin.move(corner)
+            app.processEvents()
+            assert hud.isVisible() and hud.isWindow() and hud.windowFlags() & Qt.WindowTransparentForInput
+            assert bounds.contains(hud.frameGeometry()) and not pin.frameGeometry().intersects(hud.frameGeometry())
+            assert "托盘 → 恢复所有贴图鼠标操作" in hud.text()
+            assert hud.height() >= hud.heightForWidth(hud.width())
+            assert hud.grab().toImage().pixelColor(6, hud.height() // 2).alpha() > 128
+            assert hud.contentsRect().width() >= hud.fontMetrics().horizontalAdvance(hud.text().splitlines()[-1])
+            assert pin.grab(QRect(pin._origin, source.size())).toImage().pixelColor(0, 0) == QColor(T.PAPER_BACKGROUND)
+        pin.hide()
+        assert not hud.isVisible()
+        pin._allow_close = True
+        pin.close()
+
+
+    # 没有图外空间的整屏贴图由托盘指引，不向桌面实际发送通知。
+    full = QPixmap(bounds.size())
+    full.fill(QColor(T.PAPER_BACKGROUND))
+    pin = PinWindow(full)
+    pin.move_content_to(bounds.topLeft())
+    pin.show()
+    with patch.object(tray, "showMessage") as notify:
+        pin.set_click_through(True)
+        assert not pin._hud.isVisible()
+        notify.assert_called_once()
+        assert "恢复所有贴图鼠标操作" in notify.call_args.args[1]
+    pin._allow_close = True
+    pin.close()
+
+
+def check_arrow_menu(app, mode):
+    from check_ocr_capture_card import open_window, sample as screenshot, flush
+    window, _ = open_window(app, screenshot(), mode=mode)
+    window.select_tool("arrow")
+    flush(app)
+    options = window._toolbar._options
+    menu = next(b.menu() for b in options.findChildren(QToolButton) if b.toolTip() == "更多选项")
+    menus = [a.menu() for a in menu.actions() if a.menu()]
+    assert len(menus) == 2
+    for submenu in menus:
+        assert [a.text() for a in submenu.actions()] == ["无", "开放", "实心"]
+        check_menu(submenu, mode)
+        size = QSize(16, 16)
+        plain, opened, filled = [a.icon().pixmap(size, 1.0).toImage() for a in submenu.actions()]
+        assert plain.size() == opened.size() == filled.size() == size
+        assert plain != opened and plain != filled
+        # 忽略抗锯齿微差，检查半透明阈值下的轮廓，以及箭头内部连续两行的开口。
+        difference = sum((opened.pixelColor(x, y).alpha() >= 128) != (filled.pixelColor(x, y).alpha() >= 128)
+                         for y in range(16) for x in range(16))
+        assert difference >= 24, (mode, submenu.title(), difference)
+        # 两翼应同时可见且朝向正确，不能靠删掉整个箭头来扩大差异。
+        wing = 6 if submenu.title() == "起点样式" else 9
+        assert all(opened.pixelColor(wing, y).alpha() >= 128 for y in (4, 11)), submenu.title()
+        for y in (7, 8):
+            for x in range(6, 10):
+                assert opened.pixelColor(x, y).alpha() <= 16, (mode, submenu.title(), x, y)
+                assert filled.pixelColor(x, y).alpha() >= 240, (mode, submenu.title(), x, y)
+    window.close()
+    flush(app)
+
+
+def main():
+    app = QApplication([])
+    install_theme_updates(app)
+    apply_theme(app, "light")
+    tray = create_tray(app, dict.fromkeys(
+        ("screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
+        lambda: None))
+    check_external_hud(app, tray)
+    tray.set_hotkey("screenshot", "Ctrl+1")
+    editor = QTextEdit("GridStruct")
+    editor.selectAll()
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        requests = set()
+        draw = _SymbolEngine._pixmap
+
+        def record(engine, pixels, state, on, scale):
+            requests.add((pixels.width() / scale, pixels.height() / scale))
+            return draw(engine, pixels, state, on, scale)
+
+        with patch.object(_SymbolEngine, "_pixmap", record):
+            check_menu(tray.contextMenu(), mode)
+        assert requests == {(T.ICON_SIZE, T.ICON_SIZE)}, requests
+        check_arrow_menu(app, mode)
+        assert tray.contextMenu().actions()[0].text().endswith("Ctrl+1")
+        check_menu(editor.createStandardContextMenu(), mode)
+        for window in (PinWindow(sample()), PinTextWindow("GridStruct")):
+            window.show()
+            app.processEvents()
+            menu = window._build_menu()
+            check_menu(menu, mode)
+            opacity, = [a.menu() for a in menu.actions() if a.menu()]
+            check_menu(opacity, mode)
+            window._allow_close = True
+            window.close()
+    app.aboutToQuit.emit()
+    print("PASS 图片与文字贴图、透明度、托盘与编辑菜单明暗渲染、圆角、图标和中性高亮")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
+        main()

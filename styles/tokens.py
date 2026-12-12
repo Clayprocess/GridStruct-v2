@@ -94,7 +94,11 @@ WORKBENCH_SCHEME_WIDTH = 128
 WORKBENCH_SCHEME_COMPACT = 48
 TRANSLATION_WIDTH = 340
 TRANSLATION_TABLE_MIN = WORKBENCH_SOURCE_MIN + WORKBENCH_RESULT_MIN + 440
-TRANSLATION_CAPTURE_HEIGHT = 184
+OCR_CARD_WIDTH = 620
+OCR_BODY_MAX = 280
+OCR_SOURCE_SHARE = 0.55
+OCR_SOURCE_LINES = 3
+OCR_TARGET_LINES = 2
 TRANSLATION_BOTTOM_HEIGHT = 240
 WORKBENCH_IMAGE_MIN = 200
 # 上方工具条和底部缩放、表签之间保留可读的内容区。
@@ -126,9 +130,27 @@ FONT_XL = 20
 ICON_SIZE = 16
 CARET_SIZE = 12
 
-# 截图主工具条：实测 16 px 图标在办公屏上偏小，放大一档；按钮内边距随之加 1。
+# 桌面浮层。窄屏先折叠低频操作，较长的调色板换行。
 TOOLBAR_ICON_SIZE = 18
-TOOLBAR_BUTTON_PADDING = 7
+OVERLAY_COMPACT_WIDTH = 740
+OVERLAY_DENSE_HEIGHT = 360
+OVERLAY_HEIGHT = 44
+OVERLAY_GAP = 6
+OVERLAY_PAD = 6
+OVERLAY_SPACING = 2
+OVERLAY_RADIUS = 14
+OPTION_RADIUS = 12
+TOOL_RADIUS = 9
+TOOL_CARET_WIDTH = 18
+TOOL_SEPARATOR_HEIGHT = 18
+TOOL_SEPARATOR_MARGIN = 5
+SWATCH_SIZE = 28
+SWATCH_FACE = 16
+MENU_PADDING = 5
+MENU_INSET = 12
+MENU_ROW_PADDING = 6
+MENU_TRAILING = 24
+HAIRLINE = 1
 
 # 动效时长（ms）：小控件的状态切换用 FAST，滑块、面板这类位移用 BASE。超过 200ms 就会显得拖沓。
 MOTION_FAST = 120
@@ -136,9 +158,10 @@ MOTION_BASE = 180
 
 THEMES = {"light": LIGHT, "dark": DARK}
 
-# Qt Quick 共用的 Gemini 表面与排版。半透明色按 Qt 的 AARRGGBB 顺序。
+# Widgets 和 Qt Quick 共用的 Gemini 表面与排版。半透明色按 Qt 的 AARRGGBB 顺序。
 GEMINI = {
     "light": {
+        "edge": "#DCDCE0", "secondarySheet": "#F5F5F7",
         "dot": "#14000000", "sheet": "#FFFFFF", "copy": "#296BDD", "copyHover": "#215FCD",
         "workbenchFocus": "#626262",
         "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
@@ -148,6 +171,7 @@ GEMINI = {
         "comboBorder": "#00000000", "error": LIGHT["error_text"],
     },
     "dark": {
+        "edge": "#393A40", "secondarySheet": "#1F2023",
         "dot": "#12FFFFFF", "sheet": "#191A1D", "copy": "#4468E0", "copyHover": "#385CCB",
         "workbenchFocus": "#B7B7B7",
         "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
@@ -174,7 +198,7 @@ CAPTURE_GUIDE = (255, 255, 255, 140)
 CAPTURE_TIP = (9, 9, 11, 230)
 CAPTURE_BACKGROUND = (0, 0, 0)
 LONGSHOT_FRAME = "#22c55e"
-# 截图选区、标注窗口和图片贴图共用原贴图活动态蓝色；只画界面外框，不进入源像素。
+# 截图选区、标注窗口共用蓝色；只画界面外框，不进入源像素。
 IMAGE_EDGE_COLOR = "#3b82f6"
 # 选区控制点保留原蓝色和白圈；边短于 120 时不放边中点手柄，免得挤在一起。
 CAPTURE_ACCENT = "#3388ff"
@@ -186,17 +210,22 @@ CAPTURE_HANDLE_SIZE = 13
 CAPTURE_EDGE_HANDLE_MIN = 120
 PIXEL_GRID = (0, 0, 0, 60)
 # 工具条卡片投影：由外向内逐层叠加的 alpha（同贴图做法），整体下移 2px；一层实心偏移影在卡片底边会出一道硬边。
-FLOAT_PANEL_SHADOW_ALPHAS = (3, 5, 8, 12)
+FLOAT_PANEL_SHADOW_ALPHAS = {"light": (3, 5, 8, 12), "dark": (6, 12, 20, 34)}
+SHADOW_OFFSET = 2
+PIN_ACTIVE_WIDTH = 2
 # 贴图阴影：由外向内逐层叠加的 alpha，层数即阴影宽度（px）。
 PIN_SHADOW_ALPHAS = (3, 5, 8, 11, 15, 20)
-# 贴图状态色（同 PixPin）：操作中蓝、锁定橙、鼠标穿透绿，其余时间是普通黑影。
-PIN_STATE_COLORS = {"active": IMAGE_EDGE_COLOR, "locked": "#f97316", "click_through": "#22c55e"}
+# 贴图状态只改变外缘，阴影始终中性。
+PIN_STATE_COLORS = {
+    "inactive": "#ACADB3", "hover": "#83858E", "active": "#686A75",
+    "locked": "#f97316", "click_through": "#22c55e",
+}
 # 贴图缩放/不透明度提示停留时长。
 PIN_HUD_MS = 1200
 # 同 PixPin 默认：Ctrl+滚轮每格 5%；鼠标穿透时不透明度最高 50%。
 PIN_OPACITY_STEP = 0.05
 PIN_CLICK_THROUGH_OPACITY = 0.5
-# 表格网格叠在任意截图上，明暗主题共用贴图“操作中”的蓝色，只调透明度分层。
+# 表格网格叠在任意截图上，明暗主题共用中性灰，只调透明度分层。
 TABLE_GRID = "#666970"
 TABLE_GRID_ALPHA = {"line": 190, "active": 255, "selection": 48, "merge": 26, "frame": 255}
 TABLE_HANDLE = "#ffffff"

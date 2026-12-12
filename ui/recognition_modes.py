@@ -16,8 +16,8 @@ class _ModePill(SelectionPill):
         theme = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(QPen(QColor(theme[self._border_key]), 1))
-            fill = "secondary_hover" if QApplication.instance().property("theme_mode") == "dark" else self._fill_key
+            painter.setPen(QPen(QColor(theme["table_border"]), 1))
+            fill = "secondary_hover" if QApplication.instance().property("theme_mode") == "dark" else "table_card"
             painter.setBrush(QColor(theme[fill]))
             rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
             painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
@@ -40,7 +40,7 @@ class RecognitionModeBar(QWidget):
         layout = QHBoxLayout(self._capsule)
         layout.setContentsMargins(3, 3, 3, 3)
         layout.setSpacing(2)
-        self._pill = _ModePill(self._capsule, "table_card", "table_border")
+        self._pill = _ModePill(self._capsule)
         for mode, label, icon in (("text", "文字", "mode-text"), ("table", "表格", "table")):
             button = QToolButton(self._capsule)
             button.setObjectName("RecognitionModeSegment")

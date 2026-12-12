@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import painted_icon, round_corners, subscribe_theme, tinted_icon
+from ui import menu_icon, painted_icon, round_corners, subscribe_theme, tinted_icon
 from ui.motion import SelectionPill, fade_in
 from .items import ArrowMarkItem, LineMarkItem, MarkStyle, SerialMarkItem, arrow_heads
 
@@ -31,7 +31,7 @@ _PREVIEW = QSize(36, 16)
 
 
 # 色块按钮的图标铺满整个按钮，选中环也画在图标里。
-_SWATCH_BOX = QSize(20, 20)
+_SWATCH_BOX = QSize(T.SWATCH_SIZE, T.SWATCH_SIZE)
 
 
 def _ringed(draw):
@@ -42,7 +42,8 @@ def _ringed(draw):
         draw(p, r)
         p.setPen(QPen(QColor(_theme()["ring"]), 1.5))
         p.setBrush(Qt.NoBrush)
-        p.drawEllipse(r.center(), 9.25, 9.25)
+        radius = T.SWATCH_SIZE / 2 - T.OVERLAY_SPACING
+        p.drawEllipse(r.center(), radius, radius)
 
     return painted_icon(_SWATCH_BOX, ring, icon, QIcon.Normal, QIcon.On)
 
@@ -57,15 +58,14 @@ def _swatch_icon(color, current=False):
         if current:
             p.drawRoundedRect(r.adjusted(2.5, 2.5, -2.5, -2.5), T.RADIUS_SM, T.RADIUS_SM)
         else:
-            p.drawEllipse(r.center(), 6, 6)
+            p.drawEllipse(r.center(), T.SWATCH_FACE / 2, T.SWATCH_FACE / 2)
     return _ringed(draw)
 
 
-def _dot_icon(diameter):
+def _width_icon(width):
     def draw(p, r):
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(_theme()["foreground"]))
-        p.drawEllipse(r.center(), diameter / 2, diameter / 2)
+        p.setPen(QPen(QColor(_theme()["foreground"]), width, Qt.SolidLine, Qt.FlatCap))
+        p.drawLine(QPointF(T.SPACE_2, r.center().y()), QPointF(r.right() - T.SPACE_2, r.center().y()))
     return _ringed(draw)
 
 
@@ -237,6 +237,33 @@ def _font_size_glyph(p, c, r):
         p.drawRect(QRectF(left + (width - stem) / 2, top, stem, height))
 
 
+def _endpoint_icon(start, head):
+    color = QColor(_theme()["foreground"])
+
+    def draw(p, r):
+        # 画布箭头会按线长限制头部，缩到菜单尺寸后开口消失。这里单独放大端点，杆线止于开口前。
+        p.translate(r.center())
+        if start:
+            p.scale(-1, 1)
+        unit = r.width() / 8
+        span = 3 * unit
+        p.setPen(QPen(color, unit, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        shaft = {"none": span, "open": -1.5 * unit, "filled": 0}
+        p.drawLine(QPointF(-span, 0), QPointF(shaft[head], 0))
+        if head == "none":
+            return
+        path = QPainterPath()
+        path.moveTo(-unit, -span)
+        path.lineTo(span, 0)
+        path.lineTo(-unit, span)
+        if head == "filled":
+            path.closeSubpath()
+            p.setBrush(color)
+        p.drawPath(path)
+
+    return painted_icon(_ICON, draw)
+
+
 def _arrow_preview(p, color, r, arrow_type):
     style = MarkStyle()
     style.color, style.width, style.arrow_size, style.arrow_type = color, 2, 7, arrow_type
@@ -300,9 +327,17 @@ class ToolOptions(QWidget):
         super().__init__(parent)
         self.setObjectName("ToolOptions")
         self._canvas = canvas
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(8, 6, 8, 6)
-        self._layout.setSpacing(4)
+        frame = QHBoxLayout(self)
+        frame.setContentsMargins(T.SPACE_2, T.OVERLAY_PAD, T.SPACE_2, T.OVERLAY_PAD)
+        frame.setSpacing(T.SPACE_1)
+        self._palette = QHBoxLayout()
+        self._controls = QHBoxLayout()
+        self._leading = QHBoxLayout()
+        self._layout = QHBoxLayout()
+        frame.addLayout(self._palette)
+        frame.addLayout(self._controls)
+        self._controls.addLayout(self._leading)
+        self._controls.addLayout(self._layout)
         self._bindings = []
         self._icons = []
         self._tool_id = ""
@@ -326,11 +361,27 @@ class ToolOptions(QWidget):
         else:
             self._sync(tool_id)
 
+    def fit_width(self, available):
+        # 背景、描边会动态增加色块。每次按当前控件重新量宽，不重建正在输入的控件。
+        frame = self.layout()
+        frame.setDirection(QHBoxLayout.LeftToRight)
+        self._controls.setDirection(QHBoxLayout.LeftToRight)
+        if self._palette.count():
+            first = self._leading if self._leading.count() else self._layout
+            separator = first.itemAt(0).widget()
+            separator.show()
+            if frame.sizeHint().width() > available:
+                separator.hide()
+                frame.setDirection(QHBoxLayout.TopToBottom)
+        if frame.sizeHint().width() > available:
+            self._controls.setDirection(QHBoxLayout.TopToBottom)
+
     def set_tool(self, tool_id):
-        while self._layout.count():
-            item = self._layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+        for layout in (self._palette, self._leading, self._layout):
+            while layout.count():
+                item = layout.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
         self._bindings.clear()
         self._icons.clear()
         self._tool_id = tool_id
@@ -338,11 +389,13 @@ class ToolOptions(QWidget):
         if not tool_id:
             return
         more = []
+        split = 0
         if tool_id not in ("mosaic", "eraser"):
             self._colors("color")
         if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight"):
             self._separator()
             self._width()
+            split = self._layout.count()
         if tool_id in ("rect", "ellipse"):
             self._separator()
             if self._canvas.tool_id == tool_id:
@@ -379,6 +432,7 @@ class ToolOptions(QWidget):
             for key, tip, icon_name in (("text_bold", "加粗", "bold"), ("text_italic", "斜体", "italic"),
                                         ("text_underline", "下划线", "underline")):
                 self._flag(key, tip, _symbol(icon_name))
+            split = self._layout.count()
             self._segment("text_alignment", [("左对齐", "left", _symbol("text-align-start")),
                                              ("居中", "center", _symbol("text-align-center")),
                                              ("右对齐", "right", _symbol("text-align-end"))])
@@ -397,6 +451,7 @@ class ToolOptions(QWidget):
             self._segment("mosaic_shape", [("画笔涂抹", "brush", _symbol("brush")),
                                            ("矩形框选", "rect", _symbol("square-dashed"))])
             self._separator()
+            split = self._layout.count()
             self._segment("mosaic_mode", [("像素化", "pixel", _symbol("checkerboard")),
                                           ("模糊", "blur", _blur_icon())])
             self._spin("mosaic_strength", 2, 40, "马赛克强度", _strength_glyph)
@@ -413,6 +468,8 @@ class ToolOptions(QWidget):
         more.append(("wheel_enabled", "滚轮调节大小"))
         self._layout.addStretch()
         self._more(more)
+        for _ in range(split):
+            self._leading.addItem(self._layout.takeAt(0))
         self._sync(tool_id)
         self.adjustSize()
         fade_in(self)
@@ -434,18 +491,20 @@ class ToolOptions(QWidget):
     def _separator(self):
         sep = QFrame()
         sep.setObjectName("OptionSeparator")
+        sep.setFixedHeight(T.TOOL_SEPARATOR_HEIGHT)
         self._layout.addWidget(sep)
 
     def _row(self):
         row = QWidget()
+        row.setObjectName("OptionRow")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
-        self._layout.addWidget(row)
+        layout.setSpacing(T.OVERLAY_SPACING)
         return row
 
     def _colors(self, key):
         row = self._row()
+        self._palette.addWidget(row, 0, Qt.AlignLeft)
         current = self._color_button(key, row)
         current.setToolTip("当前颜色，点击自定义")
         group = QButtonGroup(row)
@@ -488,15 +547,16 @@ class ToolOptions(QWidget):
 
     def _width(self):
         row = self._row()
+        self._layout.addWidget(row)
         group = QButtonGroup(row)
         presets = {}
-        for (value, name), diameter in zip(_WIDTH_PRESETS, (4, 7, 11)):
+        for value, name in _WIDTH_PRESETS:
             button = QToolButton()
             button.setObjectName("Swatch")
             button.setCheckable(True)
             button.setToolTip(f"{name}（{value}）")
             button.setIconSize(_SWATCH_BOX)
-            self._bind_icon(button, lambda d=diameter: _dot_icon(d))
+            self._bind_icon(button, lambda v=value: _width_icon(v))
             button.clicked.connect(lambda _=False, v=value: self._canvas.update_style("width", v))
             group.addButton(button)
             presets[value] = button
@@ -504,7 +564,7 @@ class ToolOptions(QWidget):
         self._spin("width", 1, 30, "粗细")
 
         def refresh(value):
-            # 非预设值时三个圆点都不选中，数字框显示真实值。
+            # 非预设值时三个预设都不选中，数字框显示真实值。
             group.setExclusive(False)
             for preset, button in presets.items():
                 button.setChecked(preset == value)
@@ -532,9 +592,9 @@ class ToolOptions(QWidget):
         frame.setObjectName("SegmentGroup")
         row = QHBoxLayout(frame)
         row.setContentsMargins(1, 1, 1, 1)
-        row.setSpacing(2)
+        row.setSpacing(T.OVERLAY_SPACING)
         self._layout.addWidget(frame)
-        return frame, QButtonGroup(frame), SelectionPill(frame, "background", "border")
+        return frame, QButtonGroup(frame), SelectionPill(frame)
 
     def _segment_button(self, frame, group, pill, tip, icon):
         button = QToolButton()
@@ -579,7 +639,7 @@ class ToolOptions(QWidget):
         panel.setObjectName("PickerPanel")
         column = QVBoxLayout(panel)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(2)
+        column.setSpacing(T.OVERLAY_SPACING)
         group = QButtonGroup(panel)
         items = {}
 
@@ -619,13 +679,18 @@ class ToolOptions(QWidget):
 
     def _font(self):
         font = QFontComboBox()
+        font.lineEdit().setFrame(False)
         font.setMaximumWidth(120)
         font.setToolTip("字体")
         font.currentFontChanged.connect(lambda value: self._canvas.update_style("font_family", value.family()))
         font.activated.connect(self._canvas.restore_focus)
         self._layout.addWidget(font)
-        self._bind("font_family", font,
-                   lambda value: font.setCurrentFont(QFont(value, self._canvas.style.font_size)))
+
+        def refresh(value):
+            font.setCurrentFont(QFont(value, self._canvas.style.font_size))
+            font.lineEdit().setCursorPosition(0)
+
+        self._bind("font_family", font, refresh)
 
     def _flag(self, key, tip, icon):
         button = QToolButton()
@@ -678,11 +743,19 @@ class ToolOptions(QWidget):
         button.setObjectName("MoreOptions")
         menu = round_corners(QMenu(button))
         menu.aboutToHide.connect(lambda: QTimer.singleShot(0, self._canvas, self._canvas.restore_focus))
+        menu.setObjectName("ActionChecks")
+        symbols = {"arrow_start": "chevron-left", "arrow_end": "chevron-right",
+                   "serial_auto_renumber": "list-ordered", "serial_global": "circle-number",
+                   "wheel_enabled": "mouse"}
         for key, title, *choices in entries:
+            icon = symbols[key]
             if choices:
-                self._menu_choice(menu.addMenu(title), key, choices[0])
+                submenu = menu.addMenu(title)
+                self._bind_icon(submenu.menuAction(), lambda name=icon: menu_icon(name))
+                self._menu_choice(submenu, key, choices[0])
                 continue
             action = menu.addAction(title)
+            self._bind_icon(action, lambda name=icon: menu_icon(name))
             action.setCheckable(True)
             action.toggled.connect(lambda value, k=key: self._canvas.update_style(k, value))
             self._bind(key, action, action.setChecked)
@@ -690,9 +763,11 @@ class ToolOptions(QWidget):
         self._layout.addWidget(button)
 
     def _menu_choice(self, menu, key, values):
+        menu.setObjectName("ActionChecks")
         actions = {}
         for label, value in values:
             action = menu.addAction(label)
+            self._bind_icon(action, lambda v=value: _endpoint_icon(key == "arrow_start", v))
             action.setCheckable(True)
             action.triggered.connect(lambda _=False, v=value: self._canvas.update_style(key, v))
             actions[value] = action

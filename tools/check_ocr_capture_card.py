@@ -130,7 +130,7 @@ def check_direct_copy(app):
     assert "已复制全文" not in window._toolbar._ocr_status.text()
     assert app.clipboard().text() == copied
     settings.remove("ocr/direct_copy")
-    window._toolbar._ocr_feedback.findChildren(QPushButton)[0].click()
+    window._toolbar._open_workbench.click()
     assert not window.isVisible()
     dialog = controller._dialogs[-1]
     flush(app)
@@ -151,10 +151,12 @@ def check_card(app):
     assert "定位" in panel._ocr_hint.text()
     assert "Ctrl+C 仅复制选区" in panel._ocr_hint.text()
     assert [b.text() for b in panel._ocr_feedback.findChildren(QPushButton)] == [
-        "打开识别工作台并结束截图", "复制全文并结束"]
+        "复制全文", "工作台"]
+    assert "结束截图" in panel._copy_full.toolTip() and "结束截图" in panel._open_workbench.toolTip()
     # 卡片在主条下方，整条不压住选区。
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() > panel._button_row.mapTo(panel, QPoint()).y()
     assert panel.geometry().top() > window.geometry().bottom()
+    assert panel._row_rect(panel._ocr_feedback).top() - panel._row_rect(panel._button_row).bottom() - 1 == 6
     # 点截图上的字（文字层定位）→ 全文光标跳过去；全文里挪光标 → 截图上那行高亮。
     amount = document.results[1].item_id
     document.focus((document.results[2].item_id,))
@@ -193,6 +195,15 @@ def check_card(app):
         assert asked.call_args.kwargs["destructive"] is True
         assert document.draft.endswith("ok")
 
+    panel._collapse.click()
+    flush(app)
+    assert not panel._ocr_feedback.isVisible()
+    with patch.object(window._ocr, "start") as start_ocr:
+        panel._buttons["ocr"].click()
+        flush(app)
+        assert panel._ocr_feedback.isVisible() and panel.ocr_document is document
+        assert editor.toPlainText() == document.draft and not start_ocr.called
+
     # 改过字时 Esc 要确认，提示里说清楚丢的是文字；取消就留在截图里。
     with patch("annotate.window._confirm_exit", return_value=False) as confirm:
         QTest.keyClick(editor, Qt.Key_Escape)
@@ -217,7 +228,7 @@ def check_card(app):
     # 复制改过的全文并结束截图，不发图片输出。
     finished = []
     window.finished.connect(finished.append)
-    panel._ocr_feedback.findChildren(QPushButton)[1].click()
+    panel._copy_full.click()
     assert QApplication.clipboard().text() == document.draft and not finished
     flush(app)
 
@@ -298,8 +309,13 @@ def check_tall_card(app):
     before = panel._button_row.mapToGlobal(QPoint())
     short_height = panel.ocr_editor.height()
     assert screen.contains(panel.geometry()), (screen, panel.geometry())
-    panel._choose_ocr_layout(panel._ocr_layout.findData("lines"))
-    flush(app)
+    # 标题与操作合为一行后，默认离屏桌面已能放下十行。固定可用区以稳定触发压缩。
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
+        limit = QRect(screen.left(), before.y() - 260, screen.width(), 560)
+        screen_at.return_value.availableGeometry.return_value = limit
+        panel._choose_ocr_layout(panel._ocr_layout.findData("lines"))
+        flush(app)
+        assert limit.contains(panel.geometry())
     assert document.layout == "lines" and panel.ocr_editor.height() > short_height
     assert panel._button_row.mapToGlobal(QPoint()) == before
     assert screen.contains(panel.geometry()), (screen, panel.geometry())
@@ -307,8 +323,9 @@ def check_tall_card(app):
 
     # 复位时选区下方只够压缩后的卡片，上方能放下完整卡片和箭头选项。
     selection = QRect(100, 550, 560, 100)
-    panel.set_position_near(selection)
     with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
+        screen_at.return_value.availableGeometry.return_value = limit
+        panel.set_position_near(selection)
         compressed = panel.height() - panel._options.height() - panel._root_layout.spacing()
         missing = panel._ocr_preferred_height - panel.ocr_editor.height()
         taller = QRect(0, 0, 800, selection.bottom() + 8 + compressed + missing // 2)
@@ -338,10 +355,26 @@ def check_corners(app):
         flush(app)
         image = panel.grab().toImage()
         row = panel._button_row.geometry().translated(panel._button_row.parentWidget().mapTo(panel, QPoint()))
+        assert row.height() == 44, row
+        assert panel._buttons["confirm"].text() == "复制截图"
+        for key, button in panel._buttons.items():
+            assert button.iconSize().width() == 18 and not button.icon().isNull(), key
+            if key != "confirm":
+                assert button.width() == button.height() == 32, (key, button.size())
+        for caret in panel._carets:
+            menu = caret.menu()
+            menu.popup(QPoint())
+            action = menu.actions()[-1]
+            menu.setActiveAction(action)
+            flush(app)
+            assert all(not item.icon().isNull() for item in menu.actions())
+            rect = menu.actionGeometry(action)
+            assert menu.grab().toImage().pixelColor(rect.left() + 2, rect.center().y()) == QColor(T.GEMINI[mode]["hover"])
+            menu.close()
         for corner in (row.topLeft(), row.topRight(), row.bottomLeft(), row.bottomRight()):
             assert image.pixelColor(corner).alpha() < 128, (mode, corner, image.pixelColor(corner).name())
         # 卡片正中是底色，阴影在卡片下方而不是一整块实心带。
-        assert image.pixelColor(row.center()).name() == T.THEMES[mode]["popover"]
+        assert image.pixelColor(row.center().x(), row.top() + 3) == QColor(T.GEMINI[mode]["sheet"])
         below = image.pixelColor(row.center().x(), row.bottom() + 4)
         assert 0 < below.alpha() < 40, below.alpha()
         panel.close()

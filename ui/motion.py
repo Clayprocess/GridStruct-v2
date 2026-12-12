@@ -64,10 +64,9 @@ class SelectionPill(QWidget):
     被跟踪的按钮要设 pill 属性，让 QSS 去掉它们自己的选中底色（见 styles/theme.py）。
     """
 
-    def __init__(self, parent, fill_key, border_key):
+    def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._fill_key, self._border_key = fill_key, border_key
         self._target = None
         self._slide = animation(self, b"geometry")
         self.hide()
@@ -101,12 +100,12 @@ class SelectionPill(QWidget):
         return False
 
     def paintEvent(self, _event):
-        t = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
+        g = T.GEMINI[QApplication.instance().property("theme_mode") or "light"]
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(QPen(QColor(t[self._border_key]), 1))
-            p.setBrush(QColor(t[self._fill_key]))
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), T.RADIUS_SM, T.RADIUS_SM)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(g["selected"]))
+            p.drawRoundedRect(self.rect(), T.TOOL_RADIUS, T.TOOL_RADIUS)
 
 
 class Spinner(QWidget):

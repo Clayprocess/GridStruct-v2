@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from qml import GeminiView
 from styles import tokens as T
+from ui import menu_icon
 from ui.motion import tween
 
 _MOUSE_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove, QEvent.MouseButtonRelease)
@@ -720,14 +721,14 @@ class SpatialCanvas(QWidget):
         menu = QMenu(self)
         others = [k for k in self.order if k != key]
         if others:
-            menu.addAction("移到左侧", lambda: self.commit(*self.move_card(key, others[0], "left")))
-            menu.addAction("移到右侧", lambda: self.commit(*self.move_card(key, others[-1], "right")))
+            menu.addAction(menu_icon("chevron-left"), "移到左侧", lambda: self.commit(*self.move_card(key, others[0], "left")))
+            menu.addAction(menu_icon("chevron-right"), "移到右侧", lambda: self.commit(*self.move_card(key, others[-1], "right")))
             if key != "result":
-                menu.addAction("移到结果下方", lambda: self.commit(*self.move_card(key, "result", "below")))
-        menu.addAction("恢复默认布局", lambda: self.commit(list(self._keys), None, False))
-        menu.addAction("返回识别结果", lambda: self.show_card("result"))
+                menu.addAction(menu_icon("chevron-down"), "移到结果下方", lambda: self.commit(*self.move_card(key, "result", "below")))
+        menu.addAction(menu_icon("undo-2"), "恢复默认布局", lambda: self.commit(list(self._keys), None, False))
+        menu.addAction(menu_icon("open-wb"), "返回识别结果", lambda: self.show_card("result"))
         if "source" in self.cards:
-            menu.addAction("定位原图", lambda: self.show_card("source"))
+            menu.addAction(menu_icon("scan"), "定位原图", lambda: self.show_card("source"))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.mapToGlobal(point))
 

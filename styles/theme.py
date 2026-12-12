@@ -28,6 +28,7 @@ def _icon_url(name: str, color: str) -> str:
 
 
 def build_qss(t: dict) -> str:
+    m = T.GEMINI_METRICS
     r = T.RADIUS_MD
     g = T.GEMINI['dark' if t == T.DARK else 'light']
     return f"""
@@ -174,8 +175,11 @@ QGraphicsView {{
     border: none;
     padding: 0;
 }}
+QGraphicsView#PinImageView {{ background: transparent; }}
 QComboBox {{
     padding-right: 28px;
+    selection-background-color: {g['selected']};
+    selection-color: {g['text']};
 }}
 QComboBox::drop-down {{
     subcontrol-origin: padding;
@@ -192,14 +196,14 @@ QComboBox::down-arrow:disabled {{
     image: url({_icon_url("chevron-down", t["border"])});
 }}
 QComboBox QAbstractItemView {{
-    background-color: {t['popover']};
-    color: {t['popover_foreground']};
-    border: 1px solid {t['border']};
-    border-radius: {r}px;
-    padding: 4px;
+    background-color: {g['sheet']};
+    color: {g['text']};
+    border: {T.HAIRLINE}px solid {g['edge']};
+    border-radius: {T.OPTION_RADIUS}px;
+    padding: {T.MENU_PADDING}px;
     outline: none;
-    selection-background-color: {t['accent']};
-    selection-color: {t['accent_foreground']};
+    selection-background-color: {g['selected']};
+    selection-color: {g['text']};
 }}
 QProgressBar {{
     border: 1px solid {t['border']};
@@ -361,29 +365,46 @@ QGroupBox::title {{
 }}
 
 /* ===== 菜单 / 浮层 ===== */
-QMenu {{
-    background-color: {t['popover']};
-    color: {t['popover_foreground']};
-    border: 1px solid {t['border']};
-    border-radius: {T.RADIUS_LG}px;
-    padding: {T.SPACE_1}px;
+QMenu, QWidget#TableWorkbench QWidget#CardSpace QMenu, QWidget#TableWorkbench QMenu {{
+    icon-size: {T.ICON_SIZE}px;
+    background-color: {g['sheet']};
+    color: {g['text']};
+    font-size: {m['bodySize']}px;
+    border: {T.HAIRLINE}px solid {g['edge']};
+    border-radius: {T.OVERLAY_RADIUS}px;
+    padding: {T.MENU_PADDING}px;
+    selection-background-color: {g['hover']};
+    selection-color: {g['text']};
 }}
 QMenu::item {{
-    border-radius: {T.RADIUS_SM}px;
-    min-height: {T.SPACE_4}px;
-    padding: {T.SPACE_2}px {T.SPACE_4 + T.SPACE_2}px {T.SPACE_2}px {T.SPACE_3}px;
+    min-height: {m['control'] - 2 * T.MENU_ROW_PADDING}px;
+    border-radius: {T.TOOL_RADIUS}px;
+    padding: {T.MENU_ROW_PADDING}px {T.MENU_TRAILING}px {T.MENU_ROW_PADDING}px {T.MENU_INSET}px;
 }}
-QMenu::item:disabled {{
-    color: {t['muted_foreground']};
+QMenu::icon {{
+    left: {T.SPACE_2}px; width: {T.ICON_SIZE}px; height: {T.ICON_SIZE}px;
 }}
-QMenu::item:selected:enabled {{
-    background-color: {t['table_selection']};
-    color: {t['table_selected_foreground']};
+QMenu::item:disabled {{ color: {g['note']}; }}
+QMenu::item:selected:enabled {{ background: {g['hover']}; color: {g['text']}; }}
+QMenu::item:checked:enabled {{
+    background: {g['selected']}; color: {g['text']};
+}}
+/* 左侧已有动作图标时，Qt 会省略勾选列。把勾移至快捷键右侧。 */
+QMenu#ActionChecks::item:checked {{
+    background-image: url({_icon_url("check", g["text"])});
+    background-position: right center;
+    background-origin: padding;
+    background-repeat: no-repeat;
 }}
 QMenu::separator {{
-    height: 1px;
-    background: {t['border']};
-    margin: {T.SPACE_1}px {T.SPACE_2}px;
+    height: {T.HAIRLINE}px;
+    background: {g['line']};
+    margin: {T.MENU_PADDING}px {T.MENU_INSET}px;
+}}
+QMenu::right-arrow {{
+    image: url({_icon_url('chevron-right', g['text'])});
+    width: {T.ICON_SIZE}px;
+    height: {T.ICON_SIZE}px;
 }}
 
 /* ===== Tooltip ===== */
@@ -406,154 +427,114 @@ QFrame#TranslationPreview {{
     border: 1px solid {t['border']};
     border-radius: {T.RADIUS_LG}px;
 }}
-QWidget#FloatPanelRow, QWidget#FloatPanelBar, QWidget#FloatPanelCard {{
+QWidget#FloatPanelRow, QWidget#FloatPanelBar, QWidget#FloatPanelCard,
+QWidget#ToolOptions, QWidget#OptionRow, QWidget#OCRNotes, QWidget#PickerPanel, QFrame#SegmentGroup {{
     background: transparent;
 }}
-QWidget#FloatPanelRow QToolButton[class="ghost"] {{
-    padding: {T.TOOLBAR_BUTTON_PADDING}px;
+QWidget#FloatPanelRow QToolButton, QWidget#ToolOptions QToolButton {{
+    border: none; border-radius: {T.TOOL_RADIUS}px;
+    color: {g['text']}; font-size: {m['bodySize']}px;
+    padding: 0;
 }}
-QWidget#FloatPanelRow QToolButton#ToolCaret {{
-    padding: {T.TOOLBAR_BUTTON_PADDING}px 1px;
+QWidget#FloatPanelRow QToolButton:hover, QWidget#ToolOptions QToolButton:hover {{
+    background: {g['hover']};
 }}
-QFrame#FloatPanelSeparator {{
-    background-color: {t['border']};
-    border: none;
-    min-width: 1px;
-    max-width: 1px;
-    margin: 8px 4px;
+QWidget#FloatPanelRow QToolButton#CopyCapture {{
+    border-radius: {m['control']//2}px;
+    background: {g['copy']}; color: {m['white']};
+    padding: 0 {T.SPACE_3}px; font-weight: 500;
 }}
-/* ===== 标注二级面板（annotate/options.py）===== */
-QWidget#ToolOptions {{
-    background: transparent;
+QWidget#FloatPanelRow QToolButton#CopyCapture:hover,
+QWidget#FloatPanelRow QToolButton#CopyCapture:pressed {{ background: {g['copyHover']}; }}
+QFrame#FloatPanelSeparator, QFrame#OptionSeparator {{
+    background: {g['edge']}; border: none;
+    min-width: {T.HAIRLINE}px; max-width: {T.HAIRLINE}px;
+    margin: 0 {T.TOOL_SEPARATOR_MARGIN}px;
 }}
-QWidget#ToolOptions QLabel {{
-    color: {t['muted_foreground']};
-    font-size: {T.FONT_SM}px;
-    min-height: 29px;
+QWidget#FloatPanelCard QLabel, QWidget#ToolOptions QLabel {{
+    color: {g['note']}; font-size: {T.FONT_MD}px;
 }}
-/* 输入类控件统一 26px 高，换工具时面板高度不跳。 */
-QWidget#ToolOptions QSpinBox, QWidget#ToolOptions QComboBox {{
-    min-height: 18px;
-    max-height: 18px;
+QWidget#FloatPanelCard QLabel#OCRHeading, QWidget#FloatPanelCard QLabel[class="grouptitle"] {{
+    color: {g['text']}; font-size: {m['bodySize']}px; font-weight: 600;
+}}
+QWidget#FloatPanelCard QLabel#OCRPending {{
+    background: transparent; color: {t['pending_line']}; padding: 0;
+}}
+QWidget#FloatPanelCard QLabel[class="error"] {{ color: {g['error']}; }}
+QWidget#FloatPanelCard QPlainTextEdit QWidget {{ background: transparent; }}
+QWidget#FloatPanelCard QTextEdit#OCRFullText, QWidget#FloatPanelCard QPlainTextEdit {{
+    background: transparent; color: {g['text']}; padding: 0; border: none;
+    font-size: {m['bodySize']}px;
+}}
+QWidget#FloatPanelCard QFrame#TranslationPreview {{
+    background: transparent; border: none;
+}}
+QWidget#FloatPanelCard QToolButton, QWidget#FloatPanelCard QPushButton,
+QWidget#FloatPanelCard QComboBox, QWidget#ToolOptions QSpinBox, QWidget#ToolOptions QComboBox {{
+    background: {g['pill']}; color: {g['text']};
+    font-size: {m['bodySize']}px; min-height: {m['control']}px;
+    border: none; border-radius: {m['control']//2}px; padding: 0 {T.SPACE_3}px;
+}}
+QWidget#FloatPanelCard QToolButton {{ background: transparent; padding: 0 {T.SPACE_1}px; }}
+QWidget#FloatPanelCard QComboBox, QWidget#ToolOptions QComboBox {{
+    padding-right: {T.MENU_TRAILING}px;
+}}
+QWidget#ToolOptions QFontComboBox QLineEdit {{
+    background: transparent; color: {g['text']}; padding: 0; border: none;
 }}
 QWidget#ToolOptions QSpinBox {{
-    padding: 3px 4px;
-    min-width: 36px;
-    max-width: 48px;
+    min-width: {m['caption']}px; max-width: {m['caption'] + T.SPACE_3}px;
+    padding: 0 {T.SPACE_1}px;
 }}
-QWidget#ToolOptions QComboBox {{
-    padding: 3px 26px 3px 8px;
+QWidget#FloatPanelCard QToolButton:hover, QWidget#FloatPanelCard QPushButton:hover,
+QWidget#FloatPanelCard QComboBox:hover, QWidget#ToolOptions QSpinBox:hover,
+QWidget#ToolOptions QComboBox:hover {{ background: {g['hover']}; }}
+QWidget#FloatPanelCard QFrame#TranslationPreview QPushButton,
+QWidget#FloatPanelCard QFrame#TranslationPreview QComboBox {{
+    background: {g['search']};
 }}
-/* 样式下拉：按钮里是当前效果预览，右侧小箭头提示可展开 */
-QToolButton#OptionPicker {{
-    background-color: {t['background']};
-    border: 1px solid {t['input']};
-    border-radius: {r}px;
-    padding: 4px 22px 4px 6px;
+QWidget#FloatPanelCard QFrame#TranslationPreview QPushButton:hover,
+QWidget#FloatPanelCard QFrame#TranslationPreview QComboBox:hover {{
+    background: {g['selected']};
 }}
-QToolButton#OptionPicker:hover {{
-    background-color: {t['accent']};
+QWidget#FloatPanelCard QPushButton:disabled {{ color: {g['note']}; }}
+QWidget#ToolOptions QToolButton#OptionPicker {{
+    background: {g['pill']}; border-radius: {m['control']//2}px;
+    padding: 0 {T.MENU_TRAILING}px 0 {T.SPACE_2}px;
+    min-height: {m['control']}px;
 }}
-/* 二级面板里的图标统一用前景色，只有分段和开关的未选中态弱化（annotate/options.py _two_state） */
+QWidget#ToolOptions QToolButton#OptionPicker:hover {{ background: {g['hover']}; }}
 QToolButton#OptionPicker::menu-indicator {{
-    image: url({_icon_url("chevron-down", t["foreground"])});
-    subcontrol-origin: padding;
-    subcontrol-position: center right;
-    right: 5px;
-    width: 12px;
-    height: 12px;
+    image: url({_icon_url("chevron-down", g["text"])});
+    subcontrol-origin: padding; subcontrol-position: center right;
+    right: {T.MENU_PADDING}px; width: {T.CARET_SIZE}px; height: {T.CARET_SIZE}px;
 }}
-QWidget#PickerPanel {{
-    background: transparent;
+QWidget#ToolOptions QToolButton#PickerItem {{
+    color: {g['text']}; min-height: {m['control']}px;
+    padding: 0 {T.SPACE_3}px; text-align: left;
 }}
-QToolButton#PickerItem {{
-    color: {t['popover_foreground']};
-    padding: 5px 12px 5px 8px;
-    text-align: left;
+QWidget#ToolOptions QToolButton#PickerItem:focus {{ background: {g['hover']}; }}
+QWidget#ToolOptions QToolButton#PickerItem:checked,
+QWidget#ToolOptions QToolButton#Segment:checked {{ background: {g['selected']}; }}
+QWidget#ToolOptions QToolButton#Segment[pill="true"]:checked,
+QWidget#FloatPanelRow QToolButton[pill="true"]:checked,
+QWidget#ToolOptions QToolButton#Swatch:checked {{ background: transparent; }}
+QWidget#ToolOptions QToolButton#Swatch, QWidget#ToolOptions QToolButton#Segment,
+QWidget#ToolOptions QToolButton#MoreOptions {{
+    min-width: {T.SWATCH_SIZE}px; min-height: {T.SWATCH_SIZE}px;
 }}
-QToolButton#PickerItem:checked {{
-    background-color: {t['secondary']};
-    border: none;
-    padding: 5px 12px 5px 8px;
+QWidget#ToolOptions QToolButton#Swatch {{ border-radius: {T.SWATCH_SIZE//2}px; }}
+QWidget#ToolOptions QComboBox::down-arrow, QWidget#FloatPanelCard QComboBox::down-arrow {{
+    image: url({_icon_url("chevron-down", g["text"])});
 }}
-QToolButton#PickerItem:hover, QToolButton#PickerItem:focus {{
-    background-color: {t['accent']};
-}}
-QWidget#ToolOptions QComboBox::down-arrow {{
-    image: url({_icon_url("chevron-down", t["foreground"])});
-}}
-QWidget#ToolOptions QFontComboBox {{
-    min-width: 100px;
-}}
-QFrame#OptionSeparator {{
-    background-color: {t['border']};
-    border: none;
-    min-width: 1px;
-    max-width: 1px;
-    margin: 6px 2px;
-}}
-/* 色块与粗细圆点：选中态是一圈 ring，不用底色，避免把颜色本身染灰。 */
-QToolButton#Swatch {{
-    padding: 0;
-    border: 2px solid transparent;
-    border-radius: 12px;
-}}
-QToolButton#Swatch:hover {{
-    background-color: {t['accent']};
-}}
-/* 选中环画在色块图标里（annotate/options.py _ringed），QSS 圆角边框不抗锯齿 */
-QToolButton#Swatch:checked {{
-    background-color: transparent;
-}}
-QToolButton#Swatch:disabled, QToolButton#Segment:disabled {{
-    background-color: transparent;
-    color: {t['border']};
-}}
-QFrame#SegmentGroup {{
-    background-color: {t['muted']};
-    border-radius: {r}px;
-}}
-QToolButton#Segment {{
-    color: {t['muted_foreground']};
-    font-size: {T.FONT_SM}px;
-    padding: 3px 8px;
-    border: 1px solid transparent;
-    border-radius: {T.RADIUS_SM}px;
-}}
-QToolButton#Segment:hover {{
-    color: {t['foreground']};
-    background-color: transparent;
-}}
-QToolButton#Segment:checked {{
-    color: {t['foreground']};
-    background-color: {t['background']};
-    border: 1px solid {t['border']};
-    padding: 3px 8px;
-}}
-QToolButton#Segment[pill="true"]:checked {{
-    background-color: transparent;
-    border: 1px solid transparent;
-}}
-QToolButton#MoreOptions {{
-    padding: 5px;
-}}
-/* 组按钮右侧的切换小箭头：窄条，不抢主按钮的位置 */
-QToolButton#ToolCaret {{
-    padding: 6px 1px;
-}}
-QToolButton#MoreOptions::menu-indicator,
-QToolButton#ToolCaret::menu-indicator {{
-    image: none;
-    width: 0;
+QToolButton#MoreOptions::menu-indicator, QToolButton#ToolCaret::menu-indicator {{
+    image: none; width: 0;
 }}
 QMenu::indicator {{
-    width: 14px;
-    height: 14px;
-    left: 6px;
+    width: {T.ICON_SIZE}px; height: {T.ICON_SIZE}px;
+    left: {T.MENU_PADDING}px;
 }}
-QMenu::indicator:checked {{
-    image: url({_icon_url("check", t["popover_foreground"])});
-}}
+QMenu::indicator:checked {{ image: url({_icon_url("check", g["text"])}); }}
 
 /* 截图选区的宽高输入框（capture/size_editor.py） */
 QFrame#SizeEditor {{
@@ -671,7 +652,7 @@ QWidget#TableWorkbench QFrame#CardTools QToolButton {{ min-width: 18px; }}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
 QWidget#TableWorkbench QFrame#ReferenceCard QLabel[class="error"] {{ color: {g['error']}; }}
 QWidget#TableWorkbench QTableWidget#ReferenceOutput::item {{ padding: 4px 6px; }}
-QWidget#TableWorkbench QComboBox QAbstractItemView, QWidget#TableWorkbench QMenu {{
+QWidget#TableWorkbench QComboBox QAbstractItemView {{
     background: {g['sheet']}; selection-background-color: {g['selected']}; selection-color: {g['text']};
 }}
 QWidget#TableWorkbench QToolButton:hover, QWidget#TableWorkbench QPushButton:hover {{
