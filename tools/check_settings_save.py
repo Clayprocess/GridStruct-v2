@@ -185,6 +185,62 @@ def check_tray(app, folder):
     tray.deleteLater()
 
 
+def check_unavailable_rollback(app, folder, registry_failure):
+    from main import _bind_hotkeys
+    from settings import SettingsDialog, stored_hotkeys
+    from tray import GlobalHotkey, HOTKEY_DEFAULTS, parse_hotkey
+    from tray.hotkey import MOD_NOREPEAT
+
+    settings = QSettings(str(Path(folder) / f"rollback-{registry_failure}.ini"), QSettings.IniFormat)
+    active = {}
+    attempts = []
+
+    def register(hwnd, hid, modifiers, key):
+        combo = (modifiers & ~MOD_NOREPEAT, key)
+        attempts.append(combo)
+        if combo == parse_hotkey("Alt+Q") or combo in active.values():
+            return False
+        active[hid] = combo
+        return True
+
+    manager = GlobalHotkey(app)
+    with patch("tray.hotkey._user32") as user, patch("tray.hotkey.show_message"), \
+            patch("settings.dialog.get_settings", return_value=settings), \
+            patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None), \
+            patch("settings.dialog._write_autostart") as write, patch("settings.dialog._restore_autostart"), \
+            patch("settings.dialog.show_message") as warning:
+        user.RegisterHotKey.side_effect = register
+        user.UnregisterHotKey.side_effect = lambda hwnd, hid: active.pop(hid)
+        apply, _ = _bind_hotkeys(manager, dict.fromkeys(HOTKEY_DEFAULTS), settings, Mock())
+        dialog = SettingsDialog(apply_hotkeys=apply)
+        dialog._hotkeys["screenshot"].setKeySequence("F4")
+        dialog._hotkeys["selection"].setKeySequence("Alt+E")
+        attempts.clear()
+        if registry_failure:
+            write.side_effect = OSError("注册表拒绝访问")
+            dialog._save()
+            write.side_effect = None
+        else:
+            with patch.object(settings, "status", return_value=QSettings.AccessError):
+                dialog._save()
+        assert not dialog.result() and warning.called
+        assert parse_hotkey("Alt+Q") not in attempts, attempts
+        assert "快捷键恢复失败" not in warning.call_args.args[2]
+        assert list(active.values()) == [parse_hotkey("Ctrl+1")]
+        assert apply.unavailable == {"selection": "Alt+Q"} and stored_hotkeys(settings) == HOTKEY_DEFAULTS
+        dialog.deleteLater()
+        warning.reset_mock()
+        dialog = SettingsDialog(apply_hotkeys=apply)
+        assert "未启用" in dialog._hotkeys["selection"].property("text")
+        dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+        dialog._save()
+        assert dialog.result() and settings.value("theme") == "dark"
+        warning.assert_not_called()
+        dialog.deleteLater()
+        manager.unregister()
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     from styles import apply_theme
@@ -193,6 +249,8 @@ def main():
     with TemporaryDirectory() as folder:
         check_frozen_entries(folder)
         check_tray(app, folder)
+        check_unavailable_rollback(app, folder, False)
+        check_unavailable_rollback(app, folder, True)
         check_sync_failure(folder, None, True)
         # 自启原本指向另一个目录的版本，在这里关掉：回滚要写回那条原命令，不能换成当前程序的路径。
         check_sync_failure(folder, (r'"C:\Apps\GridStruct-stable\GridStruct.exe"', 2), False)

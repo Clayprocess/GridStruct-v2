@@ -76,6 +76,31 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
     for name, text in stored_hotkeys(config).items():
         set_binding(name, register(name, text, True) if text else None, text)
 
+    def replace_binding(name, hid, text):
+        current, _ = bound[name]
+        if current is not None:
+            hotkey.release(current)
+        set_binding(name, hid, text)
+
+    def snapshot():
+        # 配置只记录组合文本。回滚还需要区分已注册、空白及启动时被占用的键。
+        previous = bound.copy()
+
+        def restore():
+            failed = []
+            for name, (old_id, text) in previous.items():
+                if bound[name] == previous[name]:
+                    continue
+                hid = register(name, text, False) if old_id is not None else None
+                if old_id is not None and hid is None:
+                    failed.append(text)
+                    continue
+                replace_binding(name, hid, text)
+            if failed:
+                return "、".join(failed) + " 无法重新注册。"
+
+        return restore
+
     def _apply_hotkeys(texts):
         """设置确认前调用：新组合全部注册成功才替换旧的，任何一个失败都保留旧热键并返回原因。"""
         added = {}
@@ -96,12 +121,11 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
                 return f"[{text}] 无法注册，可能已被其他程序占用，请换一个组合。"
             added[name] = new
         for name, new in added.items():
-            if bound[name][0] is not None:
-                hotkey.release(bound[name][0])
-            set_binding(name, new, texts[name])
+            replace_binding(name, new, texts[name])
         return None
 
     _apply_hotkeys.unavailable = unavailable
+    _apply_hotkeys.snapshot = snapshot
     hid, text = bound["screenshot"]
     return _apply_hotkeys, text if hid is not None else ""
 

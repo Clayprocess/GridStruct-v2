@@ -14,12 +14,18 @@ from ui import TranslationTask, translation_installed
 
 
 # 数字、日期和英文编号视作整体，即使它们紧挨着中文，也不在中间断开。
+# 仅折叠等长的全角 ASCII，匹配下标可以直接切原串，不改变模型输入和字节预算。
+_WIDTH = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
+_CN_DIGIT = r"[\d〇零一二三四五六七八九]"
+_CN_NUMBER = r"[\d〇零一二三四五六七八九十]{1,3}"
 _DAY = r"\d{1,2}(?i:st|nd|rd|th)?"
 _MONTH = r"[A-Za-z]{3,9}\.?"
 _TOKEN = re.compile(
-    r"\d{2,4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}(?:\s*日)?"
-    rf"|(?:{_DAY}\s+{_MONTH}|{_MONTH}\s+{_DAY}),?\s+\d{{4}}"
-    r"|[+\-]?[¥￥$€£]?[A-Za-z\d]+(?:[-_,./:][A-Za-z\d]+)*[%‰]?"
+    rf"{_CN_DIGIT}{{2,4}}\s*年\s*{_CN_NUMBER}\s*月(?:\s*{_CN_NUMBER}(?:\s*[日号])?)?"
+    rf"|(?:{_DAY}\s+{_MONTH}|{_MONTH}\s+{_DAY})(?:,\s*|\s+)\d{{4}}"
+    r"|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\(\d{4}\)[\u4e00-\u9fff]{1,4}\d+[\u4e00-\u9fff]{1,6}\d+号"
+    r"|[+\-]?(?:[¥￥$€£][ \t]*|[A-Z]{3}[ \t]+(?=\d))?[A-Za-z\d]+(?:[-_,./:][A-Za-z\d]+)*[%‰]?"
 )
 _SENTENCE = re.compile(r"[。！？!?]|\.(?=\s|$)")
 
@@ -28,14 +34,15 @@ def _parts(text):
     # 共享模型的单次提示上限为 3800 字节，给固定指令留出空间。
     while len(text.encode()) > 3600:
         limit = len(text.encode()[:3600].decode(errors="ignore"))
+        match_text = text.translate(_WIDTH)
         start = limit // 2
         end = text.rfind("\n", start, limit) + 1
         if not end:
             # 在完整原文上判断句号后继，避免将字节预算末尾误认为句末。
-            end = max((m.end() for m in _SENTENCE.finditer(text, start) if m.end() <= limit), default=0)
+            end = max((m.end() for m in _SENTENCE.finditer(match_text, start) if m.end() <= limit), default=0)
         if not end:
             end = max((i + 1 for i in range(start, limit) if text[i].isspace()), default=limit)
-        for token in _TOKEN.finditer(text):
+        for token in _TOKEN.finditer(match_text):
             if token.start() < end < token.end():
                 end = token.start()
                 break

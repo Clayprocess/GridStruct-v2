@@ -285,11 +285,17 @@ def check_parts():
         return text.strip()
 
     for token in ("100.50", "2026-12-13", "INV-100.50/A", "2026年12月13日", "1,234.56",
-                  "Dec. 13, 2026", "13 December 2026", "2026 年 12 月 13 日"):
+                  "Dec. 13, 2026", "13 December 2026", "2026 年 12 月 13 日",
+                  "￥１，２３４．５６", "INV－2026－001", "ＡＢＣ-1234", "2026．12．13", "二〇二六年十二月十三日",
+                  "（2026）沪01民初123号", "USD 100.50", "Dec 13,2026", "2026-12-13 14:36:00",
+                  "2026-12-13T14:36:00+08:00"):
         for offset in range(1, len(token.encode())):
             count, spaces = divmod(3600 - offset, 3)
-            parts = list(_parts("文" * count + " " * spaces + token + " 元整"))
-            assert any(token in p for p in parts), (token, offset)
+            source = "文" * count + " " * spaces + token + " 元整"
+            parts = list(_parts(source))
+            assert "".join(parts) == source
+            assert sum(token in part for part in parts) == 1, (token, offset)
+            assert all(len(prompt_for(part, "zh", "en").encode()) <= 3800 for part in parts)
         for prefix in ("文" * 1198 + " ", "文" * 1199):
             text = prefix + token + " 元整。  \t" + "文" * 1200 + "\n\n尾段"
             parts = list(_parts(text))
@@ -302,6 +308,42 @@ def check_parts():
             task.run()
             assert "".join(streamed) == text and final == [(text, False)]
             task.deleteLater()
+
+
+def check_stream_selection():
+    from selection.card import SelectionCard, _parts
+    from translation import TranslationService
+
+    card = SelectionCard()
+    root = card.root
+    output = root.findChild(QQuickItem, "output")
+    service = TranslationService()
+    server = service._server = Mock()
+    server.process.poll.return_value = None
+    for separator in (" ", "  \t", "\n\n", "\r\n", "\u00a0"):
+        source = "文" * 1198 + separator + "100.50 元整"
+        server.stream.side_effect = [
+            [" ", "Al", "pha\n"],
+            ["\t100.", "50 ", "paid", " ", "today "],
+        ]
+        task = TranslationTask.for_text(source, None, _parts(source))
+        task.client = service
+        streamed, final = [], []
+        task.streamed.connect(lambda index, chunk: streamed.append(chunk))
+        task.updated.connect(lambda index, result, note, hint: final.append(result))
+        task.run()
+        root.clearOutput()
+        for chunk in streamed:
+            root.appendChunk(chunk)
+        start = root.property("result").index("100.50")
+        output.select(start, start + 6)
+        assert output.property("selectedText") == "100.50"
+        root.finishOutput(final[0])
+        assert output.property("selectedText") == "100.50", output.property("selectedText")
+        assert "".join(streamed) == final[0] == "Alpha" + separator + "100.50 paid today"
+        task.deleteLater()
+    service.shutdown()
+    card.deleteLater()
 
 
 def check_card(app, config):
@@ -327,7 +369,7 @@ def check_card(app, config):
 
         assert app.clipboard().text() == "原有剪贴板内容"
         assert stream.calls[0][:3] == ("Invoice 100", "en", "zh")
-        assert "3000" in item("footer").property("text")
+        assert "选区过长，仅翻译部分内容" in item("footer").property("text")
         ctrl.trigger()
         QTest.qWait(30)
         assert card.isVisible() and len(stream.calls) == 1 and not stream.calls[0][3].is_set()
@@ -415,6 +457,7 @@ def main():
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         check_uia_ranges()
         check_reader(app)
+        check_stream_selection()
         check_parts()
         check_conflict(app, config)
         check_position()

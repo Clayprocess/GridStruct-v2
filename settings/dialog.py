@@ -1,5 +1,6 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
+from functools import partial
 import re
 import sys
 from pathlib import Path
@@ -291,9 +292,10 @@ class SettingsDialog(BaseDialog):
         for name, edit in self._hotkeys.items():
             edit.setKeySequence(HOTKEY_DEFAULTS[name])
 
-    def _restore_hotkeys(self, previous):
+    @staticmethod
+    def _restore_hotkeys(restore):
         """保存失败时换回原快捷键；恢复不了就返回要补在提示里的说明。"""
-        problem = self._apply_hotkeys(previous) if self._apply_hotkeys is not None else None
+        problem = restore() if restore is not None else None
         return f"\n原快捷键恢复失败：{problem}，请重新设置快捷键。" if problem else ""
 
     def _hotkey_texts(self):
@@ -341,14 +343,15 @@ class SettingsDialog(BaseDialog):
 
     def _save(self):
         """快捷键、开机自启先生效再写配置；任何一步失败，已生效的部分都恢复原样，不留“提示失败却改了一半”。"""
-        previous_hotkeys = {}
+        restore_hotkeys = None
         texts = {}
         if self._apply_hotkeys is not None:
             if not self._check_hotkeys():
                 self._root.navigate(4)
                 show_message(self, "热键无效", self._root.property("hotkeyError"))
                 return
-            previous_hotkeys = stored_hotkeys(self._s)
+            snapshot = getattr(self._apply_hotkeys, "snapshot", None)
+            restore_hotkeys = snapshot() if snapshot else partial(self._apply_hotkeys, stored_hotkeys(self._s))
             texts = self._hotkey_texts()
             problem = self._apply_hotkeys(texts)
             if problem:
@@ -361,7 +364,7 @@ class SettingsDialog(BaseDialog):
                 _write_autostart(self._autostart.isChecked())
             except OSError as exc:
                 show_message(self, "无法保存设置",
-                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(previous_hotkeys))
+                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(restore_hotkeys))
                 return
         values = {f"hotkey/{name}": text for name, text in texts.items()}
         values.update({
@@ -391,7 +394,7 @@ class SettingsDialog(BaseDialog):
                     self._s.setValue(key, before[key])
                 else:
                     self._s.remove(key)
-            message = "配置目录不可写，请将应用解压到有写入权限的目录。" + self._restore_hotkeys(previous_hotkeys)
+            message = "配置目录不可写，请将应用解压到有写入权限的目录。" + self._restore_hotkeys(restore_hotkeys)
             if autostart:
                 try:
                     _restore_autostart(self._original_autostart)

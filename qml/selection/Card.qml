@@ -167,6 +167,6 @@ Rectangle {
         note: true
         wrapMode: Text.NoWrap
         elide: Text.ElideRight
-        text: [root.truncated ? "仅翻译前 3000 字" : "", root.missing || root.result ? root.status : ""].filter(Boolean).join("  ·  ")
+        text: [root.truncated ? "选区过长，仅翻译部分内容" : "", root.missing || root.result ? root.status : ""].filter(Boolean).join("  ·  ")
     }
 }
