@@ -22,7 +22,7 @@ from table.grid import Candidate, Suggestion
 from table.model import GridSpec
 from table.pages import ImagePage
 from tray import create_tray
-from ui import app_icon_pixmap, set_taskbar_app_id
+from ui import app_icon_pixmap, install_theme_updates, set_taskbar_app_id
 
 
 def flush(app):
@@ -172,6 +172,7 @@ def check_window(app, image):
 if __name__ == "__main__":
     set_taskbar_app_id()
     app = QApplication([])
+    install_theme_updates(app)
     app.setQuitOnLastWindowClosed(False)
     if sys.platform == "win32":
         # Windows 离屏插件不枚举系统字体，显式加载与真实 OCR 冒烟相同的字体。

@@ -7,12 +7,13 @@
 to_content(视口点) 与 from_content(内容点) 让缩放前后鼠标下的那一点不动，pans_at(视口点) 判断是不是空白处。
 """
 
-from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, Qt
+from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, QSize, Qt, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QToolButton
 
 from styles import tokens as T
-from .icons import tinted_icon
+from .icons import workbench_icon
+from .theme import subscribe_theme
 
 MIN_SCALE, MAX_SCALE = 0.1, 8.0
 # 适应窗口时小图最多放大两倍，再大字形发虚，反而不如原大清楚。
@@ -157,14 +158,15 @@ class ZoomBar(QFrame):
         self.setObjectName("ZoomBar")
         self._area = area
         self._zoom = zoom
-        color = T.THEMES[QApplication.instance().property("theme_mode") or "light"]["foreground"]
+        self._icons = []
         row = QHBoxLayout(self)
         row.setContentsMargins(2, 2, 2, 2)
         row.setSpacing(0)
 
         def button(icon, tip, slot):
             widget = QToolButton()
-            widget.setIcon(tinted_icon(icon, color, 16 if area.objectName() in ("TableCanvasArea", "TableResultView") else 14))
+            widget.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+            self._icons.append((widget, icon))
             widget.setToolTip(tip)
             widget.setAccessibleName(tip)
             widget.clicked.connect(slot)
@@ -180,6 +182,12 @@ class ZoomBar(QFrame):
         button("plus", "放大；也可在图上滚动滚轮", lambda: zoom.zoom_by(STEP))
         self._fit = button("maximize", "适应窗口 (Ctrl+0)", zoom.fit)
         self._fit.setCheckable(True)
+        subscribe_theme(self._refresh_icons)
+
+    @Slot(str)
+    def _refresh_icons(self, mode):
+        for button, name in self._icons:
+            button.setIcon(workbench_icon(name, mode))
 
     def update_state(self):
         self._level.setText(f"{round(self._zoom.scale * 100)}%")

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 from styles import tokens as T
-from ui import FloatingTools, PreviewZoom, paint_svg, show_toast, tinted_icon
+from ui import FloatingTools, PreviewZoom, paint_svg, show_toast, subscribe_theme, workbench_icon
 from .editor import OCRTextEdit
 from .layer import add_text_layer
 from .layout import LAYOUTS
@@ -92,6 +92,7 @@ class OCRReviewPane(QWidget):
         self.setObjectName("OCRReview")
         self._document, self._pixmap = document, pixmap
         self._mode = QApplication.instance().property("theme_mode") or "light"
+        self._icons = []
         self._layer = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -150,6 +151,14 @@ class OCRReviewPane(QWidget):
         self.set_source_pixmap(pixmap)
         self._zoom.fit()
         self.result_zoom.fit()
+        subscribe_theme(self._refresh_theme, initial=False)
+
+    @Slot(str)
+    def _refresh_theme(self, mode):
+        self._mode = mode
+        self._text.set_mode(mode)
+        for button, name in self._icons:
+            button.setIcon(workbench_icon(name, mode))
 
     def set_source_pixmap(self, pixmap):
         """文件页离开时卸载原图，回来重渲；不重绑全文以保留原生撤销栈。"""
@@ -192,8 +201,9 @@ class OCRReviewPane(QWidget):
     def _button(self, text, icon, tip, button_type=QToolButton):
         button = button_type()
         button.setText(text)
-        button.setIcon(tinted_icon(icon, T.THEMES[self._mode]["table_foreground"], 16))
-        button.setIconSize(QSize(16, 16))
+        self._icons.append((button, icon))
+        button.setIcon(workbench_icon(icon, self._mode))
+        button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         button.setProperty("class", "ghost")
         button.setProperty("labelled", True)

@@ -4,8 +4,9 @@
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox
-from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve
+from PySide6.QtCore import Qt
 from styles import tokens as T
+from .motion import animation
 
 
 class BaseDialog(QDialog):
@@ -14,9 +15,7 @@ class BaseDialog(QDialog):
         self.setWindowTitle("GridStruct-V2")
         # 截图遮罩和贴图始终置顶，提示必须在它们上方才能完成当前操作。
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade.setDuration(120)
-        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade = animation(self, b"windowOpacity", T.MOTION_FAST)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -125,8 +124,8 @@ def topmost_button(dialog, key):
     button.setCheckable(True)
     button.setToolTip("窗口置顶")
     button.setAccessibleName("窗口置顶")
-    icon = tinted_icon("pin", t["muted_foreground"], 16, QIcon(), QIcon.Normal, QIcon.Off)
-    button.setIcon(tinted_icon("pin", t["foreground"], 16, icon, QIcon.Normal, QIcon.On))
+    icon = tinted_icon("pin", t["muted_foreground"], T.ICON_SIZE, QIcon(), QIcon.Normal, QIcon.Off)
+    button.setIcon(tinted_icon("pin", t["foreground"], T.ICON_SIZE, icon, QIcon.Normal, QIcon.On))
     on = settings.value(key, False, type=bool)
     button.setChecked(on)
     dialog.setWindowFlag(Qt.WindowStaysOnTopHint, on)

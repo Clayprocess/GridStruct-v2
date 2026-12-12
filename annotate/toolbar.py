@@ -16,7 +16,7 @@ import sys as _sys
 # 作为模块导入时此操作无害（路径已存在则重复）。
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QRegion
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget,
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from settings import get_settings
-from ui import floating_window_type, round_corners, tinted_icon
+from ui import floating_window_type, round_corners, subscribe_theme, tinted_icon
 from ui.motion import SelectionPill, Spinner, animation, tween
 
 # 主区按 PixPin 3.5.5.1 默认工具条排列：同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
@@ -97,7 +97,7 @@ def _menu_text(item_id, label):
     return f"{label}\t{_SHORTCUTS[item_id]}" if item_id in _SHORTCUTS else label
 
 _ICON_SIZE = T.TOOLBAR_ICON_SIZE
-_CARET_SIZE = 12
+_CARET_SIZE = T.CARET_SIZE
 _GAP = 8  # 工具条与选区之间的间距
 # 主工具条与二级面板是两张独立卡片，中间留缝（同 PixPin：二级面板在主条下方、左缘对齐、宽度随工具变化）。
 _CARD_GAP = 6
@@ -271,6 +271,7 @@ class FloatPanel(QWidget):
         self._ocr_feedback.hide()
 
         self.refresh_icons(mode)
+        subscribe_theme(self.refresh_icons, initial=False)
 
     def _build_ocr_card(self):
         """识别卡片：等待、失败时只有一行状态；识别出文字后展开成可直接改的全文（Clay 2026-11-05 定）。
@@ -566,6 +567,7 @@ class FloatPanel(QWidget):
             hint += " · 点截图上的字可定位到这里"
         self._ocr_hint.setText(hint)
 
+    @Slot(str)
     def refresh_icons(self, mode: str) -> None:
         """按主题重染全部图标。mode: 'light' | 'dark'。"""
         if mode not in T.THEMES:

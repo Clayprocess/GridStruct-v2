@@ -9,7 +9,7 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QPointF, QSignalBlocker, QStandardPaths, Qt, Signal
+from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QPointF, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import (
-    BaseDialog, FloatingTools, PreviewZoom, RecognitionModeBar, show_message, show_toast, standard_window, tinted_icon,
+    BaseDialog, FloatingTools, PreviewZoom, RecognitionModeBar, show_message, show_toast, standard_window,
+    subscribe_theme, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -30,7 +31,7 @@ from .pages import FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
 from .amounts import preview_amount
-from .workbench import AMOUNT_ROLE, AmountDelegate, TablePicker, TableTabs
+from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, TableTabs
 from .result_view import ResultTable, ResultView
 
 TOOLS = (
@@ -126,6 +127,7 @@ class TableDialog(BaseDialog):
         self.setObjectName("TableWorkbench")
         self._amount_preview = {}
         self._mode = QApplication.instance().property("theme_mode") or "light"
+        self._icons = []
         self._canvas = None
         self._syncing = False
         self._syncing_tabs = False
@@ -168,8 +170,27 @@ class TableDialog(BaseDialog):
         else:
             self._show_text_page()
 
+        subscribe_theme(self._refresh_theme, initial=False)
+
+    @Slot(str)
+    def _refresh_theme(self, mode):
+        self._mode = mode
+        for button, name in self._icons:
+            button.setIcon(workbench_icon(name, mode))
+        # 从文字入口打开时，表格面板要到首次切换才创建。
+        if self._table_pane is None:
+            return
+        icon = workbench_icon("table-2", mode)
+        for index in range(self._tabs.count()):
+            self._tabs.setTabIcon(index, icon)
+        for index in range(self._schemes.count()):
+            self._schemes.setItemIcon(index, icon)
+        self._table.viewport().update()
+        self._result_view.viewport().update()
+
     def _build_table_pane(self):
         self._table_pane = QWidget()
+        self._table_pane.setObjectName("TableReviewPane")
         layout = QVBoxLayout(self._table_pane)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
@@ -346,10 +367,11 @@ class TableDialog(BaseDialog):
 
     def _tool_button(self, label, icon_name, slot=None, checkable=False):
         button = QToolButton()
-        button.setIcon(tinted_icon(icon_name, T.THEMES[self._mode]["table_foreground"]))
+        self._icons.append((button, icon_name))
+        button.setIcon(workbench_icon(icon_name, self._mode))
         button.setToolTip(label)
         button.setAccessibleName(label)
-        button.setIconSize(QSize(16, 16))
+        button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         button.setAutoRaise(True)
         button.setCheckable(checkable)
         button.setProperty("class", "ghost")
@@ -371,6 +393,7 @@ class TableDialog(BaseDialog):
             tip="在原图上调整、删除或补画表格框；再次点击结束 (R)")
         self._regions_button.toggled.connect(self._toggle_regions)
         self._schemes = QComboBox()
+        self._schemes.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self._schemes.setObjectName("TableScheme")
         self._schemes.setFixedWidth(128)
         self._schemes.setToolTip("按表格结构、文字行或外框选择网格方案；可撤销")
@@ -763,7 +786,7 @@ class TableDialog(BaseDialog):
         while self._tabs.count() > len(state.tables):
             self._tabs.removeTab(self._tabs.count() - 1)
         while self._tabs.count() < len(state.tables):
-            self._tabs.addTab(tinted_icon("table-2", T.THEMES[self._mode]["table_foreground"]), "")
+            self._tabs.addTab(workbench_icon("table-2", self._mode), "")
         for index, table in enumerate(state.tables):
             self._tabs.setTabText(index, region_label(index) + ("" if table.review is not None else " …"))
             self._tabs.setTabToolTip(index, "接在上一页最后一张表后面" if table.joined and index == 0 else "")
@@ -840,11 +863,11 @@ class TableDialog(BaseDialog):
         table = self._current
         self._schemes.clear()
         for candidate in (table.suggestion.selected, *table.suggestion.alternatives):
-            self._schemes.addItem(tinted_icon("table-2", T.THEMES[self._mode]["table_foreground"]), STRATEGY_LABELS[candidate.strategy], candidate.grid)
+            self._schemes.addItem(workbench_icon("table-2", self._mode), STRATEGY_LABELS[candidate.strategy], candidate.grid)
         if table.suggestion.selected.strategy != "manual":
             grid = table.review.document.grid
             manual = GridSpec((0, grid.horizontal_lines[-1]), (0, grid.vertical_lines[-1]))
-            self._schemes.addItem(tinted_icon("table-2", T.THEMES[self._mode]["table_foreground"]), STRATEGY_LABELS["manual"], manual)
+            self._schemes.addItem(workbench_icon("table-2", self._mode), STRATEGY_LABELS["manual"], manual)
         self._schemes.setCurrentIndex(table.scheme)
 
     def _activate(self):
@@ -950,7 +973,6 @@ class TableDialog(BaseDialog):
             table.setRowCount(grid.row_count)
             table.setColumnCount(grid.column_count)
             table.setHorizontalHeaderLabels([_column_name(index) for index in range(grid.column_count)])
-            pending = QColor(T.THEMES[self._mode]["table_pending"])
             for row, values in enumerate(document.cells):
                 for column, cell in enumerate(values):
                     item = table.item(row, column)
@@ -959,10 +981,9 @@ class TableDialog(BaseDialog):
                         table.setItem(row, column, item)
                     item.setText(cell.text)
                     item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignRight if column > 0 else Qt.AlignLeft))
-                    item.setData(Qt.ForegroundRole, QColor(T.THEMES[self._mode]["table_pending_foreground"]) if cell.status == PENDING else None)
+                    item.setData(PENDING_ROLE, cell.status == PENDING)
                     covered = grid.is_covered(row, column)
                     item.setFlags(Qt.NoItemFlags if covered else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
-                    item.setData(Qt.BackgroundRole, pending if cell.status == PENDING else None)
                     item.setToolTip(_cell_tip(cell))
             for merge in grid.merges:
                 table.setSpan(merge.top, merge.left, merge.bottom - merge.top, merge.right - merge.left)

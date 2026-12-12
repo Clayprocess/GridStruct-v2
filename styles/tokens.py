@@ -2,6 +2,7 @@
 # 原始值为 HSL（如 --primary: 240 5.9% 10%），此处已换算为十六进制。
 # 任何 UI 代码需要颜色/圆角/间距，必须从这里取，不许手写十六进制。
 
+# 实色配对验收目标：普通文字至少 4.5∶1，关键图形和焦点描边至少 3∶1。
 LIGHT = {
     # 底色与文字
     "background":        "#ffffff",  # --background: 0 0% 100%
@@ -22,24 +23,21 @@ LIGHT = {
     # 色块描边：浅色里勾出白色块；深色里要勾出近黑的预设色，比 secondary_hover 再亮一级。
     "swatch_ring":       "#e4e4e7",
     "muted":             "#f4f4f5",  # --muted
-    "muted_foreground":  "#71717a",  # --muted-foreground: 240 3.8% 46.1%
+    "muted_foreground":  "#65656e",
     "accent":            "#f4f4f5",  # --accent（hover 背景）
     "accent_foreground": "#18181b",
     # 危险操作
-    "destructive":       "#ef4444",  # --destructive: 0 84.2% 60.2%
+    "destructive":       "#cf2020",
     "destructive_foreground": "#fafafa",
-    "destructive_hover": "#dc2626",
+    "destructive_hover": "#b91c1c",
     # 边框与输入框
     "border":            "#e4e4e7",  # --border: 240 5.9% 90%
     "input":             "#e4e4e7",  # --input
     "ring":              "#18181b",  # --ring（focus 环）
-    # 表格待复核单元格（amber-100）；xlsx 导出也用浅色这一档。
+    # OCR 文字标记用的浅底，同时是 XLSX 待核底色。界面表格单独用 table_pending。
     "pending":           "#fef3c7",
-    # 文字识别全文里低置信度文字的波浪线（amber-600）。
-    "pending_line":      "#d97706",
-    # 设置窗口：右侧内容底色比导航和卡片暗一档，分组卡片浮在上面（同 PixPin 配置窗口的层次）。
-    "settings_surface":  "#f4f4f5",
-    "settings_card":     "#ffffff",
+    # 文字识别全文里低置信度文字的波浪线（amber-700）。
+    "pending_line":      "#b45309",
 }
 
 DARK = {
@@ -62,26 +60,29 @@ DARK = {
     "accent_foreground": "#fafafa",
     # shadcn 深色 #7f1d1d 在 Windows 深色背景上像禁用态，提亮到 red-600。
     "destructive":       "#dc2626",
+    "error_text":        "#fca5a5",
     "destructive_foreground": "#fafafa",
     "destructive_hover": "#b91c1c",
     "border":            "#27272a",
     "input":             "#27272a",
     "ring":              "#d4d4d8",  # --ring: 240 4.9% 83.9%
-    "pending":           "#422006",  # amber-950，深色底上仍能和普通格区分
+    "pending":           "#422006",  # OCR 文字标记
     "pending_line":      "#f59e0b",  # amber-500
     # 深色下卡片要比底色亮一档才分得出层次。
     "settings_surface":  "#111113",
     "settings_card":     "#1c1c1f",
 }
 
-# 表格校对工作台：局部主题值，不改变其他窗口的视觉语言。
+# 浅色设置与工作台共用基础表面；深色另外区分卡片和工具组的亮度。
 LIGHT.update({
-    "table_surface": "#f4f4f5", "table_control": "#f8f8f9",
-    "table_card": "#ffffff", "table_foreground": "#09090b",
-    "table_muted": "#71717a", "table_border": "#e4e4e7",
+    "error_text": LIGHT["destructive"],
+    "settings_surface": LIGHT["muted"], "settings_card": LIGHT["card"],
+    "table_surface": LIGHT["muted"], "table_control": "#f8f8f9",
+    "table_card": LIGHT["card"], "table_foreground": LIGHT["foreground"],
+    "table_muted": LIGHT["muted_foreground"], "table_border": LIGHT["border"],
     "table_selection": "#dce8ff", "table_selected_foreground": "#172b4d",
     "table_pending": "#fff3c4", "table_pending_foreground": "#694600",
-    "table_hover": "#eeeeef", "table_focus": "#3388ff", "table_tab_active": "#217346",
+    "table_hover": "#eeeeef", "table_focus": "#246fd1", "table_tab_active": "#217346",
 })
 DARK.update({
     "table_surface": "#25282d", "table_control": "#2c3037",
@@ -117,6 +118,9 @@ FONT_SM = 12
 FONT_MD = 13
 FONT_LG = 15
 FONT_XL = 20
+
+ICON_SIZE = 16
+CARET_SIZE = 12
 
 # 截图主工具条：实测 16 px 图标在办公屏上偏小，放大一档；按钮内边距随之加 1。
 TOOLBAR_ICON_SIZE = 18

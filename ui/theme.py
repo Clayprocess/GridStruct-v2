@@ -1,0 +1,47 @@
+"""应用完成调色板和 QSS 切换后，通知持有位图或自绘内容的控件。"""
+
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+from .icons import app_icon
+
+
+class _ThemeUpdates(QObject):
+    changed = Signal(str)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.DynamicPropertyChange and watched is self.parent()
+                and event.propertyName() == b"theme_mode"):
+            mode = watched.property("theme_mode")
+            self.refresh_icons(mode)
+            self.changed.emit(mode)
+        return False
+
+    def refresh_icons(self, mode):
+        app = self.parent()
+        icon = app_icon(mode)
+        app.setWindowIcon(icon)
+        # 显式交给任务栏的窗口图标不会继承 QApplication 的变化。
+        for window in app.topLevelWidgets():
+            if window.windowType() == Qt.Window and window.testAttribute(Qt.WA_SetWindowIcon):
+                window.setWindowIcon(icon)
+        for tray in app.findChildren(QSystemTrayIcon):
+            tray.setIcon(icon)
+
+
+def install_theme_updates(app):
+    """两个入口在首次换肤前安装。离屏脚本也可在首次订阅时补装。"""
+    updates = app.findChild(_ThemeUpdates, options=Qt.FindDirectChildrenOnly)
+    if updates is None:
+        updates = _ThemeUpdates(app)
+        app.installEventFilter(updates)
+        updates.refresh_icons(app.property("theme_mode") or "light")
+    return updates
+
+
+def subscribe_theme(slot, *, initial=True):
+    """传入接收实际模式的 QObject 实例槽，接收者销毁时由 Qt 断开。"""
+    app = QApplication.instance()
+    install_theme_updates(app).changed.connect(slot)
+    if initial:
+        slot(app.property("theme_mode") or "light")

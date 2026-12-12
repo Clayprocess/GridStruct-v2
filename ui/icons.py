@@ -66,7 +66,7 @@ def paint_svg(painter: QPainter, name: str, color: str, rect: QRectF) -> None:
     _cache[key].render(painter, rect)
 
 
-def tinted_icon(name: str, color: str, size: int = 16, icon: QIcon | None = None,
+def tinted_icon(name: str, color: str, size: int = T.ICON_SIZE, icon: QIcon | None = None,
                 mode=QIcon.Normal, state=QIcon.Off) -> QIcon:
     """按 styles/tokens.py 提供的颜色渲染图标；传入 icon 时把这一态追加上去（不缓存）。"""
     if icon is not None:
@@ -74,6 +74,18 @@ def tinted_icon(name: str, color: str, size: int = 16, icon: QIcon | None = None
     key = ("tinted", name, color, size)
     if key not in _cache:
         _cache[key] = painted_icon(QSize(size, size), lambda p, r: paint_svg(p, name, color, r))
+    return _cache[key]
+
+
+def workbench_icon(name: str, mode: str) -> QIcon:
+    """工作台工具按钮与表签共用。显式染色，避免 Qt 的禁用灰在暗底上看不清。"""
+    key = ("workbench", name, mode)
+    if key not in _cache:
+        theme = T.THEMES[mode]
+        icon = tinted_icon(name, theme["table_foreground"], T.ICON_SIZE, QIcon())
+        tinted_icon(name, theme["table_selected_foreground"], T.ICON_SIZE, icon, QIcon.Normal, QIcon.On)
+        tinted_icon(name, theme["table_muted"], T.ICON_SIZE, icon, QIcon.Disabled)
+        _cache[key] = icon
     return _cache[key]
 
 
