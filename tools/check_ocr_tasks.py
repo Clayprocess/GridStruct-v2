@@ -186,7 +186,8 @@ def main():
         engine.plans.extend([blocker, queued_stuck])
         first.start(pixmap)
         wait_for(lambda: first.state == "recognizing", "排队超时验收的前置任务未开始")
-        third = module.OCRController(QWidget(), layer_first=True)
+        third_owner = QWidget()
+        third = module.OCRController(third_owner, layer_first=True)
         third.start(pixmap)
         assert third.state == "queued"
         third._timer.timeout.emit()
