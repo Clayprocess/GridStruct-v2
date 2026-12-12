@@ -475,12 +475,17 @@ def check_title_bar(app):
             assert title.x() - sidebar.geometry().right() - 1 >= T.SPACE_2
         handle = dialog.windowHandle()
         assert not handle.icon().isNull()
-        flags = handle.flags()
-        assert bool(flags & Qt.WindowStaysOnTopHint) == pinned
-        if hasattr(Qt, "ExpandedClientAreaHint"):
-            required = (Qt.ExpandedClientAreaHint | Qt.CustomizeWindowHint
-                        | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
-            assert flags & required == required and not flags & Qt.WindowTitleHint, flags
+        for index, expected in enumerate((pinned, not pinned, pinned)):
+            if index:
+                dialog._mode_bar._pin.click()
+                flush(app)
+            flags = handle.flags()
+            assert bool(flags & Qt.WindowStaysOnTopHint) == expected
+            assert handle.title() == "GridStruct"
+            if hasattr(Qt, "ExpandedClientAreaHint"):
+                required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
+                            | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+                assert flags & required == required and not flags & Qt.WindowTitleHint, flags
         close(app, dialog)
     settings.remove("window/table_topmost")
 

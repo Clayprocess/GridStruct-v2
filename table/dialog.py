@@ -158,10 +158,10 @@ class TableDialog(BaseDialog):
         self._stack.setObjectName("CardPages")
         self._mode_bar = RecognitionModeBar(self, initial_mode=self.mode, has_image=bool(self.pages))
         if expanded:
-            # 模式栏恢复置顶时 setWindowFlag 会补回 WindowTitleHint。创建原生窗口前
-            # 只保留系统按钮，避免 Qt 在侧栏按钮和品牌文字上再画一套图标与标题。
+            # 模式栏恢复置顶会补回 WindowTitleHint，须在此后移除，避免系统标题叠绘。
+            # PySide6 6.12 直接取反枚举会截掉高位的 CustomizeWindowHint 和关闭按钮。
             flags = self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
-            self.overrideWindowFlags(flags & ~Qt.WindowTitleHint)
+            self.overrideWindowFlags(Qt.WindowType(int(flags) & ~int(Qt.WindowTitleHint)))
             self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
         self._mode_bar.setParent(self.space)
         self._mode_bar._pin.hide()
