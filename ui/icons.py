@@ -1,12 +1,13 @@
 """按主题与显示缩放渲染离线图标和应用标识。"""
 
-from functools import cache
+from functools import cache, lru_cache
 import os
 import sys
 
-from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
+from PySide6.QtCore import QLibraryInfo, QRectF, QSize, Qt
+from PySide6.QtGui import QIcon, QIconEngine, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QApplication, QStyleOption
 
 from styles import icon_source, tint_svg, tokens as T
 
@@ -18,17 +19,13 @@ def _svg_bytes(name: str, color: str) -> bytes:
     return tint_svg(icon_source(name), color)
 
 
-# Windows 常见的显示缩放档位。每档按实际像素单独画一张：只给 1 倍图，
-# 在 125%/150% 的屏幕上会被位图放大，线条发虚。
-_SCALES = (1, 1.25, 1.5, 1.75, 2, 2.5, 3)
-
-
 def painted_icon(size: QSize, draw, icon: QIcon | None = None,
                  mode=QIcon.Normal, state=QIcon.Off) -> QIcon:
     """逐个缩放档位绘制同一图形。draw(painter, rect) 按逻辑像素作画，传入 icon 时追加到它上面。"""
     if icon is None:
         icon = QIcon()
-    for scale in _SCALES:
+    # 标注色块和样式预览在创建时固定当前画笔状态，动作图标由 _SymbolEngine 按需绘制。
+    for scale in (1, 1.25, 1.5, 1.75, 2, 2.5, 3):
         pm = QPixmap(size * scale)
         pm.fill(Qt.transparent)
         with QPainter(pm) as p:
@@ -48,26 +45,68 @@ def paint_svg(painter: QPainter, name: str, color: str, rect: QRectF) -> None:
 
 def icon_image(name: str, color: str, pixels: QSize) -> QImage:
     """两端直接画到相同的物理像素画布，避免中间缩放改变轮廓边缘。"""
-    image = QImage(pixels, QImage.Format_ARGB32_Premultiplied)
+    # QImage 隐式共享，返回副本避免调用方设置 DPR 时改到缓存。
+    return QImage(_render_icon(name, color, pixels.width(), pixels.height()))
+
+
+@lru_cache(maxsize=512)
+def _render_icon(name: str, color: str, width: int, height: int) -> QImage:
+    image = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent)
     with QPainter(image) as painter:
         paint_svg(painter, name, color, QRectF(image.rect()))
     return image
 
 
+# Qt 6.7 的 QIcon.pixmap 已将尺寸乘过 DPR，6.8 起才传逻辑尺寸。
+_LEGACY_SIZE = QLibraryInfo.version().segments()[:2] < [6, 8]
+
+
+class _SymbolEngine(QIconEngine):
+    def __init__(self, name, colors):
+        super().__init__()
+        self.name = name
+        self.colors = colors
+
+    def clone(self):
+        return _SymbolEngine(self.name, self.colors)
+
+    def _pixmap(self, pixels, mode, state, scale):
+        # 保持 Qt 原有顺序，优先从同一选中状态派生禁用或悬停样式。
+        if (mode, state) not in self.colors and (QIcon.Normal, state) not in self.colors:
+            state = QIcon.Off
+        source_mode = mode if (mode, state) in self.colors else QIcon.Normal
+        color = self.colors[source_mode, state]
+        pm = QPixmap.fromImage(icon_image(self.name, color, pixels))
+        pm.setDevicePixelRatio(scale)
+        if mode != source_mode:
+            return QApplication.style().generatedIconPixmap(mode, pm, QStyleOption())
+        return pm
+
+    def pixmap(self, size, mode, state):
+        return self._pixmap(size, mode, state, 1.0)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        return self._pixmap(size if _LEGACY_SIZE else size * scale, mode, state, scale)
+
+    def paint(self, painter, rect, mode, state):
+        scale = painter.device().devicePixelRatioF()
+        pm = self._pixmap(rect.size() * scale, mode, state, scale)
+        painter.drawPixmap(rect.topLeft(), pm)
+
+
 def tinted_icon(name: str, color: str, size: int = T.ICON_SIZE, icon: QIcon | None = None,
                 mode=QIcon.Normal, state=QIcon.Off) -> QIcon:
-    """按 styles/tokens.py 提供的颜色渲染图标；传入 icon 时把这一态追加上去（不缓存）。"""
-    key = ("tinted", name, color, size)
+    """保留逐态追加接口，实际尺寸由控件每次向 QIcon 请求时决定。"""
+    key = ("tinted", name, color)
     if icon is None and key in _cache:
         return _cache[key]
     result = QIcon() if icon is None else icon
-    for scale in _SCALES:
-        # QSize 与 Qt Quick 共用 qRound，18 × 125% 取 23。
-        pixels = QSize(size, size) * scale
-        pm = QPixmap.fromImage(icon_image(name, color, pixels))
-        pm.setDevicePixelRatio(scale)
-        result.addPixmap(pm, mode, state)
+    # QIcon 没有读取引擎的接口。组装时保留配色，每次替换引擎，已交给控件的副本不受影响。
+    colors = {} if result.isNull() else result._symbol_colors.copy()
+    colors[mode, state] = color
+    result.swap(QIcon(_SymbolEngine(name, colors)))
+    result._symbol_colors = colors
     if icon is None:
         _cache[key] = result
     return result
