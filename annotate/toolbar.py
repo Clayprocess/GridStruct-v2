@@ -224,10 +224,12 @@ class FloatPanel(QWidget):
         self._button_layout.addWidget(buttons, 0, Qt.AlignLeft)
         self._button_layout.addStretch()
         self._root_layout.addWidget(self._button_container)
-        layout = QHBoxLayout(buttons)
+        bar = QHBoxLayout(buttons)
         buttons.setFixedHeight(T.OVERLAY_HEIGHT)
-        layout.setContentsMargins(T.OVERLAY_PAD, T.OVERLAY_PAD, T.OVERLAY_PAD, T.OVERLAY_PAD)
-        layout.setSpacing(T.OVERLAY_SPACING)
+        bar.setContentsMargins(T.OVERLAY_PAD, T.OVERLAY_PAD, T.OVERLAY_PAD, T.OVERLAY_PAD)
+        bar.setSpacing(T.OVERLAY_SPACING)
+        layout = QHBoxLayout()
+        bar.addLayout(layout)
         # 拖动过的主条留在原处（_manual 是主条左上角的屏幕坐标），选区再变也不跟着跳；双击拖柄复位。
         self._manual: QPoint | None = None
         self._near: QRect | None = None
@@ -251,6 +253,8 @@ class FloatPanel(QWidget):
                 layout.addWidget(self._make_caret(tools))
             self._show_variant(group)
 
+        layout = QHBoxLayout()
+        bar.addLayout(layout)
         layout.addWidget(self._make_separator())
         undo = self._make_button(*UNDO_ACTION)
         undo.setEnabled(False)
@@ -306,17 +310,20 @@ class FloatPanel(QWidget):
         layout.setContentsMargins(inset, T.OVERLAY_PAD, inset, T.SPACE_2)
         layout.setSpacing(T.SPACE_2)
 
+        self._ocr_header = QHBoxLayout()
+        self._ocr_header.setSpacing(T.SPACE_1)
         header = QHBoxLayout()
         header.setSpacing(T.SPACE_1)
         self._ocr_spinner = Spinner(card)
-        header.addWidget(self._ocr_spinner)
+        self._ocr_header.addWidget(self._ocr_spinner)
         self._ocr_status = QLabel()
         self._ocr_status.setObjectName("OCRHeading")
         self._ocr_status.setWordWrap(True)
-        header.addWidget(self._ocr_status, 1)
+        self._ocr_header.addWidget(self._ocr_status, 1)
+        self._ocr_header.addLayout(header)
         self._ocr_hint = QLabel()
         self._ocr_hint.setObjectName("OCRStatus")
-        layout.addLayout(header)
+        layout.addLayout(self._ocr_header)
 
         self._ocr_notes = QWidget(card)
         self._ocr_notes.setObjectName("OCRNotes")
@@ -857,15 +864,27 @@ class FloatPanel(QWidget):
         anchor = self._manual if self._manual is not None else rect.center()
         screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
         geo = screen.availableGeometry()
+        dense = geo.height() < T.OVERLAY_DENSE_HEIGHT
+        pad = T.OVERLAY_SPACING if dense else T.OVERLAY_PAD
+        gap = T.OVERLAY_SPACING if dense else T.SPACE_2
+        self._root_layout.setContentsMargins(T.SPACE_2, pad, T.SPACE_2, pad if dense else pad + T.SPACE_1)
         margins = self._root_layout.contentsMargins()
         available = geo.width() - margins.left() - margins.right()
         compact = available < T.OVERLAY_COMPACT_WIDTH
         for key, action in self._overflow.items():
             self._buttons[key].setVisible(action.isVisible() and not compact)
         self._more.setVisible(compact)
-        self._button_row.layout().activate()
+        controls = self._button_row.layout()
+        controls.setDirection(QHBoxLayout.LeftToRight)
+        wrap = controls.sizeHint().width() > available
+        if wrap:
+            controls.setDirection(QHBoxLayout.TopToBottom)
+        self._button_row.setFixedHeight(controls.sizeHint().height() if wrap else T.OVERLAY_HEIGHT)
+        controls.activate()
         self._button_row.updateGeometry()
+        self._ocr_feedback.setFixedWidth(min(available, T.OCR_CARD_WIDTH))
         if self._options is not None and not self._options.isHidden():
+            self._options.layout().setContentsMargins(T.SPACE_2, pad, T.SPACE_2, pad)
             self._options.fit_width(available)
             self._options.layout().activate()
             self._options.updateGeometry()
@@ -880,9 +899,19 @@ class FloatPanel(QWidget):
             self.ocr_editor.show()
             self._swap_text.hide()
             self._translate.show()
-            self._ocr_layout_caption.show()
+            card = self._ocr_feedback
+            inset = T.GEMINI_METRICS["rowPadding"]
+            card.layout().setContentsMargins(inset, pad, inset, gap)
+            card.layout().setSpacing(gap)
+            narrow = available < T.OCR_CARD_WIDTH
+            self._ocr_layout_caption.setVisible(not narrow)
+            self._translate.setToolButtonStyle(Qt.ToolButtonIconOnly if narrow else Qt.ToolButtonTextBesideIcon)
+            self._ocr_header.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
             self._ocr_notes.show()
             if panel:
+                panel.layout().setContentsMargins(0, gap, 0, 0)
+                panel.layout().setSpacing(gap)
+                panel.title.setVisible(not narrow)
                 panel.set_body_visible(True)
                 panel.layout().activate()
             self._ocr_feedback.layout().activate()

@@ -322,7 +322,7 @@ class TranslationPreview(QFrame):
         layout.setSpacing(T.SPACE_2)
         self._header = header = QHBoxLayout()
         header.setSpacing(T.SPACE_2)
-        title = QLabel("参考译文")
+        self.title = title = QLabel("参考译文")
         title.setProperty("class", "grouptitle")
         header.addWidget(title)
         self.direction = QComboBox()

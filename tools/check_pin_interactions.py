@@ -467,7 +467,7 @@ def main():
                 assert pin.restore_pins()
                 restored = pin._open_pins[0]
                 assert not restored._hud.isHidden()
-                assert restored._content.geometry().contains(restored._hud.geometry())
+                assert not restored.frameGeometry().intersects(restored._hud.frameGeometry())
                 assert restored.state() == expected
                 assert pixels(restored.image().toImage()) == expected_pixels
                 assert restored._document.draft == document.draft

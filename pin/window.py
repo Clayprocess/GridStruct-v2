@@ -8,10 +8,10 @@ from math import ceil
 from PySide6.QtWidgets import (
     QWidget, QLabel, QTextEdit, QMenu, QFileDialog,
     QApplication, QGraphicsView, QGraphicsScene,
-    QGraphicsTextItem, QFrame,
+    QGraphicsTextItem, QGraphicsPixmapItem, QFrame, QSystemTrayIcon,
 )
 from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QRect, QRectF, QSize, Signal, QTimer, Slot
+from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, QTimer, Slot
 
 from styles import tokens as T
 from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, show_message
@@ -68,7 +68,12 @@ class _PinBase(QWidget):
         self._drag_off = None
         self._ocr_status = ""
         # 缩放、透明度、OCR 状态只在变化时浮出提示，贴图平时只有图本身。
-        self._hud = QLabel(self)
+        self._hud = QLabel(self, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+                           | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self._hud.setAttribute(Qt.WA_ShowWithoutActivating)
+        self._hud.setAttribute(Qt.WA_TranslucentBackground)
+        # 透明顶层窗口默认跳过背景绘制，会让白色提示直接落到桌面上。
+        self._hud.setAttribute(Qt.WA_NoSystemBackground, False)
         self._hud.setObjectName("PinHud")
         self._hud.setWordWrap(True)
         self._hud.setAlignment(Qt.AlignCenter)
@@ -93,18 +98,38 @@ class _PinBase(QWidget):
         self.move(pos - self._origin)
 
     def _show_hud(self, text, duration=T.PIN_HUD_MS):
-        card = self.rect().adjusted(_FRAME, _FRAME, -_FRAME, -_FRAME)
+        if self._click_through and _RESTORE_MOUSE not in text:
+            text += "\n" + _RESTORE_MOUSE
         self._hud.setText(text)
-        self._hud.setFixedWidth(min(self._hud.sizeHint().width(), max(1, card.width() - 16)))
-        self._hud.setFixedHeight(min(card.height(), self._hud.heightForWidth(self._hud.width())))
-        self._hud.move(card.center().x() - self._hud.width() // 2,
-                       max(card.top(), card.bottom() - self._hud.height() - 10))
-        self._hud.show()
-        self._hud.raise_()
+        self._place_hud()
         if duration:
             self._hud_timer.start(duration)
         else:
             self._hud_timer.stop()
+
+    def _place_hud(self):
+        pin = self.frameGeometry()
+        screen = QGuiApplication.screenAt(pin.center()) or self.screen()
+        area = screen.availableGeometry()
+        hud = self._hud
+        hud.ensurePolished()
+        hud.setWordWrap(False)
+        width = min(area.width(), hud.sizeHint().width())
+        hud.setWordWrap(True)
+        hud.resize(width, hud.heightForWidth(width))
+        x = max(area.left(), min(pin.center().x() - width // 2, area.right() + 1 - width))
+        y = max(area.top(), min(pin.center().y() - hud.height() // 2, area.bottom() + 1 - hud.height()))
+        for pos in (QPoint(x, pin.bottom() + 1), QPoint(x, pin.top() - hud.height()),
+                    QPoint(pin.right() + 1, y), QPoint(pin.left() - width, y)):
+            if area.contains(QRect(pos, hud.size())):
+                hud.move(pos)
+                hud.setVisible(self.isVisible())
+                return
+        hud.hide()
+
+    def hideEvent(self, event):
+        self._hud.hide()
+        super().hideEvent(event)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -145,7 +170,7 @@ class _PinBase(QWidget):
                 scale = p.deviceTransform().m11()
                 p.scale(1 / scale, 1 / scale)
                 p.setRenderHint(QPainter.Antialiasing, False)
-                inner = QRect((card.topLeft() * scale).toPoint(), (card.size() * scale).toSize())
+                inner = QRect((card.topLeft() * scale).toPoint(), (self._display_size * scale).toSize())
                 width = T.PIN_ACTIVE_WIDTH if state == "active" else T.HAIRLINE
                 outer = inner.adjusted(-width, -width, width, width)
                 p.setClipRegion(QRegion(outer) - QRegion(inner))
@@ -257,7 +282,12 @@ class _PinBase(QWidget):
             self.show()
         self.setWindowOpacity(current)
         self._animate_opacity(self._shown_opacity())
-        self._show_hud(f"鼠标穿透已开启\n{_RESTORE_MOUSE}" if enabled else "鼠标穿透已关闭", T.PIN_HUD_MS * 2)
+        self._show_hud("鼠标穿透已开启" if enabled else "鼠标穿透已关闭", T.PIN_HUD_MS * 2)
+        # 贴图占满整屏时没有图外锚点，交给已有托盘提示恢复入口，不移动或遮挡原图。
+        if enabled and visible and not self._hud.isVisible():
+            tray = QApplication.instance().findChild(QSystemTrayIcon)
+            if tray:
+                tray.showMessage("鼠标穿透已开启", _RESTORE_MOUSE, QSystemTrayIcon.NoIcon, T.PIN_HUD_MS * 2)
         self.update()
         self.stateChanged.emit()
 
@@ -274,6 +304,8 @@ class _PinBase(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self._hud_timer.isActive() or (not self._entered and self._hud.text()):
+            self._place_hud()
         # 改窗口 flag 会重新发送 showEvent，只在首次显示时做入场动画。
         if not self._entered:
             self._entered = True
@@ -303,6 +335,8 @@ class _PinBase(QWidget):
 
     def moveEvent(self, event):
         super().moveEvent(event)
+        if self._hud_timer.isActive() or self._hud.isVisible():
+            self._place_hud()
         self.stateChanged.emit()
 
     def closeEvent(self, event):
@@ -424,14 +458,28 @@ class _PinBase(QWidget):
         self.setWindowOpacity(self._shown_opacity())
 
 
+class _PinImageItem(QGraphicsPixmapItem):
+    def paint(self, painter, option, widget=None):
+        # 半物理像素原点在反向绘制时会向另一侧取整，统一把贴图原点对齐到物理像素。
+        world = painter.worldTransform()
+        device = painter.deviceTransform()
+        scale = painter.device().devicePixelRatioF()
+        offset = device.map(QPointF())
+        delta = (offset.toPoint().toPointF() - offset) / scale
+        painter.setWorldTransform(world * QTransform.fromTranslate(delta.x(), delta.y()))
+        super().paint(painter, option, widget)
+
+
 class _PinImageView(QGraphicsView):
     def __init__(self, pixmap, parent):
         super().__init__(parent)
         scene = QGraphicsScene(self)
-        self._image_item = scene.addPixmap(pixmap)
+        self._image_item = _PinImageItem(pixmap)
+        scene.addItem(self._image_item)
         size = pixmap.deviceIndependentSize()
         scene.setSceneRect(0, 0, size.width(), size.height())
         self.setScene(scene)
+        self.setObjectName("PinImageView")
         self.setFrameShape(QFrame.NoFrame)
         self.setRenderHint(QPainter.SmoothPixmapTransform)
         self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -544,13 +592,13 @@ class PinWindow(_PinBase):
             super().keyPressEvent(event)
 
     def _content_size(self):
-        self._content.resetTransform()
-        self._content.rotate(self._rotation)
-        self._content.scale(self._scale, self._scale)
-        size = self._base.deviceIndependentSize()
-        if self._rotation % 180:
-            size.transpose()
-        return (size * self._scale).toSize().expandedTo(QSize(1, 1))
+        # 旋转后的负坐标由变换本身归零，避免 QGraphicsView 用整数滚动条丢掉半个逻辑像素。
+        transform = QTransform().rotate(self._rotation).scale(self._scale, self._scale)
+        bounds = transform.mapRect(self._content.sceneRect())
+        self._content.setTransform(transform * QTransform.fromTranslate(-bounds.left(), -bounds.top()))
+        # 视口必须容纳末列，描边则紧贴实际图像。多出的不足一逻辑像素保持透明。
+        self._display_size = bounds.size()
+        return QSize(ceil(bounds.width()), ceil(bounds.height()))
 
     def _rotate(self, degrees):
         if self._locked or self._closing or self._closed:

@@ -237,10 +237,10 @@ def _font_size_glyph(p, c, r):
         p.drawRect(QRectF(left + (width - stem) / 2, top, stem, height))
 
 
-def _arrow_preview(p, color, r, arrow_type):
+def _arrow_preview(p, color, r, arrow_type, heads=None):
     style = MarkStyle()
     style.color, style.width, style.arrow_size, style.arrow_type = color, 2, 7, arrow_type
-    style.arrow_start, style.arrow_end = arrow_heads(arrow_type)
+    style.arrow_start, style.arrow_end = heads or arrow_heads(arrow_type)
     item = ArrowMarkItem(style)
     item.set_line(QPointF(r.left() + 3, r.center().y()), QPointF(r.right() - 3, r.center().y()))
     item.paint(p, None, None)
@@ -304,9 +304,13 @@ class ToolOptions(QWidget):
         frame.setContentsMargins(T.SPACE_2, T.OVERLAY_PAD, T.SPACE_2, T.OVERLAY_PAD)
         frame.setSpacing(T.SPACE_1)
         self._palette = QHBoxLayout()
+        self._controls = QHBoxLayout()
+        self._leading = QHBoxLayout()
         self._layout = QHBoxLayout()
         frame.addLayout(self._palette)
-        frame.addLayout(self._layout)
+        frame.addLayout(self._controls)
+        self._controls.addLayout(self._leading)
+        self._controls.addLayout(self._layout)
         self._bindings = []
         self._icons = []
         self._tool_id = ""
@@ -331,15 +335,22 @@ class ToolOptions(QWidget):
             self._sync(tool_id)
 
     def fit_width(self, available):
-        # 窄屏把调色板单独排一行，不丢选项，也不重建正在输入的控件。
-        layout = self.layout()
-        wrap = available < T.OVERLAY_WRAP_WIDTH and self._palette.count() > 0
-        layout.setDirection(QHBoxLayout.TopToBottom if wrap else QHBoxLayout.LeftToRight)
+        # 背景、描边会动态增加色块。每次按当前控件重新量宽，不重建正在输入的控件。
+        frame = self.layout()
+        frame.setDirection(QHBoxLayout.LeftToRight)
+        self._controls.setDirection(QHBoxLayout.LeftToRight)
         if self._palette.count():
-            self._layout.itemAt(0).widget().setVisible(not wrap)
+            first = self._leading if self._leading.count() else self._layout
+            separator = first.itemAt(0).widget()
+            separator.show()
+            if frame.sizeHint().width() > available:
+                separator.hide()
+                frame.setDirection(QHBoxLayout.TopToBottom)
+        if frame.sizeHint().width() > available:
+            self._controls.setDirection(QHBoxLayout.TopToBottom)
 
     def set_tool(self, tool_id):
-        for layout in (self._palette, self._layout):
+        for layout in (self._palette, self._leading, self._layout):
             while layout.count():
                 item = layout.takeAt(0)
                 if item.widget() is not None:
@@ -351,11 +362,13 @@ class ToolOptions(QWidget):
         if not tool_id:
             return
         more = []
+        split = 0
         if tool_id not in ("mosaic", "eraser"):
             self._colors("color")
         if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight"):
             self._separator()
             self._width()
+            split = self._layout.count()
         if tool_id in ("rect", "ellipse"):
             self._separator()
             if self._canvas.tool_id == tool_id:
@@ -392,6 +405,7 @@ class ToolOptions(QWidget):
             for key, tip, icon_name in (("text_bold", "加粗", "bold"), ("text_italic", "斜体", "italic"),
                                         ("text_underline", "下划线", "underline")):
                 self._flag(key, tip, _symbol(icon_name))
+            split = self._layout.count()
             self._segment("text_alignment", [("左对齐", "left", _symbol("text-align-start")),
                                              ("居中", "center", _symbol("text-align-center")),
                                              ("右对齐", "right", _symbol("text-align-end"))])
@@ -410,6 +424,7 @@ class ToolOptions(QWidget):
             self._segment("mosaic_shape", [("画笔涂抹", "brush", _symbol("brush")),
                                            ("矩形框选", "rect", _symbol("square-dashed"))])
             self._separator()
+            split = self._layout.count()
             self._segment("mosaic_mode", [("像素化", "pixel", _symbol("checkerboard")),
                                           ("模糊", "blur", _blur_icon())])
             self._spin("mosaic_strength", 2, 40, "马赛克强度", _strength_glyph)
@@ -426,6 +441,8 @@ class ToolOptions(QWidget):
         more.append(("wheel_enabled", "滚轮调节大小"))
         self._layout.addStretch()
         self._more(more)
+        for _ in range(split):
+            self._leading.addItem(self._layout.takeAt(0))
         self._sync(tool_id)
         self.adjustSize()
         fade_in(self)
@@ -719,9 +736,13 @@ class ToolOptions(QWidget):
         self._layout.addWidget(button)
 
     def _menu_choice(self, menu, key, values):
+        menu.setObjectName("ActionChecks")
         actions = {}
         for label, value in values:
             action = menu.addAction(label)
+            heads = (value, "none") if key == "arrow_start" else ("none", value)
+            self._bind_icon(action, lambda h=heads: painted_icon(
+                _ICON, lambda p, r: _arrow_preview(p, QColor(_theme()["foreground"]), r, "line", h)))
             action.setCheckable(True)
             action.triggered.connect(lambda _=False, v=value: self._canvas.update_style(key, v))
             actions[value] = action

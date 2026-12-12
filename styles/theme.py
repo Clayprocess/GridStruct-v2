@@ -175,8 +175,11 @@ QGraphicsView {{
     border: none;
     padding: 0;
 }}
+QGraphicsView#PinImageView {{ background: transparent; }}
 QComboBox {{
     padding-right: 28px;
+    selection-background-color: {g['selected']};
+    selection-color: {g['text']};
 }}
 QComboBox::drop-down {{
     subcontrol-origin: padding;
@@ -363,6 +366,7 @@ QGroupBox::title {{
 
 /* ===== 菜单 / 浮层 ===== */
 QMenu, QWidget#TableWorkbench QWidget#CardSpace QMenu, QWidget#TableWorkbench QMenu {{
+    icon-size: {T.ICON_SIZE}px;
     background-color: {g['sheet']};
     color: {g['text']};
     font-size: {m['bodySize']}px;
