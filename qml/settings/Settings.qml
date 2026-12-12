@@ -157,13 +157,15 @@ Rectangle {
                 color: g.canvas
                 readonly property bool busy: !!root.packageInfo.busy
                 onBusyChanged: if (!busy) recent.restart()
-                visible: !!root.packageInfo.message && (root.page === 5 || packageSection.visible || busy || recent.running)
+                // 分组已按页码或搜索命中决定可见性，搜索时不能沿用之前的页码。
+                visible: !!root.packageInfo.message && (packageSection.visible || busy || recent.running)
                 Timer { id: recent; interval: 5000 }
                 MouseArea { anchors.fill: parent }
                 Column {
                     id: notice
                     x: g.margin
                     y: g.medium
+                    bottomPadding: g.tiny
                     width: parent.width - x
                     spacing: g.small
                     Rectangle {
@@ -180,13 +182,34 @@ Rectangle {
                             color: g.accent
                         }
                     }
-                    GeminiText {
-                        objectName: "packageResult"
+                    Flickable {
+                        id: details
+                        objectName: "packageDetails"
                         width: parent.width
-                        note: true
-                        color: root.packageInfo.error ? g.error : g.note
-                        text: root.packageInfo.message || ""
-                        visible: !!text
+                        height: Math.min(contentHeight, 3 * g.feedbackLineHeight)
+                        contentWidth: width
+                        contentHeight: result.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        interactive: contentHeight > height
+                        ScrollBar.vertical: ScrollBar {
+                            width: g.small
+                            anchors.right: parent.right
+                            policy: details.interactive ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                            background: null
+                            contentItem: Rectangle { color: g.off; radius: width / 2 }
+                        }
+                        GeminiText {
+                            id: result
+                            objectName: "packageResult"
+                            width: details.width - g.medium
+                            note: true
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: g.feedbackLineHeight
+                            color: root.packageInfo.error ? g.error : g.note
+                            text: root.packageInfo.message || ""
+                            onTextChanged: details.contentY = 0
+                        }
                     }
                 }
             }

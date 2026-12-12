@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -67,6 +68,66 @@ def check_package_results(app):
         action("卸载", dialog._uninstall, "已卸载")
         assert confirm.call_count == 2 and not tr.is_installed()
         assert fixture.source.read_bytes() == fixture.original
+
+
+def check_long_package_error():
+    dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    dialog.resize(640, 440)
+    dialog._root.setProperty("expanded", True)
+    dialog._guides.setChecked(True)
+    dialog.show_translation()
+    dialog.show()
+    search = dialog._item("search")
+    scroll = dialog._item("scroll")
+    result = dialog._package_result
+
+    def query(text):
+        search.forceActiveFocus()
+        search.setProperty("text", text)
+        QTest.qWait(40)
+
+    query("卸载")
+    assert dialog._root.property("topInset") == 36 and scroll.height() == 276
+    info = dialog._root.property("packageInfo")
+    dialog._root.setProperty("packageInfo", dict(info, busy=True, message="正在卸载扩展包…"))
+    message = "卸载失败，请检查读写权限：" + "项目归档/" * 60
+    dialog._root.setProperty("packageInfo", dict(info, error=True, message=message))
+    query("截图")
+    available = scroll.property("availableHeight")
+    assert result.isVisible() and 0 < scroll.height() - available <= 84, available
+    details = dialog._item("packageDetails")
+    assert result.property("text") == message and details.property("contentY") == 0
+    assert details.property("contentHeight") > details.height() >= 32
+    assert scroll.boundingRect().contains(details.mapRectToItem(scroll, details.boundingRect()))
+    pos = details.mapToScene(details.boundingRect().center())
+    wheel = QWheelEvent(pos, dialog._view.mapToGlobal(pos), QPoint(), QPoint(0, -120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    QCoreApplication.sendEvent(dialog._view, wheel)
+    QTest.qWait(100)
+    assert details.property("contentY") > 0 and scroll.property("contentY") == 0
+
+    scroll.setProperty("contentY", scroll.property("contentHeight") - scroll.height())
+    last = dialog._hotkeys["screenshot"]
+    bounds = last.mapRectToItem(scroll, last.boundingRect())
+    assert last.isVisible() and 0 <= bounds.top() < bounds.bottom() <= available, bounds
+    click(dialog, last)
+    assert last.hasActiveFocus()
+    query("外观")
+    assert result.isVisible()
+    click(dialog, dialog._theme)
+    assert dialog._theme.property("down")
+    QTest.keyClick(dialog._view, Qt.Key_Return)
+    QTest.qWait(5300)
+    assert not result.isVisible() and scroll.property("availableHeight") == scroll.height()
+    click(dialog, dialog._theme)
+    assert dialog._theme.property("down")
+    QTest.keyClick(dialog._view, Qt.Key_Return)
+    assert dialog.isVisible() and dialog._guides.isChecked()
+    for text in ("释放", ""):
+        query(text)
+        assert result.isVisible()
+    dialog.reject()
+    dialog.deleteLater()
 
 
 def check_keypad(config, write):
@@ -128,6 +189,7 @@ def main():
         check_keypad(config, write)
         check_recording_escape(app, config)
         check_package_results(app)
+        check_long_package_error()
         for close in ("cancel", "escape", "close"):
             dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog.setAttribute(Qt.WA_DeleteOnClose)
@@ -188,7 +250,7 @@ def main():
         assert not config.contains("translation/warmup")
         write.assert_not_called()
         dialog.deleteLater()
-    print("PASS 搜索结果反馈、热键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
+    print("PASS 搜索结果反馈、小窗长错误滚动与收起、热键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
 
 
 if __name__ == "__main__":

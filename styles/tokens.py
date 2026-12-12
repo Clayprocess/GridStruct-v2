@@ -161,6 +161,7 @@ GEMINI_METRICS = {
     "switchWidth": 42, "switchHeight": 24, "thumb": 20, "ring": 2,
     "tiny": SPACE_1, "small": SPACE_2, "medium": SPACE_3, "large": SPACE_4,
     "margin": 24, "header": 64, "caption": 36, "buttonMin": 76, "comboMin": 108,
+    "feedbackLineHeight": 18,
 }
 
 ANNOTATION_COLORS = ["#ef4444", "#18181b", "#ffffff", "#3b82f6", "#22c55e", "#eab308"]
