@@ -173,6 +173,7 @@ class RegionCanvas(QWidget):
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
             return
+        self.finish_drag()
         point = self._point(event)
         edge = self._edge_at(point)
         if edge is not None:
@@ -250,7 +251,12 @@ class RegionCanvas(QWidget):
             self.regionsChanged.emit()
         self.update()
 
+    def focusOutEvent(self, event):
+        self.finish_drag()
+        super().focusOutEvent(event)
+
     def contextMenuEvent(self, event):
+        self.finish_drag()
         index = self._region_at(QPointF(event.pos().x() / self.scale, event.pos().y() / self.scale))
         if index is None:
             return

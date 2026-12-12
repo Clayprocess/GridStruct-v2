@@ -10,13 +10,14 @@ from zipfile import ZipFile
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QFont
+from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, Qt
+from PySide6.QtGui import QColor, QContextMenuEvent, QFocusEvent, QImage, QPainter, QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
 from styles import apply_theme, tokens as T
 from table.dialog import TableDialog
 from table.pages import ImagePage
+from table.regions import RegionCanvas
 from table.analysis import TableResult
 from table.grid import Candidate, Suggestion
 from table.model import CONFIRMED, PENDING, GridSpec, Rect, Token
@@ -200,6 +201,33 @@ def drag_region(canvas, start, end):
     QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(*end))
 
 
+def check_interrupted_move():
+    image = QImage(950, 260, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    first = sample().rect
+    second = first.translated(460, 0)
+    target = second.center()
+    expected = [(second, None), (second, 1)]
+    for interrupt in ('menu', 'focus', 'press'):
+        canvas = RegionCanvas(image, [first, second])
+        canvas.set_scale(1)
+        QTest.mousePress(canvas, Qt.LeftButton, pos=first.center())
+        QTest.mouseMove(canvas, target)
+        if interrupt == 'menu':
+            with patch('table.regions.QMenu'):
+                canvas.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, target, target))
+            assert canvas.selected == 1
+            QTest.mouseRelease(canvas, Qt.LeftButton, pos=target)
+        else:
+            if interrupt == 'focus':
+                canvas.focusOutEvent(QFocusEvent(QEvent.FocusOut))
+                assert canvas.edits() == expected
+            # 系统漏发松手事件时，下一次按下也必须结清旧拖动。
+            QTest.mouseClick(canvas, Qt.LeftButton, pos=target)
+        assert canvas.edits() == expected, interrupt
+        canvas.close()
+
+
 def check_region_history():
     dialog = make_dialog()
     dialog._review.edit(1, 1, '120')
@@ -274,6 +302,7 @@ def check_region_pair():
             grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 370))
             result = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
             dialog.apply_analysis(first.tokens, (result, result))
+            assert dialog._state.tables[0].rect is not dialog._state.tables[1].rect
         assert [t.review.document.cell(1, 2).text for t in dialog._state.tables] == ['甲', '乙']
         assert [t.review.document.cell(1, 1).status for t in dialog._state.tables] == [CONFIRMED, PENDING]
 
@@ -307,6 +336,32 @@ def check_scheme_history():
     dialog._undo()
     dialog._redo()
     assert dialog._canvas.grid == drawn
+    dialog._undo()
+
+    first = sample()
+    bounds = first.rect.adjusted(0, 0, 10, 0)
+    grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 370))
+    updated = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), 1, '重分析'))
+    dialog._resize_table_bounds(bounds)
+    dialog.apply_analysis(first.tokens, (updated,))
+    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == grid
+    dialog._undo()
+    assert combo.currentText() == '仅外框' and dialog._canvas.bounds == first.rect
+    assert '合成样本' in dialog._status.text()
+    dialog._redo()
+    assert combo.currentText() == '按表格结构' and dialog._canvas.bounds == bounds
+    assert '重分析' in dialog._status.text()
+
+    manual = Candidate(GridSpec((0, 120), (0, 360)), 'manual', 0)
+    fallback = Suggestion(manual, (first.suggestion.selected,), 0, '低置信度')
+    dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback),))
+    assert combo.count() == 2 and combo.currentText() == '仅外框'
+    combo.setCurrentIndex(combo.findText('按表格结构'))
+    combo.activated.emit(combo.currentIndex())
+    dialog._undo()
+    assert combo.currentText() == '仅外框' and dialog._canvas.grid == manual.grid
+    dialog._redo()
+    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == first.suggestion.selected.grid
     dialog.close()
 
 
@@ -401,6 +456,7 @@ if __name__ == '__main__':
     for mode in ('light', 'dark'):
         check(mode)
         check_table_picker(mode)
+    check_interrupted_move()
     check_region_history()
     check_redrawn_region()
     check_region_pair()

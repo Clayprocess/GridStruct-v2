@@ -608,20 +608,22 @@ class TableDialog(BaseDialog):
             message = "框里没有识别到文字，可手动划线后直接导出空表"
         if result.note and suggestion.selected.strategy != "structure":
             message += f"（结构模型：{result.note}）"
-        origin = (result.rect.x(), result.rect.y()) if result.rect is not None else (0, 0)
+        rect = QRect(result.rect) if result.rect is not None else None
+        origin = (rect.x(), rect.y()) if rect is not None else (0, 0)
         if resized_from is None:
             review = TableReview(result.tokens, suggestion.selected.grid, origin=origin)
             pending = review.pending_cells()
-            table = _TableState(result.rect, review, suggestion, message, cell=pending[0] if pending else (0, 0))
+            table = _TableState(rect, review, suggestion, message, cell=pending[0] if pending else (0, 0))
         else:
             table = resized_from
             table.review.replace_source(result.tokens, suggestion.selected.grid, origin)
-            table.rect = result.rect
+            table.rect = rect
             table.suggestion = suggestion
             table.message = message
             table.scheme = 0
         x, y = origin
-        table.scope_suggestions[(x, y, suggestion.selected.grid.vertical_lines[-1], suggestion.selected.grid.horizontal_lines[-1])] = suggestion
+        grid = suggestion.selected.grid
+        table.scope_suggestions[(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])] = (suggestion, message)
         return table
 
     def show_error(self, message, page=None):
@@ -1072,9 +1074,9 @@ class TableDialog(BaseDialog):
         x, y = self._review.origin
         bounds = QRect(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])
         self._current.rect = bounds
-        suggestion = self._current.scope_suggestions.get(_key(bounds))
-        if suggestion is not None:
-            self._current.suggestion = suggestion
+        scope = self._current.scope_suggestions.get(_key(bounds))
+        if scope is not None:
+            self._current.suggestion, self._current.message = scope
             self._fill_schemes(grid)
         self._canvas.bounds = bounds
         self._canvas.set_grid(grid)
