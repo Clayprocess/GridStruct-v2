@@ -427,7 +427,7 @@ Rectangle {
                     GeminiRow {
                         title: "允许剪贴板兼容取词"
                         keywords: "划词翻译 Ctrl+C 微信 复制 兜底"
-                        hint: selectionSection.unavailable || "默认关闭。仅按划词快捷键且 UIA 读不到选区时，尝试 Ctrl+C 并恢复原内容。系统剪贴板历史可能留存文字。其他应用锁定剪贴板或内容变化时，可能无法恢复。"
+                        hint: selectionSection.unavailable || "默认关闭，仅按热键且常规读取为空时使用；极少数锁定剪贴板或延迟写入的应用可能影响恢复。模拟 Ctrl+C 复制的文字可能留在系统剪贴板历史中。"
                         Toggle {
                             objectName: "selectionClipboard"
                             label: "允许剪贴板兼容取词"

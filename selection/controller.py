@@ -164,13 +164,15 @@ class SelectionController(QObject):
 
     def _recover(self, recovery):
         try:
-            while not self.cancel_copy.is_set() and ask_confirmation(
-                    None, "未能恢复剪贴板", "剪贴板可能被占用或部分格式写入失败。仅在内容未变化时重试。"
-                    "放弃后将释放原内容的临时备份。", confirm_text="重试恢复", cancel_text="放弃备份"):
-                if self.cancel_copy.is_set() or recovery.retry():
-                    return
+            while recovery.emptied or not self.cancel_copy.is_set():
                 if recovery.changed:
                     show_message(None, "未恢复剪贴板", "检测到新的复制内容，已停止回写。")
+                    return
+                if not ask_confirmation(
+                        None, "未能恢复剪贴板", "剪贴板可能被占用或部分格式写入失败。仅在内容未变化时重试。"
+                        "放弃后将释放原内容的临时备份。", confirm_text="重试恢复", cancel_text="放弃备份"):
+                    return
+                if recovery.retry(self.cancel_copy.is_set):
                     return
         finally:
             recovery.release()
@@ -245,7 +247,7 @@ class SelectionController(QObject):
         if self.copy_job and not self.copy_job.exception():
             result = self.copy_job.result()
             if isinstance(result, clipboard.Recovery):
-                result.release()
+                self._recover(result)
         self.copy_job = None
         if self.copy_window:
             self.copy_window.deleteLater()

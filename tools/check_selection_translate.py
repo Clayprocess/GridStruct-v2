@@ -1,6 +1,6 @@
 """离屏检查划词入口、选区保护、真实 Qt Quick 卡片与共享翻译任务。"""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import ctypes
 from functools import partial
@@ -150,7 +150,7 @@ def check_copy_focus():
             assert send.call_count == int(case == "unchanged"), case
 
 
-def check_clipboard():
+def check_clipboard(app):
     from selection import clipboard
 
     target = uia.CopyTarget(10, 11, frozenset({19}), (19, 1))
@@ -173,7 +173,7 @@ def check_clipboard():
             patch.object(uia, "window_pid", side_effect=lambda h: 19 if h in (10, 11, 12) else 20):
         kernel.GlobalSize.side_effect = lambda h: len(memory[h.value])
         kernel.GetTickCount.return_value = 42
-        user.GetLastInputInfo.side_effect = lambda info: setattr(info._obj, "time", 43 if case == "input" else 42) or 1
+        user.GetLastInputInfo.side_effect = lambda info: setattr(info._obj, "time", last_input) or 1
         kernel.GlobalLock.side_effect = lambda h: ctypes.addressof(memory[h.value])
         duplicate.side_effect = lambda h, fmt, flags: allocate(memory[h.value].raw[:-1])
         user.GetAsyncKeyState.return_value = 0
@@ -200,8 +200,17 @@ def check_clipboard():
             return 4
 
         def tick(delay):
-            nonlocal now
+            nonlocal now, failing, last_input
             now += delay
+            if delay == .04:
+                if case in ("cancelBackoff", "cancelTransient", "newBackoff"):
+                    ctrl.dismiss()
+                if case == "cancelTransient":
+                    failing = False
+                if case == "inputBackoff":
+                    last_input = 43
+                if case == "newBackoff":
+                    write()
             if (case == "late" and now >= .6 and sequence == 1) or (case == "same" and sequence == 2):
                 write()
 
@@ -221,7 +230,7 @@ def check_clipboard():
 
         def restore(fmt, handle):
             nonlocal sequence
-            if failing and (case == "failAll" or fmt == 8):
+            if failing and (case not in ("failDIB", "retryChanged") or fmt == 8):
                 return 0
             sequence += 1
             data[fmt] = handle.value
@@ -248,6 +257,7 @@ def check_clipboard():
                 data[15] = allocate(b"files")
             formats = iter(data)
             now, sequence = 0, 1
+            last_input = 43 if case == "input" else 42
             locked_until = 1.6 if case == "busy" else 4 if case == "locked" else 0
             failing = case in ("failAll", "failDIB", "retryChanged")
             owner = {"foreign": 13, "otherWindow": 12}.get(case, 11)
@@ -285,6 +295,46 @@ def check_clipboard():
                 empty_result = case in ("nontext", "late", "busy", "error")
                 assert result == (None if empty_result else uia.Selection("选" * 3000, None, True)), case
             assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == ({} if case == "empty" else original)
+
+        # 模拟已清空且首次写回全部失败。覆盖工作线程退避与主线程接收之间的两处取消。
+        def confirm(*args, **kwargs):
+            nonlocal failing
+            assert not data and user.SetClipboardData.call_count == 4 * len(original)
+            kernel.GlobalFree.assert_not_called()
+            failing = False
+            return True
+
+        for case in ("cancelBackoff", "cancelAtUI", "cancelTransient", "newBackoff", "quit", "inputBackoff", "blur"):
+            ctrl = SelectionController(app)
+            ctrl.hwnd = target.hwnd
+            ctrl.cancel_copy = Event()
+            ctrl.copy_job = Future()
+            data = {fmt: allocate(value) for fmt, value in original.items()}
+            formats = iter(data)
+            now, sequence, owner, failing, last_input = 0, 1, 11, True, 42
+            user.reset_mock()
+            kernel.reset_mock()
+            with patch("selection.controller.ask_confirmation", side_effect=confirm) as ask, \
+                    patch("selection.controller.show_message") as warning, patch.object(ctrl, "_present") as present:
+                result = clipboard.copy_selection(target, 100, ctrl.cancel_copy.is_set, recheck)
+                ctrl.copy_job.set_result(result)
+                if case == "cancelAtUI":
+                    ctrl.dismiss()
+                if case != "quit":
+                    with patch.object(uia, "foreground", return_value=20 if case == "blur" else target.hwnd):
+                        ctrl._check_copy()
+                ctrl.shutdown()
+                user.EmptyClipboard.assert_called_once()
+                present.assert_not_called()
+                if case == "newBackoff":
+                    warning.assert_called_once()
+                    ask.assert_not_called()
+                    assert list(data) == [13] and user.SetClipboardData.call_count == len(original)
+                    continue
+                warning.assert_not_called()
+                assert ask.call_count == int(case != "cancelTransient"), case
+                kernel.GlobalFree.assert_not_called()
+                assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == original, case
 
 
 def check_badge(app):
@@ -533,6 +583,8 @@ def check_copy_interruption(app):
         wait(app, lambda: not ctrl.copy_job, "未完成剪贴板清理")
         assert not ctrl.card.isVisible()
         recovery = Mock(spec=clipboard.Recovery)
+        recovery.emptied = True
+        recovery.changed = False
         recovery.retry.return_value = True
         copy.side_effect = None
         copy.return_value = recovery
@@ -851,7 +903,7 @@ def main():
         check_gestures()
         check_copy_guard()
         check_copy_focus()
-        check_clipboard()
+        check_clipboard(app)
         check_badge(app)
         check_copy_interruption(app)
         check_reader(app)

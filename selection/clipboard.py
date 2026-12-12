@@ -133,10 +133,10 @@ class Recovery:
         return not self.changed
 
     def restore(self, cancelled):
-        if not self.matches() or cancelled():
+        if not self.matches():
             return False
         if not self.emptied:
-            if not _user.EmptyClipboard():
+            if cancelled() or not _user.EmptyClipboard():
                 return False
             self.emptied = True
         # 清空后已进入写事务，要尽力完成所有格式，避免仅写入部分内容。
@@ -189,11 +189,14 @@ def _collect(recovery, before, cancelled):
         finally:
             _user.CloseClipboard()
         for delay in (.04, .12, .32):
-            if recovery.changed or cancelled():
-                return None
+            if recovery.changed or (not recovery.emptied and cancelled()):
+                break
             sleep(delay)
             if recovery.retry(cancelled):
-                return result
+                return None if cancelled() else result
+        # 清空后未写回的格式只剩这份备份。取消只阻止展示，新复制则由界面提示停止回写。
+        if recovery.emptied:
+            return recovery
         return None if recovery.changed or cancelled() else recovery
     # 始终未见写入时，原内容还在。不能把以后第一次复制当成这次的迟写。
     if not cancelled() and _user.GetClipboardSequenceNumber() == recovery.sequence:
@@ -208,6 +211,7 @@ def copy_selection(target, hwnd, cancelled, recheck):
     saved = {}
     window = W.HWND(hwnd)
     pending = None
+    recovery = None
     try:
         deadline = monotonic() + .3
         # 快捷键触发时先等用户松开修饰键，不主动抬起用户按住的键。
@@ -243,7 +247,9 @@ def copy_selection(target, hwnd, cancelled, recheck):
             pending = _collect(recovery, before, interrupted)
             return pending
     except OSError:
-        return None
+        if recovery and recovery.emptied:
+            pending = recovery
+        return pending
     finally:
         if not isinstance(pending, Recovery):
             for handle in saved.values():
