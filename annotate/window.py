@@ -24,16 +24,16 @@ _FRAME = 1
 
 def confirm_discard_all():
     """托盘退出前调用；任何一个标注窗口取消，就不退出。"""
-    return all(window.confirm_discard("退出 GridStruct-V2", "退出") for window in list(_open_windows))
+    return all(window.confirm_discard("退出 GridStruct-V2") for window in list(_open_windows))
 
 
-def _confirm_exit(parent, lost="未复制或保存的标注", question="退出截图", confirm_text="退出"):
+def _confirm_exit(parent, lost, question, confirm_text):
     """有未保存的标注或改过的识别文字时确认；勾选“不再提醒”后直接通过，可在设置里恢复。"""
     settings = get_settings()
     if not settings.value("capture/confirm_exit", False, type=bool):
         return True
     dialog = MessageDialog(parent, question, f"确认{question}？{lost}将丢失。",
-                           confirm_text=confirm_text, cancel_text="取消", checkbox_text="不再提醒")
+                           confirm_text=confirm_text, cancel_text="取消", checkbox_text="不再提醒", destructive=True)
     accepted = dialog.exec() == QDialog.Accepted
     if accepted and dialog.checkbox.isChecked():
         settings.setValue("capture/confirm_exit", False)
@@ -75,7 +75,6 @@ class AnnotationWindow(QWidget):
         self.move(pos - QPoint(_FRAME, _FRAME))
 
         self._toolbar = FloatPanel(mode=theme_mode, parent=self)
-        self._toolbar.set_copy_text_selected(False)
         # 框选阶段拖动过工具条，进入标注后留在同一位置。
         self._toolbar.set_manual_position(toolbar_pos)
         if not longshot:
@@ -104,6 +103,7 @@ class AnnotationWindow(QWidget):
     def _tool_changed(self, tool_id):
         if tool_id:
             self._toolbar.mark_tool(tool_id)
+            self._focus_canvas()
         else:
             self._toolbar.clear_selection()
 
@@ -153,8 +153,6 @@ class AnnotationWindow(QWidget):
             self._remove_text_layer()
             self._show_ocr_status("已切换到标注，全文仍可修改、复制", True)
         self._canvas.set_tool_by_id(tool_id)
-        self.activateWindow()
-        self._canvas.setFocus()
 
     def _remove_text_layer(self):
         self._ocr_selected_text = ""
@@ -237,15 +235,16 @@ class AnnotationWindow(QWidget):
             self._focus_canvas()
         elif action == "ocr":
             if self._ocr_edited() and not ask_confirmation(
-                    self, "重新识别", "重新识别会按新结果重新整理全文，你改过的文字会丢掉。", confirm_text="重新识别"):
+                    self, "重新识别", "重新识别会替换当前结果，改过的文字将丢失。",
+                    confirm_text="重新识别", destructive=True):
                 return
             self._ocr.start(self._render())
         elif action == "ocr_results":
             self._open_ocr_results()
         elif action == "ocr_copy":
-            # 卡片里的“复制文字”：复制改过的全文并结束截图，不再发图片输出信号。
+            # 结束截图时不再发图片输出信号，避免覆盖刚复制的全文。
             QApplication.clipboard().setText(self._toolbar.ocr_document.text())
-            show_toast("已复制文字")
+            show_toast("已复制全文")
             self.close()
         elif action == "ocr_cancel":
             self._ocr.cancel()
@@ -261,7 +260,7 @@ class AnnotationWindow(QWidget):
             self.close()
         elif action == "longshot":
             # 改做长截图会关掉当前截图，和 Esc 同一条确认规则。
-            if self.confirm_discard("改做长截图", "开始长截图"):
+            if self.confirm_discard("改做长截图", "丢弃并开始长截图"):
                 self.longshotRequested.emit(QRect(self._capture_region))
         elif action == "pin":
             from pin import show_pin
@@ -289,7 +288,7 @@ class AnnotationWindow(QWidget):
         if self.confirm_discard():
             self.close()
 
-    def confirm_discard(self, question="退出截图", confirm_text="退出"):
+    def confirm_discard(self, question="退出截图", confirm_text="丢弃并退出"):
         """用户主动丢弃这张截图（Esc、工具条关闭/取消、托盘退出、改做长截图）先经过这里：
         有未复制/保存的标注或改过的识别文字时确认，没有就直接通过。
         复制、贴图、转表格等已把内容交出去的出口直接 close()，不经过这里。"""

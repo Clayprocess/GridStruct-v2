@@ -299,16 +299,16 @@ class OCRController(QObject):
         if not self._document:
             self._set_state(OCRState.EMPTY, "未检测到文字，可调整选区后重新识别")
             return
-        self._set_state(OCRState.COMPLETED, f"已识别 {len(self._document)} 处文字：可在原图滑选，Ctrl+C 复制", True)
-        if self._automatic:
-            return
         from settings import get_settings
-        settings = get_settings()
-        if settings.value("ocr/direct_copy", False, type=bool):
+        message = f"已识别 {len(self._document)} 处文字"
+        settings = None if self._automatic else get_settings()
+        direct_copy = settings is not None and settings.value("ocr/direct_copy", False, type=bool)
+        if direct_copy:
             self._document.set_layout(saved_layout(settings))
             QApplication.clipboard().setText(self._document.text())
-            return
-        if not self._layer_first:
+            message += " · 已复制全文"
+        self._set_state(OCRState.COMPLETED, message, True)
+        if not (self._automatic or direct_copy or self._layer_first):
             self.show_results()
 
     def show_results(self):
@@ -355,7 +355,7 @@ class OCRController(QObject):
         if self._document is None:
             return False
         if document:
-            self._set_state(OCRState.COMPLETED, "已恢复识别文字：可在原图滑选、Ctrl+C 复制", True)
+            self._set_state(OCRState.COMPLETED, f"已识别 {len(document)} 处文字", True)
         else:
             self._set_state(OCRState.EMPTY, "未检测到文字，可调整选区后重新识别")
         return True

@@ -137,6 +137,7 @@ CAPTURE_MASK = (0, 0, 0, 110)
 CAPTURE_GUIDE = (255, 255, 255, 140)
 CAPTURE_TIP = (9, 9, 11, 230)
 CAPTURE_BACKGROUND = (0, 0, 0)
+LONGSHOT_FRAME = "#22c55e"
 # 截图选区、标注窗口和图片贴图共用原贴图活动态蓝色；只画界面外框，不进入源像素。
 IMAGE_EDGE_COLOR = "#3b82f6"
 # 选区控制点保留原蓝色和白圈；边短于 120 时不放边中点手柄，免得挤在一起。

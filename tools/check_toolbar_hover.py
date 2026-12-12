@@ -58,11 +58,15 @@ def main():
                 flow.start()
                 overlay = flow._win
                 overlay._set_selection(QRect(frame.topLeft() + QPoint(90, 55), QSize(320, 150)))
+                assert flow._panel._buttons["longshot"].toolTip() == "长截图"
+                hints = overlay._windows[0].loupe._hints
+                assert "C 复制颜色" in hints and "Ctrl+C 复制截图" in hints
                 first_hover(overlay._windows[0], flow._panel, "geo")
                 print(f"PASS first hover during selection ({app.platformName()})", flush=True)
                 QToolTip.hideText()
                 assert overlay.confirm()
                 first_hover(flow._ann, flow._ann._toolbar, "lines")
+                assert "Ctrl+Alt+L" not in flow._ann._toolbar._buttons["longshot"].toolTip()
                 print(f"PASS first hover during annotation ({app.platformName()})", flush=True)
             finally:
                 flow.cancel()

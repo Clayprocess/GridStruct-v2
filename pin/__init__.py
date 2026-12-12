@@ -329,7 +329,8 @@ def shutdown_pins() -> bool:
     global _shutting_down
     if not save_pins():
         dialog = _ConfirmDialog(
-            "退出前保存失败", "未能保存当前贴图。本次未保存的更改会丢失，仍要退出应用？")
+            "退出前保存失败", "未能保存当前贴图。本次未保存的更改会丢失，仍要退出应用？",
+            confirm_text="放弃更改并退出", destructive=True)
         if not dialog.exec():
             return False
     _shutting_down = True

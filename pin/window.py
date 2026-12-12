@@ -11,10 +11,10 @@ from PySide6.QtWidgets import (
     QGraphicsTextItem, QFrame,
 )
 from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QRectF, QSize, Signal, QPropertyAnimation, QEasingCurve, QTimer, Slot
+from PySide6.QtCore import Qt, QEvent, QPoint, QRectF, QSize, Signal, QTimer, Slot
 
 from styles import tokens as T
-from ui import floating_window_type, MessageDialog, subscribe_theme, tinted_icon, show_message
+from ui import floating_window_type, MessageDialog, motion, subscribe_theme, tinted_icon, show_message
 
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
@@ -25,6 +25,7 @@ _TEXT_PADDING = 12
 _TEXT_MIN_WIDTH = 160
 _TEXT_MAX_WIDTH = 480
 _TEXT_MAX_HEIGHT = 360
+_RESTORE_MOUSE = "右键托盘 → 恢复所有贴图鼠标操作"
 
 
 def _theme():
@@ -36,8 +37,9 @@ def _fg_icon(name):
 
 
 class _ConfirmDialog(MessageDialog):
-    def __init__(self, title, message, parent=None):
-        super().__init__(parent, title, message, confirm_text="确认", cancel_text="取消")
+    def __init__(self, title, message, parent=None, *, confirm_text="确认", destructive=False):
+        super().__init__(parent, title, message, confirm_text=confirm_text, cancel_text="取消",
+                         destructive=destructive)
 
 
 class _PinBase(QWidget):
@@ -65,9 +67,7 @@ class _PinBase(QWidget):
         self._closing = False
         self._close_ready = False
         self._entered = False
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade.setDuration(150)
-        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade = motion.animation(self, b"windowOpacity", T.MOTION_FAST)
         self._fade.finished.connect(self._fade_finished)
         self._drag_off = None
         self._ocr_status = ""
@@ -213,7 +213,6 @@ class _PinBase(QWidget):
                 self.move(self.pos() + QPoint(*arrows[key]))
         elif key == Qt.Key_T and not modifiers:
             self.set_topmost(not self._topmost)
-            self._show_hud("已置顶" if self._topmost else "已取消置顶")
         elif key == Qt.Key_L and not modifiers:
             self.set_locked(not self._locked)
         else:
@@ -239,6 +238,7 @@ class _PinBase(QWidget):
         self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
         if visible:
             self.show()
+            self._show_hud("已置顶" if enabled else "已取消置顶")
         self.stateChanged.emit()
 
     def set_click_through(self, enabled: bool):
@@ -252,18 +252,20 @@ class _PinBase(QWidget):
             self.show()
         self.setWindowOpacity(current)
         self._animate_opacity(self._shown_opacity())
-        self._show_hud("鼠标穿透已开启，从托盘菜单退出" if enabled else "鼠标穿透已关闭", T.PIN_HUD_MS * 2)
+        self._show_hud(f"鼠标穿透已开启\n{_RESTORE_MOUSE}" if enabled else "鼠标穿透已关闭", T.PIN_HUD_MS * 2)
         self.update()
         self.stateChanged.emit()
 
     def _animate_opacity(self, target):
         self._fade.stop()
-        if not self.isVisible():
+        if not self.isVisible() or not motion.motion_enabled():
             self.setWindowOpacity(target)
-            return
+            return False
+        self._fade.setDuration(T.MOTION_FAST)
         self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(target)
         self._fade.start()
+        return True
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -305,17 +307,18 @@ class _PinBase(QWidget):
             event.ignore()
             return
         if not self._allow_close:
-            dialog = _ConfirmDialog("关闭贴图", "确认关闭贴图？关闭后下次启动不会恢复此贴图。", self)
+            dialog = _ConfirmDialog("关闭贴图", "关闭后，下次启动不会恢复这张贴图。", self,
+                                    confirm_text="关闭贴图", destructive=True)
             accepted = dialog.exec()
             dialog.deleteLater()
             if not accepted:
                 event.ignore()
                 return
             self._allow_close = True
-        if not self._close_ready and self.isVisible():
+        # 零时长动画会在 closeEvent 内同步发 finished，重入 close() 无法完成关闭。
+        if not self._close_ready and self._animate_opacity(0):
             self._closing = True
             event.ignore()
-            self._animate_opacity(0)
             return
         self._closed = True
         self.closed.emit(self)
@@ -328,21 +331,27 @@ class _PinBase(QWidget):
         if self._closing or self._closed:
             return
         menu = QMenu(self)
+        editing = self.kind == "text" and not self._content.isReadOnly()
         menu.addAction(_fg_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字", self.copy)
-        if self.kind == "text" and self._content.textCursor().hasSelection():
-            menu.addAction("复制选中文字", self._content.copy)
         if self.kind == "text":
-            menu.addAction(_fg_icon("pencil"), "编辑文字", self._edit_text)
-        if self.kind == "image":
+            if self._content.textCursor().hasSelection():
+                menu.addAction("复制选中文字", self._content.copy)
+            if editing:
+                menu.addAction("结束编辑（保留内容）", "Esc", lambda: self._content.setReadOnly(True))
+            else:
+                menu.addAction(_fg_icon("pencil"), "编辑文字", self._edit_text)
+        else:
             menu.addAction(_fg_icon("pencil"), "标注", "Space", lambda: self.annotateRequested.emit(self))
             clockwise = menu.addAction(_fg_icon("rotate-cw"), "顺时针旋转 90°", "1", lambda: self._rotate(90))
             counter = menu.addAction(_fg_icon("rotate-ccw"), "逆时针旋转 90°", "2", lambda: self._rotate(-90))
             clockwise.setEnabled(not self._locked)
             counter.setEnabled(not self._locked)
+        menu.addSeparator()
+        if self.kind == "image":
             if self._ocr_controller is not None and self._ocr_controller.running:
                 menu.addAction(_fg_icon("x"), "取消识别", self._ocr_controller.cancel)
             else:
-                menu.addAction(_fg_icon("scan-text"), "复核识别结果" if self._document else "文本识别",
+                menu.addAction(_fg_icon("scan-text"), "打开识别工作台" if self._document else "文本识别",
                                self._recognize)
             if self._document:
                 menu.addAction("重新识别（替换已改的文字）", self._rerun_ocr)
@@ -359,7 +368,7 @@ class _PinBase(QWidget):
         lock.setCheckable(True)
         lock.setChecked(self._locked)
         lock.triggered.connect(self.set_locked)
-        through = menu.addAction("鼠标穿透（从托盘退出）")
+        through = menu.addAction(f"鼠标穿透（{_RESTORE_MOUSE}）")
         through.setCheckable(True)
         through.setChecked(self._click_through)
         through.triggered.connect(self.set_click_through)
@@ -373,7 +382,7 @@ class _PinBase(QWidget):
             action.setChecked(round(self._opacity * 100) == percent)
             action.triggered.connect(lambda checked=False, value=percent: self.set_opacity(value / 100))
         menu.addSeparator()
-        menu.addAction(_fg_icon("x"), "关闭贴图", "Esc", self.close)
+        menu.addAction(_fg_icon("x"), "关闭贴图", "" if editing else "Esc", self.close)
         menu.exec(pos)
         menu.deleteLater()
 
@@ -603,7 +612,8 @@ class PinWindow(_PinBase):
             open_table(self.image(), None)
 
     def _rerun_ocr(self):
-        dialog = _ConfirmDialog("重新识别", "重新识别将丢弃已改的文字和全文编辑，确认继续？", self)
+        dialog = _ConfirmDialog("重新识别", "重新识别会替换当前结果，改过的文字将丢失。", self,
+                                confirm_text="重新识别", destructive=True)
         accepted = dialog.exec()
         dialog.deleteLater()
         if accepted:
@@ -612,7 +622,7 @@ class PinWindow(_PinBase):
     def _show_ocr_status(self, message, has_results):
         if self._closing or self._closed:
             return
-        self._ocr_status = message + ("；右键复核识别结果" if has_results else "")
+        self._ocr_status = message + ("\n原图滑选后 Ctrl+C 仅复制选区，右键打开识别工作台" if has_results else "")
         # 提示淡出后，最近一次 OCR 状态仍可悬停查看。
         self._content.setToolTip(f"{self._ocr_status}\n{self._HINT}")
         # OCR 进行中提示常驻，结束后按较长时长淡出，方便读完结果说明。
@@ -705,7 +715,7 @@ class PinTextWindow(_PinBase):
         self._content.setAcceptRichText(False)
         self._content.setPlainText(text)
         self._content.setReadOnly(True)
-        self._content.setToolTip("可直接滑选文字；拖动边缘移动；右键“编辑文字”修改，Esc 结束编辑")
+        self._content.setToolTip("滑选文字，拖动边缘移动。右键编辑文字，Esc 结束编辑（保留内容）")
         self._content.textChanged.connect(self.stateChanged.emit)
         # 编辑时贴图随内容伸缩，左上角不动。
         self._content.textChanged.connect(self._resize_content)

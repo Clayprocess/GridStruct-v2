@@ -334,9 +334,6 @@ class ToolOptions(QWidget):
         if not tool_id:
             return
         more = []
-        if tool_id in ("rect", "ellipse") and self._canvas.tool_id == tool_id:
-            self._geo_shape(tool_id)
-            self._separator()
         if tool_id not in ("mosaic", "eraser"):
             self._colors("color")
         if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight"):
@@ -344,6 +341,8 @@ class ToolOptions(QWidget):
             self._width()
         if tool_id in ("rect", "ellipse"):
             self._separator()
+            if self._canvas.tool_id == tool_id:
+                self._geo_shape(tool_id)
             self._segment("fill_mode", [("描边", "outline", _fill_icon("outline")),
                                         ("填充", "fill", _fill_icon("fill")),
                                         ("描边加填充", "both", _fill_icon("both"))])

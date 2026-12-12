@@ -845,6 +845,7 @@ def exit_confirmation():
         dialog.return_value.checkbox.isChecked.return_value = True
         w.trigger_action("cancel")
         assert dialog.call_count == 1 and w._ended
+        assert dialog.call_args.kwargs["destructive"] is True
         assert not settings.value("capture/confirm_exit", True, type=bool)
         w = AnnotationWindow(sample(), QPoint())
         w._canvas._undo.push(QUndoCommand("mark"))
@@ -1172,6 +1173,21 @@ def drawing_interaction():
             while canvas._undo.canUndo():
                 canvas.undo()
             canvas._undo.clear()
+
+        window.select_tool("rect")
+        flush()
+        options = window._options
+        controls = {b.toolTip(): b for b in options.findChildren(QToolButton)}
+        width = next(b for b in options.findChildren(QSpinBox) if b.toolTip() == "粗细")
+        row = [controls["当前颜色，点击自定义"], width, controls["椭圆"], controls["更多选项"]]
+        x = [widget.mapTo(options, QPoint()).x() for widget in row]
+        assert all(a < b for a, b in zip(x, x[1:])), x
+        window._toolbar.activateWindow()
+        controls["椭圆"].setFocus()
+        flush()
+        QTest.mouseClick(controls["椭圆"], Qt.LeftButton)
+        flush()
+        assert canvas.tool_id == "ellipse" and canvas.hasFocus() and app.activeWindow() is window
 
         window.select_tool("arrow")
         flush()

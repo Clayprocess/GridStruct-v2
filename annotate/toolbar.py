@@ -79,7 +79,7 @@ _END_BUTTONS: list[tuple[str, str, str]] = [
     (CANCEL_ID, "关闭", "x"),
     (CONFIRM_ID, "复制截图", "copy"),
 ]
-_SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S", "ocr": "Shift+O", "longshot": "Ctrl+Alt+L",
+_SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S", "ocr": "Shift+O",
               CONFIRM_ID: "Ctrl+C / Enter", CANCEL_ID: "Esc"}
 _SHORTCUTS.update({
     tool_id: f"Shift+{number}" + (" 循环切换" if len(tools) > 1 else "")
@@ -265,6 +265,8 @@ class FloatPanel(QWidget):
             btn.clicked.connect(
                 lambda _checked=False, aid=action_id: self.actionTriggered.emit(aid)
             )
+        self._buttons["save"].setToolTip(_tip("save", "保存截图并继续"))
+        self.set_copy_text_selected(False)
 
         self._build_ocr_card()
         self._root_layout.addWidget(self._ocr_feedback)
@@ -294,37 +296,43 @@ class FloatPanel(QWidget):
         self._ocr_status.setObjectName("OCRStatus")
         self._ocr_status.setWordWrap(True)
         header.addWidget(self._ocr_status, 1)
-        self._ocr_header = header
+        self._ocr_hint = QLabel()
+        self._ocr_hint.setObjectName("OCRStatus")
+        header.addWidget(self._ocr_hint)
+        layout.addLayout(header)
+
+        tools = QHBoxLayout()
+        tools.setSpacing(T.SPACE_2)
         self._ocr_pending = QLabel()
         self._ocr_pending.setObjectName("OCRPending")
         self._ocr_pending.setToolTip("模型置信度较低的文字标了波浪线，仅供参考；文字正确时无需修改")
         # 标签默认被拉到和排版下拉框一样高，低置信度的底色块会变成一大块。
-        header.addWidget(self._ocr_pending, 0, Qt.AlignVCenter)
+        tools.addWidget(self._ocr_pending, 0, Qt.AlignVCenter)
         # 等待时可取消、失败后可重试，都留在这张卡片里，不弹窗打断截图。
         self._ocr_buttons = {}
         for action_id, text, tip in (("ocr_next", "下一处 F8", "跳到下一处低置信度文字"),
-                                     ("ocr_cancel", "取消", "停止等待这次识别"),
+                                     ("ocr_cancel", "取消识别", "停止等待这次识别，保留截图"),
                                      ("ocr", "重试", "重新识别当前截图")):
             button = QToolButton()
             button.setText(text)
             button.setProperty("class", "ghost")
             button.setToolTip(tip)
-            header.addWidget(button)
+            (tools if action_id == "ocr_next" else header).addWidget(button)
             self._ocr_buttons[action_id] = button
         self._ocr_buttons["ocr_next"].clicked.connect(lambda: self.ocr_editor.next_pending())
         for action_id in ("ocr_cancel", "ocr"):
             self._ocr_buttons[action_id].clicked.connect(lambda _=False, aid=action_id: self.actionTriggered.emit(aid))
-        header.addStretch()
+        tools.addStretch()
         self._ocr_layout_caption = QLabel("排版")
         self._ocr_layout_caption.setObjectName("OCRStatus")
-        header.addWidget(self._ocr_layout_caption)
+        tools.addWidget(self._ocr_layout_caption)
         self._ocr_layout = QComboBox()
         self._ocr_layout.setToolTip("段落：一段合成一行；原样换行：保留截图里的换行；一行：全部接成一行")
         for mode, label, tip in LAYOUTS:
             self._ocr_layout.addItem(label, mode)
         self._ocr_layout.activated.connect(self._choose_ocr_layout)
-        header.addWidget(self._ocr_layout)
-        layout.addLayout(header)
+        tools.addWidget(self._ocr_layout)
+        layout.addLayout(tools)
 
         self.ocr_editor = OCRTextEdit(self._mode, card)
         self.ocr_editor.marksChanged.connect(self._update_ocr_card)
@@ -332,22 +340,22 @@ class FloatPanel(QWidget):
 
         footer = QHBoxLayout()
         footer.setSpacing(T.SPACE_2)
-        self._ocr_hint = QLabel()
-        self._ocr_hint.setObjectName("OCRStatus")
-        footer.addWidget(self._ocr_hint, 1)
-        open_window = QPushButton("在窗口中打开")
-        open_window.setToolTip("在文字识别窗口里对照原图核对，截图随即结束")
+        self._ocr_edit_hint = QLabel()
+        self._ocr_edit_hint.setObjectName("OCRStatus")
+        footer.addWidget(self._ocr_edit_hint, 1)
+        open_window = QPushButton("打开识别工作台并结束截图")
+        open_window.setToolTip("打开识别工作台并结束截图，继续对照原图核对全文")
         open_window.clicked.connect(lambda: self.actionTriggered.emit("ocr_results"))
-        copy = QPushButton("复制文字")
+        copy = QPushButton("复制全文并结束")
         copy.setProperty("class", "primary")
         copy.setToolTip("复制上面的全文并结束截图")
         copy.clicked.connect(lambda: self.actionTriggered.emit("ocr_copy"))
         footer.addWidget(open_window)
         footer.addWidget(copy)
         layout.addLayout(footer)
-        self._ocr_full = (self._ocr_layout_caption, self._ocr_layout, self.ocr_editor, self._ocr_hint, open_window, copy)
+        self._ocr_full = (self._ocr_layout_caption, self._ocr_layout, self.ocr_editor, self._ocr_hint,
+                          self._ocr_edit_hint, open_window, copy)
         self._ocr_linked = False
-        self._ocr_message = ""
         self._ocr_fitted = None
         for widget in self._ocr_full:
             widget.hide()
@@ -471,6 +479,7 @@ class FloatPanel(QWidget):
         caret = QToolButton(self)
         caret.setObjectName("ToolCaret")
         caret.setToolTip("切换" + "、".join(tool[1] for tool in tools))
+        caret.setAccessibleName(caret.toolTip())
         caret.setAutoRaise(True)
         caret.setIconSize(QSize(_CARET_SIZE, _CARET_SIZE))
         caret.setPopupMode(QToolButton.InstantPopup)
@@ -492,7 +501,7 @@ class FloatPanel(QWidget):
 
     def set_ocr_status(self, message: str, has_results: bool, state):
         """识别文字层本身透明，持续反馈让用户知道结果已可操作。state 为 ocr.OCRState。"""
-        self._ocr_message = message
+        self._ocr_status.setText(message)
         self._ocr_spinner.setVisible(state.waiting)
         self._ocr_buttons["ocr_cancel"].setVisible(state.waiting)
         self._ocr_buttons["ocr"].setVisible(state.retryable)
@@ -509,11 +518,11 @@ class FloatPanel(QWidget):
             document = None
         if document is not self.ocr_document:
             if self.ocr_document is not None:
-                self.ocr_document.changed.disconnect(self._fit_ocr_text)
+                self.ocr_document.changed.disconnect(self._ocr_text_changed)
             self.ocr_editor.set_document(document)
             if document is not None:
-                document.changed.connect(self._fit_ocr_text)
-                self._fit_ocr_text()
+                document.changed.connect(self._ocr_text_changed)
+                self._ocr_text_changed()
         self._ocr_linked = linked and document is not None
         for widget in self._ocr_full:
             widget.setVisible(document is not None)
@@ -524,9 +533,12 @@ class FloatPanel(QWidget):
             self.ocr_editor.setFocus()
         self._update_ocr_card()
 
-    def _fit_ocr_text(self):
+    def _ocr_text_changed(self):
         """编辑框按内容定高：少则不留大片空白，多于 8 行就在框内滚动。
         只在换结果、换排版时定一次，打字时不跟着变，免得工具条上下跳。"""
+        # 改字、换排版后，原先直接复制的全文不再代表当前内容。
+        if self._ocr_linked:
+            self._ocr_status.setText(f"已识别 {len(self.ocr_document)} 处文字")
         fitted = (self.ocr_document, self.ocr_document.layout)
         if fitted == self._ocr_fitted:
             return
@@ -542,30 +554,25 @@ class FloatPanel(QWidget):
                  - margins.left() - margins.right() - 2 * editor.frameWidth()
                  - editor.verticalScrollBar().sizeHint().width())
         height = min(max(editor.content_height(width), line * 3), line * 8)
-        editor.setFixedHeight(round(height + chrome))
+        self._ocr_preferred_height = round(height + chrome)
+        editor.setFixedHeight(self._ocr_preferred_height)
         if self._near is not None and self.isVisible():
             self.set_position_near(self._near)
 
     def _update_ocr_card(self):
         document = self.ocr_document
-        # 只有一行状态时文字占满整行、长提示可折行；有全文时让低置信度紧跟在“已识别 N 处”后面。
-        self._ocr_header.setStretchFactor(self._ocr_status, 1 if document is None else 0)
         if document is None:
-            self._ocr_status.setText(self._ocr_message)
             self._ocr_pending.hide()
             self._ocr_buttons["ocr_next"].hide()
             return
-        self._ocr_status.setText(f"已识别 {len(document)} 处文字" if self._ocr_linked else self._ocr_message)
         count = len(self.ocr_editor.pending_spans())
         self._ocr_pending.setText(f"低置信度 {count} 处")
         self._ocr_pending.setVisible(count > 0)
         self._ocr_buttons["ocr_next"].setVisible(count > 0)
         self._ocr_layout.setCurrentIndex(self._ocr_layout.findData(document.layout))
-        hint = "已修改，复制以这里为准" if document.draft is not None else "直接改字"
-        hint += " · Enter 换行"
-        if self._ocr_linked:
-            hint += " · 点截图上的字可定位到这里"
-        self._ocr_hint.setText(hint)
+        self._ocr_hint.setText("点原图文字定位，滑选后 Ctrl+C 仅复制选区" if self._ocr_linked else "")
+        hint = "已修改，按当前全文复制" if document.draft is not None else "可直接改字"
+        self._ocr_edit_hint.setText(f"{hint} · Enter 换行")
 
     @Slot(str)
     def refresh_icons(self, mode: str) -> None:
@@ -692,6 +699,11 @@ class FloatPanel(QWidget):
         self._button_layout.setContentsMargins(0, 0, 0, 0)
         # 改子布局边距不会让外层布局的尺寸缓存失效，不刷新就会沿用上一个工具的留白宽度。
         self._button_container.updateGeometry()
+        has_card = self.ocr_document is not None and self._ocr_feedback.isVisible()
+        if has_card:
+            # 换排版会立即改变编辑框高度，先让卡片和外层布局同步到同一尺寸。
+            self._ocr_feedback.updateGeometry()
+            self._root_layout.activate()
         size = self.sizeHint()
         bar = self._button_row.sizeHint()
         bar_width = bar.width() + margins.left() + margins.right()
@@ -712,14 +724,28 @@ class FloatPanel(QWidget):
             bar_above = bar_y + bar.height() + margins.bottom() > geo.bottom() + 1
             # 识别全文卡片很高：下方连卡片放不下、上方放得下时整条翻到选区上方，卡片不压住截图（Clay 2026-11-05 定）。
             # 二级面板不这样做：换工具时主条跳到另一边太晃。
-            card = self._ocr_feedback.sizeHint().height() + _CARD_GAP if self.ocr_document is not None else 0
+            card = 0
+            if has_card:
+                # 复位时按未压缩的正文估算，手拖时的限高只适用于原来的锚点。
+                card = (self._ocr_feedback.sizeHint().height() + _CARD_GAP
+                        + self._ocr_preferred_height - self.ocr_editor.height())
             if card and not bar_above and bar_y + bar.height() + card + margins.bottom() > geo.bottom() + 1:
                 bar_above = above_y - card - margins.top() >= geo.top()
             if bar_above:
                 bar_y = max(geo.top() + margins.top(), above_y)
         # 二级面板放在主条背向选区的一侧，不遮住截图；那一侧放不下才换到另一侧。
-        fits_below = bar_y - margins.top() + size.height() <= geo.bottom() + 1
-        fits_above = bar_y - (size.height() - bar.height() - margins.bottom()) >= geo.top()
+        below = geo.bottom() + 1 - bar_y + margins.top()
+        above = bar_y + bar.height() + margins.bottom() - geo.top()
+        # 手拖主条到屏幕中间时，两边可能都容不下全文和选项。只缩短可滚动正文，保持主条锚点。
+        if has_card:
+            room = max(above, below) - (size.height() - self.ocr_editor.height())
+            height = min(self._ocr_preferred_height, max(room, self.ocr_editor.minimumSizeHint().height()))
+            self.ocr_editor.setFixedHeight(height)
+            self._ocr_feedback.updateGeometry()
+            self._root_layout.activate()
+            size = self.sizeHint()
+        fits_above = size.height() <= above
+        fits_below = size.height() <= below
         self._set_options_above(fits_above if bar_above else not fits_below)
         self.resize(size)
         self._root_layout.activate()
