@@ -7,7 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
-from time import sleep
+from time import monotonic, sleep
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -24,11 +24,23 @@ import translation as tr
 from settings import SettingsDialog
 from styles import apply_theme
 from tools import check_ocr_capture_card as capture
-from tools.check_recognition_workbench import ready_dialog, flush, wait, close
+from tools.check_recognition_workbench import ready_dialog, flush, close
 from tools.check_translation_package import OfflineInstall
 from ui import MessageDialog, TranslationPreview
 
 OUTPUT = ROOT / ".scratch" / "translation"
+
+
+def wait(app, condition, message):
+    # ZIP 校验与管道握手在 Python 工作线程中，轮询期间显式释放 GIL。
+    deadline = monotonic() + 20
+    while not condition():
+        if monotonic() >= deadline:
+            stages = [w._package_result.text() for w in app.topLevelWidgets()
+                      if isinstance(w, SettingsDialog) and w.isVisible()]
+            raise AssertionError((message, stages))
+        sleep(.01)
+        flush(app)
 
 
 def check_entry():
@@ -227,7 +239,7 @@ def check_package(base):
             original = source.read_bytes()
             with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
                 settings._import_zip.click()
-                wait(app, settings._import_zip.isEnabled, "导入未结束")
+                wait(app, settings._import_zip.isEnabled, f"{source.name} 导入未结束")
             assert source.read_bytes() == original
             assert tr.is_installed() == (source == fixture.source), settings._package_result.text()
         assert settings._package_status.text() == "已安装"
