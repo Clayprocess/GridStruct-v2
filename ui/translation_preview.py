@@ -8,7 +8,7 @@ from time import monotonic
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
+    QApplication, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -309,6 +309,9 @@ class TranslationPreview(BaseDialog):
 
     def hideEvent(self, event):
         if self._settings_dialog is not None:
+            for child in self._settings_dialog.findChildren(QDialog):
+                if child.isVisible():
+                    child.reject()
             self._settings_dialog.reject()
         self._cancel()
         super().hideEvent(event)
@@ -347,8 +350,10 @@ class TranslationPreview(BaseDialog):
                 self._start()
             else:
                 self._cancel()
-                self.settings.show()
-                self._state(session.package_message, error=session.package_success is False)
+                failed = session.package_success is False
+                can_retry = failed and translation_installed()[0]
+                self.settings.setVisible(not can_retry)
+                self._state(session.package_message, error=failed)
         elif session.package_action == "uninstall" and session.package_success:
             self._start()
 

@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange
@@ -26,6 +26,7 @@ from styles import apply_theme
 from tools import check_ocr_capture_card as capture
 from tools.check_recognition_workbench import ready_dialog, flush, close
 from tools.check_translation_package import OfflineInstall
+from tools.check_translation_service import BLOCKED, COPYABLE, SKIPPED, TRANSLATABLE
 from ui import MessageDialog, TranslationPreview
 
 OUTPUT = ROOT / ".scratch" / "translation"
@@ -209,7 +210,35 @@ def open_settings(panel):
     return settings
 
 
-def check_settings_interrupts():
+def interrupt_confirmation(settings, title, interrupt):
+    if title == "检查更新":
+        settings._nav.setCurrentItem(settings._nav.findItems("关于", Qt.MatchExactly)[0])
+    button = next(b for b in settings.findChildren(QPushButton) if b.text() == title)
+    settings._pages.currentWidget().ensureWidgetVisible(button)
+    assert button.isVisible() and button.isEnabled()
+    events = []
+    settings.rejected.connect(lambda: events.append("取消设置"))
+    timeout = QTimer(singleShot=True, interval=3000)
+
+    def interrupt_modal():
+        message = app.activeModalWidget()
+        timeout.timeout.connect(message.reject)
+        events.append((isinstance(message, MessageDialog), message.windowTitle()))
+        message.rejected.connect(lambda: events.append("取消确认"))
+        interrupt()
+        # 在 exec() 返回前处理父窗的延迟销毁，复现嵌套循环中的中断。
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    timeout.start()
+    QTimer.singleShot(0, interrupt_modal)
+    button.click()
+    assert timeout.isActive(), (title, events)
+    timeout.stop()
+    expected = "卸载离线翻译扩展包" if title == "卸载扩展包" else title
+    assert events == [(True, expected), "取消确认", "取消设置"], events
+
+
+def check_settings_interrupts(fixture=None, title=None):
     from capture import ScreenshotFlow
     get_settings().setValue("theme", "light")
     apply_theme(app, "light")
@@ -228,17 +257,55 @@ def check_settings_interrupts():
             interrupt = {"最小化": owner.showMinimized, "切页": lambda: owner.show_page(1),
                          "改正文": lambda: pane._text.insertPlainText("改"), "关闭": owner.close}[action]
         original = app.styleSheet(), app.palette()
+        if fixture:
+            # 预览仍显示设置入口时，另一个入口已安装本地包。
+            assert panel.settings.isVisible()
+            fixture.install()
         settings = open_settings(panel)
         settings._theme.setCurrentIndex(settings._theme.findData("dark"))
         assert app.property("theme_mode") == "dark"
-        interrupt()
+        if title:
+            interrupt_confirmation(settings, title, interrupt)
+        else:
+            interrupt()
         flush(app)
         assert app.activeModalWidget() is None, action
         assert app.property("theme_mode") == app.property("theme_preference") == "light", action
         assert (app.styleSheet(), app.palette()) == original, action
+        if fixture:
+            assert tr.is_installed() and tr.verify_install().model == fixture.model
+            tr.uninstall_package()
         if action not in ("取消截图", "关闭"):
             close(app, owner)
-    print("PASS 设置随窗口中断、主题与调色板回滚")
+    print("PASS 设置随窗口中断、主题与调色板回滚", title or "设置页")
+
+
+def check_failed_reimport(path):
+    owner = ready_dialog(app)
+    owner.set_mode("text")
+    pane = owner.text_pane
+    pane._text.selectAll()
+    pane._text.insertPlainText("hello")
+    with patch.object(tr.TranslationClient, "translate", return_value="译文") as translate:
+        panel = preview(pane, pane._translate)
+        wait(app, panel.copy.isEnabled, "首次翻译未完成")
+        settings = SettingsDialog()
+        settings.show_translation()
+        settings.show()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+            settings._import_zip.click()
+            wait(app, settings._import_zip.isEnabled, "坏 ZIP 未返回")
+        error = settings._package_result.text()
+        settings.reject()
+        flush(app)
+        assert tr.is_installed() and error and panel.error.text() == error and not panel.copy.isEnabled()
+        assert panel.retry.isVisible() and panel.retry.isEnabled()
+        panel.retry.click()
+        wait(app, panel.copy.isEnabled, "旧包重试失败")
+        assert translate.call_count == 2 and panel.output.toPlainText() == "译文"
+        close(app, settings)
+    close(app, owner)
+    print("PASS 独立设置导入失败后，已有包仍可重试")
 
 
 def check_install_reopen():
@@ -362,6 +429,12 @@ def check_package(base):
         uninstall()
         assert not tr.is_installed() and fixture.source.read_bytes() == fixture.original
         close(app, settings)
+        with patch("settings.dialog.QDesktopServices.openUrl") as open_url:
+            for title in ("卸载扩展包", "检查更新"):
+                check_settings_interrupts(fixture, title)
+            open_url.assert_not_called()
+        fixture.install()
+        check_failed_reimport(base / "broken.zip")
     print("PASS 未安装引导、ZIP 原件、Tab、在用拦截和危险确认")
 
 
@@ -397,22 +470,20 @@ def check_copy_gate():
     dialog.set_mode("text")
     pane = dialog.text_pane
     client.finish.set()
-    for source, result, safe in (
-        ("编号 123-ABC", "ID 123-XYZ", False),
-        ("金额 - 100.00", "Amount 100.00", False),
-        ("应付 ￥ 100", "Amount $ 100", False),
-        ("编号 INV-007", "ID INV-008", False),
-        ("24 小时", "24-hour", True),
-        ("范围 10 至 20", "Range 10 - 20", True),
-    ):
+    for source, result in BLOCKED + COPYABLE:
+        safe = (source, result) in COPYABLE
         pane._text.selectAll()
         pane._text.insertPlainText(source)
         client.result = result
         panel = preview(pane, pane._translate)
         client.advance.set()
         wait(app, lambda: panel.task is None, source)
-        assert panel.copy.isEnabled() == safe and panel.output.toPlainText() == result
-        if not safe:
+        assert panel.copy.isEnabled() == safe and panel.output.toPlainText() == result, (source, result)
+        if safe:
+            panel.copy.click()
+            assert app.clipboard().text() == result
+            app.clipboard().setText("原剪贴板")
+        else:
             assert "禁止复制" in panel.error.text()
             panel.copy.click()
             assert app.clipboard().text() == "原剪贴板"
@@ -460,8 +531,8 @@ def check_table_snapshot():
     dialog = ready_dialog(app)
     table = dialog._table
     client.finish.set()
-    skipped = ("二〇二五年五月一日", "壹佰元整", "＝SUM(A:B)")
-    for normal in ("一般情况", "统一管理", "第一季度", "十分重要", "两方协议", "零售", "No data available"):
+    for index, normal in enumerate(TRANSLATABLE):
+        skipped = tuple(SKIPPED[(index + i) % len(SKIPPED)] for i in range(3))
         for i, value in enumerate((*skipped, normal)):
             table.item(*divmod(i, 2)).setText(value)
         table.clearSelection()
