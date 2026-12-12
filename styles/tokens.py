@@ -139,6 +139,7 @@ THEMES = {"light": LIGHT, "dark": DARK}
 # Qt Quick 共用的 Gemini 表面与排版。半透明色按 Qt 的 AARRGGBB 顺序。
 GEMINI = {
     "light": {
+        "dot": "#14000000", "sheet": "#FFFFFF", "copy": "#296BDD", "copyHover": "#215FCD",
         "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
         "selected": "#DFDFE3", "hover": "#E6E6EA", "card": "#F5F5F7",
         "text": "#1D1D1F", "note": "#6E6E73", "line": "#0F000000",
@@ -146,6 +147,7 @@ GEMINI = {
         "comboBorder": "#00000000", "error": LIGHT["error_text"],
     },
     "dark": {
+        "dot": "#12FFFFFF", "sheet": "#191A1D", "copy": "#4468E0", "copyHover": "#385CCB",
         "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
         "selected": "#303136", "hover": "#29292C", "card": "#191A1D",
         "text": "#F2F2F7", "note": "#8E9098", "line": "#12FFFFFF",
@@ -193,7 +195,7 @@ PIN_HUD_MS = 1200
 PIN_OPACITY_STEP = 0.05
 PIN_CLICK_THROUGH_OPACITY = 0.5
 # 表格网格叠在任意截图上，明暗主题共用贴图“操作中”的蓝色，只调透明度分层。
-TABLE_GRID = PIN_STATE_COLORS["active"]
+TABLE_GRID = "#666970"
 TABLE_GRID_ALPHA = {"line": 190, "active": 255, "selection": 48, "merge": 26, "frame": 255}
 TABLE_HANDLE = "#ffffff"
 # 表格识别画布上当前表格框以外的整页内容压暗一层，看得出正在改哪张表。

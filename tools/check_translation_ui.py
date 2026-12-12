@@ -166,7 +166,7 @@ def check_text():
     panel = preview(pane, pane._translate)
     stopped = streaming(panel)
     themes(dialog, "workbench-text")
-    assert panel.x() >= pane.splitter.geometry().right()
+    assert panel.x() >= dialog.space.cards["result"].right()
     assert client.calls[-1][:3] == ("hello", "en", "zh")
     panel.direction.setCurrentIndex(2)
     assert stopped.is_set()
@@ -251,9 +251,9 @@ def check_burst():
 
     with patch.object(tr.TranslationClient, "translate", side_effect=first_then_pause):
         panel = preview(dialog, dialog._translate)
-        wait(app, lambda: panel.output.item(1, 2).text() == "译", "第二格未独立刷新")
+        wait(app, lambda: panel.output.entries[1].text() == "译", "第二格未独立刷新")
         client.advance.set()
-        wait(app, lambda: panel.output.item(1, 2).text() == "译文", "第二格丢失尾段")
+        wait(app, lambda: panel.output.entries[1].text() == "译文", "第二格丢失尾段")
         panel.cancel.click()
         copied(panel, "第一格\t译文\r\n")
     close(app, dialog)
@@ -766,7 +766,7 @@ def check_table_snapshot():
         wait(app, lambda: panel.task is None, normal)
         assert [call[0] for call in client.calls[before:]] == [normal]
         for i, value in enumerate(skipped):
-            assert panel.output.item(i, 2).text() == value and "跳过" in panel.output.item(i, 3).text()
+            assert panel.output.entries[i].text() == value and "跳过" in panel.output.entries[i].data(Qt.UserRole)
         panel.close()
 
     for column in range(2):
@@ -797,7 +797,8 @@ def check_table_snapshot():
         panel = preview(dialog, dialog._translate)
         client.advance.set()
         wait(app, lambda: panel.task is None, "合并单元格")
-        assert len(client.calls) == before + 1 and panel.output.rowCount() == 1
+        assert len(client.calls) == before + 1 and len(panel.output.entries) == 1
+        assert panel.output.rowSpan(0, 0) == panel.output.columnSpan(0, 0) == 2
         panel.output.clearSelection()
         copy_selection(panel.output, "译文\t\r\n\t\r\n")
         panel.copy.click()
@@ -849,9 +850,9 @@ def check_table(base):
     original = snapshot()
     before = len(client.calls)
     panel = preview(dialog, dialog._translate)
-    wait(app, lambda: panel.output.item(0, 2).text() == "译", "表格未显示首字")
+    wait(app, lambda: panel.output.entries[0].text() == "译", "表格未显示首字")
     client.advance.set()
-    wait(app, lambda: panel.output.item(0, 2).text() == "译文", "表格未显示增量")
+    wait(app, lambda: panel.output.entries[0].text() == "译文", "表格未显示增量")
     assert "1/4" in panel.status.text() and "未完成" in panel.status.text()
     copied(panel, "译文\t\r\n\t\r\n")
     panel.output.clearSelection()
@@ -859,7 +860,7 @@ def check_table(base):
     client.finish.set()
     wait(app, lambda: panel.task is None, "未完成表格")
     assert len(client.calls) == before + 1
-    assert all("跳过" in panel.output.item(i, 3).text() for i in (1, 2, 3))
+    assert all("跳过" in panel.output.entries[i].data(Qt.UserRole) for i in (1, 2, 3))
     assert snapshot() == original and app.clipboard().text() == "原剪贴板"
     panel.copy.click()
     assert app.clipboard().text().splitlines() == ["译文\tAB-CD", "=SUM(A1)\t1,234.56"]
@@ -873,15 +874,15 @@ def check_table(base):
     panel.retry.click()
     wait(app, lambda: panel.task is None, "未完成核对")
     assert not panel.error.isVisible() and "1 格可对照原文" in panel.status.text()
-    assert "可对照" in panel.output.item(0, 3).text()
-    panel.output.setCurrentCell(0, 2)
+    assert "可对照" in panel.output.entries[0].data(Qt.UserRole)
+    panel.output.setCurrentCell(0, 0)
     copy_selection(panel.output, "金额 100")
     copy_menu(panel.output, "金额 100")
     themes(dialog, "workbench-table")
-    assert panel.x() > dialog._splitter.x() + dialog._splitter.width() - 1
+    assert panel.x() > dialog.space.cards["result"].right()
     dialog.resize(860, 700)
     flush(app)
-    assert panel.y() >= dialog._splitter.geometry().bottom()
+    assert panel.y() >= dialog.space.cards["result"].bottom()
     themes(dialog, "table-narrow")
     copied(panel, "金额 100\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
     assert snapshot() == original
@@ -914,10 +915,10 @@ def check_table(base):
         panel = preview(dialog, dialog._translate)
         assert panel.texts == ("Item name",), (reason, panel.texts)
         stop = panel.task.cancel
-        wait(app, lambda: panel.output.item(0, 2).text() == "译", reason + "前未收到选区首字")
+        wait(app, lambda: panel.output.entries[0].text() == "译", reason + "前未收到选区首字")
         assert client.calls[-1][-1] is stop
         client.advance.set()
-        wait(app, lambda: panel.output.item(0, 2).text() == "译文", reason + "前未收到选区增量")
+        wait(app, lambda: panel.output.entries[0].text() == "译文", reason + "前未收到选区增量")
         action()
         assert stop.is_set() and not panel.isVisible()
         if not dialog._translate.isEnabled():
@@ -947,12 +948,12 @@ def check_small_windows():
             flush(app)
             assert (dialog.width(), dialog.height()) == (width, height)
             if width < 800:
-                assert panel.y() > pane.splitter.geometry().bottom()
-                assert panel.width() == pane.splitter.width()
+                assert panel.y() > dialog.space.cards["result"].bottom()
+                assert panel.width() == dialog.space.cards["result"].width()
             else:
-                assert panel.x() > pane.splitter.geometry().right()
-            assert pane.preview.rect().contains(pane.zoom._bar.geometry())
-            clickable(pane.zoom._bar._icons[0][0])
+                assert panel.x() > dialog.space.cards["result"].right()
+            dialog.space.show_card("reference")
+            assert not pane.preview.verticalScrollBar().isVisible()
             for button in (panel.copy, panel.cancel, panel.collapse):
                 clickable(button)
             assert dialog.grab().save(str(OUTPUT / f"{mode}-text-{width}.png"))
@@ -967,14 +968,11 @@ def check_small_windows():
 
         def unobstructed(height):
             assert dialog.width() == 860 and dialog.height() == height
-            for top, bottom, zoom in ((dialog._source_tools, dialog._page_tools, dialog._zoom._bar),
-                                      (dialog._review_tools, dialog._table_picker, dialog._result_view._bar)):
-                assert top.isVisible() and bottom.isVisible() and zoom.isVisible()
-                assert not bottom.geometry().intersects(zoom.geometry())
-                assert top.geometry().bottom() < min(bottom.y(), zoom.y())
-                for widget in (top, bottom, zoom):
-                    assert widget.parentWidget().rect().contains(widget.geometry()), widget.geometry()
-
+            for top, bottom in ((dialog._source_tools, dialog._page_tools),
+                                (dialog._review_tools, dialog._table_picker)):
+                assert top.isVisible() and bottom.isVisible()
+                assert not top.geometry().intersects(bottom.geometry())
+            assert not dialog._table.verticalScrollBar().isVisible()
         assert dialog._tabs.count() == 17
         unobstructed(450)
         # 混合行高，让不同平台的字体度量下都需要滚动，末行保留单行。
@@ -988,28 +986,25 @@ def check_small_windows():
         client.finish.clear()
         QTest.qWait(T.MOTION_BASE + 30)
         table = panel.output
-        assert table.rowCount() == 4 and all(table.item(i, 2).text() == "译文" for i in range(4))
+        assert len(table.entries) == 4 and all(table.entries[i].text() == "译文" for i in range(4))
         assert table.verticalScrollMode() == QAbstractItemView.ScrollPerPixel
         for height in (450, 400, 600, 450):
             if height == 600:
                 dialog.resize(1280, height)
                 flush(app)
-                assert panel.x() > dialog._splitter.geometry().right()
+                assert panel.x() > dialog.space.cards["result"].right()
             dialog.resize(860, height)
             flush(app)
             unobstructed(height)
-            assert panel.y() > dialog._splitter.geometry().bottom()
+            assert panel.y() > dialog.space.cards["result"].bottom()
+            dialog.space.show_card("reference")
             assert table.horizontalHeader().isVisible()
-            assert table.viewport().height() >= table.rowHeight(3) > 0
+            assert table.viewport().height() >= table.rowHeight(1) > 0
             clickable(panel.copy)
             if height <= 450:
-                scroll = table.verticalScrollBar()
-                assert scroll.maximum() > 0
-                scroll.setValue(0)
+                assert not table.verticalScrollBar().isVisible()
                 assert table.rowAt(0) == 0
-                scroll.setValue(scroll.maximum())
-                flush(app)
-                assert table.viewport().rect().contains(table.visualItemRect(table.item(3, 2)))
+                assert table.viewport().rect().contains(table.visualItemRect(table.entries[3]))
                 assert dialog.grab().save(str(OUTPUT / f"{mode}-table-short-{height}.png"))
         panel.close()
         flush(app)

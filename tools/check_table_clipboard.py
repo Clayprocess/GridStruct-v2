@@ -27,7 +27,7 @@ def focus_table(app, dialog):
     dialog.show()
     dialog.activateWindow()
     app.processEvents()
-    dialog._result_view.focus_table()
+    dialog._table.focus_table()
     app.processEvents()
 
 
@@ -61,12 +61,12 @@ def check_header_deselect(app, horizontal):
         merge = CellMerge(1, 0, 3, 1)
         keep = (0, 1)
     dialog = merged_dialog(app, rows, (merge,))
-    table, view = dialog._table, dialog._result_view
+    table = dialog._table
     header = table.horizontalHeader() if horizontal else table.verticalHeader()
 
     def click(point, modifiers=Qt.NoModifier):
-        pos = view.mapFromScene(view._proxy.mapToScene(point))
-        QTest.mouseClick(view.viewport(), Qt.LeftButton, modifiers, pos)
+        target = table.childAt(point)
+        QTest.mouseClick(target, Qt.LeftButton, modifiers, target.mapFrom(table, point))
         app.processEvents()
 
     def click_header(section, modifiers=Qt.NoModifier):
@@ -78,7 +78,7 @@ def check_header_deselect(app, horizontal):
         click_header(1)
         if keep_one:
             click(table.visualItemRect(table.item(*keep)).center() + table.viewport().pos(), Qt.ControlModifier)
-        assert "已取消的编号" in copy(view).text()
+        assert "已取消的编号" in copy(table).text()
         click_header(1, Qt.ControlModifier)
         expected = "已选 1 格" if keep_one else ""
         assert dialog._selected_count.text() == expected
@@ -87,7 +87,7 @@ def check_header_deselect(app, horizontal):
             [(*keep, 1, 1)] if keep_one else []
         )
         app.clipboard().setText("keep")
-        mime = copy(view)
+        mime = copy(table)
         assert mime.text() == ("只留此格\r\n" if keep_one else "keep"), repr(mime.text())
         assert mime.html() == ("<table><tr><td>只留此格</td></tr></table>" if keep_one else "")
         assert dialog._selected_count.text() == expected
@@ -95,11 +95,11 @@ def check_header_deselect(app, horizontal):
 
     # 从全选直接换到覆盖格所在的行列，仍然是主动半选。再次取消时也要撤掉补选的锚点。
     table.selectAll()
-    copy(view)
+    copy(table)
     click_header(2)
     assert not table.item(merge.top, merge.left).isSelected()
     for _ in range(2):
-        assert "已取消的编号" in copy(view).text()
+        assert "已取消的编号" in copy(table).text()
     click_header(2, Qt.ControlModifier)
     assert not table.selectedRanges() and not dialog._selected_count.text()
     dialog.close()
@@ -114,32 +114,31 @@ def check_multiple_merges(app):
         table.setRangeSelected(QTableWidgetSelectionRange(row, column, row, column), True)
     assert not table.selectedItems()
     for _ in range(2):
-        mime = copy(dialog._result_view)
+        mime = copy(dialog._table)
         assert mime.text() == "甲\t\t\r\n\t乙\t\r\n"
         assert mime.html() == (
             '<table><tr><td colspan="2">甲</td><td></td></tr>'
             '<tr><td></td><td colspan="2">乙</td></tr></table>'
         )
     table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 0), False)
-    assert copy(dialog._result_view).text() == "乙\t\r\n"
+    assert copy(dialog._table).text() == "乙\t\r\n"
     dialog.close()
 
 
 def check_selection(app, dialog, text_style):
-    table, view = dialog._table, dialog._result_view
+    table = dialog._table
     clipboard = app.clipboard()
     focus_table(app, dialog)
 
     def center(row, column):
-        point = table.visualItemRect(table.item(row, column)).center() + table.viewport().pos()
-        return view.mapFromScene(view._proxy.mapToScene(point))
+        return table.visualItemRect(table.item(row, column)).center()
 
     # 从 B4 反向拉到 A3，让旧版只复制当前格 000123 的问题可复现。
-    QTest.mousePress(view.viewport(), Qt.LeftButton, pos=center(3, 1))
-    QTest.mouseMove(view.viewport(), center(2, 0))
-    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=center(2, 0))
+    QTest.mousePress(table.viewport(), Qt.LeftButton, pos=center(3, 1))
+    QTest.mouseMove(table.viewport(), center(2, 0))
+    QTest.mouseRelease(table.viewport(), Qt.LeftButton, pos=center(2, 0))
     assert len(table.selectedIndexes()) == 4 and table.currentItem().text() == "000123"
-    mime = copy(view)
+    mime = copy(table)
     assert mime.text() == "000123\t123456789012\r\n0\t12,34,567,890,123\r\n", repr(mime.text())
     assert set(mime.formats()) == {"text/plain", "text/html"}
     assert mime.html() == (
@@ -153,7 +152,7 @@ def check_selection(app, dialog, text_style):
     table.clearSelection()
     table.setRangeSelected(QTableWidgetSelectionRange(2, 1, 2, 1), True)
     table.setRangeSelected(QTableWidgetSelectionRange(3, 3, 3, 3), True)
-    mime = copy(view)
+    mime = copy(table)
     assert mime.text() == "123456789012\t\t\r\n\t\t=SUM(A1:B2)\r\n"
     assert mime.html() == (
         f"<table><tr><td{text_style}>123456789012</td><td></td><td></td></tr>"
@@ -164,7 +163,7 @@ def check_selection(app, dialog, text_style):
     table.clearSelection()
     table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 2, 1), True)
     assert not table.item(0, 0).isSelected()
-    mime = copy(view)
+    mime = copy(table)
     assert table.item(0, 0).isSelected() and not table.item(2, 0).isSelected()
     assert mime.text() == "1234567890123456\t\r\n\t\r\n\t123456789012\r\n"
     assert mime.html() == (
@@ -174,18 +173,18 @@ def check_selection(app, dialog, text_style):
 
     table.clearSelection()
     table.setRangeSelected(QTableWidgetSelectionRange(2, 2, 3, 3), True)
-    mime = copy(view)
+    mime = copy(table)
     assert mime.text() == '=备注：<核对>\tA&B\r\n"核对\n""备注"""\t=SUM(A1:B2)\r\n'
     assert f"<td{text_style}>=备注：&lt;核对&gt;</td><td>A&amp;B</td>" in mime.html()
     assert f"<td>核对<br>&quot;备注&quot;</td><td{text_style}>=SUM(A1:B2)</td>" in mime.html()
 
     clipboard.setText("保留剪贴板")
     dialog._preview_amounts()
-    copy(view)
+    copy(table)
     assert clipboard.text() == "保留剪贴板"
     dialog._cancel_amounts()
     table.clearSelection()
-    copy(view)
+    copy(table)
     assert clipboard.text() == "保留剪贴板"
 
     table.setCurrentCell(2, 0)
@@ -197,7 +196,7 @@ def check_selection(app, dialog, text_style):
     cursor.setPosition(3)
     cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
     editor.setTextCursor(cursor)
-    assert copy(view).text() == "123" and table.focusWidget() is editor
+    assert copy(editor).text() == "123" and table.focusWidget() is editor
     editor.insertPlainText("456")
     assert table.currentItem().text() == "000123"
 
@@ -259,7 +258,7 @@ def main():
     dialog._states[1].tables = [_TableState(review=continuation, joined=True)]
     check_selection(app, dialog, text_style)
     with patch("table.dialog.show_toast"):
-        QTest.keySequence(dialog._result_view, QKeySequence("Ctrl+Shift+C"))
+        QTest.keySequence(dialog._table, QKeySequence("Ctrl+Shift+C"))
         assert review.document.cell(2, 0).text == "000456"
         joined = export.stack([review.document, continuation.document], True)
         assert clipboard.text() == export.to_tsv(joined)

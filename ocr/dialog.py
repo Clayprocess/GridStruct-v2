@@ -1,14 +1,16 @@
 """共享识别工作台内的文字校对面板；每页保留编辑器与原生撤销历史。"""
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Slot
-from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTransform
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, QSize, Qt, Slot
+from PySide6.QtGui import QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
-    QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QFileDialog, QToolButton, QWidget,
 )
 from styles import tokens as T
 from ui import (
-    FloatingTools, PreviewZoom, TranslationPreview, ZoomBar, paint_svg, show_toast,
+    TranslationPreview, paint_svg, show_toast, show_message,
     subscribe_theme, tinted_icon, workbench_icon,
 )
 from .editor import OCRTextEdit
@@ -17,41 +19,17 @@ from .layout import LAYOUTS
 
 
 class _ImagePreview(QGraphicsView):
-    """原图预览，缩放与拖动交给 ui.zoom（同表格识别）。"""
+    """原图及其可命中的文字层共用图像变换。。"""
 
     def __init__(self):
         super().__init__()
         self.setObjectName("OCRPreview")
         self.setScene(QGraphicsScene(self))
-        self.zoom = PreviewZoom(self, self, self, shortcut=False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setAlignment(Qt.AlignCenter)
         # 缩小显示时不开平滑，文字笔画会被隔行丢掉，看着发虚、锯齿。
         self.setRenderHint(QPainter.SmoothPixmapTransform)
-
-    def zoom_scale(self):
-        return self.transform().m11()
-
-    def set_zoom_scale(self, scale):
-        self.setTransform(QTransform.fromScale(scale, scale))
-        margin = self.zoom.vertical_margin / scale
-        self.setSceneRect(self.scene().sceneRect().adjusted(0, -margin, 0, margin))
-
-    def fit_zoom_scale(self, size):
-        rect = self.scene().sceneRect()
-        # 历史纯文字结果没有原图，预览隐藏，场景为空。
-        if rect.isEmpty():
-            return 1.0
-        return min(size.width() / rect.width(), size.height() / rect.height())
-
-    def to_content(self, point):
-        return self.mapToScene(point)
-
-    def from_content(self, point):
-        return QPointF(self.mapFromScene(point))
-
-    def pans_at(self, point):
-        return not isinstance(self.itemAt(point), QGraphicsTextItem)
-
 
 class _ReadingEditor(OCRTextEdit):
     """阅读缩放只改变文档默认字体，不给正文写入字号格式。"""
@@ -60,26 +38,14 @@ class _ReadingEditor(OCRTextEdit):
         self.scale = 1.
         super().__init__(mode)
         self.setProperty("review", True)
-        self._bar = ZoomBar(self, self, reading=True)
-        self._bar.update_state()
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._apply_font()
-
-    @property
-    def fitted(self):
-        return self.scale == 1.
-
-    def fit(self):
-        self.set_scale(1.)
-
-    def zoom_by(self, factor):
-        self.set_scale(self.scale * factor)
 
     def set_scale(self, scale):
-        self.scale = max(.5, min(4., scale))
-        self._apply_font()
-        self._bar.update_state()
-        self.setFocus()
-        self.ensureCursorVisible()
+        if scale != self.scale:
+            self.scale = scale
+            self._apply_font()
 
     def _apply_font(self):
         font = self.font()
@@ -91,18 +57,6 @@ class _ReadingEditor(OCRTextEdit):
         # Qt 在重新应用全局 QSS 时会把控件字体同步回 QTextDocument。
         if event.type() in (QEvent.FontChange, QEvent.StyleChange):
             self._apply_font()
-
-    def wheelEvent(self, event):
-        if event.modifiers() & Qt.ControlModifier and event.angleDelta().y():
-            self.zoom_by(ZoomBar.STEP ** (event.angleDelta().y() / 120))
-            event.accept()
-        else:
-            super().wheelEvent(event)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._bar.place()
-
 
 class _CopySpaceButton(QToolButton):
     def sizeHint(self):
@@ -126,32 +80,21 @@ class OCRReviewPane(QWidget):
         self._mode = QApplication.instance().property("theme_mode") or "light"
         self._icons = []
         self._layer = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(T.SPACE_2)
         self._preview = _ImagePreview()
-        self._preview.setMinimumWidth(T.WORKBENCH_IMAGE_MIN)
-        self._zoom = self._preview.zoom
+        self._preview.setParent(self)
         self._text = _ReadingEditor(self._mode)
-        self._text.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
-        self.splitter = QSplitter(Qt.Horizontal)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setMinimumHeight(T.WORKBENCH_CANVAS_MIN_HEIGHT)
-        self.splitter.addWidget(self._preview)
-        self.splitter.addWidget(self._text)
-        self.splitter.setSizes([450, 550])
-        self._body = QHBoxLayout()
-        self._body.setSpacing(T.SPACE_2)
-        self._body.addWidget(self.splitter, 2)
-        layout.addLayout(self._body, 1)
-
-        self._tools = FloatingTools(self._text)
+        self._text.setParent(self)
+        self._tools = QWidget(self)
+        row = QHBoxLayout(self._tools)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(T.SPACE_1)
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
         self._pending.setToolTip("模型置信度较低，仅供参考；文字正确时无需修改")
         self._next = self._button("下一处", "arrow-right", "下一处低置信度文字 (F8)")
         self._next.clicked.connect(self._text.next_pending)
-        self._pending_group = self._tools.group(self._pending, self._next)
+        row.addWidget(self._pending)
+        row.addWidget(self._next)
         self._layouts = QComboBox()
         self._layouts.setAccessibleName("文字排版")
         for mode, label, tip in LAYOUTS:
@@ -162,21 +105,33 @@ class OCRReviewPane(QWidget):
         self._no_spaces.setCheckable(True)
         self._translate = self._button("翻译", "languages", "离线翻译选中文字，未选中时翻译全文")
         self._translate.clicked.connect(self._translate_text)
-        self._tools.group(self._layouts, self._no_spaces, self._translate)
+        row.addWidget(self._layouts)
+        row.addWidget(self._no_spaces)
+        row.addStretch()
+        self._translate.setParent(self)
+        self._translate.setCheckable(True)
+        self._translate.setProperty("class", "outline")
 
-        footer = QHBoxLayout()
+        self.footer = QWidget(self)
+        footer = QHBoxLayout(self.footer)
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(T.SPACE_2)
         self._status = QLabel()
         self._status.setObjectName("OCRStatus")
-        footer.addWidget(self._status, 1)
-        self._copy = self._button("复制全文", "copy", "复制全部文字 (Ctrl+Shift+C)")
+        self._status.setParent(self)
+        footer.addStretch()
+        self._status.setMinimumWidth(0)
+        self._export = self._button("导出", "export", "导出当前页文字为 TXT")
+        self._export.setProperty("class", "outline")
+        self._export.clicked.connect(self._export_text)
+        footer.addWidget(self._export)
+        self._copy = self._button("复制文字", "copy", "复制全部文字 (Ctrl+Shift+C)")
         self._copy.setProperty("class", "primary")
         self._copy.clicked.connect(self._copy_all)
         footer.addWidget(self._copy)
-        layout.addLayout(footer)
         self._next_shortcut = QShortcut(QKeySequence("F8"), self, self._text.next_pending)
         self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self, self._copy_all)
-        self._fit_shortcut = QShortcut(QKeySequence("Ctrl+0"), self, self._fit_active)
-        for shortcut in (self._next_shortcut, self._copy_shortcut, self._fit_shortcut):
+        for shortcut in (self._next_shortcut, self._copy_shortcut):
             shortcut.setContext(Qt.WindowShortcut)
         self._text.marksChanged.connect(self._update_status)
         document.changed.connect(self._show_layout)
@@ -184,7 +139,6 @@ class OCRReviewPane(QWidget):
         self._text.set_document(document)
         self._show_layout()
         self.set_source_pixmap(pixmap)
-        self._zoom.fit()
         subscribe_theme(self._refresh_theme)
 
     @Slot(str)
@@ -193,13 +147,12 @@ class OCRReviewPane(QWidget):
         self._text.set_mode(mode)
         for button, name in self._icons:
             if button is self._copy:
-                button.setIcon(tinted_icon(name, T.THEMES[mode]["primary_foreground"]))
+                button.setIcon(tinted_icon(name, T.GEMINI_METRICS["white"]))
             else:
                 button.setIcon(workbench_icon(name, mode))
 
     def set_source_pixmap(self, pixmap):
         """文件页离开时卸载原图，回来重渲；不重绑全文以保留原生撤销栈。"""
-        self._zoom.stop_pan()
         self._pixmap = pixmap
         self._layer = None
         scene = self._preview.scene()
@@ -217,7 +170,6 @@ class OCRReviewPane(QWidget):
         visible = self.isVisible()
         self._next_shortcut.setEnabled(visible and bool(self._text.pending_spans()))
         self._copy_shortcut.setEnabled(visible)
-        self._fit_shortcut.setEnabled(visible)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -230,10 +182,6 @@ class OCRReviewPane(QWidget):
     @property
     def preview(self):
         return self._preview
-
-    @property
-    def zoom(self):
-        return self._zoom
 
     def _button(self, text, icon, tip, button_type=QToolButton):
         button = button_type()
@@ -248,7 +196,6 @@ class OCRReviewPane(QWidget):
         return button
 
     def cancel_selection(self):
-        self._zoom.stop_pan()
         item = self._preview.scene().focusItem()
         if isinstance(item, QGraphicsTextItem):
             cursor = item.textCursor()
@@ -257,12 +204,6 @@ class OCRReviewPane(QWidget):
         cursor = self._text.textCursor()
         cursor.clearSelection()
         self._text.setTextCursor(cursor)
-
-    def _fit_active(self):
-        if self._preview.hasFocus() or self._preview.isAncestorOf(QApplication.focusWidget()):
-            self._zoom.fit()
-        else:
-            self._text.fit()
 
     def _choose_layout(self, index):
         self._text.choose_layout(self._layouts.itemData(index))
@@ -280,34 +221,36 @@ class OCRReviewPane(QWidget):
         else:
             message = "已修改，复制以这里为准" if self._document.draft is not None else "可直接修改文字"
             if self._layer is not None:
-                message += " · 点原图上的字，定位到这里"
+                self._status.setToolTip("点原图上的字，定位到这里")
         self._status.setText(self._page_prefix + message)
         count = len(self._text.pending_spans())
         self._pending.setText(f"低置信度 {count} 处")
-        self._pending_group.setVisible(count > 0)
+        self._pending.setVisible(count > 0)
+        self._next.setVisible(count > 0)
         self._sync_shortcuts()
-        self._tools.place()
-        self._text.setViewportMargins(0, self._tools.height() + T.SPACE_2,
-                                      0, self._text._bar.sizeHint().height() + T.SPACE_2)
 
     @Slot(object)
     def _scroll_preview(self, ids):
-        wanted = set(ids)
-        if self._layer is not None:
-            margin = self._zoom.vertical_margin
-            safe = self._preview.viewport().rect().adjusted(0, margin, 0, -margin)
-            visible = self._preview.mapToScene(safe).boundingRect()
-            for item in self._layer.childItems():
-                rect = item.sceneBoundingRect()
-                if wanted.intersection(item._ids) and not visible.contains(rect):
-                    rect.setWidth(min(rect.width(), visible.width() / 2))
-                    self._preview.ensureVisible(rect, T.SPACE_4, margin)
+        if self.isVisible():
+            self.window().space.reveal_cursor()
+
+    def _export_text(self):
+        path, _ = QFileDialog.getSaveFileName(self, "导出文字", "识别文字.txt", "文本文件 (*.txt)")
+        if path:
+            try:
+                Path(path).write_text(self._document.text(), encoding="utf-8")
+            except OSError as exc:
+                show_message(self, "无法导出文字", str(exc))
+            else:
+                show_toast("已导出文字")
 
     def _translate_text(self):
+        if TranslationPreview.dismiss(self):
+            return
         item = self._preview.scene().focusItem()
         selected = item.textCursor().selectedText().replace("\u2029", "\n") if isinstance(item, QGraphicsTextItem) else ""
         panel = TranslationPreview.from_editor(self, self._text, selected)
-        panel.show_in(self._body)
+        self.window().space.open_panel(panel, self._translate)
 
     def _copy_all(self):
         text = self._document.text()

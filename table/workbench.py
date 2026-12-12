@@ -1,6 +1,6 @@
 """表格校对的表格切换和金额预览；不持有校对文档。"""
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QStyle, QStyleOptionViewItem, QToolButton, QApplication, QScrollArea, QTabBar
 
@@ -32,14 +32,13 @@ class TableTabs(QTabBar):
 
 
 class TablePicker(QFrame):
-    """结果画布左下角的工作表标签；独立滚动，不挤占复核工具。"""
+    """结果卡顶栏的工作表标签；独立滚动，不挤占复核工具。"""
 
-    def __init__(self, area, tabs, zoom_bar):
+    def __init__(self, area, tabs):
         super().__init__(area)
         self.setObjectName("TablePicker")
-        self._area = area
         self._tabs = tabs
-        self._zoom_bar = zoom_bar
+        self.available = 180
         self._layout_signature = None
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(2, 2, 2, 2)
@@ -57,8 +56,6 @@ class TablePicker(QFrame):
         self._scroll.horizontalScrollBar().valueChanged.connect(self._sync_arrows)
         self._scroll.horizontalScrollBar().rangeChanged.connect(self._sync_arrows)
         tabs.currentChanged.connect(lambda _index: QTimer.singleShot(0, self.reveal_current))
-        area.viewport().installEventFilter(self)
-        zoom_bar.installEventFilter(self)
         self.hide()
 
         subscribe_theme(self._refresh_icons)
@@ -93,11 +90,7 @@ class TablePicker(QFrame):
             self.hide()
             return
         self.show()
-        viewport = self._area.viewport().geometry()
-        available = viewport.width() - self._zoom_bar.width() - 24
-        above_zoom = available < 140
-        if above_zoom:
-            available = viewport.width() - 16
+        available = self.available
         tab_width = self._tabs.tabSizeHint(0).width()
         content_width = tab_width * self._tabs.count()
         self._tabs.setFixedSize(content_width, 28)
@@ -107,11 +100,6 @@ class TablePicker(QFrame):
         width = min(available, content_width + 6 + (52 if overflow else 0))
         self.resize(max(1, width), 34)
         self._row.activate()
-        y = viewport.bottom() - self.height() - 7
-        if above_zoom:
-            y -= self._zoom_bar.height() + 8
-        self.move(viewport.left() + 8, y)
-        self.raise_()
         signature = (self._tabs.count(), available, tab_width)
         if reveal or signature != self._layout_signature:
             QTimer.singleShot(0, self.reveal_current)
@@ -131,14 +119,25 @@ class TablePicker(QFrame):
             bar.setValue(rect.right() - width + 1)
         self._sync_arrows()
 
-    def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Resize, QEvent.Show):
-            self.refresh()
-        return False
-
 
 class AmountDelegate(MultilineDelegate):
     editing = Signal(bool)
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        font = option.font
+        font.setPointSizeF(T.GEMINI_METRICS["bodySize"] * self.parent().scale * 72 / self.parent().logicalDpiY())
+        option.font = font
+
+    def updateEditorGeometry(self, editor, option, index):
+        font = option.font
+        font.setPointSizeF(T.GEMINI_METRICS["bodySize"] * self.parent().scale * 72 / editor.logicalDpiY())
+        editor.document().setDefaultFont(font)
+        super().updateEditorGeometry(editor, option, index)
+        # 末行没有下方空间时向上展开，仍在原生视口内。
+        height = min(editor.parentWidget().height(), max(option.rect.height(), round(60 * self.parent().scale)))
+        editor.resize(editor.width(), height)
+        editor.move(editor.x(), min(editor.y(), editor.parentWidget().height() - height))
 
     def createEditor(self, parent, option, index):
         self.editing.emit(True)
@@ -149,7 +148,8 @@ class AmountDelegate(MultilineDelegate):
         self.editing.emit(False)
 
     def paint(self, painter, option, index):
-        colors = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
+        mode = QApplication.instance().property("theme_mode") or "light"
+        colors = T.THEMES[mode]
         preview = index.data(AMOUNT_ROLE)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
@@ -160,18 +160,19 @@ class AmountDelegate(MultilineDelegate):
         opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
         painter.save()
         painter.setClipRect(option.rect)
-        rect = option.rect.adjusted(6, 2, -6, -2)
+        pad = round(6 * self.parent().scale)
+        rect = option.rect.adjusted(pad, 2, -pad, -2)
         if preview is None or preview.status not in ("changed", "ambiguous"):
             selected = bool(opt.state & QStyle.State_Selected)
-            foreground = "table_selected_foreground" if selected else "table_foreground"
+            foreground = T.GEMINI[mode]["text"]
             if not selected and index.data(PENDING_ROLE):
                 painter.fillRect(option.rect, QColor(colors["table_pending"]))
-                foreground = "table_pending_foreground"
-            painter.setPen(QColor(colors[foreground]))
+                foreground = colors["table_pending_foreground"]
+            painter.setPen(QColor(foreground))
             painter.setFont(opt.font)
             painter.drawText(rect, int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
             if current:
-                painter.setPen(QPen(QColor(colors["table_focus"]), 1))
+                painter.setPen(QPen(QColor(T.GEMINI[mode]["note"]), 1))
                 painter.setBrush(Qt.NoBrush)
                 painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
         elif preview.status == "ambiguous":
