@@ -57,16 +57,18 @@ def to_csv(document):
     return output.getvalue()
 
 
-def _excel_text(value):
+def _excel_text(value, literal_formulas):
     text = value.strip()
     if match := _EXCEL_INTEGER.fullmatch(text):
         digits = match[1].replace(",", "")
         return len(digits) >= 12 or (len(digits) > 1 and digits.startswith("0"))
-    # 只标记空等号或带全角标点的说明，不猜测其他以等号开头的内容。
+    # 选区按识别原文粘贴，整表沿用只标记空等号或带全角标点说明的规则。
+    if literal_formulas:
+        return text.startswith("=")
     return bool(_EXCEL_LITERAL.fullmatch(text))
 
 
-def to_html(document, *, excel_clipboard=False):
+def to_html(document, *, excel_clipboard=False, literal_formulas=False):
     """合并格保留行列跨度；Excel 文本标记只用于剪贴板，不写入网页导出。"""
     grid, rows = document.grid, []
     for row, values in enumerate(document.rows):
@@ -80,7 +82,7 @@ def to_html(document, *, excel_clipboard=False):
                 attributes += f' rowspan="{merge.bottom - merge.top}"'
             if merge is not None and merge.right - merge.left > 1:
                 attributes += f' colspan="{merge.right - merge.left}"'
-            if excel_clipboard and _excel_text(value):
+            if excel_clipboard and _excel_text(value, literal_formulas):
                 attributes += r''' style="mso-number-format:'\@'"'''
             cells.append(f"<td{attributes}>{escape(value).replace(chr(10), '<br>')}</td>")
         rows.append(f"<tr>{''.join(cells)}</tr>")
