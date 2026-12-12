@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
 from PySide6.QtGui import QWheelEvent
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -87,7 +88,14 @@ def check_long_package_error():
         QTest.qWait(40)
 
     query("卸载")
-    assert dialog._root.property("topInset") == 36 and scroll.height() == 276
+    assert dialog._root.property("topInset") == 36 and scroll.height() == 340
+    area = scroll.mapRectToItem(dialog._root, scroll.boundingRect())
+    assert area.bottom() == dialog._root.height()
+    for name in ("cancel", "save"):
+        item = dialog._item(name)
+        bounds = item.mapRectToItem(dialog._root, item.boundingRect())
+        assert bounds.height() == 32 and 0 <= bounds.left() < bounds.right() < area.left()
+        assert dialog._root.height() - bounds.bottom() == 16
     info = dialog._root.property("packageInfo")
     dialog._root.setProperty("packageInfo", dict(info, busy=True, message="正在卸载扩展包…"))
     message = "卸载失败，请检查读写权限：" + "项目归档/" * 60
@@ -179,6 +187,59 @@ def check_recording_escape(app, config):
     dialog.deleteLater()
 
 
+def check_selection_settings(app, config):
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "selection_stage2"
+    output.mkdir(parents=True, exist_ok=True)
+    config.clear()
+    config.setValue("selection/clipboard", "invalid")
+    with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None), \
+            patch.object(app, "apply_selection", create=True) as apply:
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+        dialog.show()
+        dialog._root.navigate(5)
+        auto = dialog._item("selectionAuto")
+        dialog.resize(760, 680)
+        copy = dialog._item("selectionClipboard")
+        search = dialog._item("search")
+        assert not auto.isChecked() and not copy.isChecked()
+        thumb = auto.findChild(QQuickItem, "thumb")
+        assert (auto.width(), auto.height()) == (42, 24)
+        assert (thumb.parentItem().width(), thumb.parentItem().height()) == (36, 16)
+        assert (thumb.width(), thumb.height(), thumb.x()) == (21, 12, 2)
+        for query, selected, other in (("圆标", auto, copy), ("剪贴板", copy, auto)):
+            search.setProperty("text", query)
+            QTest.qWait(40)
+            assert selected.isVisible() and selected.isEnabled() and not other.isVisible()
+            click(dialog, selected)
+            assert selected.isChecked()
+        apply.assert_not_called()
+        assert thumb.x() == 13
+        dialog._root.navigate(5)
+        for mode in ("light", "dark"):
+            apply_theme(app, mode)
+            QTest.qWait(80)
+            assert dialog._view.grabFramebuffer().save(str(output / f"settings-{mode}.png"))
+        with patch.object(config, "status", return_value=QSettings.AccessError), patch("settings.dialog.show_message"):
+            dialog._save()
+            assert not dialog.result() and SettingsDialog.selection_options(config) == (False, False)
+            apply.assert_not_called()
+        dialog._save()
+        assert dialog.result() and SettingsDialog.selection_options(config) == (True, True)
+        apply.assert_called_once_with(True, True)
+        dialog.deleteLater()
+        doc = SettingsDialog()
+        doc._root.navigate(5)
+        for name in ("selectionAuto", "selectionClipboard"):
+            item = doc._item(name)
+            assert not item.isEnabled() and item.isChecked()
+            item.setChecked(False)
+        doc._save()
+        assert SettingsDialog.selection_options(config) == (True, True)
+        assert apply.call_count == 1
+        doc.deleteLater()
+
+
 def main():
     app = QApplication([])
     apply_theme(app, "light")
@@ -250,6 +311,7 @@ def main():
         assert not config.contains("translation/warmup")
         write.assert_not_called()
         dialog.deleteLater()
+        check_selection_settings(app, config)
     print("PASS 搜索结果反馈、小窗长错误滚动与收起、热键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
 
 

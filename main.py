@@ -174,9 +174,11 @@ def main() -> int:
     hotkey = GlobalHotkey(app)
     flow = ScreenshotFlow(app, theme_mode=mode, hotkeys=hotkey)
 
-    selection = SelectionController(app)
+    selection = SelectionController(app, lambda: flow.idle and not app.activeModalWidget())
     flow.beforeCapture.connect(selection.dismiss)
+    app.apply_selection = selection.configure
     if sys.platform == "win32":
+        selection.configure(*SettingsDialog.selection_options(config))
         QTimer.singleShot(0, selection.prepare)
 
     def _select_text():

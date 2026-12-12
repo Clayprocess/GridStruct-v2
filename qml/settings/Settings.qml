@@ -115,8 +115,42 @@ Rectangle {
         keywords: root.pages[category][0]
     }
     component Toggle: GeminiSwitch {
+        id: toggle
         required property string label
         Accessible.name: label
+        // 多行说明向下展开，开关仍与首行标题对齐。
+        y: parent.y > g.rowPadding ? g.rowPadding - g.ring - parent.y : 0
+        // 保留原来的点击热区，按桌面参考图绘制扁轨道和短胶囊滑块。
+        indicator: Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            width: g.switchHeight + g.medium
+            height: g.switchHeight - 2 * g.tiny
+            radius: height / 2
+            color: toggle.checked ? g.accent : g.off
+            Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+            Rectangle {
+                objectName: "thumb"
+                width: g.switchWidth / 2
+                height: parent.height - 2 * g.ring
+                radius: height / 2
+                y: g.ring
+                x: g.ring + (parent.width - width - 2 * g.ring) * toggle.visualPosition
+                color: g.white
+                Behavior on x {
+                    enabled: !toggle.down
+                    NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic }
+                }
+                Rectangle {
+                    z: -1
+                    y: 1
+                    width: parent.width
+                    height: parent.height
+                    radius: height / 2
+                    color: g.shadow
+                }
+            }
+        }
     }
     Item {
         x: g.navWidth
@@ -135,7 +169,7 @@ Rectangle {
             objectName: "scroll"
             width: parent.width
             y: g.header + root.topInset
-            height: parent.height - y - g.header
+            height: parent.height - y
             contentWidth: width
             readonly property real availableHeight: height - feedback.height
             contentHeight: cards.height + g.small + feedback.height
@@ -376,6 +410,32 @@ Rectangle {
                     text: root.hotkeyError
                 }
                 Section {
+                    category: 5
+                    readonly property string unavailable: !root.tray ? root.trayHint
+                        : !root.windows ? "仅 Windows 支持桌面划词翻译。" : ""
+                    id: selectionSection
+                    GeminiRow {
+                        title: "划词后显示翻译圆标"
+                        keywords: "自动悬浮 双击 拖选"
+                        hint: selectionSection.unavailable || "在其他应用中拖选或双击选中文字，点击圆标即可翻译。"
+                        Toggle {
+                            objectName: "selectionAuto"
+                            label: "划词后显示翻译圆标"
+                            enabled: root.tray && root.windows
+                        }
+                    }
+                    GeminiRow {
+                        title: "允许剪贴板兼容取词"
+                        keywords: "划词翻译 Ctrl+C 微信 复制 兜底"
+                        hint: selectionSection.unavailable || "快捷键或自动划词读不到选区时，尝试按 Ctrl+C 并恢复剪贴板。复制记录可能留在剪贴板历史中。终端、代码编辑器和密码框会跳过。"
+                        Toggle {
+                            objectName: "selectionClipboard"
+                            label: "允许剪贴板兼容取词"
+                            enabled: root.tray && root.windows
+                        }
+                    }
+                }
+                Section {
                     id: packageSection
                     category: 5
                     GeminiRow {
@@ -464,15 +524,15 @@ Rectangle {
             visible: !!root.query && !cards.visibleChildren.length
             color: g.note
         }
-        Row {
-            anchors.right: parent.right
-            anchors.rightMargin: g.margin
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: g.large
-            spacing: g.small
-            GeminiPillButton { objectName: "cancel"; text: "取消"; onClicked: root.cancel() }
-            GeminiPillButton { objectName: "save"; text: "保存设置"; primary: true; onClicked: root.save() }
-        }
+    }
+    // 保留正文之后的键盘访问顺序，按钮在左栏底部，不占右栏滚动空间。
+    Row {
+        x: Math.round((g.navWidth - width) / 2)
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: g.large
+        spacing: g.small
+        GeminiPillButton { objectName: "cancel"; text: "取消"; onClicked: root.cancel() }
+        GeminiPillButton { objectName: "save"; text: "保存设置"; primary: true; onClicked: root.save() }
     }
     MouseArea {
         width: root.width

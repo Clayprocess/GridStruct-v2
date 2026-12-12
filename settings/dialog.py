@@ -182,6 +182,11 @@ class SettingsDialog(BaseDialog):
 
         self._warmup = self._item("warmup")
         self._warmup.setChecked(translation_warmup_enabled(self._s))
+        self._selection_auto = self._item("selectionAuto")
+        self._selection_clipboard = self._item("selectionClipboard")
+        auto, clipboard = self.selection_options(self._s)
+        self._selection_auto.setChecked(auto)
+        self._selection_clipboard.setChecked(clipboard)
         self._download = self._item("download")
         self._import_zip = self._item("importZip")
         self._discard = self._item("discard")
@@ -207,6 +212,12 @@ class SettingsDialog(BaseDialog):
 
     def _item(self, name):
         return self._root.findChild(QQuickItem, name)
+
+    @staticmethod
+    def selection_options(settings):
+        # INI 的非空字符串可能被 Qt 转为真，涉及自动取词的开关只接受明确的 true。
+        return tuple(str(settings.value(key, False)).lower() == "true"
+                     for key in ("selection/auto", "selection/clipboard"))
 
     def _toggle(self, name, key, default):
         item = self._item(name)
@@ -384,6 +395,9 @@ class SettingsDialog(BaseDialog):
             values["translation/warmup"] = self._warmup.isChecked()
         if autostart:
             values["autostart"] = self._autostart.isChecked()
+        if self._apply_hotkeys is not None and sys.platform == "win32":
+            values["selection/auto"] = self._selection_auto.isChecked()
+            values["selection/clipboard"] = self._selection_clipboard.isChecked()
         before = {key: self._s.value(key) for key in values if self._s.contains(key)}
         for key, value in values.items():
             self._s.setValue(key, value)
@@ -403,6 +417,9 @@ class SettingsDialog(BaseDialog):
                     message += f"\n开机自启未能恢复：{exc}，请重新设置。"
             show_message(self, "无法保存设置", message)
             return
+        apply_selection = getattr(QApplication.instance(), "apply_selection", None)
+        if "selection/auto" in values and apply_selection:
+            apply_selection(*self.selection_options(self._s))
         self.accept()
         if self._language.currentData() != self._original_language:
             show_message(self.parentWidget(), "语言设置已保存", "重启 GridStruct-V2 后应用新的语言设置。")

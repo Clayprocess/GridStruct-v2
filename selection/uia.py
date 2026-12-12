@@ -3,8 +3,10 @@
 from contextlib import ExitStack
 import ctypes as C
 from ctypes import byref, c_int, c_void_p
+from ctypes import wintypes as W
 from dataclasses import dataclass
 import math
+from pathlib import PureWindowsPath
 import sys
 from threading import Thread
 from time import monotonic
@@ -13,6 +15,8 @@ from uuid import UUID
 if sys.platform == "win32":
     _user = C.WinDLL("user32")
     _user.GetForegroundWindow.restype = c_void_p
+    _user.WindowFromPoint.restype = W.HWND
+    _user.GetAncestor.restype = W.HWND
     _ole = C.WinDLL("oleaut32")
     _ole.SysStringLen.argtypes = (c_void_p,)
     _ole.SysStringLen.restype = C.c_uint
@@ -40,6 +44,27 @@ class Selection:
     truncated: bool = False
 
 
+@dataclass(frozen=True)
+class CopyTarget:
+    hwnd: int
+    focus: int
+    pids: frozenset[int]
+
+
+_EXCLUDED = frozenset("""
+    windowsterminal windowsterminalpreview openconsole cmd powershell powershell_ise pwsh
+    conhost mintty wezterm wezterm-gui alacritty kitty wt hyper tabby conemu conemu64
+    code cursor pycharm pycharm64 idea idea64 devenv sublime_text rider64 webstorm64
+    1password bitwarden keepass keepassxc
+""".split())
+
+
+def copy_allowed(image):
+    name = PureWindowsPath(image).stem.casefold()
+    return bool(name and name not in _EXCLUDED
+                and not name.startswith(("gridstruct", "code - ", "cursor - ", "1password")))
+
+
 def normalize(text, rect, truncated=False):
     text = text.strip()
     if text:
@@ -57,8 +82,9 @@ def _method(obj, index, *types):
 def _get(obj, index, *args, kind=c_void_p):
     result = kind()
     method = _method(obj, index, *(type(arg) for arg in args), C.POINTER(kind))
-    if method(obj, *args, byref(result)) != 0:
-        raise OSError("UI Automation 无法读取该属性")
+    status = method(obj, *args, byref(result))
+    if status != 0:
+        raise OSError(status, "UI Automation 无法读取该属性")
     return result
 
 
@@ -109,14 +135,25 @@ def _bounds(text_range, stopped):
 
 
 def _ranges(stack, element):
-    pattern = _interface(stack, _get(element, 14, c_int(10014), C.c_char_p(_TEXT_PATTERN)))
+    # 只将明确不支持 TextPattern 的返回值视为空。拒绝访问和提供程序故障不能触发复制。
+    try:
+        pattern = _get(element, 14, c_int(10014), C.c_char_p(_TEXT_PATTERN))
+    except OSError as error:
+        if error.errno and error.errno & 0xffffffff in (0x80004002, 0x80040204):
+            return None
+        raise
+    if not pattern.value:
+        return None
+    _interface(stack, pattern)
     return _interface(stack, _get(pattern, 5))  # TextPattern.GetSelection
 
 
-def _selected(stack, element, stopped):
+def _selected(stack, element, stopped, fallback=None):
     if stopped() or _integer(element, 35):  # CurrentIsPassword，读取失败也不进入 TextPattern。
         return None
     ranges = _ranges(stack, element)
+    if ranges is None:
+        return fallback() if fallback and not stopped() else None
     count = _integer(ranges, 3)
     text = ""
     rect = None
@@ -147,10 +184,11 @@ def _selected(stack, element, stopped):
             if text and i == 0 and not stopped():
                 rect = _bounds(item, stopped)
     if not stopped():
-        return normalize(text, rect, truncated)
+        result = normalize(text, rect, truncated)
+        return fallback() if result is None and fallback else result
 
 
-def _allowed(pid):
+def _allowed(pid, *, copying=False):
     # 即使托盘自身以管理员身份运行，也不读取提升权限的目标。
     kernel = C.WinDLL("kernel32")
     kernel.OpenProcess.restype = c_void_p
@@ -160,6 +198,14 @@ def _allowed(pid):
     security = C.WinDLL("advapi32")
     with ExitStack() as stack:
         stack.callback(kernel.CloseHandle, process)
+        image = C.create_unicode_buffer(32768)
+        size = W.DWORD(len(image))
+        if not kernel.QueryFullProcessImageNameW(process, 0, image, byref(size)):
+            return False
+        if PureWindowsPath(image.value).stem.casefold().startswith("gridstruct"):
+            return False
+        if copying and not copy_allowed(image.value):
+            return False
         token = c_void_p()
         if not security.OpenProcessToken(process, 8, byref(token)):  # TOKEN_QUERY
             return False
@@ -174,6 +220,56 @@ def foreground():
         return _user.GetForegroundWindow()
 
 
+def window_pid(hwnd):
+    pid = W.DWORD()
+    _user.GetWindowThreadProcessId(W.HWND(hwnd), byref(pid))
+    return pid.value
+
+
+class _ThreadInfo(C.Structure):
+    _fields_ = [("size", W.DWORD), ("flags", W.DWORD), ("active", W.HWND), ("focus", W.HWND),
+                ("other", W.HWND * 4), ("caret", W.RECT)]
+
+
+def focused_window(hwnd):
+    info = _ThreadInfo(C.sizeof(_ThreadInfo))
+    if _user.GetGUIThreadInfo(0, byref(info)) and info.active == hwnd and not info.flags & ~1:
+        # 兼容旧式 Edit 控件。即使 UIA 没有上报密码属性，也不能向密码样式的输入框发送复制。
+        focus = W.HWND(info.focus)
+        name = C.create_unicode_buffer(256)
+        if not info.focus or not _user.GetClassNameW(focus, name, len(name)):
+            return None
+        if name.value.casefold().startswith(("edit", "richedit")) and _user.GetWindowLongW(focus, -16) & 0x20:
+            return None
+        return info.focus
+
+
+def _copy_target(hwnd, pid, owner, app_pid):
+    focus = focused_window(hwnd)
+    if not focus:
+        return None
+    pids = frozenset((pid, owner, window_pid(focus)))
+    if app_pid not in pids and all(_allowed(p, copying=True) for p in pids):
+        return CopyTarget(hwnd, focus, pids)
+
+
+def _client_area(stack, automation, hwnd, point):
+    # 非客户区命中测试可能调用别的进程，只能在可回收的取词子进程里做。
+    x, y = point
+    pos = W.POINT(x, y)
+    child = _user.WindowFromPoint(pos)
+    if not child or _user.GetAncestor(W.HWND(child), 2) != hwnd:
+        return False
+    hit = C.c_size_t()
+    coords = (x & 0xffff) | ((y & 0xffff) << 16)
+    if not _user.SendMessageTimeoutW(W.HWND(child), 0x84, 0, C.c_ssize_t(coords), 2, 25, byref(hit)):
+        return False
+    if hit.value != 1:  # HTCLIENT
+        return False
+    item = _interface(stack, _get(automation, 7, pos))
+    return _integer(item, 21) not in (50014, 50027, 50037, 50038) and not _integer(item, 35)
+
+
 def _automation(stack):
     ole = C.oledll.ole32
     ole.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
@@ -183,24 +279,35 @@ def _automation(stack):
     return _interface(stack, automation)
 
 
-def read(hwnd, stopped):
+def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
     """在调用线程创建并释放 COM。访问被拒、焦点切换及不支持的控件都视为空选区。"""
     if stopped() or not hwnd or hwnd != foreground():
         return None
     try:
-        pid = c_int()
-        _user.GetWindowThreadProcessId(c_void_p(hwnd), byref(pid))
-        if not _allowed(pid.value):
+        pid = window_pid(hwnd)
+        if pid == app_pid or not _allowed(pid):
             return None
         with ExitStack() as stack:
             automation = _automation(stack)
+            if points and not all(_client_area(stack, automation, hwnd, p) for p in points):
+                return None
             if stopped():
                 return None
+            focus = focused_window(hwnd) if clipboard else None
             element = _interface(stack, _get(automation, 8))  # GetFocusedElement
             owner = _integer(element, 20)
-            if owner != pid.value and not _allowed(owner):
+            if owner == app_pid or owner != pid and not _allowed(owner):
                 return None
-            result = _selected(stack, element, stopped)
+
+            def fallback():
+                current = _interface(stack, _get(automation, 8))
+                if (_get(automation, 3, element, current, kind=c_int).value
+                        and not _integer(current, 35) and not stopped()):
+                    target = _copy_target(hwnd, pid, owner, app_pid)
+                    if target and target.focus == focus:
+                        return target
+
+            result = _selected(stack, element, stopped, fallback if focus else None)
             return result if foreground() == hwnd else None
     except OSError:
         return None
@@ -212,8 +319,8 @@ def serve(pipe):
         try:
             with pipe:
                 while True:
-                    hwnd, deadline = pipe.recv()
-                    pipe.send(read(hwnd, lambda: monotonic() >= deadline or pipe.poll()))
+                    hwnd, deadline, options = pipe.recv()
+                    pipe.send(read(hwnd, lambda: monotonic() >= deadline or pipe.poll(), **options))
         except (EOFError, OSError):
             return
 
