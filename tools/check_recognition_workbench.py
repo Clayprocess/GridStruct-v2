@@ -14,16 +14,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QTextCursor
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetSelectionRange
 from ocr import OCRDocument, OCRResult, OCRResultDialog
 from settings import SettingsDialog, get_settings
 from ui import install_theme_updates, tinted_icon
 from styles import apply_theme, tokens as T
-from table import TableDialog, open_table
+from table import TableDialog, open_document, open_table
 from table.analysis import TableResult, tokens_from_results
+from table.editor import ADD_HORIZONTAL, SELECT
 from table.grid import Candidate, Suggestion
 from table.model import GridSpec, Rect, Token
 from table.pages import ImagePage
@@ -194,7 +195,6 @@ def check_switch_focus_shortcuts_and_arrows(app):
     QApplication.clipboard().setText("sentinel")
     QTest.keyClick(app.focusWidget(), Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
     assert QApplication.clipboard().text() == pane._document.text(), "顶部切换后复制全文快捷键未响应"
-    pane._result_view.setFocus()
     pane._text.setFocus()
     cursor = pane._text.textCursor()
     cursor.setPosition(0)
@@ -299,9 +299,13 @@ def check_text_first_pages_and_callbacks(app):
     assert "坏页" in dialog._wait_label.text()
     dialog.set_mode("table")
     assert "坏页" in dialog._status.text() and dialog._progress.value() == 2
+    placeholder = dialog._result_view._placeholder
+    assert placeholder.isVisible() and not dialog._review_tools.isVisible()
+    assert placeholder.geometry() == dialog._result_view.viewport().geometry()
     assert dialog._page_tools.parent() is dialog._area
     dialog._previous_page.click()
     assert dialog._page_input.text() == "1" and dialog._review.document.cell(0, 0).text == "Item"
+    assert not dialog._result_view._placeholder.isVisible() and dialog._review_tools.isVisible()
     close(app, dialog)
 
 
@@ -354,6 +358,204 @@ def check_multiple_tables_and_dpr(app):
     dialog._select_table(0)
     dialog.set_mode("text")
     assert dialog.text_pane is pane and "shared-page-draft" in pane._document.text(), "切表丢失整页文字草稿"
+    close(app, dialog)
+
+
+def check_manual_zoom(app):
+    dialog = ready_dialog(app, pages=2)
+    for mode in ("table", "text"):
+        dialog.set_mode(mode)
+        splitter, zoom, _ = dialog._view_parts()
+        # 加宽页码输入框，让表格栏在允许的最小宽度下也能触发换行。
+        dialog._page_input.setFixedWidth(160 if mode == "table" else 40)
+        splitter.setSizes([700, 800])
+        flush(app)
+        zoom.set_scale(1.5)
+        flush(app)
+        center = zoom.capture_view(1)[1]
+        splitter.setSizes([200, 1200])
+        flush(app)
+        area = dialog._page_tools.parent()
+        assert dialog._page_tools.geometry().bottom() < zoom._bar.y()
+        assert zoom.scale == 1.5 and not zoom.fitted
+        delta = zoom.capture_view(1)[1] - center
+        bar = area.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        flush(app)
+        bottom = zoom._target.from_content(QPointF(600, 800)).y() + area.viewport().y()
+        assert bottom <= dialog._page_tools.y(), (mode, bottom, dialog._page_tools.y())
+        assert delta.manhattanLength() < 2, (mode, delta)
+    close(app, dialog)
+
+
+def check_reading(app):
+    dialog = ready_dialog(app, pages=2)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    text = pane._text
+    document = pane._document
+    original = "A long line of text " * 40 + "\n" + document.text() + "\nlast" * 80
+    document.set_draft(original)
+    text.setFocus()
+    assert text.graphicsProxyWidget() is None and text.parentWidget() is pane.splitter
+    assert pane._tools.x() == text.viewport().x()
+    assert pane._copy.property("class") == "primary"
+    pane.splitter.setSizes([200, 1200])
+    flush(app)
+    assert dialog._page_tools.geometry().bottom() < pane.zoom._bar.y()
+    pane.splitter.setSizes([1000, 450])
+    flush(app)
+
+    def first_line():
+        return text.document().firstBlock().layout().lineAt(0)
+
+    narrow = first_line().textLength()
+    pane.splitter.setSizes([450, 1000])
+    flush(app)
+    assert first_line().textLength() > narrow
+    assert not dialog._page_tools.geometry().intersects(pane.zoom._bar.geometry())
+    assert dialog._page_tools.geometry().bottom() == pane.zoom._bar.geometry().bottom()
+    pane._copy.click()
+    assert QApplication.clipboard().text() == original
+    text.moveCursor(QTextCursor.End)
+    text.insertPlainText(" draft")
+    text.moveCursor(QTextCursor.PreviousWord, QTextCursor.KeepAnchor)
+    pos = text.textCursor()
+    depth = text.document().availableUndoSteps()
+    height = first_line().height()
+    source_scale = pane.zoom.scale
+    bar = text._bar
+
+    def wheel(delta, modifiers):
+        pt = text.viewport().rect().center()
+        event = QWheelEvent(pt, text.viewport().mapToGlobal(pt), QPoint(), QPoint(0, delta),
+                            Qt.NoButton, modifiers, Qt.NoScrollPhase, False)
+        app.sendEvent(text.viewport(), event)
+        flush(app)
+
+    wheel(120, Qt.ControlModifier)
+    larger = first_line().height()
+    assert larger > height and bar._level.text() == "125%", (height, larger, bar._level.text())
+    for mode in ("dark", "light"):
+        apply_theme(app, mode)
+        flush(app)
+        assert first_line().height() == larger and text.document().availableUndoSteps() == depth > 0
+        assert text.textCursor().position() == pos.position() and text.textCursor().anchor() == pos.anchor()
+        assert pane._document is document and pane.zoom.scale == source_scale
+        assert any(mark.format.underlineColor() == QColor(T.THEMES[mode]["pending_line"])
+                   for mark in text.extraSelections())
+    bar.layout().itemAt(2).widget().click()
+    assert first_line().height() > larger
+    bar.layout().itemAt(0).widget().click()
+    QTest.keyClick(app.focusWidget(), Qt.Key_0, Qt.ControlModifier)
+    flush(app)
+    assert first_line().height() == height and bar._level.text() == "100%"
+    assert text.textCursor().selectedText() == "draft"
+    dialog.show_page(1)
+    dialog.show_page(0)
+    flush(app)
+    assert dialog.text_pane is pane
+    text.undo()
+    assert document.text() == original
+    for end in (QTextCursor.Start, QTextCursor.End):
+        text.moveCursor(end)
+        flush(app)
+        assert text.viewport().rect().contains(text.cursorRect().center())
+        for overlay in (pane._tools, bar):
+            assert not overlay.geometry().intersects(text.viewport().geometry())
+            if text.verticalScrollBar().isVisible():
+                assert not overlay.geometry().intersects(text.verticalScrollBar().parentWidget().geometry())
+    before = text.verticalScrollBar().value()
+    wheel(120, Qt.NoModifier)
+    assert text.verticalScrollBar().value() < before and text.scale == 1
+    close(app, dialog)
+
+
+def check_escape_and_size(app):
+    image, records = sample()
+    dialog = TableDialog([ImagePage(image, records)])
+    dialog.show()
+    flush(app)
+    assert dialog.screen().availableGeometry().contains(dialog.frameGeometry()), dialog.frameGeometry()
+    assert dialog.windowTitle() == "截图 · 识别工作台"
+    QTest.keyClick(dialog, Qt.Key_Escape)
+    assert dialog.isVisible()
+    dialog.apply_analysis(*analyzed(image, records))
+    flush(app)
+    table = dialog._table
+    item = table.item(0, 1)
+    table.setCurrentItem(item)
+    dialog._result_view.focus_table()
+    table.editItem(item)
+    flush(app)
+    editor = table.focusWidget()
+    editor.insertPlainText("discard")
+    QTest.keyClick(app.focusWidget(), Qt.Key_Escape)
+    flush(app)
+    assert dialog.isVisible() and item.text() == "12O" and table.focusWidget() is not editor
+    dialog._preview_amounts()
+    assert dialog._amount_preview
+    QTest.keyClick(app.focusWidget(), Qt.Key_Escape)
+    assert not dialog._amount_preview and dialog.isVisible()
+    dialog._canvas.setFocus()
+    QTest.keyClick(app.focusWidget(), Qt.Key_Escape)
+    assert not table.selectedIndexes() and not dialog._canvas._selected and dialog.isVisible()
+    canvas = dialog._canvas
+    dialog._zoom.set_scale(1.)
+    start = QPoint(round(320 * canvas.scale), round(155 * canvas.scale))
+    review = dialog._review
+    review.edit(0, 0, "first")
+    review.edit(1, 1, "second")
+    review.undo()
+    dialog._refresh()
+    original = review.document
+    assert len(review._undo) == len(review._redo) == 1
+    for move in (True, False):
+        QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+        assert canvas._dragging
+        if move:
+            QTest.mouseMove(canvas, start + QPoint(12, 0))
+            assert canvas.grid != original.grid
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
+        depths = len(review._undo), len(review._redo)
+        assert depths == (1, 1), (move, depths)
+        assert canvas.grid == original.grid and review.document == original and review._base is None
+    table.selectRow(0)
+    selected = table.selectedIndexes()
+    button = dialog._tool_buttons[ADD_HORIZONTAL]
+    button.click()
+    button.setFocus()
+    assert selected and canvas.tool == ADD_HORIZONTAL
+    QTest.keyClick(button, Qt.Key_Escape)
+    assert canvas.tool == SELECT and table.selectedIndexes() == selected
+    QTest.keyClick(button, Qt.Key_Escape)
+    assert not table.selectedIndexes()
+    dialog._regions_button.click()
+    canvas = dialog._canvas
+    start = canvas.regions[0].center() * canvas.scale
+    QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+    QTest.mouseMove(canvas, start + QPoint(10, 0))
+    assert canvas.cursor().shape() == Qt.ClosedHandCursor
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    assert canvas.cursor().shape() == Qt.OpenHandCursor
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
+    start = QPoint(round(700 * canvas.scale), round(400 * canvas.scale))
+    QTest.mousePress(canvas, Qt.LeftButton, pos=start)
+    QTest.mouseMove(canvas, start + QPoint(40, 40))
+    assert canvas._drag
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
+    assert not canvas._drag and len(canvas.regions) == 1
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    assert not dialog._regions_mode and dialog.isVisible()
+    dialog.set_mode("text")
+    text = dialog.text_pane._text
+    text.selectAll()
+    QTest.keyClick(text, Qt.Key_Escape)
+    assert not text.textCursor().hasSelection()
+    QTest.keyClick(text, Qt.Key_Escape)
+    assert dialog.isVisible()
     close(app, dialog)
 
 
@@ -420,10 +622,10 @@ def check_live_theme(app):
         icon_matches(dialog._mode_bar._buttons["table"].icon(), "table-2", "table_foreground", state=QIcon.On)
         icon_matches(dialog._mode_bar._pin.icon(), "pin", "table_muted")
         icon_matches(dialog._table_picker._back.icon(), "chevron-left", "table_foreground")
-        icon_matches(dialog._copy_button.icon(), "copy", "table_muted", QIcon.Disabled)
+        icon_matches(dialog._copy_button.icon(), "copy", "muted_foreground", QIcon.Disabled)
         icon_matches(dialog._tabs.tabIcon(1), "table-2", "table_foreground")
         icon_matches(dialog._schemes.itemIcon(0), "table-2", "table_foreground")
-        icon_matches(pane._copy.icon(), "copy", "table_foreground")
+        icon_matches(pane._copy.icon(), "copy", "primary_foreground")
         icon_matches(dialog._zoom._bar._fit.icon(), "maximize", "table_foreground")
         nav = preferences._nav.item(0).icon()
         icon_matches(nav, "settings", "foreground")
@@ -471,10 +673,33 @@ def check_live_theme(app):
 def check_legacy_and_render(app):
     legacy = OCRResultDialog([OCRResult(QRect(0, 0, 100, 20), "legacy", .99)])
     assert legacy.mode == "text" and legacy.text_pane._preview.isHidden()
+    legacy.show()
+    flush(app)
+    assert legacy.text_pane._text.width() == legacy.text_pane.splitter.width()
+    assert "没有原图" in legacy._mode_bar._buttons["table"].toolTip()
     assert not legacy._mode_bar._buttons["table"].isEnabled(), "纯文字历史开放了无原图表格模式"
     legacy.text_pane._copy_all()
     assert QApplication.clipboard().text() == "legacy"
     close(app, legacy)
+    with TemporaryDirectory() as folder, patch("table.controller._submit_next"):
+        image, records = sample()
+        paths = [str(Path(folder) / name) for name in ("第一页.png", "第二页.png")]
+        for path in paths:
+            assert image.save(path)
+        dialog = open_document(paths=paths)
+        assert dialog.windowTitle() == "第一页.png · 识别工作台"
+        dialog.apply_text_results(records, 0, image)
+        dialog.set_mode("text")
+        pane = dialog.text_pane
+        pane._text.insertPlainText("draft")
+        dialog.show_page(1)
+        assert dialog.windowTitle() == "第二页.png · 识别工作台"
+        assert pane._pixmap is None and "第 2 页" in dialog._wait_label.text()
+        dialog.show_page(0)
+        assert dialog.text_pane is pane and pane._pixmap is not None
+        pane._text.undo()
+        assert pane._document.draft is None
+        close(app, dialog)
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for theme in ("light", "dark"):
         apply_theme(app, theme)
@@ -482,6 +707,10 @@ def check_legacy_and_render(app):
         for mode in ("table", "text"):
             dialog.set_mode(mode)
             flush(app)
+            if mode == "text":
+                copy = dialog.text_pane._copy
+                assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.THEMES[theme]["primary"])
+            QTest.qWait(T.MOTION_BASE + 20)
             assert dialog.grab().save(str(OUTPUT / f"{theme}-{mode}.png"))
         close(app, dialog)
 
@@ -499,7 +728,7 @@ def main():
             for check in (check_entry_and_same_window, check_interrupted_edit_and_shortcuts,
                           check_switch_focus_shortcuts_and_arrows, check_grid_region_and_amount_interrupt,
                           check_pages_late_callback_and_view, check_text_first_pages_and_callbacks,
-                          check_polygon_alignment,
+                          check_polygon_alignment, check_manual_zoom, check_reading, check_escape_and_size,
                           check_multiple_tables_and_dpr, check_live_theme, check_legacy_and_render):
                 check(app)
                 print("PASS:", check.__name__, flush=True)

@@ -4,7 +4,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer,
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QGraphicsProxyWidget, QGraphicsScene,
-    QGraphicsView, QTableWidget, QTableWidgetSelectionRange,
+    QGraphicsView, QLabel, QTableWidget, QTableWidgetSelectionRange,
 )
 
 from styles import tokens as T
@@ -96,6 +96,12 @@ class ResultView(QGraphicsView):
         self._selection_point = QPoint()
         self._preview_locked = False
         self._bar = ZoomBar(self, self)
+        # 视口子控件会跟着场景滚动，状态文字与缩放条一样放在外层。
+        self._placeholder = QLabel(self)
+        self._placeholder.setAlignment(Qt.AlignCenter)
+        self._placeholder.setWordWrap(True)
+        self._placeholder.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._placeholder.hide()
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setInterval(30)
         self._scroll_timer.timeout.connect(self._drag_scroll)
@@ -120,6 +126,12 @@ class ResultView(QGraphicsView):
     def fitted(self):
         return self._fit
 
+    def set_placeholder(self, text):
+        self._placeholder.setGeometry(self.viewport().geometry())
+        self._placeholder.setText(text)
+        self._placeholder.setVisible(bool(text))
+        self._bar.setVisible(not text)
+
     def focus_table(self):
         # 代理内部焦点不能激活外层视图；两层一起设置才能让真实键盘输入到表格。
         self.setFocus(Qt.OtherFocusReason)
@@ -128,7 +140,7 @@ class ResultView(QGraphicsView):
         if item is not None:
             rect = QRectF(self.table.visualItemRect(item))
             rect.translate(QPointF(self.table.viewport().pos()))
-            self.ensureVisible(self._proxy.mapRectToScene(rect), 16, 16)
+            self.ensureVisible(self._proxy.mapRectToScene(rect), T.SPACE_4, self._bar.clearance() + T.SPACE_2)
 
     def refresh_geometry(self, *_args):
         """行列数、列宽或行高变化后合并刷新；编辑文字不会重置手动缩放和平移。"""
@@ -158,7 +170,7 @@ class ResultView(QGraphicsView):
         bounds = self._proxy.boundingRect()
         available = self.viewport().size()
         scale = min((available.width() - 64) / max(1, bounds.width()),
-                    (available.height() - 64) / max(1, bounds.height()))
+                    (available.height() - 2 * (self._bar.clearance() + T.SPACE_2)) / max(1, bounds.height()))
         self._apply_scale(max(_MIN_SCALE, min(_FIT_MAX, scale)))
         self.centerOn(bounds.center())
         self._bar.update_state()
@@ -346,6 +358,7 @@ class ResultView(QGraphicsView):
         if not hasattr(self, "_bar"):
             return
         self._update_scene_rect()
+        self._placeholder.setGeometry(self.viewport().geometry())
         self._bar.place()
         if self.fitted:
             self.fit()

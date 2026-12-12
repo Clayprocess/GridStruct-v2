@@ -234,6 +234,18 @@ class RegionCanvas(QWidget):
         self.finish_drag()
         self.mouseMoveEvent(event)
 
+    def cancel_drag(self):
+        if self._drag is None:
+            return False
+        mode, _start, original = self._drag
+        if mode != "new":
+            self.regions[self.selected].setRect(*original.getRect())
+        self._drag = None
+        if mode == "move":
+            self.setCursor(Qt.OpenHandCursor)
+        self.update()
+        return True
+
     def finish_drag(self):
         """切模式或翻页与松手使用同一份已经预览的框。"""
         if self._drag is None:

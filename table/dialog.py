@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QPointF, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QIcon, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QSplitter, QStackedWidget, QStyledItemDelegate,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import (
     BaseDialog, FloatingTools, PreviewZoom, RecognitionModeBar, show_message, show_toast, standard_window,
-    subscribe_theme, workbench_icon,
+    subscribe_theme, tinted_icon, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -113,7 +113,7 @@ class TableDialog(BaseDialog):
         self._regions_mode = False
         self.entry_document = text_document
         self.mode = initial_mode or ("text" if text_document is not None else "table")
-        self.setWindowTitle("识别工作台 · 本地")
+        self.setWindowTitle("截图 · 识别工作台" if self.pages else "历史文字 · 识别工作台")
         self._text_panes = {}
         self.text_pane = None
         self._table_pane = None
@@ -123,7 +123,7 @@ class TableDialog(BaseDialog):
         self._shown_once = False
         standard_window(self)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.resize(1600, 900)
+        self.resize(*T.WORKBENCH_MAX_SIZE)
         self.setObjectName("TableWorkbench")
         self._amount_preview = {}
         self._mode = QApplication.instance().property("theme_mode") or "light"
@@ -144,6 +144,7 @@ class TableDialog(BaseDialog):
         self._waiting = QScrollArea()
         self._waiting.setWidgetResizable(True)
         self._wait_label = QLabel()
+        self._wait_label.setWordWrap(True)
         self._wait_label.setAlignment(Qt.AlignCenter)
         self._waiting.setWidget(self._wait_label)
         self._stack.addWidget(self._waiting)
@@ -176,7 +177,7 @@ class TableDialog(BaseDialog):
     def _refresh_theme(self, mode):
         self._mode = mode
         for button, name in self._icons:
-            button.setIcon(workbench_icon(name, mode))
+            button.setIcon(self._copy_icon() if button.property("class") == "primary" else workbench_icon(name, mode))
         # 从文字入口打开时，表格面板要到首次切换才创建。
         if self._table_pane is None:
             return
@@ -219,8 +220,8 @@ class TableDialog(BaseDialog):
         self._splitter.setChildrenCollapsible(False)
         self._splitter.addWidget(self._area)
         self._splitter.addWidget(self._result_view)
-        self._area.setMinimumWidth(480)
-        self._result_view.setMinimumWidth(400)
+        self._area.setMinimumWidth(T.WORKBENCH_SOURCE_MIN)
+        self._result_view.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
         self._splitter.setSizes([720, 880])
         layout.addWidget(self._splitter, 1)
         layout.addLayout(self._build_footer())
@@ -275,7 +276,38 @@ class TableDialog(BaseDialog):
         super().showEvent(event)
         if not event.spontaneous() and not self._shown_once:
             self._shown_once = True
+            # 此时原生窗口已创建，可从目标屏的工作区扣除真实标题栏和边框。
+            if self.size() == QSize(*T.WORKBENCH_MAX_SIZE):
+                bounds = self.screen().availableGeometry()
+                margins = self.windowHandle().frameMargins()
+                self.resize(self.size().boundedTo(bounds.size().shrunkBy(margins)))
+                frame = self.frameGeometry()
+                frame.moveCenter(bounds.center())
+                self.move(max(frame.left(), bounds.left()), max(frame.top(), bounds.top()))
             self._restore_view()
+
+    def keyPressEvent(self, event):
+        # 弹出菜单和单元格委托先处理按键，剩下的 Esc 只取消本窗口内的操作。
+        if event.key() != Qt.Key_Escape:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+        if self.mode == "text":
+            if self.text_pane is not None:
+                self.text_pane.cancel_selection()
+        elif self._amount_preview:
+            self._cancel_amounts()
+        elif self._regions_mode:
+            if not self._canvas.cancel_drag():
+                with QSignalBlocker(self._regions_button):
+                    self._regions_button.setChecked(False)
+                self._regions_mode = False
+                self._show_table()
+        else:
+            self._zoom.stop_pan()
+            self._result_view.stop_interaction()
+            if not self._canvas.cancel_action():
+                self._table.clearSelection()
 
     def _display_table_pane(self):
         if self._table_pane is None:
@@ -295,7 +327,7 @@ class TableDialog(BaseDialog):
         pane = self._text_panes.get(self._index)
         if page is not None and document is None and page.results is None:
             state = self._state
-            self._show_wait(f"识别失败：{state.error}" if state.error else state.stage)
+            self._show_wait(self._failure_message() if state.error else state.stage)
             return
         pixmap = None
         if page is not None:
@@ -308,7 +340,8 @@ class TableDialog(BaseDialog):
         if pane is None:
             if document is None:
                 document = OCRDocument(page.results)
-            pane = OCRReviewPane(document, pixmap)
+            prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
+            pane = OCRReviewPane(document, pixmap, page_prefix=prefix)
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
         elif isinstance(page, FilePage):
@@ -321,7 +354,7 @@ class TableDialog(BaseDialog):
 
     def _show_wait(self, message):
         self.text_pane = None
-        self._wait_label.setText(message)
+        self._wait_label.setText(self._page_prefix() + message)
         self._stack.setCurrentWidget(self._waiting)
         if len(self.pages) > 1:
             self._page_tools.set_area(self._waiting)
@@ -395,7 +428,6 @@ class TableDialog(BaseDialog):
         self._schemes = QComboBox()
         self._schemes.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self._schemes.setObjectName("TableScheme")
-        self._schemes.setFixedWidth(128)
         self._schemes.setToolTip("按表格结构、文字行或外框选择网格方案；可撤销")
         self._schemes.activated.connect(self._scheme_chosen)
         self._source_tools.group(self._regions_button, self._schemes)
@@ -451,10 +483,12 @@ class TableDialog(BaseDialog):
         self._pending.setObjectName("TablePending")
         self._pending.setToolTip("低置信度或跨列切分的文字；改字或确认后消失")
         self._position = QLabel()
+        self._position.setProperty("optional", True)
         self._next = self._label_button("下一处", "arrow-right", self._next_pending, tip="下一处待复核 (F8)")
         self._confirm_button = self._label_button("确认并下一处", "circle-check", self._confirm, tip="提交当前修改或确认正确，再跳到下一处 (Ctrl+Enter)")
         self._review_group = self._review_tools.group(self._position, self._pending, self._next, self._confirm_button)
         self._selected_count = QLabel()
+        self._selected_count.setProperty("optional", True)
         self._amount_button = self._label_button("统一金额", "list-ordered", self._preview_amounts,
                                                tip="自动识别选区金额格式，原表预览；有歧义的值不修改")
         self._amount_group = self._review_tools.group(self._selected_count, self._amount_button)
@@ -467,6 +501,11 @@ class TableDialog(BaseDialog):
         self._join_group.setVisible(len(self.pages) > 1)
         self._join.setVisible(len(self.pages) > 1)
         self._review_tools.place()
+
+    def _copy_icon(self):
+        colors = T.THEMES[self._mode]
+        icon = tinted_icon("copy", colors["primary_foreground"], icon=QIcon())
+        return tinted_icon("copy", colors["muted_foreground"], icon=icon, mode=QIcon.Disabled)
 
     def _build_footer(self):
         row = QHBoxLayout()
@@ -484,10 +523,12 @@ class TableDialog(BaseDialog):
             row.addWidget(self._progress)
             self._sync_page_progress()
         self._export = self._label_button("导出", "download", self._export_file)
-        self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制当前表到 Excel / WPS，保留合并 (Ctrl+Shift+C)")
-        for button in (self._export, self._copy_button):
-            button.setProperty("class", "outline")
-            row.addWidget(button)
+        self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制当前整表及已接续表，保留合并 (Ctrl+Shift+C)")
+        self._export.setProperty("class", "outline")
+        self._copy_button.setProperty("class", "primary")
+        self._copy_button.setIcon(self._copy_icon())
+        row.addWidget(self._export)
+        row.addWidget(self._copy_button)
         return row
 
     def _selected_cells(self):
@@ -563,9 +604,9 @@ class TableDialog(BaseDialog):
         state = self._states[self._index if page is None else page]
         state.stage = STAGES[stage]
         if self.mode == "text" and state is self._state and self.text_pane is None:
-            self._wait_label.setText(state.stage)
+            self._wait_label.setText(self._page_prefix() + state.stage)
         if self._table_pane is not None and state is self._state and not _ready(self._current) and not self._regions_mode:
-            self._status.setText(self._page_prefix() + state.stage)
+            self._show_table_status()
 
     def page_request(self, index):
         """后台分析这一页要用的 (已有文字框, 框选区域)；首次分析两者都是 None。"""
@@ -591,6 +632,7 @@ class TableDialog(BaseDialog):
             ]
             state.regions = state.restore = None
         state.tokens = tokens
+        state.error = ""
         if index == self._index and self.mode == "text":
             self._table_dirty = True
         elif index == self._index and not self._regions_mode:
@@ -626,6 +668,13 @@ class TableDialog(BaseDialog):
         table.scope_suggestions[(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])] = (suggestion, message)
         return table
 
+    def _failure_message(self):
+        if self.pages[self._index].results:
+            action = "可切换到文字"
+        else:
+            action = "可查看其他页" if len(self.pages) > 1 else "请重新打开"
+        return f"识别失败，{action} · {self._state.error}"
+
     def show_error(self, message, page=None):
         index = self._index if page is None else page
         state = self._states[index]
@@ -652,13 +701,11 @@ class TableDialog(BaseDialog):
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
             return
         state.error = message
-        if self._table_pane is not None and index == self._index:
-            self._status.setText(f"{self._page_prefix()}识别失败：{message}")
+        if self.mode == "table" and index == self._index and not _ready(self._current):
+            self._show_table_status()
         self._update_progress()
         if self.mode == "text" and index == self._index and self.text_pane is None:
-            self._wait_label.setText(f"识别失败：{message}")
-        if len(self.pages) == 1 and self.mode == "table":
-            show_message(self, "表格识别失败", message)
+            self._wait_label.setText(self._page_prefix() + self._failure_message())
 
     def take_next_page(self):
         """后台逐页分析：从当前页往后排，翻到哪页哪页先出结果。"""
@@ -675,6 +722,7 @@ class TableDialog(BaseDialog):
         ready = any(_ready(table) for state in self._states for table in state.tables)
         self._export.setEnabled(ready and not self._regions_mode)
         self._copy_button.setEnabled(enabled)
+        self._review_tools.setVisible(enabled)
         self._canvas.setEnabled(enabled or self._regions_mode)
         state = self._state
         self._regions_button.setEnabled(state.can_edit_regions)
@@ -714,7 +762,7 @@ class TableDialog(BaseDialog):
     def _page_prefix(self):
         if len(self.pages) == 1 and len(self._state.tables) < 2:
             return ""
-        prefix = self.pages[self._index].label if len(self.pages) > 1 else ""
+        prefix = f"第 {self._index + 1} 页" if len(self.pages) > 1 else ""
         if len(self._state.tables) > 1:
             prefix += ("·" if prefix else "") + region_label(self._state.current)
         return f"{prefix} · "
@@ -752,6 +800,10 @@ class TableDialog(BaseDialog):
                 self.text_pane.set_source_pixmap(None)
             self.text_pane = None
         self._index = index
+        page = self.pages[index]
+        if isinstance(page, FilePage):
+            name = page.label.removesuffix(f" 第 {page.index + 1} 页")
+            self.setWindowTitle(f"{name} · 识别工作台")
         self._table_dirty = True
         if self.mode == "text":
             self._show_text_page()
@@ -795,10 +847,10 @@ class TableDialog(BaseDialog):
 
     def _show_table(self):
         """按当前页、当前表重建画布和右侧表格。"""
-        state = self._state
         self._sync_tabs()
         self._build_canvas()
         if _ready(self._current):
+            self._result_view.set_placeholder("")
             self._activate()
             return
         self._schemes.clear()
@@ -806,17 +858,27 @@ class TableDialog(BaseDialog):
             self._table.clearSpans()
             self._table.setRowCount(0)
             self._table.setColumnCount(0)
+        self._selected_count.clear()
         self._set_enabled(False)
+        self._show_table_status()
+
+    def _show_table_status(self):
+        state = self._state
         if state.error:
-            status = f"识别失败：{state.error}"
+            message = "本页识别失败"
+            status = self._failure_message()
         elif state.analyzed and not state.tables:
-            status = "本页没有框选表格；点“框选表格”在原图上画框"
+            message = "本页没有框选表格"
+            status = "本页没有框选表格，点“框选表格”在原图上画框"
         else:
-            status = state.stage
+            message = state.stage
+            status = "可先查看其他页" if len(self.pages) > 1 else "识别完成后可校对和复制表格"
+        self._result_view.set_placeholder(message)
         self._status.setText(self._page_prefix() + status)
 
     def _build_canvas(self):
         state = self._state
+        self._source_tools.setVisible(state.analyzed)
         try:
             image = self.pages[self._index].render()
         except ValueError as exc:
@@ -833,6 +895,7 @@ class TableDialog(BaseDialog):
             canvas.toolFinished.connect(self._sync_tool_buttons)
             canvas.boundsChanged.connect(self._resize_table_bounds)
             canvas.gridChanged.connect(self._grid_changed)
+            canvas.gridPreviewCanceled.connect(self._cancel_grid_preview)
             canvas.selectionChanged.connect(self._refresh_actions)
             canvas.cellSelected.connect(self._select_in_table)
         scale = self._canvas.scale if self._canvas is not None else None
@@ -842,19 +905,26 @@ class TableDialog(BaseDialog):
         self._sync_tool_buttons()
         # setWidget 会销毁上一张画布。
         self._zoom.stop_pan()
-        self._area.setWidget(canvas)
+        # 留白跟着原图滚动，放大后仍能把最上、最下的格子移出浮组。
+        padding = QWidget()
+        padding.setObjectName("TableCanvasPadding")
+        canvas.setParent(padding)
+        self._area.setWidget(padding)
+        self._zoom.watch(padding)
         self._zoom.watch(canvas)
         if scale is None or self._zoom.fitted:
             self._zoom.fit()
             return
         # 手动缩放过：换表、翻页、进出框选都保持比例和位置，只把当前表挪进视野。
-        canvas.set_scale(scale)
+        self.set_zoom_scale(scale)
         for bar, value in zip(bars, position):
             bar.setValue(value)
         if isinstance(canvas, GridCanvas):
             bounds = canvas.bounds
-            self._area.ensureVisible(round(bounds.center().x() * scale), round(bounds.center().y() * scale),
-                                     round(bounds.width() * scale / 2), round(bounds.height() * scale / 2))
+            x = round(bounds.center().x() * scale)
+            y = self._canvas.y() + round(bounds.center().y() * scale)
+            self._area.ensureVisible(x, y, round(bounds.width() * scale / 2),
+                                     round(bounds.height() * scale / 2) + self._canvas.y())
 
     def _fill_schemes(self, restored_grid=None):
         table = self._current
@@ -953,6 +1023,10 @@ class TableDialog(BaseDialog):
 
     # ---- 状态同步 ----
 
+    def _cancel_grid_preview(self):
+        self._review.cancel_grid_preview()
+        self._refresh()
+
     def _grid_changed(self, grid, final):
         self._review.set_grid(grid, final=final)
         self._refresh()
@@ -1039,8 +1113,10 @@ class TableDialog(BaseDialog):
         rect = self._review.document.grid.cell_rect(row, column)
         scale = self._canvas.scale
         origin = self._canvas.bounds.topLeft()
-        self._area.ensureVisible(round((origin.x() + rect.center_x) * scale), round((origin.y() + rect.center_y) * scale),
-                                 round(rect.width * scale / 2) + 20, round(rect.height * scale / 2) + 20)
+        x = round((origin.x() + rect.center_x) * scale)
+        y = self._canvas.y() + round((origin.y() + rect.center_y) * scale)
+        self._area.ensureVisible(x, y, round(rect.width * scale / 2) + 20,
+                                 round(rect.height * scale / 2) + self._canvas.y())
 
     # ---- 操作 ----
 
@@ -1179,8 +1255,8 @@ class TableDialog(BaseDialog):
         data.setText(export.to_tsv(document))
         data.setHtml(export.to_html(document, excel_clipboard=True))
         QApplication.clipboard().setMimeData(data)
-        what = f"「{name}」" if len(sheets) > 1 or len(members) > 1 else "表格"
-        show_toast(f"已复制{what}，可直接粘贴到 Excel / WPS" + self._pending_note([sheet], whole=False))
+        scope = f"「{name}」（含续表，共 {len(members)} 张）" if len(members) > 1 else f"当前表「{name}」"
+        show_toast(f"已复制{scope}，可粘贴到 Excel / WPS" + self._pending_note([sheet], whole=False))
 
     def _export_file(self):
         if self._amount_preview:
@@ -1223,6 +1299,9 @@ class TableDialog(BaseDialog):
 
     def set_zoom_scale(self, scale):
         self._canvas.set_scale(scale)
+        margin = self._zoom.vertical_margin
+        self._canvas.move(0, margin)
+        self._area.widget().setFixedSize(self._canvas.width(), self._canvas.height() + 2 * margin)
 
     def fit_zoom_scale(self, size):
         return self._canvas.fit_scale(size)

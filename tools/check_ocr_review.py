@@ -258,7 +258,7 @@ def main():
             assert QApplication.clipboard().text() == "legacy"
             legacy.deleteLater()
             empty = OCRResultDialog([])
-            assert empty.text_pane._text.toPlainText() == "" and empty.text_pane._status.text() == "未检测到文字"
+            assert empty.text_pane._text.toPlainText() == "" and empty.text_pane._status.text() == "未检测到文字，可直接输入"
             empty.text_pane._copy_all()
             assert QApplication.clipboard().text() == ""
             empty.deleteLater()

@@ -242,7 +242,9 @@ def check_dialog(app):
         canvas, table = dialog._canvas, dialog._table
         assert (table.rowCount(), table.columnCount()) == (5, 4) and table.columnSpan(0, 1) == 3
         # 拖第 2 条竖线到 C 列中间：360→450 后“1,350”仍在 C 列（中心 410 < 450）。
-        scale = canvas.width() / 720
+        # 小屏适配后多个原图像素会落在同一逻辑像素；精确落线用原大验收。
+        dialog._zoom.set_scale(1.)
+        scale = canvas.scale
         start = QPoint(round(360 * scale), round(130 * scale))
         QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
         QTest.mouseMove(canvas, QPoint(round(450 * scale), start.y()))
@@ -720,6 +722,7 @@ def check_document(app, mode):
             patch("table.controller.show_message") as message:
         dialog = open_document()
     assert "坏图.png" in message.call_args.args[2]
+    assert dialog.windowTitle() == "报表.pdf · 识别工作台"
     # 按文件名排序，PDF 两页依次展开。
     assert [page.label for page in dialog.pages] == ["报表.pdf 第 1 页", "报表.pdf 第 2 页", "附页.png"], \
         [page.label for page in dialog.pages]

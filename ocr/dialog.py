@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 from styles import tokens as T
-from ui import FloatingTools, PreviewZoom, paint_svg, show_toast, subscribe_theme, workbench_icon
+from ui import FloatingTools, PreviewZoom, ZoomBar, paint_svg, show_toast, subscribe_theme, tinted_icon, workbench_icon
 from .editor import OCRTextEdit
 from .layer import add_text_layer
 from .layout import LAYOUTS
@@ -19,6 +19,8 @@ class _ImagePreview(QGraphicsView):
     def __init__(self):
         super().__init__()
         self.setObjectName("OCRPreview")
+        self.setScene(QGraphicsScene(self))
+        self.zoom = PreviewZoom(self, self, self, shortcut=False)
         self.setAlignment(Qt.AlignCenter)
         # 缩小显示时不开平滑，文字笔画会被隔行丢掉，看着发虚、锯齿。
         self.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -28,9 +30,11 @@ class _ImagePreview(QGraphicsView):
 
     def set_zoom_scale(self, scale):
         self.setTransform(QTransform.fromScale(scale, scale))
+        margin = self.zoom.vertical_margin / scale
+        self.setSceneRect(self.scene().sceneRect().adjusted(0, -margin, 0, margin))
 
     def fit_zoom_scale(self, size):
-        rect = self.sceneRect()
+        rect = self.scene().sceneRect()
         # 历史纯文字结果没有原图，预览隐藏，场景为空。
         if rect.isEmpty():
             return 1.0
@@ -46,31 +50,55 @@ class _ImagePreview(QGraphicsView):
         return not isinstance(self.itemAt(point), QGraphicsTextItem)
 
 
-class _TextPreview(_ImagePreview):
-    def __init__(self, editor):
-        super().__init__()
-        self.setObjectName("OCRResultView")
-        self.editor = editor
-        self.setScene(QGraphicsScene(self))
-        editor.setFixedSize(620, 440)
-        self.proxy = self.scene().addWidget(editor)
-        self.setSceneRect(self.proxy.boundingRect().adjusted(-80, -80, 80, 80))
+class _ReadingEditor(OCRTextEdit):
+    """阅读缩放只改变文档默认字体，不给正文写入字号格式。"""
 
-    def pans_at(self, point):
-        return self.itemAt(point) is None
+    def __init__(self, mode):
+        self.scale = 1.
+        super().__init__(mode)
+        self.setProperty("review", True)
+        self._bar = ZoomBar(self, self, reading=True)
+        self._bar.update_state()
+        self._apply_font()
 
+    @property
+    def fitted(self):
+        return self.scale == 1.
 
-class _TextZoom(PreviewZoom):
-    def eventFilter(self, watched, event):
-        # 正文保留空格输入和滚动，画布空白仍沿用共享缩放和平移。
-        if event.type() in (QEvent.KeyPress, QEvent.KeyRelease):
-            if self._target.editor.hasFocus() and event.key() == Qt.Key_Space:
-                return False
-        if event.type() == QEvent.Wheel:
-            point = self._area.viewport().mapFromGlobal(event.globalPosition().toPoint())
-            if not self._target.pans_at(point) and not event.modifiers() & Qt.ControlModifier:
-                return False
-        return super().eventFilter(watched, event)
+    def fit(self):
+        self.set_scale(1.)
+
+    def zoom_by(self, factor):
+        self.set_scale(self.scale * factor)
+
+    def set_scale(self, scale):
+        self.scale = max(.5, min(4., scale))
+        self._apply_font()
+        self._bar.update_state()
+        self.setFocus()
+        self.ensureCursorVisible()
+
+    def _apply_font(self):
+        font = self.font()
+        font.setPointSizeF(T.FONT_LG * self.scale * 72 / self.logicalDpiY())
+        self.document().setDefaultFont(font)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Qt 在重新应用全局 QSS 时会把控件字体同步回 QTextDocument。
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._apply_font()
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier and event.angleDelta().y():
+            self.zoom_by(ZoomBar.STEP ** (event.angleDelta().y() / 120))
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._bar.place()
 
 
 class _CopySpaceButton(QToolButton):
@@ -87,9 +115,10 @@ class _CopySpaceButton(QToolButton):
 
 
 class OCRReviewPane(QWidget):
-    def __init__(self, document, pixmap, parent=None):
+    def __init__(self, document, pixmap, parent=None, *, page_prefix=""):
         super().__init__(parent)
         self.setObjectName("OCRReview")
+        self._page_prefix = page_prefix
         self._document, self._pixmap = document, pixmap
         self._mode = QApplication.instance().property("theme_mode") or "light"
         self._icons = []
@@ -99,25 +128,22 @@ class OCRReviewPane(QWidget):
         layout.setSpacing(T.SPACE_2)
         self._preview = _ImagePreview()
         self._preview.setMinimumWidth(200)
-        self._preview.setScene(QGraphicsScene(self._preview))
-        self._zoom = PreviewZoom(self._preview, self._preview, self, shortcut=False)
-        self._text = OCRTextEdit(self._mode)
-        self._text.setProperty("review", True)
-        self._result_view = _TextPreview(self._text)
-        self.result_zoom = _TextZoom(self._result_view, self._result_view, self, shortcut=False)
+        self._zoom = self._preview.zoom
+        self._text = _ReadingEditor(self._mode)
+        self._text.setMinimumWidth(T.WORKBENCH_RESULT_MIN)
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self._preview)
-        self.splitter.addWidget(self._result_view)
+        self.splitter.addWidget(self._text)
         self.splitter.setSizes([450, 550])
         layout.addWidget(self.splitter, 1)
 
-        self._tools = FloatingTools(self._result_view)
+        self._tools = FloatingTools(self._text)
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
         self._pending.setToolTip("模型置信度较低，仅供参考；文字正确时无需修改")
         self._next = self._button("下一处", "arrow-right", "下一处低置信度文字 (F8)")
-        self._next.clicked.connect(self._next_pending)
+        self._next.clicked.connect(self._text.next_pending)
         self._pending_group = self._tools.group(self._pending, self._next)
         self._layouts = QComboBox()
         self._layouts.setAccessibleName("文字排版")
@@ -134,11 +160,11 @@ class OCRReviewPane(QWidget):
         self._status.setObjectName("OCRStatus")
         footer.addWidget(self._status, 1)
         self._copy = self._button("复制全文", "copy", "复制全部文字 (Ctrl+Shift+C)")
-        self._copy.setProperty("class", "outline")
+        self._copy.setProperty("class", "primary")
         self._copy.clicked.connect(self._copy_all)
         footer.addWidget(self._copy)
         layout.addLayout(footer)
-        self._next_shortcut = QShortcut(QKeySequence("F8"), self, self._next_pending)
+        self._next_shortcut = QShortcut(QKeySequence("F8"), self, self._text.next_pending)
         self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self, self._copy_all)
         self._fit_shortcut = QShortcut(QKeySequence("Ctrl+0"), self, self._fit_active)
         for shortcut in (self._next_shortcut, self._copy_shortcut, self._fit_shortcut):
@@ -150,15 +176,17 @@ class OCRReviewPane(QWidget):
         self._show_layout()
         self.set_source_pixmap(pixmap)
         self._zoom.fit()
-        self.result_zoom.fit()
-        subscribe_theme(self._refresh_theme, initial=False)
+        subscribe_theme(self._refresh_theme)
 
     @Slot(str)
     def _refresh_theme(self, mode):
         self._mode = mode
         self._text.set_mode(mode)
         for button, name in self._icons:
-            button.setIcon(workbench_icon(name, mode))
+            if button is self._copy:
+                button.setIcon(tinted_icon(name, T.THEMES[mode]["primary_foreground"]))
+            else:
+                button.setIcon(workbench_icon(name, mode))
 
     def set_source_pixmap(self, pixmap):
         """文件页离开时卸载原图，回来重渲；不重绑全文以保留原生撤销栈。"""
@@ -210,16 +238,22 @@ class OCRReviewPane(QWidget):
         button.setToolTip(tip)
         return button
 
-    def _next_pending(self):
-        # 代理内的正文焦点还需要外层视图激活，否则模式栏仍会吃掉后续输入。
-        self._result_view.setFocus(Qt.OtherFocusReason)
-        self._text.next_pending()
+    def cancel_selection(self):
+        self._zoom.stop_pan()
+        item = self._preview.scene().focusItem()
+        if isinstance(item, QGraphicsTextItem):
+            cursor = item.textCursor()
+            cursor.clearSelection()
+            item.setTextCursor(cursor)
+        cursor = self._text.textCursor()
+        cursor.clearSelection()
+        self._text.setTextCursor(cursor)
 
     def _fit_active(self):
-        if self._text.hasFocus() or self._result_view.hasFocus():
-            self.result_zoom.fit()
-        else:
+        if self._preview.hasFocus() or self._preview.isAncestorOf(QApplication.focusWidget()):
             self._zoom.fit()
+        else:
+            self._text.fit()
 
     def _choose_layout(self, index):
         self._text.choose_layout(self._layouts.itemData(index))
@@ -232,29 +266,33 @@ class OCRReviewPane(QWidget):
 
     @Slot()
     def _update_status(self):
-        if not self._document:
-            message = "未检测到文字"
+        if not self._document.text():
+            message = "未检测到文字，可直接输入"
         else:
             message = "已修改，复制以这里为准" if self._document.draft is not None else "可直接修改文字"
             if self._layer is not None:
                 message += " · 点原图上的字，定位到这里"
-        self._status.setText(message)
+        self._status.setText(self._page_prefix + message)
         count = len(self._text.pending_spans())
         self._pending.setText(f"低置信度 {count} 处")
         self._pending_group.setVisible(count > 0)
         self._sync_shortcuts()
         self._tools.place()
+        self._text.setViewportMargins(0, self._tools.height() + T.SPACE_2,
+                                      0, self._text._bar.sizeHint().height() + T.SPACE_2)
 
     @Slot(object)
     def _scroll_preview(self, ids):
         wanted = set(ids)
         if self._layer is not None:
-            visible = self._preview.mapToScene(self._preview.viewport().rect()).boundingRect()
+            margin = self._zoom.vertical_margin
+            safe = self._preview.viewport().rect().adjusted(0, margin, 0, -margin)
+            visible = self._preview.mapToScene(safe).boundingRect()
             for item in self._layer.childItems():
                 rect = item.sceneBoundingRect()
-                if wanted.intersection(item._ids) and not visible.intersects(rect):
+                if wanted.intersection(item._ids) and not visible.contains(rect):
                     rect.setWidth(min(rect.width(), visible.width() / 2))
-                    self._preview.ensureVisible(rect, 20, 20)
+                    self._preview.ensureVisible(rect, T.SPACE_4, margin)
 
     def _copy_all(self):
         text = self._document.text()

@@ -7,7 +7,7 @@
 to_content(视口点) 与 from_content(内容点) 让缩放前后鼠标下的那一点不动，pans_at(视口点) 判断是不是空白处。
 """
 
-from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, QSize, Qt, Slot
+from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, QRect, QSize, Qt, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QToolButton
 
@@ -18,8 +18,6 @@ from .theme import subscribe_theme
 MIN_SCALE, MAX_SCALE = 0.1, 8.0
 # 适应窗口时小图最多放大两倍，再大字形发虚，反而不如原大清楚。
 FIT_MAX = 2.0
-STEP = 1.25
-_MARGIN = QMargins(T.SPACE_2, T.SPACE_2, T.SPACE_2, T.SPACE_2)
 
 
 class PreviewZoom(QObject):
@@ -56,9 +54,14 @@ class PreviewZoom(QObject):
     def fitted(self):
         return self._fit
 
+    @property
+    def vertical_margin(self):
+        return self._bar.clearance() + T.SPACE_2
+
     def fit(self):
         self._fit = True
-        size = self._area.viewport().size().shrunkBy(_MARGIN)
+        margin = self.vertical_margin
+        size = self._area.viewport().size().shrunkBy(QMargins(T.SPACE_2, margin, T.SPACE_2, margin))
         self._target.set_zoom_scale(max(MIN_SCALE, min(FIT_MAX, self._target.fit_zoom_scale(size))))
         self._bar.update_state()
 
@@ -82,6 +85,7 @@ class PreviewZoom(QObject):
         self.set_scale(self.scale * factor, anchor)
 
     def set_scale(self, scale, anchor=None):
+        self._manual_margin = self.vertical_margin
         self._fit = False
         anchor = self._area.viewport().rect().center() if anchor is None else anchor
         point = self._target.to_content(anchor)
@@ -100,7 +104,7 @@ class PreviewZoom(QObject):
         if kind == QEvent.Wheel and event.angleDelta().y():
             # 触控板的细分滚动按比例缩放，一格鼠标滚轮正好一档。
             anchor = self._area.viewport().mapFromGlobal(event.globalPosition().toPoint())
-            self.zoom_by(STEP ** (event.angleDelta().y() / 120), anchor)
+            self.zoom_by(ZoomBar.STEP ** (event.angleDelta().y() / 120), anchor)
             return True
         if kind in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() == Qt.Key_Space:
             if not event.isAutoRepeat():
@@ -120,6 +124,11 @@ class PreviewZoom(QObject):
             self._bar.place()
             if self._fit:
                 self.fit()
+            elif self.vertical_margin != self._manual_margin:
+                # 页码条换行改变留白，按原倍率重新布局并保留缩窄前的原图中心。
+                old_center = QRect(QPoint(), event.oldSize()).center()
+                point = self._target.to_content(old_center)
+                self.restore_view((self.scale, point), 1)
         return False
 
     def _start_pan(self, widget, event):
@@ -153,7 +162,9 @@ class PreviewZoom(QObject):
 class ZoomBar(QFrame):
     """预览右下角的缩放条：缩小、当前比例（点一下回到 100%）、放大、适应窗口。"""
 
-    def __init__(self, area, zoom):
+    STEP = 1.25
+
+    def __init__(self, area, zoom, *, reading=False):
         super().__init__(area)
         self.setObjectName("ZoomBar")
         self._area = area
@@ -173,14 +184,15 @@ class ZoomBar(QFrame):
             row.addWidget(widget)
             return widget
 
-        button("minus", "缩小", lambda: zoom.zoom_by(1 / STEP))
+        button("minus", "缩小", lambda: zoom.zoom_by(1 / self.STEP))
         self._level = QToolButton()
         self._level.setObjectName("ZoomLevel")
-        self._level.setToolTip("原始大小")
+        self._level.setToolTip("默认字号" if reading else "原始大小")
         self._level.clicked.connect(lambda: zoom.set_scale(1.0))
         row.addWidget(self._level)
-        button("plus", "放大；也可在图上滚动滚轮", lambda: zoom.zoom_by(STEP))
-        self._fit = button("maximize", "适应窗口 (Ctrl+0)", zoom.fit)
+        button("plus", "放大正文 (Ctrl+滚轮)" if reading else "放大；也可在图上滚动滚轮", lambda: zoom.zoom_by(self.STEP))
+        self._fit = button("rotate-ccw" if reading else "maximize",
+                           "默认字号 (Ctrl+0)" if reading else "适应窗口 (Ctrl+0)", zoom.fit)
         self._fit.setCheckable(True)
         subscribe_theme(self._refresh_icons)
 
@@ -192,10 +204,24 @@ class ZoomBar(QFrame):
     def update_state(self):
         self._level.setText(f"{round(self._zoom.scale * 100)}%")
         self._fit.setChecked(self._zoom.fitted)
-        self.adjustSize()
         self.place()
 
-    def place(self):
+    def clearance(self):
+        """居中适配和定位时避开浮组，手动平移时仍可利用整张画布。"""
+        margin = self.sizeHint().height() + T.SPACE_2
         viewport = self._area.viewport().geometry()
+        for frame in self._area.findChildren(QFrame, options=Qt.FindDirectChildrenOnly):
+            if frame.isHidden():
+                continue
+            if frame.objectName() == "TableFloatingTools":
+                margin = max(margin, frame.height() + T.SPACE_3)
+            elif frame is not self and frame.objectName() in ("ZoomBar", "TablePicker"):
+                margin = max(margin, viewport.bottom() + 1 - frame.y())
+        return margin
+
+    def place(self):
+        self.resize(self.sizeHint())
+        viewport = self._area.viewport().geometry()
+        viewport.setBottom(viewport.bottom() + self._area.viewportMargins().bottom())
         self.move(viewport.bottomRight() - QPoint(self.width(), self.height()) - QPoint(T.SPACE_2, T.SPACE_2) + QPoint(1, 1))
         self.raise_()

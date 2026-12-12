@@ -234,6 +234,11 @@ class TableReview:
                 self._record(self._base)
             self._base = None
 
+    def cancel_grid_preview(self):
+        if self._base is not None:
+            self.document = self._base
+            self._base = None
+
     def set_grid(self, grid, *, final=True):
         if self._base is None:
             self._base = self.document
