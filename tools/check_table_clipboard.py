@@ -10,14 +10,103 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QKeySequence, QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetSelectionRange
 
 from table import export
 from table.dialog import TableDialog, _TableState
 from table.grid import STRUCTURE, Candidate, Suggestion
 from table.model import CellMerge, GridSpec, TableCell, TableDocument
+from table.pages import ImagePage
 from table.review import TableReview
+
+
+def check_selection(app, dialog, text_style):
+    table, view = dialog._table, dialog._result_view
+    clipboard = app.clipboard()
+    dialog.show()
+    dialog.activateWindow()
+    app.processEvents()
+    view.focus_table()
+    app.processEvents()
+
+    def center(row, column):
+        point = table.visualItemRect(table.item(row, column)).center() + table.viewport().pos()
+        return view.mapFromScene(view._proxy.mapToScene(point))
+
+    def copy():
+        assert app.focusWidget() is view
+        QTest.keySequence(view, QKeySequence(QKeySequence.Copy))
+        return clipboard.mimeData()
+
+    # 从 B4 反向拉到 A3，让旧版只复制当前格 000123 的问题可复现。
+    QTest.mousePress(view.viewport(), Qt.LeftButton, pos=center(3, 1))
+    QTest.mouseMove(view.viewport(), center(2, 0))
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=center(2, 0))
+    assert len(table.selectedIndexes()) == 4 and table.currentItem().text() == "000123"
+    mime = copy()
+    assert mime.text() == "000123\t123456789012\r\n0\t12,34,567,890,123\r\n", repr(mime.text())
+    assert set(mime.formats()) == {"text/plain", "text/html"}
+    assert mime.html() == (
+        f"<table><tr><td{text_style}>000123</td><td{text_style}>123456789012</td></tr>"
+        "<tr><td>0</td><td>12,34,567,890,123</td></tr></table>"
+    )
+
+    dialog._review.edit(3, 2, '核对\n"备注"')
+    dialog._review.edit(3, 3, "=SUM(A1:B2)")
+    dialog._refresh()
+    table.clearSelection()
+    table.setRangeSelected(QTableWidgetSelectionRange(2, 1, 2, 1), True)
+    table.setRangeSelected(QTableWidgetSelectionRange(3, 3, 3, 3), True)
+    mime = copy()
+    assert mime.text() == "123456789012\t\t\r\n\t\t=SUM(A1:B2)\r\n"
+    assert mime.html() == (
+        f"<table><tr><td{text_style}>123456789012</td><td></td><td></td></tr>"
+        f"<tr><td></td><td></td><td{text_style}>=SUM(A1:B2)</td></tr></table>"
+    )
+
+    # B2 是不可单独编辑的覆盖格，原选区没有 A1 锚点。
+    table.clearSelection()
+    table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 2, 1), True)
+    assert not table.item(0, 0).isSelected()
+    mime = copy()
+    assert table.item(0, 0).isSelected() and not table.item(2, 0).isSelected()
+    assert mime.text() == "1234567890123456\t\r\n\t\r\n\t123456789012\r\n"
+    assert mime.html() == (
+        f'<table><tr><td rowspan="2" colspan="2"{text_style}>1234567890123456</td></tr>'
+        f"<tr></tr><tr><td></td><td{text_style}>123456789012</td></tr></table>"
+    )
+
+    table.clearSelection()
+    table.setRangeSelected(QTableWidgetSelectionRange(2, 2, 3, 3), True)
+    mime = copy()
+    assert mime.text() == '=备注：<核对>\tA&B\r\n"核对\n""备注"""\t=SUM(A1:B2)\r\n'
+    assert f"<td{text_style}>=备注：&lt;核对&gt;</td><td>A&amp;B</td>" in mime.html()
+    assert f"<td>核对<br>&quot;备注&quot;</td><td{text_style}>=SUM(A1:B2)</td>" in mime.html()
+
+    clipboard.setText("保留剪贴板")
+    dialog._preview_amounts()
+    copy()
+    assert clipboard.text() == "保留剪贴板"
+    dialog._cancel_amounts()
+    table.clearSelection()
+    copy()
+    assert clipboard.text() == "保留剪贴板"
+
+    table.setCurrentCell(2, 0)
+    table.editItem(table.currentItem())
+    app.processEvents()
+    editor = table.focusWidget()
+    assert isinstance(editor, QPlainTextEdit)
+    cursor = editor.textCursor()
+    cursor.setPosition(3)
+    cursor.movePosition(QTextCursor.End, QTextCursor.KeepAnchor)
+    editor.setTextCursor(cursor)
+    assert copy().text() == "123" and table.focusWidget() is editor
+    editor.insertPlainText("456")
+    assert table.currentItem().text() == "000123"
 
 
 def main():
@@ -36,10 +125,11 @@ def main():
     document = TableDocument(grid, tuple(tuple(TableCell(value) for value in row) for row in rows))
     image = QImage(200, 200, QImage.Format_RGB32)
     image.fill(0)
-    dialog = TableDialog(image)
+    dialog = TableDialog([ImagePage(image), ImagePage(image)])
     review = TableReview((), grid)
     review.document = document
     suggestion = Suggestion(Candidate(grid, STRUCTURE, 1.0), (), "")
+    dialog._state.tokens = ()
     dialog._state.tables = [_TableState(review=review, suggestion=suggestion, cell=(0, 0))]
     dialog._show_table()
 
@@ -71,9 +161,22 @@ def main():
             export.save(tables, str(path))
             assert path.read_text(encoding="utf-8").split("<body>", 1)[1] == expected + "</body></html>"
 
+    continuation = TableReview((), GridSpec((0, 50), axis))
+    continuation.edit(0, 0, "续表")
+    dialog._states[1].tables = [_TableState(review=continuation, joined=True)]
+    check_selection(app, dialog, text_style)
+    with patch("table.dialog.show_toast"):
+        QTest.keySequence(dialog._result_view, QKeySequence("Ctrl+Shift+C"))
+        assert review.document.cell(2, 0).text == "000456"
+        joined = export.stack([review.document, continuation.document], True)
+        assert clipboard.text() == export.to_tsv(joined)
+        clipboard.clear()
+        dialog._copy_button.click()
+        assert clipboard.text() == export.to_tsv(joined)
+        assert clipboard.mimeData().html() == export.to_html(joined, excel_clipboard=True)
     dialog.close()
     clipboard.clear()
-    print("PASS: Copy Table preserves TSV, marks only targeted HTML cells and spans, leaves HTML files unchanged")
+    print("PASS: 选区、合并格、格内选字、预览锁定、整表及续表复制，HTML 文件导出不变")
 
 
 if __name__ == "__main__":

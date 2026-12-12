@@ -1,7 +1,10 @@
 """结果表的可缩放画布；保留原生表格编辑、选区与委托。"""
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Slot
-from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import (
+    QEvent, QItemSelection, QItemSelectionModel, QMimeData, QObject, QPoint, QPointF,
+    QRectF, Qt, QTimer, Slot,
+)
+from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFrame, QGraphicsProxyWidget, QGraphicsScene,
     QGraphicsView, QLabel, QTableWidget, QTableWidgetSelectionRange,
@@ -9,6 +12,8 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import ZoomBar, subscribe_theme
+from . import export
+from .model import CellMerge, GridSpec, TableCell, TableDocument
 
 _MIN_SCALE, _MAX_SCALE, _FIT_MAX, _STEP = 0.1, 8.0, 2.0, 1.25
 
@@ -53,6 +58,52 @@ class ResultTable(QTableWidget):
     def _refresh_cursors(self, mode):
         self.horizontalHeader().setCursor(_header_cursor(True, mode))
         self.verticalHeader().setCursor(_header_cursor(False, mode))
+
+    def _expand_merges(self):
+        # 覆盖格禁选，selectedIndexes() 会漏掉只碰到覆盖格的选区。
+        merges = set()
+        extra = QItemSelection()
+        for area in self.selectionModel().selection():
+            for row in range(area.top(), area.bottom() + 1):
+                for column in range(area.left(), area.right() + 1):
+                    height, width = self.rowSpan(row, column), self.columnSpan(row, column)
+                    if height == width == 1:
+                        continue
+                    # Qt 对合并区内任一点都返回左上角锚点。
+                    point = QPoint(self.columnViewportPosition(column), self.rowViewportPosition(row))
+                    anchor = self.indexAt(point)
+                    top, left = anchor.row(), anchor.column()
+                    merge = CellMerge(top, left, top + height, left + width)
+                    if merge in merges:
+                        continue
+                    merges.add(merge)
+                    last = self.model().index(merge.bottom - 1, merge.right - 1)
+                    if not (area.contains(anchor) and area.contains(last)):
+                        extra.select(anchor, last)
+        if extra:
+            self.selectionModel().select(extra, QItemSelectionModel.Select)
+        return merges
+
+    def copy_selection(self):
+        merges = self._expand_merges()
+        areas = self.selectedRanges()
+        if not areas:
+            return
+        top = min(area.topRow() for area in areas)
+        left = min(area.leftColumn() for area in areas)
+        height = max(area.bottomRow() for area in areas) - top + 1
+        width = max(area.rightColumn() for area in areas) - left + 1
+        # 只向空矩形填入实际选中的锚点，避免带出不连续选区之间的内容。
+        cells = [[TableCell()] * width for _ in range(height)]
+        for item in self.selectedItems():
+            cells[item.row() - top][item.column() - left] = TableCell(item.text())
+        spans = tuple(CellMerge(m.top - top, m.left - left, m.bottom - top, m.right - left) for m in merges)
+        grid = GridSpec(tuple(range(height + 1)), tuple(range(width + 1)), spans)
+        document = TableDocument(grid, tuple(map(tuple, cells)))
+        data = QMimeData()
+        data.setText(export.to_tsv(document))
+        data.setHtml(export.to_html(document, excel_clipboard=True, literal_formulas=True))
+        QApplication.clipboard().setMimeData(data)
 
 
 class _RoundedTable(QGraphicsProxyWidget):
@@ -235,7 +286,11 @@ class ResultView(QGraphicsView):
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event):
-        if self._space_event(event):
+        if event.matches(QKeySequence.Copy) and not self._editing():
+            if not self._preview_locked:
+                self.table.copy_selection()
+            event.accept()
+        elif self._space_event(event):
             event.accept()
         else:
             super().keyPressEvent(event)
