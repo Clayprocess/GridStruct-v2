@@ -157,13 +157,10 @@ class OCRController(QObject):
 
     def __init__(self, parent=None, *, layer_first=False):
         super().__init__(parent)
-        self._owner = parent
         self._layer_first = layer_first
-        self._results = []
         self._document = None
         self._state = OCRState.IDLE
         self._request = None
-        self._pixmap = None
         self._dialogs = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -204,8 +201,6 @@ class OCRController(QObject):
             return
         if self.running:
             self.cancel()
-        self._pixmap = pixmap.copy()
-        self._results = []
         self._document = None
         self._automatic = automatic
         self.recognized.emit([])
@@ -291,7 +286,6 @@ class OCRController(QObject):
             self.failed.emit(error)
             return
         self._document = OCRDocument(results, request.image)
-        self._results = self._document.results
         self.recognized.emit(self._document)
         # 接收窗口可能在挂层前检查图像版本并拒绝这次结果。
         if self._document is None:
@@ -328,10 +322,7 @@ class OCRController(QObject):
             dialog.raise_()
             dialog.activateWindow()
             return
-        from PySide6.QtGui import QPixmap
-        image = self._document.image
-        dialog = OCRResultDialog(self._document, None,
-                                 QPixmap.fromImage(image) if not image.isNull() else self._pixmap)
+        dialog = OCRResultDialog(self._document)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         # 没有父对象的窗口要有人持有 Python 引用，否则会被回收。
         _windows.add(dialog)
@@ -348,9 +339,7 @@ class OCRController(QObject):
             self._set_state(OCRState.IDLE, "图像不匹配，未复用旧 OCR；已改的文字仍保留，请重新识别")
             return False
         self.cancel()
-        self._pixmap = pixmap.copy()
         self._document = document
-        self._results = document.results
         self.recognized.emit(document)
         if self._document is None:
             return False
@@ -363,6 +352,5 @@ class OCRController(QObject):
     def invalidate(self, message="图像已改变，请重新识别文字"):
         self.cancel()
         self._document = None
-        self._results = []
         self.recognized.emit([])
         self._set_state(OCRState.IDLE, message)
