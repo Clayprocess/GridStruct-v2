@@ -94,7 +94,7 @@ class _PinBase(QWidget):
         card = self.rect().adjusted(_FRAME, _FRAME, -_FRAME, -_FRAME)
         self._hud.setText(text)
         self._hud.setFixedWidth(min(self._hud.sizeHint().width(), max(1, card.width() - 16)))
-        self._hud.setFixedHeight(self._hud.heightForWidth(self._hud.width()))
+        self._hud.setFixedHeight(min(card.height(), self._hud.heightForWidth(self._hud.width())))
         self._hud.move(card.center().x() - self._hud.width() // 2,
                        max(card.top(), card.bottom() - self._hud.height() - 10))
         self._hud.show()
@@ -135,9 +135,13 @@ class _PinBase(QWidget):
                 p.setBrush(color)
                 p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
                                   self._radius + spread, self._radius + spread)
+            if self.kind == "image":
+                # 直角外框按物理像素对齐，避免分数缩放下与底色混合。
+                p.setRenderHint(QPainter.Antialiasing, False)
+                p.fillRect(self.rect().adjusted(_SHADOW, _SHADOW, -_SHADOW, -_SHADOW), QColor(T.IMAGE_EDGE_COLOR))
+                return
             p.setBrush(QColor(t["popover"]))
-            edge = QColor(T.IMAGE_EDGE_COLOR) if self.kind == "image" else state or QColor(t["border"])
-            p.setPen(QPen(edge, 1))
+            p.setPen(QPen(state or QColor(t["border"]), 1))
             p.drawRoundedRect(card, self._radius, self._radius)
 
     def _resize_content(self):
@@ -145,6 +149,10 @@ class _PinBase(QWidget):
         self._content.setGeometry(self._origin.x(), self._origin.y(), size.width(), size.height())
         margin = 2 * (_FRAME + self._padding)
         self.resize(size.width() + margin, size.height() + margin)
+        # 会话恢复时父窗口尚未显示，已准备好的提示也要按最终尺寸排版。
+        if not self._hud.isHidden():
+            duration = max(1, self._hud_timer.remainingTime()) if self._hud_timer.isActive() else 0
+            self._show_hud(self._hud.text(), duration)
 
     def zoom(self, factor: float, anchor: QPoint | None = None):
         old_scale = self._scale
@@ -311,6 +319,8 @@ class _PinBase(QWidget):
         self._show_menu(event.globalPos())
 
     def _show_menu(self, pos):
+        if self._closing or self._closed:
+            return
         menu = QMenu(self)
         menu.addAction(_fg_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字", self.copy)
         if self.kind == "text" and self._content.textCursor().hasSelection():
@@ -391,7 +401,7 @@ class _PinImageView(QGraphicsView):
     def __init__(self, pixmap, parent):
         super().__init__(parent)
         scene = QGraphicsScene(self)
-        scene.addPixmap(pixmap)
+        self._image_item = scene.addPixmap(pixmap)
         size = pixmap.deviceIndependentSize()
         scene.setSceneRect(0, 0, size.width(), size.height())
         self.setScene(scene)
@@ -403,6 +413,7 @@ class _PinImageView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.NoAnchor)
         self.setResizeAnchor(QGraphicsView.NoAnchor)
         self._moving_pin = False
+        self._press_on_text = False
 
     def _on_text(self, pos):
         return isinstance(self.itemAt(pos), QGraphicsTextItem)
@@ -410,7 +421,18 @@ class _PinImageView(QGraphicsView):
     def mousePressEvent(self, event):
         if event.button() == Qt.MiddleButton:
             self.parentWidget().mousePressEvent(event)
-        elif event.button() == Qt.LeftButton and not self._on_text(event.position().toPoint()):
+        elif event.button() == Qt.LeftButton:
+            self._press_on_text = self._on_text(event.position().toPoint())
+            if self._press_on_text:
+                super().mousePressEvent(event)
+                return
+            item = self.scene().focusItem()
+            if isinstance(item, QGraphicsTextItem):
+                cursor = item.textCursor()
+                cursor.clearSelection()
+                item.setTextCursor(cursor)
+                item.clearFocus()
+                self.parentWidget()._document.focus(())
             self._moving_pin = True
             self.parentWidget().mousePressEvent(event)
         else:
@@ -421,8 +443,9 @@ class _PinImageView(QGraphicsView):
             super().mouseDoubleClickEvent(event)
         elif event.button() == Qt.LeftButton:
             pin = self.parentWidget()
-            pin._allow_close = True
-            pin.close()
+            if not pin._locked and not self._press_on_text:
+                pin._allow_close = True
+                pin.close()
             event.accept()
 
     def keyPressEvent(self, event):
@@ -431,8 +454,7 @@ class _PinImageView(QGraphicsView):
         pin_shortcut = (key == Qt.Key_Escape
                         or key == Qt.Key_W and modifiers & Qt.ControlModifier
                         or key in (Qt.Key_1, Qt.Key_2) and not modifiers)
-        if (isinstance(item, QGraphicsTextItem)
-                and (item.textInteractionFlags() & Qt.TextEditable or not pin_shortcut)):
+        if isinstance(item, QGraphicsTextItem) and not pin_shortcut:
             super().keyPressEvent(event)
         else:
             self.parentWidget().keyPressEvent(event)
@@ -462,7 +484,7 @@ class _PinImageView(QGraphicsView):
 
 class PinWindow(_PinBase):
     kind = "image"
-    _HINT = "拖动移动；滚轮缩放，Ctrl+滚轮调透明度；中键复原；1 顺时针、2 逆时针旋转；Space 标注；可滑选识别文字，双击文字复制整行，双击空白处直接关闭（无识别文字时整图有效），Esc 确认关闭"
+    _HINT = "拖动移动；滚轮缩放，Ctrl+滚轮调透明度；中键复原；1 顺时针、2 逆时针旋转；Space 标注；可滑选识别文字，双击文字复制整行，未锁定时双击空白处直接关闭（无识别文字时整图有效），Esc 确认关闭"
     annotateRequested = Signal(object)
 
     def __init__(self, pixmap: QPixmap, document=None):
@@ -486,6 +508,8 @@ class PinWindow(_PinBase):
             if not event.isAutoRepeat():
                 self._rotate(90 if event.key() == Qt.Key_1 else -90)
         elif event.key() == Qt.Key_Space and not event.modifiers():
+            if self._closing or self._closed:
+                return
             self.annotateRequested.emit(self)
         else:
             super().keyPressEvent(event)
@@ -507,12 +531,10 @@ class PinWindow(_PinBase):
         # 图像与 OCR 共用视图变换，进行中的原图识别结果也不会落回旧方向。
         self._resize_content()
         self.move(center - self._content.geometry().center())
-        if self._hud.isVisible():
-            self._show_hud(self._hud.text(), max(0, self._hud_timer.remainingTime()))
         self.stateChanged.emit()
 
     def image(self):
-        """输出当前方向的图片；会话原图与共享 OCR 文档始终保持原坐标。"""
+        """输出当前方向的图片，不包含视图缩放和外框。"""
         return self._base.transformed(QTransform().rotate(self._rotation))
 
     def copy(self):
@@ -543,7 +565,19 @@ class PinWindow(_PinBase):
         if self._document is not None:
             self._ocr_controller.show_results()
         else:
-            self._ocr_controller.start(self._base)
+            self._start_manual_ocr()
+
+    def _start_manual_ocr(self):
+        if self._rotation:
+            self._base = self.image()
+            self._rotation = 0
+            # 会话只为新 ID 写 PNG，旧图保留到新会话成功提交。
+            self.pin_id = uuid4().hex
+            self._content._image_item.setPixmap(self._base)
+            self._content.scene().setSceneRect(self._content._image_item.boundingRect())
+            self._resize_content()
+        # start 同步发出空结果，清除旧方向的文档和文字层并触发会话保存。
+        self._ocr_controller.start(self._base)
 
     def recognize_in_background(self):
         """贴图后自动识字：先显示贴图，识别失败只在提示里说明，不影响贴图本身。"""
@@ -555,26 +589,17 @@ class PinWindow(_PinBase):
     def _recognize_table(self):
         from table import open_table
         document = self._document
-        if document is not None and document.matches(self._base):
+        if not self._rotation and document is not None and document.matches(self._base):
             open_table(self._base, document.raw_results, text_document=document)
         else:
-            open_table(self._base, None)
+            open_table(self.image(), None)
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别将丢弃已改的文字和全文编辑，确认继续？", self)
         accepted = dialog.exec()
         dialog.deleteLater()
-        if not accepted:
-            return
-        self._ensure_ocr_controller()
-        self._set_document(None)
-        scene = self._content.scene()
-        if self._text_layer is not None:
-            scene.removeItem(self._text_layer)
-            self._text_layer.deleteLater()
-            self._text_layer = None
-        self._ocr_controller.start(self._base)
-        self.stateChanged.emit()
+        if accepted:
+            self._start_manual_ocr()
 
     def _show_ocr_status(self, message, has_results):
         if self._closing or self._closed:

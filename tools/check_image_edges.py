@@ -215,6 +215,14 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
             with patch.object(window, "isActiveWindow", return_value=state == "active"):
                 image = render_pin(window, dpr, theme)
                 assert_frame(image, window._content.geometry(), ("pin frame", state, theme, dpr))
+                box = physical(window._content.geometry(), dpr)
+                blue = QColor(T.IMAGE_EDGE_COLOR)
+                for x in range(box.left(), box.right() + 1):
+                    for y in (box.top() - 1, box.bottom() + 1):
+                        assert image.pixelColor(x, y) == blue, (state, dpr, x, y)
+                for y in range(box.top(), box.bottom() + 1):
+                    for x in (box.left() - 1, box.right() + 1):
+                        assert image.pixelColor(x, y) == blue, (state, dpr, x, y)
                 color = window._state_color()
                 assert color == (None if state == "inactive" else QColor(T.PIN_STATE_COLORS[state]))
                 shadow = at(image, 2, window.height() // 2)
@@ -282,7 +290,7 @@ def main():
             for theme in ("light", "dark"):
                 apply_theme(app, theme)
                 for source_mode in ("light", "dark"):
-                    for dpr in (1, 1.5, 2):
+                    for dpr in (1, 1.25, 1.5, 2):
                         capture = capture_checks(app, helpers, dpr, source_mode)
                         annotation = annotation_checks(app, helpers, dpr, source_mode, theme, directory)
                         pins = pin_checks(app, helpers, dpr, source_mode, theme, directory)

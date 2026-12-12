@@ -14,7 +14,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QSettings, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsTextItem, QMenu
@@ -153,6 +153,7 @@ class Engine:
 
     def recognize_image(self, image, on_stage):
         plan = self.plans[self.calls]
+        plan.image = image
         self.calls += 1
         on_stage("recognizing")
         if not plan.release.wait(8):
@@ -246,7 +247,30 @@ def main():
                     key(window, Qt.Key_L)
                     key(window, Qt.Key_1)
                     assert window._rotation == 0 and window._locked
+                    view = window._content.viewport()
+                    blank = view.rect().center()
+                    QTest.mouseClick(view, Qt.LeftButton, pos=blank)
+                    QTest.mouseDClick(view, Qt.LeftButton, pos=blank)
+                    QTest.mouseRelease(view, Qt.LeftButton, pos=blank)
+                    assert not window._closing and not window._allow_close
+                    point = check_alignment(window)
+                    app.clipboard().clear()
+                    QTest.mouseClick(view, Qt.LeftButton, pos=point)
+                    QTest.mouseDClick(view, Qt.LeftButton, pos=point)
+                    QTest.mouseRelease(view, Qt.LeftButton, pos=point)
+                    assert app.clipboard().text() == "GridStruct"
+                    text_toast.reset_mock()
                     key(window, Qt.Key_L)
+                    edge = point
+                    while window._content._on_text(edge):
+                        edge += QPoint(0, 1)
+                    QTest.mouseClick(view, Qt.LeftButton, pos=edge - QPoint(0, 1))
+                    QTest.mouseDClick(view, Qt.LeftButton, pos=edge)
+                    QTest.mouseRelease(view, Qt.LeftButton, pos=edge)
+                    assert not window._closing and not window._allow_close
+                    QTest.mouseClick(view, Qt.LeftButton, pos=blank)
+                    assert window._content.scene().focusItem() is None
+                    assert not window._text_layer.childItems()[0].textCursor().hasSelection()
                     before = window.pos()
                     key(window, Qt.Key_Right)
                     assert window.pos() == before + QPoint(1, 0)
@@ -283,6 +307,7 @@ def main():
                         closed = []
                         window.closed.connect(closed.append)
                         view = window._content.viewport()
+                        QTest.mouseClick(view, Qt.LeftButton, pos=view.rect().center())
                         QTest.mouseDClick(view, Qt.LeftButton, pos=view.rect().center())
                         flush(app, 180)
                         assert len(closed) == 1
@@ -293,20 +318,35 @@ def main():
                 flush(app, 180)
                 assert not pin._open_pins
 
-                window = pin.show_pin(sample())
-                editor = QGraphicsTextItem("edit")
-                editor.setTextInteractionFlags(Qt.TextEditorInteraction)
-                editor.setPos(QPointF(5, 5))
-                window._content.scene().addItem(editor)
-                window.activateWindow()
-                window._content.setFocus()
-                editor.setFocus()
-                key(window, Qt.Key_1)
-                key(window, Qt.Key_2)
-                assert "12" in editor.toPlainText() and window._rotation == 0
-                window._allow_close = True
-                window.close()
+                source = sample(1.25)
+                polygon = ((130, 95), (210, 94), (210, 116), (130, 117))
+                line = OCRResult(QRect(104, 75, 64, 19), "GridStruct", .99, polygon=polygon)
+                window = pin.show_pin(source, document=OCRDocument([line], source.toImage()))
+                window.zoom(.5)
+                flush(app)
+                view = window._content.viewport()
+                for _ in range(4):
+                    point = check_alignment(window)
+                    app.clipboard().clear()
+                    QTest.mouseClick(view, Qt.LeftButton, pos=point)
+                    QTest.mouseDClick(view, Qt.LeftButton, pos=point)
+                    QTest.mouseRelease(view, Qt.LeftButton, pos=point)
+                    assert app.clipboard().text() == "GridStruct" and not window._closing
+                    key(window, Qt.Key_1)
+                text_toast.reset_mock()
+                blank = view.rect().center()
+                QTest.mouseClick(view, Qt.LeftButton, pos=blank)
+                QTest.mouseDClick(view, Qt.LeftButton, pos=blank)
+                assert window._closing
+                key(window, Qt.Key_Space)
+                assert not hasattr(window, "annotation")
+                with patch("pin.window.QMenu") as menu:
+                    window._show_menu(window.pos())
+                    menu.assert_not_called()
                 flush(app, 180)
+                assert not pin._open_pins
+                checks.append("locked pin, 1px jitter, blank focus reset, DPR 1.25 polygon at 50%, fade guard")
+
                 text = pin.show_text_pin("text")
                 QTest.mouseDClick(text._content.viewport(), Qt.LeftButton, pos=QPoint(6, 6))
                 assert text._content.isReadOnly() and not text._closing
@@ -317,7 +357,7 @@ def main():
                 text._allow_close = True
                 text.close()
                 flush(app, 180)
-                checks.append("editable Qt item/text pin retain numeric input; text pins have no rotation")
+                checks.append("editable text pins retain numeric input; text pins have no rotation")
 
                 confirm.side_effect = None
                 confirm.return_value = 1
@@ -369,6 +409,8 @@ def main():
                 assert sha256(stored_image.read_bytes()).hexdigest() == original_hash
                 assert pin.restore_pins()
                 restored = pin._open_pins[0]
+                assert not restored._hud.isHidden()
+                assert restored._content.geometry().contains(restored._hud.geometry())
                 assert restored.state() == expected
                 assert pixels(restored.image().toImage()) == expected_pixels
                 assert restored._document.draft == document.draft
@@ -417,6 +459,48 @@ def main():
                 assert not pin_toast.called
                 checks.append("Space → real AnnotationWindow → Return: oriented canvas, replacement has zero rotation, no double turn, placement/scale/opacity retained")
 
+                for rerun in (False, True):
+                    source = sample(1.25)
+                    document = OCRDocument(results(), source.toImage()) if rerun else None
+                    window = pin.show_pin(source, QPoint(150, 120), document)
+                    assert pin.save_pins()
+                    window.zoom(1.25)
+                    key(window, Qt.Key_1)
+                    expected_image = pixels(rotated(source))
+                    before = window.geometry()
+                    old_id = window.pin_id
+                    with patch("table.open_table") as table:
+                        menu_action(window, "表格识别")
+                        image, raw = table.call_args.args
+                        assert pixels(image.toImage()) == expected_image and raw is None
+                        assert not table.call_args.kwargs and window._rotation == 90
+                    plan = Plan()
+                    engine.plans.append(plan)
+                    with patch("pin.window._ConfirmDialog.exec", return_value=1):
+                        menu_action(window, "重新识别" if rerun else "文本识别")
+                    assert window._document is None and window._text_layer is None
+                    assert window._rotation == 0 and window.pin_id != old_id
+                    assert window.geometry() == before and window._scale == 1.25
+                    assert window._content.sceneRect().size() == window._base.deviceIndependentSize()
+                    plan.release.set()
+                    wait_for(app, lambda: window._document is not None, "正向 OCR 未完成")
+                    assert pixels(plan.image) == expected_image and plan.image.devicePixelRatio() == 1.25
+                    check_alignment(window)
+                    expected = window.state()
+                    close_session(app)
+                    assert pin.restore_pins()
+                    restored = pin._open_pins[0]
+                    assert restored.state() == expected and pixels(restored.image().toImage()) == expected_image
+                    with patch("table.open_table") as table:
+                        menu_action(restored, "表格识别")
+                        assert table.call_args.kwargs["text_document"] is restored._document
+                        assert table.call_args.args[1] == restored._document.raw_results
+                    check_alignment(restored)
+                    restored._allow_close = True
+                    restored.close()
+                    flush(app, 180)
+                checks.append("rotated table input, manual OCR and rerun, oriented PNG and OCR restored")
+
                 rotating = Plan()
                 engine.plans.append(rotating)
                 window = pin.show_pin(sample(1.5))
@@ -424,9 +508,13 @@ def main():
                 wait_for(app, lambda: window._ocr_controller.state == "recognizing", "后台识别未开始")
                 assert window._hud.text() and not window._hud_timer.isActive()
                 key(window, Qt.Key_1)
+                assert not window._hud_timer.isActive()
                 rotating.release.set()
                 wait_for(app, lambda: window._document is not None, "旋转后 OCR 结果未交付")
                 check_alignment(window)
+                with patch.object(window._hud_timer, "remainingTime", return_value=0):
+                    window._rotate(-90)
+                    assert window._hud_timer.isActive() and window._hud_timer.interval() == 1
                 window._allow_close = True
                 window.close()
                 flush(app, 180)
