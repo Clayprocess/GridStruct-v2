@@ -5,9 +5,7 @@ from http.client import HTTPException
 import json
 import os
 import re
-import socket
 import ssl
-from threading import Event, Thread
 from time import monotonic
 from urllib.error import URLError
 from urllib.parse import urljoin, urlsplit
@@ -130,31 +128,24 @@ def _request(offset, tag, cancel):
     raise TranslationError("下载重定向超过 5 次。")
 
 
-@contextmanager
-def _interruptible(response, cancel):
-    if not cancel:
-        yield
-        return
-    # read1 也会阻塞在首字节上。只中断底层连接，文件和响应仍由下载线程关闭。
-    sock = response.fp.raw._sock
-    done = Event()
+def _poll_reads(response, cancel):
+    # Windows 上 shutdown 不能可靠唤醒正在等待的读取。必须在 SocketIO 内侧
+    # 重试短超时，一旦超时传给缓冲层，后续就不能继续读同一响应（包括分块头）。
+    raw = response.fp.raw
+    sock = raw._sock
+    sock.settimeout(.15)
 
-    def watch():
-        while not done.wait(.1):
-            if cancel():
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    return  # 读线程已关闭连接。
-                return
+    def readinto(buffer):
+        deadline = monotonic() + _TIMEOUT
+        while True:
+            _check(cancel)
+            try:
+                return sock.recv_into(buffer)
+            except TimeoutError:
+                if monotonic() >= deadline:
+                    raise
 
-    watcher = Thread(target=watch, daemon=True)
-    watcher.start()
-    try:
-        yield
-    finally:
-        done.set()
-        watcher.join()
+    raw.readinto = readinto
 
 
 def _progress(offset, total):
@@ -189,7 +180,9 @@ def _receive(response, part, meta, offset, tag, cancel, on_stage):
     if "Content-Length" in headers and headers.get_all("Content-Length") != [str(total - offset)]:
         raise TranslationError(_SIZE_ERROR)
     next_update = 0
-    with part.open("ab" if offset else "xb") as stream, _interruptible(response, cancel):
+    if cancel:
+        _poll_reads(response, cancel)
+    with part.open("ab" if offset else "xb") as stream:
         while True:
             with _network(cancel):
                 chunk = response.read1(min(256 * 1024, total - offset + 1))

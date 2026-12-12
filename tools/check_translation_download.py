@@ -10,7 +10,7 @@ from pathlib import Path
 import socket
 import sys
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +33,11 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in headers.items():
             self.send_header(key, value)
         self.end_headers()
+        if isinstance(body, tuple):
+            self.wfile.write(body[0])
+            sleep(.5)
+            self.wfile.write(body[1])
+            return
         self.wfile.write(body)
         if pause:
             self.server.resume.wait(10)
@@ -214,10 +219,17 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             self.assertLess(monotonic() - start, 2)
         self.clean()
 
+    def test_stream_pause(self):
+        # 停顿超过轮询间隔但未达到读取超时，分块头不能丢失。
+        chunk = f"{self.size:x}\r\n".encode() + self.body + b"\r\n0\r\n\r\n"
+        self.reply(body=(chunk[:2], chunk[2:]), **{"Transfer-Encoding": "chunked"})
+        self.assertTrue(self.download(cancel=Event().is_set))
+        self.clean()
+
     def test_timeout_and_discard(self):
         self.reply(body=self.body[:123], pause=True, ETag='"first"')
         with patch("translation.download._TIMEOUT", .4), self.assertRaisesRegex(tr.TranslationError, "超时"):
-            self.download()
+            self.download(cancel=Event().is_set)
         self.assertTrue(tr.can_resume_download(self.data))
         tr.discard_download(self.data)
         self.clean()
