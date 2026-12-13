@@ -97,6 +97,9 @@ def menu_action(window, label, point=QPoint(3, 3)):
         if not isinstance(menu, QMenu):
             errors.append("未显示真实 QMenu")
             return
+        if label is None:
+            QTest.keyClick(menu, Qt.Key_Escape)
+            return
         if label == "文字识别" and any(action.text().startswith(("打开识别工作台", "重新识别")) for action in menu.actions()):
             errors.append("无识别结果时不应显示复核或重新识别")
         if label in ("完成编辑", "关闭贴图"):
@@ -129,6 +132,55 @@ def menu_action(window, label, point=QPoint(3, 3)):
     event = QContextMenuEvent(QContextMenuEvent.Mouse, point, view.viewport().mapToGlobal(point))
     QApplication.sendEvent(view.viewport(), event)
     assert not errors, errors
+
+
+def check_selection_after_menu(app):
+    source = sample()
+    rows = results() + [OCRResult(QRect(12, 65, 60, 14), "second", .99)]
+    window = pin.show_pin(source, document=OCRDocument(rows, source.toImage()))
+    flush(app, 180)
+    view = window._content.viewport()
+    first, second = window._text_layer.childItems()
+    blank = QPoint(115, 80)
+    clipboard = app.clipboard()
+
+    def drag(item):
+        center = window._content.mapFromScene(item.sceneBoundingRect().center())
+        start, end = center - QPoint(26, 0), center + QPoint(12, 0)
+        QTest.mousePress(view, Qt.LeftButton, pos=start)
+        QTest.mouseMove(view, end)
+        QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+        selected = item.textCursor().selectedText()
+        assert selected and selected != item.toPlainText()
+        return selected
+
+    def cancel_menu(point):
+        QTest.mouseClick(view, Qt.RightButton, pos=point)
+        menu_action(window, None, point)
+        flush(app)
+        assert app.activePopupWidget() is None
+
+    selected = drag(first)
+    for point in (blank, QPoint(32, 72)):
+        clipboard.setText("sentinel")
+        cancel_menu(point)
+        assert first.textCursor().selectedText() == selected
+        key(window, Qt.Key_C, Qt.ControlModifier)
+        assert clipboard.text() == selected and not clipboard.mimeData().hasImage()
+    menu_action(window, "复制图片", blank)
+    assert pixels(clipboard.image()) == pixels(source.toImage())
+    selected = drag(second)
+    assert not first.textCursor().hasSelection()
+    cancel_menu(blank)
+    key(window, Qt.Key_C, Qt.ControlModifier)
+    assert clipboard.text() == selected and not clipboard.mimeData().hasImage()
+    QTest.mouseClick(view, Qt.LeftButton, pos=blank)
+    assert not second.textCursor().hasSelection()
+    key(window, Qt.Key_C, Qt.ControlModifier)
+    assert pixels(clipboard.image()) == pixels(source.toImage())
+    window._allow_close = True
+    window.close()
+    flush(app, 180)
 
 
 def check_alignment(window):
@@ -268,6 +320,8 @@ def main():
                   patch("pin.window.show_message") as window_message,
                   patch("pin.show_toast") as pin_toast,
                   patch("ocr.layer.show_toast") as text_toast):
+                check_selection_after_menu(app)
+                checks.append("OCR drag, Esc from blank/other row menu, Ctrl+C, change row and clear")
                 for dpr in (1.0, 1.5):
                     source = sample(dpr)
                     document = OCRDocument(results(), source.toImage())

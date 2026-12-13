@@ -503,20 +503,27 @@ class _PinImageView(QGraphicsView):
     def _on_text(self, pos):
         return isinstance(self.itemAt(pos), QGraphicsTextItem)
 
+    def selected_text_item(self):
+        # 右键菜单会转移场景焦点，文字层仍按各行的光标选区绘制高亮。
+        layer = self.parentWidget()._text_layer
+        if layer is not None:
+            return next((item for item in layer.childItems() if item.textCursor().hasSelection()), None)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MiddleButton:
             self.parentWidget().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
-            self._press_on_text = self._on_text(event.position().toPoint())
+            target = self.itemAt(event.position().toPoint())
+            selected = self.selected_text_item()
+            if selected is not None and selected is not target:
+                cursor = selected.textCursor()
+                cursor.clearSelection()
+                selected.setTextCursor(cursor)
+            self._press_on_text = isinstance(target, QGraphicsTextItem)
             if self._press_on_text:
                 super().mousePressEvent(event)
                 return
-            item = self.scene().focusItem()
-            if isinstance(item, QGraphicsTextItem):
-                cursor = item.textCursor()
-                cursor.clearSelection()
-                item.setTextCursor(cursor)
-                item.clearFocus()
+            self.scene().setFocusItem(None)
             document = self.parentWidget()._document
             if document is not None:
                 document.focus(())
@@ -598,8 +605,8 @@ class PinWindow(_PinBase):
             if not event.isAutoRepeat():
                 self._rotate(-90 if key == Qt.Key_1 else 90)
         elif key == Qt.Key_C and modifiers == Qt.ControlModifier:
-            item = self._content.scene().focusItem()
-            if isinstance(item, QGraphicsTextItem) and item.textCursor().hasSelection():
+            item = self._content.selected_text_item()
+            if item is not None:
                 QGuiApplication.clipboard().setText(item.textCursor().selectedText().replace("\u2029", "\n"))
             else:
                 self.copy()
