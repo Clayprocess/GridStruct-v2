@@ -828,10 +828,9 @@ def check_document(app, mode):
           "join to previous page, one sheet per table and page jump validation")
 
 
-def main():
+def run_checks(app):
     from tests import test_table_review as review
 
-    app = QApplication.instance() or QApplication([])
     if sys.platform == "win32":
         # Windows offscreen 不自动枚举字体，否则合成表格只有方框，无法验证真实识别链路。
         for name in ("arial.ttf", "msyh.ttc"):
@@ -850,7 +849,6 @@ def main():
     review.test_correction_merges()
     print("PASS correction merge/split/delete/undo/redo preserves text and positions")
     if cross_column_only:
-        app.aboutToQuit.emit()
         return
     check_selection_after_grid_change(app)
     check_ocr_reuse(app)
@@ -868,8 +866,17 @@ def main():
     for mode in ("light", "dark"):
         check_document(app, mode)
     print(f"表格识别自检通过；截图和导出样例在 {OUTPUT}")
-    # 没进事件循环不会发 aboutToQuit，手动等后台线程收尾。
-    app.aboutToQuit.emit()
+
+
+def main():
+    app = QApplication.instance() or QApplication([])
+    try:
+        run_checks(app)
+    finally:
+        # 没进事件循环不会发 aboutToQuit，校对断言失败也要等后台线程收尾。
+        app.closeAllWindows()
+        app.clipboard().clear()
+        app.aboutToQuit.emit()
 
 
 if __name__ == "__main__":
