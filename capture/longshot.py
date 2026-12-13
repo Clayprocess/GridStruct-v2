@@ -20,7 +20,7 @@ from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPoint, QPointF, QSize, Si
 from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
-from .longshot_matching import Motion, context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end
+from .longshot_matching import context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end
 
 _IS_WIN = sys.platform == "win32"
 MAX_STITCH_LENGTH = 29000
@@ -369,6 +369,7 @@ class ImageStitcher:
             return True
         if pm.width() != self._stitched.width() or pm.devicePixelRatio() != self._stitched.devicePixelRatio():
             return False
+        check_history = position is not None or shift is not None or self._preserve_tail or recover or reverse
         header, footer = self._header, self._footer
         if shift is not None:
             if not 0 < shift <= pm.height() - header - footer:
@@ -400,7 +401,7 @@ class ImageStitcher:
             return False
         # 已定位帧必须与历史交集相符。未越过历史末尾时只更新视口，普通反向才裁尾。
         overlap = min(rows, saved - start)
-        if overlap and (self._preserve_tail or recover or reverse or shift is not None):
+        if overlap and check_history:
             history = self._stitched.copy(0, start + header, pm.width(), overlap)
             if history.toImage() != pm.copy(0, header, pm.width(), overlap).toImage():
                 return False
@@ -458,7 +459,6 @@ class _Witness(NamedTuple):
 
     sample: QPixmap
     position: int | None
-    pending: Motion | None = None
 
 
 class LongShotFlow(QObject):
@@ -740,53 +740,32 @@ class LongShotFlow(QObject):
         matches = self._motions(self._reference, sample)
         return not matches or any(m.delta for m in matches)
 
-    def _remember_failure(self, matches):
-        m = matches[0] if len(matches) == 1 else None
+    def _position(self, matches):
+        """先核对两个来源指向的绝对位置，短交叠只能提出异议。"""
         start = self._stitcher.viewport_start
-        height = self._inner.width() if self._horizontal else self._inner.height()
-        if m and m.overlap < m.delta <= height:
-            self._witness = _Witness(self._candidate, None, m)
-        else:
-            self._witness = _Witness(self._candidate, start + m.delta if m else None)
-
-    def _positions(self, matches):
-        """先求可提交的绝对位置序列及可复用的远端坐标，定位过程不修改任何帧。"""
-        start = self._stitcher.viewport_start
-        height = self._inner.width() if self._horizontal else self._inner.height()
-        m = matches[0] if len(matches) == 1 else None
         witness = self._witness
-        if witness and (self._recovering or witness.pending or not m or m.delta > m.overlap):
+        if witness:
             links = self._motions(witness.sample, self._candidate)
-            link = links[0] if len(links) == 1 else None
-            if link and link.delta == 0 and (self._recovering or witness.pending):
-                return (), None
-            if not matches and self._recovering and not links:
-                history = self._stitcher.history_position(self._candidate, self._inner)
-                return ((history,) if history else ()), None
+            if self._recovering and any(edge.delta == 0 for edge in links):
+                return None
+            if self._recovering and not matches and not links:
+                return self._stitcher.history_position(self._candidate, self._inner)
             if witness.position is not None and links:
                 via = {witness.position + edge.delta for edge in links}
-                common = [edge for edge in matches if start + edge.delta in via]
-                m = common[0] if len(common) == 1 else None
-                if m and link and link.delta == 0 and m.delta > 0:
-                    return ((start + m.delta, m.header, m.footer),), None
-            # 只有首尾也能约束中间位置，才用中间帧补足首尾都没见过的区段。
-            # 两段各自很短的交叠可以来自整段复制，继续前进本身不能补证。
-            middle = witness.pending
-            if (middle and link and m and not self._recovering and 0 < link.delta <= height
-                    and m.delta > max(m.overlap, middle.delta, link.delta)
-                    and middle.delta > link.overlap and link.delta > middle.overlap
-                    and not (middle.header or middle.footer or link.header or link.footer)):
-                mid = start + middle.delta
-                return ((mid, 0, 0), (mid + link.delta, 0, 0)), None
-            if m and m.delta > m.overlap:
-                # 退到两端之间时只交付当前选区。后续再次前进才能追加另一半。
-                if (self._recovering and middle and link and link.delta < 0
-                        and -link.delta > m.overlap and m.delta > link.overlap):
-                    return ((start + m.delta, m.header, m.footer),), start + m.delta - link.delta
-
-        if not m or m.delta > m.overlap or (m.delta == 0 and not self._recovering):
-            return (), None
-        return ((start + m.delta, m.header, m.footer),), None
+                matches = [m for m in matches if start + m.delta in via]
+        if len(matches) != 1:
+            return None
+        m = matches[0]
+        if abs(m.delta) > m.overlap:
+            # 大幅回退必须由已存正文独立定位，不能按几个框外重复行移动视口。
+            if m.delta < 0 and self._recovering:
+                history = self._stitcher.history_position(self._candidate, self._inner)
+                if history and history[0] == start + m.delta:
+                    return history
+            return None
+        if m.delta == 0 and not self._recovering:
+            return None
+        return start + m.delta, m.header, m.footer
 
     def _enter_recovery(self):
         self._recovering = True
@@ -1046,29 +1025,19 @@ class LongShotFlow(QObject):
             self._last_frame = frame
         else:
             matches = self._motions(self._reference, self._candidate)
-            positions, far = self._positions(matches)
-            if not positions:
+            position = self._position(matches)
+            previous = self._stitcher.viewport_start
+            if position is None or not self._stitcher.feed(frame, reverse=reverse, position=position, recover=self._recovering):
                 if not self._recovering:
-                    self._remember_failure(matches)
+                    m = matches[0] if len(matches) == 1 else None
+                    known = previous + m.delta if m and abs(m.delta) <= m.overlap else None
+                    self._witness = _Witness(self._candidate, known)
                 return False
-            for position in positions:
-                current = position == positions[-1]
-                sample = self._candidate if current else self._witness.sample
-                selected = frame if current else self._selected(sample)
-                previous = self._stitcher.viewport_start
-                if not self._stitcher.feed(selected, reverse=reverse, position=position, recover=self._recovering):
-                    if not self._recovering:
-                        self._remember_failure(matches)
-                    return False
-                # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
-                if far is not None:
-                    self._witness = _Witness(self._witness.sample, far)
-                elif self._stitcher.height != before or not self._recovering:
-                    self._witness = _Witness(self._reference, previous)
-                self._reference = sample
-                self._last_frame = selected
-                if self._stitcher.height >= MAX_STITCH_LENGTH:
-                    break
+            # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
+            if self._stitcher.height != before or not self._recovering:
+                self._witness = _Witness(self._reference, previous)
+            self._reference = self._candidate
+            self._last_frame = frame
         self._has_increment = True
         self._bands.clear()
         result = self._stitcher.result
