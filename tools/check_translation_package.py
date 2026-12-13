@@ -124,8 +124,9 @@ class OfflineInstall(unittest.TestCase):
         self.assertFalse(self.install())
         self.assertEqual(old, self.model.stat().st_ino)
         self.model.write_bytes(b"x" * self.model.stat().st_size)
-        with self.assertRaisesRegex(tr.TranslationError, "model.gguf"):
+        with self.assertRaisesRegex(tr.TranslationError, "已损坏") as failure:
             tr.verify_install(self.data)
+        self.assertIn("model.gguf", str(failure.exception.__cause__))
         self.assertTrue(self.install())
         self.assertEqual(tr.verify_install(self.data), metadata)
         other = self.root / "other"
@@ -140,8 +141,10 @@ class OfflineInstall(unittest.TestCase):
         self.install()
         bad = self.original[:-1] + b"x"
         self.source.write_bytes(bad)
-        with self.assertRaisesRegex(tr.TranslationError, "SHA-256"):
+        with self.assertRaisesRegex(tr.TranslationError, "安装包不完整") as failure:
             self.install()
+        self.assertNotIn("SHA-256", str(failure.exception))
+        self.assertIn("SHA-256", str(failure.exception.__cause__))
         self.assertEqual(self.source.read_bytes(), bad)
         tr.verify_install(self.data)
         (self.base / "inputs/model.gguf").write_bytes(b"unknown")
@@ -170,8 +173,9 @@ class OfflineInstall(unittest.TestCase):
         # 只在测试中替换外层摘要，确保真正走到内部白名单、属性和落盘哈希检查。
         with patch("translation.package.ARCHIVE_BYTES", len(data)), \
                 patch("translation.package.ARCHIVE_SHA256", digest(data)), \
-                self.assertRaisesRegex(tr.TranslationError, reason):
+                self.assertRaisesRegex(tr.TranslationError, "翻译包") as failure:
             self.install()
+        self.assertIn(reason, str(failure.exception.__cause__))
         self.assertEqual(self.source.read_bytes(), data)
         self.assertFalse(self.dest.exists() or self.stage.exists())
 
@@ -218,13 +222,13 @@ class OfflineInstall(unittest.TestCase):
             self.install()
         self.assertFalse(self.stage.exists())
         with patch.object(Path, "mkdir", side_effect=PermissionError("只读")), \
-                self.assertRaisesRegex(tr.TranslationError, "可写目录"):
+                self.assertRaisesRegex(tr.TranslationError, "可写文件夹"):
             self.install()
         self.assertEqual(self.source.read_bytes(), self.original)
 
     def test_invalid_source(self):
         for source in (self.base, self.base / "missing.zip"):
-            with self.assertRaisesRegex(tr.TranslationError, "无法读取选中的离线 ZIP"):
+            with self.assertRaisesRegex(tr.TranslationError, "无法读取所选 ZIP"):
                 tr.install_package(source, self.data)
             self.assertFalse(self.data.exists())
 
@@ -294,7 +298,7 @@ class OfflineInstall(unittest.TestCase):
         subprocess.run(["cmd", "/c", "mklink", "/J", self.dest, self.base / "outside"], check=True)
         try:
             for action in (tr.verify_install, tr.uninstall_package):
-                with self.assertRaisesRegex(tr.TranslationError, "重解析点"):
+                with self.assertRaisesRegex(tr.TranslationError, "不支持的文件或快捷方式"):
                     action(self.data)
         finally:
             self.dest.rmdir()
@@ -305,7 +309,7 @@ class OfflineInstall(unittest.TestCase):
         foreign = self.dest / "extra.dll"
         foreign.write_bytes(b"other")
         for action in (tr.verify_install, tr.uninstall_package):
-            with self.assertRaisesRegex(tr.TranslationError, "未知文件"):
+            with self.assertRaisesRegex(tr.TranslationError, "其他文件"):
                 action(self.data)
         self.assertEqual(foreign.read_bytes(), b"other")
         self.assertTrue(self.model.exists())
@@ -315,10 +319,10 @@ class OfflineInstall(unittest.TestCase):
         self.install()
         self.model.unlink()
         self.model.symlink_to(self.source)
-        with self.assertRaisesRegex(tr.TranslationError, "链接"):
+        with self.assertRaisesRegex(tr.TranslationError, "不支持的文件或快捷方式"):
             tr.verify_install(self.data)
         self.stage.symlink_to(self.base, target_is_directory=True)
-        with self.assertRaisesRegex(tr.TranslationError, "链接"):
+        with self.assertRaisesRegex(tr.TranslationError, "不支持的文件或快捷方式"):
             tr.uninstall_package(self.data)
         self.assertEqual(self.source.read_bytes(), self.original)
 
@@ -366,8 +370,9 @@ class OfflineInstall(unittest.TestCase):
         with patch.object(Path, "rename", rename), patch(
             "translation.package._healthy", return_value=False
         ):
-            with self.assertRaisesRegex(tr.TranslationError, "模拟发布失败"):
+            with self.assertRaisesRegex(tr.TranslationError, "无法访问离线翻译包") as failure:
                 self.install()
+            self.assertIn("模拟发布失败", str(failure.exception.__cause__))
         self.assertEqual(self.dest.stat().st_ino, old)
         self.assertFalse(self.stage.exists())
         self.assertFalse(self.backup.exists())

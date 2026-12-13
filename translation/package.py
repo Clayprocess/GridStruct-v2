@@ -58,6 +58,9 @@ ARCHIVE_SHA256 = "9649ecc30c54a7ea632768cb051ba87c25d2142d7584554225113918693a00
 MANIFEST_SHA256 = "0a444c32d7c941a5a663c0c2a78a0a92741f3b8a6bd4aa441286ca4a30a36606"
 
 
+_DAMAGED_PACKAGE = "安装包不完整或已损坏，请重新下载官方离线翻译包。"
+
+
 class TranslationError(RuntimeError):
     pass
 
@@ -91,7 +94,7 @@ class RuntimeMetadata:
 
 def _check(cancel):
     if cancel and cancel():
-        raise TranslationCancelled("已取消离线包安装或校验。")
+        raise TranslationCancelled("已取消安装或检查离线翻译包。")
 
 
 def _hash(stream, cancel):
@@ -104,12 +107,12 @@ def _hash(stream, cancel):
 
 def _manifest(data):
     if hashlib.sha256(data).hexdigest() != MANIFEST_SHA256:
-        raise _Damaged("扩展包清单摘要不符。")
+        raise _Damaged(_DAMAGED_PACKAGE) from ValueError("扩展包清单摘要不符。")
     manifest = json.loads(data)
     if (manifest["schema"] != SCHEMA or manifest["package_id"] != PACKAGE_ID
             or manifest["platform"] != PLATFORM or manifest["abi"] != ABI
             or set(manifest["files"]) != _FILES):
-        raise TranslationError("扩展包版本、平台或文件清单不匹配。")
+        raise TranslationError("翻译包版本不匹配，请下载适用于当前版本的离线翻译包。") from ValueError("扩展包版本、平台或文件清单不匹配。")
     return manifest["files"]
 
 
@@ -117,19 +120,19 @@ def _validate(archive):
     entries = archive.infolist()
     # 只接受固定 ASCII 单层原名；不做路径转换，拒绝别名、NUL、盘符、ADS 和重名。
     if len(entries) != len(_MEMBERS) or {e.orig_filename for e in entries} != _MEMBERS:
-        raise TranslationError("扩展包文件缺失、重复或包含未授权路径。")
+        raise TranslationError(_DAMAGED_PACKAGE) from ValueError("扩展包文件缺失、重复或包含未授权路径。")
     for entry in entries:
         if (entry.flag_bits or entry.compress_type != ZIP_STORED
                 or entry.external_attr != 0o100600 << 16
                 or entry.file_size != entry.compress_size):
-            raise TranslationError("不接受链接、重解析点、加密或非标准条目。")
+            raise TranslationError("安装包格式不受支持，请重新下载官方离线翻译包。") from ValueError("不接受链接、重解析点、加密或非标准条目。")
     if (archive.getinfo("package.json").file_size > 16384
             or sum(e.file_size for e in entries) > ARCHIVE_BYTES):
-        raise TranslationError("扩展包展开大小超限。")
+        raise TranslationError(_DAMAGED_PACKAGE) from ValueError("扩展包展开大小超限。")
     files = _manifest(archive.read("package.json"))
     for name, record in files.items():
         if archive.getinfo(name).file_size != record["bytes"]:
-            raise TranslationError(f"扩展包文件大小不符：{name}")
+            raise TranslationError(_DAMAGED_PACKAGE) from ValueError(f"扩展包文件大小不符：{name}")
 
 
 def _plain(path, *, directory=False):
@@ -138,7 +141,7 @@ def _plain(path, *, directory=False):
     if (not kind(info.st_mode)
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or (not directory and info.st_nlink != 1)):
-        raise TranslationError(f"受管路径不能是链接、重解析点或特殊文件：{path}")
+        raise TranslationError("安装文件夹含有不支持的文件或快捷方式，请移至普通文件夹后重试。") from ValueError(f"受管路径不能是链接、重解析点或特殊文件：{path}")
     return info.st_size
 
 
@@ -146,19 +149,19 @@ def _contents(directory):
     _plain(directory, directory=True)
     sizes = {p.name: _plain(p) for p in directory.iterdir()}
     if sizes.keys() - _MEMBERS:
-        raise TranslationError(f"受管目录含未知文件，请先移出后再试：{directory}")
+        raise TranslationError("安装文件夹内有其他文件，请先将它们移出后重试。") from ValueError(f"受管目录含未知文件，请先移出后再试：{directory}")
     return sizes
 
 
 def _verify(directory, cancel):
     sizes = _contents(directory)
     if sizes.keys() != _MEMBERS or sizes["package.json"] > 16384:
-        raise _Damaged("离线包文件缺失或清单过大，请重新导入。")
+        raise _Damaged(_DAMAGED_PACKAGE) from ValueError("离线包文件缺失或清单过大，请重新导入。")
     files = _manifest((directory / "package.json").read_bytes())
     for name, record in files.items():
         with (directory / name).open("rb") as stream:
             if sizes[name] != record["bytes"] or _hash(stream, cancel) != record["sha256"]:
-                raise _Damaged(f"离线包文件已损坏：{name}")
+                raise _Damaged(_DAMAGED_PACKAGE) from ValueError(f"离线包文件已损坏：{name}")
     return RuntimeMetadata(directory / "model.gguf", directory / "llama-server.exe")
 
 
@@ -204,7 +207,7 @@ def _root(data_dir):
 
 @contextmanager
 def _file_lock(stream, *, exclusive):
-    busy = "离线包正在安装或使用，请先停止翻译再试。"
+    busy = "离线翻译包正在安装或使用，请先停止翻译再试。"
     if os.name == "nt":
         handle = msvcrt.get_osfhandle(stream.fileno())
         offset = _Overlapped()
@@ -220,7 +223,7 @@ def _file_lock(stream, *, exclusive):
             yield
         finally:
             if not _kernel32.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(offset)):
-                raise TranslationError(f"离线包解锁失败：{ctypes.WinError(ctypes.get_last_error())}")
+                raise TranslationError("无法结束翻译包操作，请重启程序后重试。") from ctypes.WinError(ctypes.get_last_error())
     else:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         try:
@@ -233,11 +236,11 @@ def _file_lock(stream, *, exclusive):
             try:
                 fcntl.flock(stream, fcntl.LOCK_UN)
             except OSError as exc:
-                raise TranslationError(f"离线包解锁失败：{exc}") from exc
+                raise TranslationError("无法结束翻译包操作，请重启程序后重试。") from exc
 
 
 def _operation_error(exc):
-    return TranslationError(f"离线包操作失败，请检查文件占用和读写权限，或将程序移至可写目录：{exc}")
+    return TranslationError("无法访问离线翻译包，请关闭占用文件的程序或将应用移至可写文件夹后重试。")
 
 
 @contextmanager
@@ -256,7 +259,7 @@ def _locked(data_dir, *, exclusive, source=None, cancel=None):
             if source is not None:
                 original = source.resolve()
                 if any(original.is_relative_to(p.resolve()) for p in (dest, stage, backup)):
-                    raise TranslationError("请将原 ZIP 移出受管版本或暂存目录后再导入。")
+                    raise TranslationError("请将原 ZIP 移出翻译包安装文件夹后再导入。") from ValueError("请将原 ZIP 移出受管版本或暂存目录后再导入。")
             if os.path.lexists(lock):
                 _plain(lock)
             # 锁文件保留，避免删除再创建引起双锁。
@@ -293,7 +296,7 @@ def use_install(data_dir=None, cancel=None):
     with _locked(data_dir, exclusive=False, cancel=cancel) as (dest, _, _):
         try:
             if not os.path.lexists(dest):
-                raise TranslationError("尚未安装离线包。")
+                raise TranslationError("尚未安装离线翻译包，请前往设置下载或导入本地 ZIP。")
             metadata = _verify(dest, cancel)
         except OSError as exc:
             raise _operation_error(exc) from exc
@@ -319,7 +322,7 @@ def _publish(stage, dest, backup):
         try:
             _remove(backup)
         except OSError as exc:
-            raise TranslationError(f"新包已安装，旧备份清理失败，下次访问会重试：{exc}") from exc
+            raise TranslationError("已安装新翻译包，旧备份将在下次使用时重新清理。") from exc
 
 
 def _extract(stream, stage, cancel):
@@ -332,16 +335,16 @@ def _extract(stream, stage, cancel):
                         _check(cancel)
                         dst.write(chunk)
     except BadZipFile as exc:
-        raise TranslationError(f"离线 ZIP 已损坏：{exc}") from exc
+        raise TranslationError(_DAMAGED_PACKAGE) from exc
 
 
 def _open_zip(source):
     try:
         if not stat.S_ISREG(source.stat().st_mode):
-            raise TranslationError("无法读取选中的离线 ZIP，请选择普通文件。")
+            raise TranslationError("无法读取所选 ZIP，请检查文件和读取权限后重试。") from ValueError("无法读取选中的离线 ZIP，请选择普通文件。")
         return source.open("rb")
     except OSError as exc:
-        raise TranslationError(f"无法读取选中的离线 ZIP：{exc}") from exc
+        raise TranslationError("无法读取所选 ZIP，请检查文件和读取权限后重试。") from exc
 
 
 def install_package(source, data_dir=None, cancel=None, *, on_stage=None, _lease=None):
@@ -357,21 +360,21 @@ def install_package(source, data_dir=None, cancel=None, *, on_stage=None, _lease
         with archive as stream, lease as paths:
             dest, stage, backup = paths
             if on_stage:
-                on_stage("正在校验离线 ZIP…")
+                on_stage("正在检查安装包…")
             if (os.fstat(stream.fileno()).st_size != ARCHIVE_BYTES
                     or _hash(stream, cancel) != ARCHIVE_SHA256):
-                raise TranslationError("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
+                raise TranslationError(_DAMAGED_PACKAGE) from ValueError("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
             if dest.exists() and _healthy(dest, cancel):
                 return False
             if shutil.disk_usage(dest.parent).free < ARCHIVE_BYTES + 16 * 1024 * 1024:
-                raise TranslationError("磁盘空间不足，无法暂存完整离线包。")
+                raise TranslationError("磁盘空间不足，请腾出约 1 GB 空间后重试。")
             stage.mkdir(mode=0o700)
             try:
                 if on_stage:
-                    on_stage("正在解压至暂存目录…")
+                    on_stage("正在解压安装…")
                 _extract(stream, stage, cancel)
                 if on_stage:
-                    on_stage("正在核对模型与运行时文件…")
+                    on_stage("正在完成安装…")
                 _verify(stage, cancel)
                 _check(cancel)
                 _publish(stage, dest, backup)

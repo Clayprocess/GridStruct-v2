@@ -30,7 +30,7 @@ def _resolve(host, cancel):
     if proxy and not request.proxy_bypass(host):
         parsed = urlsplit(proxy if "://" in proxy else "http://" + proxy)
         if parsed.scheme != "http":
-            raise TranslationError("暂不支持 HTTPS 代理或其他非 HTTP 代理，请改用 HTTP 代理或从 ZIP 导入离线包。")
+            raise TranslationError("当前代理不支持直接下载，请改用「导入本地 ZIP」。") from ValueError("不支持 HTTPS 或其他非 HTTP 代理。")
         if not parsed.hostname:
             raise TranslationError("代理地址无效，请检查系统代理设置。")
         endpoint = parsed.hostname, parsed.port or 80
@@ -161,9 +161,9 @@ def get(target, headers, deadline, timeout, cancel):
             with HTTPResponse(channel, method="CONNECT") as response:
                 response.begin()
                 if response.status == 407:
-                    raise TranslationError("代理需要身份认证，请检查系统代理设置或使用本地 ZIP 导入。")
+                    raise TranslationError("代理需要身份认证，请检查系统代理设置或改用「导入本地 ZIP」。")
                 if response.status != 200:
-                    raise TranslationError(f"无法建立代理隧道（HTTP {response.status}）。")
+                    raise TranslationError("无法通过代理下载，请检查代理设置或改用「导入本地 ZIP」。") from ValueError(f"无法建立代理隧道（HTTP {response.status}）。")
         channel.sock = _tls(context, channel.sock, host)
         channel.perform(channel.sock.do_handshake)
         connection = HTTPSConnection(host, context=context)

@@ -48,7 +48,7 @@ def _parts(text):
                 break
         if not end:
             from translation import TranslationError
-            raise TranslationError("单个编号过长，请选择较短片段。")
+            raise TranslationError("选中片段过长且无法拆分，请缩短选区后重试。")
         yield text[:end]
         text = text[end:]
     if text:
@@ -144,12 +144,12 @@ class SelectionCard(GeminiView):
     @Slot()
     def _stop(self):
         self._cancel()
-        self.root.setProperty("status", "未完成 · 已停止")
+        self.root.setProperty("status", "已停止翻译")
 
     @Slot()
     def _expired(self):
         self._cancel()
-        self.root.setProperty("status", "未完成 · 翻译超时")
+        self.root.setProperty("status", "翻译超时，请重试")
 
     @Slot(int)
     def _start(self, index):
@@ -187,7 +187,7 @@ class SelectionCard(GeminiView):
     def _update(self, index, text, note, hint):
         if self.sender() is self.task:
             self.root.finishOutput(text)
-            self.root.setProperty("status", "数字、符号、日期或编号可能有变化" if hint else "")
+            self.root.setProperty("status", "请核对数字、日期或编号" if hint else "")
 
     @Slot(str, bool)
     def _finished(self, message, success):

@@ -40,7 +40,7 @@ def get_settings() -> QSettings:
     first_run = not path.exists()
     settings = QSettings(str(path), QSettings.IniFormat)
     if settings.status() != QSettings.NoError:
-        raise OSError(f"便携配置无法读取或格式损坏：{path}")
+        raise OSError(f"无法读取配置文件，文件可能已损坏：{path}")
     if first_run:
         legacy = QSettings("GridStruct", "GridStruct")
         for key in legacy.allKeys():
@@ -48,7 +48,7 @@ def get_settings() -> QSettings:
         settings.setValue("config_version", 1)
         settings.sync()
         if settings.status() != QSettings.NoError:
-            raise OSError(f"无法写入便携配置：{path}")
+            raise OSError(f"无法保存配置文件，请检查文件夹写入权限：{path}")
     return settings
 
 

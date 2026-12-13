@@ -59,7 +59,7 @@ def check_external_hud(app, tray):
             app.processEvents()
             assert hud.isVisible() and hud.isWindow() and hud.windowFlags() & Qt.WindowTransparentForInput
             assert bounds.contains(hud.frameGeometry()) and not pin.frameGeometry().intersects(hud.frameGeometry())
-            assert "托盘 → 恢复所有贴图鼠标操作" in hud.text()
+            assert "托盘图标 → 取消所有贴图鼠标穿透" in hud.text()
             assert hud.height() >= hud.heightForWidth(hud.width())
             assert hud.grab().toImage().pixelColor(6, hud.height() // 2).alpha() > 128
             assert hud.contentsRect().width() >= hud.fontMetrics().horizontalAdvance(hud.text().splitlines()[-1])
@@ -80,7 +80,7 @@ def check_external_hud(app, tray):
         pin.set_click_through(True)
         assert not pin._hud.isVisible()
         notify.assert_called_once()
-        assert "恢复所有贴图鼠标操作" in notify.call_args.args[1]
+        assert "取消所有贴图鼠标穿透" in notify.call_args.args[1]
     pin._allow_close = True
     pin.close()
 
@@ -95,7 +95,7 @@ def check_arrow_menu(app, mode):
     menus = [a.menu() for a in menu.actions() if a.menu()]
     assert len(menus) == 2
     for submenu in menus:
-        assert [a.text() for a in submenu.actions()] == ["无", "开放", "实心"]
+        assert [a.text() for a in submenu.actions()] == ["无", "线形", "实心"]
         check_menu(submenu, mode)
         size = QSize(16, 16)
         plain, opened, filled = [a.icon().pixmap(size, 1.0).toImage() for a in submenu.actions()]

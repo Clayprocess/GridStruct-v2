@@ -190,22 +190,25 @@ def check_amount_review():
                 assert dialog._review.document.cell(1, 2).text == '1,234.56'
             with patch('table.dialog.show_toast') as toast:
                 dialog._copy_button.click()
-                assert f'{count} 处待复核' in toast.call_args.args[0]
+                assert f'{count} 处待核对' in toast.call_args.args[0]
             path = str(Path(folder) / f'amount-{confirmed}.xlsx')
             with patch('settings.get_settings', return_value=settings), \
                     patch('table.dialog.QFileDialog.getSaveFileName', return_value=(path, 'xlsx')), \
                     patch('table.dialog.show_toast') as toast:
                 dialog._export.click()
-                assert f'{count} 处待复核' in toast.call_args.args[0]
+                assert f'{count} 处待核对' in toast.call_args.args[0]
             with ZipFile(path) as archive:
                 ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
                 comments = ET.fromstring(archive.read('xl/comments1.xml'))
+                notes = "".join(comments.itertext())
+                assert "GridStruct-V2 提示：该单元格识别把握较低，请人工核对。" in notes
+                assert not any(word in notes for word in ("置信度", "加权平均", "%"))
                 cells = [node.get('ref') for node in comments.findall('.//s:comment', ns)]
                 assert ('C2' in cells) != confirmed
                 assert len(cells) == count
                 sheet = ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
                 styles.append(sheet.find(".//s:c[@r='C2']", ns).get('s'))
-        assert styles[0] != styles[1], '确认前使用待复核底色，确认后恢复普通底色'
+        assert styles[0] != styles[1], '确认前使用待核对底色，确认后恢复普通底色'
     dialog.close()
     app.clipboard().clear()
     app.processEvents()
@@ -342,13 +345,13 @@ def check_region_pair():
 def check_scheme_history():
     dialog = make_dialog()
     combo = dialog._schemes
-    combo.setCurrentIndex(combo.findText('仅外框'))
+    combo.setCurrentIndex(combo.findText('仅留外框'))
     combo.activated.emit(combo.currentIndex())
     dialog._undo()
-    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == sample().suggestion.selected.grid
+    assert combo.currentText() == '自动网格' and dialog._canvas.grid == sample().suggestion.selected.grid
     dialog._redo()
     assert dialog._canvas.grid == GridSpec((0, 120), (0, 360))
-    assert combo.currentText() == '仅外框'
+    assert combo.currentText() == '仅留外框'
     drawn = GridSpec((0, 60, 120), (0, 360))
     dialog._review.set_grid(drawn)
     dialog._undo()
@@ -362,24 +365,25 @@ def check_scheme_history():
     updated = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
     dialog._resize_table_bounds(bounds)
     dialog.apply_analysis(first.tokens, (updated,))
-    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == grid
+    assert combo.currentText() == '自动网格' and dialog._canvas.grid == grid
     dialog._undo()
-    assert combo.currentText() == '仅外框' and dialog._canvas.bounds == first.rect
+    assert combo.currentText() == '仅留外框' and dialog._canvas.bounds == first.rect
     assert '合成样本' in dialog._status.text()
     dialog._redo()
-    assert combo.currentText() == '按表格结构' and dialog._canvas.bounds == bounds
+    assert combo.currentText() == '自动网格' and dialog._canvas.bounds == bounds
     assert '重分析' in dialog._status.text()
 
     manual = Candidate(GridSpec((0, 120), (0, 360)), 'manual', 0)
-    fallback = Suggestion(manual, (first.suggestion.selected,), '低置信度')
-    dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback),))
-    assert combo.count() == 2 and combo.currentText() == '仅外框'
-    combo.setCurrentIndex(combo.findText('按表格结构'))
+    fallback = Suggestion(manual, (first.suggestion.selected,), '已保留外框')
+    dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback, note='内部结构诊断'),))
+    assert '已保留外框' in dialog._status.text() and '内部结构诊断' not in dialog._status.text()
+    assert combo.count() == 2 and combo.currentText() == '仅留外框'
+    combo.setCurrentIndex(combo.findText('自动网格'))
     combo.activated.emit(combo.currentIndex())
     dialog._undo()
-    assert combo.currentText() == '仅外框' and dialog._canvas.grid == manual.grid
+    assert combo.currentText() == '仅留外框' and dialog._canvas.grid == manual.grid
     dialog._redo()
-    assert combo.currentText() == '按表格结构' and dialog._canvas.grid == first.suggestion.selected.grid
+    assert combo.currentText() == '自动网格' and dialog._canvas.grid == first.suggestion.selected.grid
     dialog.close()
 
 

@@ -553,7 +553,7 @@ def interrupt_confirmation(settings, title, interrupt):
     flush(app)
     assert timeout.isActive(), (title, events)
     timeout.stop()
-    expected = "卸载离线翻译扩展包" if title == "卸载扩展包" else title
+    expected = "卸载离线翻译包" if title == "卸载翻译包" else title
     assert events == [(True, expected), "取消确认", "取消设置"], events
 
 
@@ -728,7 +728,7 @@ def check_install_reopen():
             assert panel.status.text() == "正在校验测试包" and not panel.copy.isEnabled()
             settings = open_settings(panel)
             assert not settings._import_zip.isEnabled() and settings._package_result.property("text") == "正在校验测试包"
-            assert settings._download.property("text") == "下载扩展包" and not settings._download.isEnabled()
+            assert settings._download.property("text") == "下载翻译包" and not settings._download.isEnabled()
             resume.set()
             wait(app, settings._import_zip.isEnabled, "重开后未收到结果")
             if fail:
@@ -812,7 +812,7 @@ def check_package(base):
 
             def confirm():
                 message = app.activeModalWidget()
-                button = next(b for b in message.findChildren(QPushButton) if b.text() == "卸载扩展包")
+                button = next(b for b in message.findChildren(QPushButton) if b.text() == "卸载翻译包")
                 confirmation.append((isinstance(message, MessageDialog), message.focusWidget().text(),
                                      button.property("class")))
                 button.click()
@@ -830,7 +830,7 @@ def check_package(base):
         assert not tr.is_installed() and fixture.source.read_bytes() == fixture.original
         close(app, settings)
         with patch("settings.dialog.QDesktopServices.openUrl") as open_url:
-            for title in ("卸载扩展包", "检查更新"):
+            for title in ("卸载翻译包", "检查更新"):
                 check_settings_interrupts(fixture, title)
             open_url.assert_not_called()
         fixture.install()
@@ -883,7 +883,7 @@ def check_copy_reference():
         client.advance.set()
         wait(app, lambda: panel.task is None, source)
         assert not panel.error.isVisible() and panel.output.toPlainText() == result, (source, result)
-        assert ("可对照原文" in panel.status.text()) == ((source, result) in WARNINGS)
+        assert ("建议核对" in panel.status.text()) == ((source, result) in WARNINGS)
         assert panel.status.property("class") == "muted"
         panel.output.selectAll()
         copy_selection(panel.output, result)
@@ -961,7 +961,8 @@ def check_table_snapshot():
     panel = preview(dialog, dialog._translate)
     client.advance.set()
     wait(app, lambda: panel.task is None, "两格差异未汇总")
-    assert "2 格可对照原文" in panel.status.text()
+    assert "2 格可能有数字或编号变动，请核对" in panel.status.text()
+    assert panel.copy.text() == "复制译表" and "Excel / WPS" in panel.copy.toolTip()
     copied(panel, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
     panel.output.clearSelection()
     copy_selection(panel.output, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
@@ -1058,7 +1059,7 @@ def check_table(base):
     client.result = "金额 100"
     panel.retry.click()
     wait(app, lambda: panel.task is None, "未完成核对")
-    assert not panel.error.isVisible() and "1 格可对照原文" in panel.status.text()
+    assert not panel.error.isVisible() and "1 格可能有数字或编号变动，请核对" in panel.status.text()
     assert "可对照" in panel.output.entries[0].data(Qt.UserRole)
     panel.output.setCurrentCell(0, 0)
     copy_selection(panel.output, "金额 100")

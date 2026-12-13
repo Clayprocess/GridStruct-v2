@@ -7,6 +7,7 @@
 # 拼接优先用唯一且逐像素一致的重叠；找不到时退回容差定位（参考成熟截图工具的位移评分，
 # 仍要求最优位移唯一）。失配后回滚定位保留整个已确认结果。
 
+import logging
 import sys
 from time import monotonic
 from PySide6.QtWidgets import (
@@ -75,12 +76,12 @@ class LongShotBar(QWidget):
         self.mode.addItem("手动滚动", "manual")
         self.mode.addItem("自动滚动", "auto")
         self.direction = QComboBox()
-        self.direction.addItem("垂直", "vertical")
-        self.direction.addItem("水平", "horizontal")
+        self.direction.addItem("纵向", "vertical")
+        self.direction.addItem("横向", "horizontal")
         controls.addWidget(self.mode)
         controls.addWidget(self.direction)
         layout.addLayout(controls)
-        self._status = QLabel("选择模式和方向，点击开始。绿框表示当前采集位置。")
+        self._status = QLabel("选择滚动方式与方向后点击「开始」，绿框内为当前截取范围。")
         self._status.setWordWrap(True)
         layout.addWidget(self._status)
         self._preview = QLabel()
@@ -95,7 +96,7 @@ class LongShotBar(QWidget):
         self._actions.addWidget(no)
         self._toggle = QPushButton()
         self._toggle.clicked.connect(self.toggled.emit)
-        self._finish_button = QPushButton("停止并使用")
+        self._finish_button = QPushButton("完成截图")
         self._finish_button.clicked.connect(self.finished.emit)
         self._actions.addWidget(self._finish_button)
         layout.addLayout(self._actions)
@@ -158,7 +159,7 @@ class LongShotBar(QWidget):
         self.direction.setEnabled(not started)
 
     def set_finalizing(self):
-        self.set_status("正在整理当前结果…")
+        self.set_status("正在生成长截图…")
         self._progress.show()
         self.setEnabled(False)
 
@@ -356,7 +357,8 @@ class LongShotFlow(QObject):
         try:
             self._shot = capture_virtual_desktop()
         except (OSError, RuntimeError) as exc:
-            show_message(None, "无法开始长截图", str(exc))
+            logging.exception("长截图启动失败")
+            show_message(None, "无法开始长截图", "无法读取屏幕，请检查显示设置后重试。" if isinstance(exc, OSError) else str(exc))
             return
         self._win = ScreenShotWindow(self._shot)
         self._win.regionSelected.connect(self._on_region)
@@ -410,7 +412,7 @@ class LongShotFlow(QObject):
         if (_IS_WIN and QApplication.platformName() == "windows"
                 and (not self._bar.exclude_from_capture()
                      or not all(_exclude_window(mask) for mask in self._masks))):
-            show_message(self._bar, "无法开始长截图", "无法将操作条从截图中排除，请检查 Windows 截图支持。")
+            show_message(self._bar, "无法开始长截图", "无法隐藏长截图控制条，请检查系统版本是否支持长截图。")
             self._cleanup()
             return
         self._position_bar()
@@ -418,7 +420,7 @@ class LongShotFlow(QObject):
         from .wheelhook import WheelHook
         self._hook = WheelHook()
         if not self._hook.start():
-            show_message(self._bar, "无法开始长截图", "Windows 滚轮监听启动失败，未开始采集。")
+            show_message(self._bar, "无法开始长截图", "无法响应鼠标滚轮，请重新开始长截图。")
             self._cleanup()
             return
         self._hook.wheel.connect(self._on_wheel, Qt.QueuedConnection)
@@ -430,7 +432,7 @@ class LongShotFlow(QObject):
         if self._layout_changed or (self._started and self._stitcher.height >= MAX_STITCH_LENGTH):
             return
         if self._running:
-            self._pause("已暂停；可继续采集，或点击“停止并使用”。")
+            self._pause("已暂停，可点击「继续」或「完成截图」。")
             return
         if not self._started:
             self._horizontal = self._bar.direction.currentData() == "horizontal"
@@ -446,7 +448,7 @@ class LongShotFlow(QObject):
             self._candidate = None
             self._attempted_frame = None
             self._sample_deadline = monotonic() + 1.0
-            self._bar.set_status("暂时未匹配，结果已保留；向回滚动可恢复定位，也可使用当前结果或取消。")
+            self._bar.set_status("已保留当前内容。请往回慢滚对齐，或点击「完成截图」。")
             self._sample_timer.start()
             return
         if self._bar.mode.currentData() == "auto":
@@ -456,16 +458,17 @@ class LongShotFlow(QObject):
             target = next((point for point in candidates if self._screen_region.contains(point)
                            and not self._bar.geometry().contains(point)), None)
             if target is None:
-                self._pause("操作条覆盖了选区，请重新选择更大的滚动区域。")
+                self._pause("控制条覆盖了选区，请重新选择更大的滚动区域。")
                 return
             QCursor.setPos(target)
             for mask in self._masks:
                 mask.hide()
             try:
                 self._scroll_target = _focus_scroll_target(self._mask_hwnd(), self._scroll_target)
-            except OSError as exc:
-                self._pause("无法激活滚动窗口；可改用手动模式。")
-                show_message(self._bar, "自动滚动失败", str(exc))
+            except OSError:
+                logging.exception("无法激活滚动窗口")
+                self._pause("无法激活滚动窗口；可改用「手动滚动」。")
+                show_message(self._bar, "自动滚动失败", "请返回原窗口重试，或改用「手动滚动」。")
                 return
             finally:
                 for mask in self._masks:
@@ -477,14 +480,14 @@ class LongShotFlow(QObject):
                 self._candidate = None
                 self._samples = 0
                 self._sample_deadline = monotonic() + 1.0
-                self._bar.set_status("正在等待窗口画面稳定…")
+                self._bar.set_status("正在准备截取…")
                 self._sample_timer.start()
             else:
-                self._bar.set_status("自动滚动中；移出选区或点击暂停即可停止自动滚动。")
+                self._bar.set_status("正在自动滚动截取，移开鼠标或点击「暂停」即可停止。")
                 self._auto_timer.start()
         else:
-            direction = "向右滚动；向左回滚会裁掉尾部" if self._horizontal else "向下滚动；向上回滚会裁掉尾部"
-            self._bar.set_status(f"采集中：{direction}。")
+            direction = "向右滚动页面" if self._horizontal else "向下滚动页面"
+            self._bar.set_status(f"截取中：{direction}即可拼接，往回滚动可撤销末尾部分。")
 
     def _pause(self, message):
         self._running = False
@@ -516,7 +519,7 @@ class LongShotFlow(QObject):
         self._auto_timer.stop()
         # 滚动条拖动不会触发滚轮钩子；恢复期间仍采样，回到历史位置即可自动定位。
         self._sample_timer.start()
-        self._bar.set_status("暂时未匹配，结果已保留；向回滚动可恢复定位，也可使用当前结果或取消。")
+        self._bar.set_status("已保留当前内容。请往回慢滚对齐，或点击「完成截图」。")
 
     def _recover_frame(self, frame):
         if not self._stitcher.relocate(frame):
@@ -527,16 +530,16 @@ class LongShotFlow(QObject):
         self._sample_timer.stop()
         self._bar.set_preview(self._stitcher.result, frame, self._horizontal,
                               self._stitcher.viewport_start)
-        self._bar.set_status("已恢复定位；已有结果保留，继续向前滚动即可采集新内容。")
+        self._bar.set_status("已重新对齐，继续滚动即可拼接新内容。")
         if self._bar.mode.currentData() == "auto":
             point = self._manager.cursor_position()
             if not self._screen_region.contains(point) or self._bar.geometry().contains(point):
-                self._pause("已恢复定位；鼠标已离开采集区域，点击继续后恢复自动滚动。")
+                self._pause("已重新对齐，鼠标已离开截取区域，点击继续后恢复自动滚动。")
                 return True
             try:
                 _check_scroll_target(self._scroll_target, self._mask_hwnd())
             except OSError:
-                self._pause("已恢复定位；目标窗口已变化，返回原窗口后点击继续。")
+                self._pause("已重新对齐，目标窗口已变化，返回原窗口后点击继续。")
                 return True
             self._auto_timer.start()
         return True
@@ -550,7 +553,7 @@ class LongShotFlow(QObject):
             return
         # 已拼接帧依赖原来的物理尺寸；布局变化后只能交付旧结果或重新框选。
         self._layout_changed = True
-        self._pause("显示器布局或缩放已变化；当前结果已保留，请点击“停止并使用”，或取消后重新框选。")
+        self._pause("屏幕缩放或显示器设置已变更，当前长截图已保留；请点击「完成截图」，或取消后重新截取。")
         self._bar._toggle.setEnabled(False)
         for mask in self._masks:
             mask.close()
@@ -605,10 +608,10 @@ class LongShotFlow(QObject):
             return
         point = self._manager.cursor_position()
         if self._bar.geometry().contains(point):
-            self._pause("已暂停：正在操作控制条；点击继续将返回原窗口采集，也可使用当前结果或取消。")
+            self._pause("已暂停，点击「继续」可返回原窗口自动滚动。")
             return
         if not self._screen_region.contains(point):
-            self._pause("已暂停：鼠标已离开采集区域；点击继续将返回原窗口采集。")
+            self._pause("鼠标已移出截取区域，点击「继续」恢复自动滚动。")
             return
         try:
             _check_scroll_target(self._scroll_target, self._mask_hwnd())
@@ -616,9 +619,10 @@ class LongShotFlow(QObject):
             tag = self._hook.expect_scroll(120 if self._horizontal else -120, self._horizontal)
             _send_scroll(self._horizontal, self._auto_multiplier, tag)
             self._ack_timer.start()
-        except OSError as exc:
-            self._pause("自动滚动失败；可改用手动模式。")
-            show_message(self._bar, "自动滚动失败", str(exc))
+        except OSError:
+            logging.exception("自动滚动失败")
+            self._pause("自动滚动失败；可改用「手动滚动」。")
+            show_message(self._bar, "自动滚动失败", "请返回原窗口重试，或改用「手动滚动」。")
             return
 
     def _on_injected_wheel(self, delta):
@@ -635,11 +639,11 @@ class LongShotFlow(QObject):
             self._auto_corrected = True
             self._auto_tick()
         else:
-            self._pause("系统滚轮方向未能确认，请改用手动模式。")
+            self._pause("无法确认滚动方向，请切换为「手动滚动」。")
 
     def _injection_timeout(self):
         if self._running and self._auto_pending:
-            self._pause("未收到自动滚轮确认，请改用手动模式。")
+            self._pause("当前窗口未响应，请切换为「手动滚动」。")
 
     def _sample_frame(self):
         if not self._running:
@@ -653,9 +657,10 @@ class LongShotFlow(QObject):
                 return
         try:
             frame = self._grab()
-        except (OSError, RuntimeError) as exc:
-            self._pause("捕获失败，当前结果已保留；请重试或点击“停止并使用”。")
-            show_message(self._bar, "长截图捕获失败", str(exc))
+        except (OSError, RuntimeError):
+            logging.exception("长截图截取失败")
+            self._pause("截取失败，已保留当前内容。请重试或点击「完成截图」。")
+            show_message(self._bar, "长截图截取失败", "请检查屏幕设置，或重新框选区域后重试。")
             return
         if self._layout_changed:
             return
@@ -675,10 +680,10 @@ class LongShotFlow(QObject):
                 self._bar.set_preview(frame, frame, self._horizontal)
                 self._preparing_base = False
                 self._sample_timer.stop()
-                self._bar.set_status("自动滚动中；移出选区或点击暂停即可停止自动滚动。")
+                self._bar.set_status("正在自动滚动截取，移开鼠标或点击「暂停」即可停止。")
                 self._auto_timer.start()
             elif monotonic() >= self._sample_deadline:
-                self._pause("窗口画面持续变化，无法建立基准；请等动画结束后继续。")
+                self._pause("页面还在变化，请等动画或视频停止后点击「继续」。")
             return
         self._saw_change |= changed
         # 手动滚动连续采样；自动模式一格一格前进并等待相邻两帧稳定。
@@ -705,19 +710,19 @@ class LongShotFlow(QObject):
             if self._saw_change and not self._matched:
                 self._enter_recovery()
             elif automatic and not self._saw_change:
-                self._pause("一秒内没有内容变化：可能已经到底，或目标窗口不接受自动滚动。")
+                self._pause("页面未继续滚动，可能已到达底部或该窗口不支持自动滚动。")
             elif not self._saw_change:
-                self._bar.set_status("没有检测到内容变化，可能已到滚动边界；可继续滚动或停止。")
+                self._bar.set_status("页面未发生变化，可能已滚动到底部。")
 
     def _append_frame(self, frame):
         if not self._stitcher.feed(frame, reverse=self._reverse):
-            self._bar.set_status("正在寻找唯一重叠…当前结果保留。")
+            self._bar.set_status("正在对齐拼接位置…")
             return False
         self._last_frame = frame
         self._has_increment = True
         result = self._stitcher.result
         self._bar.set_preview(result, frame, self._horizontal, self._stitcher.viewport_start)
-        self._bar.set_status(f"已采集 {self._stitcher.height} 像素；绿框为当前视口。")
+        self._bar.set_status(f"已拼接{'宽度' if self._horizontal else '高度'} {self._stitcher.height} px")
         if self._stitcher.height >= MAX_STITCH_LENGTH and not self._long_warning_shown:
             self._stop_at_limit()
         return True
@@ -725,10 +730,10 @@ class LongShotFlow(QObject):
     def _stop_at_limit(self):
         from ui import show_message
         self._long_warning_shown = True
-        self._pause("已达到 29000 像素上限；当前结果已保留，请点击“停止并使用”。")
+        self._pause("已达到长截图上限（29000 px），请点击「完成截图」。")
         self._bar._toggle.setEnabled(False)
         show_message(self._bar, "已达到长截图上限",
-                     "拼接方向最多采集 29000 个物理像素。\n当前结果已保留，不能继续采集；点击“停止并使用”进入标注。")
+                     "已达到长截图长度上限（29000 px），已保留当前内容。\n点击「完成截图」即可保存或标注。")
 
     def _finish(self):
         if not self._started:
@@ -854,4 +859,4 @@ def _send_scroll(horizontal, multiplier=1, extra_info=0):
     event = Input(0, InputUnion(mi=MouseInput(0, 0, data, 0x1000 if horizontal else 0x0800, 0, extra_info)))
     accepted = user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(Input))
     if accepted != 1:
-        raise OSError(ctypes.get_last_error(), "Windows 未接受滚轮输入；目标程序可能以管理员权限运行。")
+        raise OSError(ctypes.get_last_error(), "无法自动滚动该窗口（目标程序可能以管理员权限运行），请改用「手动滚动」。")

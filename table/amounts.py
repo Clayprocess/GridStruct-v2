@@ -53,8 +53,8 @@ def preview_amount(raw: str) -> AmountPreview:
         if (value := _candidate(text, group, decimal)) is not None
     }
     if not candidates:
-        return AmountPreview(raw, raw, "skipped", "非金额或无法识别，保留原值")
+        return AmountPreview(raw, raw, "skipped", "非金额格式，保持原样")
     if len(candidates) > 1:
-        return AmountPreview(raw, raw, "ambiguous", "分隔符有多种含义，保留原值")
+        return AmountPreview(raw, raw, "ambiguous", "格式无法唯一确定，保持原样")
     after = candidates.pop()
     return AmountPreview(raw, after, "unchanged" if after == raw else "changed")

@@ -1,4 +1,4 @@
-"""离屏操作真实设置页，覆盖搜索中断、热键录入、主题回滚与销毁。"""
+"""离屏操作真实设置页，覆盖搜索中断、快捷键录入、主题回滚与销毁。"""
 
 from contextlib import ExitStack
 import os
@@ -276,7 +276,7 @@ def check_package_results(app):
             QTest.qWait(40)
             assert button.isVisible() and button.isEnabled() and not dialog._download.isVisible()
             click(dialog, button)
-            wait(app, dialog._release.isEnabled, "扩展包操作未结束")
+            wait(app, dialog._release.isEnabled, "翻译包操作未结束")
             QTest.qWait(40)
             assert expected in result.property("text"), result.property("text")
             bounds = result.mapRectToItem(scroll, result.boundingRect())
@@ -307,6 +307,10 @@ def check_long_package_error():
         search.setProperty("text", text)
         QTest.qWait(40)
 
+    for alias, control in (("OCR", dialog._ocr_copy), ("热键", dialog._hotkeys["screenshot"]),
+                           ("高亮", dialog._same_color), ("扩展包", dialog._import_zip)):
+        query(alias)
+        assert control.isVisible() and not dialog._theme.isVisible(), alias
     query("卸载")
     assert dialog._root.property("topInset") == 36 and scroll.height() == 440
     assert dialog._item("fade").height() == 64
@@ -319,7 +323,7 @@ def check_long_package_error():
         assert bounds.height() == 32 and 0 <= bounds.left() < bounds.right() < area.left()
         assert dialog._root.height() - bounds.bottom() == 16
     info = dialog._root.property("packageInfo")
-    dialog._root.setProperty("packageInfo", dict(info, busy=True, message="正在卸载扩展包…"))
+    dialog._root.setProperty("packageInfo", dict(info, busy=True, message="正在卸载离线翻译包…"))
     message = "卸载失败，请检查读写权限：" + "项目归档/" * 60
     dialog._root.setProperty("packageInfo", dict(info, error=True, message=message))
     query("截图")
@@ -377,7 +381,7 @@ def check_keypad(config, write):
         # 旧版配置可能同时包含主键盘和小键盘的两种写法。
         edit.setKeySequence("Ctrl+Num+1")
         dialog._save()
-        assert dialog.isVisible() and "同一个组合" in dialog._root.property("hotkeyError")
+        assert dialog.isVisible() and "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
         write.assert_not_called()
         assert not config.allKeys()
@@ -457,11 +461,11 @@ def check_selection_settings(app, config):
             dialog._save()
             assert not dialog.result() and not auto.isChecked() and not controller.monitor
             assert not controller.clipboard and SettingsDialog.selection_options(config) == (False, False)
-            assert "监听" in warning.call_args.args[2]
+            assert "未能开启划词翻译图标" in warning.call_args.args[2]
             assert dialog._root.property("page") == 5
         with patch("selection.gesture.register", side_effect=[True, False, True]):
             assert not controller.configure(True, False)
-            assert "注销" in controller.configure(False, True)
+            assert "未能关闭划词翻译图标" in controller.configure(False, True)
             assert controller.monitor and not controller.clipboard
             assert not controller.configure(False, False)
         controller.shutdown()
@@ -559,7 +563,7 @@ def main():
         write.assert_not_called()
         dialog.deleteLater()
         check_selection_settings(app, config)
-    print("PASS 搜索结果反馈、小窗长错误滚动与收起、热键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
+    print("PASS 搜索结果反馈、小窗长错误滚动与收起、快捷键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 
 
@@ -97,7 +98,7 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
                     continue
                 replace_binding(name, hid, text)
             if failed:
-                return "、".join(failed) + " 无法重新注册。"
+                return "、".join(failed) + " 未能重新启用。"
 
         return restore
 
@@ -118,7 +119,7 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
                 for done in added.values():
                     if done is not None:
                         hotkey.release(done)
-                return f"[{text}] 无法注册，可能已被其他程序占用，请换一个组合。"
+                return f"快捷键 {text} 无法启用，可能已被其他程序占用，请更换快捷键。"
             added[name] = new
         for name, new in added.items():
             replace_binding(name, new, texts[name])
@@ -152,8 +153,9 @@ def main() -> int:
 
     try:
         mem = _ensure_single_instance()
-    except OSError as exc:
-        show_message(None, "无法检查应用是否已启动", str(exc))
+    except OSError:
+        logging.exception("无法检查应用是否已启动")
+        show_message(None, "程序启动失败", "无法确认程序是否已在运行，请稍后重试或重启电脑。")
         return 1
     if mem is None:
         print("[GridStruct-V2] 已有实例在运行，退出。")
@@ -164,8 +166,9 @@ def main() -> int:
     ScreenManager.instance()
     try:
         config = get_settings()
-    except OSError as exc:
-        show_message(None, "无法读取便携配置", f"{exc}\n请将应用放在有写入权限的目录。")
+    except OSError:
+        logging.exception("无法读取配置文件")
+        show_message(None, "无法读取配置文件", "请检查配置文件是否损坏，并将程序放在可写入的文件夹（如桌面）后重试。")
         return 1
     mode = apply_theme(app, config.value("theme", "system"))
     enable_menu_effects(app)
@@ -184,7 +187,7 @@ def main() -> int:
             selection.configure(False, fallback)
             config.setValue("selection/auto", False)
             config.sync()
-            show_message(None, "未启用划词圆标", problem)
+            show_message(None, "无法开启划词翻译图标", problem)
         QTimer.singleShot(0, selection.prepare)
 
     def _select_text(*, hotkey=False):
@@ -211,7 +214,7 @@ def main() -> int:
             app.quit()
 
     def _about():
-        show_message(None, "关于 GridStruct-V2", f"GridStruct-V2 {VERSION}\n本地截图、标注、贴图、文字识别与表格识别。\n便携配置保存在 user-data。")
+        show_message(None, "关于 GridStruct-V2", f"GridStruct-V2 {VERSION}\n本机离线截图、标注、贴图、文字与表格识别工具。\n设置与贴图记录保存在程序目录的 user-data 文件夹内。")
 
     callbacks = {
         "screenshot": flow.start,
@@ -244,7 +247,7 @@ def main() -> int:
     # 没有主窗口，第一次启动时用托盘气泡告诉用户程序在哪、怎么开始；只提示一次。
     if not config.value("hint/tray_intro_shown", False, type=bool):
         start = f"按 {screenshot_key} 截图" if screenshot_key else "单击托盘图标截图"
-        tray_icon.showMessage("GridStruct-V2 已在托盘运行", f"{start}，右键托盘图标打开识别、设置等功能。",
+        tray_icon.showMessage("GridStruct-V2 已在右下角托盘运行", f"{start}，右键点击托盘图标可打开识别文档、设置等功能。",
                               app_icon(mode), 8000)
         config.setValue("hint/tray_intro_shown", True)
 
@@ -333,7 +336,7 @@ def build_demo(mode: str) -> QMainWindow:
     gb = QGroupBox("分组示例")
     gl = QVBoxLayout(gb)
     lw = QListWidget()
-    lw.addItems(["截图 2026-10-10.png", "贴图分组 A", "OCR 历史"])
+    lw.addItems(["截图 2026-10-10.png", "贴图分组 A", "文字识别历史"])
     gl.addWidget(lw)
     layout.addWidget(gb)
 

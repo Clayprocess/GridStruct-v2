@@ -90,8 +90,8 @@ class OCRReviewPane(QWidget):
         row.setSpacing(T.SPACE_1)
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
-        self._pending.setToolTip("模型置信度较低，仅供参考；文字正确时无需修改")
-        self._next = self._button("下一处", "arrow-right", "下一处低置信度文字 (F8)")
+        self._pending.setToolTip("识别把握较低的文字，建议核对；无误可忽略")
+        self._next = self._button("下一处", "arrow-right", "跳到下一处待核对文字 (F8)")
         self._next.clicked.connect(self._text.next_pending)
         row.addWidget(self._pending)
         row.addWidget(self._next)
@@ -101,7 +101,7 @@ class OCRReviewPane(QWidget):
             self._layouts.addItem(label, mode)
             self._layouts.setItemData(self._layouts.count() - 1, tip, Qt.ToolTipRole)
         self._layouts.currentIndexChanged.connect(self._choose_layout)
-        self._no_spaces = self._button("去空格", "eraser", "仅复制时去掉普通和全角空格，不修改正文", _CopySpaceButton)
+        self._no_spaces = self._button("去空格", "eraser", "复制时自动去除空格，不影响当前正文", _CopySpaceButton)
         self._no_spaces.setCheckable(True)
         self._translate = self._button("翻译", "languages", "离线翻译选中文字，未选中时翻译全文")
         self._translate.clicked.connect(self._translate_text)
@@ -217,14 +217,14 @@ class OCRReviewPane(QWidget):
     @Slot()
     def _update_status(self):
         if not self._document.text():
-            message = "未检测到文字，可直接输入"
+            message = "未识别到文字，可直接输入"
         else:
-            message = "已修改，复制以这里为准" if self._document.draft is not None else "可直接修改文字"
+            message = "已修改，复制时将以此内容为准" if self._document.draft is not None else "可直接修改文字"
             if self._layer is not None:
                 self._status.setToolTip("点原图上的字，定位到这里")
         self._status.setText(self._page_prefix + message)
         count = len(self._text.pending_spans())
-        self._pending.setText(f"低置信度 {count} 处")
+        self._pending.setText(f"待核对 {count} 处")
         self._pending.setVisible(count > 0)
         self._next.setVisible(count > 0)
         self._sync_shortcuts()
@@ -239,8 +239,8 @@ class OCRReviewPane(QWidget):
         if path:
             try:
                 Path(path).write_text(self._document.text(), encoding="utf-8")
-            except OSError as exc:
-                show_message(self, "无法导出文字", str(exc))
+            except OSError:
+                show_message(self, "无法导出文字", "请检查文件夹权限或更换保存位置后重试。")
             else:
                 show_toast("已导出文字")
 

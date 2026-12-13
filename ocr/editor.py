@@ -106,7 +106,7 @@ class OCRTextEdit(QTextEdit):
         if mode == document.layout:
             return True
         if document.draft is not None and not ask_confirmation(
-                self.window(), "重新排版", "重新排版会按识别结果重新整理全文，你改过的文字会丢掉。",
+                self.window(), "重新排版", "切换排版将按原识别结果重新整理，已修改的文字不会保留。",
                 confirm_text="重新排版", destructive=True):
             return False
         from settings import get_settings

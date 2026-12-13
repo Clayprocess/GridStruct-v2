@@ -57,9 +57,9 @@ def arrange_results(results):
 
 
 # 排版（同 PixPin 的 OCR 布局：自动 / 多行 / 去换行）。
-LAYOUTS = (("paragraph", "段落", "同一段的几行合成一行，段与段之间换行"),
+LAYOUTS = (("paragraph", "智能分段", "同一段的几行合成一行，段与段之间换行"),
            ("lines", "原样换行", "保留图片里的每一处换行"),
-           ("single", "一行", "全部合成一行"))
+           ("single", "合并为一行", "全部合成一行"))
 
 
 def saved_layout(settings):

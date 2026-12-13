@@ -57,7 +57,7 @@ def main():
                     assert "复制反馈模板" in warning.call_args.args[2]
                 else:
                     assert not teams.isEnabled()
-                    assert "尚未配置" in dialog._item("feedbackRow").property("hint")
+                    assert "未配置 Teams 接收人" in dialog._item("feedbackRow").property("hint")
                     teams.click()
                     app.processEvents()
                     launch.assert_not_called()

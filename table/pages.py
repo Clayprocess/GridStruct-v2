@@ -17,9 +17,9 @@ PDF_DPI = 200
 IMAGE_PATTERNS = "*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp"
 OPEN_FILTER = f"文档 (*.pdf {IMAGE_PATTERNS});;PDF (*.pdf);;图片 ({IMAGE_PATTERNS})"
 _PDF_ERRORS = {
-    QPdfDocument.Error.IncorrectPassword: "PDF 有打开密码，暂不支持",
-    QPdfDocument.Error.UnsupportedSecurityScheme: "PDF 加密方式不支持",
-    QPdfDocument.Error.InvalidFileFormat: "不是有效的 PDF",
+    QPdfDocument.Error.IncorrectPassword: "该 PDF 已加密，暂不支持打开",
+    QPdfDocument.Error.UnsupportedSecurityScheme: "该 PDF 的加密方式暂不支持",
+    QPdfDocument.Error.InvalidFileFormat: "文件损坏或不是有效的 PDF",
     QPdfDocument.Error.FileNotFound: "文件不存在",
 }
 
@@ -60,7 +60,7 @@ class FilePage:
             reader.jumpToImage(self.index)
         image = reader.read()
         if image.isNull():
-            raise ValueError(reader.errorString())
+            raise ValueError("无法读取图片，请检查文件是否完整。") from ValueError(reader.errorString())
         image.setDevicePixelRatio(1)
         return image
 
@@ -86,7 +86,7 @@ def collect_pages(paths, owner):
             continue
         reader = QImageReader(path)
         if not reader.canRead():
-            problems.append(f"{name}：{reader.errorString()}")
+            problems.append(f"{name}：无法读取图片，请检查文件是否完整。")
             continue
         # 多页 TIFF 是扫描仪常见输出，每一帧当一页。
         count = max(1, reader.imageCount())

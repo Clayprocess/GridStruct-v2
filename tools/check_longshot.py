@@ -200,7 +200,7 @@ def check_flow():
         sample(flow, frame(1800), expire=True)
         assert flow._recovering and flow._running
         assert not flow._auto_timer.isActive()
-        assert "结果已保留" in flow._bar._status.text()
+        assert "已保留当前内容" in flow._bar._status.text()
         sample(flow, frame(1800), expire=True)
         assert flow._recovering and pixels(flow._stitcher.result) == saved
         assert flow._sample_timer.isActive(), "恢复必须能观察滚动条拖动，不能只等待滚轮事件"
@@ -308,7 +308,7 @@ def check_controls():
         buttons = flow._bar.findChildren(QPushButton)
         primary = [b for b in buttons if b.property("class") == "primary"]
         assert len(primary) == 1 and primary[0].isVisible() and primary[0].isEnabled()
-        assert primary[0].text() == ("开始" if state == "ready" else "停止并使用")
+        assert primary[0].text() == ("开始" if state == "ready" else "完成截图")
         cancel = next(b for b in buttons if b.text() == "取消")
         assert cancel.y() == primary[0].y() and cancel.x() < primary[0].x()
         control = flow._bar._toggle if state in ("running", "recovering") else flow._bar.mode

@@ -112,7 +112,7 @@ def save(content, path):
         return
     if suffix == "csv":
         if len(sheets) > 1:
-            raise ValueError(f"CSV 只能保存一张表，这次有 {len(sheets)} 张；请导出为 xlsx 或网页")
+            raise ValueError(f"CSV 仅支持单张表格（当前共 {len(sheets)} 张），请改用 Excel 工作簿（.xlsx）或网页导出。")
         content, encoding = to_csv(sheets[0][1]), "utf-8-sig"
     else:
         body = to_html(sheets[0][1]) if len(sheets) == 1 else "".join(
@@ -154,18 +154,9 @@ def _write_sheet(sheet, document, normal, pending):
             else:
                 sheet.write_string(row, column, cell.text, style)
             if cell.status == PENDING:
-                sheet.write_comment(row, column, f"GridStruct：{_confidence(cell)}，尚未人工确认",
-                                    {"author": "GridStruct", "visible": False})
-
-
-def _confidence(cell):
-    split = "文字和相邻格被识别成一整段，已沿表格线切开" if cell.split else ""
-    if split and not cell.low_confidence:
-        return split
-    weighted, minimum = cell.weighted_confidence, cell.minimum_confidence
-    if weighted is None:
-        return "模型置信度未知"
-    return (split + "；" if split else "") + f"模型置信度（加权平均）{weighted:.0%}，最低 {minimum:.0%}"
+                reason = "原文字跨越多列，已按表格线自动拆分" if cell.split else "该单元格识别把握较低"
+                sheet.write_comment(row, column, f"GridStruct-V2 提示：{reason}，请人工核对。",
+                                    {"author": "GridStruct-V2", "visible": False})
 
 
 def _spans(document, row, column):

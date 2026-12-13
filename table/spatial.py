@@ -810,9 +810,9 @@ class SpatialCanvas(QWidget):
             if key != "result":
                 menu.addAction(menu_icon("chevron-down"), "移到结果下方", lambda: self.commit(*self.move_card(key, "result", "below")))
         menu.addAction(menu_icon("undo-2"), "恢复默认布局", lambda: self.commit(list(self._keys), None, False))
-        menu.addAction(menu_icon("open-wb"), "返回识别结果", lambda: self.show_card("result"))
+        menu.addAction(menu_icon("open-wb"), "回到结果卡片", lambda: self.show_card("result"))
         if "source" in self.cards:
-            menu.addAction(menu_icon("scan"), "定位原图", lambda: self.show_card("source"))
+            menu.addAction(menu_icon("scan"), "回到原图卡片", lambda: self.show_card("source"))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.mapToGlobal(point))
 

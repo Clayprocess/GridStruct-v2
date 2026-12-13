@@ -13,7 +13,7 @@ Rectangle {
     property string version
     property string hotkeyError
     property var packageInfo: ({})
-    readonly property string trayHint: "请在托盘的「设置」中修改。"
+    readonly property string trayHint: "请从桌面右下角托盘图标打开「设置」修改。"
     readonly property var pages: [
         ["常规", "settings"], ["截图", "scan"], ["保存", "save"], ["文字识别", "scan-text"],
         ["快捷键", "keyboard"], ["离线翻译", "languages"], ["关于", "info"]
@@ -146,7 +146,7 @@ Rectangle {
         ToolTip.visible: hovered && width < implicitWidth
         ToolTip.text: text
         Component.onCompleted: {
-            // 多个修饰键加“未启用”可能超过整行，保留开头与状态，完整组合仍可悬停查看。
+            // 多个修饰键加“冲突未生效”可能超过整行，保留开头与状态，完整组合仍可悬停查看。
             contentItem.wrapMode = Text.NoWrap
             contentItem.elide = Text.ElideMiddle
         }
@@ -294,7 +294,7 @@ Rectangle {
                     GeminiRow {
                         title: "界面语言"
                         keywords: "跟随系统"
-                        hint: "目前仅支持简体中文，更改后重启生效。"
+                        hint: "当前仅提供简体中文，更改后重启生效。"
                         GeminiPillCombo {
                             objectName: "language"
                             Accessible.name: "界面语言"
@@ -305,16 +305,17 @@ Rectangle {
                     GeminiRow {
                         title: "开机后自动启动"
                         hint: !root.tray ? root.trayHint : root.windows
-                              ? "登录 Windows 后即可使用全局快捷键。" : "仅 Windows 支持开机自启。"
+                              ? "开机进入桌面后自动在托盘运行，随时可用快捷键。" : "仅 Windows 支持开机自启。"
                         Toggle { objectName: "autostart"; label: "开机后自动启动"; enabled: root.tray && root.windows }
                     }
                 }
                 Section {
                     category: 1
                     GeminiRow {
-                        title: "仅吸附窗口"
-                        hint: "自动框选整个窗口，忽略按钮和输入框等控件。"
-                        Toggle { objectName: "snapOnly"; label: "仅吸附窗口" }
+                        title: "截图时仅识别整个窗口"
+                        keywords: "仅吸附窗口"
+                        hint: "自动吸附窗口外框，不单独选中按钮、输入框等小元素。"
+                        Toggle { objectName: "snapOnly"; label: "截图时仅识别整个窗口" }
                     }
                     GeminiRow {
                         title: "显示十字辅助线"
@@ -322,12 +323,13 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "标注工具共用颜色"
-                        hint: "高亮笔保留自己的颜色。"
+                        keywords: "高亮 高亮笔 荧光笔"
+                        hint: "荧光笔保留独立颜色。"
                         Toggle { objectName: "sameColor"; label: "标注工具共用颜色" }
                     }
                     GeminiRow {
                         title: "退出截图前确认"
-                        hint: "有未保存的标注或文字修改时，按 Esc、关闭、退出托盘或改做长截图前先询问。"
+                        hint: "有未保存的修改时，退出截图或切换长截图前先确认。"
                         Toggle { objectName: "confirmExit"; label: "退出截图前确认" }
                     }
                 }
@@ -361,7 +363,7 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "图片格式"
-                        hint: "PNG 保留原图细节，JPG 文件更小，适合照片。"
+                        hint: "PNG 画质无损、适合文字与表格；JPG 体积更小、适合照片。"
                         GeminiPillCombo {
                             objectName: "format"
                             Accessible.name: "图片格式"
@@ -372,15 +374,15 @@ Rectangle {
                 }
                 Section {
                     category: 3
-                    keywords: "文字识别 OCR"
+                    keywords: "文字识别 OCR 文本识别"
                     GeminiRow {
                         title: "识别后直接复制文字"
-                        hint: "跳过复核窗口。识别在本机完成，不上传图片。"
+                        hint: "跳过识别工作台，直接复制结果。本机识别，不上传图片。"
                         Toggle { objectName: "ocrCopy"; label: "识别后直接复制文字" }
                     }
                     GeminiRow {
                         title: "贴图后自动识别文字"
-                        hint: "先显示贴图，再在后台识别。完成后可滑选或双击复制文字。"
+                        hint: "贴图后在后台识别，可划选或双击复制图中文字。"
                         Toggle { objectName: "ocrPin"; label: "贴图后自动识别文字" }
                     }
                 }
@@ -392,7 +394,7 @@ Rectangle {
                         target.forceActiveFocus(Qt.TabFocusReason)
                     }
                     enabled: root.tray
-                    keywords: "全局快捷键 热键"
+                    keywords: "全局快捷键 全局热键"
                     GeminiRow {
                         title: "截图"
                         Hotkey {
@@ -426,7 +428,7 @@ Rectangle {
                     GeminiRow {
                         title: "全局快捷键"
                         keywords: "恢复默认"
-                        hint: !root.tray ? root.trayHint : "点击快捷键后按下新组合，保存后生效。组合被占用时保留原快捷键。识别文档默认不设快捷键，可从托盘打开。"
+                        hint: !root.tray ? root.trayHint : "点击按键框后按下新快捷键。保存后生效，冲突时保留原设置。"
                         stacked: true
                         GeminiPillButton { objectName: "reset"; text: "恢复默认" }
                     }
@@ -440,26 +442,26 @@ Rectangle {
                 Section {
                     category: 5
                     readonly property string unavailable: !root.tray ? root.trayHint
-                        : !root.windows ? "仅 Windows 支持桌面划词翻译。" : ""
+                        : !root.windows ? "仅 Windows 支持划词翻译。" : ""
                     id: selectionSection
                     objectName: "selectionSection"
                     GeminiRow {
-                        title: "划词后显示翻译圆标"
-                        keywords: "自动悬浮 双击 拖选"
-                        hint: selectionSection.unavailable || "拖选或双击选词后，点击圆标翻译。自动划词只通过 Windows UIA 读取选区，不访问剪贴板。"
+                        title: "选中文字后显示翻译图标"
+                        keywords: "自动悬浮 双击 拖选 划词后显示翻译圆标 自动划词"
+                        hint: selectionSection.unavailable || "点击图标翻译选中文字，不改动剪贴板。"
                         Toggle {
                             objectName: "selectionAuto"
-                            label: "划词后显示翻译圆标"
+                            label: "选中文字后显示翻译图标"
                             enabled: root.tray && root.windows
                         }
                     }
                     GeminiRow {
-                        title: "允许剪贴板兼容取词"
-                        keywords: "划词翻译 Ctrl+C 微信 复制 兜底"
-                        hint: selectionSection.unavailable || "默认关闭，仅按热键且常规读取为空时使用；极少数锁定剪贴板或延迟写入的应用可能影响恢复。模拟 Ctrl+C 复制的文字可能留在系统剪贴板历史中。"
+                        title: "兼容更多应用的取词模式"
+                        keywords: "划词翻译 Ctrl+C 微信 复制 剪贴板兼容取词"
+                        hint: selectionSection.unavailable || "默认关闭。按快捷键无法直接取词时，临时复制并尝试还原剪贴板。内容可能留在剪贴板历史中。"
                         Toggle {
                             objectName: "selectionClipboard"
-                            label: "允许剪贴板兼容取词"
+                            label: "兼容更多应用的取词模式"
                             enabled: root.tray && root.windows
                         }
                     }
@@ -469,9 +471,9 @@ Rectangle {
                     category: 5
                     GeminiRow {
                         id: offline
-                        title: "中英互译扩展包 · " + (root.packageInfo.status || "")
-                        hint: "Hy-MT3 1.8B v2，约 1 GB，使用本机 CPU。仅点击下载时连接 GitHub。"
-                        keywords: "下载 继续下载 取消 清除 ZIP 导入 安装"
+                        title: "离线翻译包（中英互译） · " + (root.packageInfo.status || "")
+                        hint: "约 1 GB，本机离线运行。仅点击下载时连接 GitHub。"
+                        keywords: "扩展包 离线包 中英互译扩展包 下载 继续下载 取消 清除 ZIP 导入 安装"
                         stacked: true
                         Column {
                             width: offline.available
@@ -482,12 +484,12 @@ Rectangle {
                                 GeminiPillButton {
                                     objectName: "download"
                                     glyph: root.packageInfo.downloading ? "stop" : "download"
-                                    text: root.packageInfo.download || "下载扩展包"
+                                    text: root.packageInfo.download || "下载翻译包"
                                     enabled: !!root.packageInfo.canDownload
                                 }
                                 GeminiPillButton {
                                     objectName: "importZip"
-                                    text: "从 ZIP 导入"
+                                    text: "导入本地 ZIP"
                                     enabled: !root.packageInfo.busy
                                 }
                             }
@@ -500,21 +502,22 @@ Rectangle {
                         }
                     }
                     GeminiRow {
-                        title: "启动后延迟预热离线翻译"
-                        hint: root.tray ? "默认关闭。下次托盘启动后加载模型，识别忙时跳过，空闲 5 分钟后释放。" : root.trayHint
-                        Toggle { objectName: "warmup"; label: "启动后延迟预热"; enabled: root.tray }
+                        title: "启动后自动准备离线翻译"
+                        keywords: "启动后延迟预热离线翻译"
+                        hint: root.tray ? "默认关闭。提前加载可加快首次翻译，空闲 5 分钟后释放内存。" : root.trayHint
+                        Toggle { objectName: "warmup"; label: "启动后自动准备离线翻译"; enabled: root.tray }
                     }
                     GeminiRow {
-                        title: "管理扩展包"
-                        hint: "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。"
-                        keywords: "卸载"
+                        title: "管理离线翻译包"
+                        hint: "操作立即生效，取消设置无法撤销。释放内存会中断翻译。"
+                        keywords: "卸载 扩展包 离线包"
                         stacked: true
-                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
-                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
+                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "释放翻译内存"; enabled: !root.packageInfo.busy }
+                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载翻译包"; enabled: !!root.packageInfo.canUninstall }
                     }
                     GeminiRow {
                         title: "存储与许可"
-                        hint: "存放在 user-data/translation/。\n许可见包内 LICENSE-MODEL.txt 和 LICENSE-RUNTIME.txt。"
+                        hint: "保存在应用数据目录的 translation 文件夹，内附许可。"
                     }
                 }
                 Section {
@@ -526,7 +529,7 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "帮助"
-                        hint: "截图、贴图与中英文 OCR 均在本机处理。"
+                        hint: "截图、贴图、文字与表格识别均在本机离线处理，不上传数据。"
                         keywords: "使用说明"
                         GeminiPillButton { objectName: "help"; text: "使用说明" }
                     }
@@ -534,7 +537,7 @@ Rectangle {
                         objectName: "feedbackRow"
                         title: "反馈问题"
                         keywords: "复制反馈模板 打开 Teams"
-                        hint: root.feedback ? "在公司 Teams 中编辑并发送。无法登录时，可复制模板另行反馈。" : "尚未配置有效的 Teams 收件人，可复制模板后交给维护者。"
+                        hint: root.feedback ? "在公司 Teams 中编辑并发送。无法登录时，可复制模板另行反馈。" : "未配置 Teams 接收人，可复制模板后发送给工具维护人。"
                         stacked: true
                         GeminiPillButton { objectName: "teams"; text: "打开 Teams"; enabled: root.feedback }
                         GeminiPillButton { objectName: "copy"; text: "复制反馈模板" }
@@ -571,7 +574,7 @@ Rectangle {
         GeminiText {
             objectName: "empty"
             anchors.centerIn: parent
-            text: "没有匹配的设置"
+            text: "未找到相关设置"
             visible: !!root.query && !cards.visibleChildren.length
             color: g.note
         }

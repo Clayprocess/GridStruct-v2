@@ -659,7 +659,7 @@ def check_keys(config):
         click(dialog._view, edit)
         QTest.keyClick(dialog._view, Qt.Key_1, Qt.ControlModifier | Qt.KeypadModifier)
         dialog._save()
-        assert "同一个组合" in dialog._root.property("hotkeyError")
+        assert "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
         dialog._item("reset").click()
         assert dialog._hotkey_texts() == HOTKEY_DEFAULTS
@@ -683,16 +683,18 @@ def check_conflict(app, config):
     config.clear()
     config.setValue("theme", "light")
     manager = GlobalHotkey(app)
-    with patch("tray.hotkey._user32") as user, patch("tray.hotkey.show_message"), \
+    with patch("tray.hotkey._user32") as user, patch("tray.hotkey.show_message") as conflict, \
             patch("settings.dialog.get_settings", return_value=config), \
             patch("settings.dialog._write_autostart"), patch("settings.dialog.show_message") as warning:
         user.RegisterHotKey.side_effect = lambda h, i, m, key: key not in (ord("Q"), ord("W"))
         with patch.object(ctypes, "get_last_error", return_value=1409, create=True):
             apply, _ = _bind_hotkeys(manager, dict.fromkeys(HOTKEY_DEFAULTS), config, Mock())
         assert user.RegisterHotKey.call_args.args[2:] == (MOD_ALT | MOD_NOREPEAT, ord("Q"))
+        detail = conflict.call_args.args[2]
+        assert "Alt+Q" in detail and "设置 → 快捷键" in detail and "托盘菜单" in detail and "热键" not in detail
         calls = user.RegisterHotKey.call_count
         dialog = SettingsDialog(apply_hotkeys=apply)
-        assert "未启用" in dialog._hotkeys["selection"].property("text")
+        assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
         dialog._save()
         assert dialog.result() and config.value("theme") == "dark"
@@ -810,7 +812,7 @@ def check_card(app, config):
 
         assert app.clipboard().text() == "原有剪贴板内容"
         assert stream.calls[0][:3] == ("Invoice 100", "en", "zh")
-        assert "选区过长，仅翻译部分内容" in item("footer").property("text")
+        assert "仅翻译部分内容（限 3000 字）" in item("footer").property("text")
         ctrl.trigger()
         QTest.qWait(30)
         assert card.isVisible() and len(stream.calls) == 1 and not stream.calls[0][3].is_set()
@@ -824,7 +826,7 @@ def check_card(app, config):
         assert output.property("selectedText") == "译"
         click(card, item("stop"))
         wait(app, lambda: not session.active, "未取消")
-        assert "未完成" in root.property("status")
+        assert root.property("status") == "已停止翻译"
         copy("译文")
         stream.finish.set()
         stream.result = "请在本月结束前核对发票编号 102，并将签字后的确认函发送给财务部门。"
@@ -834,6 +836,7 @@ def check_card(app, config):
             wait(app, lambda: not card.task, "翻译未完成")
             assert "编号" in root.property("status")
             QTest.qWait(80)
+            assert not item("footer").property("truncated"), item("footer").property("text")
             assert card.grabFramebuffer().save(str(OUTPUT / f"{mode}.png"))
             copy(stream.result)
         stream.result = "host-error"
@@ -917,7 +920,7 @@ def main():
                 check_card(app, config)
         finally:
             TranslationTask.session().shutdown()
-    print("PASS 手势与非激活圆标、剪贴板保护与恢复、限长、密码拦截、挂起回收、热键、分段、断流复制、跨屏与截图")
+    print("PASS 手势与非激活翻译图标、剪贴板保护与恢复、限长、密码拦截、挂起回收、快捷键、分段、断流复制、跨屏与截图")
 
 
 if __name__ == "__main__":

@@ -28,11 +28,11 @@ def confirm_discard_all():
 
 
 def _confirm_exit(parent, lost, question, confirm_text):
-    """有未保存的标注或改过的识别文字时确认；勾选“不再提醒”后直接通过，可在设置里恢复。"""
+    """有未保存的标注或已修改的识别文字时确认；勾选“不再提醒”后直接通过，可在设置里恢复。"""
     settings = get_settings()
     if not settings.value("capture/confirm_exit", False, type=bool):
         return True
-    dialog = MessageDialog(parent, question, f"确认{question}？{lost}将丢失。",
+    dialog = MessageDialog(parent, question, f"确认{question}？{lost}将不会保留。",
                            confirm_text=confirm_text, cancel_text="取消", checkbox_text="不再提醒", destructive=True)
     accepted = dialog.exec() == QDialog.Accepted
     if accepted and dialog.checkbox.isChecked():
@@ -173,15 +173,15 @@ class AnnotationWindow(QWidget):
             # 改过的文字是用户自己核对出来的，标注后仍留着可复制；识别结果只对应标注前的截图，
             # 不再定位，贴图、表格识别也不会复用它（它们按图像版本核对）。
             self._remove_text_layer()
-            self._show_ocr_status("截图已有标注，全文不再对照截图定位，仍可修改、复制", True)
+            self._show_ocr_status("截图已修改，文字与原图不再联动，仍可直接编辑和复制。", True)
         elif self._ocr.running or self._ocr.document is not None:
-            self._ocr.invalidate("图像内容已变化，原识别结果已失效；请重新识别。")
+            self._ocr.invalidate("截图内容已更改，请重新识别文字。")
 
     def _show_text_layer(self, results):
         TranslationPreview.dismiss(self)
         # 拖动/文字编辑尚未写入撤销栈时，像素也可能已经改变。
         if isinstance(results, OCRDocument) and not results.matches(self._render()):
-            self._ocr.invalidate("图像内容已变化，本次识别结果已失效；请重新识别。")
+            self._ocr.invalidate("截图内容已更改，请重新识别文字。")
             return
         self._remove_text_layer()
         if results:
@@ -238,7 +238,7 @@ class AnnotationWindow(QWidget):
             if self._toolbar.expand_ocr():
                 return
             if self._ocr_edited() and not ask_confirmation(
-                    self, "重新识别", "重新识别会替换当前结果，改过的文字将丢失。",
+                    self, "重新识别", "重新识别将替换当前结果，已修改的文字不会保留。",
                     confirm_text="重新识别", destructive=True):
                 return
             TranslationPreview.dismiss(self)
@@ -273,7 +273,7 @@ class AnnotationWindow(QWidget):
             pixmap = self._render()
             document = self._ocr.document
             if document is not None and not document.matches(pixmap):
-                self._ocr.invalidate("图像内容已变化，贴图需要重新识别。")
+                self._ocr.invalidate("截图已修改，贴图后需重新识别文字。")
                 document = None
             show_pin(pixmap, self._capture_position, document=document)
             self.close()
@@ -298,13 +298,13 @@ class AnnotationWindow(QWidget):
 
     def confirm_discard(self, question="退出截图", confirm_text="丢弃并退出"):
         """用户主动丢弃这张截图（Esc、工具条关闭/取消、托盘退出、改做长截图）先经过这里：
-        有未复制/保存的标注或改过的识别文字时确认，没有就直接通过。
+        有未复制/保存的标注或已修改的识别文字时确认，没有就直接通过。
         复制、贴图、转表格等已把内容交出去的出口直接 close()，不经过这里。"""
         self._canvas.finish_editing()
         annotated, edited = not self._canvas._undo.isClean(), self._ocr_edited()
         if not (annotated or edited):
             return True
-        lost = "、".join(text for text, show in (("改过的识别文字", edited), ("未复制或保存的标注", annotated)) if show)
+        lost = "、".join(text for text, show in (("已修改的识别文字", edited), ("未保存的标注", annotated)) if show)
         return _confirm_exit(self, lost, question, confirm_text)
 
     def eventFilter(self, obj, event):

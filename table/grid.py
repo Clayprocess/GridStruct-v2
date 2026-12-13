@@ -68,11 +68,11 @@ MULTICOLUMN_TEXT_EVIDENCE = 0.50
 STRUCTURE = "structure"
 TEXT_ROWS = "text_rows"
 MANUAL = "manual"
-STRATEGY_LABELS = {STRUCTURE: "按表格结构", TEXT_ROWS: "按文字行", MANUAL: "仅外框"}
+STRATEGY_LABELS = {STRUCTURE: "自动网格", TEXT_ROWS: "按文字行", MANUAL: "仅留外框"}
 MESSAGES = {
-    STRUCTURE: "已按表格结构生成网格，并吸附到原图线条",
-    TEXT_ROWS: "未检测到稳定分栏，已按文字行生成网格",
-    MANUAL: "自动分析可信度较低，已保留外框，请手动划线",
+    STRUCTURE: "已按原图表格线自动生成网格",
+    TEXT_ROWS: "未检测到明显列线，已按文字行划分",
+    MANUAL: "表格线不明显，已保留外框，可手动添加行列线",
 }
 
 

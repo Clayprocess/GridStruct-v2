@@ -248,8 +248,9 @@ class ServiceTest(unittest.TestCase):
         for chunks in (["译<", "th", "ink>内部"], ["译", "</THI", "NK>"]):
             seen = []
             with patch.object(self.service._server, "stream", return_value=chunks):
-                with self.assertRaisesRegex(tr.TranslationError, "思考块"):
+                with self.assertRaisesRegex(tr.TranslationError, "翻译结果异常") as failure:
                     self.translate(on_delta=seen.append)
+                self.assertIn("思考块", str(failure.exception.__cause__))
             self.assertEqual("".join(seen), "译")
         with patch.object(self.service._server, "stream", return_value=["x <", " y"]):
             seen = []
@@ -259,8 +260,9 @@ class ServiceTest(unittest.TestCase):
     def test_identity_and_revalidation(self):
         self.translate()
         self.service._server.alias = "wrong-instance"
-        with self.assertRaisesRegex(tr.TranslationError, "身份"):
+        with self.assertRaisesRegex(tr.TranslationError, "连接中断") as failure:
             self.translate()
+        self.assertIn("身份", str(failure.exception.__cause__))
         self.service.release()
         model = self.data / "translation" / tr.PACKAGE_ID / "model.gguf"
         model.write_bytes(b"x" * model.stat().st_size)
@@ -335,8 +337,9 @@ class ServiceTest(unittest.TestCase):
         self.translate()
         self.service.first_timeout = 0.4
         start = time.monotonic()
-        with self.assertRaisesRegex(tr.TranslationError, "首字超时"):
+        with self.assertRaisesRegex(tr.TranslationError, "响应超时") as failure:
             self.translate("prefill")
+        self.assertIn("首字超时", str(failure.exception.__cause__))
         self.assertTrue((self.data / "prefill").exists())
         self.assertLess(time.monotonic() - start, 3)
         self.assertIsNone(self.service._server)
@@ -467,8 +470,9 @@ class ServiceTest(unittest.TestCase):
         from translation import host
         pipe = Mock()
         pipe.recv_bytes.side_effect = BufferTooShort
-        with self.assertRaisesRegex(tr.TranslationError, "消息过长"):
+        with self.assertRaisesRegex(tr.TranslationError, "连接中断") as failure:
             host._receive(pipe)
+        self.assertIsInstance(failure.exception.__cause__, BufferTooShort)
         pipe.recv_bytes.assert_called_once_with(256 * 1024)
 
     def test_cancel_after_launch(self):
@@ -665,7 +669,7 @@ class ServiceTest(unittest.TestCase):
                 checked = tr.check_result(source, translated)
                 self.assertIsInstance(checked, tr.TranslationResult)
                 self.assertEqual(checked.text, result)
-                self.assertIn("可对照原文", checked.warning)
+                self.assertIn("建议核对", checked.warning)
         self.assertEqual(tr.check_result("hello", "你好"), tr.TranslationResult("你好"))
         for currency in "￥$€£¥":
             self.assertTrue(tr.integrity_warning(currency + " 100", "100"))

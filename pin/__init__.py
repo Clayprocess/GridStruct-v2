@@ -1,6 +1,7 @@
 # pin 模块公开接口；会话仅记录未关闭贴图，关闭的贴图连同图片一并清理，不做历史记录。
 
 import json
+import logging
 import math
 import re
 import shutil
@@ -97,7 +98,7 @@ def _replace_pin(window, pixmap):
 def show_pin(pixmap, pos=None, document=None):
     """创建图片贴图；同图 OCR 文档随贴图共享，保持人工校正。"""
     if pixmap.isNull():
-        show_message(None, "贴图", "无法创建空图片贴图")
+        show_message(None, "贴图", "当前图片为空，无法创建贴图。")
         return None
     window = _register(PinWindow(pixmap, document=document), pos)
     if document is None:
@@ -108,7 +109,7 @@ def show_pin(pixmap, pos=None, document=None):
 def show_text_pin(text: str, pos=None):
     """创建可滑选、双击编辑的文字贴图。"""
     if not text:
-        show_message(None, "贴图", "没有可贴出的文字")
+        show_message(None, "贴图", "文字内容为空，无法创建贴图。")
         return None
     if len(text) > 10000:
         dialog = _ConfirmDialog("文字贴图", f"文字较长（{len(text)} 字），确认创建文字贴图？")
@@ -125,7 +126,7 @@ def show_pin_from_clipboard():
         return show_pin(clipboard.pixmap())
     if mime is not None and mime.hasText() and clipboard.text():
         return show_text_pin(clipboard.text())
-    show_message(None, "贴图", "剪贴板没有图片或文字")
+    show_message(None, "贴图", "剪贴板中没有可贴出的图片或文字。")
     return None
 
 
@@ -177,7 +178,8 @@ def save_pins() -> bool:
         message = str(error)
         if message != _save_error:
             _save_error = message
-            show_message(None, "贴图自动保存失败", message)
+            logging.exception("贴图自动保存失败")
+            show_message(None, "贴图自动保存失败", "请检查程序文件夹的写入权限和磁盘剩余空间。")
         return False
     _save_error = None
     return True
@@ -269,22 +271,23 @@ def _read_session(directory, path):
 
 def _offer_continue(path, problems):
     """有记录没恢复时先备份原会话，再让用户决定是否以当前结果继续自动保存。"""
-    shown = problems[:8] + ([f"……另有 {len(problems) - 8} 条"] if len(problems) > 8 else [])
-    details = "\n".join(shown)
+    logging.warning("贴图恢复异常：%s", "；".join(problems))
+    details = f"贴图记录有 {len(problems)} 处未能恢复，图片或识别文字可能缺失。"
     stamp = QDateTime.currentDateTime().toString("yyyyMMdd-HHmmss")
     backup = path.with_name(f"session-backup-{stamp}.json")
     try:
         shutil.copy2(path, backup)
-    except OSError as error:
+    except OSError:
+        logging.exception("无法备份贴图记录")
         show_message(None, "部分贴图未恢复",
-                     f"{details}\n\n无法备份原会话（{error}），自动保存已暂停以保护原数据。"
+                     f"{details}\n\n无法备份原记录，已暂停自动保存以保护原数据。"
                      f"\n请修复或移走该文件后重启：\n{path}")
         return False
     return ask_confirmation(
         None, "部分贴图未恢复",
-        f"{details}\n\n其余贴图已恢复，原会话已完整备份到：\n{backup}"
-        "\n\n继续：自动保存只记录已恢复的贴图，未恢复的内容留在备份里。"
-        "\n暂停：原会话保持不变，可修复后重启再试。",
+        f"{details}\n\n原记录已完整备份至：\n{backup}"
+        "\n\n选择「保留备份并继续」，后续仅保存已恢复的贴图。"
+        "\n选择「暂停自动保存」，原记录保持不变。",
         confirm_text="保留备份并继续", cancel_text="暂停自动保存")
 
 
@@ -293,9 +296,10 @@ def restore_pins() -> bool:
     global _restoring, _restore_failed
     try:
         directory = data_directory() / "pins"
-    except OSError as error:
+    except OSError:
         _restore_failed = True
-        show_message(None, "贴图恢复失败", f"{error}\n自动保存暂停。请检查应用目录的写入权限后重启。")
+        logging.exception("无法访问贴图记录")
+        show_message(None, "贴图恢复失败", "已暂停自动保存。请检查程序文件夹的写入权限后重启。")
         return False
     path = directory / "session.json"
     if not path.exists():
@@ -314,7 +318,7 @@ def restore_pins() -> bool:
         window.restore_state(state)
         _register(window)
         if state["kind"] == "image" and "ocr" in state and document is None:
-            window._show_ocr_status("OCR 数据未恢复，原校正保留在会话备份中", False)
+            window._show_ocr_status("此贴图的识别文字未能恢复，可右键重新识别。", False)
     _restoring = False
     if problems:
         # 选择暂停时不能自动保存：否则会用缺记录、缺校正的当前状态覆盖原会话。

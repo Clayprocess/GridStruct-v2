@@ -25,7 +25,7 @@ _TEXT_PADDING = 12
 _TEXT_MIN_WIDTH = 160
 _TEXT_MAX_WIDTH = 480
 _TEXT_MAX_HEIGHT = 360
-_RESTORE_MOUSE = "右键托盘 → 恢复所有贴图鼠标操作"
+_RESTORE_MOUSE = "右键点击托盘图标 → 取消所有贴图鼠标穿透"
 
 
 def _theme():
@@ -348,7 +348,7 @@ class _PinBase(QWidget):
             event.ignore()
             return
         if not self._allow_close:
-            dialog = _ConfirmDialog("关闭贴图", "关闭后，下次启动不会恢复这张贴图。", self,
+            dialog = _ConfirmDialog("关闭贴图", "关闭后将不再保留这张贴图，下次启动不会恢复。", self,
                                     confirm_text="关闭贴图", destructive=True)
             accepted = dialog.exec()
             dialog.deleteLater()
@@ -386,7 +386,7 @@ class _PinBase(QWidget):
             if self._content.textCursor().hasSelection():
                 menu.addAction(menu_icon("copy"), "复制选中文字", self._content.copy)
             if editing:
-                menu.addAction(menu_icon("check"), "结束编辑（保留内容）", "Esc", lambda: self._content.setReadOnly(True))
+                menu.addAction(menu_icon("check"), "完成编辑", "Esc", lambda: self._content.setReadOnly(True))
             else:
                 menu.addAction(menu_icon("pencil"), "编辑文字", self._edit_text)
         else:
@@ -399,10 +399,10 @@ class _PinBase(QWidget):
                 menu.addAction(menu_icon("x"), "取消识别", self._ocr_controller.cancel)
             else:
                 menu.addAction(menu_icon("open-wb" if self._document else "scan-text"),
-                               "打开识别工作台" if self._document else "文本识别",
+                               "打开识别工作台" if self._document else "文字识别",
                                self._recognize)
             if self._document:
-                menu.addAction(menu_icon("scan-text"), "重新识别（替换已改的文字）", self._rerun_ocr)
+                menu.addAction(menu_icon("scan-text"), "重新识别文字", self._rerun_ocr)
             menu.addAction(menu_icon("table"), "表格识别", self._recognize_table)
         menu.addSeparator()
         top = menu.addAction(menu_icon("pin"), "窗口置顶")
@@ -415,11 +415,11 @@ class _PinBase(QWidget):
         lock.setCheckable(True)
         lock.setChecked(self._locked)
         lock.triggered.connect(self.set_locked)
-        through = menu.addAction(menu_icon("mouse"), f"鼠标穿透（{_RESTORE_MOUSE}）")
+        through = menu.addAction(menu_icon("mouse"), "鼠标穿透")
         through.setCheckable(True)
         through.setChecked(self._click_through)
         through.triggered.connect(self.set_click_through)
-        opacity = menu.addMenu(menu_icon("opacity"), "调整透明度")
+        opacity = menu.addMenu(menu_icon("opacity"), "不透明度")
         opacity.addAction(menu_icon("plus"), "增加 10%", lambda: self.set_opacity(self._opacity + 0.1))
         opacity.addAction(menu_icon("minus"), "减少 10%", lambda: self.set_opacity(self._opacity - 0.1))
         opacity.addSeparator()
@@ -561,7 +561,8 @@ class _PinImageView(QGraphicsView):
 
 class PinWindow(_PinBase):
     kind = "image"
-    _HINT = "拖动移动；滚轮缩放，Ctrl+滚轮调透明度；中键复原；1 顺时针、2 逆时针旋转；Space 标注；可滑选识别文字，双击文字复制整行，未锁定时双击空白处直接关闭（无识别文字时整图有效），Esc 确认关闭"
+    _HINT = ("拖动移动 · 滚轮缩放 · Ctrl+滚轮调不透明度 · 中键复原\n"
+             "1 顺时针、2 逆时针旋转 · Space 标注 · 双击空白关闭 · 右键更多操作")
     annotateRequested = Signal(object)
 
     def __init__(self, pixmap: QPixmap, document=None):
@@ -628,7 +629,7 @@ class PinWindow(_PinBase):
             if self.image().save(path):
                 self._show_hud("已保存")
             else:
-                show_message(self, "保存失败", f"无法写入图片：{path}")
+                show_message(self, "保存失败", f"无法保存图片，请检查文件夹权限或更换保存位置：\n{path}")
 
     def _ensure_ocr_controller(self):
         from ocr import OCRController
@@ -672,7 +673,7 @@ class PinWindow(_PinBase):
             open_table(self.image(), None)
 
     def _rerun_ocr(self):
-        dialog = _ConfirmDialog("重新识别", "重新识别会替换当前结果，改过的文字将丢失。", self,
+        dialog = _ConfirmDialog("重新识别", "重新识别将替换当前结果，已修改的文字不会保留。", self,
                                 confirm_text="重新识别", destructive=True)
         accepted = dialog.exec()
         dialog.deleteLater()
@@ -682,7 +683,7 @@ class PinWindow(_PinBase):
     def _show_ocr_status(self, message, has_results):
         if self._closing or self._closed:
             return
-        self._ocr_status = message + ("\n原图滑选后 Ctrl+C 仅复制选区，右键打开识别工作台" if has_results else "")
+        self._ocr_status = message + ("\n可在原图上划选复制，右键打开识别工作台" if has_results else "")
         # 提示淡出后，最近一次 OCR 状态仍可悬停查看。
         self._content.setToolTip(f"{self._ocr_status}\n{self._HINT}")
         # OCR 进行中提示常驻，结束后按较长时长淡出，方便读完结果说明。
@@ -775,7 +776,7 @@ class PinTextWindow(_PinBase):
         self._content.setAcceptRichText(False)
         self._content.setPlainText(text)
         self._content.setReadOnly(True)
-        self._content.setToolTip("滑选文字，拖动边缘移动。右键编辑文字，Esc 结束编辑（保留内容）")
+        self._content.setToolTip("划选复制文字 · 拖动边缘移动 · 右键编辑（按 Esc 完成）")
         self._content.textChanged.connect(self.stateChanged.emit)
         # 编辑时贴图随内容伸缩，左上角不动。
         self._content.textChanged.connect(self._resize_content)
@@ -808,8 +809,8 @@ class PinTextWindow(_PinBase):
                 path += ".txt"
             try:
                 Path(path).write_text(self._content.toPlainText(), encoding="utf-8")
-            except OSError as error:
-                show_message(self, "保存失败", str(error))
+            except OSError:
+                show_message(self, "保存失败", "无法保存文字，请检查文件夹权限或更换保存位置。")
             else:
                 self._show_hud("已保存")
 

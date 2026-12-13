@@ -143,13 +143,13 @@ def check_card(app):
     window, document = open_window(app, sample())
     panel = window._toolbar
     editor = panel.ocr_editor
-    # 识别出文字：卡片展开成全文，排版默认“段落”，低置信度 1 处，可点截图定位。
+    # 识别出文字：卡片展开成全文，排版默认“段落”，待核对 1 处，可点截图定位。
     assert panel.ocr_document is document and editor.isVisible()
     assert editor.toPlainText() == document.text() and panel._ocr_layout.currentData() == "paragraph"
     assert panel._ocr_status.text() == "已识别 3 处文字", panel._ocr_status.text()
-    assert panel._ocr_pending.text() == "低置信度 1 处" and panel._ocr_pending.isVisible()
+    assert panel._ocr_pending.text() == "待核对 1 处" and panel._ocr_pending.isVisible()
     assert "定位" in panel._ocr_hint.text()
-    assert "Ctrl+C 仅复制选区" in panel._ocr_hint.text()
+    assert "Ctrl+C 仅复制选中部分" in panel._ocr_hint.text()
     assert [b.text() for b in panel._ocr_feedback.findChildren(QPushButton)] == [
         "复制全文", "工作台"]
     assert "结束截图" in panel._copy_full.toolTip() and "结束截图" in panel._open_workbench.toolTip()
@@ -207,7 +207,7 @@ def check_card(app):
     # 改过字时 Esc 要确认，提示里说清楚丢的是文字；取消就留在截图里。
     with patch("annotate.window._confirm_exit", return_value=False) as confirm:
         QTest.keyClick(editor, Qt.Key_Escape)
-        assert confirm.called and "改过的识别文字" in confirm.call_args.args[1] and window.isVisible()
+        assert confirm.called and "已修改的识别文字" in confirm.call_args.args[1] and window.isVisible()
 
     # 重新识别会丢掉改过的字，先确认。
     with patch("annotate.window.ask_confirmation", return_value=False) as asked, \
@@ -223,7 +223,7 @@ def check_card(app):
     assert "定位" not in panel._ocr_hint.text() and panel._ocr_status.text().startswith("已切换到标注")
     window._image_changed()
     assert window._ocr.document is document and panel.ocr_document is document
-    assert "不再对照截图定位" in panel._ocr_status.text()
+    assert "文字与原图不再联动" in panel._ocr_status.text()
 
     # 复制改过的全文并结束截图，不发图片输出。
     finished = []
@@ -237,7 +237,7 @@ def check_card(app):
     window.select_tool("rect")
     window._image_changed()
     assert window._ocr.document is None and window._toolbar.ocr_document is None
-    assert not window._toolbar.ocr_editor.isVisible() and "已失效" in window._toolbar._ocr_status.text()
+    assert not window._toolbar.ocr_editor.isVisible() and "请重新识别文字" in window._toolbar._ocr_status.text()
     window.close()
     flush(app)
 
@@ -255,7 +255,7 @@ def check_short(app):
             assert image.pixelColor(image.width() // 2, y) == QColor(T.IMAGE_EDGE_COLOR)
         for y in (1, image.height() - 2):
             assert image.pixelColor(image.width() // 2, y) == pixmap.toImage().pixelColor(0, 0)
-        window._ocr.invalidate("图像内容已变化，原识别结果已失效；请重新识别。")
+        window._ocr.invalidate("截图内容已更改，请重新识别文字。")
         flush(app)
     window.close()
     flush(app)

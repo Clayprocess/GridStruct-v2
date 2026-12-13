@@ -1,4 +1,4 @@
-# Windows 全局热键：ctypes 直调 user32.RegisterHotKey，无第三方依赖。
+# Windows 全局快捷键：ctypes 直调 user32.RegisterHotKey，无第三方依赖。
 # 实现方式：RegisterHotKey(hwnd=NULL) + QAbstractNativeEventFilter。
 # hwnd 为 NULL 时 WM_HOTKEY 投递到调用线程（即 GUI 线程）的消息队列，
 # Qt 的 Windows 事件分发器会把线程消息送进 nativeEventFilter。
@@ -33,9 +33,9 @@ MOD_NOREPEAT = 0x4000
 
 WM_HOTKEY = 0x0312
 
-# 默认热键，存于设置 hotkey/<名称>，格式为 QKeySequence 的 PortableText。
-# 默认为空的是可选热键：不设就不注册，只走托盘。
-# 长截图只从截图工具条进入（实测决定），不占全局热键。
+# 默认快捷键，存于设置 hotkey/<名称>，格式为 QKeySequence 的 PortableText。
+# 默认为空的是可选快捷键：不设就不注册，只走托盘。
+# 长截图只从截图工具条进入（实测决定），不占全局快捷键。
 HOTKEY_DEFAULTS = {"screenshot": "Ctrl+1", "document": "", "selection": "Alt+Q"}
 
 _QT_MODIFIERS = (
@@ -47,18 +47,18 @@ _QT_MODIFIERS = (
 
 
 def hotkey_text(key: int, modifiers: int) -> str:
-    """录制只保留注册支持的修饰键，避免把小键盘数字显示成独立的热键。"""
+    """录制只保留注册支持的修饰键，避免把小键盘数字显示成独立的快捷键。"""
     held = sum(flag.value for flag, _ in _QT_MODIFIERS if modifiers & flag.value)
     return QKeySequence(key | held).toString(QKeySequence.PortableText)
 
 
 def parse_hotkey(text: str) -> tuple[int, int]:
-    """把 'Ctrl+Alt+S' 这类组合转成 (MOD_*, 虚拟键码)；不能做全局热键时抛 ValueError 说明原因。"""
+    """把 'Ctrl+Alt+S' 这类组合转成 (MOD_*, 虚拟键码)；不能做全局快捷键时抛 ValueError 说明原因。"""
     sequence = QKeySequence(text, QKeySequence.PortableText)
     if sequence.isEmpty():
-        raise ValueError("请按下新的组合键")
+        raise ValueError("请按下要设置的快捷键")
     if sequence.count() > 1:
-        raise ValueError("全局热键只支持一组按键")
+        raise ValueError("快捷键只能设置一组按键")
     combination = sequence[0]
     key, held = combination.key(), combination.keyboardModifiers()
     modifiers = sum(mod for qt_mod, mod in _QT_MODIFIERS if held & qt_mod)
@@ -66,13 +66,13 @@ def parse_hotkey(text: str) -> tuple[int, int]:
         vk = int(key)
         # 同 PixPin：字母和数字单按或只加 Shift 会吞掉正常打字，必须带 Ctrl、Alt 或 Win。
         if not modifiers & (MOD_CONTROL | MOD_ALT | MOD_WIN):
-            raise ValueError("字母和数字需要搭配 Ctrl、Alt 或 Win")
+            raise ValueError("字母和数字键需搭配 Ctrl、Alt 或 Win 使用")
     elif Qt.Key_F1 <= key <= Qt.Key_F24:
         vk = 0x70 + int(key) - int(Qt.Key_F1)
     elif key == Qt.Key_Print:
         vk = 0x2C
     else:
-        raise ValueError("请使用字母、数字、F1–F24 或 PrintScreen 作为主键")
+        raise ValueError("仅支持字母、数字、F1–F24 或 PrintScreen 键")
     return modifiers, vk
 
 
@@ -94,7 +94,7 @@ class _HotkeyNativeFilter(QAbstractNativeEventFilter):
 
 
 class GlobalHotkey(QObject):
-    """全局热键管理器（单例使用）：每个组合单独注册，返回 id 供替换和释放。"""
+    """全局快捷键管理器（单例使用）：每个组合单独注册，返回 id 供替换和释放。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -111,14 +111,13 @@ class GlobalHotkey(QObject):
         if hid is None and no_repeat and sys.platform == "win32" and ctypes.get_last_error() in (50, 87):
             hid = self._register(modifiers, vk, callback)
         if hid is None:
-            print(f"[热键] 注册失败：{text}")
+            print(f"[快捷键] 注册失败：{text}")
             if warn and _user32 is not None:
                 show_message(None, "快捷键冲突",
-                             f"快捷键 [{text}] 无法注册。\n\n"
-                             "可能已被其他程序使用，或系统拒绝注册；Windows 不提供占用程序名称。\n\n"
-                             "可以在设置的“热键”页换一个组合；当前仍可通过托盘使用对应功能。")
+                             f"快捷键 {text} 无法启用，可能已被其他程序占用。\n\n"
+                             "请前往「设置 → 快捷键」更换快捷键。当前仍可从托盘菜单使用该功能。")
         else:
-            print(f"[热键] 已注册：{text}（id={hid}）")
+            print(f"[快捷键] 已注册：{text}（id={hid}）")
         return hid
 
     def register_escape(self, callback) -> int | None:
@@ -144,7 +143,7 @@ class GlobalHotkey(QObject):
         del self._callbacks[hid]
 
     def unregister(self) -> None:
-        """注销本管理器注册的全部热键。"""
+        """注销本管理器注册的全部快捷键。"""
         if _user32 is None:
             return
         for hid in list(self._callbacks):
@@ -152,7 +151,7 @@ class GlobalHotkey(QObject):
         if self._filter_installed:
             QApplication.instance().removeNativeEventFilter(self._filter)
             self._filter_installed = False
-        print("[热键] 已注销全部热键")
+        print("[快捷键] 已注销全部快捷键")
 
     def _on_hotkey(self, hid: int) -> None:
         cb = self._callbacks.get(hid)

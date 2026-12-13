@@ -22,7 +22,9 @@ def translation_installed():
     from translation import TranslationError, is_installed
     try:
         return is_installed(), ""
-    except (OSError, TranslationError) as exc:
+    except OSError:
+        return False, "无法读取离线翻译包，请检查程序文件夹的读取权限。"
+    except TranslationError as exc:
         return False, str(exc)
 
 
@@ -54,11 +56,11 @@ class _Session(QObject):
     def submit(self, task):
         if self.active:
             if self.active.action:
-                task.finished.emit("正在管理离线包，请稍后重试。", False)
+                task.finished.emit("正在管理离线翻译包，请稍后重试。", False)
                 return
             if (isinstance(self.active, _Translate) and isinstance(task, _Translate)
                     and not self.active.cancel.is_set()):
-                task.finished.emit("另一窗口正在翻译，请先取消或稍后重试。", False)
+                task.finished.emit("另一个窗口正在翻译，请稍候或先取消后再试。", False)
                 return
             if self.active is not self.warming:
                 self.active.cancel.set()
@@ -202,12 +204,12 @@ class _Translate(TranslationTask):
                 if not self.table:
                     return checked.warning
                 warnings += 1
-        return f"已完成 · {warnings} 格可对照原文" if warnings else "已完成"
+        return f"已完成 · {warnings} 格可能有数字或编号变动，请核对" if warnings else "已完成"
 
     def _translate(self, index, text, prefix):
         from translation import detect_direction
         direction = self.direction or detect_direction(text)
-        stages = {"verifying": "正在校验扩展包…", "loading": "正在加载模型…", "translating": "正在翻译…"}
+        stages = {"verifying": "正在检查离线翻译包…", "loading": "正在启动离线翻译（首次较慢）…", "translating": "正在翻译…"}
         results = []
         for part in self.parts or (text,):
             # 模型会清除首尾空白。划词段间的原始分隔符只传给预览，不交给模型重写。
@@ -327,7 +329,7 @@ class TranslationPreview(QFrame):
         header.addWidget(title)
         self.direction = QComboBox()
         self.direction.setAccessibleName("翻译方向")
-        self.direction.addItem("自动判断")
+        self.direction.addItem("自动检测")
         self.direction.addItem("英 → 中", ("en", "zh"))
         self.direction.addItem("中 → 英", ("zh", "en"))
         header.addWidget(self.direction)
@@ -366,7 +368,9 @@ class TranslationPreview(QFrame):
         self.retry.clicked.connect(self._start)
         self.cancel = QPushButton("取消翻译")
         self.cancel.clicked.connect(self._cancel)
-        self.copy = QPushButton("复制 TSV" if cells else "复制译文")
+        self.copy = QPushButton("复制译表" if cells else "复制译文")
+        if cells:
+            self.copy.setToolTip("复制译文表格，可直接粘贴到 Excel / WPS")
         self.copy.setProperty("class", "primary")
         self.copy.clicked.connect(self._copy)
         actions.addWidget(self.retry)
@@ -377,7 +381,7 @@ class TranslationPreview(QFrame):
             self.output.setObjectName('ReferenceOutput')
             self.output.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             self.output.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            self.copy.setText("复制")
+            self.copy.setText("复制译表" if cells else "复制译文")
             self.copy.setProperty("class", "outline")
             header.insertWidget(header.count() - 1, self.copy)
             layout.setContentsMargins(16, 10, 16, 10)
@@ -564,7 +568,7 @@ class TranslationPreview(QFrame):
         if not installed and session.package_action in {"import", "download"} and session.package_success is False:
             error = session.package_message
         if not installed:
-            self._state(error or "未安装离线翻译扩展包，请在设置中下载或导入本地 ZIP。", bool(error))
+            self._state(error or "尚未安装离线翻译包，请前往设置下载或导入本地 ZIP。", bool(error))
             return
         self.task = _Translate(self.texts, self.direction.currentData(), bool(self.cells))
         self.task.streamed.connect(self._delta)

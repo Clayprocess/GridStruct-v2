@@ -35,7 +35,7 @@ def test_amount_formatting_preserves_review_until_confirmation():
         assert review.document == before
         review.redo()
         assert review.document == after
-        # 格式化的待复核值也要保留原位置，不能在改网格后丢值或变成已确认。
+        # 格式化的待核对值也要保留原位置，不能在改网格后丢值或变成已确认。
         review.set_grid(grid.with_moved_line("v", 1, 125))
         assert review.document.cell(0, 0).text == "1,234.56"
         assert review.pending_cells() == [(0, 0)]
@@ -51,7 +51,7 @@ def test_amount_formatting_preserves_review_until_confirmation():
         assert review.document.cell(0, 0).text == "1,234.56"
         assert not review.pending_cells()
         assert review.document.cell(0, 0).status == CONFIRMED
-    # 已明确确认/改字的值不能因为格式变化再次变成待复核。
+    # 已明确确认/改字的值不能因为格式变化再次变成待核对。
     for action in ("confirm", "edit"):
         review = TableReview((Token("1.234,56", .5, Rect(5, 5, 105, 25)),), grid)
         review.confirm(0, 0) if action == "confirm" else review.edit(0, 0, "1234,56")
@@ -92,7 +92,7 @@ def test_formatted_pending_without_source_token_has_a_tooltip():
     cell = review.document.cell(0, 1)
     assert cell.text == "1,234.56" and cell.status == PENDING
     assert cell.weighted_confidence is None
-    assert "待复核" in _cell_tip(cell) and "未知" in _cell_tip(cell)
+    assert _cell_tip(cell) == "待核对：识别把握较低，请核对内容。"
 
 
 def test_grid_edits():
@@ -244,7 +244,7 @@ def test_cross_column_copy_and_export(qapp):
     assert shifted.chars[0] == ("0", 2, 10)
 
     low = TableReview((replace(joined, score=0.5),), grid).document
-    assert all("切开" in _cell_tip(cell) and "置信度" in _cell_tip(cell) for cell in low.cells[0])
+    assert all("自动拆分" in _cell_tip(cell) and "置信度" not in _cell_tip(cell) for cell in low.cells[0])
     review = TableReview((joined,), grid)
     review.confirm(0, 0)
     review.set_grid(GridSpec((0, 30), (0, 69, 100)))
@@ -282,7 +282,7 @@ def test_cross_column_copy_and_export(qapp):
                     == document.rows
                 )
                 assert mime.html() == export.to_html(document, excel_clipboard=True)
-                assert "待复核" in toast.call_args.args[0]
+                assert "待核对" in toast.call_args.args[0]
             dialog.close()
             qapp.processEvents()
             path = str(Path(folder) / f"split-{index}.xlsx")
@@ -304,9 +304,10 @@ def test_cross_column_copy_and_export(qapp):
                 )
                 comments = ET.fromstring(zipped.read("xl/comments1.xml"))
                 assert len(comments.findall(".//s:comment", ns)) == document.pending_count
-                assert "切开" in "".join(comments.itertext())
-                if index == 1:
-                    assert "置信度" in "".join(comments.itertext())
+                assert comments.findtext("s:authors/s:author", namespaces=ns) == "GridStruct-V2"
+                text = "".join(comments.itertext())
+                assert "GridStruct-V2 提示：原文字跨越多列，已按表格线自动拆分，请人工核对。" in text
+                assert not any(word in text for word in ("置信度", "加权平均", "%"))
     qapp.clipboard().clear()
 
 
@@ -345,4 +346,4 @@ def test_correction_merges():
     assert review.confirm(0, 0)
     review.set_grid(grid)
     assert review.document.rows == (("A corrected", "B"),), "确认合并格不得丢失组成文字的原位置"
-    assert not review.pending_cells(), "已确认文字拆分后不得重新待复核"
+    assert not review.pending_cells(), "已确认文字拆分后不得重新待核对"

@@ -169,7 +169,7 @@ class ScreenManager(QObject):
         for attempt in range(3):
             self.refresh()
             if not self.screens:
-                raise RuntimeError("没有可用显示器，请连接显示器后重试截图")
+                raise RuntimeError("未检测到可用屏幕，请确认显示器已连接后重试。")
             signature = self._signature
             frames = []
             for screen in self.screens:
@@ -203,7 +203,7 @@ class ScreenManager(QObject):
                 self.refresh()
                 if self._signature == signature:
                     return frames[0].pixmap if len(frames) == 1 else DesktopCapture(frames).crop(rect, physical_rect)
-        raise RuntimeError("屏幕捕获尺寸或显示器布局持续变化，请重试截图")
+        raise RuntimeError("屏幕分辨率或缩放正在切换，请稍候重试截图。")
 
     def screen_at(self, point):
         return next((screen for screen, (logical, physical, dpr) in self._records.items()
@@ -348,7 +348,7 @@ def capture_virtual_desktop():
     for desktop_attempt in range(3):
         manager.refresh()
         if not manager.screens:
-            raise RuntimeError("没有可用显示器，请连接显示器后重试截图")
+            raise RuntimeError("未检测到可用屏幕，请确认显示器已连接后重试。")
         signature = manager._signature
         frames = []
         layout_changed = False
@@ -370,7 +370,7 @@ def capture_virtual_desktop():
                     print(f"[GridStruct-V2] Capture size changed, retrying: {screen.name()} "
                           f"attempt={attempt + 1} actual={pixmap.size()} expected={expected}", flush=True)
             else:
-                raise RuntimeError(f"屏幕 {screen.name()} 捕获尺寸持续变化，请重试截图")
+                raise RuntimeError("屏幕分辨率或缩放正在切换，请稍候重试截图。")
             if layout_changed:
                 break
             frames.append(ScreenFrame(screen, geometry, pixmap,
@@ -379,4 +379,4 @@ def capture_virtual_desktop():
         if not layout_changed and manager._signature == signature:
             return DesktopCapture(frames)
         print("[GridStruct-V2] Screen layout changed, retrying desktop capture", flush=True)
-    raise RuntimeError("显示器布局持续变化，请重试截图")
+    raise RuntimeError("显示器布局正在变化，请稍候重试截图。")

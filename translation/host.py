@@ -31,7 +31,7 @@ def _root():
 
 def _endpoint():
     if os.name != "nt":
-        raise TranslationError("共享离线翻译需要 Windows x64。")
+        raise TranslationError("离线翻译需要 64 位 Windows 系统。")
     scope = f"v1|{windows.logon_sid()}|{os.path.normcase(_root())}|{PACKAGE_ID}"
     return "GridStruct-" + hashlib.sha256(scope.encode()).hexdigest()
 
@@ -51,10 +51,10 @@ def _receive(pipe):
     try:
         message = json.loads(pipe.recv_bytes(256 * 1024))
     except BufferTooShort as exc:
-        raise TranslationError("翻译管道消息过长。") from exc
+        raise TranslationError("离线翻译服务连接中断，请重试。") from exc
     if (not isinstance(message, list) or len(message) != 3
             or not isinstance(message[0], str) or not isinstance(message[1], str)):
-        raise TranslationError("翻译管道消息无效。")
+        raise TranslationError("离线翻译服务连接中断，请重试。") from ValueError("翻译管道消息无效。")
     return message
 
 
@@ -77,7 +77,7 @@ def _handle(pipe, service, executor):
             on_stage=lambda stage: _send(pipe, rid, "stage", stage),
         )
     else:
-        raise TranslationError("翻译请求无效。")
+        raise TranslationError("离线翻译服务连接中断，请重试。") from ValueError("翻译请求无效。")
     try:
         while not result.done():
             if pipe.poll(0.025):
@@ -184,7 +184,7 @@ def _open_pipe(name, start, cancel=None):
                 try:
                     child = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
                 except OSError as exc:
-                    raise TranslationError("共享翻译服务启动失败。") from exc
+                    raise TranslationError("离线翻译服务启动失败，请重试。若反复出现，请重启程序。") from exc
                 Thread(target=child.wait, daemon=True).start()
                 pid, end = child.pid, monotonic() + 8
                 stream.write(_STARTING.pack(pid, end))
@@ -196,10 +196,10 @@ def _open_pipe(name, start, cancel=None):
                 return pipe
             if not _alive(pid):
                 record.unlink()
-                raise TranslationError("共享翻译服务启动失败。")
+                raise TranslationError("离线翻译服务启动失败，请重试。若反复出现，请重启程序。") from ValueError("共享翻译服务启动失败。")
             sleep(0.05)
         record.unlink()
-        raise TranslationError("共享翻译服务启动超时。")
+        raise TranslationError("离线翻译响应超时，请重试。") from ValueError("共享翻译服务启动超时。")
 
 
 def _connect(*, start=True, cancel=None):
@@ -218,12 +218,12 @@ def _connect(*, start=True, cancel=None):
                 _check_cancel(cancel)
                 remaining = end - monotonic()
                 if remaining <= 0:
-                    raise TranslationError("共享翻译服务握手超时。")
+                    raise TranslationError("离线翻译响应超时，请重试。") from ValueError("共享翻译服务握手超时。")
                 if pipe.poll(min(.05, remaining)):
                     break
             _check_cancel(cancel)
             if _receive(pipe) != ["", "hello", name]:
-                raise TranslationError("共享翻译服务版本不匹配。")
+                raise TranslationError("离线翻译服务启动失败，请重试。若反复出现，请重启程序。") from ValueError("共享翻译服务版本不匹配。")
             return pipe
         except (EOFError, BrokenPipeError, ConnectionResetError):
             if pipe is not None:
@@ -269,7 +269,7 @@ class TranslationClient:
         try:
             yield True
         except (OSError, EOFError, ValueError) as exc:
-            raise TranslationError("共享翻译服务已断开，请重试。") from exc
+            raise TranslationError("离线翻译服务连接中断，请重试。") from exc
         finally:
             with self._state:
                 self._actions.remove(action)
@@ -289,7 +289,7 @@ class TranslationClient:
                 try:
                     _send(self._pipe, rid, "release")
                     if not self._pipe.poll(5) or _receive(self._pipe) != [rid, "result", ""]:
-                        raise TranslationError("未能确认翻译服务释放。")
+                        raise TranslationError("无法确认是否已释放翻译内存，请重启程序后重试。")
                 except (OSError, EOFError, ValueError, TranslationError):
                     self._close()
                     raise
@@ -345,7 +345,7 @@ class TranslationClient:
                 _send(pipe, rid, "cancel")
                 deadline = monotonic() + 4
             if monotonic() >= deadline:
-                raise TranslationError("共享翻译服务响应超时。")
+                raise TranslationError("离线翻译响应超时，请重试。") from ValueError("共享翻译服务响应超时。")
             if not pipe.poll(0.025):
                 continue
             incoming, kind, value = _receive(pipe)

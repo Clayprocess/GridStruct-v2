@@ -190,7 +190,7 @@ def check_switch_focus_shortcuts_and_arrows(app):
     # 给真正获得键盘焦点的控件输入，避免直接给编辑器发事件掩盖焦点仍在模式栏。
     QTest.keyClicks(app.focusWidget(), "X")
     assert pane._document.text() == before[:start] + "X" + before[start:], \
-        ("F8 后输入未写入待复核文字起点", app.focusWidget(), pane._document.text())
+        ("F8 后输入未写入待核对文字起点", app.focusWidget(), pane._document.text())
     assert pane._document.raw_results[1].text == "12O", "全文改字污染原始识别证据"
     QApplication.clipboard().setText("sentinel")
     QTest.keyClick(app.focusWidget(), Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
@@ -285,7 +285,7 @@ def check_text_first_pages_and_callbacks(app):
     flush(app)
     assert dialog._page_tools.parent() is dialog.space
     dialog.set_stage("loading", 0)
-    assert "加载" in dialog._wait_label.text()
+    assert "正在准备识别引擎" in dialog._wait_label.text()
     dialog.apply_text_results(records, 0, image)
     assert dialog._page_tools.parent() is dialog.space
     dialog.apply_analysis(*analyzed(image, records), page=0)
@@ -470,7 +470,7 @@ def check_title_bar(app):
                 flush(app)
             assert ("source" not in dialog.space.cards) == hidden
             assert sidebar.isVisible() and sidebar.mapToGlobal(QPoint()) == anchor
-            assert title.isVisible() and title.text() == dialog.windowTitle() == "GridStruct"
+            assert title.isVisible() and title.text() == dialog.windowTitle() == "GridStruct-V2"
             assert title.width() >= title.sizeHint().width()
             assert sidebar.parentWidget() is dialog.space
             assert title.geometry().bottom() < sidebar.mapTo(dialog, QPoint()).y()
@@ -485,7 +485,7 @@ def check_title_bar(app):
                 flush(app)
             flags = handle.flags()
             assert bool(flags & Qt.WindowStaysOnTopHint) == expected
-            assert handle.title() == "GridStruct"
+            assert handle.title() == "GridStruct-V2"
             if hasattr(Qt, "ExpandedClientAreaHint"):
                 required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
                             | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
@@ -500,7 +500,7 @@ def check_escape_and_size(app):
     dialog.show()
     flush(app)
     assert dialog.screen().availableGeometry().contains(dialog.frameGeometry()), dialog.frameGeometry()
-    assert dialog.windowTitle() == "GridStruct"
+    assert dialog.windowTitle() == "GridStruct-V2"
     QTest.keyClick(dialog, Qt.Key_Escape)
     assert dialog.isVisible()
     dialog.apply_analysis(*analyzed(image, records))
@@ -704,7 +704,7 @@ def check_legacy_and_render(app):
     legacy.show()
     flush(app)
     assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * legacy.space.inset
-    assert "没有原图" in legacy._mode_bar._buttons["table"].toolTip()
+    assert "不含原图" in legacy._mode_bar._buttons["table"].toolTip()
     assert not legacy._mode_bar._buttons["table"].isEnabled(), "纯文字历史开放了无原图表格模式"
     legacy.text_pane._copy_all()
     assert QApplication.clipboard().text() == "legacy"

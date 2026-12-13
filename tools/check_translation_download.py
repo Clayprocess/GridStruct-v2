@@ -135,7 +135,7 @@ class Download(unittest.TestCase):
                 patch("urllib.request.proxy_bypass", return_value=False), \
                 patch("socket.socket.connect_ex", side_effect=AssertionError("不应建连")), \
                 patch("socket.socket.connect", side_effect=AssertionError("不应建连")), \
-                self.assertRaisesRegex(tr.TranslationError, "HTTPS 代理"):
+                self.assertRaisesRegex(tr.TranslationError, "当前代理不支持直接下载"):
             self.download()
         self.assertFalse(self.server.requests)
         with patch("urllib.request.getproxies", return_value={"https": "http://" + proxy}), \
@@ -299,7 +299,7 @@ class Download(unittest.TestCase):
             if body == self.body:
                 self.installed()
             else:
-                with self.assertRaisesRegex(tr.TranslationError, "SHA-256"):
+                with self.assertRaisesRegex(tr.TranslationError, "安装包不完整"):
                     self.download()
                 self.clean()
 
@@ -315,8 +315,10 @@ class Download(unittest.TestCase):
                 if status == 206:
                     headers["Content-Range"] = f"bytes 123-{self.size - 1}/{self.size}"
                 self.reply(status, b"--xyz" * 10, **headers)
-                with self.assertRaisesRegex(tr.TranslationError, "Content-Type"):
+                with self.assertRaisesRegex(tr.TranslationError, "下载数据异常") as failure:
                     self.download()
+                self.assertNotIn("Content-Type", str(failure.exception))
+                self.assertIn("Content-Type", str(failure.exception.__cause__))
                 self.clean()
                 self.interrupted()
                 self.assertNotIn("Range", self.server.requests[-1][1])
@@ -327,8 +329,10 @@ class Download(unittest.TestCase):
                       f"bytes 123-{self.size - 2}/{self.size}", f"bytes 123-{self.size - 1}/{self.size + 1}"):
             self.interrupted()
             self.reply(206, self.body[123:], **{"Content-Range": value})
-            with self.assertRaisesRegex(tr.TranslationError, "Content-Range"):
+            with self.assertRaisesRegex(tr.TranslationError, "续传校验未通过") as failure:
                 self.download()
+            self.assertNotIn("Content-Range", str(failure.exception))
+            self.assertIn("Content-Range", str(failure.exception.__cause__))
             self.clean()
 
     def test_ambiguous_range(self):
@@ -338,24 +342,27 @@ class Download(unittest.TestCase):
                 self.interrupted()
                 headers["Content-Range"] = f"bytes 123-{self.size - 1}/{self.size}"
                 self.reply(206, self.body[123:], **headers)
-                with self.assertRaisesRegex(tr.TranslationError, "响应"):
+                with self.assertRaisesRegex(tr.TranslationError, "下载数据异常") as failure:
                     self.download()
+                for field in headers.keys() - {"Content-Range"}:
+                    self.assertIn(field, str(failure.exception.__cause__))
+                    self.assertNotIn(field, str(failure.exception))
                 self.clean()
 
     def test_rejected(self):
         for url in ("http://github.com/x", "https://github.com.evil.org", "https://evil@github.com/"):
             self.interrupted()
             self.reply(302, b"", Location=url)
-            with self.assertRaisesRegex(tr.TranslationError, "重定向"):
+            with self.assertRaisesRegex(tr.TranslationError, "在线下载服务暂不可用"):
                 self.download()
             self.clean()
         for _ in range(6):
             self.reply(307, b"", Location="/again")
-        with self.assertRaisesRegex(tr.TranslationError, "重定向"):
+        with self.assertRaisesRegex(tr.TranslationError, "在线下载服务暂不可用"):
             self.download()
         self.clean()
-        for status, body, error in ((404, b"", "ZIP"), (200, self.body + b"x", "大小"),
-                                    (200, bytes(self.size), "SHA-256")):
+        for status, body, error in ((404, b"", "ZIP"), (200, self.body + b"x", "下载数据异常"),
+                                    (200, bytes(self.size), "安装包不完整")):
             self.interrupted()
             self.reply(status, body)
             with self.assertRaisesRegex(tr.TranslationError, error):
@@ -459,7 +466,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
         self.reply()
 
         def competing_process(message):
-            if "校验离线 ZIP" in message:
+            if "正在检查安装包" in message:
                 subprocess.run([sys.executable, "-c", code, self.data], cwd=ROOT, check=True, timeout=20)
                 stages.append(message)
 
@@ -508,7 +515,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
         self.server.requests.clear()
 
         def cancel():
-            with self.assertRaisesRegex(tr.TranslationCancelled, "正被占用而保留"):
+            with self.assertRaisesRegex(tr.TranslationCancelled, "正被占用，请稍后清除"):
                 self.download(cancel=lambda: True, queued_identity=identity)
             self.assertFalse(self.server.requests)
 
@@ -590,12 +597,12 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             (self.cache / "package.json").write_bytes(b"broken")
             dialog._refresh_package()
             self.assertFalse(tr.can_resume_download(self.data))
-            self.assertEqual(dialog._download.property("text"), "下载扩展包")
+            self.assertEqual(dialog._download.property("text"), "下载翻译包")
             self.assertTrue(dialog._discard.isVisible())
             dialog._discard.click()
             ui.wait(app, dialog._import_zip.isEnabled, "清理未完成")
             self.clean()
-            self.assertEqual(dialog._download.property("text"), "下载扩展包")
+            self.assertEqual(dialog._download.property("text"), "下载翻译包")
             dialog._download.forceActiveFocus()
             QTest.keyClick(dialog._view, Qt.Key_Tab)
             self.assertTrue(dialog._import_zip.hasActiveFocus())

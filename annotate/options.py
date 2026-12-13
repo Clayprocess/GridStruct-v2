@@ -407,13 +407,13 @@ class ToolOptions(QWidget):
             self._spin("round_radius", 0, 64, "圆角", _radius_glyph)
         elif tool_id == "arrow":
             self._separator()
-            self._picker("arrow_type", "箭头样式；曲线箭头选中后拖动圆点调整弧度，双击箭头添加或关闭注释", [
+            self._picker("arrow_type", "箭头样式（曲线箭头可拖圆点调弧度，双击箭头可加注释）", [
                 ("线形箭头", "line"),
                 ("线形双向", "line_both"), ("实心箭头", "solid"), ("实心双向", "solid_both"),
                 ("尺寸箭头", "dimension"), ("曲线箭头", "curve")], _arrow_preview)
             self._spin("arrow_size", 6, 60, "箭头大小", _arrow_head_glyph)
             # 切换箭头类型会自动配好两端，单独改端点属于低频操作。
-            heads = [("无", "none"), ("开放", "open"), ("实心", "filled")]
+            heads = [("无", "none"), ("线形", "open"), ("实心", "filled")]
             more += [("arrow_start", "起点样式", heads), ("arrow_end", "终点样式", heads)]
         elif tool_id == "polyline":
             self._separator()
@@ -464,7 +464,7 @@ class ToolOptions(QWidget):
             self._spin("opacity", 5, 100, "不透明度", _opacity_glyph).setSuffix("%")
         elif tool_id == "eraser":
             self._spin("eraser_size", 4, 120, "橡皮擦大小", _size_glyph)
-            self._label("碰到的标注整条删除，原图不变")
+            self._label("划过即可整条擦除标注，不影响原图")
         more.append(("wheel_enabled", "滚轮调节大小"))
         self._layout.addStretch()
         self._more(more)

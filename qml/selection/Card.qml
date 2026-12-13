@@ -152,11 +152,11 @@ Rectangle {
         visible: root.missing
         anchors.centerIn: scroll
         spacing: g.medium
-        GeminiText { text: "安装离线翻译扩展包后，即可在本机翻译选中文字。" }
+        GeminiText { text: "安装离线翻译包后，即可在本机翻译选中文字。" }
         GeminiPillButton {
             objectName: "settings"
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "打开离线翻译设置"
+            text: "前往安装"
             onClicked: root.openSettings()
         }
     }
@@ -167,6 +167,6 @@ Rectangle {
         note: true
         wrapMode: Text.NoWrap
         elide: Text.ElideRight
-        text: [root.truncated ? "选区过长，仅翻译部分内容" : "", root.missing || root.result ? root.status : ""].filter(Boolean).join("  ·  ")
+        text: [root.truncated ? "仅翻译部分内容（限 3000 字）" : "", root.missing || root.result ? root.status : ""].filter(Boolean).join("  ·  ")
     }
 }

@@ -65,7 +65,7 @@ class RecognitionModeBar(QWidget):
         if not has_image:
             table = self._buttons["table"]
             table.setEnabled(False)
-            table.setToolTip("此历史记录没有原图，无法切换为表格识别")
+            table.setToolTip("当前记录不含原图，无法切换至表格识别")
             table.setAccessibleDescription(table.toolTip())
         key = "window/ocr_topmost" if initial_mode == "text" else "window/table_topmost"
         self._pin = topmost_button(window, key)

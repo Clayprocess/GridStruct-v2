@@ -71,7 +71,7 @@ def check_model():
 
 
 def check_cross_column_split():
-    """#53：OCR 把相邻两列贴线的文字合成一个框时，沿列线切开，两格都标待复核。"""
+    """#53：OCR 把相邻两列贴线的文字合成一个框时，沿列线切开，两格都标待核对。"""
     from table.model import PENDING, CellMerge, GridSpec, Rect, Token
     from table.review import TableReview
     chars = tuple((ch, 10 + i * 10, 18 + i * 10) for i, ch in enumerate("0001某单位"))
@@ -88,7 +88,7 @@ def check_cross_column_split():
     # 合并格内部的线两侧本是同一格，不切。
     merged = TableReview((joined,), GridSpec((0, 30), (0, 49, 100), (CellMerge(0, 0, 1, 2),)))
     assert merged.document.rows == (("0001 某单位", ""),) and merged.document.cell(0, 0).status == ""
-    # 检测框只是略微压线、字都在一侧：不切、不标待复核。
+    # 检测框只是略微压线、字都在一侧：不切、不标待核对。
     edge = Token("人民币元", .99, Rect(50, 5, 102, 25), chars=tuple((ch, 52 + i * 12, 62 + i * 12) for i, ch in enumerate("人民币元")))
     review = TableReview((edge,), GridSpec((0, 30), (0, 52, 110)))
     assert review.document.rows == (("", "人民币元"),) and review.document.cell(0, 1).status == ""
@@ -259,7 +259,7 @@ def check_dialog(app):
         QTest.mouseClick(canvas, Qt.LeftButton, Qt.ShiftModifier, QPoint(round(600 * scale), round(80 * scale)))
         assert dialog._review.document.grid.row_count == 6
         assert dialog._review.document.rows[3][1] == "801", dialog._review.document.rows
-        # 待复核样式：把一格降成低置信度，看底色和提示条。
+        # 待核对样式：把一格降成低置信度，看底色和提示条。
         from dataclasses import replace
         from table.model import PENDING
         review = dialog._review
@@ -402,7 +402,7 @@ def check_reanalysis_races(app):
     dialog.show_page(2)
     assert [members for _name, _document, members in dialog._sheets()] == [[(0, 0)], [(2, 0)]]
     assert "上一页暂无可接的表" in dialog._join.toolTip()
-    assert "第 3 页勾了接上一页" in dialog._pending_note(dialog._sheets())
+    assert "第 3 页未找到可衔接的上一页表格" in dialog._pending_note(dialog._sheets())
     # 上一页还在重算或识别失败时同样不接。
     dialog._states[1].tables = [dialog._states[0].tables[0].__class__(first)]
     dialog._states[1].regions = [first]
@@ -598,13 +598,13 @@ def check_review_navigation(app):
     assert dialog._review.document.pending_count == 0 and not dialog._next_shortcut.isEnabled()
     with patch("table.dialog.show_toast") as toast:
         dialog._copy()
-        assert "丁改" in app.clipboard().text() and "待复核" not in toast.call_args.args[0]
+        assert "丁改" in app.clipboard().text() and "待核对" not in toast.call_args.args[0]
     dialog._undo()
     assert dialog._review.document.pending_count == 1
-    # 仍有待复核时照常输出，只在提示里带上剩余数量，不弹窗拦截。
+    # 仍有待核对时照常输出，只在提示里带上剩余数量，不弹窗拦截。
     with patch("table.dialog.show_toast") as toast:
         dialog._copy()
-        assert "丁改" in app.clipboard().text() and "还有 1 处待复核" in toast.call_args.args[0]
+        assert "丁改" in app.clipboard().text() and "尚有 1 处待核对" in toast.call_args.args[0]
     dialog._redo()
     assert dialog._review.document.pending_count == 0
     dialog.close()
@@ -722,7 +722,7 @@ def check_document(app, mode):
             patch("table.controller.show_message") as message:
         dialog = open_document()
     assert "坏图.png" in message.call_args.args[2]
-    assert dialog._source_name.toolTip() == "报表.pdf" and dialog.windowTitle() == "GridStruct"
+    assert dialog._source_name.toolTip() == "报表.pdf" and dialog.windowTitle() == "GridStruct-V2"
     # 按文件名排序，PDF 两页依次展开。
     assert [page.label for page in dialog.pages] == ["报表.pdf 第 1 页", "报表.pdf 第 2 页", "附页.png"], \
         [page.label for page in dialog.pages]
@@ -776,7 +776,8 @@ def check_document(app, mode):
         assert names.count("<sheet ") == 3 and 'name="第1页-表2"' in names, names
 
     # 页码跳转：无效、越界只提示，不翻页。
-    for text, expected in (("abc", "页码无效"), ("9", "没有第 9 页"), ("0", "没有第 0 页")):
+    expected = f"请输入 1 到 {len(dialog.pages)} 之间的页码"
+    for text in ("abc", "9", "0"):
         dialog._page_input.setText(text)
         dialog._jump_to_page()
         assert dialog._index == 1 and expected in dialog._status.text(), dialog._status.text()
