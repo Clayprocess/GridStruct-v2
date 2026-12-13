@@ -49,7 +49,7 @@ class RecognitionModeBar(QWidget):
             button.setProperty("keyboardFocus", False)
             button.setText(label)
             button.setAccessibleName(label + "识别")
-            button.setToolTip(label + "识别")
+            button.setToolTip(label + "识别" + (" (Ctrl+Tab)" if has_image else ""))
             button.setCheckable(True)
             button.setFocusPolicy(Qt.StrongFocus)
             button.setAttribute(Qt.WA_MacShowFocusRect, False)

@@ -538,8 +538,8 @@ class GridCanvas(QWidget):
             action = menu.addAction(menu_icon("eraser"), "删除这条线", lambda: self._remove_line(*line))
             previews[action] = ("delete", line)
         menu.addSeparator()
-        menu.addAction(menu_icon("table-cells-merge"), "合并选中格子", self.merge_selected).setEnabled(self.can_merge)
-        menu.addAction(menu_icon("table-cells-split"), "取消合并", self.split_selected).setEnabled(self.can_split)
+        menu.addAction(menu_icon("table-cells-merge"), "合并选中格子\tM", self.merge_selected).setEnabled(self.can_merge)
+        menu.addAction(menu_icon("table-cells-split"), "取消合并\tU", self.split_selected).setEnabled(self.can_split)
         self._pointer = None
         self._set_hovered(None)
         menu.hovered.connect(lambda action: self._menu_preview(previews.get(action)))
@@ -582,6 +582,10 @@ class GridCanvas(QWidget):
         # 普通选区交给工作台统一清掉左右两侧，工具和拖动则先就地取消。
         if key == Qt.Key_Escape and (self._bounds_drag or self._dragging or self.tool != SELECT):
             self.cancel_action()
+        elif not modifiers and key == Qt.Key_M and self.can_merge:
+            self.merge_selected()
+        elif not modifiers and key == Qt.Key_U and self.can_split:
+            self.split_selected()
         elif key in (Qt.Key_Delete, Qt.Key_Backspace) and self._keyboard_line is not None:
             self._remove_line(*self._keyboard_line)
         elif key in ARROWS and modifiers & Qt.ControlModifier:

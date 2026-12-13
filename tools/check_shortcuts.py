@@ -1,0 +1,218 @@
+"""快捷键实际分发、控件提示和焦点隔离。只用临时配置和合成图像。"""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
+from capture.longshot import LongShotBar
+from ocr import OCRDocument
+from styles import apply_theme
+from table import TableDialog
+from tools.check_annotation_end import draw_rect, open_window, sample
+from tools.check_recognition_workbench import close, flush, ready_dialog
+from ui import install_theme_updates
+
+CTRL, SHIFT, ALT = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier
+OUTPUTS = {Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot", Qt.Key_O: "ocr"}
+
+
+def check_capture(app):
+    frame = ScreenFrame(app.primaryScreen(), QRect(0, 0, 400, 240), sample(), QPoint())
+    overlay = ScreenShotWindow(DesktopCapture([frame]), keep_open=True)
+    overlay.show()
+    signals = []
+    overlay.actionRequested.connect(signals.append)
+    for key in OUTPUTS:
+        QTest.keyClick(overlay._windows[0], key, SHIFT)
+    assert not signals
+    overlay._set_selection(QRect(5, 5, 300, 160))
+    for key in OUTPUTS:
+        QTest.keyClick(overlay._windows[0], key, SHIFT)
+    assert signals == list(OUTPUTS.values()), signals
+    overlay.close()
+    flush(app)
+
+    window = open_window(app)
+    bar = window._toolbar
+    button = bar._buttons["geo"]
+    bar.activateWindow()
+    button.setFocus()
+    flush(app)
+    assert button.hasFocus()
+    with patch.object(window, "_on_action") as action:
+        for key, name in OUTPUTS.items():
+            hint = "Shift+" + chr(key)
+            assert hint in bar._buttons[name].toolTip()
+            if name != "ocr":
+                assert hint in bar._overflow[name].text()
+            QTest.keyClick(button, key, SHIFT)
+            action.assert_called_once_with(name)
+            action.reset_mock()
+        QTest.keyClick(button, Qt.Key_S, CTRL)
+        action.assert_called_once_with("save")
+        action.reset_mock()
+        QTest.keyClick(button, Qt.Key_Return)
+        action.assert_called_once_with("confirm")
+    assert "Ctrl+Shift+Z" in bar._buttons["undo"].toolTip()
+    draw_rect(app, window)
+    canvas = window._canvas
+    mark = next(i for i in canvas.scene().items() if getattr(i, "tool_id", "") == "rect")
+    mark.setSelected(True)
+    canvas.restore_focus()
+    flush(app)
+    QTest.keyClick(canvas, Qt.Key_Backspace)
+    assert mark.scene() is None
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL)
+    assert mark.scene() is canvas.scene()
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL | SHIFT)
+    assert mark.scene() is None
+    close(app, window)
+
+    window = open_window(app, longshot=False)
+    calls = []
+    window.longshotRequested.connect(calls.append)
+    QTest.keyClick(window._canvas, Qt.Key_L, SHIFT)
+    assert not calls
+    close(app, window)
+
+    bar = LongShotBar()
+    bar.show()
+    actions = []
+    bar.toggled.connect(lambda: actions.append("toggle"))
+    bar.finished.connect(lambda: actions.append("finish"))
+    QTest.keyClick(bar.mode, Qt.Key_Return)
+    assert not actions
+    for index, title in enumerate(("开始", "暂停", "继续")):
+        bar.set_running(index == 1, started=index > 0)
+        assert bar._toggle.toolTip() == f"{title} (Space)"
+        QTest.keyClick(bar._finish_button if index else bar.mode, Qt.Key_Space)
+    QTest.keyClick(bar._toggle, Qt.Key_Return)
+    assert actions == ["toggle"] * 3 + ["finish"] and "Enter" in bar._finish_button.toolTip()
+    bar.close()
+    flush(app)
+
+
+def check_workbench(app):
+    dialog = ready_dialog(app, pages=2)
+    assert "Alt+←" in dialog._previous_page.toolTip() and "Alt+→" in dialog._next_page.toolTip()
+    assert "Ctrl+Tab" in dialog._mode_bar._buttons["text"].toolTip()
+    assert "(M)" in dialog._merge.toolTip() and "(U)" in dialog._split.toolTip()
+    assert "Ctrl+Shift+Z" in dialog._redo_button.toolTip()
+    canvas = dialog._canvas
+    canvas.setFocus()
+    canvas.select_cell(0, 0)
+    QTest.keyClick(canvas, Qt.Key_Right, SHIFT)
+    assert canvas.can_merge
+    QTest.keyClick(canvas, Qt.Key_M)
+    assert canvas.can_split
+    QTest.keyClick(canvas, Qt.Key_U)
+    assert not canvas.can_split
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL)
+    assert canvas.grid.merge_at(0, 0)
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL | SHIFT)
+    assert not canvas.grid.merge_at(0, 0)
+    for mode in ("table", "text"):
+        assert dialog.mode == mode
+        pane = dialog if mode == "table" else dialog.text_pane
+        editor = dialog._table if mode == "table" else pane._text
+        editor.setFocus()
+        if mode == "table":
+            editor.clearSelection()
+        app.clipboard().setText("保留")
+        QTest.keyClick(editor, Qt.Key_C, CTRL)
+        assert app.clipboard().text() == "保留"
+        assert "Ctrl+S" in pane._export.toolTip() and "Ctrl+Shift+T" in pane._translate.toolTip()
+        with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=("", "")) as save:
+            QTest.keyClick(editor, Qt.Key_S, CTRL)
+            save.assert_called_once()
+        for key, mods in ((Qt.Key_Plus, CTRL), (Qt.Key_Equal, CTRL), (Qt.Key_Plus, CTRL | SHIFT)):
+            scale = dialog.space.scale
+            QTest.keyClick(editor, key, mods)
+            assert dialog.space.scale > scale
+            QTest.keyClick(editor, Qt.Key_Minus, CTRL)
+            assert abs(dialog.space.scale - scale) < .001
+        for _ in range(2):
+            hidden = dialog.space.hidden
+            assert "Ctrl+\\" in dialog._sidebar.toolTip()
+            QTest.keyClick(editor, Qt.Key_Backslash, CTRL)
+            assert dialog.space.hidden != hidden
+        with patch("table.reference.WorkbenchReference._start"):
+            QTest.keyClick(editor, Qt.Key_T, CTRL | SHIFT)
+            flush(app)
+            assert dialog.space.panel and "Ctrl+Shift+T" in dialog.space.panel.collapse.toolTip()
+            output = dialog.space.panel.output
+            output.setFocus()
+            if mode == "table":
+                output.setCurrentCell(0, 0)
+                output.item(0, 0).setText("译文")
+                output.clearSelection()
+            else:
+                output.setPlainText("译文")
+            app.clipboard().setText("保留")
+            QTest.keyClick(output, Qt.Key_C, CTRL)
+            assert app.clipboard().text() == "保留"
+            QTest.keyClick(output, Qt.Key_T, CTRL | SHIFT)
+            flush(app)
+            assert dialog.space.panel is None
+        for key, mod, index in ((Qt.Key_Right, ALT, 1), (Qt.Key_Left, ALT, 0),
+                                (Qt.Key_PageDown, CTRL, 1), (Qt.Key_PageUp, CTRL, 0)):
+            editor = dialog._table if mode == "table" else dialog.text_pane._text
+            editor.setFocus()
+            QTest.keyClick(editor, key, mod)
+            flush(app)
+            assert dialog._index == index, (mode, key, dialog._index)
+        editor = dialog._table if mode == "table" else dialog.text_pane._text
+        editor.setFocus()
+        QTest.keyClick(editor, Qt.Key_Tab, CTRL)
+        flush(app)
+        assert dialog.mode != mode
+    table = dialog._table
+    table.setCurrentCell(0, 0)
+    table.item(0, 0).setSelected(True)
+    dialog._preview_amounts()
+    assert dialog._amount_preview
+    for key, mod in ((Qt.Key_Tab, CTRL), (Qt.Key_T, CTRL | SHIFT), (Qt.Key_Right, ALT)):
+        QTest.keyClick(table, key, mod)
+    assert dialog.mode == "table" and dialog.space.panel is None and dialog._index == 0
+    dialog._cancel_amounts()
+    table.editItem(table.currentItem())
+    flush(app)
+    edit = table.focusWidget()
+    QTest.keyClicks(edit, "mu")
+    assert edit.toPlainText() == "mu"
+    QTest.keyClick(edit, Qt.Key_T, CTRL | SHIFT)
+    assert dialog.space.panel is None and edit.hasFocus()
+    QTest.keyClick(edit, Qt.Key_Tab, CTRL)
+    flush(app)
+    assert dialog.mode == "text" and table.item(0, 0).text() == "mu"
+    close(app, dialog)
+    dialog = TableDialog([], text_document=OCRDocument([]))
+    dialog.show()
+    dialog.activateWindow()
+    flush(app)
+    QTest.keyClick(dialog.text_pane._text, Qt.Key_Tab, CTRL)
+    assert dialog.mode == "text" and not dialog._mode_bar._buttons["table"].isEnabled()
+    close(app, dialog)
+
+
+if __name__ == "__main__":
+    app = QApplication([])
+    install_theme_updates(app)
+    with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
+        try:
+            for mode in ("light", "dark"):
+                apply_theme(app, mode)
+                check_capture(app)
+                check_workbench(app)
+                print("PASS", mode, "截图、标注、长截图与工作台快捷键及提示")
+        finally:
+            app.aboutToQuit.emit()

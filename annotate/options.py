@@ -623,7 +623,7 @@ class ToolOptions(QWidget):
         # 同 PixPin：矩形和椭圆是同一个几何工具，形状在这里切换；只在画新图形时出现，选中已有图形时不改它的形状。
         frame, group, pill = self._segment_frame()
         for tip, shape, icon_name in (("矩形", "rect", "square"), ("椭圆", "ellipse", "circle")):
-            button = self._segment_button(frame, group, pill, tip, _symbol(icon_name))
+            button = self._segment_button(frame, group, pill, f"{tip} (Shift+1 循环切换)", _symbol(icon_name))
             button.setChecked(shape == tool_id)
             button.clicked.connect(lambda _=False, s=shape: self._canvas.set_tool_by_id(s))
 

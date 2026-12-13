@@ -14,6 +14,7 @@ Rectangle {
     property bool truncated
     property string status
     readonly property string result: output.text
+    readonly property string selected: output.selectedText
     signal changeDirection(int index)
     signal stopRequested()
     signal copyRequested()
@@ -56,6 +57,8 @@ Rectangle {
         opacity: enabled ? 1 : 0.38
         hoverEnabled: true
         Accessible.name: text
+        ToolTip.visible: hovered
+        ToolTip.text: text
         contentItem: Item {
             GeminiIcon { anchors.centerIn: parent; name: button.glyph }
         }
@@ -95,6 +98,7 @@ Rectangle {
         }
         IconButton {
             objectName: "copy"
+            ToolTip.text: "复制译文 (Ctrl+C)"
             text: copied.running ? "已复制" : "复制译文"
             glyph: copied.running ? "check" : "copy"
             enabled: root.result.length > 0
@@ -103,6 +107,7 @@ Rectangle {
         IconButton {
             objectName: "close"
             text: "关闭译文"
+            ToolTip.text: "关闭译文 (Esc)"
             glyph: "x"
             onClicked: root.dismissRequested()
         }

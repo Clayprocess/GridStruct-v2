@@ -24,6 +24,7 @@ class SelectionController(QObject):
         self.available = available
         self.monitor = None
         self.badge = None
+        self._badge_hint = "划词翻译"
         self.points = None
         self.clipboard = False
         self.copy_window = None
@@ -55,6 +56,13 @@ class SelectionController(QObject):
                 return "未能关闭划词翻译图标，请重启程序后再试。"
             self.monitor = None
         self.clipboard = fallback
+
+    @Slot(str, str)
+    def update_hotkey(self, name, shortcut):
+        if name == "selection":
+            self._badge_hint = f"划词翻译 ({shortcut})" if shortcut else "划词翻译"
+            if self.badge:
+                self.badge.setToolTip(self._badge_hint)
 
     def over_badge(self, point):
         _, rect = _anchor((*point, 1, 1))
@@ -185,6 +193,7 @@ class SelectionController(QObject):
         elif self.monitor:
             if not self.badge:
                 self.badge = SelectionBadge(self._translate)
+                self.badge.setToolTip(self._badge_hint)
             self.badge.present(result, self.points[-1])
 
     def _translate(self):

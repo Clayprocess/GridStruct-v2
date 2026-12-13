@@ -365,7 +365,13 @@ def check_badge(app):
             wait(app, lambda: ctrl.badge and ctrl.badge.isVisible(), "自动圆标没有出现")
             return ctrl.badge
 
+        ctrl.update_hotkey("selection", "Alt+T")
         badge = show()
+        assert badge.toolTip() == "划词翻译 (Alt+T)"
+        ctrl.update_hotkey("selection", "F9")
+        assert badge.toolTip() == "划词翻译 (F9)"
+        ctrl.update_hotkey("selection", "")
+        assert badge.toolTip() == "划词翻译"
         assert not ctrl.card and not stream.calls
         assert badge.windowFlags() & Qt.WindowDoesNotAcceptFocus
         assert badge.testAttribute(Qt.WA_ShowWithoutActivating)
@@ -645,7 +651,7 @@ def click(view, item):
 
 
 def check_keys(config):
-    config.setValue("hotkey/document", "Alt+Q")
+    config.setValue("hotkey/document", "Alt+T")
     assert not stored_hotkeys(config)["selection"]
     config.clear()
     register = Mock(return_value=None)
@@ -656,9 +662,9 @@ def check_keys(config):
         dialog.show()
         QTest.qWait(40)
         edit = dialog._hotkeys["selection"]
-        assert dialog._hotkey_texts() == HOTKEY_DEFAULTS and edit.property("sequence") == "Alt+Q"
+        assert dialog._hotkey_texts() == HOTKEY_DEFAULTS and edit.property("sequence") == "Alt+T"
         click(dialog._view, edit)
-        QTest.keyClick(dialog._view, Qt.Key_1, Qt.ControlModifier | Qt.KeypadModifier)
+        QTest.keyClick(dialog._view, Qt.Key_1, Qt.AltModifier | Qt.KeypadModifier)
         dialog._save()
         assert "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
@@ -687,12 +693,12 @@ def check_conflict(app, config):
     with patch("tray.hotkey._user32") as user, patch("tray.hotkey.show_message") as conflict, \
             patch("settings.dialog.get_settings", return_value=config), \
             patch("settings.dialog._write_autostart"), patch("settings.dialog.show_message") as warning:
-        user.RegisterHotKey.side_effect = lambda h, i, m, key: key not in (ord("Q"), ord("W"))
+        user.RegisterHotKey.side_effect = lambda h, i, m, key: key not in (ord("T"), ord("W"))
         with patch.object(ctypes, "get_last_error", return_value=1409, create=True):
             apply, _ = _bind_hotkeys(manager, dict.fromkeys(HOTKEY_DEFAULTS), config, Mock())
-        assert user.RegisterHotKey.call_args.args[2:] == (MOD_ALT | MOD_NOREPEAT, ord("Q"))
+        assert user.RegisterHotKey.call_args_list[-2].args[2:] == (MOD_ALT | MOD_NOREPEAT, ord("T"))
         detail = conflict.call_args.args[2]
-        assert "Alt+Q" in detail and "设置 → 快捷键" in detail and "托盘菜单" in detail and "热键" not in detail
+        assert "Alt+T" in detail and "设置 → 快捷键" in detail and "托盘菜单" in detail and "热键" not in detail
         calls = user.RegisterHotKey.call_count
         dialog = SettingsDialog(apply_hotkeys=apply)
         assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
@@ -705,13 +711,13 @@ def check_conflict(app, config):
         dialog = SettingsDialog(apply_hotkeys=apply)
         dialog._hotkeys["selection"].setKeySequence("Alt+W")
         dialog._save()
-        assert not dialog.result() and config.value("hotkey/selection") == "Alt+Q"
+        assert not dialog.result() and config.value("hotkey/selection") == "Alt+T"
         assert warning.call_args.args[1] == "快捷键冲突"
         dialog.deleteLater()
         user.RegisterHotKey.side_effect = [False, True]
         with patch("tray.hotkey.sys") as system, patch.object(ctypes, "get_last_error", return_value=87, create=True):
             system.platform = "win32"
-            assert manager.register("Alt+Q", Mock(), no_repeat=True)
+            assert manager.register("Alt+T", Mock(), no_repeat=True)
         assert user.RegisterHotKey.call_args.args[2] == MOD_ALT
         manager.unregister()
     config.clear()
@@ -837,6 +843,12 @@ def check_card(app, config):
         stream.advance.set()
         wait(app, lambda: root.property("result") == "译文", "未追加译文")
         assert output.property("selectedText") == "译"
+        app.clipboard().clear()
+        QTest.keyClick(card, Qt.Key_C, Qt.ControlModifier)
+        assert app.clipboard().text() == "译"
+        output.deselect()
+        QTest.keyClick(card, Qt.Key_C, Qt.ControlModifier)
+        assert app.clipboard().text() == "译文"
         click(card, item("stop"))
         wait(app, lambda: not session.active, "未取消")
         assert root.property("status") == "已停止翻译"

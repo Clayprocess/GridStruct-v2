@@ -91,12 +91,14 @@ class LongShotBar(QWidget):
         self._actions = QHBoxLayout()
         self._actions.addStretch()
         no = QPushButton("取消")
+        no.setToolTip("取消 (Esc)")
         no.setProperty("class", "outline")
         no.clicked.connect(self.cancelled.emit)
         self._actions.addWidget(no)
         self._toggle = QPushButton()
         self._toggle.clicked.connect(self.toggled.emit)
         self._finish_button = QPushButton("完成截图")
+        self._finish_button.setToolTip("完成截图 (Enter)")
         self._finish_button.clicked.connect(self.finished.emit)
         self._actions.addWidget(self._finish_button)
         layout.addLayout(self._actions)
@@ -109,12 +111,20 @@ class LongShotBar(QWidget):
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape
-                and isinstance(watched, QWidget) and watched.window() is self
-                and QApplication.activePopupWidget() is None):
+        if (event.type() != QEvent.KeyPress or not isinstance(watched, QWidget)
+                or watched.window() is not self or QApplication.activePopupWidget() is not None):
+            return False
+        if event.key() == Qt.Key_Escape:
             self.cancelled.emit()
-            return True
-        return False
+        elif event.modifiers() & ~Qt.KeypadModifier:
+            return False
+        elif event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            if not event.isAutoRepeat():
+                button = self._toggle if event.key() == Qt.Key_Space else self._finish_button
+                button.click()
+        else:
+            return False
+        return True
 
     def place_near(self, region, available):
         """优先放在采集区外；空间不足时选遮挡面积最小的位置。"""
@@ -147,6 +157,7 @@ class LongShotBar(QWidget):
 
     def set_running(self, running, started=True):
         self._toggle.setText("暂停" if running else ("继续" if started else "开始"))
+        self._toggle.setToolTip(f"{self._toggle.text()} (Space)")
         # 开始后把暂停/继续移到左侧，右端留给取消和使用结果。
         self._actions.insertWidget(0 if started else 2, self._toggle)
         self._finish_button.setVisible(started)

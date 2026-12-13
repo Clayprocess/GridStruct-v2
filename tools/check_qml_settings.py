@@ -91,7 +91,7 @@ def check_narrow_pages(app, output):
     assert dialog.size() == QSize(352, 352)
     scroll = dialog._item("scroll")
     pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
-             "ocrCopy ocrPin", "screenshot document selection reset",
+             "ocrCopy ocrPin", "screenshot pin document selection reset",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
              "help teams copy update")
     for mode in ("light", "dark"):
@@ -103,7 +103,7 @@ def check_narrow_pages(app, output):
             if index == 4:
                 clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
                          and c.property("glyph") == "trash"]
-                assert len(clear) == 2
+                assert len(clear) == 3
                 controls.extend(clear)
             for control in controls:
                 control.forceActiveFocus(Qt.TabFocusReason)
@@ -374,12 +374,12 @@ def check_keypad(config, write):
         QTest.qWait(30)
         edit = dialog._hotkeys["document"]
         click(dialog, edit)
-        QTest.keyClick(dialog._view, Qt.Key_1, Qt.ControlModifier | Qt.KeypadModifier)
+        QTest.keyClick(dialog._view, Qt.Key_1, Qt.AltModifier | Qt.KeypadModifier)
         dialog._save()
         register.assert_not_called()
-        assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Ctrl+1", "selection": "Alt+Q"}
+        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "Alt+1", "selection": "Alt+T", "pin": "Alt+2"}
         # 旧版配置可能同时包含主键盘和小键盘的两种写法。
-        edit.setKeySequence("Ctrl+Num+1")
+        edit.setKeySequence("Alt+Num+1")
         dialog._save()
         assert dialog.isVisible() and "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
@@ -406,7 +406,7 @@ def check_recording_escape(app, config):
     QTest.keyClick(dialog._view, Qt.Key_Escape)
     assert dialog.isVisible() and not edit.hasActiveFocus()
     assert dialog._guides.isChecked() and app.property("theme_preference") == "dark"
-    assert dialog._hotkey_texts()["screenshot"] == "Ctrl+1"
+    assert dialog._hotkey_texts()["screenshot"] == "Alt+1"
     QTest.keyClick(dialog._view, Qt.Key_Escape)
     assert not dialog.isVisible() and app.property("theme_preference") == "light"
     assert not config.allKeys()
