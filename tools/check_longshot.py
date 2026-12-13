@@ -342,6 +342,124 @@ def check_short_region():
     print("PASS: short viewport, 80–150% wheel travel, automatic/manual, horizontal/vertical, gap recovery")
 
 
+def check_short_timer():
+    from time import monotonic
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QScrollBar, QStyle, QStyleOptionSlider
+    from capture import DesktopCapture, ScreenFrame
+
+    def wait_for(predicate):
+        until = monotonic() + 5
+        while not predicate() and monotonic() < until:
+            QTest.qWait(5)
+        assert predicate(), (case, sends, slider.value(), flow._stitcher.viewport_start, errors)
+
+    def verify(viewport, height, count):
+        assert len(sends) == count, (case, sends)
+        assert flow._stitcher.viewport_start == viewport
+        assert pixels(flow._stitcher.result) == pixels(page.copy(0, 216, 1242, height))
+
+    def drag_home():
+        opt = QStyleOptionSlider()
+        slider.initStyleOption(opt)
+        handle = slider.style().subControlRect(QStyle.CC_ScrollBar, opt, QStyle.SC_ScrollBarSlider, slider)
+        QTest.mousePress(slider, Qt.LeftButton, Qt.NoModifier, handle.center())
+        QTest.mouseMove(slider, QPoint(handle.center().x(), 1))
+        QTest.mouseRelease(slider, Qt.LeftButton, Qt.NoModifier, QPoint(handle.center().x(), 1))
+        assert slider.value() == 0
+
+    def send(horizontal, multiplier, tag):
+        sends.append((slider.value(), flow._stitcher.viewport_start))
+        slider.setValue(destinations[min(len(sends), len(destinations)) - 1])
+        QTimer.singleShot(0, slider, lambda: hook.injectedWheel.emit(-120))
+        if case == "late" and len(sends) == 1:
+            QTimer.singleShot(215, slider, lambda: slider.setValue(332))
+
+    def display(y):
+        nonlocal screen
+        screen = page.copy(0, y, 1242, 648)
+
+    data = np.random.default_rng(104).integers(4, 251, (2100, 1242, 3), dtype=np.uint8)
+    data[548:772] = data[216:440]
+    page = QPixmap.fromImage(QImage(data.data, 1242, len(data), data.strides[0], QImage.Format_RGB888).copy())
+    for case in ("hold", "late", "cancel", "finish", "drag"):
+        slider = QScrollBar(Qt.Vertical)
+        slider.setRange(0, 900)
+        slider.resize(20, 740)
+        slider.show()
+        slider.valueChanged.connect(display)
+        screen = page.copy(0, 0, 1242, 648)
+        shot = DesktopCapture([ScreenFrame(app.primaryScreen(), screen.rect(), screen, QPoint())])
+        region = QRect(0, 216, 1242, 216)
+        delivered, sends = [], []
+        destinations = [8, 332, 333, 549] if case == "hold" else [8, 332, 216]
+        flow = LongShotFlow(app, delivered.append)
+        flow._manager = test_screen()
+        flow._manager.capture_region = lambda *args: screen.copy()
+        flow._manager.cursor_position = region.center
+        with patch("capture.wheelhook.WheelHook.start", return_value=True), \
+                patch("capture.longshot.QCursor.setPos"), patch("capture.longshot._check_scroll_target"), \
+                patch("capture.longshot._focus_scroll_target", return_value=123), \
+                patch("capture.longshot._send_scroll", side_effect=send):
+            flow.start_region(shot, region, region)
+            flush()
+            flow._bar.move(1400, 0)
+            hook = flow._hook
+            flow._bar.mode.click()
+            wait_for(lambda: flow._stitcher.height == 224)
+            verify(8, 224, 1)
+            wait_for(lambda: slider.value() == 332)
+            count = 1 if case == "late" else 2
+            height = 224
+            if case != "finish":
+                wait_for(lambda: flow._recovering)
+                verify(8, 224, count)
+            if case == "hold":
+                QTest.qWait(1350)
+                verify(8, 224, 2)
+                with QPainter(screen) as painter:
+                    painter.fillRect(4, 30, 8, 4, QColor(T.LIGHT["background"]))
+                QTest.qWait(100)
+                slider.setValue(333)
+                QTest.qWait(100)
+                slider.setValue(332)
+                flow._bar._toggle.click()
+                flow._bar._toggle.click()
+                QTest.qWait(1350)
+                assert flow._recovering
+                verify(8, 224, 2)
+            if case in ("hold", "drag", "cancel"):
+                drag_home()
+                wait_for(lambda: not flow._recovering)
+                verify(0, 224, 2)
+                if case == "hold":
+                    wait_for(lambda: flow._recovering)
+                    QTest.qWait(1350)
+                    verify(0, 224, 3)
+                elif case == "drag":
+                    wait_for(lambda: flow._stitcher.height == 432)
+                    height = 432
+                    verify(216, height, 3)
+            before = len(sends)
+            if case == "cancel":
+                flow._bar._cancel.click()
+            else:
+                flow._bar._finish_button.click()
+            hook.injectedWheel.emit(-120)
+            QTest.qWait(80)
+            flush()
+            assert len(sends) == before and not flow.is_active and flow._hook is None
+            assert not any(timer.isActive() for timer in (flow._auto_timer, flow._sample_timer, flow._ack_timer))
+            assert len(delivered) == (0 if case == "cancel" else 1)
+            if delivered:
+                assert pixels(delivered[0]) == pixels(page.copy(0, 216, 1242, height))
+        print("PASS: short timer", case, sends, flush=True)
+        slider.close()
+        slider.deleteLater()
+        flow.deleteLater()
+        flush()
+
+
 def check_flow():
     with patch("capture.longshot.show_message", side_effect=AssertionError("unexpected modal")):
         flow, _ = setup_flow()
@@ -748,6 +866,7 @@ def check_controls():
     print("PASS: one primary per stage, narrow preview, Esc at all control states, no dropdowns, placement and resume")
 
 
+check_short_timer()
 check_short_region()
 check_pixels()
 check_sticky_recovery()

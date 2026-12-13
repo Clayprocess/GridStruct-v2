@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QImage, QPixmap
 
-from capture.longshot import ImageStitcher
+from capture.longshot import ImageStitcher, LongShotFlow
 from capture.longshot_matching import find_context_shift, find_overlap
 
 
@@ -220,3 +220,118 @@ def test_relocated_shift_must_agree_with_every_already_saved_row(qapp):
     assert not stitcher.feed(pixmap(page[472:688]), shift=216)
     assert stitcher.viewport_start == 40
     assert stitcher.result.toImage() == saved.toImage()
+
+
+def replay(app, page, steps, *, top=0, bottom=0, sticky=0, noise=()):
+    """按实际采样位置驱动滚轮。每步核对绝对视口、可交付前缀和是否进入恢复。"""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from PySide6.QtCore import QPoint, QRect
+    from capture import DesktopCapture, ScreenFrame
+
+    def sample(y):
+        rows = page[y:y + 648].copy()
+        rows[:top] = rows[648 - bottom:] = page[0, 0]
+        rows[216:216 + sticky] = page[:sticky]
+        if y == steps[-1][0][-1] and noise:
+            rows[list(noise), 40, 0] ^= 1
+        return pixmap(rows)
+
+    region = QRect(0, 216, 64, 216)
+    initial = sample(0)
+    shot = DesktopCapture([ScreenFrame(app.primaryScreen(), initial.rect(), initial, QPoint())])
+    delivered = []
+    flow = LongShotFlow(app, delivered.append)
+    flow._manager = SimpleNamespace(screens=[], cursor_position=region.center,
+                                    screen_at=lambda p: app.primaryScreen())
+    with patch("capture.wheelhook.WheelHook.start", return_value=True):
+        flow.start_region(shot, region, region)
+    app.processEvents()
+    flow._bar.move(1000, 0)
+    current = 0
+    try:
+        for positions, viewport, height, recovering in steps:
+            flow._on_wheel(60 if positions[0] < current else -60)
+            for current in positions:
+                pm = sample(current)
+                flow._manager.capture_region = lambda *args: pm
+                flow._sample_frame()
+            flow._sample_deadline = -1
+            flow._sample_frame()
+            s = flow._stitcher
+            assert (s.viewport_start, s.height, flow._recovering) == (viewport, height, recovering), positions
+            expected = page[216:216 + height].copy()
+            expected[:sticky] = page[:sticky]
+            for row in noise:
+                if current == steps[-1][0][-1] and row >= 216:
+                    expected[viewport + row - 216, 40, 0] ^= 1
+            assert s.result.toImage() == pixmap(expected).toImage(), positions
+        flow._finish()
+        app.processEvents()
+        assert len(delivered) == 1 and delivered[0].toImage() == pixmap(expected).toImage()
+    finally:
+        flow.cancel()
+        flow.deleteLater()
+
+
+@pytest.mark.parametrize("jump", [431, 432, 433, 600])
+def test_outer_overlap_vetoes_inner_alias(qapp, jump):
+    page = texture(1300)
+    page[216 + jump:259 + jump] = page[389:432]
+    replay(qapp, page, [((jump,), 0, 216, True), ((216,), 216, 432, False), ((432,), 432, 648, False)])
+
+
+@pytest.mark.parametrize("bottom", [150, 151, 160])
+def test_short_competitor_and_intermediate_positions(qapp, bottom):
+    page = texture(1200)
+    page[318:653] = np.tile(page[318:474], (3, 1, 1))[:335]
+    replay(qapp, page, [((324,), 0, 216, True)], top=150, bottom=bottom)
+    replay(qapp, page, [((108,), 108, 324, False), ((216,), 216, 432, False),
+                        ((324,), 324, 540, False)], top=150, bottom=bottom)
+
+
+@pytest.mark.parametrize("fixed", [168, 215])
+def test_indistinguishable_frames_wait_for_a_real_bridge(qapp, fixed):
+    page = texture(1200)
+    copy = page.copy()
+    copy[492:804] = page[341:653]
+    assert np.array_equal(copy[324 + fixed:972 - fixed], page[173 + fixed:821 - fixed])
+    for data, y in ((page, 173), (copy, 324)):
+        replay(qapp, data, [((y,), 0, 216, True)], top=fixed, bottom=fixed)
+        replay(qapp, data, [((81, 162, y) if y == 173 else (81, 162, 243, y), y, 216 + y, False)],
+               top=fixed, bottom=fixed)
+
+
+@pytest.mark.parametrize("fixed", [0, 60])
+def test_single_pixel_noise_and_sticky_header(qapp, fixed):
+    page = texture(1000)
+    replay(qapp, page, [((120,), 120, 336, False)], top=fixed, bottom=fixed, noise=(180,))
+    replay(qapp, page, [((96,), 96, 312, False)], top=fixed, bottom=fixed, sticky=20, noise=(180,))
+
+
+def test_history_copy_cannot_override_a_gap_twice(qapp):
+    page = texture(1200)
+    page[548:772] = page[216:440]
+    steps = [((8,), 8, 224, False), ((332,), 8, 224, True), ((0,), 0, 224, False)]
+    replay(qapp, page, steps + [((333,), 0, 224, True)])
+    replay(qapp, page, steps + [((216,), 216, 432, False)])
+
+
+def test_relocated_noise_cannot_reintroduce_false_tail(qapp):
+    page = texture(1400)
+    page[432:475] = np.tile(page[397:432], (2, 1, 1))[:43]
+    replay(qapp, page, [((8,), 8, 224, False), ((600,), 8, 224, True), ((0,), 0, 224, False),
+                        ((216,), 216, 432, False)], noise=(180, 280))
+
+
+def test_repeated_viewport_scrolls_with_context(qapp):
+    page = texture(1000)
+    page[389:605] = np.tile(page[216:389], (2, 1, 1))[:216]
+    replay(qapp, page, [((173,), 173, 389, False)])
+
+
+@pytest.mark.parametrize("bottom", [135, 136])
+def test_blank_selection_has_continuous_context(qapp, bottom):
+    page = texture(1000)
+    page[389:432] = page[0, 0]
+    replay(qapp, page, [((173,), 173, 389, False)], top=124, bottom=bottom)
