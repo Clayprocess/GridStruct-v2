@@ -107,18 +107,44 @@ def _network(cancel):
         raise TranslationError(_UNAVAILABLE) from exc
 
 
+def _source(cancel):
+    from update import MAX_MANIFEST, manifest_url, origin, parse_manifest
+
+    url = manifest_url()
+    if not url:
+        return _URL, _HOSTS
+    with _network(cancel):
+        host = origin(url)
+        deadline = monotonic() + _TIMEOUT
+        with transport.get(urlsplit(url), {"Accept-Encoding": "identity"}, deadline, _TIMEOUT, cancel) as response:
+            if response.status != 200:
+                raise TranslationError(_UNAVAILABLE)
+            raw = bytearray()
+            while block := response.read1(65536):
+                _check(cancel)
+                raw.extend(block)
+                if len(raw) > MAX_MANIFEST:
+                    raise TranslationError(_INVALID)
+        extension = parse_manifest(raw, url).get("translation")
+        # 清单只决定从哪里下载，不能改变本机认可的离线包。
+        if (not extension or extension["sha256"] != package.ARCHIVE_SHA256
+                or extension["size"] != package.ARCHIVE_BYTES):
+            raise TranslationError(_UNAVAILABLE)
+        return extension["url"], {host}
+
+
 @contextmanager
-def _request(offset, tag, cancel):
+def _request(offset, tag, cancel, source):
     headers = {"Accept-Encoding": "identity"}
     if offset:
         headers.update({"Range": f"bytes={offset}-", "If-Range": tag})
-    url = _URL
+    url, hosts = source
     deadline = monotonic() + _TIMEOUT
     for _ in range(6):
         with ExitStack() as stack:
             with _network(cancel):
                 target = urlsplit(url)
-                if target.scheme != "https" or target.netloc.lower() not in _HOSTS:
+                if target.scheme != "https" or target.netloc.lower() not in hosts:
                     raise TranslationError(_UNAVAILABLE) from ValueError("已拒绝不受信的下载重定向。")
                 response = stack.enter_context(transport.get(target, headers, deadline, _TIMEOUT, cancel))
                 if "Transfer-Encoding" in response.headers and "Content-Length" in response.headers:
@@ -203,13 +229,14 @@ def _transfer(cache, cancel, on_stage):
     offset, tag = _resume(cache)
     if not offset:
         cache.clear()
-    with _request(offset, tag, cancel) as response:
+    source = _source(cancel)
+    with _request(offset, tag, cancel, source) as response:
         if response.status != 416 or not offset:
             return _receive(response, cache, offset, tag, cancel, on_stage)
         if offset == package.ARCHIVE_BYTES:
             return  # 已写完但上次未发布，仍须完整安装校验。
     cache.clear()
-    with _request(0, None, cancel) as response:
+    with _request(0, None, cancel, source) as response:
         _receive(response, cache, 0, None, cancel, on_stage)
 
 
