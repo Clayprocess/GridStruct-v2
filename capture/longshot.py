@@ -148,6 +148,7 @@ class LongShotBar(QWidget):
             self._actions.addLayout(row)
         layout.addLayout(self._actions)
         self._wide_width = self._actions.sizeHint().width() + 2 * margin
+        self._compact_width = self._actions.itemAt(0).sizeHint().width() + 2 * margin
         self.setFixedWidth(self._wide_width)
         self._update_direction(False)
         self._toggle.setToolTip("暂停 (Space)")
@@ -207,14 +208,23 @@ class LongShotBar(QWidget):
         vertical = max(region.top() - available.top(), available.bottom() - region.bottom()) - gap
         width = min(self._wide_width, available.width())
         # 两侧只剩窄缝时，分行可避免遮住正文和滚轮目标。
-        compact = self._actions.itemAt(0).sizeHint().width() + 2 * self.layout().contentsMargins().left()
-        if compact <= side < width and vertical < self.height():
+        if self._compact_width <= side < width and vertical < self.height():
             width = side
         narrow = width < self._wide_width
         self._actions.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
         self._size.setVisible(not narrow)
-        self.setFixedWidth(width)
-        self.adjustSize()
+        layout = self.layout()
+        tight = width < self._compact_width
+        self._actions.itemAt(0).setSpacing(T.SPACE_1 if tight else T.SPACE_2)
+        margin = (T.OVERLAY_PAD if tight else T.SPACE_4) + T.SPACE_1
+        margins = layout.contentsMargins()
+        layout.setContentsMargins(margin, margins.top(), margin, margins.bottom())
+        # 换行后 Qt 会延迟更新最小高度。先排好按钮和状态行，只让预览让出不足的高度。
+        layout.activate()
+        controls = layout.sizeHint().height() - self._preview.height()
+        self._preview.setFixedHeight(min(T.LONGSHOT_PREVIEW_HEIGHT, max(0, available.height() - controls)))
+        self.setFixedSize(width, controls + self._preview.height())
+        layout.activate()
         w, h = self.width(), self.height()
         candidates = (
             QPoint(region.right() + gap, region.center().y() - h // 2),
@@ -535,6 +545,7 @@ class LongShotFlow(QObject):
     def _seed(self, horizontal):
         self._horizontal = horizontal
         self._accum = 0
+        self._reverse = False
         self._stitcher = ImageStitcher(horizontal)
         self._stitcher.feed(self._last_frame)
         self._bar.set_preview(self._stitcher.result, self._last_frame, horizontal)
@@ -602,14 +613,14 @@ class LongShotFlow(QObject):
             self._scroll_target = _focus_scroll_target(self._mask_hwnd(), self._scroll_target)
         except OSError:
             logging.exception("无法激活滚动窗口")
-            self._pause("无法激活窗口，请改为手动滚动")
+            self._pause("无法激活窗口，请手动滚动")
             return
         finally:
             for mask in self._masks:
                 mask.show()
             self._bar.raise_()
         if not self._has_increment and not self._sample_timer.isActive():
-            # 激活目标会改变窗口阴影。手动首滚还在采样时不能重取基准，否则会丢掉开头。
+            # 激活窗口后等画面稳定，再和框选首帧比较。暂停会停止采样，不能据此判定页面未滚动。
             self._preparing_base = True
             self._candidate = None
             self._samples = 0
@@ -686,7 +697,7 @@ class LongShotFlow(QObject):
         if not self._started:
             self._seed(self._bar.direction.isChecked())
         self._layout_changed = True
-        self._pause("屏幕设置已变，请完成或重新截图")
+        self._pause("屏幕已变，请完成或重截")
         self._bar.lock_capture()
         for mask in self._masks:
             mask.close()
@@ -755,7 +766,7 @@ class LongShotFlow(QObject):
             self._ack_timer.start()
         except OSError:
             logging.exception("自动滚动失败")
-            self._pause("自动滚动失败，请改为手动滚动")
+            self._pause("滚动失败，请改为手动滚动")
             return
 
     def _on_injected_wheel(self, delta):
@@ -776,7 +787,7 @@ class LongShotFlow(QObject):
 
     def _injection_timeout(self):
         if self._running and self._auto_pending:
-            self._pause("窗口未响应，请改为手动滚动")
+            self._pause("窗口未响应，请手动滚动")
 
     def _sample_frame(self):
         if not self._running:
@@ -807,14 +818,13 @@ class LongShotFlow(QObject):
         self._candidate = frame
         if self._preparing_base:
             if stable:
-                self._last_frame = frame
-                self._stitcher = ImageStitcher(self._horizontal)
-                self._stitcher.feed(frame)
-                self._bar.set_preview(frame, frame, self._horizontal)
                 self._preparing_base = False
                 self._sample_timer.stop()
-                self._bar.set_status("正在自动滚动")
-                self._auto_timer.start()
+                if changed and not self._append_frame(frame):
+                    self._enter_recovery()
+                elif self._running:
+                    self._bar.set_status("正在自动滚动")
+                    self._auto_timer.start()
             elif monotonic() >= self._sample_deadline:
                 self._pause("请等页面稳定后继续")
             return

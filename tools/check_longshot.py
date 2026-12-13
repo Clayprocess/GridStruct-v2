@@ -385,6 +385,75 @@ def check_pending_scroll():
     print("PASS: switching to automatic during first manual sample preserves the first frame")
 
 
+def check_interrupted_scroll():
+    for case in ("pause-auto", "auto-pause-resume", "auto-manual-auto", "partial", "lost"):
+        flow, delivered = start_flow()
+        bar = flow._bar
+        viewport = frame(1800 if case == "lost" else 137)
+        with patch("capture.longshot.QCursor.setPos"), \
+                patch("capture.longshot._focus_scroll_target", return_value=123), \
+                patch.object(flow, "_grab", return_value=viewport):
+            flow._hook.wheel.emit(-60 if case == "partial" else -120)
+            flush()
+            assert flow._sample_timer.isActive() == (case != "partial")
+            if case in ("pause-auto", "lost"):
+                QTest.keyClick(bar.mode, Qt.Key_Space)
+                assert not flow._running and not flow._sample_timer.isActive()
+            QTest.mouseClick(bar.mode, Qt.LeftButton)
+            if case == "auto-pause-resume":
+                QTest.keyClick(bar.mode, Qt.Key_Space)
+                QTest.keyClick(bar.mode, Qt.Key_Space)
+            elif case == "auto-manual-auto":
+                QTest.mouseClick(bar.mode, Qt.LeftButton)
+                QTest.mouseClick(bar.mode, Qt.LeftButton)
+            # 走实际排队信号和定时采样，不能用直接调用拼接器代替暂停恢复。
+            QTest.qWait(180)
+            assert flow._recovering == (case == "lost"), case
+            assert flow._auto_timer.isActive() == (case != "lost"), case
+            QTest.keyClick(bar.mode, Qt.Key_Return)
+            flush()
+        expected = frame(0) if case == "lost" else source.copy(0, 0, 160, 537)
+        assert len(delivered) == 1, case
+        assert pixels(delivered[0]) == pixels(expected), (case, delivered[0].height())
+        assert not flow.is_active and flow._hook is None
+        assert not any(t.isActive() for t in (flow._sample_timer, flow._auto_timer, flow._ack_timer))
+        flow.deleteLater()
+        flush()
+    print("PASS: pause, repeated mode switches and partial wheel preserve the first frame; loss recovers")
+
+
+def check_settled_geometry():
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for width, height, selection_width in ((683, 384, 343), (683, 384, 401),
+                                                (300, 320, 300), (240, 640, 240)):
+            screen = QRect(0, 0, width, height)
+            region = QRect(0, 90, selection_width, height - 90)
+            flow = LongShotFlow(app, lambda pm: None)
+            flow._manager = test_screen()
+            flow._manager.screen_at = lambda point: SimpleNamespace(availableGeometry=lambda: screen)
+            with patch("capture.wheelhook.WheelHook.start", return_value=True):
+                flow.start_region(SimpleNamespace(crop=lambda *args: frame(0)), region)
+            QTest.qWait(350)
+            bar = flow._bar
+            for button in bar.findChildren(QPushButton):
+                rect = QRect(button.mapToGlobal(QPoint()), button.size())
+                assert button.isEnabled() and screen.contains(rect), (mode, screen, button.text(), rect)
+                assert bar.childAt(bar.mapFromGlobal(rect.center())) is button
+            assert screen.contains(bar.geometry()), (screen, bar.geometry())
+            check_geometry(bar, narrow=True)
+            assert not bar._preview.geometry().intersects(bar._status.geometry())
+            flow._screens_changed()
+            flush()
+            assert screen.contains(bar.geometry())
+            check_geometry(bar, narrow=True)
+            QTest.mouseClick(bar._cancel, Qt.LeftButton)
+            assert not flow.is_active
+            flow.deleteLater()
+            flush()
+    print("PASS: settled narrow cards and all button hit areas fit the available desktop")
+
+
 def check_interrupted_start():
     delivered = []
     flow = LongShotFlow(app, delivered.append)
@@ -528,6 +597,8 @@ check_sticky_recovery()
 check_flow()
 check_switches()
 check_pending_scroll()
+check_interrupted_scroll()
 check_interrupted_start()
 check_controls()
+check_settled_geometry()
 render()
