@@ -19,7 +19,7 @@ from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPoint, QPointF, QSize, Si
 from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
-from .longshot_matching import find_context_shift, find_overlap, find_shift, find_viewport_end as _find_viewport_end
+from .longshot_matching import context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end
 
 _IS_WIN = sys.platform == "win32"
 MAX_STITCH_LENGTH = 29000
@@ -330,23 +330,13 @@ class ImageStitcher:
 
     def relocate(self, pm: QPixmap) -> bool:
         """恢复定位只移动视口，绝不执行普通反向滚动的裁尾。"""
-        if self._horizontal:
-            pm = pm.transformed(QTransform().rotate(90))
-        if pm.width() != self._stitched.width() or pm.devicePixelRatio() != self._stitched.devicePixelRatio():
-            return False
-        end = _find_viewport_end(self._stitched, pm, header=self._header, footer=self._footer)
-        if not end:
-            return False
-        self._viewport_end = end
-        self._last_input = QPixmap(pm)
-        self._preserve_tail = True
-        return True
+        return self.feed(pm, recover=True)
 
     @property
     def viewport_start(self):
         return max(0, self._viewport_end - self._last_input.height())
 
-    def feed(self, pm: QPixmap, reverse=False, *, shift=None) -> bool:
+    def feed(self, pm: QPixmap, reverse=False, *, shift=None, position=None, recover=False) -> bool:
         if self._horizontal:
             pm = pm.transformed(QTransform().rotate(90))
         if self._stitched is None:
@@ -354,62 +344,57 @@ class ImageStitcher:
             self._last_input = QPixmap(pm)
             self._viewport_end = self._stitched.height()
             return True
-        if pm.toImage() == self._last_input.toImage():
-            return False
         if pm.width() != self._stitched.width() or pm.devicePixelRatio() != self._stitched.devicePixelRatio():
             return False
         header, footer = self._header, self._footer
-        if shift is not None and not 0 < shift <= pm.height():
-            return False
-        use_shift = shift is not None and not (header or footer)
-        if self._preserve_tail and (reverse or not use_shift):
-            end = _find_viewport_end(self._stitched, pm, header=header, footer=footer)
-            if end:
-                self._viewport_end = end
-                self._last_input = QPixmap(pm)
-                return True
-            if reverse:
+        if shift is not None:
+            if not 0 < shift <= pm.height() - header - footer:
                 return False
-        elif reverse:
-            end = _find_viewport_end(self._stitched, pm, header=header, footer=footer)
-            if not end or end >= self._stitched.height():
+            position = self.viewport_start + shift, header, footer
+        if position is None:
+            if not recover and pm.toImage() == self._last_input.toImage():
                 return False
-            self._stitched = self._stitched.copy(0, 0, pm.width(), end)
-            if self._footer:
-                # 裁尾处原本是滚动正文，必须以当前视口的底栏收尾。
-                footer = pm.copy(0, pm.height() - self._footer, pm.width(), self._footer)
-                with QPainter(self._stitched) as painter:
-                    painter.drawPixmap(QPointF(0, (end - self._footer) / pm.devicePixelRatio()), footer)
-            self._last_input = QPixmap(pm)
-            self._viewport_end = end
-            return True
-        if use_shift:
-            # 位移相对上次视口。回滚后视口和历史末端不同，不能按末尾的重复图案重新定位。
-            end = self._viewport_end + shift
-            start = end - pm.height()
-            cut = min(self.height, end) - start
-            if self._preserve_tail and cut:
-                saved = self._stitched.copy(0, start, pm.width(), cut)
-                if saved.toImage() != pm.copy(0, 0, pm.width(), cut).toImage():
+            if reverse or recover or self._preserve_tail:
+                end = _find_viewport_end(self._stitched, pm, header=header, footer=footer)
+                if end:
+                    position = end - pm.height(), header, footer
+                elif reverse or recover:
                     return False
-                if end <= self.height:
-                    self._viewport_end = end
-                    self._last_input = QPixmap(pm)
-                    return True
-        else:
-            # 保尾时，末尾不一定是上个视口；局部尾块相同不能代替定位。
+        if position is None:
+            # 保尾时，历史末端不一定是最近的视口。
             source = self._last_input if self._preserve_tail else self._stitched
             cut = find_overlap(source, pm, header=header, footer=footer)
-            if self._preserve_tail and cut:
-                cut += self.height - self._viewport_end
-                saved = self._stitched.copy(0, self.height - cut - footer, pm.width(), cut)
-                if saved.toImage() != pm.copy(0, 0, pm.width(), cut).toImage():
-                    return False
             if cut <= 0 and not self._preserve_tail:
-                # 精确重叠失败（抗锯齿抖动、闪烁光标、吸顶/吸底栏）：结果末尾就是上一帧，改用容差定位。
                 cut, header, footer = find_shift(self._last_input, pm)
-            if cut <= 0 or cut >= pm.height() - footer:
+            if cut <= header or cut >= pm.height() - footer:
                 return False
+            position = self._viewport_end - footer - cut, header, footer
+        start, header, footer = position
+        end = start + pm.height()
+        rows = pm.height() - header - footer
+        saved = self.height - header - footer
+        if start < 0 or start > saved:
+            return False
+        # 已定位帧必须与历史交集相符。未越过历史末尾时只更新视口，普通反向才裁尾。
+        overlap = min(rows, saved - start)
+        if overlap and (self._preserve_tail or recover or reverse or shift is not None):
+            history = self._stitched.copy(0, start + header, pm.width(), overlap)
+            if history.toImage() != pm.copy(0, header, pm.width(), overlap).toImage():
+                return False
+        if end <= self.height:
+            if reverse and not (self._preserve_tail or recover):
+                if end >= self.height:
+                    return False
+                self._stitched = self._stitched.copy(0, 0, pm.width(), end)
+                if footer:
+                    strip = pm.copy(0, pm.height() - footer, pm.width(), footer)
+                    with QPainter(self._stitched) as painter:
+                        painter.drawPixmap(QPointF(0, (end - footer) / pm.devicePixelRatio()), strip)
+            self._viewport_end = end
+            self._last_input = QPixmap(pm)
+            self._preserve_tail |= recover
+            return True
+        cut = header + overlap
         dpr = pm.devicePixelRatio() or 1.0
         bottom = pm.copy(0, cut, pm.width(), pm.height() - cut)
         w = self._stitched.width()
@@ -708,15 +693,20 @@ class LongShotFlow(QObject):
     def _selected(self, sample):
         return sample.copy(self._inner) if self._reference is not None else sample
 
-    def _context_shift(self, reverse=False):
-        previous, current = self._reference, self._candidate
-        if reverse:
-            previous, current = current, previous
+    def _motions(self, previous, current):
         if self._horizontal:
             rotate = QTransform().rotate(90)
-            return find_context_shift(previous.transformed(rotate), current.transformed(rotate),
-                                      self._inner.x(), self._inner.width())
-        return find_context_shift(previous, current, self._inner.y(), self._inner.height())
+            return context_matches(previous.transformed(rotate), current.transformed(rotate),
+                                   self._inner.x(), self._inner.width())
+        return context_matches(previous, current, self._inner.y(), self._inner.height())
+
+    def _position(self, matches):
+        if len(matches) != 1:
+            return None
+        m = matches[0]
+        if m.delta > m.overlap or (m.delta == 0 and not self._recovering):
+            return None
+        return self._stitcher.viewport_start + m.delta, m.header, m.footer
 
     def _enter_recovery(self):
         self._recovering = True
@@ -730,23 +720,14 @@ class LongShotFlow(QObject):
         self._bar.set_status("已保留当前内容，往回慢滚即可对齐")
 
     def _recover_frame(self, frame):
-        # 先确认确实回到了历史。失败处的画面可能和历史中的整框完全一样。
-        history = (self._reference is None or self._candidate.toImage() == self._reference.toImage()
-                   or self._context_shift(reverse=True))
-        if not history or not self._stitcher.relocate(frame):
-            # 跳过整框后，慢退到与末帧相接的位置即可补齐，无需退回完全相同的历史帧。
-            if not self._append_frame(frame, require_context=True):
-                return False
-            if not self._running:
-                return True
-        elif self._reference is not None:
-            self._reference = self._candidate
+        if not self._append_frame(frame):
+            return False
+        if not self._running:
+            return True
         self._recovering = False
         self._last_frame = frame
         self._matched = True
         self._sample_timer.stop()
-        self._bar.set_preview(self._stitcher.result, frame, self._horizontal,
-                              self._stitcher.viewport_start)
         self._bar.set_status("已对齐，可继续滚动")
         if self._bar.mode.isChecked():
             point = self._manager.cursor_position()
@@ -895,6 +876,9 @@ class LongShotFlow(QObject):
         automatic = self._bar.mode.isChecked()
         # 框外时钟或动画不应阻止自动模式确认页面已经停稳。
         stable = self._candidate is not None and frame.toImage() == self._selected(self._candidate).toImage()
+        if (not changed and self._reference is not None and sample.toImage() != self._reference.toImage()
+                and not self._recovering):
+            changed = any(m.delta for m in self._motions(self._reference, sample))
         self._candidate = sample
         self._samples = self._samples + 1 if stable else 1
         if self._preparing_base:
@@ -947,10 +931,15 @@ class LongShotFlow(QObject):
     def _append_frame(self, frame, *, require_context=False):
         before = self._stitcher.height
         reverse = self._reverse and not self._recovering
-        shift = self._context_shift() if self._reference is not None and not reverse else None
-        if (require_context or (self._reference is not None and not reverse)) and not shift:
+        position = None
+        if self._reference is not None:
+            matches = self._motions(self._reference, self._candidate)
+            position = self._position(matches)
+            if position is None:
+                return False
+        elif require_context:
             return False
-        if not self._stitcher.feed(frame, reverse=reverse, shift=shift):
+        if not self._stitcher.feed(frame, reverse=reverse, position=position, recover=self._recovering):
             self._bar.set_status("正在对齐拼接位置…")
             return False
         if self._reference is not None:

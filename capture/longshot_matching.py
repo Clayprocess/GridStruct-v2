@@ -1,5 +1,7 @@
 """按物理像素确认长截图重叠；指纹仅筛候选，不代替最终像素核对。"""
 
+from typing import NamedTuple
+
 import numpy as np
 from PySide6.QtGui import QImage, QPixmap
 
@@ -45,7 +47,7 @@ def _unique_overlap(stitched, new, strip_h, header, footer):
     return cut + header if cut else cut
 
 
-def _matching_rows(source, target, strip_h, outside=0):
+def _matching_rows(source, target, strip_h):
     """正值为唯一交叠行数，None 表示没有证据，0 表示多个位置均可匹配。"""
     band = min(strip_h, max(4, len(source) // 4))
     if len(source) < band:
@@ -55,8 +57,7 @@ def _matching_rows(source, target, strip_h, outside=0):
     match = None
     for position in positions:
         cut = int(position) + band
-        # 两帧的交叠都完全落在框外时，无法证明框内正文的位移。
-        if cut <= outside or not np.array_equal(source_keys[-cut:], target_keys[:cut]):
+        if not np.array_equal(source_keys[-cut:], target_keys[:cut]):
             continue
         overlap = source[-cut:]
         if not _has_position_detail(overlap, source_keys[-cut:]) or not np.array_equal(overlap, target[:cut]):
@@ -67,55 +68,153 @@ def _matching_rows(source, target, strip_h, outside=0):
     return match
 
 
-def find_context_shift(previous: QPixmap, new: QPixmap, start: int, rows: int) -> int | None:
-    """None 允许退回框内匹配，0 表示重复位置或缺行，禁止猜测。"""
-    # 两端独立剔除原地不动的栏。保留全部连续正文，缩到固定宽度会漏掉大步幅的真重叠。
+class Motion(NamedTuple):
+    """同一段正文的对应区间：新帧 [first, last) 对应旧帧加 delta，吸顶底行除外。"""
+
+    delta: int
+    first: int
+    last: int
+    header: int = 0
+    footer: int = 0
+
+    @property
+    def overlap(self):
+        return self.last - self.first
+
+
+def _offsets(source, target):
+    # 长交叠从任一端提名，另一端有光标也能找到。短于锚的有纹理竞争只用于否决。
+    band = min(24, len(source))
+    yield from (int(i) for i in _anchor_positions(source, target[:band]))
+    yield from (len(source) - band - int(i) for i in _anchor_positions(target, source[-band:]))
+    for i in np.flatnonzero(np.all(source[-band:] == target[0], axis=1)):
+        yield len(source) - band + int(i)
+
+
+def _agree(a, b, ka, kb):
+    changed = np.flatnonzero(np.any(ka != kb, axis=1))
+    if not len(changed):
+        return np.array_equal(a, b)
+    first = 0
+    # 不用大面积相同行稀释一整行的冲突。仅对行键不符的行复用现有灰度容差。
+    for i in changed:
+        if not np.array_equal(a[first:i], b[first:i]):
+            return False
+        first = i + 1
+        x, y = _gray_rows(a[i:i + 1]), _gray_rows(b[i:i + 1])
+        if np.any(np.abs(x - y) > _GRAY_TOLERANCE) and _error(x, y) > _MAX_ERROR:
+            return False
+    return np.array_equal(a[first:], b[first:])
+
+
+def context_matches(previous, new, start, rows):
+    """给出所有可解释活动正文的位置，保留反向、跨框以及短交叠的竞争位置。"""
     previous_image, a = _pixels(previous)
     new_image, b = _pixels(new)
     moving = np.any(a != b, axis=1)
     changed = np.flatnonzero(moving)
-    if not len(changed):
-        return 0
     end = start + rows
+    if not len(changed):
+        return [Motion(0, 0, len(a))]
     first = min(start, int(changed[0]))
     last = max(end, int(changed[-1]) + 1)
-    clipped = first > 0 or last < len(a)
+    same = not moving[start:end].any()
+    if same and (first == start or last == end):
+        return [Motion(0, 0, len(a))]
+    ka, kb = _row_keys(a), _row_keys(b)
 
-    def match(lo, hi):
-        # 剔除固定栏后，即使交叠恰好只在两侧正文中，也能揭示跨框缺行。
-        outside = 0 if clipped else min(start - lo, hi - end)
-        overlap = _matching_rows(a[lo:hi], b[lo:hi], 24, outside=outside)
-        if not overlap:
-            return overlap
-        shift = hi - lo - overlap
-        if shift > rows:
+    def candidates(lo, hi, header=0, footer=0):
+        x, y = ka[lo:hi], kb[lo:hi]
+        shifts = set(_offsets(x, y)) | {-s for s in _offsets(y, x)}
+        result = []
+        for d in sorted(shifts):
+            left, right = lo + max(0, -d), hi - max(0, d)
+            if right - left < 4 or d == 0:
+                continue
+            src, dst = slice(left + d, right + d), slice(left, right)
+            if header or footer:
+                # 两帧任一端被固定控件遮住的行，都不能参与平移核对。
+                j = np.arange(left, right)
+                visible = np.ones(len(j), dtype=bool)
+                for k in (j, j + d):
+                    visible &= ((k < start) | (k >= start + header)) & ((k < end - footer) | (k >= end))
+                dst = j[visible]
+                src = dst + d
+            if _agree(a[src], b[dst], ka[src], kb[dst]) and _has_position_detail(b[dst], kb[dst]):
+                result.append(Motion(d, left, right, header, footer))
+        return result
+
+    matches = candidates(first, last)
+    if (not matches or all(abs(m.delta) > m.overlap for m in matches)) and (first or last < len(a)):
+        # 白底行恰好没有变化时，完整正文仍可核对，不能误删尾部。
+        lo = 0 if first and np.all(a[:first] == a[0]) else first
+        hi = len(a) if last < len(a) and np.all(a[last:] == a[-1]) else last
+        if (lo, hi) != (first, last):
+            full = candidates(lo, hi)
+            if any(abs(m.delta) <= rows for m in full):
+                matches = full
+    if same:
+        # 仅框外独立变化不能拖动选区。重复正文必须在两侧都有连续的随动细节。
+        matches = [m for m in matches
+                   if _has_position_detail(b[m.first:m.last], kb[m.first:m.last])
+                   and _has_position_detail(b[first:start], kb[first:start])
+                   and _has_position_detail(a[end:last], ka[end:last])]
+        return matches or [Motion(0, 0, len(a))]
+    if not matches:
+        # 时钟等动画可能打断固定栏，先检查紧邻选区的一侧是否仍然静止。
+        if first < start and not moving[start - 1]:
+            matches = candidates(start, last)
+        if last > end and not moving[end]:
+            matches += candidates(first, end)
+    if not matches:
+        inner = np.flatnonzero(moving[start:end])
+        header, footer = int(inner[0]), rows - 1 - int(inner[-1])
+        if header or footer:
+            matches = candidates(first, last, header, footer)
+    if matches and all(m.last <= start and m.first + m.delta >= end for m in matches):
+        # 两端孤立图案相等时，查找是否另有穿过选区两界的连续正文，不能只取框内短重复块。
+        cut = _matching_rows(a[start:end], b[start:end], 24)
+        if cut:
+            d = rows - cut
+            mismatch = np.flatnonzero(np.any(ka[d:] != kb[:len(a) - d], axis=1))
+            left = int(mismatch[mismatch < start].max(initial=-1)) + 1
+            right = int(mismatch[mismatch >= end - d].min(initial=len(a) - d))
+            if left < start and right > end - d and right - left >= rows:
+                if np.array_equal(a[left + d:right + d], b[left:right]):
+                    return [Motion(d, left, right)]
+    return matches
+
+
+def find_context_shift(previous: QPixmap, new: QPixmap, start: int, rows: int) -> int | None:
+    """两帧的正向候选值。是否足以交付还要结合视口、历史及中间位置确认。"""
+    matches = context_matches(previous, new, start, rows)
+    if not matches:
+        # 无完整候选时，已存在的局部解不能被调用方当作独立的接缝。
+        _, a = _pixels(previous)
+        image, b = _pixels(new)
+        end = start + rows
+        if any(_matching_rows(a[i:j], b[i:j], 24) for i, j in ((start, end), (0, end), (start, len(a)))):
             return 0
-        # 固定栏截短了参考带，若交叠不足一框，孤立的重复块就能覆盖全部证据。
-        # 此时还须由框内正文独立确认，不能仅凭框外纹理推断两帧相接。
-        if clipped and overlap < rows:
-            # 一端没有任何旁证时，若新增部分长过全部交叠，只凭单端重复块无法确认跨越的区间。
-            if (lo == start or hi == end) and overlap < shift:
-                return 0
-            inner = _matching_rows(a[start:end], b[start:end], 24)
-            if not inner or inner != rows - shift:
-                return 0
-        return shift
-
-    shift = match(first, last)
-    if shift is None and first < start and last > end:
-        # 固定栏可能有局部动画。两侧分别连同框内核对，有冲突时不选边。
-        above, below = match(first, end), match(start, last)
-        if above is not None and below is not None:
-            return above if above == below else 0
-        # 只有紧邻选区的行静止时，才可把这一侧当成带动画的固定栏忽略。
-        if above is not None:
-            return 0 if moving[end] else above
-        if below is not None:
-            return 0 if moving[start - 1] else below
-    # 剩余正文与框内的局部匹配相矛盾时，不能再绕过参考带按该局部匹配追加。
-    if clipped and shift is None and (first < start or last > end):
+        return None
+    # 此接口只报告足以提名的正向位移，短竞争位置仍保留给最终裁决。
+    matches = [m for m in matches if m.overlap >= min(24, rows) or abs(m.delta) <= rows]
+    if len(matches) != 1:
         return 0
-    return shift
+    m = matches[0]
+    if m.first and m.last + m.delta < previous.height():
+        _, a = _pixels(previous)
+        image, b = _pixels(new)
+        if np.any(a[:m.first] != b[:m.first]) and np.any(a[m.last + m.delta:] != b[m.last + m.delta:]):
+            return None
+    if not 0 < m.delta <= rows:
+        return 0
+    if m.overlap < m.delta:
+        if m.first >= start or m.last + m.delta <= start + rows:
+            return 0
+        inner = find_overlap(previous.copy(0, start, previous.width(), rows), new.copy(0, start, new.width(), rows))
+        if not inner or inner != rows - m.delta:
+            return 0
+    return m.delta
 
 
 def find_viewport_end(stitched: QPixmap, frame: QPixmap, *, header=0, footer=0) -> int:
@@ -158,6 +257,10 @@ _MIN_DETAIL = 200
 
 def _gray(pixmap):
     _image, pixels = _pixels(pixmap)
+    return _gray_rows(pixels)
+
+
+def _gray_rows(pixels):
     r, g, b = (pixels >> 16) & 0xff, (pixels >> 8) & 0xff, pixels & 0xff
     return ((r * 77 + g * 150 + b * 29) >> 8).astype(np.int16)
 
