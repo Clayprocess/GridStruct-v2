@@ -888,28 +888,38 @@ class LongShotFlow(QObject):
             self._candidate = None
             self._sample_timer.start()
 
-    def _auto_tick(self):
-        if not self._running or self._recovering or self._sample_timer.isActive():
-            return
-        if self._auto_pending:
-            return
+    def _can_scroll(self):
+        if (not self._running or self._layout_changed or self._recovering or self._auto_pending
+                or self._sample_timer.isActive() or not self._bar.mode.isChecked()):
+            return False
         point = self._manager.cursor_position()
         if self._bar.geometry().contains(point):
             self._pause("已暂停")
-            return
+            return False
         if not self._screen_region.contains(point):
             self._pause("鼠标已移出选区")
-            return
+            return False
+        _check_scroll_target(self._scroll_target, self._mask_hwnd())
+        return True
+
+    def _auto_tick(self):
+        bar = self._bar
         try:
-            _check_scroll_target(self._scroll_target, self._mask_hwnd())
-            # 停采至下一轮之间页面可能还在滑动。先定位当前画面，不用下一格试探位置。
+            if not self._can_scroll():
+                return
+            # 读屏会同步刷新布局，期间也可能结束会话。发轮前再查一次当前目标和指针。
             if self._reference is not None:
                 sample = self._grab()
+                if self._bar is not bar or not self._running or self._layout_changed or not bar.mode.isChecked():
+                    return
                 if sample.size() != self._reference.size() or sample.devicePixelRatio() != self._reference.devicePixelRatio():
                     self._screens_changed()
                     return
-                if (self._selected(sample).toImage() != self._last_frame.toImage()
-                        or self._reference_changed(sample)):
+                changed = (self._selected(sample).toImage() != self._last_frame.toImage()
+                           or self._reference_changed(sample))
+                if not self._can_scroll():
+                    return
+                if changed:
                     self._begin_sampling(False)
                     self._sample_frame(sample)
                     return
@@ -918,8 +928,9 @@ class LongShotFlow(QObject):
             _send_scroll(self._horizontal, self._auto_multiplier, tag)
             self._ack_timer.start()
         except (OSError, RuntimeError):
-            logging.exception("自动滚动失败")
-            self._pause("滚动失败，请改为手动滚动")
+            if self._bar is bar and self._running:
+                logging.exception("自动滚动失败")
+                self._pause("滚动失败，请改为手动滚动")
             return
 
     def _on_injected_wheel(self, delta):
@@ -952,15 +963,18 @@ class LongShotFlow(QObject):
             except OSError:
                 self._pause("窗口已变化，请返回原窗口")
                 return
+        bar = self._bar
         try:
             if sample is None:
                 sample = self._grab()
         except (OSError, RuntimeError):
+            if self._bar is not bar or not self._running:
+                return
             logging.exception("长截图截取失败")
             self._pause("截取失败，可重试或完成")
             show_message(self._bar, "长截图截取失败", "请检查屏幕设置，或重新框选区域后重试。")
             return
-        if self._layout_changed:
+        if self._bar is not bar or not self._running or self._layout_changed:
             return
         if self._reference is not None and sample.size() != self._reference.size():
             self._screens_changed()
