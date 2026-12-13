@@ -36,34 +36,57 @@ class _LinePlan(QTextBlockUserData):
         raw = text.encode("utf-16-le")
         breaks = QTextBoundaryFinder(QTextBoundaryFinder.Line, text)
         layout = QTextLayout(text, font)
-        layout.setTextOption(block.document().defaultTextOption())
+        option = block.document().defaultTextOption()
+        option.setTabStopDistance(T.WORKBENCH_TAB_STOP)
+        layout.setTextOption(option)
         layout.beginLayout()
         while (line := layout.createLine()).isValid():
             line.setLineWidth(width)
             start = line.textStart()
             end = start + line.textLength()
             # Qt 的位置以 UTF-16 计数，不能用 Python 字符下标切分含生僻字的段落。
-            value = raw[start * 2:end * 2].decode("utf-16-le").rstrip()
+            parts = raw[start * 2:end * 2].decode("utf-16-le").split("\t")
+            # Qt 的制表位换算会取整，临界处要给相邻光标保留可点击的间距。
+            for part in parts[:-1]:
+                stop = start + len(part.encode("utf-16-le")) // 2
+                edge = line.cursorToX(stop + 1)[0]
+                if part and 0 < edge - line.cursorToX(stop)[0] < 2:
+                    position = layout.previousCursorPosition(stop)
+                    prefix = raw[start * 2:position * 2].decode("utf-16-le")
+                    last = raw[position * 2:stop * 2].decode("utf-16-le")
+                    self.ends.append((position, prefix, last, None, (edge - line.cursorToX(start)[0]) / width))
+                start = stop + 1
+            value = parts[-1].rstrip()
             if value and (end * 2 < len(raw) or line.naturalTextWidth() > width - font.pixelSize()):
                 stop = start + len(value.encode("utf-16-le")) // 2
                 position = layout.previousCursorPosition(stop)
                 prefix = raw[start * 2:position * 2].decode("utf-16-le")
                 last = raw[position * 2:stop * 2].decode("utf-16-le")
-                breaks.setPosition(end)
-                next_end = breaks.toNextBoundary() if breaks.isAtBoundary() else layout.nextCursorPosition(end)
-                following = raw[stop * 2:next_end * 2].decode("utf-16-le").rstrip() if next_end > end else ""
-                self.ends.append((position, prefix, last, following, line.naturalTextWidth() / width))
+                advance = line.naturalTextWidth()
+                following = ""
+                if start != line.textStart():
+                    # 只度量最后一个制表位后的文字，前面各列已经由原生布局定位。
+                    advance -= line.cursorToX(start)[0]
+                else:
+                    breaks.setPosition(end)
+                    next_end = breaks.toNextBoundary() if breaks.isAtBoundary() else layout.nextCursorPosition(end)
+                    if next_end > end:
+                        following = raw[stop * 2:next_end * 2].decode("utf-16-le").rstrip()
+                self.ends.append((position, prefix, last, following, advance / width))
         layout.endLayout()
 
-    def formats(self, metrics, normal, width):
+    def formats(self, metrics, normal, width, option):
         ranges = []
         for position, prefix, last, following, fraction in self.ends:
             # 回退字体未必同比缩放。行末字距只补足下一词不能挤进本行所需的空间。
             target = width * fraction
-            if following:
+            if following is None:
+                target -= max(1., option.tabStopDistance() / T.WORKBENCH_TAB_STOP)
+            elif following:
                 target = max(target, width - metrics.horizontalAdvance(following) + 1.)
             target = min(width - .25, target)
-            gap = target - metrics.horizontalAdvance(prefix) - normal.horizontalAdvance(last)
+            advance = max(1., target - metrics.horizontalAdvance(prefix))
+            gap = advance - normal.horizontalAdvance(last)
             span = QTextLayout.FormatRange()
             span.start = position
             span.length = len(last.encode("utf-16-le")) // 2
@@ -548,6 +571,12 @@ class SpatialCanvas(QWidget):
         scaled = QFont(font)
         scaled.setPixelSize(round(size * self.scale))
         scaled.setLetterSpacing(QFont.PercentageSpacing, 100 * size * actual / (width * scaled.pixelSize()))
+        # 字距不会缩放制表位。原生排版与行末度量必须共用同一组实际停靠点。
+        tab = T.WORKBENCH_TAB_STOP * actual / width
+        option = document.defaultTextOption()
+        if option.tabStopDistance() != tab and not document.find("\t").isNull():
+            option.setTabStopDistance(tab)
+            document.setDefaultTextOption(option)
         metrics = QFontMetricsF(scaled)
         plain = QFont(scaled)
         plain.setLetterSpacing(QFont.AbsoluteSpacing, 0)
@@ -563,7 +592,7 @@ class SpatialCanvas(QWidget):
             if plan and plan.display != display:
                 plan.display = display
                 if plan.ends or block.layout().formats():
-                    block.layout().setFormats(plan.formats(metrics, normal, actual) if display else [])
+                    block.layout().setFormats(plan.formats(metrics, normal, actual, option) if display else [])
                     dirty = True
             block = block.next()
         # setFormats 会清空行缓存。同一字号下也必须让文档重新生成可命中的行。

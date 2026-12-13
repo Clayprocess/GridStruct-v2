@@ -913,6 +913,84 @@ def check_copy_mark(app, mode):
         close(app, dialog)
 
 
+def check_text_tabs(app):
+    dialog = ready_dialog(app, 2)
+    dialog.resize(898, 720)
+    dialog.set_mode("text")
+    space, pane = dialog.space, dialog.text_pane
+    source = pane._text
+
+    def breaks(view):
+        layout = view.document().begin().layout()
+        return [(layout.lineAt(i).textStart(), layout.lineAt(i).textLength()) for i in range(layout.lineCount())]
+
+    def point(view, index):
+        cursor = view.textCursor()
+        cursor.setPosition(index)
+        return view.cursorRect(cursor).center()
+
+    def click(view, index):
+        pos = view.viewport().mapTo(dialog, point(view, index))
+        assert dialog.childAt(pos) is view.viewport(), (index, pos)
+        QTest.mouseClick(dialog.windowHandle(), Qt.LeftButton, pos=pos)
+        assert view.textCursor().position() == index, (index, view.textCursor().position())
+
+    try:
+        for suffix in ("", " "):
+            text = "总计\t单位\t收入\t支出\t余额\t合计" + suffix
+            source.setFocus()
+            source.selectAll()
+            app.clipboard().setText(text)
+            QTest.keyClick(source, Qt.Key_V, Qt.ControlModifier)
+            flush(app)
+            assert source.toPlainText() == pane._document.text() == text
+            with patch("translation.is_installed", return_value=False):
+                pane._translate.click()
+            output = space.panel.output
+            output.setPlainText(text)
+            flush(app)
+            undo = source.document().availableUndoSteps()
+            for key, view in (("reference", output), ("result", source)):
+                expected = breaks(view)
+                for scale in (.45, .68, 1.08, 1.5, 2., 1.):
+                    space.set_scale(scale, QPoint())
+                    space.show_card(key)
+                    flush(app)
+                    assert breaks(view) == expected, (key, scale, breaks(view), expected)
+                    layout = view.document().begin().layout()
+                    for index in range(len(text) + 1):
+                        p = point(view, index)
+                        assert view.cursorForPosition(p).position() == index, (key, scale, index, p)
+                    # 分行、光标都正确时仍要检查首末字实际字形没有被裁出视口。
+                    for index in (0, 10, 16):
+                        runs = layout.glyphRuns(index, 1)
+                        assert runs
+                        for run in runs:
+                            for glyph, pos in zip(run.glyphIndexes(), run.positions()):
+                                ink = run.rawFont().boundingRect(glyph).translated(pos)
+                                assert ink.width() > 0 and 0 <= ink.left() and ink.right() <= view.viewport().width()
+                    if scale == .45:
+                        for index in (0, 10, 16):
+                            click(view, index)
+                        QTest.keyClick(view, Qt.Key_A, Qt.ControlModifier)
+                        QTest.keyClick(view, Qt.Key_C, Qt.ControlModifier)
+                        assert app.clipboard().text() == text
+                    assert source.document().availableUndoSteps() == undo
+            space.set_scale(.45, QPoint())
+            space.show_card("result")
+            flush(app)
+            click(source, 10)
+            QTest.keyClicks(source, "X")
+            flush(app)
+            assert source.toPlainText() == pane._document.text() == text[:10] + "X" + text[10:]
+            QTest.keyClick(source, Qt.Key_Z, Qt.ControlModifier)
+            flush(app)
+            assert source.toPlainText() == pane._document.text() == text
+            space.set_scale(1., QPoint())
+    finally:
+        close(app, dialog)
+
+
 def check_wrap(app):
     dialog = ready_dialog(app, 2)
     dialog.set_mode("text")
@@ -927,6 +1005,8 @@ def check_wrap(app):
         for text, widths in (("合同金额人民币壹万两千叁佰元整", (898, 880)),
                              ("Invoice 2026-12-13 Amount USD 12,345.67 ", (885, 891)),
                              ("2026年度审计 总计 USD 1234.50 元整 ", (880, 904)),
+                             ("合同\t\t金额 1200\t\t\t合计 ", (880,)),
+                             ("ABCDE1234\tX\t", (898, 1025)),
                              ("0123456789AB中文 xyz\U0001f697 café æ Ⅵ ", (920,))):
             source.selectAll()
             source.insertPlainText(text * 100)
@@ -1302,6 +1382,7 @@ def run_checks():
             check_long(app)
             for mode in ("table", "text"):
                 check_reference_order(app, settings, mode)
+            check_text_tabs(app)
             check_wrap(app)
             check_camera(app)
             check_source_alignment(app)
