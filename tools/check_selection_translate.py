@@ -173,7 +173,8 @@ def check_clipboard(app):
             patch.object(uia, "focused_window", return_value=11) as focus, \
             patch.object(uia, "window_pid", side_effect=lambda h: 19 if h in (10, 11, 12) else 20):
         kernel.GlobalSize.side_effect = lambda h: len(memory[h.value])
-        kernel.GetTickCount.return_value = 42
+        user.GetClassNameW.side_effect = lambda hwnd, name, n: setattr(
+            name, "value", "CLIPBRDWNDCLASS" if case in ("ole", "foreignOle") else "Edit") or 1
         user.GetLastInputInfo.side_effect = lambda info: setattr(info._obj, "time", last_input) or 1
         kernel.GlobalLock.side_effect = lambda h: ctypes.addressof(memory[h.value])
         duplicate.side_effect = lambda h, fmt, flags: allocate(memory[h.value].raw[:-1])
@@ -193,16 +194,26 @@ def check_clipboard(app):
                 data[13] = allocate(("选" * 3001 + "\0").encode("utf-16-le"))
 
         def send(n, events, size):
+            nonlocal sequence, last_input
             assert n == 4
-            assert all(event.keyboard.time == 42 for event in events)
+            assert all(event.keyboard.time == 0 for event in events)
+            last_input = 58 if case == "tick" else 42
             assert [(e.keyboard.key, e.keyboard.flags) for e in events] == [(17, 0), (67, 0), (67, 2), (17, 2)]
             if case not in ("late", "unchanged"):
                 write()
+                if case == "multi":
+                    data[0xc100] = allocate(b"<p>text</p>")
+                    sequence += 3
             return 4
 
         def tick(delay):
-            nonlocal now, failing, last_input
+            nonlocal now, failing, last_input, sequence
             now += delay
+            if case == "lockedMulti" and sequence == 2:
+                data[0xc100] = allocate(b"<p>text</p>")
+                sequence += 3
+            if case == "input":
+                last_input = 43
             if delay == .04:
                 if case in ("cancelBackoff", "cancelTransient", "newBackoff"):
                     ctrl.dismiss()
@@ -248,7 +259,8 @@ def check_clipboard(app):
         user.SetClipboardData.side_effect = restore
         user.SendInput.side_effect = send
         sleep.side_effect = tick
-        for case in ("normal", "nontext", "changed", "focus", "unknown", "cancel", "foreign", "empty",
+        for case in ("normal", "ole", "foreignOle", "multi", "lockedMulti", "tick", "nontext",
+                     "changed", "focus", "unknown", "cancel", "foreign", "empty",
                      "same", "during", "after", "otherWindow", "late", "busy", "failAll", "failDIB",
                      "locked", "retryChanged", "error", "timeout", "input", "unchanged"):
             data = {fmt: allocate(value) for fmt, value in original.items()}
@@ -258,10 +270,10 @@ def check_clipboard(app):
                 data[15] = allocate(b"files")
             formats = iter(data)
             now, sequence = 0, 1
-            last_input = 43 if case == "input" else 42
-            locked_until = 1.6 if case == "busy" else 4 if case == "locked" else 0
+            last_input = 42 if case == "normal" else 26
+            locked_until = {"busy": 1.6, "locked": 4, "lockedMulti": .03}.get(case, 0)
             failing = case in ("failAll", "failDIB", "retryChanged")
-            owner = {"foreign": 13, "otherWindow": 12}.get(case, 11)
+            owner = {"foreign": 13, "foreignOle": 13, "ole": 12, "otherWindow": 12}.get(case, 11)
             user.reset_mock()
             kernel.reset_mock()
             focus.return_value = 99 if case == "focus" else 11
@@ -275,7 +287,7 @@ def check_clipboard(app):
                 assert result is None
                 continue
             user.SendInput.assert_called_once()
-            if case in ("foreign", "same", "during", "after", "otherWindow", "input", "unchanged"):
+            if case in ("foreign", "foreignOle", "same", "during", "after", "otherWindow", "input", "unchanged"):
                 user.EmptyClipboard.assert_not_called()
                 assert result is None and 13 in data
                 continue
@@ -302,6 +314,9 @@ def check_clipboard(app):
             nonlocal failing
             assert not data and user.SetClipboardData.call_count == 4 * len(original)
             kernel.GlobalFree.assert_not_called()
+            with patch.object(ctrl, "prepare") as prepare:
+                ctrl.trigger(hotkey=True)
+                prepare.assert_not_called()
             failing = False
             return True
 
@@ -324,6 +339,8 @@ def check_clipboard(app):
                 if case != "quit":
                     with patch.object(uia, "foreground", return_value=20 if case == "blur" else target.hwnd):
                         ctrl._check_copy()
+                if case == "quit":
+                    failing = False
                 ctrl.shutdown()
                 user.EmptyClipboard.assert_called_once()
                 present.assert_not_called()
@@ -333,7 +350,7 @@ def check_clipboard(app):
                     assert list(data) == [13] and user.SetClipboardData.call_count == len(original)
                     continue
                 warning.assert_not_called()
-                assert ask.call_count == int(case != "cancelTransient"), case
+                assert ask.call_count == int(case not in ("cancelTransient", "quit")), case
                 kernel.GlobalFree.assert_not_called()
                 assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == original, case
 
@@ -458,8 +475,7 @@ def check_uia_ranges():
         ole.SafeArrayGetUBound.side_effect = lambda a, d, v: setattr(v._obj, "value", count - 1)
         ole.SafeArrayGetElement.side_effect = lambda a, i, v: setattr(v._obj, "value", i._obj.value)
         with patch.object(uia, "_get", return_value=ctypes.c_void_p(1)), \
-                patch.object(uia, "_ole", ole, create=True), patch.object(ctypes, "oledll", create=True) as dll:
-            dll.oleaut32 = ole
+                patch.object(uia, "_ole", ole, create=True), patch.object(uia, "_arrays", ole, create=True):
             rect = uia._bounds(None, lambda: False)
             assert rect == ((4, 5, 6, 7) if count == 8 else None)
             assert ole.SafeArrayGetElement.call_count == (4 if count == 8 else 0)
@@ -556,12 +572,18 @@ def check_copy_interruption(app):
         return uia.Selection("兼容取词")
 
     with test_controller(app) as (ctrl, _, _), patch.object(uia, "foreground", return_value=3), \
+            patch("selection.controller.show_toast") as toast, \
             patch("selection.clipboard.copy_selection", side_effect=verified) as copy, \
             patch("selection.gesture.register", return_value=True), \
             patch("selection.card.translation_installed", return_value=(False, "")):
         ctrl.trigger(hotkey=True)
         wait(app, lambda: not ctrl.timer.isActive(), "未结束普通取词")
         copy.assert_not_called()
+        ctrl._present(None)
+        toast.assert_called_once()
+        assert "兼容更多应用" in toast.call_args.args[0]
+        toast.reset_mock()
+        ctrl._hint_until = 0
         ctrl.configure(True, True)
         ctrl.probe(3, ((20, 20), (50, 20)))
         wait(app, lambda: not ctrl.timer.isActive(), "自动取词未结束")
@@ -574,6 +596,7 @@ def check_copy_interruption(app):
         ctrl.trigger(hotkey=True)
         wait(app, lambda: ctrl.card and ctrl.card.isVisible(), "快捷键兼容取词未打开译文卡")
         assert ctrl.card.source == "兼容取词"
+        toast.assert_not_called()
         ctrl.dismiss()
         copy.side_effect = delayed
         ctrl.trigger(hotkey=True)
@@ -583,6 +606,7 @@ def check_copy_interruption(app):
         finish.set()
         wait(app, lambda: not ctrl.copy_job, "未完成剪贴板清理")
         assert not ctrl.card.isVisible()
+        toast.assert_not_called()
         recovery = Mock(spec=clipboard.Recovery)
         recovery.emptied = True
         recovery.changed = False

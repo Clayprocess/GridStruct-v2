@@ -12,11 +12,45 @@ from threading import Thread
 from time import monotonic
 from uuid import UUID
 
+
+class _ThreadInfo(C.Structure):
+    _fields_ = [("size", W.DWORD), ("flags", W.DWORD), ("active", W.HWND), ("focus", W.HWND),
+                ("other", W.HWND * 4), ("caret", W.RECT)]
+
+
 if sys.platform == "win32":
     _user = C.WinDLL("user32")
+    _user.GetForegroundWindow.argtypes = ()
+    _user.GetWindowThreadProcessId.argtypes = (W.HWND, W.LPDWORD)
+    _user.GetWindowThreadProcessId.restype = W.DWORD
+    _user.GetGUIThreadInfo.argtypes = (W.DWORD, C.POINTER(_ThreadInfo))
+    _user.GetClassNameW.argtypes = (W.HWND, W.LPWSTR, c_int)
+    _user.GetWindowLongW.argtypes = (W.HWND, c_int)
+    _user.WindowFromPoint.argtypes = (W.POINT,)
+    _user.GetAncestor.argtypes = (W.HWND, W.UINT)
+    _user.SendMessageTimeoutW.argtypes = (W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT,
+                                         C.POINTER(C.c_size_t))
+    _user.SendMessageTimeoutW.restype = C.c_ssize_t
     _user.GetForegroundWindow.restype = c_void_p
     _user.WindowFromPoint.restype = W.HWND
     _user.GetAncestor.restype = W.HWND
+    _kernel = C.WinDLL("kernel32")
+    _kernel.OpenProcess.argtypes = (W.DWORD, W.BOOL, W.DWORD)
+    _kernel.OpenProcess.restype = W.HANDLE
+    _kernel.CloseHandle.argtypes = (W.HANDLE,)
+    _kernel.QueryFullProcessImageNameW.argtypes = (W.HANDLE, W.DWORD, W.LPWSTR, W.LPDWORD)
+    _security = C.WinDLL("advapi32")
+    _security.OpenProcessToken.argtypes = (W.HANDLE, W.DWORD, C.POINTER(W.HANDLE))
+    _security.GetTokenInformation.argtypes = (W.HANDLE, c_int, c_void_p, W.DWORD, W.LPDWORD)
+    _com = C.OleDLL("ole32")
+    _com.CoInitializeEx.argtypes = (c_void_p, W.DWORD)
+    _com.CoCreateInstance.argtypes = (C.c_char_p, c_void_p, W.DWORD, C.c_char_p, C.POINTER(c_void_p))
+    _arrays = C.OleDLL("oleaut32")
+    _arrays.SafeArrayDestroy.argtypes = (c_void_p,)
+    _arrays.SafeArrayGetVartype.argtypes = (c_void_p, C.POINTER(C.c_ushort))
+    _arrays.SafeArrayGetLBound.argtypes = (c_void_p, W.UINT, C.POINTER(C.c_long))
+    _arrays.SafeArrayGetUBound.argtypes = (c_void_p, W.UINT, C.POINTER(C.c_long))
+    _arrays.SafeArrayGetElement.argtypes = (c_void_p, C.POINTER(C.c_long), c_void_p)
     _ole = C.WinDLL("oleaut32")
     _ole.SysStringLen.argtypes = (c_void_p,)
     _ole.SysStringLen.restype = C.c_uint
@@ -106,19 +140,18 @@ def _bounds(text_range, stopped):
         array = _get(text_range, 10)  # GetBoundingRectangles
         if not array.value:
             return None
-        ole = C.oledll.oleaut32
         with ExitStack() as stack:
-            stack.callback(ole.SafeArrayDestroy, array)
+            stack.callback(_arrays.SafeArrayDestroy, array)
             if (stopped() or _ole.SafeArrayGetDim(array) != 1
                     or _ole.SafeArrayGetElemsize(array) != C.sizeof(C.c_double)):
                 return None
             vartype = C.c_ushort()
-            ole.SafeArrayGetVartype(array, byref(vartype))
+            _arrays.SafeArrayGetVartype(array, byref(vartype))
             if vartype.value != 5:  # VT_R8
                 return None
             lower, upper = C.c_long(), C.c_long()
-            ole.SafeArrayGetLBound(array, 1, byref(lower))
-            ole.SafeArrayGetUBound(array, 1, byref(upper))
+            _arrays.SafeArrayGetLBound(array, 1, byref(lower))
+            _arrays.SafeArrayGetUBound(array, 1, byref(upper))
             count = upper.value - lower.value + 1
             if count < 4 or count % 4:
                 return None
@@ -127,7 +160,7 @@ def _bounds(text_range, stopped):
                 if stopped():
                     return None
                 number = C.c_double()
-                ole.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
+                _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
                 values.append(number.value)
             if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
                 return tuple(round(v) for v in values)
@@ -191,28 +224,25 @@ def _selected(stack, element, stopped, fallback=None):
 
 def _allowed(pid, *, copying=False):
     # 即使托盘自身以管理员身份运行，也不读取提升权限的目标。
-    kernel = C.WinDLL("kernel32")
-    kernel.OpenProcess.restype = c_void_p
-    process = c_void_p(kernel.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    process = c_void_p(_kernel.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not process.value:
         return False
-    security = C.WinDLL("advapi32")
     with ExitStack() as stack:
-        stack.callback(kernel.CloseHandle, process)
+        stack.callback(_kernel.CloseHandle, process)
         image = C.create_unicode_buffer(32768)
         size = W.DWORD(len(image))
-        if not kernel.QueryFullProcessImageNameW(process, 0, image, byref(size)):
+        if not _kernel.QueryFullProcessImageNameW(process, 0, image, byref(size)):
             return False
         if PureWindowsPath(image.value).stem.casefold().startswith("gridstruct"):
             return False
         if copying and not copy_allowed(image.value):
             return False
         token = c_void_p()
-        if not security.OpenProcessToken(process, 8, byref(token)):  # TOKEN_QUERY
+        if not _security.OpenProcessToken(process, 8, byref(token)):  # TOKEN_QUERY
             return False
-        stack.callback(kernel.CloseHandle, token)
-        elevated, size = c_int(), c_int()
-        return bool(security.GetTokenInformation(token, 20, byref(elevated), C.sizeof(elevated),
+        stack.callback(_kernel.CloseHandle, token)
+        elevated, size = c_int(), W.DWORD()
+        return bool(_security.GetTokenInformation(token, 20, byref(elevated), C.sizeof(elevated),
                                                  byref(size))) and not elevated.value
 
 
@@ -225,11 +255,6 @@ def window_pid(hwnd):
     pid = W.DWORD()
     _user.GetWindowThreadProcessId(W.HWND(hwnd), byref(pid))
     return pid.value
-
-
-class _ThreadInfo(C.Structure):
-    _fields_ = [("size", W.DWORD), ("flags", W.DWORD), ("active", W.HWND), ("focus", W.HWND),
-                ("other", W.HWND * 4), ("caret", W.RECT)]
 
 
 def focused_window(hwnd):
@@ -250,19 +275,18 @@ def _runtime_id(stack, element):
     array = _get(element, 4)  # GetRuntimeId
     if not array.value:
         return ()
-    ole = C.oledll.oleaut32
-    stack.callback(ole.SafeArrayDestroy, array)
+    stack.callback(_arrays.SafeArrayDestroy, array)
     if _ole.SafeArrayGetDim(array) != 1 or _ole.SafeArrayGetElemsize(array) != C.sizeof(c_int):
         return ()
     lower, upper = C.c_long(), C.c_long()
-    ole.SafeArrayGetLBound(array, 1, byref(lower))
-    ole.SafeArrayGetUBound(array, 1, byref(upper))
+    _arrays.SafeArrayGetLBound(array, 1, byref(lower))
+    _arrays.SafeArrayGetUBound(array, 1, byref(upper))
     if upper.value - lower.value >= 128:
         return ()
     values = []
     for index in range(lower.value, upper.value + 1):
         value = c_int()
-        ole.SafeArrayGetElement(array, byref(C.c_long(index)), byref(value))
+        _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(value))
         values.append(value.value)
     return tuple(values)
 
@@ -285,7 +309,7 @@ def _client_area(stack, automation, hwnd, point):
         return False
     hit = C.c_size_t()
     coords = (x & 0xffff) | ((y & 0xffff) << 16)
-    if not _user.SendMessageTimeoutW(W.HWND(child), 0x84, 0, C.c_ssize_t(coords), 2, 25, byref(hit)):
+    if not _user.SendMessageTimeoutW(W.HWND(child), 0x84, 0, coords, 2, 25, byref(hit)):
         return False
     if hit.value != 1:  # HTCLIENT
         return False
@@ -303,11 +327,10 @@ def _near_selection(rect, point):
 
 
 def _automation(stack):
-    ole = C.oledll.ole32
-    ole.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
+    _com.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
     stack.callback(_uninitialize)
     automation = c_void_p()
-    ole.CoCreateInstance(_AUTOMATION, None, 1, _IID, byref(automation))
+    _com.CoCreateInstance(_AUTOMATION, None, 1, _IID, byref(automation))
     return _interface(stack, automation)
 
 

@@ -10,7 +10,8 @@ from time import monotonic
 from PySide6.QtCore import QObject, QTimer, Slot
 from PySide6.QtWidgets import QWidget
 
-from ui import ask_confirmation, show_message
+from styles import tokens as T
+from ui import ask_confirmation, show_message, show_toast
 
 from . import clipboard, uia
 from .badge import SelectionBadge
@@ -28,6 +29,8 @@ class SelectionController(QObject):
         self.clipboard = False
         self.copy_window = None
         self.copy_job = None
+        self._recovering = False
+        self._hint_until = 0
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.copy_timer = QTimer(self, interval=10)
         self.copy_timer.timeout.connect(self._check_copy)
@@ -88,7 +91,7 @@ class SelectionController(QObject):
             child.close()
 
     def trigger(self, points=None, *, hotkey=False):
-        if self.timer.isActive() or self.reaper.isActive() or self.copy_job:
+        if self.timer.isActive() or self.reaper.isActive() or self.copy_job or self._recovering:
             return
         # 兼容不支持 MOD_NOREPEAT 的系统。焦点在卡内时不能用它的选区覆盖原始任务。
         if self.card and self.card.isVisible() and self.card.isActiveWindow():
@@ -100,7 +103,8 @@ class SelectionController(QObject):
             return
         self.hwnd = uia.foreground()
         self.points = points
-        self.allow_copy = hotkey and points is None and self.clipboard
+        self.hotkey = hotkey and points is None
+        self.allow_copy = self.hotkey and self.clipboard
         self.deadline = monotonic() + (.48 if points else .28)
         try:
             self.pipe.send((self.hwnd, self.deadline, dict(
@@ -113,6 +117,7 @@ class SelectionController(QObject):
     def _poll(self):
         if monotonic() >= self.deadline or self.hwnd != uia.foreground():
             self._retire()
+            self._present(None)
             return
         try:
             if not self.pipe.poll():
@@ -163,6 +168,7 @@ class SelectionController(QObject):
                 self._present(result)
 
     def _recover(self, recovery):
+        self._recovering = True
         try:
             while recovery.emptied or not self.cancel_copy.is_set():
                 if recovery.changed:
@@ -176,9 +182,16 @@ class SelectionController(QObject):
                     return
         finally:
             recovery.release()
+            self._recovering = False
 
     def _present(self, result):
-        if not result or not self.available() or self.hwnd != uia.foreground():
+        if not self.available() or self.hwnd != uia.foreground():
+            return
+        if not result:
+            if self.hotkey and monotonic() >= self._hint_until:
+                self._hint_until = monotonic() + T.TOAST_MS / 1000
+                show_toast("未读到选中文字，请重新选择后再试。" if self.clipboard else
+                           "未读到选中文字，可在设置中开启「兼容更多应用的取词模式」。")
             return
         if not self.points:
             self._show(result)
@@ -247,7 +260,11 @@ class SelectionController(QObject):
         if self.copy_job and not self.copy_job.exception():
             result = self.copy_job.result()
             if isinstance(result, clipboard.Recovery):
-                self._recover(result)
+                # aboutToQuit 不能再开模态事件循环，最后一次写回仍需核对所有者和序号。
+                try:
+                    result.retry()
+                finally:
+                    result.release()
         self.copy_job = None
         if self.copy_window:
             self.copy_window.deleteLater()

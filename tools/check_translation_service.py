@@ -309,6 +309,35 @@ class ServiceTest(unittest.TestCase):
                 result.result(timeout=2)
         tr.uninstall_package(self.data)
 
+    def test_release_blocks_new_requests(self):
+        # 让旧请求清理完后，释放线程暂时让出条件锁，确定性地插入竞争者。
+        first = Event()
+        state = self.service._state
+        wait = state.wait_for
+
+        def compete(predicate, timeout=None):
+            done = wait(predicate, timeout)
+            state.release()
+            try:
+                with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                    pool.submit(self.translate).result(timeout=3)
+                pool.submit(self.service.warmup).result(timeout=3)
+                self.assertEqual(self.verify.call_count, 1)
+            finally:
+                state.acquire()
+            return done
+
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.translate, "stall", on_delta=lambda _: first.set())
+            self.assertTrue(first.wait(10))
+            with patch.object(state, "wait_for", compete):
+                self.service.release()
+            with self.assertRaises(tr.TranslationCancelled):
+                result.result(timeout=2)
+        self.assertIsNone(self.service._active)
+        self.assertIsNone(self.service._server)
+        tr.uninstall_package(self.data)
+
     def test_chunked(self):
         self.assertEqual(self.translate("chunked"), "译文")
 
