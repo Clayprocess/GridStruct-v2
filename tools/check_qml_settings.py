@@ -37,23 +37,35 @@ def bounds(dialog, item):
 
 
 def check_navigation_hover(app):
-    # 透明黑与悬停色同时插值 RGB 和透明度，首尾帧正常，中途却会比选中项更暗。
+    def pixel(frame, position):
+        return frame.pixelColor(position * frame.devicePixelRatio()).getRgb()[:3]
+
     with patch("ui.motion.motion_enabled", return_value=True):
-        for mode in ("dark", "light"):
-            apply_theme(app, mode)
-            dialog = SettingsDialog()
-            dialog.show()
-            dialog._root.navigate(4)
-            view = dialog._view
-            QTest.qWait(T.MOTION_BASE + 50)
-            items = dialog._item("search").parentItem().childItems()
-            nav = next(item for item in items if item.objectName() == "nav5")
-            rect = bounds(dialog, nav)
-            point = rect.center().toPoint()
-            sample = point + QPoint(round(rect.width() / 4), 0)
+        apply_theme(app, "light")
+        dialog = SettingsDialog()
+        dialog._theme.setCurrentIndex(dialog._theme.findData("light"))
+        dialog.show()
+        view = dialog._view
+        QTest.qWait(T.MOTION_BASE + 50)
+        items = dialog._item("search").parentItem().childItems()
+        current, nav = [item for item in items if item.objectName() in ("nav0", "nav1")]
+        area = bounds(dialog, dialog._item("sidebar"))
+        rect = bounds(dialog, nav)
+        point = rect.center().toPoint()
+        away = bounds(dialog, current).center().toPoint()
+        assert current.property("chosen") and not nav.property("chosen")
+        assert area.contains(rect) and area.contains(away)
+        # 紧凑布局的文字可能延伸到按钮右端，取左边缘与图标间的留白。
+        icon, label = nav.property("contentItem").childItems()
+        sample = QPoint(round((rect.left() + bounds(dialog, icon).left()) / 2), point.y())
+        outside = QPoint(round(area.left() / 2), point.y())
+        selected = QPoint(sample.x(), away.y())
+        for mode, arrow, new in (("light", Qt.Key_Down, "dark"), ("dark", Qt.Key_Up, "light")):
             palette = T.GEMINI[mode]
             idle, hover = (QColor(palette[key]).getRgb()[:3] for key in ("sidebar", "hover"))
-            for target in (point, bounds(dialog, dialog._item("search")).center().toPoint()):
+            assert not nav.property("hovered") and pixel(view.grabFramebuffer(), sample) == idle
+            # 透明黑与悬停色插值时首尾帧正常，中间帧却比选中项更暗。
+            for target in (point, away):
                 move = QMouseEvent(QEvent.MouseMove, target, view.mapToGlobal(target),
                                    Qt.NoButton, Qt.NoButton, Qt.NoModifier)
                 QCoreApplication.sendEvent(view, move)
@@ -62,14 +74,29 @@ def check_navigation_hover(app):
                 for _ in range(0, T.MOTION_BASE + 32, 16):
                     QTest.qWait(16)
                     frame = view.grabFramebuffer()
-                    rgb = frame.pixelColor(sample * frame.devicePixelRatio()).getRgb()[:3]
+                    rgb = pixel(frame, sample)
                     assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, hover, rgb)), (
                         mode, idle, rgb, hover)
                     transition |= rgb not in (idle, hover)
                 assert transition, (mode, target, "未采到悬停过渡帧")
                 assert rgb == (hover if target == point else idle), (mode, target, rgb)
-            dialog.reject()
-            dialog.deleteLater()
+            click(dialog, dialog._theme)
+            assert dialog._theme.property("down")
+            QTest.keyClick(view, arrow)
+            QTest.keyClick(view, Qt.Key_Return)
+            assert app.property("theme_mode") == new and not dialog._theme.property("down")
+            # 切主题时文字和侧栏立即换色，空闲项不能带着旧底色慢慢追上。
+            palette = T.GEMINI[new]
+            for _ in range(0, T.MOTION_BASE + 32, 16):
+                frame = view.grabFramebuffer()
+                assert not nav.property("hovered") and not nav.property("chosen")
+                item, side = pixel(frame, sample), pixel(frame, outside)
+                assert item == side == QColor(palette["sidebar"]).getRgb()[:3], (new, item, side)
+                assert pixel(frame, selected) == QColor(palette["selected"]).getRgb()[:3]
+                assert label.property("color") == QColor(palette["text"])
+                QTest.qWait(16)
+        dialog.reject()
+        dialog.deleteLater()
 
 
 def check_short_navigation():

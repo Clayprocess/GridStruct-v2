@@ -115,8 +115,11 @@ Rectangle {
                         ToolTip.text: modelData[0] + " (↑ / ↓)"
                         background: Rectangle {
                             radius: g.navRadius
-                            color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.sidebar
-                            Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                            // 只过渡空闲、悬停、选中的程度，切主题时整条色阶与文字同步更新。
+                            property real highlight: nav.chosen ? 2 : nav.hovered ? 1 : 0
+                            Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                            color: highlight <= 1 ? Qt.tint(g.sidebar, Qt.alpha(g.hover, highlight))
+                                                  : Qt.tint(g.hover, Qt.alpha(g.selected, highlight - 1))
                         }
                         contentItem: Row {
                             leftPadding: g.medium
