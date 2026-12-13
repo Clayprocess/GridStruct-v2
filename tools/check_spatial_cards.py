@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QScreen, QWheelEvent
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
 from styles import apply_theme, tokens as T
@@ -571,6 +571,12 @@ def check_folding(app):
         wait(app, lambda: panel.task is None, "译表未完成")
         flush(app)
         original = {key: QRect(rect) for key, rect in space.cards.items()}
+
+        def positions():
+            return [widget.mapTo(space, QPoint()) - space.offset.toPoint()
+                    for widget in (dialog._canvas, dialog._table, panel)]
+
+        before = positions()
         check_hit(space, space.jump)
         QTest.mouseClick(space.jump, Qt.LeftButton)
         flush(app)
@@ -594,6 +600,8 @@ def check_folding(app):
             check_hit(space, button)
             QTest.mouseClick(button, Qt.LeftButton)
             assert key in space.cards
+        wait(app, lambda: not space.fold_motion.state().value, "全部展开未结束")
+        assert positions() == before and space.panel is panel and panel.copy.isEnabled()
         space.reset()
         flush(app)
         assert original == space.cards and space.panel is panel and panel.copy.isEnabled()
@@ -606,6 +614,16 @@ def check_folding(app):
         QTest.mouseMove(target, local + QPoint(60, 80))
         QTest.mouseRelease(target, Qt.LeftButton, pos=target.mapFrom(space, start + QPoint(60, 80)))
         assert space.cards["reference"] == before.adjusted(0, 0, 60, 80)
+        button = space.toggles["reference"]
+        check_hit(space, button)
+        QTest.mouseClick(button, Qt.LeftButton)
+        finished = QSignalSpy(space.fold_motion.finished)
+        QTest.keyClick(app.focusWidget(), Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+        # 关闭会移除译文，不能再以旧布局完成一次收起。
+        assert space.panel is None and not space.fold_motion.state().value
+        assert finished.count() == 0
+        flush(app)
+        assert set(space.cards) == {"source", "result"}
     close(app, dialog)
 
 

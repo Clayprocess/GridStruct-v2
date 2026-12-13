@@ -485,6 +485,8 @@ class SpatialCanvas(QWidget):
 
     def _dismiss(self):
         if self.sender() is self.panel:
+            # 关闭译文会重排剩余卡片，取消旧动画，避免 finished 再按已关闭的面板排版。
+            self.fold_motion.stop()
             self.stop()
             self._handles = []
             self.panel = self.link = None
