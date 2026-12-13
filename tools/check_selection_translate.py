@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -583,7 +584,20 @@ def check_badge(app):
             ctrl.dismiss()
             assert not ctrl.monitor.delay.isActive()
             ctrl.monitor.input("down", (10, 10), 200)
-            ctrl.monitor.input("up", (70, 10), 300)
+            ctrl.monitor.input("wheel", (15, 220), 1100)
+            ctrl.monitor.input("up", (80, 460), 3200)
+            assert ctrl.monitor.delay.isActive()
+            assert ctrl.monitor.delay.interval() > 100
+            wait(app, lambda: ctrl.badge and ctrl.badge.isVisible(), "跨段拖选后未出圆标")
+            assert ctrl.points == ((10, 10), (80, 460))
+            ctrl.dismiss()
+            ctrl.monitor.input("down", (80, 460), 3300)
+            ctrl.monitor.input("up", (10, 10), 5200)
+            assert ctrl.monitor.delay.isActive()
+            ctrl.monitor.input("key", None, 5300)
+            assert not ctrl.monitor.delay.isActive()
+            ctrl.monitor.input("down", (10, 10), 5500)
+            ctrl.monitor.input("up", (70, 10), 5600)
             wait(app, lambda: ctrl.badge and ctrl.badge.isVisible(), "拖选后未出圆标")
             ctrl.dismiss()
         def show():
@@ -645,6 +659,49 @@ def check_windows_com():
         assert not uia._integer(desktop, 35)
 
 
+def check_paragraphs():
+    # 同一选区含多个范围，每个范围有独立的可见行，段间空白不应命中。
+    lines = [(100, 20, 200, 24, 100, 44, 60, 24), (100, 340, 180, 24, 100, 364, 75, 24)]
+    parts = [ctypes.create_unicode_buffer(text) for text in ("第一段", "第二段")]
+    ole = Mock()
+    ole.SafeArrayGetDim.return_value = 1
+    ole.SafeArrayGetElemsize.return_value = 8
+    ole.SafeArrayGetVartype.side_effect = lambda a, v: setattr(v._obj, "value", 5)
+    ole.SafeArrayGetUBound.side_effect = lambda a, d, v: setattr(v._obj, "value", len(lines[a.value - 1]) - 1)
+    ole.SafeArrayGetElement.side_effect = lambda a, i, v: setattr(v._obj, "value", lines[a.value - 1][i._obj.value])
+    ole.SysStringLen.return_value = 3
+
+    def get(item, slot, *args):
+        if slot == 4:
+            return args[0].value
+        if slot == 12:
+            return ctypes.c_void_p(ctypes.addressof(parts[item]))
+        if slot == 10:
+            return ctypes.c_void_p(item + 1)
+        assert slot == 8
+        return "focus"
+
+    with patch.object(uia, "_ole", ole, create=True), patch.object(uia, "_arrays", ole, create=True), \
+            patch.object(uia, "_ranges"), patch.object(uia, "_get", get), \
+            patch.object(uia, "_interface", lambda stack, obj: obj), patch.object(uia, "_automation"), \
+            patch.object(uia, "_integer", side_effect=lambda obj, slot: {20: 19, 35: 0, 3: 2}[slot]), \
+            patch.object(uia, "_allowed", return_value=True), patch.object(uia, "window_pid", return_value=19), \
+            patch.object(uia, "foreground", return_value=10), patch.object(uia, "_client_area", return_value=True):
+        for start, end, row in (((100, 25), (185, 374), (100, 364, 75, 24)),
+                                ((170, 374), (110, 25), (100, 20, 200, 24)),
+                                ((100, 25), (220, 355), (100, 340, 180, 24))):
+            result = uia.read(10, lambda: False, points=(start, end))
+            assert result == uia.Selection("第一段\n第二段", row), (end, result)
+        for end in ((150, 160), (290, 380), (150, 440)):
+            assert not uia.read(10, lambda: False, points=((100, 25), end))
+        with patch.object(uia, "_client_area", side_effect=[True, False]):
+            assert not uia.read(10, lambda: False, points=((100, 25), (170, 374)))
+        parts[1] = ctypes.create_unicode_buffer("文" * 3000)
+        ole.SysStringLen.side_effect = [3, 3000]
+        result = uia.read(10, lambda: False, points=((100, 25), (170, 374)))
+        assert result.truncated and len(result.text) == 3000 and result.rect == (100, 364, 75, 24)
+
+
 def check_uia_ranges():
     def selected(parts, stopped=lambda: False):
         ole = Mock()
@@ -702,6 +759,8 @@ def _test_worker(ready, entered, pipe):
 
     def read(hwnd, stopped, **options):
         assert not (options["points"] and options["clipboard"])
+        if options["points"] == ((10, 10), (80, 460)):
+            Event().wait(.55)
         if hwnd == 1:
             entered.set()
             Event().wait()
@@ -1073,6 +1132,78 @@ def check_stream_selection():
     card.deleteLater()
 
 
+def check_card_geometry(app):
+    from selection.card import SelectionCard
+
+    card = SelectionCard()
+    root = card.root
+    area = app.primaryScreen().availableGeometry()
+    scroll = root.findChild(QQuickItem, "scroll")
+
+    def drag(start, delta):
+        end = card.mapToGlobal(start + delta)
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(card, start + delta)
+        QTest.mouseRelease(card, Qt.LeftButton, Qt.NoModifier, card.mapFromGlobal(end))
+
+    with patch("selection.card.translation_installed", return_value=(True, "")), \
+            patch.object(TranslationTask, "start"):
+        card.present(uia.Selection("Hello"))
+        root.appendChunk("短译文")
+        QTest.qWait(220)
+        small = card.size()
+        root.appendChunk("第一段译文。第二段译文。\n" * 12)
+        QTest.qWait(240)
+        assert card.width() == small.width() and card.height() > small.height()
+        root.finishOutput(("请在本月结束前核对发票编号 102，并将签字后的确认函发送给财务部门。" * 3 + "\n") * 12)
+        QTest.qWait(240)
+        assert small.width() < card.width() and small.height() < card.height()
+        assert area.contains(card.geometry()) and scroll.property("contentHeight") > scroll.height()
+        assert card.size() == QSize(640, 540).boundedTo(area.size())
+        for mode in ("light", "dark"):
+            apply_theme(app, mode)
+            QTest.qWait(220)
+            assert card.grabFramebuffer().save(str(OUTPUT / f"{mode}-long.png"))
+        pos = card.rect().center()
+        wheel = QWheelEvent(pos, card.mapToGlobal(pos), QPoint(), QPoint(0, -120),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        wheel.setTimestamp(int(monotonic() * 1000))
+        app.sendEvent(card, wheel)
+        QTest.qWait(250)
+        assert wheel.isAccepted() and scroll.property("contentY") > 0
+        root.finishOutput("短译文")
+        QTest.qWait(240)
+        assert card.size() == small
+        card.move(area.topLeft() + QPoint(40, 40))
+        for start, delta in ((QPoint(180, 26), QPoint(27, 23)),
+                             (card.rect().bottomRight() - QPoint(4, 4), QPoint(42, 56)),
+                             (QPoint(5, 5), QPoint(-18, -22))):
+            before = card.geometry()
+            drag(start, delta)
+            if start.x() == 180:
+                assert card.geometry() == before.translated(delta), (before, card.geometry())
+            elif start.x() == 5:
+                assert card.geometry() == before.adjusted(-18, -22, 0, 0), (before, card.geometry())
+            else:
+                assert card.geometry() == before.adjusted(0, 0, 42, 56), (before, card.geometry())
+        manual = card.geometry()
+        root.appendChunk("继续生成" * 600)
+        QTest.qWait(240)
+        assert card.geometry() == manual and scroll.property("contentHeight") > scroll.height()
+        root.copyRequested.emit()
+        assert app.clipboard().text() == root.property("result")
+        card.present(uia.Selection("Next"))
+        QTest.qWait(220)
+        assert card.size() == small
+        root.appendChunk("译文" * 600)
+        QTest.qWait(40)
+        card.close()
+        closed = card.geometry()
+        QTest.qWait(220)
+        assert card.geometry() == closed and not card.isVisible()
+    card.deleteLater()
+
+
 def check_card(app, config):
     session = TranslationTask.session()
     selection = uia.Selection("Invoice 100", None, True)
@@ -1207,6 +1338,7 @@ def main():
     with TemporaryDirectory() as folder:
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         check_uia_ranges()
+        check_paragraphs()
         check_gestures()
         check_copy_guard()
         check_copy_focus()
@@ -1220,6 +1352,7 @@ def main():
         check_reader(app)
         check_late_poll(app)
         check_stream_selection()
+        check_card_geometry(app)
         check_parts()
         check_conflict(app, config)
         check_position()

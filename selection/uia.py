@@ -134,8 +134,8 @@ def _integer(obj, index):
     return _get(obj, index, kind=c_int).value
 
 
-def _bounds(text_range, stopped):
-    """坐标为可选数据。取最后一行的可见矩形，失败时保留已取得的译文来源。"""
+def _bounds(text_range, stopped, release=None):
+    """主动取词沿用末行锚点，自动圆标只接受松手处真实可见的选区行。"""
     try:
         array = _get(text_range, 10)  # GetBoundingRectangles
         if not array.value:
@@ -155,15 +155,21 @@ def _bounds(text_range, stopped):
             count = upper.value - lower.value + 1
             if count < 4 or count % 4:
                 return None
-            values = []
-            for index in range(upper.value - 3, upper.value + 1):
-                if stopped():
-                    return None
-                number = C.c_double()
-                _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
-                values.append(number.value)
-            if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
-                return tuple(round(v) for v in values)
+            # 从末行向前查找，逆向拖选也能命中首行。逐行匹配，避免段间留白误触。
+            for end in range(upper.value, lower.value, -4):
+                values = []
+                for index in range(end - 3, end + 1):
+                    if stopped():
+                        return None
+                    number = C.c_double()
+                    _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
+                    values.append(number.value)
+                if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
+                    rect = tuple(round(v) for v in values)
+                    if release is None or _near_selection(rect, release):
+                        return rect
+                if release is None:
+                    break
     except OSError:
         return None
 
@@ -182,7 +188,7 @@ def _ranges(stack, element):
     return _interface(stack, _get(pattern, 5))  # TextPattern.GetSelection
 
 
-def _selected(stack, element, stopped, fallback=None):
+def _selected(stack, element, stopped, fallback=None, release=None):
     if stopped() or _integer(element, 35):  # CurrentIsPassword，读取失败也不进入 TextPattern。
         return None
     ranges = _ranges(stack, element)
@@ -211,11 +217,13 @@ def _selected(stack, element, stopped, fallback=None):
             length = _ole.SysStringLen(bstr)
             part = C.wstring_at(bstr, min(length, limit)).replace("\0", " ")
             text = text + "\n" + part if text else part.lstrip()
+            # 浏览器可能按段返回独立范围。先匹配松手所在行，再按字数截断译文来源。
+            if release is not None and rect is None and part.strip() and not stopped():
+                rect = _bounds(item, stopped, release)
             if length >= limit or len(text) > _LIMIT:
                 truncated = length >= limit or i + 1 < count
                 break
-            # 只查询首个范围。大选区直接回退到鼠标，避免生成整份文档的矩形。
-            if text and i == 0 and not stopped():
+            if release is None and text and i == 0 and not stopped():
                 rect = _bounds(item, stopped)
     if not stopped():
         result = normalize(text, rect, truncated)
@@ -322,7 +330,8 @@ def _near_selection(rect, point):
         return False
     x, y, width, height = rect
     # 松手可能比实际字形略靠外。没有可见选区坐标时只保留主动取词。
-    return (width > 0 and height > 0 and x - 8 <= point[0] <= x + width + 8
+    margin = max(8, min(24, height // 2))
+    return (width > 0 and height > 0 and x - margin <= point[0] <= x + width + margin
             and y - 8 <= point[1] <= y + height + 8)
 
 
@@ -363,7 +372,7 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
                         and not _integer(current, 35) and not stopped()):
                     return target
 
-            result = _selected(stack, element, stopped, fallback if focus else None)
+            result = _selected(stack, element, stopped, fallback if focus else None, points[-1] if points else None)
             if points and result and not _near_selection(result.rect, points[-1]):
                 return None
             return result if foreground() == hwnd else None

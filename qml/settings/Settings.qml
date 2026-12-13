@@ -20,6 +20,7 @@ Rectangle {
     ]
     property int page: 0
     readonly property string query: search.text.trim().toLowerCase()
+    readonly property int contentTop: g.header + g.small
     readonly property int topInset: expanded ? g.caption : 0
     // Flow 只能把按钮移到下一行，单个最长按钮仍要留足空间。
     readonly property bool compact: width < g.navWidth + 2 * (g.margin + g.inset) + release.implicitWidth
@@ -39,8 +40,8 @@ Rectangle {
         let y = item.mapToItem(cards, 0, 0).y
         if (y < scroll.contentY + g.small)
             scroll.contentY = Math.max(0, y - g.small)
-        else if (g.header + y + item.height + g.small > scroll.contentY + scroll.availableHeight)
-            scroll.contentY = g.header + y + item.height + g.small - scroll.availableHeight
+        else if (root.contentTop + y + item.height + g.small > scroll.contentY + scroll.availableHeight)
+            scroll.contentY = root.contentTop + y + item.height + g.small - scroll.availableHeight
     }
     onQueryChanged: scroll.contentY = 0
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) cancel() }
@@ -202,7 +203,7 @@ Rectangle {
             height: parent.height
             contentWidth: width
             readonly property real availableHeight: height - feedback.height
-            contentHeight: g.header + cards.height + g.small + feedback.height
+            contentHeight: root.contentTop + cards.height + g.small + feedback.height
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar {
@@ -279,7 +280,7 @@ Rectangle {
             }
             Column {
                 id: cards
-                y: g.header
+                y: root.contentTop
                 x: root.pageMargin
                 width: parent.width - 2 * x
                 spacing: g.large
@@ -575,6 +576,8 @@ Rectangle {
             gradient: Gradient {
                 GradientStop { position: 0; color: g.canvas }
                 GradientStop { position: g.caption / g.header; color: g.canvas }
+                GradientStop { position: (g.caption + g.small) / g.header; color: Qt.alpha(g.canvas, 0.80) }
+                GradientStop { position: (g.header - g.small) / g.header; color: Qt.alpha(g.canvas, 0.20) }
                 GradientStop { position: 1; color: Qt.alpha(g.canvas, 0) }
             }
             MouseArea { width: parent.width; height: g.caption }

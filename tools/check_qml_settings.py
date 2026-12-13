@@ -1,6 +1,7 @@
 """离屏操作真实设置页，覆盖搜索中断、快捷键录入、主题回滚与销毁。"""
 
 from contextlib import ExitStack
+import ctypes
 import os
 from pathlib import Path
 import sys
@@ -16,7 +17,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSet
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 import translation as tr
 from settings import SettingsDialog
@@ -153,6 +154,36 @@ def check_fade_input(dialog):
     assert wheel.isAccepted() and scroll.property("contentY") < start
 
 
+def check_caption(app):
+    values = []
+
+    def record(hwnd, attribute, pointer, size):
+        values.append((hwnd.value, attribute, pointer._obj.value, size))
+        return 0
+
+    with patch.object(QApplication, "platformName", return_value="windows"), \
+            patch("settings.dialog.sys", SimpleNamespace(platform="win32",
+                  getwindowsversion=lambda: SimpleNamespace(build=22000))), \
+            patch("settings.dialog._read_autostart", return_value=None), \
+            patch.object(ctypes, "windll", create=True) as dll:
+        dll.dwmapi.DwmSetWindowAttribute.side_effect = record
+        dialog = SettingsDialog()
+        dialog.show()
+        hwnd = int(dialog.winId())
+        assert values[-1] == (hwnd, 20, 0, 4)
+        values.clear()
+        app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+        app.processEvents()
+        assert values[-1] == (hwnd, 20, 0, 4)
+        dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+        assert values[-1] == (hwnd, 20, 1, 4)
+        dialog.reject()
+        assert values[-1] == (hwnd, 20, 0, 4)
+        dialog.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert app.property("theme_mode") == "light"
+
+
 def check_surfaces(app):
     output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
     output.mkdir(parents=True, exist_ok=True)
@@ -173,6 +204,16 @@ def check_surfaces(app):
     dialog.show()
     for mode in ("light", "dark"):
         apply_theme(app, mode)
+        about = SettingsDialog.about_dialog("0.2.4")
+        assert about.windowFlags() & Qt.FramelessWindowHint
+        about.show()
+        QTest.qWait(40)
+        assert about.grab().save(str(output / f"{mode}-about.png"))
+        confirm = about.findChild(QPushButton)
+        assert confirm.height() == 32
+        QTest.mouseClick(confirm, Qt.LeftButton)
+        assert not about.isVisible() and about.result()
+        about.deleteLater()
         dialog.resize(920, 660)
         dialog._root.navigate(0)
         QTest.qWait(40)
@@ -496,6 +537,7 @@ def main():
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_caption(app)
         check_short_navigation()
         check_surfaces(app)
         check_keypad(config, write)

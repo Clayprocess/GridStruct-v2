@@ -16,7 +16,7 @@ from ui import ask_confirmation, show_message, show_toast
 from . import clipboard, uia
 from .badge import SelectionBadge
 from .card import SelectionCard, _anchor
-from .gesture import Monitor
+from .gesture import Monitor, spans_lines
 
 
 class _SelectionMonitor(Monitor):
@@ -136,7 +136,9 @@ class SelectionController(QObject):
         self.points = points
         self.hotkey = hotkey and points is None
         self.allow_copy = self.hotkey and self.clipboard
-        self.deadline = monotonic() + (.48 if points else .28)
+        # 跨段可能逐个读取多个 UIA 范围，快捷键和普通双击保持原有响应时限。
+        timeout = .28 if not points else .90 if spans_lines(points) else .48
+        self.deadline = monotonic() + timeout
         try:
             self.pipe.send((self.hwnd, self.deadline, dict(
                 points=points, clipboard=self.allow_copy, app_pid=os.getpid())))

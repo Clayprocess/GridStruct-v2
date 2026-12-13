@@ -2,7 +2,7 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Slot
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QShortcut
 from PySide6.QtWidgets import QApplication
 
@@ -11,6 +11,12 @@ from qml import GeminiView
 from settings import SettingsDialog
 from styles import tokens as T
 from ui import TranslationTask, translation_installed
+from ui.motion import animation
+
+
+_MIN_WIDTH = 320
+_MIN_HEIGHT = 180
+_AUTO_LIMIT = QSize(640, 540)
 
 
 # 数字、日期和英文编号视作整体，即使它们紧挨着中文，也不在中间断开。
@@ -93,24 +99,92 @@ class SelectionCard(GeminiView):
         self.root.stopRequested.connect(self._stop)
         self.root.copyRequested.connect(self._copy)
         self.root.openSettings.connect(self._settings)
-        self.root.dragRequested.connect(lambda: self.windowHandle().startSystemMove())
+        self._resize = animation(self, b"geometry")
+        self._automatic = False
+        self._drag = None
+        self.root.preferredHeightChanged.connect(self._fit)
+        self.root.preferredWidthChanged.connect(self._fit)
+        self.root.dragStarted.connect(self._begin_drag)
+        self.root.dragged.connect(self._drag_to)
+        self.root.dragEnded.connect(self._end_drag)
         self.root.dismissRequested.connect(self.close)
         QShortcut("Escape", self, self.close)
         QShortcut("Ctrl+C", self, lambda: self._copy(self.root.property("selected")))
 
     def present(self, selection):
+        self._automatic = False
+        self._resize.stop()
         self.source = selection.text
         self.root.setProperty("truncated", selection.truncated)
         self.root.resetCard()
         screen, anchor = _anchor(selection.rect)
         self.winId()
         self.windowHandle().setScreen(screen)
-        self.setGeometry(placement(anchor, screen.availableGeometry(), QSize(404, 320 if len(selection.text) > 120 else 180)))
+        self._area = screen.availableGeometry()
+        self.root.setProperty("widthLimit", min(_AUTO_LIMIT.width(), self._area.width()))
+        size = QSize(self.root.property("preferredWidth"), _MIN_HEIGHT)
+        self.setGeometry(placement(anchor, self._area, size))
+        self._automatic = True
         self.show()
         self.raise_()
         self.activateWindow()
         self.setFocus()
         self._start(0)
+
+    @Slot()
+    def _fit(self):
+        if not self._automatic or self._drag:
+            return
+        area = self._area
+        size = QSize(self.root.property("preferredWidth"), max(_MIN_HEIGHT, self.root.property("preferredHeight")))
+        size = size.boundedTo(_AUTO_LIMIT).boundedTo(area.size())
+        target = QRect(self.pos(), size)
+        target.moveRight(min(target.right(), area.right()))
+        target.moveBottom(min(target.bottom(), area.bottom()))
+        if self._resize.state() == QAbstractAnimation.Running and self._resize.endValue() == target:
+            return
+        self._resize.stop()
+        if self.geometry() != target:
+            self._resize.setStartValue(self.geometry())
+            self._resize.setEndValue(target)
+            self._resize.start()
+
+    @Slot(int, QPointF)
+    def _begin_drag(self, edges, point):
+        self._resize.stop()
+        self._drag = Qt.Edge(edges), point.toPoint(), self.geometry()
+
+    @Slot(QPointF)
+    def _drag_to(self, point):
+        edges, start, rect = self._drag
+        delta = point.toPoint() - start
+        area = self._area
+        if not edges:
+            screen = QApplication.screenAt(point.toPoint())
+            if screen:
+                self._area = area = screen.availableGeometry()
+                self.root.setProperty("widthLimit", min(_AUTO_LIMIT.width(), area.width()))
+            rect = rect.translated(delta)
+            rect.setSize(rect.size().boundedTo(area.size()))
+            rect.moveLeft(max(area.left(), min(rect.left(), area.right() - rect.width() + 1)))
+            rect.moveTop(max(area.top(), min(rect.top(), area.bottom() - rect.height() + 1)))
+        else:
+            self._automatic = False
+            rect = QRect(rect)
+            if edges & Qt.LeftEdge:
+                rect.setLeft(max(area.left(), min(rect.left() + delta.x(), rect.right() + 1 - _MIN_WIDTH)))
+            if edges & Qt.RightEdge:
+                rect.setRight(min(area.right(), max(rect.right() + delta.x(), rect.left() + _MIN_WIDTH - 1)))
+            if edges & Qt.TopEdge:
+                rect.setTop(max(area.top(), min(rect.top() + delta.y(), rect.bottom() + 1 - _MIN_HEIGHT)))
+            if edges & Qt.BottomEdge:
+                rect.setBottom(min(area.bottom(), max(rect.bottom() + delta.y(), rect.top() + _MIN_HEIGHT - 1)))
+        self.setGeometry(rect)
+
+    @Slot()
+    def _end_drag(self):
+        self._drag = None
+        self._fit()
 
     def event(self, event):
         if event.type() == QEvent.WindowDeactivate and self.isVisible():
@@ -118,6 +192,9 @@ class SelectionCard(GeminiView):
         return super().event(event)
 
     def closeEvent(self, event):
+        self._automatic = False
+        self._resize.stop()
+        self._drag = None
         self._cancel()
         self.source = ""
         self.root.resetCard()

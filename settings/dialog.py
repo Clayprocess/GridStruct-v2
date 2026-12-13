@@ -1,5 +1,6 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
+import ctypes
 from functools import partial
 import logging
 import re
@@ -9,11 +10,12 @@ from subprocess import list2cmdline
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
-from PySide6.QtGui import QCursor, QDesktopServices
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter
 from PySide6.QtQuick import QQuickItem
 
 from qml import GeminiView
-from ui import BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, translation_installed
+from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, show_message,
+                show_toast, subscribe_theme, translation_installed)
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import stored_hotkeys, get_settings, translation_warmup_enabled
@@ -27,6 +29,7 @@ _FEEDBACK_TEMPLATE = (
 # 保留旧版内部标识，避免升级后自启项失联或重复。
 _AUTOSTART_VALUE = "PixShot"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 
 
 def check_updates(parent=None):
@@ -116,7 +119,29 @@ class _PackageTask(TranslationTask):
         return "已释放翻译占用的内存。"
 
 
+class _AboutDialog(MessageDialog):
+    def __init__(self, version):
+        super().__init__(None, "关于 GridStruct-V2", f"GridStruct-V2 {version}\n"
+                         "离线截图、标注、贴图、文字与表格识别。\n"
+                         "设置和贴图记录位于程序目录下的 user-data。")
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+    def paintEvent(self, event):
+        colors = T.GEMINI[QApplication.instance().property("theme_mode")]
+        radius = T.GEMINI_METRICS["cardRadius"]
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setBrush(QColor(colors["canvas"]))
+            painter.setPen(QColor(colors["line"]))
+            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
+
+
 class SettingsDialog(BaseDialog):
+    @staticmethod
+    def about_dialog(version):
+        return _AboutDialog(version)
+
     def __init__(self, parent=None, apply_hotkeys=None):
         """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
         super().__init__(parent)
@@ -136,8 +161,8 @@ class SettingsDialog(BaseDialog):
         self._original_theme = QApplication.instance().property("theme_preference") or self._s.value("theme", "system")
         self._original_language = self._s.value("language", "system")
         windows = sys.platform == "win32"
-        expanded = (QApplication.platformName() == "windows" and hasattr(Qt, "ExpandedClientAreaHint")
-                    and sys.getwindowsversion().build >= 22000)
+        self._win11 = QApplication.platformName() == "windows" and sys.getwindowsversion().build >= 22000
+        expanded = self._win11 and hasattr(Qt, "ExpandedClientAreaHint")
         if expanded:
             # 保留原生三键与贴边布局，去掉系统标题，避免与页名叠绘。
             flags = (self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
@@ -221,9 +246,27 @@ class SettingsDialog(BaseDialog):
         self._item("copy").clicked.connect(self._copy_template)
         self._item("update").clicked.connect(partial(self._defer_modal, lambda: check_updates(self)))
         self._root.navigate(0)
+        if self._win11:
+            subscribe_theme(self._sync_caption, initial=False)
+            # 应用固定浅色时，系统换肤仍可能重绘窗口边框。等 Qt 处理完再重申当前配色。
+            QApplication.styleHints().colorSchemeChanged.connect(self._sync_caption, Qt.QueuedConnection)
+
+    @Slot()
+    def _sync_caption(self):
+        if not self.isVisible() or QApplication.platformName() != "windows":
+            return
+        # 扩展客户区仍由 DWM 绘制三键，必须显式写入浅色，不能继承系统深色。
+        dark = ctypes.c_int(QApplication.instance().property("theme_mode") == "dark")
+        status = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(int(self.winId())), _DWMWA_USE_IMMERSIVE_DARK_MODE,
+            ctypes.byref(dark), ctypes.sizeof(dark))
+        if status:
+            logging.warning("设置窗口同步 DWM 明暗模式失败：%s", status)
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self._win11:
+            self._sync_caption()
         if self._focus_connection is None:
             focus = self._view.quickWindow().activeFocusItemChanged
             self._focus_connection = focus.connect(self._scroll_to_focus)
