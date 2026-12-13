@@ -11,7 +11,8 @@ from PySide6.QtGui import (
 from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QSize, Signal
 from copy import copy
 
-from .items import MarkStyle, arrow_heads, SerialMarkItem, TextMarkItem, ArrowMarkItem, LineMarkItem, RectMarkItem
+from .items import (MarkStyle, arrow_heads, SerialMarkItem, TextMarkItem, ArrowMarkItem, LineMarkItem,
+                    RectMarkItem, MosaicMarkItem)
 from .tools import create_tool
 from .tools import TOOL_CLASSES, TextTool
 from .commands import (AddMarkCommand, RemoveMarkCommand, MoveMarksCommand, SerialIndexCommand,
@@ -87,10 +88,11 @@ class _ResizeMark(QUndoCommand):
             return
         fixed = self.points[(self.index + 2) % 4] - item.pos()
         corner = self.points[self.index] - item.pos()
-        if isinstance(item, RectMarkItem):
+        # 矩形遮罩和直画使用同一对边界。仿射变换下的路径裁剪会漏掉半像素处的固定边。
+        if isinstance(item, RectMarkItem) or isinstance(item, MosaicMarkItem) and item.style.mosaic_shape == "rect":
             item.set_rect(QRectF(fixed, corner + delta).normalized())
             return
-        # 笔迹、折线和马赛克遮罩按原始轮廓伸缩，固定对角不动。
+        # 笔迹、折线和画笔遮罩按原始轮廓伸缩，固定对角不动。
         span = corner - fixed
         scale = QTransform().translate(fixed.x(), fixed.y())
         scale.scale(1 + delta.x() / span.x(), 1 + delta.y() / span.y())
