@@ -556,6 +556,15 @@ apply_staged_update(stage)
 """
 
 
+def crash_update(stage, point):
+    worker = subprocess.run(
+        [sys.executable, "-c", CRASH, point, stage.root, stage.directory, stage.url,
+         stage.digest, stage.baseline, stage.current_version, *stage.layers],
+        cwd=ROOT, timeout=15,
+    )
+    assert worker.returncode == 79
+
+
 @pytest.mark.parametrize("point", [
     "first", "delete", "before_receipt", "after_receipt", "during_recovery", "committed",
 ])
@@ -572,12 +581,7 @@ def test_crash_recovery_then_retry(bundle, site, tmp_path, point):
     (bundle / QML).unlink()
     publish_next(bundle, site, "3.0")
     stage = stage_site(local)
-    worker = subprocess.run(
-        [sys.executable, "-c", CRASH, point, stage.root, stage.directory, stage.url,
-         stage.digest, stage.baseline, stage.current_version, *stage.layers],
-        cwd=ROOT, timeout=15,
-    )
-    assert worker.returncode == 79
+    crash_update(stage, point)
     assert snapshot(local) != before
     if point == "during_recovery":
         restore = """
@@ -644,17 +648,20 @@ def test_receipt_only_change_rejects_old_stage(bundle, site, tmp_path):
     assert snapshot(local) == before
 
 
-def test_untrusted_recovery_paths(bundle):
+def test_untrusted_recovery_paths(bundle, site, tmp_path):
     from update import recover_update
 
-    stage = bundle.parent / ".gridstruct-update-test"
-    stage.mkdir()
-    journal = bundle / ".gridstruct-update.pending"
-    journal.write_text(json.dumps(dict(directory=stage.name, files={USER: None}, missing=[])))
-    before = snapshot(bundle)
-    with pytest.raises(ValueError):
-        recover_update(bundle)
-    assert snapshot(bundle) == before
+    root, _, stage, _ = interrupted_install(bundle, site, tmp_path)
+    journal = root / ".gridstruct-update.pending"
+    record = json.loads(journal.read_bytes())
+    record["before"][USER] = None
+    raw = json.dumps(record).encode()
+    journal.write_bytes(raw)
+    (stage.directory / "backup/.transaction").write_bytes(hashlib.sha256(raw).digest())
+    before = fingerprints(root, stage.directory)
+    with pytest.raises(ValueError, match="禁止的更新路径"):
+        recover_update(root)
+    assert fingerprints(root, stage.directory) == before
 
 
 def test_changed_archive_hash_cancels_before_zip(bundle, site):
@@ -681,3 +688,168 @@ def test_build_rejects_icon_outside_catalog(bundle, tmp_path):
 
 def test_update_flow_with_real_resources():
     subprocess.run([sys.executable, ROOT / "tools/check_update_flow.py"], check=True, timeout=90)
+
+
+def interrupted_install(bundle, site, tmp_path, point="after_receipt"):
+    from update import apply_staged_update
+
+    local = tmp_path / "installed"
+    write(local, USER, b"private")
+    write(local, "user-data/settings.ini", b"mine")
+    apply_staged_update(stage_site(local))
+    original = snapshot(local)
+    write(bundle, APP, b"v2.5")
+    publish_next(bundle, site, "2.5")
+    waiting = stage_site(local)
+    for path in (APP, DOCUMENT, DLL, MODELS[0], "_internal/qml/new/Page.qml"):
+        write(bundle, path, b"v3")
+    (bundle / QML).unlink()
+    publish_next(bundle, site, "3.0")
+    active = stage_site(local)
+    crash_update(active, point)
+    site[2].clear()
+    return local, original, active, waiting
+
+
+def fingerprints(*roots):
+    return {
+        path: (path.read_bytes() if path.is_file() else None,
+               path.stat().st_mtime_ns, path.stat().st_ino)
+        for root in roots for path in (root, *root.rglob("*"))
+    }
+
+
+@pytest.mark.parametrize("receipt", [True, False])
+@pytest.mark.parametrize("operation", ["check", "stale"])
+def test_newer_overlay_blocks_rollback(bundle, site, tmp_path, receipt, operation):
+    import shutil
+    from update import apply_staged_update, check_update
+
+    root, _, stage, waiting = interrupted_install(bundle, site, tmp_path)
+    for path in (APP, DOCUMENT, DLL, MODELS[0], "_internal/qml/new/Page.qml", "_internal/qml/Only4.qml"):
+        write(bundle, path, b"v4")
+    source = bundle
+    if receipt:
+        publish_next(bundle, site, "4.0")
+        source = tmp_path / "clean"
+        source.mkdir()
+        apply_staged_update(stage_site(source))
+    shutil.copytree(source, root, dirs_exist_ok=True, ignore=shutil.ignore_patterns("user-data"))
+    site[2].clear()
+    before = fingerprints(root, stage.directory, waiting.directory)
+    with pytest.raises(ValueError, match="冲突"):
+        if operation == "check":
+            check_update(root, current_version="4.0")
+        else:
+            apply_staged_update(waiting)
+    assert fingerprints(root, stage.directory, waiting.directory) == before
+    assert site[2] == []
+
+
+@pytest.mark.parametrize("path", [APP, QML, "_internal/qml/new/Page.qml", ".gridstruct-installed.json", MODELS[1]])
+def test_single_external_change_aborts_all_recovery(bundle, site, tmp_path, path):
+    from update import recover_update
+
+    root, _, stage, _ = interrupted_install(bundle, site, tmp_path)
+    write(root, path, b"external")
+    before = fingerprints(root, stage.directory)
+    with pytest.raises(ValueError, match="冲突"):
+        recover_update(root)
+    assert fingerprints(root, stage.directory) == before
+
+
+@pytest.mark.parametrize("original_first", [False, True])
+@pytest.mark.parametrize("point", ["first", "committed"])
+def test_copy_cannot_consume_original_backup(bundle, site, tmp_path, original_first, point):
+    import shutil
+    from update import recover_update
+
+    root, original, stage, _ = interrupted_install(bundle, site, tmp_path, point)
+    twin = tmp_path / "copy"
+    shutil.copytree(root, twin)
+    if original_first:
+        recover_update(root)
+    roots = [root, twin] if original_first else [root, twin, stage.directory]
+    before = fingerprints(*roots)
+    with pytest.raises(ValueError, match="原安装目录"):
+        recover_update(twin)
+    assert fingerprints(*roots) == before
+    recover_update(root)
+    if point == "first":
+        assert snapshot(root) == original
+    else:
+        assert (root / APP).read_bytes() == b"v3"
+    assert not stage.directory.exists()
+
+
+def test_moved_install_does_not_lose_files(bundle, site, tmp_path):
+    from update import recover_update
+
+    root, original, stage, _ = interrupted_install(bundle, site, tmp_path)
+    moved = tmp_path / "other" / root.name
+    moved.parent.mkdir()
+    root.rename(moved)
+    before = fingerprints(moved, stage.directory)
+    with pytest.raises(ValueError, match="原安装目录"):
+        recover_update(moved)
+    assert fingerprints(moved, stage.directory) == before
+    moved.rename(root)
+    recover_update(root)
+    assert snapshot(root) == original
+
+
+@pytest.mark.parametrize("fault", ["missing", "damaged", "other_transaction"])
+def test_check_every_backup_before_restore(bundle, site, tmp_path, fault):
+    import shutil
+    from update import recover_update
+
+    root, original, stage, _ = interrupted_install(bundle, site, tmp_path)
+    backup = stage.directory / "backup"
+    file = backup / APP
+    old = file.read_bytes()
+    if fault == "missing":
+        file.unlink()
+    elif fault == "damaged":
+        file.write_bytes(b"x" * len(old))
+    else:
+        backup.rename(stage.directory / "saved")
+        shutil.copytree(stage.directory / "saved", backup)
+    before = fingerprints(root, stage.directory)
+    with pytest.raises(ValueError, match="备份"):
+        recover_update(root)
+    assert fingerprints(root, stage.directory) == before
+    if fault == "other_transaction":
+        shutil.rmtree(backup)
+        (stage.directory / "saved").rename(backup)
+    else:
+        file.write_bytes(old)
+    recover_update(root)
+    assert snapshot(root) == original
+
+
+@pytest.mark.parametrize("point", ["after_receipt", "committed"])
+def test_foreign_backup_marker_blocks_restore_and_cleanup(bundle, site, tmp_path, point):
+    from update import recover_update
+
+    root, _, stage, _ = interrupted_install(bundle, site, tmp_path, point)
+    marker = stage.directory / "backup/.transaction"
+    original = marker.read_bytes()
+    marker.write_bytes(bytes(len(original)))
+    before = fingerprints(root, stage.directory)
+    with pytest.raises(ValueError, match="备份"):
+        recover_update(root)
+    assert fingerprints(root, stage.directory) == before
+    marker.write_bytes(original)
+    recover_update(root)
+    assert not stage.directory.exists()
+
+
+def test_external_file_in_new_directory_blocks_cleanup(bundle, site, tmp_path):
+    from update import recover_update
+
+    root, _, stage, _ = interrupted_install(bundle, site, tmp_path)
+    write(root, "_internal/qml/new/added.qml", b"added later")
+    before = fingerprints(root, stage.directory)
+    with pytest.raises(ValueError, match="冲突"):
+        recover_update(root)
+    assert fingerprints(root, stage.directory) == before

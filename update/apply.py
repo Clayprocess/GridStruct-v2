@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 
-from .client import StagedUpdate, inspect_install, verify
+from .client import StagedUpdate, inspect_install
 from .transaction import RECEIPT, begin, finish, locked_install, recover_locked
 from .manifest import EXES, checked_path, parse_manifest
 
@@ -40,28 +40,25 @@ def _prepare(stage):
     for name, layer in data["layers"].items():
         inventory.update(layer["files"])
         if name in stage.layers:
-            for path, entry in layer["files"].items():
-                source = checked_path(stage.directory, "files/" + path)
-                if not source.is_file() or source.stat().st_nlink != 1:
-                    raise ValueError(f"暂存文件无效 {path}")
-                with source.open("rb") as stream:
-                    verify(stream, entry)
-                changes[path] = source
+            for path in layer["files"]:
+                changes[path] = checked_path(stage.directory, "files/" + path)
     for path in removed:
         changes[path] = None
     receipt = stage.directory / RECEIPT
+    raw = json.dumps({"version": data["version"], "files": inventory}).encode()
     with receipt.open("xb") as stream:
-        stream.write(json.dumps({"version": data["version"], "files": inventory}).encode())
+        stream.write(raw)
+    inventory[RECEIPT] = {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
     changes[RECEIPT] = receipt
-    return changes, data
+    return changes, data, inventory
 
 
 def apply_staged_update(stage: StagedUpdate, *, restart=False):
     """持锁重验基线。普通异常当场恢复，强制退出则由下次持锁者按同一日志恢复。"""
     with locked_install(stage.root):
         try:
-            changes, data = _prepare(stage)
-            begin(stage, changes)
+            changes, data, inventory = _prepare(stage)
+            begin(stage, changes, inventory)
             for path, source in changes.items():
                 target = checked_path(stage.root, path)
                 if source is None:

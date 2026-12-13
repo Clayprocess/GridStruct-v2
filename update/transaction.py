@@ -1,6 +1,7 @@
 """进程锁仅保护活的写入者。事务日志独立保留，跨进程恢复无需联网。"""
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,12 +36,24 @@ def _lock(root):
         os.close(fd)
 
 
-def _info(path):
+def _info(path, limit=None):
     with path.open("rb") as stream:
-        return describe(stream)
+        return describe(stream, limit=limit)
 
 
-def begin(stage, changes):
+def _identity(directory):
+    info = directory.stat()
+    return [os.path.normcase(str(directory.resolve())), info.st_dev, info.st_ino]
+
+
+def _persist(path, data):
+    with path.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def begin(stage, changes, inventory):
     """首次安装写入前，备齐所有旧文件，记录原先不存在的文件和目录。"""
     backup = stage.directory / "backup"
     backup.mkdir()
@@ -59,35 +72,76 @@ def begin(stage, changes):
             while not parent.exists():
                 missing.add(parent.relative_to(stage.root).as_posix())
                 parent = parent.parent
-    record = dict(directory=stage.directory.name, files=files, missing=sorted(missing))
+    # 备份可能耗时较长，临近写入再核对暂存区，包括本次生成的收据。
+    for name, source in changes.items():
+        if source is not None:
+            checked_path(stage.directory, source.relative_to(stage.directory).as_posix())
+            expected = inventory[name]
+            if (not source.is_file() or source.stat().st_nlink != 1
+                    or _info(source, expected["size"]) != expected):
+                raise ValueError(f"暂存文件无效 {name}")
+
+    record = dict(root=_identity(stage.root), directory=stage.directory.name,
+                  stage=_identity(stage.directory), backup=_identity(backup),
+                  before=files, after=inventory, missing=sorted(missing))
+    raw = json.dumps(record).encode()
+    # 两侧绑定同一次事务，防止复制的安装目录或替换过的备份互相挪用。
+    _persist(backup / ".transaction", hashlib.sha256(raw).digest())
     temp = stage.directory / "pending"
-    with temp.open("xb") as stream:
-        stream.write(json.dumps(record).encode())
-        stream.flush()
-        os.fsync(stream.fileno())
+    _persist(temp, raw)
     os.replace(temp, stage.root / PENDING)
 
 
-def _restore(root, directory, record):
-    # 先验证完整路径集合；日志也不能授予对用户目录的写权限。
+def _recovery_plan(root, directory, record):
+    """只读检查全部受管路径，验证通过后才能执行第一项回滚。"""
+    before, after = record["before"], record["after"]
+    names = before.keys() | after.keys()
     parents = set()
-    for name in record["files"]:
+    actions = {}
+    for name in names:
         if name != RECEIPT:
             layer_for(name)
         parents.update(p.as_posix() for p in Path(name).parents if p != Path("."))
+        target = checked_path(root, name)
+        original = before.get(name, after.get(name))
+        if target.exists() and not target.is_file():
+            raise ValueError(f"恢复冲突，{name} 已不是普通文件。请保留现场。")
+        current = _info(target) if target.exists() else None
+        if current == original:
+            # 回滚本身可能被中断，已恢复的文件无需再次取得备份。
+            continue
+        if current != after.get(name):
+            raise ValueError(f"恢复冲突，{name} 已被外部修改。请保留现场，核对当前安装版本。")
+        if original is not None:
+            copy = checked_path(directory, "backup/" + name)
+            if not copy.is_file() or _info(copy) != original:
+                raise ValueError(f"缺少或损坏的备份 {copy}，请找回原备份后重试。")
+        actions[name] = original
+
     if not set(record["missing"]) <= parents:
         raise ValueError("回滚目录不属于更新文件")
+    allowed = names | parents
+    for name in record["missing"]:
+        folder = checked_path(root, name)
+        if folder.exists() and (not folder.is_dir() or any(
+            item.relative_to(root).as_posix() not in allowed for item in folder.iterdir()
+        )):
+            raise ValueError(f"恢复冲突，{folder} 已加入其他文件，请保留现场。")
+    return actions
+
+
+def _restore(root, directory, record):
+    actions = _recovery_plan(root, directory, record)
     errors = []
-    for name, original in reversed(record["files"].items()):
+    for name in reversed(record["before"]):
+        if name not in actions:
+            continue
         try:
             target = checked_path(root, name)
-            if original is None:
-                target.unlink(missing_ok=True)
-            elif not target.exists() or _info(target) != original:
-                # 被中断的回滚可重复执行。已经恢复的文件不再消耗备份。
+            if actions[name] is None:
+                target.unlink()
+            else:
                 copy = checked_path(directory, "backup/" + name)
-                if _info(copy) != original:
-                    raise ValueError(f"回滚备份损坏 {name}")
                 os.replace(copy, target)
         except (OSError, ValueError) as error:
             errors.append(error)
@@ -113,13 +167,23 @@ def recover_locked(root):
     if not pending.exists() and not complete.exists():
         return
     journal = pending if pending.exists() else complete
-    record = json.loads(journal.read_bytes())
+    raw = journal.read_bytes()
+    record = json.loads(raw)
+    if record.get("root") != _identity(root):
+        raise ValueError("恢复记录不属于当前目录。请保留副本，在原安装目录运行 --recover。")
     name = record["directory"]
     if not re.fullmatch(r"\.gridstruct-update-[a-z0-9_]+", name):
         raise ValueError("更新日志中的暂存目录无效")
     directory = checked_path(root.parent.resolve(), name)
-    if directory.exists() and directory.samefile(root):
-        raise ValueError("禁止将安装目录作为暂存目录")
+    if directory.exists() and (directory.samefile(root) or _identity(directory) != record["stage"]):
+        raise ValueError("暂存目录与原备份不匹配，请保留现场并找回原目录。")
+    backup = checked_path(directory, "backup")
+    marker = checked_path(backup, ".transaction")
+    # 提交后的清理也可能被打断。已清掉的备份无需再找回，仍存在的必须归属本事务。
+    if ((journal == pending and not marker.is_file())
+            or (backup.exists() and _identity(backup) != record["backup"])
+            or (marker.exists() and marker.read_bytes() != hashlib.sha256(raw).digest())):
+        raise ValueError(f"备份与更新记录不匹配，请找回原备份 {backup} 后重试。")
     if journal == pending:
         _restore(root, directory, record)
         finish(root)
