@@ -305,17 +305,17 @@ class ResultTable(QTableWidget):
         self.geometryChanged.emit()
 
     def content_width(self):
-        return round(sum(self._widths)) + self.verticalHeader().sizeHint().width() + 2
+        return round(sum(self._columns)) + self.verticalHeader().sizeHint().width() + 2
 
     def cell_width(self, index):
         first = index.column()
         return sum(self._columns[first:first + self.columnSpan(index.row(), first)]) - 1
 
-    def fit_columns(self, scale, available):
+    def fit_columns(self, scale, available, amounts):
         vertical, horizontal = self.verticalHeader(), self.horizontalHeader()
         label = vertical.sizeHint().width()
         available = max(0, available - label - 2)
-        if self._fit_width == available and self.scale == scale:
+        if self._fit_width == available and self.scale == scale and not amounts:
             return
         self.scale = scale
         self._fit_width = available
@@ -323,11 +323,18 @@ class ResultTable(QTableWidget):
         # 表头和正文使用同一个逻辑宽度。只把最终边界取整，不把像素误差分摊回每一列。
         extra = 0 if self._manual or not self._widths else max(0, available - sum(self._widths)) / len(self._widths)
         self._columns = [width + extra for width in self._widths]
+        heights = list(self._heights)
+        # 预览临时扩格，不改用户列宽和行高。多留一个网格线及边界取整的空间。
+        for (row, column), preview in amounts.items():
+            if preview.status in ("changed", "ambiguous"):
+                size = self.itemDelegate().amount_size(preview)
+                self._columns[column] = max(self._columns[column], (size.width() + 2) / scale)
+                heights[row] = max(heights[row], (size.height() + 2) / scale)
         vertical.setFixedWidth(round(label * scale))
         horizontal.setFixedHeight(round(horizontal.sizeHint().height() * scale))
         horizontal.scale = vertical.scale = scale
         _resize_sections(horizontal, self._columns, scale)
-        _resize_sections(vertical, self._heights, scale)
+        _resize_sections(vertical, heights, scale)
         self._resizing = False
         self.updateGeometries()
         self.viewport().update()

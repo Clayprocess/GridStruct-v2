@@ -503,6 +503,78 @@ def exported_sheet(app, name):
         return values, {item.get("ref"): "".join(item.itertext()) for item in comments.findall(".//{*}comment")}
 
 
+def check_amount_pixels(app, mode):
+    dialog = ready_dialog(app)
+    dialog.resize(920, 720)
+    space, table = dialog.space, dialog._table
+    table.setCurrentCell(1, 1)
+    table.setFocus()
+    flush(app)
+    space.set_scale(.45, QPoint())
+    space.show_card("result")
+    flush(app)
+    try:
+        for raw, expected in (("12345678.90", "12,345,678.90"), ("1234567.89", "1,234,567.89"),
+                              ("-12345678.90", "-12,345,678.90"), ("1,234", None)):
+            item = table.item(1, 1)
+            point = table.viewport().mapTo(dialog, table.visualItemRect(item).center())
+            assert dialog.childAt(point) is table.viewport()
+            QTest.mouseDClick(dialog.windowHandle(), Qt.LeftButton, pos=point)
+            editor = app.focusWidget()
+            editor.selectAll()
+            QTest.keyClicks(editor, raw)
+            table.setFocus()
+            flush(app)
+            before = dialog._review.document
+            assert before.cell(1, 1).text == raw
+            width = table.columnWidth(1)
+            check_hit(space, dialog._amount_button)
+            QTest.mouseClick(dialog._amount_button, Qt.LeftButton)
+            flush(app)
+            QTest.keyClick(app.focusWidget(), Qt.Key_Plus, Qt.ControlModifier)
+            assert space.scale == .45 and dialog._review.document == before
+            rect = table.visualItemRect(item)
+            assert table.viewport().visibleRegion().boundingRect().contains(rect)
+            actual = table.viewport().grab().toImage()
+            ratio = actual.devicePixelRatio()
+            bounds = QRect(rect.topLeft() * ratio, rect.size() * ratio)
+            assert actual.copy(bounds).save(str(OUTPUT / f"{mode}-amount-{raw}.png"))
+            # 用不裁剪的完整字符串独立实绘，逐像素检查前后金额、箭头、负号和歧义问号。
+            font = table.font()
+            font.setPixelSize(T.FONT_SM)
+            lines = (raw, "→ " + expected) if expected else (raw + " ?",)
+            reference = QImage(actual.size(), QImage.Format_RGB32)
+            reference.setDevicePixelRatio(ratio)
+            bg = actual.pixelColor(bounds.left() + 2, bounds.center().y())
+            reference.fill(bg)
+            with QPainter(reference) as painter:
+                painter.setFont(font)
+                for n, text in enumerate(lines):
+                    assert rect.width() >= painter.fontMetrics().horizontalAdvance(text) + 2 * T.SPACE_1
+                    height = rect.height() // len(lines)
+                    row = QRect(0, rect.y() + n * height, rect.right() + 1 - T.SPACE_1, height)
+                    painter.drawText(row, Qt.AlignRight | Qt.AlignVCenter, text)
+            for y in range(bounds.top() + 1, bounds.bottom()):
+                for x in range(bounds.left() + 1, bounds.right()):
+                    if reference.pixelColor(x, y) != bg:
+                        assert actual.pixelColor(x, y) != bg, (mode, raw, x, y)
+            assert dialog._amount_apply.isEnabled() == bool(expected)
+            action = dialog._amount_apply if expected else dialog._amount_cancel
+            check_hit(space, action)
+            QTest.mouseClick(action, Qt.LeftButton)
+            flush(app)
+            assert table.columnWidth(1) == width and not dialog._amount_preview
+            assert dialog._review.document.cell(1, 1).text == (expected or raw)
+            values, notes = exported_sheet(app, f"{mode}-amount-{raw}")
+            assert values["B2"] == (expected or raw) and "B1" in notes
+            if expected:
+                QTest.keyClick(app.focusWidget(), Qt.Key_Z, Qt.ControlModifier)
+                flush(app)
+                assert dialog._review.document == before and item.text() == raw
+    finally:
+        close(app, dialog)
+
+
 def check_offscreen_edits(app):
     dialog = ready_dialog(app)
     space, table, review = dialog.space, dialog._table, dialog._review
@@ -1399,6 +1471,7 @@ def run_checks():
                 settings.clear()
                 check_dropdowns(app, mode)
                 check_copy_mark(app, mode)
+                check_amount_pixels(app, mode)
 
 
 if __name__ == "__main__":

@@ -665,10 +665,8 @@ class TableDialog(BaseDialog):
                 item = self._table.item(row, column)
                 item.setData(AMOUNT_ROLE, preview)
                 item.setToolTip(preview.reason or f"{preview.before} → {preview.after}")
-                if preview.status == "changed":
-                    self._table.setRowHeight(row, max(self._table.rowHeight(row), 44))
         self._lock_amount_preview(True)
-        self.space.schedule()
+        self.space.arrange()
 
     def _lock_amount_preview(self, locked):
         self._cancel_amount_shortcut.setEnabled(locked)

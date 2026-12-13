@@ -352,6 +352,24 @@ class AmountDelegate(MultilineDelegate):
         super().destroyEditor(editor, index)
         self.editing.emit(False)
 
+    def _amount_font(self):
+        # 小倍率仍须能读清负号、小数点与前导数字。
+        font = self.parent().font()
+        font.setPixelSize(round(T.FONT_SM * max(1., self.parent().scale)))
+        return font
+
+    @staticmethod
+    def _amount_lines(preview):
+        if preview.status == "ambiguous":
+            return (preview.before + " ?",)
+        return preview.before, "→ " + preview.after
+
+    def amount_size(self, preview):
+        metrics = QFontMetrics(self._amount_font())
+        lines = self._amount_lines(preview)
+        width = max(metrics.horizontalAdvance(text) for text in lines)
+        return QSize(width + 2 * T.SPACE_1, (metrics.height() + T.SPACE_1) * len(lines))
+
     def paint(self, painter, option, index):
         mode = QApplication.instance().property("theme_mode") or "light"
         colors = T.THEMES[mode]
@@ -365,7 +383,6 @@ class AmountDelegate(MultilineDelegate):
         opt.widget.style().drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
         painter.save()
         painter.setClipRect(option.rect)
-        rect = option.rect.adjusted(6, 2, -6, -2)
         if preview is None or preview.status not in ("changed", "ambiguous"):
             selected = bool(opt.state & QStyle.State_Selected)
             foreground = T.GEMINI[mode]["text"]
@@ -393,19 +410,17 @@ class AmountDelegate(MultilineDelegate):
                 painter.setPen(QPen(QColor(T.GEMINI[mode]["note"]), 1))
                 painter.setBrush(Qt.NoBrush)
                 painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
-        elif preview.status == "ambiguous":
-            painter.fillRect(option.rect, QColor(colors["table_pending"]))
-            painter.setPen(QColor(colors["table_pending_foreground"]))
-            painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, preview.before + " ?")
         else:
-            font = QFont(option.font)
-            font.setPixelSize(T.FONT_SM)
-            painter.setFont(font)
-            half = rect.height() // 2
-            before = rect.adjusted(0, 0, 0, -half)
-            after = rect.adjusted(0, half, 0, 0)
-            painter.setPen(QColor(colors["table_muted"]))
-            painter.drawText(before, Qt.AlignRight | Qt.AlignVCenter, preview.before)
-            painter.setPen(QColor(colors["table_foreground"]))
-            painter.drawText(after, Qt.AlignRight | Qt.AlignVCenter, "→ " + preview.after)
+            ambiguous = preview.status == "ambiguous"
+            background = colors["table_pending"] if ambiguous else T.GEMINI[mode]["selected"]
+            painter.fillRect(option.rect, QColor(background))
+            painter.setFont(self._amount_font())
+            lines = self._amount_lines(preview)
+            rect = option.rect.adjusted(T.SPACE_1, 0, -T.SPACE_1, 0)
+            rect.setHeight(rect.height() // len(lines))
+            for i, line in enumerate(lines):
+                color = "table_pending_foreground" if ambiguous else ("table_foreground" if i else "table_muted")
+                painter.setPen(QColor(colors[color]))
+                painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, line)
+                rect.translate(0, rect.height())
         painter.restore()

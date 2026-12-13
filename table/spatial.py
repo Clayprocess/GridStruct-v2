@@ -688,7 +688,7 @@ class SpatialCanvas(QWidget):
         if table:
             grid = d._table
             if not preview:
-                grid.fit_columns(self.scale, available)
+                grid.fit_columns(self.scale, available, d._amount_preview)
             if grid.rowCount():
                 widths["result"] = max(available, grid.content_width()) + 32
                 height = grid.verticalHeader().length() + grid.horizontalHeader().height() + 2
