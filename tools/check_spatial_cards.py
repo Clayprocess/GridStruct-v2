@@ -1,20 +1,25 @@
 """工作台空间手势、编辑中断和长表平移回归。"""
+from dataclasses import replace
+import gc
 import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
+import weakref
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QScreen, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
 from styles import apply_theme, tokens as T
-from table import TableDialog
+from table import TableDialog, open_table
+from table.editor import SELECT
 from table.analysis import TableResult
 from table.grid import Candidate, Suggestion
 from table.model import GridSpec, Rect, Token
@@ -137,6 +142,83 @@ def check_controls(dialog):
         assert space.rect().contains(table.viewport().mapTo(space, first))
     else:
         check_hit(space, dialog.text_pane._translate)
+
+
+def check_release(app):
+    def cycle():
+        image, records = sample()
+        dialog = TableDialog(image)
+        dialog.resize(1500, 850)
+        dialog.show()
+        flush(app)
+        dialog.apply_analysis(*analyzed(image, records))
+        flush(app)
+        space = dialog.space
+        space.pan(QPoint(4, 4))
+        flush(app)
+        assert not dialog.pages[0].image.isNull() and not space._dots.texture().isNull()
+        refs = tuple(weakref.ref(obj) for obj in (
+            dialog, space, dialog.pages[0].image, space._dots, dialog._tool_buttons[SELECT]))
+        dialog.close()
+        flush(app)
+        return refs
+
+    closed = [cycle() for _ in range(12)]
+    flush(app)
+    gc.collect()
+    retained = [sum(ref() is not None for ref in column) for column in zip(*closed)]
+    assert retained == [0] * 5, ("窗口、画布、原图、瓦片、选择工具", retained)
+
+
+def check_initial_analysis(app, settings):
+    image, invoice = sample_invoice()
+    pending = replace(invoice, tokens=(*invoice.tokens[:-1], replace(invoice.tokens[-1], score=.3)))
+    for bounds in (QRect(0, 0, 800, 600), QRect(0, 0, 640, 440)):
+        for early, result, manual in ((False, invoice, False), (True, pending, False),
+                                      (False, pending, False), (False, pending, True)):
+            settings.clear()
+            gate = Event()
+
+            def analyze(*args, **kwargs):
+                gate.wait(6)
+                return result.tokens, (result,)
+
+            with (patch.object(QScreen, "availableGeometry", return_value=bounds),
+                  patch("table.controller.analyze", side_effect=analyze)):
+                if early:
+                    dialog = TableDialog(image)
+                    dialog.apply_analysis(result.tokens, (result,))
+                    dialog.show()
+                else:
+                    dialog = open_table(image, ())
+                flush(app)
+                space = dialog.space
+                if manual:
+                    point = QPoint(8, 140)
+                    QTest.mousePress(space, Qt.MiddleButton, pos=point)
+                    QTest.mouseRelease(space, Qt.MiddleButton, pos=point + QPoint(30, -80))
+                    moved = space.offset
+                    assert not moved.isNull()
+                gate.set()
+                wait(app, lambda: dialog._review is not None, "异步表格仍未就绪")
+                QTest.qWait(80)
+                flush(app)
+                if result is pending:
+                    assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (8, 3)
+                if manual:
+                    assert space.offset == moved, (moved, space.offset)
+                else:
+                    for button in (dialog._sidebar, dialog._translate, dialog._amount_button,
+                                   *dialog._mode_bar._buttons.values()):
+                        check_hit(space, button)
+                    if result is pending:
+                        check_hit(space, dialog._next)
+                        QTest.mouseClick(dialog._next, Qt.LeftButton)
+                        flush(app)
+                        table = dialog._table
+                        center = table.visualItemRect(table.currentItem()).center()
+                        assert space.childAt(table.viewport().mapTo(space, center)) is table.viewport()
+                close(app, dialog)
 
 
 def check_slots(app, settings):
@@ -603,6 +685,8 @@ if __name__ == "__main__":
         settings = QSettings(str(Path(folder) / "test.ini"), QSettings.IniFormat)
         with patch("settings.get_settings", return_value=settings):
             apply_theme(app, "light")
+            check_release(app)
+            check_initial_analysis(app, settings)
             check_input(app)
             check_slots(app, settings)
             check_drag(app)

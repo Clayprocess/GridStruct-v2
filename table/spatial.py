@@ -240,7 +240,7 @@ class SpatialCanvas(QWidget):
                                      rect.width() - 2 * inset, 1, QColor(colors["line"]))
 
     def resizeEvent(self, event):
-        if self._narrow_start and self.width() >= _PAIR_WIDTH:
+        if self._narrow_start and not self.narrow:
             self._narrow_start = False
             self._keys = ()
             self.hidden = self.settings is not None and self.settings.value("workbench/hideSource") == "yes"
@@ -249,11 +249,19 @@ class SpatialCanvas(QWidget):
         self._wide = self.width() >= (1200 if self._wide else 1224)
         self.schedule()
 
+    @property
+    def narrow(self):
+        return self.width() < _PAIR_WIDTH
+
     def fit_first_open(self):
         self.arrange()
+        if self.narrow and self.host.mode == "table":
+            # 首格变化还会延迟触发定位，不能把顶部操作区或用户已选的视口带走。
+            self._cursor.stop()
+            if self._narrow_start or not self.offset.isNull() or self.scale != 1:
+                return
         # 上下排布还放不下开关时，首开临时收起原图，不覆盖用户偏好。
-        if (self.host.pages and self.width() < _PAIR_WIDTH
-                and not self.rect().contains(self.host._sidebar.geometry())):
+        if self.host.pages and self.narrow and not self.rect().contains(self.host._sidebar.geometry()):
             self._narrow_start = True
             self.hidden = True
             # 宽表右侧可能在屏幕外，临时使用左侧槽位，放宽后恢复保存的顺序。
@@ -341,7 +349,7 @@ class SpatialCanvas(QWidget):
         self._layout_order()
         self.bottom = self.below if self._manual else (
             "reference" if len(self.order) == 3 and not self._wide else None)
-        if len(self.order) == 2 and "source" in self.order and self.width() < _PAIR_WIDTH:
+        if len(self.order) == 2 and "source" in self.order and self.narrow:
             self.bottom = None if self._narrow_start else "source"
         self.gap = self.inset = round(16 * self.scale)
         self.foot = {"source": self.inset, "result": 56, "reference": 0}

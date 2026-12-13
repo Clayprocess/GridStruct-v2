@@ -470,6 +470,7 @@ class TableDialog(BaseDialog):
             self._tools.addButton(button)
             self._tool_buttons[tool] = button
         # 选择是默认状态；不再单独占用一个常驻按钮。
+        self._tool_buttons[SELECT].setParent(self)
         self._tool_buttons[SELECT].hide()
         self._source_tools.group(*(self._tool_buttons[t] for t in (ADD_HORIZONTAL, ADD_VERTICAL, DELETE)))
         self._merge = self._label_button("合并单元格", "table-cells-merge", lambda: self._canvas.merge_selected())
@@ -995,12 +996,19 @@ class TableDialog(BaseDialog):
         self._fill_schemes()
         self._set_enabled(True)
         self._canvas.set_grid(table.review.document.grid)
+        first_result = self._table.rowCount() == 0
         self._refresh()
         row, column = table.cell
         grid = table.review.document.grid
         if row < 0 or row >= grid.row_count or column >= grid.column_count:
             row = column = 0
-        self._focus_cell(row, column)
+        if first_result and self.space.isVisible() and self.space.narrow:
+            # 异步结果到达时仍选中首个待复核格，首屏优先留出操作区。
+            self._table.setCurrentCell(row, column)
+            self._table.setFocus(Qt.OtherFocusReason)
+            self.space.fit_first_open()
+        else:
+            self._focus_cell(row, column)
 
     def _sync_page_progress(self):
         finished = sum(state.analyzed or bool(state.error) for state in self._states)

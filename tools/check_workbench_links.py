@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange
+from PySide6.QtWidgets import QApplication, QFrame, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange
 
 from styles import apply_theme, tokens as T
 from table import TableDialog
@@ -204,10 +204,24 @@ def check_positions():
     QTest.keyClicks(editor, "Bravo")
     editor.insertPlainText("\n\n\nCharlie")
     assert editor.document().toRawText() == "\u2029𠀀Alpha\u2028Bravo\u2029\u2029\u2029Charlie", repr(editor.document().toRawText())
-    with patch("translation.TranslationClient.translate",
-               side_effect=lambda text, *a, **kw: "译𠀀\n甲" if text == "𠀀Alpha" else "译" + text):
+    gate = Event()
+
+    def model(text, *args, **kwargs):
+        result = "译𠀀\u2029甲" if text == "𠀀Alpha" else "译" + text
+        kwargs["on_delta"](result)
+        if text == "Charlie":
+            gate.wait(6)
+        return result
+
+    with patch("translation.TranslationClient.translate", side_effect=model):
         pane._translate.click()
         panel = dialog.space.panel
+        wait(app, lambda: "译Charlie" in panel.output.toPlainText(), "流式换行")
+        editor.setFocus()
+        editor.setTextCursor(editor.document().find("Bravo"))
+        flush(app)
+        assert marked_text(panel.output) == "译Bravo"
+        gate.set()
         wait(app, lambda: panel.task is None, "软换行翻译")
     output = panel.output
     assert output.toPlainText() == "\n译𠀀\n甲\n译Bravo\n\n\n译Charlie"
@@ -240,13 +254,18 @@ def check_positions():
     close(app, dialog)
 
 
-def check_late(zoom):
+def check_late(zoom, output_focus):
     gate = Event()
 
     def slow(text, *args, **kwargs):
-        if text == "Line 1":
+        if output_focus and text == "Line 0":
+            kwargs["on_delta"]("译Line")
             gate.wait(6)
-        kwargs["on_delta"]("译" + text)
+            kwargs["on_delta"](" 0")
+        else:
+            if not output_focus and text == "Line 1":
+                gate.wait(6)
+            kwargs["on_delta"]("译" + text)
         return "译" + text
 
     dialog = ready_dialog(app)
@@ -261,10 +280,19 @@ def check_late(zoom):
         dialog.text_pane._translate.click()
         panel = space.panel
         wait(app, panel.copy.isEnabled, "第一段未到")
-        editor.setFocus()
-        cursor = QTextCursor(editor.document().findBlockByNumber(140))
-        cursor.setPosition(editor.document().findBlockByNumber(142).position() + 4, QTextCursor.KeepAnchor)
-        editor.setTextCursor(cursor)
+        if output_focus:
+            output = panel.output
+            cursor = QTextCursor(output.document())
+            cursor.movePosition(QTextCursor.End)
+            pos = output.cursorRect(cursor).center()
+            assert space.childAt(output.viewport().mapTo(space, pos)) is output.viewport()
+            QTest.mouseClick(output.viewport(), Qt.LeftButton, pos=pos)
+            assert output.hasFocus() and output.textCursor().position() == 5
+        else:
+            editor.setFocus()
+            cursor = QTextCursor(editor.document().findBlockByNumber(140))
+            cursor.setPosition(editor.document().findBlockByNumber(142).position() + 4, QTextCursor.KeepAnchor)
+            editor.setTextCursor(cursor)
         flush(app)
         QTest.qWait(160)
         before = space.offset
@@ -285,11 +313,17 @@ def check_late(zoom):
         wait(app, lambda: panel.task is None, "延迟译文")
         QTest.qWait(220)
         assert space.offset == moved, (moved, space.offset)
-        assert marked_text(panel.output) == "译Line 140\u2029译Line 141\u2029译Line 142"
+        if output_focus:
+            assert output.hasFocus() and output.textCursor().position() == 5
+            assert marked_text(editor) == "Line 0"
+            target = "Line 150"
+        else:
+            assert marked_text(panel.output) == "译Line 140\u2029译Line 141\u2029译Line 142"
+            target = "Line 3"
         panel.output.setFocus()
-        panel.output.setTextCursor(panel.output.document().find("译Line 3"))
+        panel.output.setTextCursor(panel.output.document().find("译" + target))
         QTest.qWait(220)
-        assert space.offset != moved and marked_text(editor) == "Line 3"
+        assert space.offset != moved and marked_text(editor) == target
     close(app, dialog)
 
 
@@ -347,6 +381,57 @@ def check_long_cells():
     close(app, dialog)
 
 
+def check_text_overlap():
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    source = pane._text
+    source.selectAll()
+    source.insertPlainText("Alpha\nBravo\nCharlie\nDelta")
+    undo = source.document().availableUndoSteps()
+    source.selectAll()
+    pane._translate.click()
+    panel = dialog.space.panel
+    wait(app, lambda: panel.task is None, "文字联动")
+    for view, peer in ((panel.output, source), (source, panel.output)):
+        for partial in (False, True):
+            peer.setFocus()
+            peer.selectAll()
+            if partial:
+                cursor = peer.textCursor()
+                cursor.setPosition(2)
+                cursor.setPosition(9, QTextCursor.KeepAnchor)
+                peer.setTextCursor(cursor)
+            peer.copy()
+            copied = app.clipboard().text()
+            selection = peer.textCursor().selectedText()
+            images = []
+            for word in ("Alpha", "Bravo"):
+                cursor = view.document().find(word)
+                cursor.setPosition(cursor.selectionStart() + 2)
+                point = view.cursorRect(cursor).center()
+                viewport = view.viewport()
+                assert dialog.space.childAt(viewport.mapTo(dialog.space, point)) is viewport
+                QTest.mouseClick(viewport, Qt.LeftButton, pos=point)
+                flush(app)
+                assert marked_text(peer) == word
+                assert peer.textCursor().selectedText() == selection
+                peer.copy()
+                assert copied == app.clipboard().text()
+                images.append(peer.viewport().grab(QRect(0, 0, 3, peer.viewport().height())).toImage())
+            before, after = images
+            delta = sum(before.pixel(x, y) != after.pixel(x, y)
+                        for x in range(before.width()) for y in range(before.height()))
+            assert delta > 0, (peer.objectName(), partial)
+            if peer is source and not partial:
+                screenshot(dialog, "text-overlap")
+    assert source.document().availableUndoSteps() == undo
+    panel.close()
+    flush(app)
+    assert not source.viewport().findChildren(QFrame, "ReferenceEdge")
+    close(app, dialog)
+
+
 def check_overlap():
     dialog = merged_dialog(app, [("Office supplies", ""), ("File folders", "Copy paper")],
                            (CellMerge(0, 0, 1, 2),))
@@ -394,9 +479,11 @@ if __name__ == "__main__":
             check_positions()
             check_long_cells()
             for zoom in (False, True):
-                check_late(zoom)
+                for output_focus in (False, True):
+                    check_late(zoom, output_focus)
             for mode in ("light", "dark"):
                 apply_theme(app, mode)
+                check_text_overlap()
                 check_overlap()
                 check_table()
                 check_text(mode)

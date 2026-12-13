@@ -653,6 +653,7 @@ QWidget#TableWorkbench QComboBox {{ padding-right: 26px; }}
 QWidget#TableWorkbench QComboBox#TableScheme {{ padding: 5px 20px 5px 8px; }}
 QWidget#TableWorkbench QFrame#CardTools QToolButton {{ min-width: 18px; }}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
+QWidget#TableWorkbench QFrame#ReferenceEdge {{ background: {g['workbenchFocus']}; border: none; }}
 QWidget#TableWorkbench QFrame#ReferenceCard QLabel[class="error"] {{ color: {g['error']}; }}
 QWidget#TableWorkbench QTableWidget#ReferenceOutput::item {{ padding: 4px 6px; }}
 QWidget#TableWorkbench QComboBox QAbstractItemView {{

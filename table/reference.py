@@ -4,7 +4,7 @@ import re
 
 from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QPoint, QRect, QTimer, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate, QTextEdit
+from PySide6.QtWidgets import QApplication, QFrame, QStyle, QStyledItemDelegate, QTextEdit
 
 from styles import tokens as T
 from ui import TranslationPreview, TranslationTask, subscribe_theme, translation_installed
@@ -38,6 +38,19 @@ def _ranges(lines):
         start = end + 1
 
 
+class _ParagraphClient:
+    """仅原文分段器能写入 U+2029，模型段内的换行不改变段号。"""
+
+    def __init__(self, client):
+        self.client = client
+
+    def translate(self, text, source, target, cancel, *, on_delta, on_stage):
+        result = self.client.translate(
+            text, source, target, cancel, on_stage=on_stage,
+            on_delta=lambda chunk: on_delta(chunk.replace("\u2029", "\n")))
+        return result.replace("\u2029", "\n")
+
+
 class WorkbenchReference(TranslationPreview):
     def _start(self):
         self._cancel()
@@ -61,7 +74,11 @@ class WorkbenchReference(TranslationPreview):
         self.task.progress.connect(self._cell_progress if self.cells else self._progress)
         self.task.finished.connect(self._cell_finished if self.cells else self._finished)
         self._state("未完成 · 正在准备翻译…")
-        self.task.start()
+        if self.cells:
+            self.task.start()
+        else:
+            self.task.client = _ParagraphClient(self._session.client)
+            self._session.submit(self.task)
 
 
 class TextReference(WorkbenchReference):
@@ -72,12 +89,25 @@ class TextReference(WorkbenchReference):
         super().__init__(pane, text="\n".join(self.lines))
 
     def _start(self):
+        self.appending = False
         self.output_ranges = []
         super()._start()
 
     def _translate(self):
         self.output.clear()
         self._submit(self.texts[0], self.direction.currentData(), _parts(self.lines))
+
+    def _append_text(self, result):
+        # QTextEdit 会把末尾光标推到新增文字末端。只让用户自己的光标变化请求定位。
+        cursor = self.output.textCursor()
+        position = cursor.position()
+        keep = self.output.hasFocus() and not cursor.hasSelection()
+        self.appending = True
+        super()._append_text(result)
+        if keep and cursor.position() != position:
+            cursor.setPosition(min(position, self.output.document().characterCount() - 1))
+            self.output.setTextCursor(cursor)
+        self.appending = False
 
     def _render_result(self, index, result, note, hint):
         result = result.replace("\r\n", "\n").replace("\r", "\n")
@@ -218,6 +248,7 @@ class ComparisonLink(QObject):
             self.output.style().polish(self.output)
             self.output.setItemDelegate(ReferenceDelegate(self.output))
         else:
+            self.edges = {}
             panel.changed.connect(self._updated)
             subscribe_theme(self._updated, initial=False)
         for view in (source, self.output):
@@ -226,6 +257,11 @@ class ComparisonLink(QObject):
                 view.currentCellChanged.connect(self._changed)
                 view.itemSelectionChanged.connect(self._changed)
             else:
+                edge = QFrame(view.viewport())
+                edge.setObjectName("ReferenceEdge")
+                edge.setAttribute(Qt.WA_TransparentForMouseEvents)
+                edge.hide()
+                self.edges[view] = edge
                 view.cursorPositionChanged.connect(self._changed)
                 view.selectionChanged.connect(self._changed)
         selected = source.selectionModel().hasSelection() if panel.cells else source.textCursor().hasSelection()
@@ -239,14 +275,21 @@ class ComparisonLink(QObject):
             self.source.viewport().update()
         else:
             _mark(self.source)
+            for edge in self.edges.values():
+                edge.hide()
+                edge.deleteLater()
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize and not self.panel.cells:
+            self._updated()
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
             self._request(self.source if obj is self.source.viewport() else self.output)
         return False
 
     def _changed(self):
         view = self.sender()
+        if view is self.output and not self.panel.cells and self.panel.appending:
+            return
         if view.hasFocus():
             self._request(view)
 
@@ -289,6 +332,8 @@ class ComparisonLink(QObject):
 
     def _text(self, view, target):
         _mark(view)
+        self.edges[view].hide()
+        edge = self.edges[target]
         cursor = view.textCursor()
         start, end = cursor.selectionStart(), cursor.selectionEnd()
         source, output = self.panel.source_ranges, self.panel.output_ranges
@@ -300,6 +345,7 @@ class ComparisonLink(QObject):
             if (left <= start <= right if start == end else left < end and right > start):
                 matches.append((first, last))
         if not matches:
+            edge.hide()
             _mark(target)
             return
         mark = QTextCursor(target.document())
@@ -307,4 +353,12 @@ class ComparisonLink(QObject):
         rect = target.cursorRect(mark)
         mark.setPosition(matches[-1][1], QTextCursor.KeepAnchor)
         _mark(target, mark)
+        # 原生选区会遮住 ExtraSelection 的底色，在文字左侧留白处另标出对应行。
+        selected = target.textCursor()
+        overlap = selected.hasSelection() and (selected.selectionStart() < mark.selectionEnd()
+                                               and selected.selectionEnd() > mark.selectionStart())
+        if overlap:
+            bottom = target.cursorRect(mark).bottom()
+            edge.setGeometry(0, rect.top(), 2, bottom - rect.top() + 1)
+        edge.setVisible(overlap)
         return rect
