@@ -614,14 +614,13 @@ class SpatialCanvas(QWidget):
             pages = 120 if len(d.pages) > 1 else 0
             buttons = 8 * T.WORKBENCH_PILL_HEIGHT + 24
             combo = 140 if buttons + 140 <= w - 32 else 68
-            source_head = 90 if w < buttons + combo + pages + 144 else 52
+            # 两种模式预留同一段工具区，避免切换时原图跟着标题移动。
+            header["source"] = source_head = 90 if w < buttons + combo + pages + 144 else 52
             if table:
                 tools = d._source_tools
                 if not preview:
                     d._schemes.setFixedWidth(self.px(combo))
                     tools.fit(w, icons=True)
-                if not tools.isHidden():
-                    header["source"] = source_head
                 canvas = d._canvas
                 factor = image_width / canvas._pixmap.width()
                 if not preview and (canvas.scale != factor or canvas.width() != image_width):
@@ -719,6 +718,11 @@ class SpatialCanvas(QWidget):
             image = d._area
         elif d.text_pane:
             image = d.text_pane.preview
+            # QGraphicsView 居中按浮点场景取整，按网格画布的整像素高度对齐。
+            h = round(image.sceneRect().height() * image.transform().m22())
+            image.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+            body.setY(body.y() + body.height() // 2 - h // 2)
+            body.setHeight(h)
         else:
             image = None
         if image:

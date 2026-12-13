@@ -607,6 +607,35 @@ def check_folding(app):
     close(app, dialog)
 
 
+def check_source_alignment(app):
+    dialog = ready_dialog(app, 2)
+    space = dialog.space
+    try:
+        for page in range(2):
+            dialog.show_page(page)
+            dialog.resize(920 if page == 0 else 1250, 720)
+            flush(app)
+            canvas = dialog._canvas
+            bounds = canvas._pixmap.rect()
+            points = (bounds.topLeft(), bounds.topRight(), bounds.bottomLeft(), bounds.bottomRight(),
+                      QPoint(220, 165), canvas.bounds.topLeft())
+            for scale in (1., .45, 1.5, 2.):
+                space.set_scale(scale, QPoint())
+                space.pan(QPoint(-77, -31) - space.offset.toPoint())
+                flush(app)
+                expected = [canvas.mapTo(space, point * canvas.scale) for point in points]
+                dialog.set_mode("text")
+                flush(app)
+                view = dialog.text_pane.preview
+                actual = [view.viewport().mapTo(space, view.mapFromScene(point.toPointF())) for point in points]
+                assert actual == expected, (page, scale, actual, expected)
+                dialog.set_mode("table")
+                flush(app)
+                assert [canvas.mapTo(space, point * canvas.scale) for point in points] == expected
+    finally:
+        close(app, dialog)
+
+
 def check_extension(app):
     dialog = ready_dialog(app, 2)
     space = dialog.space
@@ -966,6 +995,7 @@ if __name__ == "__main__":
             settings.clear()
             check_long(app)
             check_camera(app)
+            check_source_alignment(app)
             check_extension(app)
             check_folded_edits(app)
             check_folding(app)
