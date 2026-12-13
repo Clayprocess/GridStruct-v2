@@ -297,13 +297,22 @@ def check_short_region():
                     flow._sample_frame()
                     if automatic:
                         flow._sample_frame()
+                    if fixed == 168:
+                        assert flow._recovering and not flow._auto_timer.isActive()
+                        assert flow._stitcher.viewport_start == 0 and pixels(flow._stitcher.result) == pixels(expected)
+                        offset = 81
+                        flow._sample_frame()
+                        if automatic:
+                            flow._sample_frame()
                 assert not flow._recovering and flow._auto_timer.isActive() == automatic
                 assert flow._stitcher.viewport_start == offset
                 expected = page.copy(0, 216, width, max(history, height + offset)).transformed(orientation)
                 assert pixels(flow._stitcher.result) == pixels(expected)
-                offset = 216 if bars == "tail" else 324
                 forward()
-                flow._sample_frame()
+                for offset in ((162, 243, 324) if fixed == 168 else (216 if bars == "tail" else 324,)):
+                    flow._sample_frame()
+                    assert flow._stitcher.viewport_start == offset
+                    assert pixels(flow._stitcher.result) == pixels(page.copy(0, 216, width, height + offset).transformed(orientation))
             if automatic:
                 for _ in range(3):
                     flow._sample_frame()
@@ -340,6 +349,83 @@ def check_short_region():
     run(False, False, [(324,)], gap=True)
     print("PASS: stationary bars, repeated blocks, gap delivery, rollback and exact resumption")
     print("PASS: short viewport, 80–150% wheel travel, automatic/manual, horizontal/vertical, gap recovery")
+
+
+def check_auto_grab_interruption():
+    from capture import DesktopCapture, ScreenFrame, ScreenManager
+
+    for horizontal in (False, True):
+        initial = texture(64, 648)
+        if horizontal:
+            initial = initial.transformed(QTransform().rotate(-90))
+        area = QRect(216, 0, 216, 64) if horizontal else QRect(0, 216, 64, 216)
+        shot = DesktopCapture([ScreenFrame(app.primaryScreen(), initial.rect(), initial, QPoint())])
+        for case in ("cursor", "controls", "target", "layout", "pause", "finish", "cancel", "manual"):
+            delivered = []
+            flow = LongShotFlow(app, delivered.append)
+            flow._manager = test_screen()
+            flow._manager.cursor_position = area.center
+            flow._manager.capture_region = lambda *args: initial
+            switched = False
+
+            def check_target(*args):
+                if switched:
+                    raise OSError("合成目标已切换")
+
+            def grab():
+                nonlocal switched
+                if case == "cursor":
+                    flow._manager.cursor_position = lambda: QPoint(-1, -1)
+                elif case == "controls":
+                    flow._bar.move(area.center())
+                elif case == "target":
+                    switched = True
+                elif case == "layout":
+                    ScreenManager.instance().changed.emit()
+                elif case == "pause":
+                    flow._bar._toggle.click()
+                elif case == "finish":
+                    flow._bar._finish_button.click()
+                elif case == "cancel":
+                    flow._bar._cancel.click()
+                else:
+                    flow._bar.mode.click()
+                return initial
+
+            with patch("capture.wheelhook.WheelHook.start", return_value=True), \
+                    patch("capture.longshot.QCursor.setPos"), patch("capture.longshot._focus_scroll_target", return_value=123), \
+                    patch("capture.longshot._check_scroll_target", side_effect=check_target), \
+                    patch("capture.longshot._send_scroll") as send:
+                flow.start_region(shot, area, area)
+                flush()
+                if horizontal:
+                    flow._bar.direction.click()
+                flow._bar.move(1000, 0)
+                flow._bar.mode.click()
+                flow._sample_frame()
+                flow._sample_frame()
+                assert flow._auto_timer.isActive()
+                hook = flow._hook
+                with patch.object(flow, "_grab", side_effect=grab) as captured:
+                    flow._auto_tick()
+                captured.assert_called_once()
+                assert not send.called, (case, horizontal)
+                assert not flow._auto_pending and not flow._ack_timer.isActive()
+                assert flow._running == (case == "manual")
+                if case not in ("finish", "cancel"):
+                    flow._bar._finish_button.click()
+                hook.injectedWheel.emit(120 if horizontal else -120)
+                flush()
+                flow._auto_tick()
+                flow._sample_frame()
+                send.assert_not_called()
+                assert len(delivered) == int(case != "cancel")
+                if delivered:
+                    assert pixels(delivered[0]) == pixels(initial.copy(area))
+                assert not flow.is_active and flow._reference is flow._candidate is flow._witness is None
+                flow.deleteLater()
+                flush()
+    print("PASS: capture interruption before injection on both axes, no send or late callbacks")
 
 
 def check_short_timer():
@@ -866,6 +952,7 @@ def check_controls():
     print("PASS: one primary per stage, narrow preview, Esc at all control states, no dropdowns, placement and resume")
 
 
+check_auto_grab_interruption()
 check_short_timer()
 check_short_region()
 check_pixels()

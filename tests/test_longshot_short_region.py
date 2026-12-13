@@ -222,22 +222,27 @@ def test_relocated_shift_must_agree_with_every_already_saved_row(qapp):
     assert stitcher.result.toImage() == saved.toImage()
 
 
-def replay(app, page, steps, *, top=0, bottom=0, sticky=0, noise=()):
+def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), horizontal=False):
     """按实际采样位置驱动滚轮。每步核对绝对视口、可交付前缀和是否进入恢复。"""
     from types import SimpleNamespace
     from unittest.mock import patch
     from PySide6.QtCore import QPoint, QRect
     from capture import DesktopCapture, ScreenFrame
 
+    def oriented(rows):
+        return pixmap(np.ascontiguousarray(np.rot90(rows)) if horizontal else rows)
+
     def sample(y):
         rows = page[y:y + 648].copy()
         rows[:top] = rows[648 - bottom:] = page[0, 0]
         rows[216:216 + sticky] = page[:sticky]
+        if foot:
+            rows[432 - foot:432] = page[-foot:]
         if y == steps[-1][0][-1] and noise:
             rows[list(noise), 40, 0] ^= 1
-        return pixmap(rows)
+        return oriented(rows)
 
-    region = QRect(0, 216, 64, 216)
+    region = QRect(216, 0, 216, 64) if horizontal else QRect(0, 216, 64, 216)
     initial = sample(0)
     shot = DesktopCapture([ScreenFrame(app.primaryScreen(), initial.rect(), initial, QPoint())])
     delivered = []
@@ -247,11 +252,18 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, noise=()):
     with patch("capture.wheelhook.WheelHook.start", return_value=True):
         flow.start_region(shot, region, region)
     app.processEvents()
+    if horizontal:
+        flow._bar.direction.click()
     flow._bar.move(1000, 0)
     current = 0
     try:
         for positions, viewport, height, recovering in steps:
-            flow._on_wheel(60 if positions[0] < current else -60)
+            reference = flow._reference
+            delta = 60 if positions[0] < current else -60
+            if horizontal:
+                flow._on_horizontal_wheel(-delta)
+            else:
+                flow._on_wheel(delta)
             for current in positions:
                 pm = sample(current)
                 flow._manager.capture_region = lambda *args: pm
@@ -261,14 +273,21 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, noise=()):
             s = flow._stitcher
             assert (s.viewport_start, s.height, flow._recovering) == (viewport, height, recovering), positions
             expected = page[216:216 + height].copy()
+            if recovering:
+                assert flow._reference is reference
+                assert not flow._auto_timer.isActive()
             expected[:sticky] = page[:sticky]
+            if foot:
+                expected[-foot:] = page[-foot:]
             for row in noise:
                 if current == steps[-1][0][-1] and row >= 216:
                     expected[viewport + row - 216, 40, 0] ^= 1
-            assert s.result.toImage() == pixmap(expected).toImage(), positions
+            assert s.result.toImage() == oriented(expected).toImage(), positions
         flow._finish()
         app.processEvents()
-        assert len(delivered) == 1 and delivered[0].toImage() == pixmap(expected).toImage()
+        assert len(delivered) == 1 and delivered[0].toImage() == oriented(expected).toImage()
+        assert flow._reference is flow._candidate is flow._witness is flow._attempted_frame is None
+        assert not flow._bands
     finally:
         flow.cancel()
         flow.deleteLater()
@@ -391,10 +410,71 @@ def test_two_weak_steps_without_end_to_end_evidence_cannot_close_gap(qapp, appar
         replay(qapp, data, [((81, 162, 243, 324), 324, 540, False)], top=168, bottom=168)
 
 
-def test_clipped_intermediate_is_not_delivered_before_the_bridge(qapp):
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("pattern", ["r4", "weak", "thick"])
+def test_identical_three_observations_need_smaller_steps(qapp, horizontal, pattern):
+    a = texture(1500)
+    b = a.copy()
+    if pattern == "r4":
+        b[492:642] = b[330:480]
+        b[654:793] = b[341:480]
+        a[330:804] = b[492:966]
+    else:
+        if pattern == "weak":
+            a[492:631] = a[341:480]
+        else:
+            a[492:604] = a[368:480]
+        b[492:966] = a[330:804]
+    for x, y in ((0, 0), (162, 324), (324, 486)):
+        assert np.array_equal(a[168 + x:480 + x], b[168 + y:480 + y])
+    for data, mid, end in ((a, 162, 324), (b, 324, 486)):
+        # 正序和先跳再回退看到的三帧都相同，任一步都不能把弱重叠当作授权。
+        stop = [((end,), 0, 216, True), ((mid,), 0, 216, True), ((end,), 0, 216, True)]
+        slow = [((y,), y, 216 + y, False) for y in range(81, end + 1, 81)]
+        for steps in ([((mid,), 0, 216, True)], [((mid, end), 0, 216, True)], stop, stop + slow, slow):
+            replay(qapp, data, steps, top=168, bottom=168, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("overlap,index", [(23, 0), (24, 13), (25, 1), (39, 18), (47, 23)])
+def test_noisy_rival_cannot_disappear_at_anchor(qapp, horizontal, overlap, index):
     page = texture(1200)
-    page[492:631] = page[341:480]
-    replay(qapp, page, [((162,), 0, 216, True)], top=168, bottom=168)
-    replay(qapp, page, [((162, 324), 324, 540, False)], top=168, bottom=168)
-    replay(qapp, page, [((324,), 0, 216, True), ((162,), 162, 378, False),
-                        ((324,), 324, 540, False)], top=168, bottom=168)
+    page[318:710] = np.tile(page[318:474], (3, 1, 1))[:392]
+    for prefix in ([], [((60,), 60, 276, False), ((0,), 0, 216, False)]):
+        replay(qapp, page, prefix + [((324,), 0, 216, True)], top=150, bottom=174 - overlap,
+               noise=(150 + index,), horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_short_backward_repeat_cannot_relocate(qapp, horizontal):
+    page = texture(2400)
+    page[2080:2088] = page[720:728]
+    steps = [((y,), y, 216 + y, False) for y in (180, 360, 540, 720)]
+    replay(qapp, page, steps + [((1440,), 720, 936, True)], horizontal=horizontal)
+    stitcher = ImageStitcher(horizontal)
+    for y in (0, 180, 360, 540, 720, 1440):
+        rows = page[y + 216:y + 432]
+        pm = pixmap(np.ascontiguousarray(np.rot90(rows)) if horizontal else rows)
+        assert stitcher.feed(pm, position=(80 if y == 1440 else y, 0, 0)) == (y != 1440)
+    assert stitcher.viewport_start == 720
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("header,footer", [(20, 0), (0, 18), (20, 18)])
+def test_covered_context_and_sticky_content(qapp, horizontal, header, footer):
+    steps = [((y,), y, y + 216, False) for y in (96, 192, 96, 192)]
+    for noise in ((), (180,)):
+        replay(qapp, texture(1000), steps, top=216, bottom=216, sticky=header,
+               foot=footer, noise=noise, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("top,bottom", [(216, 0), (0, 216)])
+def test_static_list_edges_are_checked_at_the_proposed_shift(qapp, horizontal, top, bottom):
+    page = texture(1300)
+    # 编号列表换页时，两端的缩进、字形和空行恰好相同。
+    for y in range(216, 1081, 216):
+        page[y:y + 8] = page[0:8]
+        page[y - 4:y] = page[10:14]
+    replay(qapp, page, [((216,), 216, 432, False), ((432,), 432, 648, False)],
+           top=top, bottom=bottom, horizontal=horizontal)
