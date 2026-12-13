@@ -570,6 +570,28 @@ def check_long_package_error():
     dialog.deleteLater()
 
 
+def click_setting(dialog, item):
+    # Flickable 裁掉的控件仍可能报告 visible。点击前让整块热区避开标题和底部反馈。
+    scroll = dialog._item("scroll")
+    area = bounds(dialog, scroll)
+    area.setTop(T.GEMINI_METRICS["header"])
+    area.setBottom(scroll.property("availableHeight"))
+    pos = area.center().toPoint()
+    view = dialog._view
+    while bounds(dialog, item).bottom() > area.bottom():
+        start = scroll.property("contentY")
+        wheel = QWheelEvent(pos, view.mapToGlobal(pos), QPoint(), QPoint(0, -120),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        wheel.setTimestamp(int(monotonic() * 1000))
+        QCoreApplication.sendEvent(view, wheel)
+        assert wheel.isAccepted()
+        # 滚动尚未停稳时，第一次点击只会中止惯性。
+        wait(QApplication.instance(), lambda: not scroll.property("moving"), "设置正文未停止滚动")
+        assert scroll.property("contentY") > start
+    assert item.isVisible() and item.isEnabled() and area.contains(bounds(dialog, item)), bounds(dialog, item)
+    click(dialog, item)
+
+
 def check_keypad(config, write):
     register = Mock(return_value=None)
     with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
@@ -579,8 +601,10 @@ def check_keypad(config, write):
         dialog.show()
         QTest.qWait(30)
         edit = dialog._hotkeys["document"]
-        click(dialog, edit)
+        click_setting(dialog, edit)
+        assert edit.hasActiveFocus()
         QTest.keyClick(dialog._view, Qt.Key_1, Qt.AltModifier | Qt.KeypadModifier)
+        assert dialog._hotkey_texts()["document"] == "Alt+1"
         dialog._save()
         register.assert_not_called()
         assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "Alt+1", "selection": "Alt+T", "pin": "Alt+2"}
@@ -601,11 +625,12 @@ def check_recording_escape(app, config):
     dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
     dialog._root.navigate(1)
     QTest.qWait(30)
-    click(dialog, dialog._guides)
+    click_setting(dialog, dialog._guides)
+    assert dialog._guides.isChecked()
     dialog._root.navigate(4)
     QTest.qWait(30)
     edit = dialog._hotkeys["screenshot"]
-    click(dialog, edit)
+    click_setting(dialog, edit)
     assert edit.hasActiveFocus()
     QTest.keyClick(dialog._view, Qt.Key_F3)
     assert dialog._hotkey_texts()["screenshot"] == "F3"
@@ -763,7 +788,8 @@ def main():
         click(dialog, dialog._ocr_copy)
         dialog._root.navigate(1)
         QTest.qWait(30)
-        click(dialog, dialog._guides)
+        click_setting(dialog, dialog._guides)
+        assert dialog._guides.isChecked()
         click(dialog, dialog._item("save"))
         assert dialog.result() and config.value("capture_guides", type=bool)
         assert config.value("ocr/direct_copy", type=bool)
