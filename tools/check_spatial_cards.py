@@ -773,6 +773,75 @@ def check_copy_mark(app, mode):
         close(app, dialog)
 
 
+def check_wrap(app):
+    dialog = ready_dialog(app, 2)
+    dialog.set_mode("text")
+    space = dialog.space
+    source = dialog.text_pane._text
+
+    def lines(view):
+        layout = view.document().firstBlock().layout()
+        return [(layout.lineAt(i).textStart(), layout.lineAt(i).textLength()) for i in range(layout.lineCount())]
+
+    try:
+        for text, widths in (("合同金额人民币壹万两千叁佰元整", (898, 880)),
+                             ("Invoice 2026-12-13 Amount USD 12,345.67 ", (885, 891)),
+                             ("2026年度审计 总计 USD 1234.50 元整 ", (880, 904)),
+                             ("0123456789AB中文 xyz\U0001f697 café æ Ⅵ ", (920,))):
+            source.selectAll()
+            source.insertPlainText(text * 100)
+            source.moveCursor(source.textCursor().MoveOperation.Start)
+            with patch("translation.is_installed", return_value=False):
+                dialog.text_pane._translate.click()
+            panel = space.panel
+            output = panel.output
+            output.setPlainText(text * 100)
+            undo = source.document().availableUndoSteps()
+            for width in widths:
+                dialog.resize(width, 720)
+                flush(app)
+                for key, view in (("result", source), ("reference", output)):
+                    space.show_card(key)
+                    expected = lines(view)
+                    cursor = view.textCursor()
+                    cursor.setPosition(expected[3][0] + 4)
+                    point = view.viewport().mapTo(space, view.cursorRect(cursor).center())
+                    for scale in (.45, .68, 1.08, 1.5, 2., 1.):
+                        space.set_scale(scale, point)
+                        flush(app)
+                        # 同尺寸再次排版不能让 Qt 行缓存变空，先看行数再访问光标矩形。
+                        space.arrange()
+                        actual = lines(view)
+                        assert actual == expected, (key, width, scale, actual[:5], expected[:5])
+                        local = view.viewport().mapFrom(space, point)
+                        assert view.cursorForPosition(local).position() == cursor.position()
+                        assert (view.cursorRect(cursor).center() - local).manhattanLength() <= 1
+                        assert view.verticalScrollBar().maximum() == 0
+                        assert source.document().availableUndoSteps() == undo
+            dialog.resize(1500, 720)
+            flush(app)
+            assert len(lines(output)) < len(expected)
+            panel.close()
+            flush(app)
+            space.set_scale(.68, QPoint())
+            source.setFocus()
+            source.selectAll()
+            QTest.keyClick(source, Qt.Key_C, Qt.ControlModifier)
+            assert app.clipboard().text() == text * 100
+            source.insertPlainText("edited")
+            flush(app)
+            assert len(lines(source)) == 1
+            source.undo()
+            flush(app)
+            assert source.toPlainText() == dialog.text_pane._document.text() == text * 100
+            restored = lines(source)
+            space.set_scale(1., QPoint())
+            flush(app)
+            assert restored == lines(source)
+    finally:
+        close(app, dialog)
+
+
 def check_camera(app):
     dialog = ready_dialog(app)
     dialog.resize(920, 720)
@@ -1096,6 +1165,7 @@ if __name__ == "__main__":
             check_long(app)
             for mode in ("table", "text"):
                 check_reference_order(app, settings, mode)
+            check_wrap(app)
             check_camera(app)
             check_source_alignment(app)
             check_extension(app)

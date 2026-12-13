@@ -2,8 +2,11 @@
 
 from math import ceil
 
-from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRegion, QTransform
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, QSignalBlocker, Qt, QTextBoundaryFinder, QTimer
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPen, QPixmap, QRegion,
+    QTextBlockUserData, QTextLayout, QTransform,
+)
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QPlainTextEdit, QPushButton, QTabBar, QTableWidget, QTextEdit, QToolButton, QWidget,
@@ -19,6 +22,55 @@ from .workbench import PillLabel, ScaledTool, WorkbenchDropdown, draw_popup
 _PAIR_WIDTH = 48 + 360 + 16 + 420
 _MOUSE_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove, QEvent.MouseButtonRelease)
 _EDITORS = (QLineEdit, QTextEdit, QPlainTextEdit)
+
+
+class _LinePlan(QTextBlockUserData):
+    """按 100% 的逻辑宽度记录软换行，随段落释放，不写入正文或撤销栈。"""
+
+    def __init__(self, block, font, width):
+        super().__init__()
+        self.key = block.revision(), width, font
+        self.display = None
+        self.ends = []
+        text = block.text()
+        raw = text.encode("utf-16-le")
+        breaks = QTextBoundaryFinder(QTextBoundaryFinder.Line, text)
+        layout = QTextLayout(text, font)
+        layout.setTextOption(block.document().defaultTextOption())
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(width)
+            start = line.textStart()
+            end = start + line.textLength()
+            # Qt 的位置以 UTF-16 计数，不能用 Python 字符下标切分含生僻字的段落。
+            value = raw[start * 2:end * 2].decode("utf-16-le").rstrip()
+            if value and (end * 2 < len(raw) or line.naturalTextWidth() > width - font.pixelSize()):
+                stop = start + len(value.encode("utf-16-le")) // 2
+                position = layout.previousCursorPosition(stop)
+                prefix = raw[start * 2:position * 2].decode("utf-16-le")
+                last = raw[position * 2:stop * 2].decode("utf-16-le")
+                breaks.setPosition(end)
+                next_end = breaks.toNextBoundary() if breaks.isAtBoundary() else layout.nextCursorPosition(end)
+                following = raw[stop * 2:next_end * 2].decode("utf-16-le").rstrip() if next_end > end else ""
+                self.ends.append((position, prefix, last, following, line.naturalTextWidth() / width))
+        layout.endLayout()
+
+    def formats(self, metrics, normal, width):
+        ranges = []
+        for position, prefix, last, following, fraction in self.ends:
+            # 回退字体未必同比缩放。行末字距只补足下一词不能挤进本行所需的空间。
+            target = width * fraction
+            if following:
+                target = max(target, width - metrics.horizontalAdvance(following) + 1.)
+            target = min(width - .25, target)
+            gap = target - metrics.horizontalAdvance(prefix) - normal.horizontalAdvance(last)
+            span = QTextLayout.FormatRange()
+            span.start = position
+            span.length = len(last.encode("utf-16-le")) // 2
+            span.format.setFontLetterSpacingType(QFont.AbsoluteSpacing)
+            span.format.setFontLetterSpacing(gap)
+            ranges.append(span)
+        return ranges
 
 
 class StatusLabel(QLabel):
@@ -483,18 +535,40 @@ class SpatialCanvas(QWidget):
     def px(self, value):
         return round(value * self.scale)
 
-    def _scale_text(self, view, size):
+    def _scale_text(self, view, size, width, actual):
         # Qt 把字号取整到像素。补回字距的舍入误差，保留原生选区、撤销和输入法定位。
         document = view.document()
         document.setUseDesignMetrics(True)
         font = view.font()
         font.setFamilies(["Arial", *font.families()])
         font.setHintingPreference(QFont.PreferNoHinting)
-        pixels = size * self.scale
-        font.setPixelSize(round(pixels))
-        font.setLetterSpacing(QFont.PercentageSpacing, 100 * pixels / round(pixels))
-        if document.defaultFont() != font:
-            document.setDefaultFont(font)
+        font.setPixelSize(size)
+        scaled = QFont(font)
+        scaled.setPixelSize(round(size * self.scale))
+        scaled.setLetterSpacing(QFont.PercentageSpacing, 100 * size * actual / (width * scaled.pixelSize()))
+        metrics = QFontMetricsF(scaled)
+        plain = QFont(scaled)
+        plain.setLetterSpacing(QFont.AbsoluteSpacing, 0)
+        normal = QFontMetricsF(plain)
+        display = (actual, scaled.pixelSize()) if self.scale != 1. else None
+        block = document.begin()
+        dirty = False
+        while block.isValid():
+            plan = block.userData()
+            if display and (not plan or plan.key != (block.revision(), width, font)):
+                plan = _LinePlan(block, font, width)
+                block.setUserData(plan)
+            if plan and plan.display != display:
+                plan.display = display
+                if plan.ends or block.layout().formats():
+                    block.layout().setFormats(plan.formats(metrics, normal, actual) if display else [])
+                    dirty = True
+            block = block.next()
+        # setFormats 会清空行缓存。同一字号下也必须让文档重新生成可命中的行。
+        if document.defaultFont() != scaled:
+            document.setDefaultFont(scaled)
+        elif dirty:
+            document.markContentsDirty(0, document.characterCount())
 
     def _size_tools(self):
         d = self.host
@@ -596,7 +670,7 @@ class SpatialCanvas(QWidget):
                 text_height = pane._text.content_height(available)
             else:
                 pane._text.scale = self.scale
-                self._scale_text(pane._text, T.FONT_LG)
+                self._scale_text(pane._text, T.FONT_LG, widths["result"] - 40, available - 8)
                 pane._text.resize(available, pane._text.height())
                 text_height = pane._text.document().size().height()
                 for b in (pane._next, pane._no_spaces):
@@ -646,7 +720,7 @@ class SpatialCanvas(QWidget):
             if self.panel.cells:
                 w = max(w, 88 * self.panel.output.columnCount() + 76)
             elif not preview:
-                self._scale_text(self.panel.output, T.GEMINI_METRICS["bodySize"])
+                self._scale_text(self.panel.output, T.GEMINI_METRICS["bodySize"], round(w) - 40, self.px(w) - 2 * pad - 8)
             measured = self.panel.measure(w, self.scale, preview=preview)
             sizes["reference"] = self.px(w), max(measured, sizes["result"][1], self.px(self.reference_height))
         return {key: self.px(value) for key, value in header.items()}, sizes

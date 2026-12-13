@@ -408,6 +408,8 @@ class TableDialog(BaseDialog):
             for button in (pane._translate, pane._export, pane._copy):
                 PillLabel(button)
             pane._text.document().documentLayout().documentSizeChanged.connect(self.space.schedule)
+            # 改字未改变行数时也要更新缩放用的换行位置。
+            pane._text.document().contentsChanged.connect(self.space.schedule)
             pane._text.cursorPositionChanged.connect(self.space.queue_cursor)
         elif isinstance(page, FilePage):
             pane.set_source_pixmap(pixmap)
