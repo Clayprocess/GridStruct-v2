@@ -1148,10 +1148,7 @@ def render(app, mode, settings):
     close(app, dialog)
 
 
-if __name__ == "__main__":
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    app = QApplication([])
-    app.setQuitOnLastWindowClosed(False)
+def run_checks():
     with TemporaryDirectory() as folder:
         settings = QSettings(str(Path(folder) / "test.ini"), QSettings.IniFormat)
         with patch("settings.get_settings", return_value=settings):
@@ -1180,5 +1177,18 @@ if __name__ == "__main__":
                 settings.clear()
                 check_dropdowns(app, mode)
                 check_copy_mark(app, mode)
-    app.aboutToQuit.emit()
+
+
+if __name__ == "__main__":
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    try:
+        run_checks()
+    finally:
+        app.closeAllWindows()
+        flush(app)
+        # 断言失败时也要在 Qt 退出前释放离屏剪贴板持有的 MIME 数据。
+        app.clipboard().clear()
+        app.aboutToQuit.emit()
     print("PASS: spatial cards")

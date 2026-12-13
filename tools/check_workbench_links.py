@@ -476,10 +476,7 @@ def check_overlap():
     close(app, dialog)
 
 
-if __name__ == "__main__":
-    app = QApplication([])
-    app.setQuitOnLastWindowClosed(False)
-    OUTPUT.mkdir(parents=True, exist_ok=True)
+def run_checks():
     with TemporaryDirectory() as folder:
         settings = QSettings(str(Path(folder) / "test.ini"), QSettings.IniFormat)
         with (patch("settings.get_settings", return_value=settings),
@@ -499,6 +496,18 @@ if __name__ == "__main__":
                 check_table()
                 check_text(mode)
             check_dark_table()
-    app.clipboard().clear()
-    app.aboutToQuit.emit()
+
+
+if __name__ == "__main__":
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    try:
+        run_checks()
+    finally:
+        app.closeAllWindows()
+        flush(app)
+        # 断言失败时也要在 Qt 退出前释放离屏剪贴板持有的 MIME 数据。
+        app.clipboard().clear()
+        app.aboutToQuit.emit()
     print("PASS: 软换行与空段、长格、重叠选区实绘、迟到译文、复制、撤销与通用表格对比度")
