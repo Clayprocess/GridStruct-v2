@@ -329,13 +329,27 @@ class ImageStitcher:
         self._viewport_end = 0
         self._header = self._footer = 0
 
-    def history_position(self, pm):
+    def history_position(self, sample, inner):
+        """两份参考都无法定位时，只查远处历史，并核对选区两侧已保存的正文。"""
+        height = inner.width() if self._horizontal else inner.height()
+        if max(self.viewport_start, self.height - height - self.viewport_start) < height:
+            return None
+        top = inner.x() if self._horizontal else inner.y()
         if self._horizontal:
-            pm = pm.transformed(QTransform().rotate(90))
+            sample = sample.transformed(QTransform().rotate(90))
+        pm = sample.copy(0, top, sample.width(), height)
         end = _find_viewport_end(self._stitched, pm, header=self._header, footer=self._footer)
-        if end:
-            return end - pm.height(), self._header, self._footer
-        return None
+        if not end:
+            return None
+        start = end - height
+        if abs(start - self.viewport_start) < height:
+            return None
+        before = min(top, max(0, start - self._header))
+        after = min(sample.height() - top - height, max(0, self.height - end - self._footer))
+        for y, row, n in ((start - before, top - before, before), (end, top + height, after)):
+            if n and self._stitched.copy(0, y, pm.width(), n).toImage() != sample.copy(0, row, pm.width(), n).toImage():
+                return None
+        return start, self._header, self._footer
 
     def relocate(self, pm: QPixmap) -> bool:
         """恢复定位只移动视口，绝不执行普通反向滚动的裁尾。"""
@@ -720,6 +734,12 @@ class LongShotFlow(QObject):
                                    self._inner.x(), self._inner.width())
         return context_matches(previous, current, self._inner.y(), self._inner.height())
 
+    def _reference_changed(self, sample):
+        if sample.toImage() == self._reference.toImage():
+            return False
+        matches = self._motions(self._reference, sample)
+        return not matches or any(m.delta for m in matches)
+
     def _remember_failure(self, matches):
         m = matches[0] if len(matches) == 1 else None
         start = self._stitcher.viewport_start
@@ -741,7 +761,7 @@ class LongShotFlow(QObject):
             if link and link.delta == 0 and (self._recovering or witness.pending):
                 return (), None
             if not matches and self._recovering and not links:
-                history = self._stitcher.history_position(self._selected(self._candidate))
+                history = self._stitcher.history_position(self._candidate, self._inner)
                 return ((history,) if history else ()), None
             if witness.position is not None and links:
                 via = {witness.position + edge.delta for edge in links}
@@ -887,9 +907,8 @@ class LongShotFlow(QObject):
                 if sample.size() != self._reference.size() or sample.devicePixelRatio() != self._reference.devicePixelRatio():
                     self._screens_changed()
                     return
-                if sample.toImage() != self._reference.toImage() and (
-                        self._selected(sample).toImage() != self._last_frame.toImage()
-                        or any(m.delta for m in self._motions(self._reference, sample))):
+                if (self._selected(sample).toImage() != self._last_frame.toImage()
+                        or self._reference_changed(sample)):
                     self._begin_sampling(False)
                     self._sample_frame(sample)
                     return
@@ -953,9 +972,8 @@ class LongShotFlow(QObject):
         automatic = self._bar.mode.isChecked()
         # 框外时钟或动画不应阻止自动模式确认页面已经停稳。
         stable = self._candidate is not None and frame.toImage() == self._selected(self._candidate).toImage()
-        if (not changed and self._reference is not None and sample.toImage() != self._reference.toImage()
-                and not self._recovering):
-            changed = any(m.delta for m in self._motions(self._reference, sample))
+        if not changed and self._reference is not None and not self._recovering:
+            changed = self._reference_changed(sample)
         self._candidate = sample
         self._samples = self._samples + 1 if stable else 1
         if self._preparing_base:

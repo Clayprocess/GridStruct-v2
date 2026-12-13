@@ -351,6 +351,26 @@ def test_history_crossing_is_measured_from_recovered_viewport(qapp, extra):
                         ((0,), 0, 216 + extra, False), ((216,), 216, 432, False)])
 
 
+def test_copied_current_selection_cannot_prove_zero_motion(qapp):
+    page = texture(2100)
+    page[1606:1822] = page[336:552]
+    first = ((120,), 120, 336, False)
+    far = ((1390,), 120, 336, True)
+    replay(qapp, page, [first, far, ((120,), 120, 336, False)])
+    replay(qapp, page, [first, ((700,), 120, 336, True), far])
+
+
+def test_history_search_requires_consistent_surroundings(qapp):
+    page = texture(2300)
+    page[1606:1822] = page[270:486]
+    # 两份参考都和远处重复块不相交。若真回到 54，原视口 120 的相邻正文也应能对上。
+    replay(qapp, page, [((120,), 120, 336, False), ((700,), 120, 336, True),
+                        ((1390,), 120, 336, True), ((54,), 54, 336, False)])
+    # 历史超过采样带时，确实能回到两个参考都看不到的已保存区段。
+    replay(qapp, texture(2400), [((200, 400, 600, 800), 800, 1016, False),
+                                 ((1600,), 800, 1016, True), ((54,), 54, 1016, False)])
+
+
 def test_two_gaps_do_not_trim_saved_tail(qapp):
     replay(qapp, texture(1900), [((120, 240, 360), 360, 576, False), ((900,), 360, 576, True),
                                  ((40,), 40, 576, False), ((180,), 180, 576, False),

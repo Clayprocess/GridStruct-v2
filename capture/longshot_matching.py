@@ -33,10 +33,6 @@ def _has_position_detail(pixels, keys):
 
 def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0, footer=0) -> int:
     """返回唯一重叠高度；动态像素或重复位置无法确认时返回 0。"""
-    return _unique_overlap(stitched, new, strip_h, header, footer) or 0
-
-
-def _unique_overlap(stitched, new, strip_h, header, footer):
     height = min(stitched.height(), new.height()) - header - footer
     if stitched.width() != new.width() or height <= 0:
         return 0
@@ -44,7 +40,7 @@ def _unique_overlap(stitched, new, strip_h, header, footer):
     source_image, source = _pixels(tail)
     target_image, target = _pixels(new)
     cut = _matching_rows(source, target[header:header + height], strip_h)
-    return cut + header if cut else cut
+    return cut + header if cut else 0
 
 
 def _matching_rows(source, target, strip_h):
@@ -163,7 +159,10 @@ def context_matches(previous, new, start, rows):
                    if _has_position_detail(b[m.first:m.last], kb[m.first:m.last])
                    and _has_position_detail(b[first:start], kb[first:start])
                    and _has_position_detail(a[end:last], ka[end:last])]
-        return matches or [Motion(0, 0, len(a))]
+        # 两侧紧邻正文的像素都变了，框内重复不能单独证明仍在原位。
+        if matches or (moving[start - 1] and moving[end]):
+            return matches
+        return [Motion(0, 0, len(a))]
     if not matches:
         # 时钟等动画可能打断固定栏，先检查紧邻选区的一侧是否仍然静止。
         if first < start and not moving[start - 1]:
