@@ -769,12 +769,13 @@ class LongShotFlow(QObject):
                 m = common[0] if len(common) == 1 else None
                 if m and link and link.delta == 0 and m.delta > 0:
                     return ((start + m.delta, m.header, m.footer),), None
-            # 中间样本必须覆盖首尾两次都没见过的区段。不能把重复采样当作独立证据。
+            # 只有首尾也能约束中间位置，才用中间帧补足首尾都没见过的区段。
+            # 两段各自很短的交叠可以来自整段复制，继续前进本身不能补证。
             middle = witness.pending
-            if (middle and link and not self._recovering and 0 < link.delta <= height
+            if (middle and link and m and not self._recovering and 0 < link.delta <= height
+                    and m.delta > max(m.overlap, middle.delta, link.delta)
                     and middle.delta > link.overlap and link.delta > middle.overlap
-                    and not (middle.header or middle.footer or link.header or link.footer)
-                    and (not matches or (m and m.delta > m.overlap))):
+                    and not (middle.header or middle.footer or link.header or link.footer)):
                 mid = start + middle.delta
                 return ((mid, 0, 0), (mid + link.delta, 0, 0)), None
             if m and m.delta > m.overlap:

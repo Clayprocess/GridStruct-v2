@@ -379,6 +379,18 @@ def test_two_gaps_do_not_trim_saved_tail(qapp):
                                  ((210, 410, 600), 600, 816, False)])
 
 
+@pytest.mark.parametrize("apparent", [162, 173, 200])
+def test_two_weak_steps_without_end_to_end_evidence_cannot_close_gap(qapp, apparent):
+    page = texture(1300)
+    # 假中间帧从 324 开始，随后再前进 162。两段局部交叠和真慢滚可以逐字节相同。
+    copy = page.copy()
+    copy[492:966] = page[168 + apparent:642 + apparent]
+    for data, mid, end in ((copy, 324, 486), (page, apparent, apparent + 162)):
+        assert np.array_equal(data[168 + mid:480 + end], copy[492:966])
+        replay(qapp, data, [((mid, end), 0, 216, True)], top=168, bottom=168)
+        replay(qapp, data, [((81, 162, 243, 324), 324, 540, False)], top=168, bottom=168)
+
+
 def test_clipped_intermediate_is_not_delivered_before_the_bridge(qapp):
     page = texture(1200)
     page[492:631] = page[341:480]
