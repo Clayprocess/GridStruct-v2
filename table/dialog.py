@@ -7,6 +7,7 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 """
 
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import (
     BaseDialog, RecognitionModeBar, TranslationPreview,
-    menu_icon, show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
+    menu_icon, save_error_hint, show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -1325,8 +1326,9 @@ class TableDialog(BaseDialog):
         except ValueError as exc:
             show_message(self, "导出失败", str(exc))
             return
-        except OSError:
-            show_message(self, "导出失败", f"无法保存文件，请关闭已打开的文件或更换保存位置：\n{path}")
+        except OSError as exc:
+            logging.exception("导出表格失败")
+            show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
             return
         settings.setValue("table/export_dir", str(Path(path).parent))
         count = f" {len(sheets)} 张表" if len(sheets) > 1 else ""

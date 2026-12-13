@@ -149,7 +149,7 @@ def check_card(app):
     assert panel._ocr_status.text() == "已识别 3 处文字", panel._ocr_status.text()
     assert panel._ocr_pending.text() == "待核对 1 处" and panel._ocr_pending.isVisible()
     assert "定位" in panel._ocr_hint.text()
-    assert "Ctrl+C 仅复制选中部分" in panel._ocr_hint.text()
+    assert panel._ocr_hint.text() == "点原图定位，Ctrl+C 仅复制选区"
     assert [b.text() for b in panel._ocr_feedback.findChildren(QPushButton)] == [
         "复制全文", "工作台"]
     assert "结束截图" in panel._copy_full.toolTip() and "结束截图" in panel._open_workbench.toolTip()
@@ -399,6 +399,17 @@ def screenshots(app):
             painter.drawPixmap(window.geometry().topLeft() + origin, window.grab())
             painter.drawPixmap(panel.geometry().topLeft() + origin, panel.grab())
         assert canvas.save(str(OUTPUT / f"card-{mode}.png"))
+        with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
+            for width in (480, 512):
+                area = QRect(0, 0, width, 800)
+                screen_at.return_value.availableGeometry.return_value = area
+                panel.set_position_near(window.geometry())
+                flush(app)
+                hint = panel._ocr_hint
+                for widget in (panel._ocr_pending, panel._ocr_buttons["ocr_next"], hint):
+                    assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
+                    assert area.contains(QRect(widget.mapToGlobal(QPoint()), widget.size()))
+                assert hint.fontMetrics().horizontalAdvance(hint.text()) <= hint.contentsRect().width()
         window.close()
         flush(app)
 

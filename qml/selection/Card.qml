@@ -109,6 +109,7 @@ Rectangle {
     }
     Flickable {
         id: scroll
+        objectName: "scroll"
         anchors {
             left: parent.left; right: parent.right
             leftMargin: g.inset; rightMargin: g.small
@@ -165,8 +166,8 @@ Rectangle {
         objectName: "footer"
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: g.inset }
         note: true
-        wrapMode: Text.NoWrap
+        maximumLineCount: 2
         elide: Text.ElideRight
-        text: [root.truncated ? "仅翻译部分内容（限 3000 字）" : "", root.missing || root.result ? root.status : ""].filter(Boolean).join("  ·  ")
+        text: [root.truncated ? "仅翻译部分内容（限 3000 字）" : "", root.missing || root.result ? root.status : ""].filter(Boolean).join("\n")
     }
 }

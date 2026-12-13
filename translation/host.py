@@ -16,7 +16,7 @@ import sys
 from threading import Condition, Event, Thread
 from time import monotonic, sleep
 
-from .package import PACKAGE_ID, TranslationCancelled, TranslationError, _plain
+from .package import PACKAGE_ID, TranslationCancelled, TranslationError, _Diagnostic, _plain
 from .service import TranslationService, prompt_for
 
 if os.name == "nt":
@@ -54,7 +54,7 @@ def _receive(pipe):
         raise TranslationError("离线翻译服务连接中断，请重试。") from exc
     if (not isinstance(message, list) or len(message) != 3
             or not isinstance(message[0], str) or not isinstance(message[1], str)):
-        raise TranslationError("离线翻译服务连接中断，请重试。") from ValueError("翻译管道消息无效。")
+        raise TranslationError("离线翻译服务连接中断，请重试。") from _Diagnostic("翻译管道消息无效。")
     return message
 
 
@@ -77,7 +77,7 @@ def _handle(pipe, service, executor):
             on_stage=lambda stage: _send(pipe, rid, "stage", stage),
         )
     else:
-        raise TranslationError("离线翻译服务连接中断，请重试。") from ValueError("翻译请求无效。")
+        raise TranslationError("离线翻译服务连接中断，请重试。") from _Diagnostic("翻译请求无效。")
     try:
         while not result.done():
             if pipe.poll(0.025):
@@ -88,6 +88,7 @@ def _handle(pipe, service, executor):
     except TranslationCancelled as exc:
         _send(pipe, rid, "cancelled", str(exc))
     except TranslationError as exc:
+        exc.log_diagnostic("翻译服务请求失败")
         _send(pipe, rid, "error", str(exc))
     else:
         _send(pipe, rid, "result", text)
@@ -101,7 +102,9 @@ def _serve(pipe, service):
             _send(pipe, "", "hello", _endpoint())
             while True:
                 _handle(pipe, service, executor)
-        except (EOFError, OSError, ValueError, TranslationError):
+        except TranslationError as exc:
+            exc.log_diagnostic("翻译管道已关闭")
+        except (EOFError, OSError, ValueError):
             return  # 对端退出或协议错误，关闭这条连接。
 
 

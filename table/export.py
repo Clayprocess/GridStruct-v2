@@ -108,6 +108,8 @@ def save(content, path):
             _save_xlsx(sheets, path)
         except FileCreateError as error:
             # XlsxWriter 包装了文件写入异常，统一为与 CSV/HTML 相同的 IO 错误交给界面提示。
+            if error.args and isinstance(error.args[0], OSError):
+                raise OSError(error.args[0].errno, str(error)) from error
             raise OSError(str(error)) from error
         return
     if suffix == "csv":

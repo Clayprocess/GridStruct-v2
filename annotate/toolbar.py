@@ -721,7 +721,7 @@ class FloatPanel(QWidget):
         self._ocr_pending.setVisible(count > 0)
         self._ocr_buttons["ocr_next"].setVisible(count > 0)
         self._ocr_layout.setCurrentIndex(self._ocr_layout.findData(document.layout))
-        self._ocr_hint.setText("点击原图可定位文字，划选后按 Ctrl+C 仅复制选中部分" if self._ocr_linked else "")
+        self._ocr_hint.setText("点原图定位，Ctrl+C 仅复制选区" if self._ocr_linked else "")
         edited = document.draft is not None
         self._ocr_hint.setVisible(self._ocr_linked and not edited)
         self._ocr_edit_hint.setText("已修改 · 复制时将以此内容为准" if edited else "全文仍可修改、复制")

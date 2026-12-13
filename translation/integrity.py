@@ -104,7 +104,7 @@ def _fields(text):
 
 def integrity_warning(source, result):
     if _fields(source) != _fields(result):
-        return "译文中的数字、日期或编号可能与原文不同，建议核对。"
+        return "译文中的数字、金额符号、日期或编号可能与原文不同，建议核对。"
     return ""
 
 

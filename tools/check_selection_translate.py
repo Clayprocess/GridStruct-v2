@@ -28,6 +28,7 @@ from selection.card import _anchor, placement
 from settings import SettingsDialog, stored_hotkeys
 from styles import apply_theme
 from tools.check_translation_ui import Stream, wait
+from translation import TranslationError
 from tray import HOTKEY_DEFAULTS
 from ui import TranslationTask
 
@@ -804,6 +805,18 @@ def check_card(app, config):
         def item(name):
             return root.findChild(QQuickItem, name)
 
+        def check_footer(status):
+            QTest.qWait(80)
+            footer = item("footer")
+            assert card.width() == 404 and footer.isVisible()
+            assert footer.property("text").splitlines() == ["仅翻译部分内容（限 3000 字）", status]
+            assert footer.property("lineCount") == 2
+            assert not item("footer").property("truncated"), item("footer").property("text")
+            scroll = item("scroll")
+            assert scroll.height() >= item("output").property("cursorRectangle").height()
+            assert scroll.y() + scroll.height() < footer.y()
+            assert footer.y() + footer.height() <= root.height()
+
         def copy(expected):
             assert item("copy").isEnabled()
             click(card, item("copy"))
@@ -829,21 +842,22 @@ def check_card(app, config):
         assert root.property("status") == "已停止翻译"
         copy("译文")
         stream.finish.set()
-        stream.result = "请在本月结束前核对发票编号 102，并将签字后的确认函发送给财务部门。"
         for mode in ("light", "dark"):
             apply_theme(app, mode)
+            stream.result = "请在本月结束前核对发票编号 102，并将签字后的确认函发送给财务部门。"
             card.present(selection)
             wait(app, lambda: not card.task, "翻译未完成")
             assert "编号" in root.property("status")
-            QTest.qWait(80)
-            assert not item("footer").property("truncated"), item("footer").property("text")
+            check_footer("请核对数字、金额符号、日期或编号")
             assert card.grabFramebuffer().save(str(OUTPUT / f"{mode}.png"))
             copy(stream.result)
-        stream.result = "host-error"
-        card.present(selection)
-        wait(app, lambda: not card.task, "断流未结束")
-        assert root.property("status") == "未完成 · 连接中断"
-        copy("译文")
+            for error in ("离线翻译服务连接中断，请重试。", "离线翻译响应超时，请重试。"):
+                stream.result = TranslationError(error)
+                card.present(uia.Selection("Invoice 100 " * 250, None, True))
+                wait(app, lambda: not card.task, "断流或超时未结束")
+                assert root.property("status") == "未完成 · " + error
+                check_footer("未完成 · " + error)
+                copy("译文")
         stream.result = "译文"
         stream.calls.clear()
         card.present(uia.Selection("文" * 3000))

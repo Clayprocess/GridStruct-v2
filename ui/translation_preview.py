@@ -2,6 +2,7 @@
 
 import csv
 from io import StringIO
+import logging
 from os.path import commonprefix
 from threading import Event
 
@@ -23,8 +24,10 @@ def translation_installed():
     try:
         return is_installed(), ""
     except OSError:
+        logging.exception("无法读取离线翻译包")
         return False, "无法读取离线翻译包，请检查程序文件夹的读取权限。"
     except TranslationError as exc:
+        exc.log_diagnostic("检查离线翻译包失败")
         return False, str(exc)
 
 
@@ -150,6 +153,7 @@ class TranslationTask(QObject):
         try:
             message = self.run()
         except TranslationError as exc:
+            exc.log_diagnostic("离线翻译任务失败")
             self.finished.emit(str(exc), False)
         else:
             self.finished.emit(message, True)
@@ -204,7 +208,7 @@ class _Translate(TranslationTask):
                 if not self.table:
                     return checked.warning
                 warnings += 1
-        return f"已完成 · {warnings} 格可能有数字或编号变动，请核对" if warnings else "已完成"
+        return f"已完成 · {warnings} 格待核对数字、金额符号、日期或编号" if warnings else "已完成"
 
     def _translate(self, index, text, prefix):
         from translation import detect_direction

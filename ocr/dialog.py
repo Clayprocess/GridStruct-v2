@@ -1,5 +1,6 @@
 """共享识别工作台内的文字校对面板；每页保留编辑器与原生撤销历史。"""
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, QSize, Qt, Slot
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 from styles import tokens as T
 from ui import (
-    TranslationPreview, paint_svg, show_toast, show_message,
+    TranslationPreview, paint_svg, save_error_hint, show_toast, show_message,
     subscribe_theme, tinted_icon, workbench_icon,
 )
 from .editor import OCRTextEdit
@@ -239,8 +240,9 @@ class OCRReviewPane(QWidget):
         if path:
             try:
                 Path(path).write_text(self._document.text(), encoding="utf-8")
-            except OSError:
-                show_message(self, "无法导出文字", "请检查文件夹权限或更换保存位置后重试。")
+            except OSError as exc:
+                logging.exception("导出识别文字失败")
+                show_message(self, "无法导出文字", save_error_hint(exc))
             else:
                 show_toast("已导出文字")
 

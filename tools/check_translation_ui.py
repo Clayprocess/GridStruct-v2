@@ -108,6 +108,8 @@ class Stream:
             return "迟到"
         if self.result == "host-error":
             raise tr.TranslationError("连接中断")
+        if isinstance(self.result, tr.TranslationError):
+            raise self.result
         return self.result
 
 
@@ -961,7 +963,7 @@ def check_table_snapshot():
     panel = preview(dialog, dialog._translate)
     client.advance.set()
     wait(app, lambda: panel.task is None, "两格差异未汇总")
-    assert "2 格可能有数字或编号变动，请核对" in panel.status.text()
+    assert "2 格待核对数字、金额符号、日期或编号" in panel.status.text()
     assert panel.copy.text() == "复制译表" and "Excel / WPS" in panel.copy.toolTip()
     copied(panel, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
     panel.output.clearSelection()
@@ -1059,7 +1061,7 @@ def check_table(base):
     client.result = "金额 100"
     panel.retry.click()
     wait(app, lambda: panel.task is None, "未完成核对")
-    assert not panel.error.isVisible() and "1 格可能有数字或编号变动，请核对" in panel.status.text()
+    assert not panel.error.isVisible() and "1 格待核对数字、金额符号、日期或编号" in panel.status.text()
     assert "可对照" in panel.output.entries[0].data(Qt.UserRole)
     panel.output.setCurrentCell(0, 0)
     copy_selection(panel.output, "金额 100")

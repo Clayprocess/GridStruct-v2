@@ -1,6 +1,7 @@
 # 对话框基类（AGENTS.md 约定）。统一样式由 styles/theme.py 的全局 QSS 提供，
 # 这里不写任何样式。
 
+import errno
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
@@ -101,6 +102,12 @@ class MessageDialog(BaseDialog):
         default = cancel if cancel_text else confirm
         default.setDefault(True)
         default.setFocus()
+
+
+def save_error_hint(error):
+    if error.errno == errno.ENOSPC or getattr(error, "winerror", None) in (39, 112):
+        return "磁盘空间不足，请清理空间或更换保存位置。"
+    return "请关闭已打开的文件，检查文件夹权限或更换保存位置。"
 
 
 def show_message(parent, title, text, *, blocking=True):

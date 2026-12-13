@@ -4,6 +4,7 @@
 """
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import re
 
@@ -86,6 +87,7 @@ def collect_pages(paths, owner):
             continue
         reader = QImageReader(path)
         if not reader.canRead():
+            logging.warning("无法读取图片 %s：%s", name, reader.errorString())
             problems.append(f"{name}：无法读取图片，请检查文件是否完整。")
             continue
         # 多页 TIFF 是扫描仪常见输出，每一帧当一页。

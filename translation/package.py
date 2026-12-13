@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -61,8 +62,28 @@ MANIFEST_SHA256 = "0a444c32d7c941a5a663c0c2a78a0a92741f3b8a6bd4aa441286ca4a30a36
 _DAMAGED_PACKAGE = "安装包不完整或已损坏，请重新下载官方离线翻译包。"
 
 
+class _Diagnostic(ValueError):
+    """只允许固定诊断文字，不含请求、响应、凭据或文件路径。"""
+
+
 class TranslationError(RuntimeError):
-    pass
+    def log_diagnostic(self, stage):
+        # 表格任务会在外层补上格号。管道和任务信号都只传用户提示，原因须在本地记录。
+        error = self
+        while isinstance(error.__cause__, TranslationError):
+            error = error.__cause__
+        if isinstance(error, TranslationCancelled):
+            return
+        cause = error.__cause__
+        if isinstance(cause, _Diagnostic):
+            logging.warning("%s：%s", stage, str(cause))
+        else:
+            # 普通异常可能带有完整管道内容，只取错误类型和程序中的抛出位置。
+            trace = error.__traceback__ or self.__traceback__
+            while trace.tb_next:
+                trace = trace.tb_next
+            logging.warning("%s：%s (%s:%d)", stage, type(cause or error).__name__,
+                            trace.tb_frame.f_code.co_name, trace.tb_lineno)
 
 
 class TranslationCancelled(TranslationError):
@@ -363,7 +384,7 @@ def install_package(source, data_dir=None, cancel=None, *, on_stage=None, _lease
                 on_stage("正在检查安装包…")
             if (os.fstat(stream.fileno()).st_size != ARCHIVE_BYTES
                     or _hash(stream, cancel) != ARCHIVE_SHA256):
-                raise TranslationError(_DAMAGED_PACKAGE) from ValueError("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
+                raise TranslationError(_DAMAGED_PACKAGE) from _Diagnostic("离线 ZIP 大小或 SHA-256 不符，请重新获取。")
             if dest.exists() and _healthy(dest, cancel):
                 return False
             if shutil.disk_usage(dest.parent).free < ARCHIVE_BYTES + 16 * 1024 * 1024:

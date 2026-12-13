@@ -1,5 +1,6 @@
 # 图片和文字贴图共用窗口状态；持久化由 pin 模块管理。
 
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,7 +15,7 @@ from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPe
 from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, QTimer, Slot
 
 from styles import tokens as T
-from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, show_message
+from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message
 
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
@@ -809,8 +810,9 @@ class PinTextWindow(_PinBase):
                 path += ".txt"
             try:
                 Path(path).write_text(self._content.toPlainText(), encoding="utf-8")
-            except OSError:
-                show_message(self, "保存失败", "无法保存文字，请检查文件夹权限或更换保存位置。")
+            except OSError as exc:
+                logging.exception("保存文字贴图失败")
+                show_message(self, "无法保存文字", save_error_hint(exc))
             else:
                 self._show_hud("已保存")
 

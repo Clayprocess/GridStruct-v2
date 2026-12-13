@@ -187,7 +187,7 @@ class SelectionCard(GeminiView):
     def _update(self, index, text, note, hint):
         if self.sender() is self.task:
             self.root.finishOutput(text)
-            self.root.setProperty("status", "请核对数字、日期或编号" if hint else "")
+            self.root.setProperty("status", "请核对数字、金额符号、日期或编号" if hint else "")
 
     @Slot(str, bool)
     def _finished(self, message, success):
