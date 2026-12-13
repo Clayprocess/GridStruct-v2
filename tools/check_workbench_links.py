@@ -135,12 +135,22 @@ def check_table():
 
 
 def marked_text(view):
+    # 翻译结束与联动重绘分两次投递。等本轮刷新落到实际选区，避免读到上一轮高亮。
+    link = view.window().space.link
+    wait(app, lambda: not link.refresh.isActive() and view.extraSelections(), "双向定位高亮未到达")
     selections = view.extraSelections()
     return selections[-1].cursor.selectedText()
 
 
 def check_text(mode):
     dialog = ready_dialog(app)
+    try:
+        check_text_links(dialog, mode)
+    finally:
+        close(app, dialog)
+
+
+def check_text_links(dialog, mode):
     dialog.set_mode("text")
     pane = dialog.text_pane
     editor = pane._text
@@ -188,7 +198,6 @@ def check_text(mode):
     panel = dialog.space.panel
     wait(app, lambda: panel.task is None, "长文分段未完成")
     assert panel.output.toPlainText() == "超长段落。" * 1000 + "\n办公用品"
-    close(app, dialog)
 
 
 def check_positions():
