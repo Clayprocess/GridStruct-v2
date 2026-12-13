@@ -611,8 +611,27 @@ def check_curve_drag(app):
     assert mark.control_point == before
     canvas.redo()
     assert mark.control_point == before + delta
+    # 连续工具混选后，拖动箭头圆点只能调曲线，不应带走同组选中的遮罩。
+    canvas.set_tool_by_id("mosaic")
+    canvas.update_style("mosaic_shape", "rect")
+    drag(view, QPoint(240, 110), QPoint(365, 186))
+    mask, = canvas._selected_marks()
+    bounds = mask.sceneBoundingRect()
+    area = QRect(354, 121, 10, 50)
+    masked = canvas.render_to_pixmap().toImage().copy(area)
+    assert masked != canvas.scene_background().toImage().copy(area)
+    canvas.set_tool_by_id("pencil")
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(30, 35))
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(280, 145))
+    assert set(canvas._selected_marks()) == {mark, mask}
+    drag(view, start + delta, start)
+    assert mask.sceneBoundingRect() == bounds and mark.control_point == before
+    assert canvas._undo.undoText() == "调整箭头曲线"
+    assert canvas.render_to_pixmap().toImage().copy(area) == masked
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, start)
+    assert canvas._selected_marks() == [mask]
     canvas.close()
-    print("PASS curve handle offset, return, release and history")
+    print("PASS curve handle offset, return, release, history and mixed selection")
 
 
 def check_fractional_mosaic(app):

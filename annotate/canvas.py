@@ -40,12 +40,11 @@ def _handles(item):
 class _ResizeMark(QUndoCommand):
     """每帧都从按下时的几何重算，拖回原点和撤销不累计缩放误差。"""
 
-    def __init__(self, item, index, start, *, toggle_on_click):
+    def __init__(self, item, index, start):
         super().__init__("缩放标注")
         self.item = item
         self.index = index
         self.start = start
-        self.toggle_on_click = toggle_on_click
         self.delta = QPointF()
         self.points = _handles(item)
         self.transform = item.transform()
@@ -60,8 +59,6 @@ class _ResizeMark(QUndoCommand):
 
     def preview(self, pos):
         delta = pos - self.start
-        if not delta.isNull():
-            self.toggle_on_click = False
         corner = self.points[self.index]
         if len(self.points) == 2:
             gap = corner + delta - self.points[1 - self.index]
@@ -132,6 +129,7 @@ class AnnotationCanvas(QGraphicsView):
         self._comment_edit = None
         self._curve_drag = None
         self._resize_drag = None
+        self._handle_click = None
         self._tool = None
         self._undo = QUndoStack(self)
 
@@ -458,6 +456,7 @@ class AnnotationCanvas(QGraphicsView):
         return nearest
 
     def _finish_drag(self):
+        self._handle_click = None
         if self._resize_drag is not None:
             command, self._resize_drag = self._resize_drag, None
             if not command.delta.isNull():
@@ -487,14 +486,15 @@ class AnnotationCanvas(QGraphicsView):
         selectable = hit is not None and bool(hit.flags() & QGraphicsItem.ItemIsSelectable)
         if self._comment_edit is not None and hit is not self._comment_edit[0].comment_item:
             self._finish_comment()
+        # 小图形的主体可能完全落在柄内。Ctrl 单击切换选择，真正拖动时只调这个柄。
+        click = (hit, e.pos()) if continuous and ctrl and selectable else None
         if e.button() == Qt.LeftButton and not e.modifiers() & Qt.AltModifier:
             handle = self._handle_at(e.pos())
-            # 小图形的主体可能完全落在柄内。Ctrl 单击切换选择，拖动仍缩放。
-            toggle = continuous and ctrl and selectable
-            if handle and (not toggle or hit is handle[0]):
+            if handle and (not click or hit is handle[0]):
                 self._finish_tool()
                 self._clear_brush_preview()
-                self._resize_drag = _ResizeMark(*handle, self.mapToScene(e.pos()), toggle_on_click=toggle)
+                self._handle_click = click
+                self._resize_drag = _ResizeMark(*handle, self.mapToScene(e.pos()))
                 return
         if (e.button() == Qt.LeftButton and isinstance(hit, QGraphicsTextItem)
                 and isinstance(hit.parentItem(), ArrowMarkItem) and select_existing):
@@ -502,13 +502,16 @@ class AnnotationCanvas(QGraphicsView):
                 self._edit_comment(hit.parentItem())
             super().mousePressEvent(e)
             return
-        if e.button() == Qt.LeftButton and select_existing and not e.modifiers() & Qt.AltModifier:
+        if e.button() == Qt.LeftButton and not e.modifiers() & Qt.AltModifier:
             for arrow in self._scene.selectedItems():
+                if continuous and hit is not arrow:
+                    continue
                 if isinstance(arrow, ArrowMarkItem) and arrow.control_point is not None:
                     start = arrow.mapFromScene(self.mapToScene(e.pos()))
                     distance = start - arrow.control_point
                     if distance.x() ** 2 + distance.y() ** 2 <= 49:
                         self._finish_tool()
+                        self._handle_click = click
                         self._curve_drag = (arrow, arrow.control_point, start)
                         return
         if (e.button() == Qt.RightButton and isinstance(hit, QGraphicsTextItem)
@@ -603,6 +606,8 @@ class AnnotationCanvas(QGraphicsView):
             super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e):
+        if self._handle_click and self._handle_click[1] != e.pos():
+            self._handle_click = None
         if self._resize_drag is not None:
             self._resize_drag.preview(self.mapToScene(e.pos()))
             self.viewport().update()
@@ -632,9 +637,8 @@ class AnnotationCanvas(QGraphicsView):
         if e.button() == Qt.LeftButton and any(drag is not None for drag in (
                 self._resize_drag, self._moving, self._curve_drag)):
             self.mouseMoveEvent(e)
-            resize = self._resize_drag
-            if resize and resize.toggle_on_click:
-                resize.item.setSelected(False)
+            if self._handle_click:
+                self._handle_click[0].setSelected(False)
             self._finish_drag()
             self._hover_cursor(e.pos(), e.modifiers())
             return
