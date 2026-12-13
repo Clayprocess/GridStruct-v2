@@ -1231,7 +1231,14 @@ class TableDialog(BaseDialog):
                     for column, value in enumerate(values):
                         if value != previous.cell(row, column):
                             target |= table.visualItemRect(table.item(row, column))
-        if not target.isEmpty() and (target - table.viewport().visibleRegion()).isEmpty():
+        visible = table.viewport().visibleRegion()
+        editor = self.focusWidget()
+        if isinstance(editor, QPlainTextEdit) and table.isAncestorOf(editor):
+            # 原生不透明编辑器会把自身占用的区域从父视口扣除。
+            visible |= editor.visibleRegion().translated(editor.pos())
+            viewport = editor.viewport()
+            visible |= viewport.visibleRegion().translated(editor.pos() + viewport.pos())
+        if not target.isEmpty() and (target - visible).isEmpty():
             action()
 
     def _undo(self):

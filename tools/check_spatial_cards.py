@@ -611,8 +611,11 @@ def check_offscreen_edits(app):
         blocked(Qt.Key_Return, Qt.Key_Enter, Qt.Key_F8)
         assert editor.hasFocus() and editor.toPlainText() == "Correct 8675"
         space.pan(QPoint(800, 0))
-        table.setFocus()
+        # 原生不透明编辑框会从父视口的可见区域扣掉正在修改的格子。
+        editor.setAttribute(Qt.WA_OpaquePaintEvent)
+        key(Qt.Key_Return)
         flush(app)
+        assert table.hasFocus() and review.document.cell(0, 0).text == "Correct 8675"
         table.setCurrentCell(0, 1)
         space.set_scale(1.5, QPoint())
         flush(app)
