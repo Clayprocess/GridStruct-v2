@@ -359,7 +359,9 @@ class ImageStitcher:
         if pm.width() != self._stitched.width() or pm.devicePixelRatio() != self._stitched.devicePixelRatio():
             return False
         header, footer = self._header, self._footer
-        use_shift = shift is not None and shift > 0 and not (header or footer)
+        if shift is not None and not 0 < shift <= pm.height():
+            return False
+        use_shift = shift is not None and not (header or footer)
         if self._preserve_tail and (reverse or not use_shift):
             end = _find_viewport_end(self._stitched, pm, header=header, footer=footer)
             if end:
@@ -381,9 +383,6 @@ class ImageStitcher:
             self._last_input = QPixmap(pm)
             self._viewport_end = end
             return True
-        # 回滚定位后，历史末尾的重复块也不能绕过缺行或位置冲突的判定。
-        if shift is not None and not 0 < shift <= pm.height():
-            return False
         if use_shift:
             # 位移相对上次视口。回滚后视口和历史末端不同，不能按末尾的重复图案重新定位。
             end = self._viewport_end + shift
@@ -398,7 +397,14 @@ class ImageStitcher:
                     self._last_input = QPixmap(pm)
                     return True
         else:
-            cut = find_overlap(self._stitched, pm, header=header, footer=footer)
+            # 保尾时，末尾不一定是上个视口；局部尾块相同不能代替定位。
+            source = self._last_input if self._preserve_tail else self._stitched
+            cut = find_overlap(source, pm, header=header, footer=footer)
+            if self._preserve_tail and cut:
+                cut += self.height - self._viewport_end
+                saved = self._stitched.copy(0, self.height - cut - footer, pm.width(), cut)
+                if saved.toImage() != pm.copy(0, 0, pm.width(), cut).toImage():
+                    return False
             if cut <= 0 and not self._preserve_tail:
                 # 精确重叠失败（抗锯齿抖动、闪烁光标、吸顶/吸底栏）：结果末尾就是上一帧，改用容差定位。
                 cut, header, footer = find_shift(self._last_input, pm)
@@ -702,8 +708,10 @@ class LongShotFlow(QObject):
     def _selected(self, sample):
         return sample.copy(self._inner) if self._reference is not None else sample
 
-    def _context_shift(self):
+    def _context_shift(self, reverse=False):
         previous, current = self._reference, self._candidate
+        if reverse:
+            previous, current = current, previous
         if self._horizontal:
             rotate = QTransform().rotate(90)
             return find_context_shift(previous.transformed(rotate), current.transformed(rotate),
@@ -712,7 +720,7 @@ class LongShotFlow(QObject):
 
     def _enter_recovery(self):
         self._recovering = True
-        self._attempted_frame = None
+        self._attempted_frame = self._candidate
         self._auto_pending = False
         self._hook.cancel_scroll()
         self._ack_timer.stop()
@@ -722,7 +730,10 @@ class LongShotFlow(QObject):
         self._bar.set_status("已保留当前内容，往回慢滚即可对齐")
 
     def _recover_frame(self, frame):
-        if not self._stitcher.relocate(frame):
+        # 先确认确实回到了历史。失败处的画面可能和历史中的整框完全一样。
+        history = (self._reference is None or self._candidate.toImage() == self._reference.toImage()
+                   or self._context_shift(reverse=True))
+        if not history or not self._stitcher.relocate(frame):
             # 跳过整框后，慢退到与末帧相接的位置即可补齐，无需退回完全相同的历史帧。
             if not self._append_frame(frame, require_context=True):
                 return False
@@ -937,7 +948,7 @@ class LongShotFlow(QObject):
         before = self._stitcher.height
         reverse = self._reverse and not self._recovering
         shift = self._context_shift() if self._reference is not None and not reverse else None
-        if require_context and not shift:
+        if (require_context or (self._reference is not None and not reverse)) and not shift:
             return False
         if not self._stitcher.feed(frame, reverse=reverse, shift=shift):
             self._bar.set_status("正在对齐拼接位置…")
@@ -969,6 +980,7 @@ class LongShotFlow(QObject):
         if not self._started:
             return
         self._ack_timer.stop()
+        self._auto_pending = False
         self._sample_timer.stop()
         self._auto_timer.stop()
         self._running = False
