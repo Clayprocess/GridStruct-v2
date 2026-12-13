@@ -849,14 +849,7 @@ class FloatPanel(QWidget):
         self._manual = None
         self.set_position_near(self._near)
 
-    def set_position_near(self, rect: QRect) -> None:
-        """主条只按自身尺寸锚定选区，二级面板靠屏幕边缘时独立换侧或横移。"""
-        # 先让主题确定分隔线和按钮的实际宽度，否则第一次显示前后主条中心会偏移。
-        self.ensurePolished()
-        self._near = QRect(rect)
-        anchor = self._manual if self._manual is not None else rect.center()
-        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
-        geo = screen.availableGeometry()
+    def _fit_rows(self, geo):
         dense = geo.height() < T.OVERLAY_DENSE_HEIGHT
         pad = T.OVERLAY_SPACING if dense else T.OVERLAY_PAD
         gap = T.OVERLAY_SPACING if dense else T.SPACE_2
@@ -881,6 +874,31 @@ class FloatPanel(QWidget):
             self._options.fit_width(available)
             self._options.layout().activate()
             self._options.updateGeometry()
+        return available, pad, gap
+
+    def expanded_height(self, geo):
+        # 初次显示前也要按主题后的控件尺寸判断折行。
+        self.ensurePolished()
+        for widget in self._options.findChildren(QWidget):
+            widget.ensurePolished()
+        self._options.layout().activate()
+        self._fit_rows(geo)
+        return self.sizeHint().height()
+
+    def scroll_height(self, expanded):
+        # 换工具时 sizeHint 可能仍按上一套控件折行；只有 OCR 卡片需要另计高度。
+        return expanded if self._ocr_feedback.isHidden() else max(expanded, self.sizeHint().height())
+
+    def set_position_near(self, rect: QRect) -> None:
+        """主条只按自身尺寸锚定选区，二级面板靠屏幕边缘时独立换侧或横移。"""
+        # 先让主题确定分隔线和按钮的实际宽度，否则第一次显示前后主条中心会偏移。
+        self.ensurePolished()
+        self._near = QRect(rect)
+        anchor = self._manual if self._manual is not None else rect.center()
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        available, pad, gap = self._fit_rows(geo)
+        margins = self._root_layout.contentsMargins()
         self._button_layout.setContentsMargins(0, 0, 0, 0)
         # 改子布局边距不会让外层布局的尺寸缓存失效，不刷新就会沿用上一个工具的留白宽度。
         self._button_layout.activate()

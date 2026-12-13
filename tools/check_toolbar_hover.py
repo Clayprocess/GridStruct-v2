@@ -197,11 +197,67 @@ def check_button_frames(app, group, region, above, animate, mode, native=None):
         app.processEvents()
 
 
+def check_scrolling_toolbar(app):
+    from types import SimpleNamespace
+
+    screen = app.primaryScreen()
+    available = screen.availableGeometry()
+    image = QPixmap(380, 3277)
+    image.fill(T.PAPER_BACKGROUND)
+    with QPainter(image) as painter:
+        for y in range(0, image.height(), 7):
+            painter.fillRect(0, y, image.width(), 2, T.GEMINI["light"]["text"])
+    image.setDevicePixelRatio(screen.devicePixelRatio())
+    for mode, motion in (("light", False), ("dark", True)):
+        apply_theme(app, mode)
+        flow = ScreenshotFlow(app)
+        flow._longshot = SimpleNamespace(region=QRect(110, 124, 300, 220))
+        watch = ButtonPaints(None, "text")
+        app.installEventFilter(watch)
+        try:
+            with patch("ui.motion.motion_enabled", return_value=motion):
+                flow._on_longshot_result(image)
+                flow._longshot = None
+                panel, canvas = flow._ann._toolbar, flow._ann._canvas
+                QTest.qWait(T.MOTION_BASE + 60)
+                expected = button_state(panel, "text")
+                assert expected[2:] == (True, True, 1)
+                bar = canvas.verticalScrollBar()
+                assert bar.value() == 0
+                bar.setValue(147)
+                for group in ("text", "geo", "mosaic", "serial", "text"):
+                    previous = watch.new_paints
+                    QTest.mouseClick(panel._buttons[group], Qt.LeftButton)
+                    if group == "text" and motion:
+                        canvas.update_style("text_background", True)
+                        canvas.update_style("text_outline", True)
+                    for _ in range(0, T.MOTION_BASE + 60, 5):
+                        QTest.qWait(5)
+                        assert bar.value() == 147
+                        watch.frames.append(button_state(panel, "text"))
+                    assert watch.new_paints > previous
+                    assert panel._options.isVisible() and available.contains(panel.geometry())
+                    assert not panel.geometry().intersects(flow._ann.geometry())
+                    for frame in watch.frames:
+                        assert frame == expected, (mode, group, expected, frame)
+                bar.setValue(bar.maximum())
+                assert canvas.mapFromScene(canvas.sceneRect().bottomRight()).y() <= canvas.viewport().height() + 1
+                rendered = canvas.render_to_pixmap().toImage()
+                assert rendered == image.toImage().convertToFormat(rendered.format())
+                print("PASS long image toolbar", available.size(), mode, expected, watch.new_paints)
+        finally:
+            app.removeEventFilter(watch)
+            flow.cancel()
+            app.processEvents()
+
+
 def check_screens():
     # Qt 只在初始化平台时读取屏幕尺寸和缩放。
     with TemporaryDirectory() as folder:
         for group, width, height, scale in (("text", 1920, 1080, "1"), ("geo", 800, 800, "1.25"),
-                                            ("drag", 1280, 1024, "1.25"), ("drag", 3840, 2160, "1.5")):
+                                            ("drag", 1280, 1024, "1.25"), ("drag", 3840, 2160, "1.5"),
+                                            ("long", 960, 900, "2"), ("long", 720, 1080, "2"),
+                                            ("long", 1280, 1024, "1.5")):
             screen = dict(name=group, x=0, y=0, width=width, height=height,
                           logicalDpi=96, logicalBaseDpi=96, dpr=1)
             (Path(folder) / "screen.json").write_text(json.dumps({"screens": [screen]}))
@@ -224,6 +280,9 @@ def main():
             try:
                 if sys.argv[2] == "drag":
                     check_fractional_handoff(app)
+                    check_scrolling_toolbar(app)
+                elif sys.argv[2] == "long":
+                    check_scrolling_toolbar(app)
                 else:
                     check_first_expansion(app, sys.argv[2])
             finally:
