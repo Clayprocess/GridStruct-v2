@@ -114,12 +114,12 @@ class ShortPage(ScrollPage):
         w, h = math.ceil(self.pixel_width / self.dpr), math.ceil(self.pixel_height / self.dpr)
         self.region_local = QRect(12, 12, w, h)
         self.resize(w + 60, h + 24)
-        self.limit = 1440
+        self.limit = 1500
         self.slider = QScrollBar(Qt.Vertical, self)
         self.slider.setGeometry(w + 24, 12, 22, h)
         self.slider.setRange(0, self.limit)
         self.slider.sliderMoved.connect(self.set_offset)
-        self.source = np.random.default_rng(104).integers(4, 251, (2100, 1242, 3), dtype=np.uint8)
+        self.source = np.random.default_rng(104).integers(4, 251, (2200, 1242, 3), dtype=np.uint8)
         self.reset("plain")
 
     def reset(self, case, top=0, bottom=0):
@@ -140,6 +140,16 @@ class ShortPage(ScrollPage):
             p[654:793] = p[341:480]
             if case == "pair-a":
                 p[330:804] = p[492:966].copy()
+        elif case == "known-a":
+            p[458:682] = p[682:906]
+        elif case == "known-b":
+            p[514:682] = p[290:458]
+        elif case in ("four-a", "four-b", "six-copy"):
+            p[280:692] = np.tile(p[280:474], (3, 1, 1))[:412]
+            if case == "four-a":
+                p[498:900] = p[692:1094]
+            elif case == "six-copy":
+                p[560:1037] = p[366:843].copy()
         elif case == "falseback":
             p[2080:2088] = p[720:728]
         elif case in ("competitor", "rivalnoise"):
@@ -425,7 +435,7 @@ def main():
         assert len(delivered) == (0 if cancel else 1)
         assert not delivered or equal_pixels(delivered[0].toImage(), expected)
         assert not hook.isRunning() and hook._hook is None and not flow._masks
-        assert not flow._bands and flow._reference is flow._witness is flow._candidate is flow._attempted_frame is None
+        assert flow._ambiguity is None and not flow._bands and flow._reference is flow._witness is flow._candidate is flow._attempted_frame is None
         assert not any(t.isActive() for t in (flow._sample_timer, flow._auto_timer, flow._ack_timer))
         assert len(page.wheels) == count
         measurements["cases"].append({"name": page.case, "horizontal": page.horizontal,
@@ -526,7 +536,24 @@ def main():
 
         gap = (324, 0, 216, True)
         small = [(y, y, y + 216, False) for y in range(81, 487, 81)]
+        def confirmed(*positions):
+            return [(y, y, y + 216, False) for y in positions]
+
+        def waiting(*positions, start=0):
+            return [(y, start, start + 216, True) for y in positions]
+
         cases = [
+            ("known-a", 190, 190, confirmed(60, 0, 100, 101)),
+            ("known-b", 190, 190, confirmed(60, 0) + waiting(325)),
+            ("known-b", 190, 190, confirmed(60, 0) + waiting(324, 325) + confirmed(81, 162, 243, 324, 325)),
+            ("four-a", 150, 150, waiting(130, 150, 151) + confirmed(72, 144, 151)),
+            ("four-b", 150, 150, waiting(324, 344, 345) + confirmed(72, 144, 216, 288, 345)),
+            ("four-b", 150, 150, confirmed(72) + waiting(144, 216, 288, 345, start=72)),
+            ("six-copy", 150, 150, confirmed(72) + waiting(144, 410, 482, 539, start=72)),
+            ("four-b", 0, 0, confirmed(72, 144, 216, 270, 315, 345)),
+            ("six-copy", 0, 0, confirmed(72, 144, 216, 270, 315, 410, 482, 539)),
+            ("history-bars", 60, 90, confirmed(*range(100, 701, 100)) + waiting(1500, start=700)
+             + [(y, y, 916, False) for y in range(300, 701, 100)] + confirmed(800)),
             ("alias200", 100, 100, [gap, (162, 162, 378, False), (324, 324, 540, False)]),
             ("fixed-pattern", 60, 60, [(173, 173, 389, False)]),
             ("plain", 0, 216, [(216, 216, 432, False)]),
@@ -649,6 +676,45 @@ def main():
             confirm(0, 216, False)
             assert len(page.wheels) == 1 and len(flow._receipts) == len(injections) == 1 + int(multiplier < 0)
             finish_short()
+
+            for case, first, later, start_at in (
+                ("four-a", 130, (150, 151), 0), ("four-b", 324, (344, 345), 0),
+                ("four-b", 144, (216, 288, 345), 72), ("six-copy", 144, (410, 482, 539), 72),
+                ("known-b", 324, (325,), 0), ("repeat-step", 200, (), 0),
+            ):
+                injections.clear()
+                attempts.clear()
+                states = []
+                margin = {"known-b": 190, "repeat-step": 168}.get(case, 150)
+                page.reset(case, margin, margin)
+                settled()
+                flow, delivered = start(page, short=True)
+                if case == "known-b":
+                    send(page, 60, multiplier, flow)
+                    confirm(60, 276, False)
+                    send(page, 0, -multiplier, flow)
+                    confirm(0, 216, False)
+                elif start_at:
+                    send(page, start_at, multiplier, flow)
+                    confirm(start_at, 216 + start_at, False)
+                wait(lambda: not flow._sample_timer.isActive(), "切自动前手动采样未完成")
+                page.next_offset = first
+                flow._bar.mode.click()
+                confirm(start_at, 216 + start_at, True)
+                for y in later:
+                    page.set_offset(y)
+                    confirm(start_at, 216 + start_at, True)
+                QTest.qWait(1350)
+                count = 1 + int(multiplier < 0)
+                assert len(injections) == len(attempts) == len(flow._receipts) == count
+                assert all((y, v) == (start_at, start_at) for y, v, _ in injections)
+                if case == "repeat-step":
+                    page.next_offset = 272
+                    page.set_offset(72)
+                    confirm(72, 288, False)
+                    confirm(72, 288, True)
+                    assert len(injections) == count + 1 and injections[-1][:2] == (72, 72)
+                finish_short()
 
             for destination in (333, 216, None):
                 injections.clear()
