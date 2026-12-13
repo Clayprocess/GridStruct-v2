@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import sys
@@ -277,6 +278,54 @@ def check_caption(app):
         dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         assert app.property("theme_mode") == "light"
+
+
+def check_caption_hit():
+    if not hasattr(Qt, "ExpandedClientAreaHint"):
+        return
+    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
+    with patch.object(QApplication, "platformName", return_value="windows"), \
+            patch("settings.dialog.sys", win11), patch("settings.dialog._read_autostart", return_value=None):
+        dialog = SettingsDialog()
+    dialog.resize(920, 660)
+    dialog.show()
+    QTest.qWait(30)
+    drag = bounds(dialog, dialog._item("dragArea"))
+    assert drag.bottom() <= bounds(dialog, dialog._item("search")).top()
+    msg = wintypes.MSG(hWnd=2**33 + 7, message=0x84)
+
+    def to_client(hwnd, pos):
+        assert hwnd.value == msg.hWnd
+        pos._obj.x += 2600
+        pos._obj.y += 900
+        return 1
+
+    def hit(x, y):
+        msg.lParam = ((y - 900) & 0xffff) << 16 | ((x - 2600) & 0xffff)
+        return dialog.nativeEvent(b"windows_generic_MSG", ctypes.addressof(msg))
+
+    with patch("settings.dialog.BaseDialog.nativeEvent", return_value=(False, 0)), \
+            patch.object(ctypes, "windll", create=True) as dll, \
+            patch.object(dialog, "devicePixelRatioF") as ratio, patch.object(dialog, "isMaximized") as maximized:
+        user = dll.user32
+        user.ScreenToClient.side_effect = to_client
+        for scale in (1, 1.25, 1.5, 1.75, 2, 2.25, 2.5):
+            ratio.return_value = scale
+            user.GetDpiForWindow.return_value = round(96 * scale)
+            user.GetSystemMetricsForDpi.side_effect = lambda key, dpi: round({32: 6, 33: 4, 92: 2}[key] * dpi / 96)
+            right, bottom = round(drag.width() * scale), round(drag.height() * scale)
+            maximized.return_value = False
+            assert hit(right - 1, bottom - 1) == (True, 2)
+            for x, y in ((right, 20), (right + 40, 20), (50, bottom), (50, bottom + 10),
+                         (0, 20), (40, 0), (round(6 * scale), 30), (40, round(4 * scale))):
+                assert hit(x, y) == (False, 0), (scale, x, y)
+            maximized.return_value = True
+            assert hit(0, 0) == (True, 2)
+            assert hit(-1, 10) == hit(10, -1) == hit(right, 10) == (False, 0)
+        for msg.message in (0x20a, 0xa3):  # 滚轮与非客户区双击仍由系统处理。
+            assert hit(50, 20) == (False, 0)
+    dialog.reject()
+    dialog.deleteLater()
 
 
 def check_surfaces(app):
@@ -633,6 +682,7 @@ def main():
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
         check_caption(app)
+        check_caption_hit()
         check_short_navigation()
         check_navigation_hover(app)
         check_surfaces(app)

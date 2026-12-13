@@ -1,6 +1,7 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
 import ctypes
+from ctypes import wintypes
 from functools import partial
 import logging
 import re
@@ -162,8 +163,8 @@ class SettingsDialog(BaseDialog):
         self._original_language = self._s.value("language", "system")
         windows = sys.platform == "win32"
         self._win11 = QApplication.platformName() == "windows" and sys.getwindowsversion().build >= 22000
-        expanded = self._win11 and hasattr(Qt, "ExpandedClientAreaHint")
-        if expanded:
+        self._expanded = self._win11 and hasattr(Qt, "ExpandedClientAreaHint")
+        if self._expanded:
             # 保留原生三键与贴边布局，去掉系统标题，避免与页名叠绘。
             flags = (self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
                      | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint)
@@ -175,11 +176,10 @@ class SettingsDialog(BaseDialog):
         layout.addWidget(self._view)
         self._fade.setDuration(self._view.rootContext().contextProperty("g")["duration"])
         self._root = self._view.rootObject()
-        self._root.setProperty("expanded", expanded)
+        self._root.setProperty("expanded", self._expanded)
         self._root.setProperty("windows", windows)
         self._root.setProperty("tray", apply_hotkeys is not None)
         self._root.setProperty("version", _VERSION)
-        self._root.moveWindow.connect(self._move_window)
         self._root.save.connect(self._save)
         self._root.cancel.connect(self.reject)
         self._root.pageChanged.connect(self._interrupt_modal)
@@ -324,9 +324,31 @@ class SettingsDialog(BaseDialog):
         item.setChecked(self._s.value(key, default, type=bool))
         return item
 
-    @Slot()
-    def _move_window(self):
-        self.windowHandle().startSystemMove()
+    def nativeEvent(self, kind, message):
+        if self._expanded:
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == 0x84 and self._caption_hit(msg):  # WM_NCHITTEST
+                return True, 2  # HTCAPTION，由系统处理拖动、贴边和双击最大化。
+        return super().nativeEvent(kind, message)
+
+    def _caption_hit(self, msg):
+        user = ctypes.windll.user32
+        hwnd = wintypes.HWND(msg.hWnd)
+        # lParam 是有符号屏幕物理坐标，QML 标题区则以窗口逻辑像素计。
+        pt = wintypes.POINT(ctypes.c_short(msg.lParam).value, ctypes.c_short(msg.lParam >> 16).value)
+        if not user.ScreenToClient(hwnd, ctypes.byref(pt)):
+            return False
+        scale = self.devicePixelRatioF()
+        if not (0 <= pt.x < (self.width() - T.GEMINI_METRICS["captionButtons"]) * scale
+                and 0 <= pt.y < T.GEMINI_METRICS["caption"] * scale):
+            return False
+        if self.isMaximized():
+            return True
+        # 缩放边缘含不可见补齐区，不能把左上角的调整大小手势变成拖窗。
+        dpi = user.GetDpiForWindow(hwnd)
+        padding = user.GetSystemMetricsForDpi(92, dpi)  # SM_CXPADDEDBORDER
+        return (pt.x >= user.GetSystemMetricsForDpi(32, dpi) + padding
+                and pt.y >= user.GetSystemMetricsForDpi(33, dpi) + padding)
 
     @Slot()
     def _scroll_to_focus(self):

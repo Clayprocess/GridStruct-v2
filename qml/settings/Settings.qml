@@ -28,7 +28,6 @@ Rectangle {
     readonly property int pageMargin: compact ? g.medium : g.margin
     signal save()
     signal cancel()
-    signal moveWindow()
 
     function navigate(index) {
         search.clear()
@@ -631,6 +630,5 @@ Rectangle {
         objectName: "dragArea"
         width: root.width - g.captionButtons
         height: root.topInset
-        onPressed: root.moveWindow()
     }
 }
