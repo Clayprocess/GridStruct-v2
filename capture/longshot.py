@@ -12,12 +12,12 @@ import sys
 from time import monotonic
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QApplication,
-    QComboBox, QProgressBar,
+    QBoxLayout, QSizePolicy, QStyle, QStyleOptionButton,
 )
-from PySide6.QtGui import QPixmap, QTransform, QPainter, QColor, QPen, QCursor, QRegion
-from PySide6.QtCore import Qt, QEvent, QRect, QPoint, QPointF, QSize, Signal, QObject, QTimer
+from PySide6.QtGui import QIcon, QPixmap, QTransform, QPainter, QColor, QPen, QCursor, QRegion
+from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPoint, QPointF, QSize, Signal, QObject, QTimer
 from styles import tokens as T
-from ui import floating_window_type, show_message
+from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
 from .longshot_matching import find_overlap, find_shift, find_viewport_end as _find_viewport_end
 
@@ -57,8 +57,42 @@ class _LongShotMask(QWidget):
             painter.drawRect(self._region.adjusted(1, 1, -1, -1))
 
 
+class _Pill(QPushButton):
+    """保留原生按钮交互，图文间距不随平台样式变化。"""
+
+    def __init__(self, parent, text, primary=False):
+        super().__init__(text, parent)
+        self.setProperty("class", "primary" if primary else "secondary")
+        self.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+        self.setCursor(Qt.PointingHandCursor)
+        self.ensurePolished()
+        m = T.GEMINI_METRICS
+        width = self.fontMetrics().horizontalAdvance(text) + m["iconSize"] + m["iconGap"] + 2 * m["buttonPadding"]
+        self.setFixedSize(width if text else m["control"], m["control"])
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.icon, option.text = QIcon(), ""
+        with QPainter(self) as painter:
+            self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+            m = T.GEMINI_METRICS
+            size = m["iconSize"]
+            inset = (self.height() - size) // 2
+            icon = QRect(m["buttonPadding"] if self.text() else inset, inset, size, size)
+            if not self.text() and not self.isChecked():
+                # 同一枚方向箭头在纵向时朝下。
+                painter.translate(self.width(), 0)
+                painter.rotate(90)
+            self.icon().paint(painter, icon, Qt.AlignCenter, QIcon.Normal if self.isEnabled() else QIcon.Disabled)
+            if self.text():
+                label = self.rect().adjusted(icon.right() + 1 + m["iconGap"], 0, -m["buttonPadding"], 0)
+                painter.setPen(option.palette.buttonText().color())
+                painter.drawText(label, Qt.AlignCenter, self.text())
+
+
 class LongShotBar(QWidget):
-    """顶部浮动控制条。"""
+    """选区旁的拼接预览和控制卡。"""
     finished = Signal()
     cancelled = Signal()
     toggled = Signal()
@@ -67,48 +101,94 @@ class LongShotBar(QWidget):
         super().__init__(
             None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("长截图")
+        self.setObjectName("LongShotBar")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
-        layout.setSpacing(T.SPACE_2)
-        controls = QHBoxLayout()
-        self.mode = QComboBox()
-        self.mode.addItem("手动滚动", "manual")
-        self.mode.addItem("自动滚动", "auto")
-        self.direction = QComboBox()
-        self.direction.addItem("纵向", "vertical")
-        self.direction.addItem("横向", "horizontal")
-        controls.addWidget(self.mode)
-        controls.addWidget(self.direction)
-        layout.addLayout(controls)
-        self._status = QLabel("选择滚动方式与方向后点击「开始」，绿框内为当前截取范围。")
-        self._status.setWordWrap(True)
-        layout.addWidget(self._status)
+        margin = T.SPACE_4 + T.SPACE_1
+        layout.setContentsMargins(margin, margin - T.SHADOW_OFFSET, margin, margin + T.SHADOW_OFFSET)
+        layout.setSpacing(T.SPACE_3)
         self._preview = QLabel()
+        self._preview.setObjectName("LongShotPreview")
         self._preview.setAlignment(Qt.AlignCenter)
-        self._preview.setFixedSize(320, 180)
-        layout.addWidget(self._preview, alignment=Qt.AlignCenter)
-        self._actions = QHBoxLayout()
-        self._actions.addStretch()
-        no = QPushButton("取消")
-        no.setToolTip("取消 (Esc)")
-        no.setProperty("class", "outline")
-        no.clicked.connect(self.cancelled.emit)
-        self._actions.addWidget(no)
-        self._toggle = QPushButton()
+        self._preview.setFixedHeight(T.LONGSHOT_PREVIEW_HEIGHT)
+        self._preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        layout.addWidget(self._preview)
+        status = QHBoxLayout()
+        self._status = QLabel("向下滚动开始拼接")
+        self._size = QLabel()
+        self._size.setObjectName("LongShotSize")
+        self._size.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        status.addWidget(self._status, 1)
+        status.addWidget(self._size)
+        layout.addLayout(status)
+
+        self.direction = _Pill(self, "")
+        self.direction.setCheckable(True)
+        self.direction.toggled.connect(self._update_direction)
+        self.mode = _Pill(self, "自动滚动")
+        self.mode.setCheckable(True)
+        self.mode.toggled.connect(self._update_mode)
+        self._toggle = _Pill(self, "暂停")
         self._toggle.clicked.connect(self.toggled.emit)
-        self._finish_button = QPushButton("完成截图")
-        self._finish_button.setToolTip("完成截图 (Enter)")
+        self._cancel = _Pill(self, "取消")
+        self._cancel.setToolTip("取消 (Esc)")
+        self._cancel.clicked.connect(self.cancelled.emit)
+        self._finish_button = _Pill(self, "完成", primary=True)
+        self._finish_button.setToolTip("完成 (Enter)")
         self._finish_button.clicked.connect(self.finished.emit)
-        self._actions.addWidget(self._finish_button)
+        self._finish_button.setEnabled(False)
+        self._actions = QHBoxLayout()
+        self._actions.setSpacing(T.SPACE_2)
+        for group in ((self.direction, self.mode, self._toggle), (self._cancel, self._finish_button)):
+            row = QHBoxLayout()
+            row.setSpacing(T.SPACE_2)
+            for button in group:
+                row.addWidget(button)
+            self._actions.addLayout(row)
         layout.addLayout(self._actions)
-        self.set_running(False, started=False)
-        self._progress = QProgressBar()
-        self._progress.setRange(0, 0)
-        self._progress.hide()
-        layout.addWidget(self._progress)
-        self.setFixedWidth(410)
+        self._wide_width = self._actions.sizeHint().width() + 2 * margin
+        self._compact_width = self._actions.itemAt(0).sizeHint().width() + 2 * margin
+        self.setFixedWidth(self._wide_width)
+        self._update_direction(False)
+        self._toggle.setToolTip("暂停 (Space)")
+        self._toggle_icon = "stop"
+        subscribe_theme(self._refresh_icons)
         QApplication.instance().installEventFilter(self)
+
+    def _refresh_icons(self, mode):
+        self._theme = mode
+        self._ink = T.GEMINI[mode]["text"]
+        self.direction.setIcon(tinted_icon("arrow-right", self._ink))
+        self._update_mode(self.mode.isChecked())
+        self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
+        self._cancel.setIcon(tinted_icon("x", self._ink))
+        self._finish_button.setIcon(tinted_icon("check", T.GEMINI_METRICS["white"]))
+        self.update()
+
+    def _update_mode(self, automatic):
+        self.mode.setText("手动滚动" if automatic else "自动滚动")
+        self.mode.setToolTip("切换为手动滚动" if automatic else "开启自动滚动")
+        self.mode.setIcon(tinted_icon("mouse" if automatic else "longshot", self._ink))
+
+    def _update_direction(self, horizontal):
+        self.direction.setAccessibleName("横向" if horizontal else "纵向")
+        self.direction.setToolTip("横向，点击切换为纵向" if horizontal else "纵向，点击切换为横向")
+
+    def paintEvent(self, event):
+        rect = QRectF(self.rect()).adjusted(T.SPACE_1, T.SPACE_1, -T.SPACE_1, -T.SPACE_1)
+        radius = T.OVERLAY_RADIUS
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            layers = T.FLOAT_PANEL_SHADOW_ALPHAS[self._theme]
+            for i, alpha in enumerate(layers):
+                spread = len(layers) - i
+                painter.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
+                painter.drawRoundedRect(rect.adjusted(-spread, -spread, spread, spread),
+                                        radius + spread, radius + spread)
+            painter.setBrush(QColor(T.GEMINI[self._theme]["canvas"]))
+            painter.drawRoundedRect(rect.translated(0, -T.SHADOW_OFFSET), radius, radius)
 
     def eventFilter(self, watched, event):
         if (event.type() != QEvent.KeyPress or not isinstance(watched, QWidget)
@@ -129,9 +209,27 @@ class LongShotBar(QWidget):
     def place_near(self, region, available):
         """优先放在采集区外；空间不足时选遮挡面积最小的位置。"""
         gap = T.SPACE_3
-        self.setFixedWidth(min(410, available.width()))
-        self._preview.setFixedSize(QSize(320, 180).scaled(self.width() - 2 * gap, 180, Qt.KeepAspectRatio))
-        self.adjustSize()
+        side = max(region.left() - available.left(), available.right() - region.right()) - gap
+        vertical = max(region.top() - available.top(), available.bottom() - region.bottom()) - gap
+        width = min(self._wide_width, available.width())
+        # 两侧只剩窄缝时，分行可避免遮住正文和滚轮目标。
+        if self._compact_width <= side < width and vertical < self.height():
+            width = side
+        narrow = width < self._wide_width
+        self._actions.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+        self._size.setVisible(not narrow)
+        layout = self.layout()
+        tight = width < self._compact_width
+        self._actions.itemAt(0).setSpacing(T.SPACE_1 if tight else T.SPACE_2)
+        margin = (T.OVERLAY_PAD if tight else T.SPACE_4) + T.SPACE_1
+        margins = layout.contentsMargins()
+        layout.setContentsMargins(margin, margins.top(), margin, margins.bottom())
+        # 换行后 Qt 会延迟更新最小高度。先排好按钮和状态行，只让预览让出不足的高度。
+        layout.activate()
+        controls = layout.sizeHint().height() - self._preview.height()
+        self._preview.setFixedHeight(min(T.LONGSHOT_PREVIEW_HEIGHT, max(0, available.height() - controls)))
+        self.setFixedSize(width, controls + self._preview.height())
+        layout.activate()
         w, h = self.width(), self.height()
         candidates = (
             QPoint(region.right() + gap, region.center().y() - h // 2),
@@ -153,41 +251,46 @@ class LongShotBar(QWidget):
 
     def set_status(self, text: str):
         self._status.setText(text)
-        self.adjustSize()
 
     def set_running(self, running, started=True):
-        self._toggle.setText("暂停" if running else ("继续" if started else "开始"))
-        self._toggle.setToolTip(f"{self._toggle.text()} (Space)")
-        # 开始后把暂停/继续移到左侧，右端留给取消和使用结果。
-        self._actions.insertWidget(0 if started else 2, self._toggle)
-        self._finish_button.setVisible(started)
+        text = "暂停" if running else ("继续" if started else "开始")
+        self._toggle.setText(text)
+        self._toggle.setToolTip(f"{text} (Space)")
+        self._toggle_icon = "stop" if running else "arrow-right"
+        self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
         self._finish_button.setEnabled(started)
-        for button, primary in ((self._toggle, not started), (self._finish_button, started)):
-            button.setProperty("class", "primary" if primary else "outline")
-            button.style().unpolish(button)
-            button.style().polish(button)
-        self.mode.setEnabled(not running)
-        self.direction.setEnabled(not started)
+
+    def lock_capture(self):
+        for button in (self._toggle, self.mode, self.direction):
+            button.setEnabled(False)
 
     def set_finalizing(self):
         self.set_status("正在生成长截图…")
-        self._progress.show()
         self.setEnabled(False)
 
     def set_preview(self, pixmap, viewport, horizontal=False, viewport_start=None):
-        # 预览只用于定位视口；快速缩放避免长图持续占用 GUI 线程，导出仍保留原像素。
-        preview = pixmap.scaled(self._preview.size(), Qt.KeepAspectRatio, Qt.FastTransformation)
-        preview.setDevicePixelRatio(1)
+        self._size.setText(f"{pixmap.width()} × {pixmap.height()} px")
+        self.layout().activate()
+        length = pixmap.width() if horizontal else pixmap.height()
+        span = min(length, viewport.width() if horizontal else viewport.height())
+        start = length - span if viewport_start is None else viewport_start
+        # 先快速缩至目标的两倍，限制平滑采样的开销，避免每次遍历整张长图。
+        dpr = self._preview.devicePixelRatioF()
+        target = self._preview.size() * dpr
+        if pixmap.width() > 2 * target.width() or pixmap.height() > 2 * target.height():
+            pixmap = pixmap.scaled(target * 2, Qt.KeepAspectRatio, Qt.FastTransformation)
+        preview = pixmap.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        preview.setDevicePixelRatio(dpr)
         with QPainter(preview) as painter:
-            painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 2))
+            painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 1))
+            rect = QRectF(QPointF(), preview.deviceIndependentSize())
             if horizontal:
-                span = viewport.width() / pixmap.width() * preview.width()
-                start = (pixmap.width() - viewport.width()) if viewport_start is None else viewport_start
-                painter.drawRect(QRect(round(start / pixmap.width() * preview.width()), 1, max(1, round(span) - 2), preview.height() - 2))
+                rect.setLeft(start * rect.width() / length)
+                rect.setWidth(span * preview.width() / (length * dpr))
             else:
-                span = viewport.height() / pixmap.height() * preview.height()
-                start = (pixmap.height() - viewport.height()) if viewport_start is None else viewport_start
-                painter.drawRect(QRect(1, round(start / pixmap.height() * preview.height()), preview.width() - 2, max(1, round(span) - 2)))
+                rect.setTop(start * rect.height() / length)
+                rect.setHeight(span * preview.height() / (length * dpr))
+            painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
         self._preview.setPixmap(preview)
 
     def closeEvent(self, event):
@@ -340,7 +443,6 @@ class LongShotFlow(QObject):
         self._auto_corrected = False
         self._preparing_base = False
         self._has_increment = False
-        self._long_warning_shown = False
         self._sample_timer = QTimer(self)
         self._sample_timer.setInterval(50)
         self._sample_timer.timeout.connect(self._sample_frame)
@@ -389,7 +491,6 @@ class LongShotFlow(QObject):
         self._started = False
         self._running = False
         self._recovering = False
-        self._long_warning_shown = False
         self._scroll_target = 0
         self._auto_multiplier = 1
         self._auto_pending = False
@@ -411,11 +512,13 @@ class LongShotFlow(QObject):
         # 首帧沿用框选前快照，避免桌面合成器尚未移除覆盖层。
         self._last_frame = capture.crop(self._region, self.region_pixels)
         self._shot = None
-        self._stitcher.feed(self._last_frame)
         self._bar = LongShotBar()
+        self._bar.direction.setEnabled(False)
         self._bar.finished.connect(self._finish)
         self._bar.cancelled.connect(self._cleanup)
         self._bar.toggled.connect(self._toggle_capture)
+        self._bar.mode.clicked.connect(self._switch_mode)
+        self._bar.direction.clicked.connect(self._switch_direction)
         self._masks = [_LongShotMask(screen, self._region) for screen in self._manager.screens]
         for mask in self._masks:
             mask.show()
@@ -427,7 +530,6 @@ class LongShotFlow(QObject):
             self._cleanup()
             return
         self._position_bar()
-        self._bar.set_preview(self._last_frame, self._last_frame)
         from .wheelhook import WheelHook
         self._hook = WheelHook()
         if not self._hook.start():
@@ -437,21 +539,54 @@ class LongShotFlow(QObject):
         self._hook.wheel.connect(self._on_wheel, Qt.QueuedConnection)
         self._hook.horizontalWheel.connect(self._on_horizontal_wheel, Qt.QueuedConnection)
         self._hook.injectedWheel.connect(self._on_injected_wheel, Qt.QueuedConnection)
+        # 交回事件循环，让框选窗口完成关闭后再开放首帧交付。
+        QTimer.singleShot(0, self._bar, lambda bar=self._bar: self._start_manual(bar))
         self.controlsShown.emit()
 
+    def _start_manual(self, bar):
+        if self._bar is bar and not self._started:
+            self._resume()
+
+    def _seed(self, horizontal):
+        self._horizontal = horizontal
+        self._accum = 0
+        self._reverse = False
+        self._stitcher = ImageStitcher(horizontal)
+        self._stitcher.feed(self._last_frame)
+        self._bar.set_preview(self._stitcher.result, self._last_frame, horizontal)
+        self._started = True
+
+    def _switch_direction(self, horizontal):
+        self._seed(horizontal)
+        if self._stitcher.height >= MAX_STITCH_LENGTH:
+            self._stop_at_limit()
+        elif self._running:
+            self._show_manual_hint()
+
+    def _show_manual_hint(self):
+        action = "继续拼接" if self._has_increment else "开始拼接"
+        direction = "向右" if self._horizontal else "向下"
+        self._bar.set_status(f"{direction}滚动{action}")
+
+    def _switch_mode(self, automatic):
+        if self._running and not automatic:
+            self._pause("已暂停")
+        self._resume()
+
     def _toggle_capture(self):
+        if self._running:
+            self._pause("已暂停")
+        else:
+            self._resume()
+
+    def _resume(self):
         if self._layout_changed or (self._started and self._stitcher.height >= MAX_STITCH_LENGTH):
             return
-        if self._running:
-            self._pause("已暂停，可点击「继续」或「完成截图」。")
-            return
         if not self._started:
-            self._horizontal = self._bar.direction.currentData() == "horizontal"
-            self._stitcher = ImageStitcher(self._horizontal)
-            self._stitcher.feed(self._last_frame)
-            self._started = True
+            self._seed(self._bar.direction.isChecked())
         self._running = True
         self._bar.set_running(True)
+        self._bar.direction.setEnabled(not (self._bar.mode.isChecked() or self._has_increment or self._recovering))
         if self._stitcher.height >= MAX_STITCH_LENGTH:
             self._stop_at_limit()
             return
@@ -459,61 +594,62 @@ class LongShotFlow(QObject):
             self._candidate = None
             self._attempted_frame = None
             self._sample_deadline = monotonic() + 1.0
-            self._bar.set_status("已保留当前内容。请往回慢滚对齐，或点击「完成截图」。")
+            self._bar.set_status("已保留当前内容，往回慢滚即可对齐")
             self._sample_timer.start()
             return
-        if self._bar.mode.currentData() == "auto":
-            # 只把鼠标移入选区一次；用户移出选区即暂停，避免滚动其他窗口。
-            candidates = [self._screen_region.center(), self._screen_region.bottomLeft() + QPointF(12, -12).toPoint(),
-                          self._screen_region.topLeft() + QPointF(12, 12).toPoint()]
-            target = next((point for point in candidates if self._screen_region.contains(point)
-                           and not self._bar.geometry().contains(point)), None)
-            if target is None:
-                self._pause("控制条覆盖了选区，请重新选择更大的滚动区域。")
-                return
-            QCursor.setPos(target)
-            for mask in self._masks:
-                mask.hide()
-            try:
-                self._scroll_target = _focus_scroll_target(self._mask_hwnd(), self._scroll_target)
-            except OSError:
-                logging.exception("无法激活滚动窗口")
-                self._pause("无法激活滚动窗口；可改用「手动滚动」。")
-                show_message(self._bar, "自动滚动失败", "请返回原窗口重试，或改用「手动滚动」。")
-                return
-            finally:
-                for mask in self._masks:
-                    mask.show()
-                self._bar.raise_()
-            if not self._has_increment:
-                # 激活目标会改变窗口阴影；首次滚动前重取稳定基准，不能替换已有增量。
-                self._preparing_base = True
-                self._candidate = None
-                self._samples = 0
-                self._sample_deadline = monotonic() + 1.0
-                self._bar.set_status("正在准备截取…")
-                self._sample_timer.start()
-            else:
-                self._bar.set_status("正在自动滚动截取，移开鼠标或点击「暂停」即可停止。")
-                self._auto_timer.start()
+        if self._bar.mode.isChecked():
+            self._start_auto()
         else:
-            direction = "向右滚动页面" if self._horizontal else "向下滚动页面"
-            self._bar.set_status(f"截取中：{direction}即可拼接，往回滚动可撤销末尾部分。")
+            self._show_manual_hint()
+
+    def _start_auto(self):
+        # 只把鼠标移入选区一次；用户移出选区即暂停，避免滚动其他窗口。
+        candidates = [self._screen_region.center(), self._screen_region.bottomLeft() + QPointF(12, -12).toPoint(),
+                      self._screen_region.topLeft() + QPointF(12, 12).toPoint()]
+        target = next((point for point in candidates if self._screen_region.contains(point)
+                       and not self._bar.geometry().contains(point)), None)
+        if target is None:
+            self._pause("请重新选择更大的区域")
+            return
+        QCursor.setPos(target)
+        for mask in self._masks:
+            mask.hide()
+        try:
+            self._scroll_target = _focus_scroll_target(self._mask_hwnd(), self._scroll_target)
+        except OSError:
+            logging.exception("无法激活滚动窗口")
+            self._pause("无法激活窗口，请手动滚动")
+            return
+        finally:
+            for mask in self._masks:
+                mask.show()
+            self._bar.raise_()
+        if not self._has_increment and not self._sample_timer.isActive():
+            # 激活窗口后等画面稳定，再和框选首帧比较。暂停会停止采样，不能据此判定页面未滚动。
+            self._preparing_base = True
+            self._candidate = None
+            self._samples = 0
+            self._sample_deadline = monotonic() + 1.0
+            self._bar.set_status("正在准备截取…")
+            self._sample_timer.start()
+        else:
+            self._bar.set_status("正在自动滚动")
+            self._auto_timer.start()
 
     def _pause(self, message):
         self._running = False
         self._auto_pending = False
         self._auto_corrected = False
+        self._accum = 0
         self._hook.cancel_scroll()
         self._ack_timer.stop()
         self._preparing_base = False
         self._sample_timer.stop()
         self._auto_timer.stop()
-        self._bar.set_running(False, self._started)
+        self._bar.set_running(False)
         if not message.startswith("已暂停"):
             message = f"已暂停：{message}"
         self._bar.set_status(message)
-        self._position_bar()
 
     def _position_bar(self):
         screen = self._manager.screen_at(self._screen_region.center()) or self._app.primaryScreen()
@@ -530,7 +666,7 @@ class LongShotFlow(QObject):
         self._auto_timer.stop()
         # 滚动条拖动不会触发滚轮钩子；恢复期间仍采样，回到历史位置即可自动定位。
         self._sample_timer.start()
-        self._bar.set_status("已保留当前内容。请往回慢滚对齐，或点击「完成截图」。")
+        self._bar.set_status("已保留当前内容，往回慢滚即可对齐")
 
     def _recover_frame(self, frame):
         if not self._stitcher.relocate(frame):
@@ -541,16 +677,16 @@ class LongShotFlow(QObject):
         self._sample_timer.stop()
         self._bar.set_preview(self._stitcher.result, frame, self._horizontal,
                               self._stitcher.viewport_start)
-        self._bar.set_status("已重新对齐，继续滚动即可拼接新内容。")
-        if self._bar.mode.currentData() == "auto":
+        self._bar.set_status("已对齐，可继续滚动")
+        if self._bar.mode.isChecked():
             point = self._manager.cursor_position()
             if not self._screen_region.contains(point) or self._bar.geometry().contains(point):
-                self._pause("已重新对齐，鼠标已离开截取区域，点击继续后恢复自动滚动。")
+                self._pause("已对齐，鼠标已移出选区")
                 return True
             try:
                 _check_scroll_target(self._scroll_target, self._mask_hwnd())
             except OSError:
-                self._pause("已重新对齐，目标窗口已变化，返回原窗口后点击继续。")
+                self._pause("窗口已变化，请返回原窗口")
                 return True
             self._auto_timer.start()
         return True
@@ -563,9 +699,11 @@ class LongShotFlow(QObject):
         if self._bar is None or self._hook is None:
             return
         # 已拼接帧依赖原来的物理尺寸；布局变化后只能交付旧结果或重新框选。
+        if not self._started:
+            self._seed(self._bar.direction.isChecked())
         self._layout_changed = True
-        self._pause("屏幕缩放或显示器设置已变更，当前长截图已保留；请点击「完成截图」，或取消后重新截取。")
-        self._bar._toggle.setEnabled(False)
+        self._pause("屏幕已变，请完成或重截")
+        self._bar.lock_capture()
         for mask in self._masks:
             mask.close()
         self._masks = []
@@ -591,16 +729,17 @@ class LongShotFlow(QObject):
         if _IS_WIN and QApplication.platformName() == "windows":
             try:
                 if self._scroll_target:
-                    controls = int(self._bar.winId()) if self._bar.mode.currentData() == "manual" else 0
+                    controls = int(self._bar.winId()) if not self._bar.mode.isChecked() else 0
                     _check_scroll_target(self._scroll_target, self._mask_hwnd(), controls)
                 else:
                     _, self._scroll_target = _scroll_window(self._mask_hwnd())
             except OSError:
-                self._pause("滚动目标窗口已变化；当前结果已保留，请返回原窗口后继续。")
+                self._pause("窗口已变化，请返回原窗口")
                 return
         self._accum += delta
         if abs(self._accum) < 120:
             return
+        self._bar.direction.setEnabled(False)
         self._reverse = self._accum > 0
         self._accum = 0
         self._samples = 0
@@ -619,10 +758,10 @@ class LongShotFlow(QObject):
             return
         point = self._manager.cursor_position()
         if self._bar.geometry().contains(point):
-            self._pause("已暂停，点击「继续」可返回原窗口自动滚动。")
+            self._pause("已暂停")
             return
         if not self._screen_region.contains(point):
-            self._pause("鼠标已移出截取区域，点击「继续」恢复自动滚动。")
+            self._pause("鼠标已移出选区")
             return
         try:
             _check_scroll_target(self._scroll_target, self._mask_hwnd())
@@ -632,8 +771,7 @@ class LongShotFlow(QObject):
             self._ack_timer.start()
         except OSError:
             logging.exception("自动滚动失败")
-            self._pause("自动滚动失败；可改用「手动滚动」。")
-            show_message(self._bar, "自动滚动失败", "请返回原窗口重试，或改用「手动滚动」。")
+            self._pause("滚动失败，请改为手动滚动")
             return
 
     def _on_injected_wheel(self, delta):
@@ -650,11 +788,11 @@ class LongShotFlow(QObject):
             self._auto_corrected = True
             self._auto_tick()
         else:
-            self._pause("无法确认滚动方向，请切换为「手动滚动」。")
+            self._pause("方向不明，请改为手动滚动")
 
     def _injection_timeout(self):
         if self._running and self._auto_pending:
-            self._pause("当前窗口未响应，请切换为「手动滚动」。")
+            self._pause("窗口未响应，请手动滚动")
 
     def _sample_frame(self):
         if not self._running:
@@ -664,13 +802,13 @@ class LongShotFlow(QObject):
             try:
                 _check_capture_target(self._scroll_target, controls)
             except OSError:
-                self._pause("滚动目标窗口已变化；当前结果已保留，请返回原窗口后继续。")
+                self._pause("窗口已变化，请返回原窗口")
                 return
         try:
             frame = self._grab()
         except (OSError, RuntimeError):
             logging.exception("长截图截取失败")
-            self._pause("截取失败，已保留当前内容。请重试或点击「完成截图」。")
+            self._pause("截取失败，可重试或完成")
             show_message(self._bar, "长截图截取失败", "请检查屏幕设置，或重新框选区域后重试。")
             return
         if self._layout_changed:
@@ -680,21 +818,20 @@ class LongShotFlow(QObject):
             return
         self._samples += 1
         changed = frame.toImage() != self._last_frame.toImage()
-        automatic = self._bar.mode.currentData() == "auto"
+        automatic = self._bar.mode.isChecked()
         stable = self._candidate is not None and frame.toImage() == self._candidate.toImage()
         self._candidate = frame
         if self._preparing_base:
             if stable:
-                self._last_frame = frame
-                self._stitcher = ImageStitcher(self._horizontal)
-                self._stitcher.feed(frame)
-                self._bar.set_preview(frame, frame, self._horizontal)
                 self._preparing_base = False
                 self._sample_timer.stop()
-                self._bar.set_status("正在自动滚动截取，移开鼠标或点击「暂停」即可停止。")
-                self._auto_timer.start()
+                if changed and not self._append_frame(frame):
+                    self._enter_recovery()
+                elif self._running:
+                    self._bar.set_status("正在自动滚动")
+                    self._auto_timer.start()
             elif monotonic() >= self._sample_deadline:
-                self._pause("页面还在变化，请等动画或视频停止后点击「继续」。")
+                self._pause("请等页面稳定后继续")
             return
         self._saw_change |= changed
         # 手动滚动连续采样；自动模式一格一格前进并等待相邻两帧稳定。
@@ -721,11 +858,13 @@ class LongShotFlow(QObject):
             if self._saw_change and not self._matched:
                 self._enter_recovery()
             elif automatic and not self._saw_change:
-                self._pause("页面未继续滚动，可能已到达底部或该窗口不支持自动滚动。")
+                self._pause("页面未滚动，可能已到末尾")
             elif not self._saw_change:
-                self._bar.set_status("页面未发生变化，可能已滚动到底部。")
+                self._bar.direction.setEnabled(not self._has_increment)
+                self._bar.set_status("页面未滚动，可能已到末尾")
 
     def _append_frame(self, frame):
+        before = self._stitcher.height
         if not self._stitcher.feed(frame, reverse=self._reverse):
             self._bar.set_status("正在对齐拼接位置…")
             return False
@@ -733,18 +872,21 @@ class LongShotFlow(QObject):
         self._has_increment = True
         result = self._stitcher.result
         self._bar.set_preview(result, frame, self._horizontal, self._stitcher.viewport_start)
-        self._bar.set_status(f"已拼接{'宽度' if self._horizontal else '高度'} {self._stitcher.height} px")
-        if self._stitcher.height >= MAX_STITCH_LENGTH and not self._long_warning_shown:
+        if self._bar.mode.isChecked():
+            self._bar.set_status("正在自动滚动")
+        elif self._stitcher.height == before:
+            self._bar.set_status("已对齐，可继续滚动")
+        elif self._stitcher.height < before:
+            self._bar.set_status("已裁剪，可继续滚动")
+        else:
+            self._bar.set_status("已拼接，往回滚动可裁剪")
+        if self._stitcher.height >= MAX_STITCH_LENGTH:
             self._stop_at_limit()
         return True
 
     def _stop_at_limit(self):
-        from ui import show_message
-        self._long_warning_shown = True
-        self._pause("已达到长截图上限（29000 px），请点击「完成截图」。")
-        self._bar._toggle.setEnabled(False)
-        show_message(self._bar, "已达到长截图上限",
-                     "已达到长截图长度上限（29000 px），已保留当前内容。\n点击「完成截图」即可保存或标注。")
+        self._pause(f"已达 {MAX_STITCH_LENGTH} px 上限，请完成")
+        self._bar.lock_capture()
 
     def _finish(self):
         if not self._started:

@@ -117,6 +117,26 @@ QPushButton[class="destructive"]:disabled {{
     border-color: transparent;
 }}
 
+/* ===== 长截图悬浮卡 ===== */
+QWidget#LongShotBar {{ background: transparent; }}
+QWidget#LongShotBar QLabel {{ color: {g['text']}; }}
+QWidget#LongShotBar QLabel#LongShotSize {{ color: {g['note']}; font-size: {m['noteSize']}px; }}
+QWidget#LongShotBar QLabel#LongShotPreview {{
+    background: {g['card']}; border-radius: {T.RADIUS_LG}px;
+}}
+QWidget#LongShotBar QPushButton {{
+    background: {g['pill']}; color: {g['text']}; border: none;
+    border-radius: {m['control']//2}px; padding: 0; font-size: {m['buttonSize']}px; font-weight: 500;
+}}
+QWidget#LongShotBar QPushButton:hover {{ background: {g['hover']}; }}
+QWidget#LongShotBar QPushButton:pressed {{ background: {g['selected']}; }}
+QWidget#LongShotBar QPushButton[class="primary"] {{
+    background: {g['copy']}; color: {m['white']};
+}}
+QWidget#LongShotBar QPushButton[class="primary"]:hover,
+QWidget#LongShotBar QPushButton[class="primary"]:pressed {{ background: {g['copyHover']}; }}
+QWidget#LongShotBar QPushButton:disabled {{ background: {g['card']}; color: {g['note']}; }}
+
 /* ===== 工具条按钮（标注工具条用）===== */
 QToolButton {{
     background-color: transparent;

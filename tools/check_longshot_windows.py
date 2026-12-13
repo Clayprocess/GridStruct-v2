@@ -190,8 +190,10 @@ def main():
         assert flow._hook and flow._hook.isRunning(), "真实 WheelHook 未启动"
         flow._acceptance_wheels = []
         (flow._hook.horizontalWheel if page.horizontal else flow._hook.wheel).connect(flow._acceptance_wheels.append)
-        flow._bar.direction.setCurrentIndex(1 if page.horizontal else 0)
-        flow._bar.mode.setCurrentIndex(1 if automatic else 0)
+        settled()
+        assert flow._running and not flow._bar.mode.isChecked()
+        if page.horizontal:
+            flow._bar.direction.click()
         assert not flow._bar.geometry().intersects(page.region), "控制条与合成选区相交"
         original_grab = flow._grab
 
@@ -204,7 +206,8 @@ def main():
         flow._grab = timed_grab
         if controls_foreground:
             activate(flow._bar)
-        flow._bar._toggle.click()
+        if automatic:
+            flow._bar.mode.click()
         if not automatic and not controls_foreground:
             page.activateWindow()
             position_cursor(page)
