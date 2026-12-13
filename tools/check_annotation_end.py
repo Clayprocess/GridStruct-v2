@@ -18,8 +18,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtWidgets import QApplication, QSpinBox, QToolButton
 from PySide6.QtTest import QTest
 from styles import tokens as T
@@ -329,6 +329,179 @@ def check_next_stroke(app, canvas, at_corner, switch_to):
     app.clipboard().clear()
     QTest.keyClick(canvas, Qt.Key_C, Qt.ControlModifier)
     assert app.clipboard().image() == both
+
+
+def check_restored_masks(app, folder):
+    from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
+
+    image = QPixmap(420, 260)
+    image.fill(T.PAPER_BACKGROUND)
+    with QPainter(image) as painter:
+        for x in range(0, image.width(), 4):
+            painter.fillRect(x, 0, 2, image.height(), T.GEMINI["light"]["text"])
+    region = QRect(QPoint(100, 100), image.size())
+    capture = DesktopCapture([ScreenFrame(app.primaryScreen(), region, image, region.topLeft())])
+    area = QRect(37, 125, 18, 12)
+    path = folder / "masked.png"
+    for mode, tool, corner in product(("pixel", "blur"), ("brush", "pencil", "highlight", "fill"), (False, True)):
+        flow = ScreenshotFlow(app)
+        with patch("capture.flow.capture_virtual_desktop", return_value=capture):
+            flow.start()
+        flow._win._set_selection(region)
+        flow._select_tool("mosaic")
+        window = flow._ann
+        canvas = window._canvas
+        view, stack = canvas.viewport(), canvas._undo
+        canvas.update_style("mosaic_mode", mode)
+        if tool == "fill":
+            canvas.update_style("mosaic_shape", "brush")
+            window.select_tool("rect")
+            canvas.update_style("fill_mode", "fill")
+        else:
+            canvas.update_style("mosaic_shape", "rect")
+        flush(app)
+        drag(view, QPoint(30, 84), QPoint(162, 145))
+        first, = canvas._selected_marks()
+        bounds = first.sceneBoundingRect()
+        masked = canvas.render_to_pixmap().toImage()
+        assert masked.copy(area) != image.toImage().copy(area)
+        if tool == "fill":
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
+            window.select_tool("mosaic")
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        else:
+            QTest.keyClick(canvas, Qt.Key_Delete)
+            if tool == "brush":
+                canvas.update_style("mosaic_shape", "brush")
+            else:
+                window.select_tool(tool)
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
+        assert (stack.index(), stack.count()) == (1, 1 if tool == "fill" else 2)
+        if corner:
+            drag(view, QPoint(162, 145), QPoint(62, 103))
+        else:
+            drag(view, QPoint(124, 110), QPoint(307, 110))
+        assert (stack.index(), stack.count(), stack.undoText()) == (2, 2, "添加标注")
+        old, new = [i for i in canvas.scene().items(Qt.AscendingOrder) if hasattr(i, "style_keys")]
+        assert old is first and old.sceneBoundingRect() == bounds
+        assert new.tool_id == ("mosaic" if tool in ("brush", "fill") else tool)
+        both = canvas.render_to_pixmap().toImage()
+        assert both != masked and both.copy(area) == masked.copy(area)
+        QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
+        assert canvas.render_to_pixmap().toImage() == masked
+        QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        assert not canvas.selection_count and canvas.render_to_pixmap().toImage() == both
+        app.clipboard().setText("before save")
+        with patch("export.image.QFileDialog.getSaveFileName", return_value=(str(path), "PNG (*.png)")) as save:
+            QTest.keyClick(canvas, Qt.Key_S, Qt.ControlModifier)
+            save.assert_called_once()
+        saved = QImage(str(path)).convertToFormat(QImage.Format_RGB32)
+        path.unlink()
+        assert app.clipboard().text() == "before save" and saved == both.convertToFormat(QImage.Format_RGB32)
+        QTest.keyClick(canvas, Qt.Key_C, Qt.ControlModifier)
+        assert flow._ann is None and app.clipboard().image().convertToFormat(QImage.Format_RGB32) == saved
+        flush(app)
+        print("PASS restored mask, PNG and clipboard", mode, tool, corner)
+
+
+def check_active_selection(app):
+    canvas = striped_canvas(app, "mosaic")
+    view, scene, stack = canvas.viewport(), canvas.scene(), canvas._undo
+    a, b = QPoint(90, 100), QPoint(285, 108)
+    corner = QPoint(160, 140)
+    drag(view, QPoint(24, 64), corner)
+    first, = canvas._selected_marks()
+    drag(view, QPoint(225, 62), QPoint(365, 155))
+    second, = canvas._selected_marks()
+    canvas.undo()
+    canvas.set_tool_by_id("pencil")
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, a)
+    changes = []
+
+    def observe():
+        changes.append(canvas._selected_marks())
+
+    def menu(delete):
+        popup = app.activePopupWidget()
+        if delete:
+            QTest.mouseClick(popup, Qt.LeftButton, pos=popup.actionGeometry(popup.actions()[0]).center())
+        else:
+            QTest.keyClick(popup, Qt.Key_Escape)
+
+    selection = scene.selectionChanged.connect(observe)
+    index = stack.indexChanged.connect(observe)
+    canvas.redo()
+    assert changes and all(items == [first] for items in changes)
+    for delete in (False, True):
+        QTimer.singleShot(0, lambda: menu(delete))
+        QTest.mouseClick(view, Qt.RightButton, pos=b)
+        assert (second.scene() is None) == delete
+        assert canvas._selected_marks() == [first]
+    for _ in range(2):
+        canvas.undo()
+        assert second.scene() is scene
+        canvas.redo()
+        assert second.scene() is None
+    canvas.undo()
+    assert all(items == [first] for items in changes)
+    scene.selectionChanged.disconnect(selection)
+    stack.indexChanged.disconnect(index)
+    canvas.update_style("mosaic_strength", 20)
+    assert first.style.mosaic_strength == 20 and second.style.mosaic_strength != 20
+    canvas.undo()
+    assert canvas._selected_marks() == [first]
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, b)
+    assert set(canvas._selected_marks()) == {first, second}
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, b)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, b + QPoint(25, 0))
+    assert canvas._selected_marks() == [first] and first.pos().isNull()
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, corner)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, QPoint(28, 68))
+    assert first.sceneBoundingRect().size().toSize().toTuple() == (4, 4)
+    assert canvas._selected_marks() == [first]
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(26, 66))
+    assert not canvas.selection_count
+    drag(view, QPoint(26, 66), a)
+    assert stack.undoText() == "添加标注"
+    canvas.close()
+    print("PASS surviving selection, menu dismissal and deletion, Ctrl toggle and handle drag")
+
+
+def check_restored_text_and_serial(app):
+    canvas = striped_canvas(app, "text")
+    view = canvas.viewport()
+    QTest.mouseClick(view, Qt.LeftButton, pos=QPoint(24, 64))
+    app.clipboard().setText("MASK ALPHA")
+    QTest.keyClick(canvas, Qt.Key_V, Qt.ControlModifier)
+    canvas.set_tool_by_id("rect")
+    text, = [item for item in canvas.scene().items() if hasattr(item, "style_keys")]
+    point = canvas.mapFromScene(text.sceneBoundingRect().center())
+    QTest.mouseDClick(view, Qt.LeftButton, pos=point)
+    QTest.keyClick(canvas, Qt.Key_A, Qt.ControlModifier)
+    QTest.keyClick(canvas, Qt.Key_Backspace)
+    canvas.set_tool_by_id("pencil")
+    assert text.scene() is None
+    # 清空文字的宏包含删除，撤销宏和重做粘贴都不能把旧文字交给画笔移动。
+    canvas.undo()
+    assert text.toPlainText() == "MASK ALPHA" and not canvas.selection_count
+    canvas.undo()
+    assert text.scene() is None
+    canvas.redo()
+    assert text.scene() is canvas.scene() and not canvas.selection_count
+    canvas.set_tool_by_id("serial")
+    QTest.mouseClick(view, Qt.LeftButton, pos=QPoint(280, 100))
+    serial, = canvas._selected_marks()
+    number = canvas.scene().property("serial_next")
+    canvas.undo()
+    canvas.set_tool_by_id("eraser")
+    canvas.redo()
+    assert not canvas.selection_count and canvas.scene().property("serial_next") == number
+    drag(view, QPoint(280, 100), QPoint(284, 100))
+    assert serial.scene() is None
+    canvas.undo()
+    assert serial.scene() is canvas.scene() and not canvas.selection_count
+    canvas.close()
+    print("PASS text macro, paste, serial counter and eraser after replay")
 
 
 def check_empty_mosaic(app):
@@ -647,6 +820,9 @@ def main():
                 (Path(strokes) / "settings.ini").touch()
                 check_redone_strokes(app)
                 check_fractional_mosaic(app)
+                check_restored_masks(app, Path(strokes))
+                check_active_selection(app)
+                check_restored_text_and_serial(app)
             check_empty_mosaic(app)
             check_tiny_handles(app)
             check_mosaic_sampling(app)

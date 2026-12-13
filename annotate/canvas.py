@@ -40,11 +40,12 @@ def _handles(item):
 class _ResizeMark(QUndoCommand):
     """每帧都从按下时的几何重算，拖回原点和撤销不累计缩放误差。"""
 
-    def __init__(self, item, index, start):
+    def __init__(self, item, index, start, *, toggle_on_click):
         super().__init__("缩放标注")
         self.item = item
         self.index = index
         self.start = start
+        self.toggle_on_click = toggle_on_click
         self.delta = QPointF()
         self.points = _handles(item)
         self.transform = item.transform()
@@ -53,6 +54,8 @@ class _ResizeMark(QUndoCommand):
 
     def preview(self, pos):
         delta = pos - self.start
+        if not delta.isNull():
+            self.toggle_on_click = False
         point = self.points[self.index] + delta
         if len(self.points) == 2:
             gap = point - self.points[1 - self.index]
@@ -334,13 +337,17 @@ class AnnotationCanvas(QGraphicsView):
 
     def redo(self):
         self._finish_tool()
-        index = self._undo.index()
         self._undo.redo()
-        # 撤销矩形打码后可能已换成连续画笔，恢复遮罩不能抢走下一笔。
-        if self._undo.index() > index and self._continuous_drawing():
-            command = self._undo.command(index)
-            if isinstance(command, AddMarkCommand) and command._item.tool_id == "mosaic":
-                command._item.setSelected(False)
+
+    def _restore_mark(self, item, *, select=None):
+        # Qt 离场后仍保留选中位。连续工具只保留一直在场的主动选择，入场后再清会误发选中信号。
+        continuous = self._continuous_drawing()
+        if continuous:
+            item.setSelected(False)
+        self._scene.addItem(item)
+        if not continuous and select is not None:
+            self._scene.clearSelection()
+            item.setSelected(select)
 
     def minimumSizeHint(self):
         # QAbstractScrollArea 默认最小 64×64：选区比这还矮（窄）时截图窗口被撑大，截图居中，
@@ -471,15 +478,20 @@ class AnnotationCanvas(QGraphicsView):
 
     def mousePressEvent(self, e):
         hit = self._selection_hit(e.pos())
-        select_existing = not self._continuous_drawing() or bool(e.modifiers() & Qt.ControlModifier)
+        continuous = self._continuous_drawing()
+        ctrl = bool(e.modifiers() & Qt.ControlModifier)
+        select_existing = not continuous or ctrl
+        selectable = hit is not None and bool(hit.flags() & QGraphicsItem.ItemIsSelectable)
         if self._comment_edit is not None and hit is not self._comment_edit[0].comment_item:
             self._finish_comment()
         if e.button() == Qt.LeftButton and not e.modifiers() & Qt.AltModifier:
             handle = self._handle_at(e.pos())
-            if handle:
+            # 小图形的主体可能完全落在柄内。Ctrl 单击切换选择，拖动仍缩放。
+            toggle = continuous and ctrl and selectable
+            if handle and (not toggle or hit is handle[0]):
                 self._finish_tool()
                 self._clear_brush_preview()
-                self._resize_drag = _ResizeMark(*handle, self.mapToScene(e.pos()))
+                self._resize_drag = _ResizeMark(*handle, self.mapToScene(e.pos()), toggle_on_click=toggle)
                 return
         if (e.button() == Qt.LeftButton and isinstance(hit, QGraphicsTextItem)
                 and isinstance(hit.parentItem(), ArrowMarkItem) and select_existing):
@@ -506,13 +518,14 @@ class AnnotationCanvas(QGraphicsView):
         if e.button() == Qt.LeftButton and (self._tool_id == "text"):
             self._finish_tool()
         # 连续涂画时仅拖动已用 Ctrl 选中的对象，Alt 仍可强制叠加。
-        if (e.button() == Qt.LeftButton and hit is not None
-                and hit.flags() & QGraphicsItem.ItemIsSelectable and (select_existing or hit.isSelected())
+        if (e.button() == Qt.LeftButton and selectable and (select_existing or hit.isSelected())
                 and not e.modifiers() & Qt.AltModifier
                 and not (self._tool is not None and self._tool.preview_on_hover and self._tool._item is not None)):
             self._finish_tool()
-            if e.modifiers() & Qt.ControlModifier:
+            if ctrl:
                 hit.setSelected(not hit.isSelected())
+                if continuous and not hit.isSelected():
+                    return
             elif not hit.isSelected():
                 self._scene.clearSelection()
                 hit.setSelected(True)
@@ -532,14 +545,17 @@ class AnnotationCanvas(QGraphicsView):
         elif e.button() == Qt.RightButton and self._tool is not None and self._tool.preview_on_hover:
             self._tool.on_right_press(self.mapToScene(e.pos()), self._undo)
         elif e.button() == Qt.RightButton:
-            if hit is not None and hit.flags() & QGraphicsItem.ItemIsSelectable:
-                self._scene.clearSelection()
-                hit.setSelected(True)
-            if self._scene.selectedItems():
+            targets = self._scene.selectedItems()
+            if selectable:
+                targets = [hit]
+                if not continuous:
+                    self._scene.clearSelection()
+                    hit.setSelected(True)
+            if targets:
                 menu = QMenu(self)
                 delete = menu.addAction(menu_icon("trash"), "删除选中标注\tDelete / Backspace")
                 if menu.exec(e.globalPosition().toPoint()) is delete:
-                    self._undo.push(RemoveMarkCommand(self._scene, self._scene.selectedItems()))
+                    self._undo.push(RemoveMarkCommand(self._scene, targets))
         else:
             super().mousePressEvent(e)
 
@@ -611,6 +627,9 @@ class AnnotationCanvas(QGraphicsView):
         if e.button() == Qt.LeftButton and any(drag is not None for drag in (
                 self._resize_drag, self._moving, self._curve_drag)):
             self.mouseMoveEvent(e)
+            resize = self._resize_drag
+            if resize and resize.toggle_on_click:
+                resize.item.setSelected(False)
             self._finish_drag()
             self._hover_cursor(e.pos(), e.modifiers())
             return
