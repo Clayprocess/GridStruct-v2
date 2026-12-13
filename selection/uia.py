@@ -189,6 +189,32 @@ def _ranges(stack, element):
     return _interface(stack, _get(pattern, 5))  # TextPattern.GetSelection
 
 
+def _last_character(item, stopped, points):
+    # 部分 UIA 提供程序会漏报跨段选区末行。只在副本上收窄到末字，不再读取文本。
+    with ExitStack() as scope:
+        tail = _interface(scope, _get(item, 3))  # Clone
+        move = _method(tail, 15, c_int, c_void_p, c_int)  # MoveEndpointByRange
+        if stopped() or move(tail, 0, item, 1) != 0:
+            return None
+        if stopped() or _get(tail, 14, c_int(0), c_int(0), c_int(-1), kind=c_int).value != -1:
+            return None
+        # UIA 的字符单位由控件定义，检查两个端点仍在原选区内。
+        if stopped() or _get(tail, 5, c_int(0), item, c_int(0), kind=c_int).value < 0:
+            return None
+        if stopped() or _get(tail, 5, c_int(1), item, c_int(1), kind=c_int).value != 0:
+            return None
+        if stopped():
+            return None
+        row = _bounds(tail, stopped)
+        if not row:
+            return None
+        pixels = _pixel_rect(row)
+        # 补查只认实际穿过末字且松手仍在该行内的拖选，不借用上下空白。
+        if (pixels[2] and pixels[1] <= points[1][1] < pixels[1] + pixels[3]
+                and _crosses_line(pixels, points) and _near_selection(row, points)):
+            return row
+
+
 def _selected(stack, element, stopped, fallback=None, points=None):
     if stopped() or _integer(element, 35):  # CurrentIsPassword，读取失败也不进入 TextPattern。
         return None
@@ -200,9 +226,10 @@ def _selected(stack, element, stopped, fallback=None, points=None):
     rect = None
     candidate = None
     crossed = False
+    below = True
 
     def match(row):
-        nonlocal candidate, crossed
+        nonlocal candidate, crossed, below
         pixels = _pixel_rect(row)
         if not pixels[2] or not pixels[3]:
             return None
@@ -210,6 +237,8 @@ def _selected(stack, element, stopped, fallback=None, points=None):
         if _near_selection(row, points):
             candidate = row
         crossed = crossed or _crosses_line(pixels, points)
+        # 只有松手低于全部已报行时，才可能需要补查末行。
+        below = below and points[1][1] >= row[1] + row[3]
         return candidate if crossed else None
 
     truncated = count > _MAX_RANGES
@@ -242,6 +271,9 @@ def _selected(stack, element, stopped, fallback=None, points=None):
             # 浏览器可能按段返回独立范围。先匹配松手所在行，再按字数截断译文来源。
             if points is not None and rect is None and part.strip() and not stopped():
                 rect = _bounds(item, stopped, match)
+                if (count == 1 and rect is None and crossed and below and "\n" in part
+                        and points[1][1] > points[0][1] and is_drag(*points) and not stopped()):
+                    rect = _last_character(item, stopped, points)
             if length >= limit or len(text) > _LIMIT or (points and len(text) == _LIMIT):
                 truncated = length >= limit or i + 1 < count
                 if points is None or rect:

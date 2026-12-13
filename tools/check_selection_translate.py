@@ -716,7 +716,17 @@ def check_paragraphs(app):
     ole.SysStringLen.side_effect = lambda ptr: len(ctypes.wstring_at(ptr))
     reads, bounds = [], []
 
-    def get(item, slot, *args):
+    def get(item, slot, *args, kind=ctypes.c_void_p):
+        if slot == 3:  # 单范围的副本用第二组几何，不能再对它取文。
+            assert item == 0 and len(parts) == 1
+            return 1
+        if slot == 14:
+            assert item == 1 and [arg.value for arg in args] == [0, 0, -1]
+            return kind(-1)
+        if slot == 5:
+            endpoint, original, target = args
+            assert item == 1 and original == 0 and endpoint.value == target.value
+            return kind(offsets[endpoint.value])
         if slot == 4:
             return args[0].value
         if slot == 12:
@@ -839,6 +849,39 @@ def check_paragraphs(app):
         assert result.rect == (101, 213, 1, 1) and all(isinstance(v, int) for v in result.rect)
         lines = [(100.2, 212.2, 0.4, 0.4)]
         assert not uia.read(10, lambda: False, points=((100, 212), (108, 212)))
+
+        # QTextEdit 跨段选区只报前两行，收窄到末字的副本能给出第三行。
+        top, end = (105, 30), (201, 112)
+        lines = [(100, 20, 200, 24, 100, 50, 200, 24), (190, 100, 12, 24)]
+        parts = [ctypes.create_unicode_buffer("甲" * 132 + "\n" + "乙" * 133)]
+        offsets = (1, 0)
+        reads.clear()
+        bounds.clear()
+        move = Mock(return_value=0)
+        with patch.object(uia, "_method", return_value=move):
+            result = uia.read(10, lambda: False, points=(top, end))
+            assert result == uia.Selection(parts[0].value, lines[1]), result
+            assert reads == [0] and bounds == [0, 1]
+            move.assert_called_once_with(1, 0, 0, 1)
+            for point in ((201, 127), (178, 112)):
+                assert not uia.read(10, lambda: False, points=(top, point))
+            for offsets in ((-1, 0), (1, 1)):
+                bounds.clear()
+                assert not uia.read(10, lambda: False, points=(top, end))
+                assert bounds == [0]
+            move.reset_mock()
+            assert not uia.read(10, lambda: move.called, points=(top, end))
+            move.assert_called_once()
+            move.reset_mock()
+            assert uia.read(10, lambda: False, points=(end, top)).rect == lines[0][:4]
+            assert not uia.read(10, lambda: False, points=((304, 30), (304, 112)))
+            assert not uia.read(10, lambda: False, points=(top, (340, 63)))
+            lines[0] += (100, 100, 102, 24)
+            parts = [ctypes.create_unicode_buffer("甲" * 308 + "\n" + "乙" * 309)]
+            for point in (end, (201, 127)):
+                result = uia.read(10, lambda: False, points=(top, point))
+                assert result == uia.Selection(parts[0].value, lines[0][-4:])
+            move.assert_not_called()
 
 
 def check_uia_ranges():
