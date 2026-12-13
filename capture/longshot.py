@@ -258,7 +258,10 @@ class LongShotBar(QWidget):
 
     def show_recovery(self):
         automatic = self.mode.isChecked()
-        self._status.setText("待对齐，往回慢滚后自动续滚" if automatic else "待对齐，已保留。请往回慢滚")
+        text = "待对齐，往回慢滚后自动续滚" if automatic else "待对齐，已保留当前内容。往回慢滚"
+        if not automatic and self._status.fontMetrics().horizontalAdvance(text) > self._status.width():
+            text = "待对齐，已保留。请往回慢滚"
+        self._status.setText(text)
         hint = "当前内容已保留。请往回慢滚或拖动滚动条退回已采集处。"
         if automatic:
             hint += "对齐后，鼠标仍在原选区且窗口未变时会自动续滚。"
