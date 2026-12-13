@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
 import weakref
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -485,6 +487,112 @@ def check_dropdowns(app, mode):
     assert image.save(str(OUTPUT / f"{mode}-menu.png"))
     menu.close()
     close(app, dialog)
+
+
+def exported_sheet(app, name):
+    path = OUTPUT / f"{name}.xlsx"
+    with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "xlsx")), patch("table.dialog.show_toast"):
+        QTest.keyClick(app.focusWidget(), Qt.Key_S, Qt.ControlModifier)
+    with ZipFile(path) as archive:
+        assert not archive.testzip()
+        strings = ["".join(node.itertext()) for node in ET.fromstring(archive.read("xl/sharedStrings.xml"))]
+        cells = ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).findall(".//{*}c")
+        values = {cell.get("r"): strings[int(cell.findtext("{*}v"))] if cell.get("t") == "s"
+                  else cell.findtext("{*}v") for cell in cells}
+        comments = ET.fromstring(archive.read("xl/comments1.xml"))
+        return values, {item.get("ref"): "".join(item.itertext()) for item in comments.findall(".//{*}comment")}
+
+
+def check_offscreen_edits(app):
+    dialog = ready_dialog(app)
+    space, table, review = dialog.space, dialog._table, dialog._review
+
+    def cell(column):
+        rect = table.visualItemRect(table.item(0, column))
+        return rect.translated(table.viewport().mapTo(space, QPoint()))
+
+    def state():
+        return (table.item(0, 0).text(), review.document, review.document.pending_count,
+                tuple(review._undo), tuple(review._redo))
+
+    def key(code, modifiers=Qt.ControlModifier):
+        QTest.keyClick(app.focusWidget(), code, modifiers)
+
+    def blocked(*codes):
+        before = state()
+        for code in codes:
+            key(code)
+            assert state() == before, (code, state()[0], state()[2], len(review._undo), len(review._redo))
+        key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        assert state() == before
+
+    try:
+        dialog.resize(640, 520)
+        flush(app)
+        table.setCurrentCell(0, 0)
+        table.editItem(table.currentItem())
+        editor = app.focusWidget()
+        editor.selectAll()
+        QTest.keyClicks(editor, "Correct 8675")
+        space.pan(QPoint(-800, 0))
+        assert not space.rect().intersects(cell(0))
+        blocked(Qt.Key_Return, Qt.Key_Enter, Qt.Key_F8)
+        assert editor.hasFocus() and editor.toPlainText() == "Correct 8675"
+        space.pan(QPoint(800, 0))
+        table.setFocus()
+        flush(app)
+        table.setCurrentCell(0, 1)
+        space.set_scale(1.5, QPoint())
+        flush(app)
+        assert state()[0] == review.document.cell(0, 0).text == "Correct 8675"
+        saved = exported_sheet(app, "offscreen-before")
+        assert saved[0]["A1"] == "Correct 8675" and saved[0]["B1"] == "12O"
+        assert "请人工核对" in saved[1]["B1"]
+        with patch("translation.is_installed", return_value=True), patch(
+                "translation.TranslationClient.translate", return_value="核对测试"):
+            key(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+            panel = space.panel
+            wait(app, lambda: panel.task is None and not space.link.refresh.isActive()
+                 and not space.follow.state().value, "译表未完成联动")
+            check_hit(space, space.jump)
+            QTest.mouseClick(space.jump, Qt.LeftButton)
+            flush(app)
+            assert not space.rect().intersects(cell(1))
+            for widget in (table, panel.output):
+                widget.setFocus()
+                assert widget.hasFocus()
+                blocked(Qt.Key_Return, Qt.Key_Z, Qt.Key_Y)
+                assert space.panel is panel
+            button = space.toggles["reference"]
+            check_hit(space, button)
+            QTest.mouseClick(button, Qt.LeftButton)
+            blocked(Qt.Key_Return, Qt.Key_Z)
+            wait(app, lambda: not space.fold_motion.state().value, "译表未收起")
+            key(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+            flush(app)
+        with patch("table.dialog.show_toast"):
+            key(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+        assert "Correct 8675" in app.clipboard().text()
+        assert exported_sheet(app, "offscreen-after") == saved
+        # 只露出目标格边沿，或当前格可见但真正要撤销的 A1 不在画面里。
+        table.setFocus()
+        space.pan(QPoint(8 - cell(1).right(), 0))
+        assert space.rect().intersects(cell(1)) and not space.rect().contains(cell(1).center())
+        blocked(Qt.Key_Return, Qt.Key_Z)
+        space.pan(QPoint(20 - cell(1).left(), 0))
+        assert space.rect().contains(cell(1)) and not space.rect().contains(cell(0).center())
+        blocked(Qt.Key_Z)
+        space.pan(QPoint(20 - cell(0).left(), 0))
+        assert space.rect().contains(cell(0))
+        key(Qt.Key_Z)
+        assert state()[0] == "Page1" and review.can_redo
+        space.pan(QPoint(20 - cell(1).left(), 0))
+        blocked(Qt.Key_Y)
+        space.pan(QPoint(20 - cell(0).left(), 0))
+        key(Qt.Key_Y)
+        assert state()[0] == "Correct 8675" and not review.can_redo
+    finally:
+        close(app, dialog)
 
 
 def check_folded_edits(app):
@@ -1199,6 +1307,7 @@ def run_checks():
             check_source_alignment(app)
             check_extension(app)
             check_folded_edits(app)
+            check_offscreen_edits(app)
             check_folding(app)
             check_zoom(app)
             check_reference_text(app)

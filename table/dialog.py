@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtGui import QPainter, QColor, QIcon, QImage, QPixmap, QKeySequence, QShortcut
+from PySide6.QtGui import QPainter, QColor, QIcon, QImage, QPixmap, QKeySequence, QRegion, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QStackedWidget, QStyledItemDelegate,
@@ -303,9 +303,10 @@ class TableDialog(BaseDialog):
             PillLabel(button)
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
-                               ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm)):
+                               ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm),
+                               ("Ctrl+Enter", self._confirm)):
             # 窗口快捷键不随卡片裁剪失效。原图工具条上的主动点击仍能撤销画线。
-            QShortcut(sequence, self._table_pane, lambda action=slot: self.space.result_interactive and action())
+            QShortcut(sequence, self._table_pane, lambda action=slot: self._review_shortcut(action))
         QShortcut("Ctrl+S", self._table_pane, self._export.click)
         QShortcut("Ctrl+Shift+T", self._table_pane, self._translate.click)
         QShortcut("Ctrl+Shift+C", self._table_pane, self._copy)
@@ -1207,6 +1208,33 @@ class TableDialog(BaseDialog):
         self._canvas.set_grid(self._schemes.itemData(index))
         self._review.set_grid(self._canvas.grid)
         self._refresh()
+
+    def _review_shortcut(self, action):
+        review, table = self._review, self._table
+        panel = self.space.panel
+        if review is None or not self.space.result_interactive or (panel and panel.isAncestorOf(self.focusWidget())):
+            return
+        # 当前格、历史操作的目标格可能相距很远；卡片露边也不代表能核对该格。
+        if self._amount_preview:
+            action()
+            return
+        if action == self._confirm:
+            target = QRegion(table.visualItemRect(table.currentItem()))
+        else:
+            history = review._undo if action == self._undo else review._redo
+            if not history:
+                return
+            previous, _, origin = history[-1]
+            if previous.grid != review.document.grid or origin != review.origin:
+                target = QRegion(table.viewport().rect())
+            else:
+                target = QRegion()
+                for row, values in enumerate(review.document.cells):
+                    for column, value in enumerate(values):
+                        if value != previous.cell(row, column):
+                            target |= table.visualItemRect(table.item(row, column))
+        if not target.isEmpty() and (target - table.viewport().visibleRegion()).isEmpty():
+            action()
 
     def _undo(self):
         if self._amount_preview:
