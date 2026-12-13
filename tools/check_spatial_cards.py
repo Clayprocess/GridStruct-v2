@@ -787,6 +787,20 @@ def check_copy_mark(app, mode):
                           for x in range(round(4 * unit), round(16 * unit))
                           for y in range(round(10 * unit), round(22 * unit))]
                 assert (max(values) - min(values) > 40) == checked, (mode, scale, checked, min(values), max(values))
+
+        dialog.resize(920, 720)
+        for scale in (.45, 1.5):
+            dialog.set_mode("table")
+            dialog.space.set_scale(scale, QPoint())
+            dialog.set_mode("text")
+            flush(app)
+            assert button.toolButtonStyle() == Qt.ToolButtonIconOnly
+            image = button.grab().toImage()
+            assert image.save(str(OUTPUT / f"{mode}-spaces-icon-{scale}.png"))
+            # 窄窗沿用原生图标居中，勾选区不能让橡皮图标偏到左边。
+            ink = [x for x in range(image.width()) for y in range(image.height())
+                   if image.pixelColor(x, y).alpha() > 60]
+            assert abs(min(ink) + max(ink) + 1 - image.width()) <= 3, (scale, min(ink), max(ink), image.width())
     finally:
         close(app, dialog)
 

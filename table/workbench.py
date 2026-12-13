@@ -151,13 +151,10 @@ class ScaledTool(QObject):
             if push:
                 button.style().drawControl(QStyle.CE_PushButton, option, painter, button)
             else:
-                width = option.rect.width()
-                if self.check and button.toolButtonStyle() == Qt.ToolButtonIconOnly:
-                    option.rect.setWidth(width - T.ICON_SIZE)
                 button.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, button)
                 if self.check and button.isChecked():
                     color = T.THEMES[button.window()._mode]["table_selected_foreground"]
-                    mark = QRectF(width - T.ICON_SIZE, (option.rect.height() - T.CARET_SIZE) / 2,
+                    mark = QRectF(option.rect.width() - T.ICON_SIZE, (option.rect.height() - T.CARET_SIZE) / 2,
                                   T.CARET_SIZE, T.CARET_SIZE)
                     paint_svg(painter, "check", color, mark)
         return True
