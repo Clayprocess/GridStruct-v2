@@ -1,23 +1,21 @@
 """当前工具的二级配置：单行紧凑条，高频项平铺，开关类收进"更多"菜单。
 
-样式选项一律画成图形（形状、端点、对齐、效果预览），文字只留在提示和下拉列表里。
+动作使用统一图标，色块、线型和端点直接预览画布效果。
 """
 
 from PySide6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, QTimer, Slot
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSpinBox, QToolButton,
     QButtonGroup, QColorDialog, QFontComboBox, QFrame, QMenu, QSizePolicy, QWidgetAction,
 )
 
 from styles import tokens as T
-from ui import menu_icon, painted_icon, round_corners, subscribe_theme, tinted_icon
-from ui.motion import SelectionPill, fade_in
+from ui import menu_icon, paint_svg, painted_icon, round_corners, subscribe_theme, tinted_icon
+from ui.motion import SelectionPill
 from .items import ArrowMarkItem, LineMarkItem, MarkStyle, SerialMarkItem, arrow_heads
 
 _COLOR_NAMES = ("红", "黑", "白", "蓝", "绿", "黄")
-# 粗细预设覆盖默认值 3，其余值用旁边的数字框或滚轮微调。
-_WIDTH_PRESETS = ((3, "细"), (6, "中"), (10, "粗"))
 _SWATCH = T.ICON_SIZE
 
 
@@ -62,13 +60,6 @@ def _swatch_icon(color, current=False):
     return _ringed(draw)
 
 
-def _width_icon(width):
-    def draw(p, r):
-        p.setPen(QPen(QColor(_theme()["foreground"]), width, Qt.SolidLine, Qt.FlatCap))
-        p.drawLine(QPointF(T.SPACE_2, r.center().y()), QPointF(r.right() - T.SPACE_2, r.center().y()))
-    return _ringed(draw)
-
-
 def _two_state(draw, size=_ICON):
     """未选中用弱化色、选中用前景色，和分段控件里文字的两态一致。"""
     def render():
@@ -89,16 +80,6 @@ def _symbol(name):
     return render
 
 
-def _fill_icon(mode):
-    def draw(p, c, r):
-        soft = QColor(c)
-        soft.setAlphaF(0.45)
-        p.setPen(QPen(c, 1.5) if mode != "fill" else Qt.NoPen)
-        p.setBrush(soft if mode != "outline" else Qt.NoBrush)
-        p.drawRoundedRect(r.adjusted(2.5, 3.5, -2.5, -3.5), 2, 2)
-    return _two_state(draw)
-
-
 def _cap_icon(cap):
     def draw(p, c, r):
         p.setPen(QPen(c, 6, Qt.SolidLine, cap))
@@ -112,129 +93,6 @@ def _join_icon(join):
         p.setBrush(Qt.NoBrush)
         p.drawPolyline([QPointF(2.5, 13), QPointF(8, 5), QPointF(13.5, 13)])
     return _two_state(draw)
-
-
-def _blur_icon():
-    def draw(p, c, r):
-        gradient = QRadialGradient(r.center(), 7)
-        gradient.setColorAt(0, c)
-        edge = QColor(c)
-        edge.setAlpha(0)
-        gradient.setColorAt(1, edge)
-        p.setPen(Qt.NoPen)
-        p.setBrush(gradient)
-        p.drawEllipse(r.center(), 7, 7)
-    return _two_state(draw)
-
-
-def _letter_path(r):
-    font = QFont()
-    font.setPixelSize(13)
-    font.setBold(True)
-    path = QPainterPath()
-    path.addText(0, 0, font, "A")
-    box = path.boundingRect()
-    return path.translated(r.center() - box.center())
-
-
-def _text_background_icon():
-    def draw(p, c, r):
-        # 字母从色块里镂空，明暗主题下都不用另配字色。
-        p.setPen(Qt.NoPen)
-        p.setBrush(c)
-        p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 3, 3)
-        p.setCompositionMode(QPainter.CompositionMode_Clear)
-        p.drawPath(_letter_path(r))
-    return _two_state(draw)
-
-
-def _text_outline_icon():
-    def draw(p, c, r):
-        p.setPen(QPen(c, 1.2))
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(_letter_path(r))
-    return _two_state(draw)
-
-
-def _number_icon(number):
-    def draw(p, c, r):
-        p.setPen(QPen(c, 1.5))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(r.center(), 6.5, 6.5)
-        font = QFont()
-        font.setPixelSize(9)
-        font.setBold(True)
-        p.setFont(font)
-        p.drawText(r, Qt.AlignCenter, str(number))
-    return _two_state(draw)
-
-
-# ---- 数字框前的图形标签（参考 PixPin：用图形说明数字调的是什么，提示里再给文字） ----
-
-def _radius_glyph(p, c, r):
-    # 虚线方框，右上角一段实线圆角：调的就是这个角。
-    dashed = QPen(c, 1.25)
-    dashed.setDashPattern([1.6, 1.6])
-    p.setPen(dashed)
-    p.setBrush(Qt.NoBrush)
-    p.drawPolyline([QPointF(13.5, 10), QPointF(13.5, 13.5), QPointF(2.5, 13.5),
-                    QPointF(2.5, 2.5), QPointF(6, 2.5)])
-    corner = QPainterPath(QPointF(6, 2.5))
-    corner.lineTo(8, 2.5)
-    corner.arcTo(QRectF(2.5, 2.5, 11, 11), 90, -90)
-    corner.lineTo(13.5, 10)
-    p.setPen(QPen(c, 1.6, Qt.SolidLine, Qt.RoundCap))
-    p.drawPath(corner)
-
-
-def _arrow_head_glyph(p, c, r):
-    # 和默认的线形箭头同形，箭头张得比线宽大得多：强调调的是头部。
-    p.setPen(QPen(c, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    p.setBrush(Qt.NoBrush)
-    p.drawLine(QPointF(1.5, 8), QPointF(14, 8))
-    p.drawPolyline([QPointF(8.5, 2.5), QPointF(14, 8), QPointF(8.5, 13.5)])
-
-
-def _size_glyph(p, c, r):
-    # 底边对齐的一小一大两个圆，分开画，叠在一起会像放大镜。
-    p.setPen(QPen(c, 1.25))
-    p.setBrush(Qt.NoBrush)
-    p.drawEllipse(QPointF(3, 11.5), 2, 2)
-    p.drawEllipse(QPointF(10.5, 9), 4.5, 4.5)
-
-
-def _strength_glyph(p, c, r):
-    # 一细一粗两块棋盘格：强度就是马赛克格子的大小。
-    p.setPen(Qt.NoPen)
-    p.setBrush(c)
-    for x, y, cell in ((1, 10, 2), (7, 1, 4)):
-        p.drawRect(QRectF(x, y, cell, cell))
-        p.drawRect(QRectF(x + cell, y + cell, cell, cell))
-    p.setPen(QPen(c, 1))
-    p.setBrush(Qt.NoBrush)
-    p.drawRect(QRectF(1.5, 10.5, 3, 3))
-    p.drawRect(QRectF(7.5, 1.5, 7, 7))
-
-
-def _opacity_glyph(p, c, r):
-    # 圆里从实到虚的渐变。
-    gradient = QLinearGradient(QPointF(2, 8), QPointF(14, 8))
-    gradient.setColorAt(0, c)
-    clear = QColor(c)
-    clear.setAlpha(0)
-    gradient.setColorAt(1, clear)
-    p.setPen(QPen(c, 1.25))
-    p.setBrush(gradient)
-    p.drawEllipse(r.center(), 6, 6)
-
-
-def _font_size_glyph(p, c, r):
-    # 小 T 加大 T，同 PixPin 的字号标签。
-    p.setPen(Qt.NoPen)
-    p.setBrush(c)
-    for left, top, width, height, stem in ((1, 7, 6, 7, 1.5), (6, 2, 9, 12, 2)):
-        p.drawRect(QRectF(left, top, width, stem))
-        p.drawRect(QRectF(left + (width - stem) / 2, top, stem, height))
 
 
 def _endpoint_icon(start, head):
@@ -292,9 +150,9 @@ def _serial_preview(p, _color, r, serial_type):
 class _Glyph(QWidget):
     """图形标签：每次按屏幕的实际缩放直接矢量绘制，不像 QLabel 位图那样在高缩放下发虚。"""
 
-    def __init__(self, draw, tip):
+    def __init__(self, name, tip):
         super().__init__()
-        self._draw = draw
+        self._name = name
         self.setFixedSize(_ICON + QSize(4, 0))
         self.setToolTip(tip)
 
@@ -302,7 +160,7 @@ class _Glyph(QWidget):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             p.translate(2, (self.height() - _SWATCH) / 2)
-            self._draw(p, QColor(_theme()["foreground"]), QRectF(0, 0, _SWATCH, _SWATCH))
+            paint_svg(p, self._name, _theme()["foreground"], QRectF(0, 0, _SWATCH, _SWATCH))
 
 
 class _PickerPanel(QWidget):
@@ -381,12 +239,13 @@ class ToolOptions(QWidget):
             while layout.count():
                 item = layout.takeAt(0)
                 if item.widget() is not None:
+                    item.widget().hide()
                     item.widget().deleteLater()
         self._bindings.clear()
         self._icons.clear()
         self._tool_id = tool_id
-        self.setVisible(bool(tool_id))
         if not tool_id:
+            self.hide()
             return
         more = []
         split = 0
@@ -394,24 +253,23 @@ class ToolOptions(QWidget):
             self._colors("color")
         if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight"):
             self._separator()
-            self._width()
+            self._spin("width", 1, 30, "粗细", "mouse")
             split = self._layout.count()
         if tool_id in ("rect", "ellipse"):
             self._separator()
             if self._canvas.tool_id == tool_id:
                 self._geo_shape(tool_id)
-            self._segment("fill_mode", [("描边", "outline", _fill_icon("outline")),
-                                        ("填充", "fill", _fill_icon("fill")),
-                                        ("描边加填充", "both", _fill_icon("both"))])
+            self._fill()
         if tool_id == "rect":
-            self._spin("round_radius", 0, 64, "圆角", _radius_glyph)
+            self._label("圆角")
+            self._spin("round_radius", 0, 64, "圆角")
         elif tool_id == "arrow":
             self._separator()
-            self._picker("arrow_type", "箭头样式（曲线箭头可拖圆点调弧度，双击箭头可加注释）", [
+            self._picker("arrow_type", "箭头样式 · 拖圆点调弧度，双击加注释", [
                 ("线形箭头", "line"),
                 ("线形双向", "line_both"), ("实心箭头", "solid"), ("实心双向", "solid_both"),
                 ("尺寸箭头", "dimension"), ("曲线箭头", "curve")], _arrow_preview)
-            self._spin("arrow_size", 6, 60, "箭头大小", _arrow_head_glyph)
+            self._spin("arrow_size", 6, 60, "箭头大小", "arrow-right")
             # 切换箭头类型会自动配好两端，单独改端点属于低频操作。
             heads = [("无", "none"), ("线形", "open"), ("实心", "filled")]
             more += [("arrow_start", "起点样式", heads), ("arrow_end", "终点样式", heads)]
@@ -428,7 +286,7 @@ class ToolOptions(QWidget):
         elif tool_id == "text":
             self._separator()
             self._font()
-            self._spin("font_size", 6, 96, "字号", _font_size_glyph)
+            self._spin("font_size", 6, 96, "字号", "type")
             for key, tip, icon_name in (("text_bold", "加粗", "bold"), ("text_italic", "斜体", "italic"),
                                         ("text_underline", "下划线", "underline")):
                 self._flag(key, tip, _symbol(icon_name))
@@ -436,15 +294,14 @@ class ToolOptions(QWidget):
             self._segment("text_alignment", [("左对齐", "left", _symbol("text-align-start")),
                                              ("居中", "center", _symbol("text-align-center")),
                                              ("右对齐", "right", _symbol("text-align-end"))])
-            self._toggle("text_background", "文字背景", _text_background_icon(), "background_color")
-            self._toggle("text_outline", "文字描边", _text_outline_icon(), "outline_color")
+            self._toggle("text_background", "文字背景", _symbol("paint-bucket"), "background_color")
+            self._toggle("text_outline", "文字描边", _symbol("square-dashed"), "outline_color")
         elif tool_id == "serial":
             self._separator()
             self._picker("serial_type", "序号样式", [("圆形数字", "circle"), ("描边圆形", "circle_outline"),
                                                 ("方形数字", "square"), ("圆形字母", "letter")], _serial_preview)
-            self._spin("serial_size", 12, 96, "序号大小", _size_glyph)
-            self._segment("serial_start", [("从 0 开始编号", 0, _number_icon(0)),
-                                           ("从 1 开始编号", 1, _number_icon(1))])
+            self._spin("serial_size", 12, 96, "序号大小", "maximize")
+            self._serial_start()
             self._serial_adjust()
             more += [("serial_auto_renumber", "删除后重新编号"), ("serial_global", "跨截图连续编号")]
         elif tool_id == "mosaic":
@@ -453,30 +310,35 @@ class ToolOptions(QWidget):
             self._separator()
             split = self._layout.count()
             self._segment("mosaic_mode", [("像素化", "pixel", _symbol("checkerboard")),
-                                          ("模糊", "blur", _blur_icon())])
-            self._spin("mosaic_strength", 2, 40, "马赛克强度", _strength_glyph)
-            size = self._spin("mosaic_size", 8, 120, "画笔大小", _size_glyph)
+                                          ("模糊", "blur", _symbol("opacity"))])
+            self._spin("mosaic_strength", 2, 40, "马赛克强度", "checkerboard")
+            size = self._spin("mosaic_size", 8, 120, "画笔大小", "maximize")
             glyph = self._layout.itemAt(self._layout.count() - 2).widget()
             # 画笔大小只对画笔有用，框选时收起来。
             self._bind("mosaic_shape", glyph,
                        lambda value: (size.setVisible(value == "brush"), glyph.setVisible(value == "brush")))
         elif tool_id == "highlight":
-            self._spin("opacity", 5, 100, "不透明度", _opacity_glyph).setSuffix("%")
+            self._spin("opacity", 5, 100, "不透明度", "opacity").setSuffix("%")
         elif tool_id == "eraser":
-            self._spin("eraser_size", 4, 120, "橡皮擦大小", _size_glyph)
-            self._label("划过即可整条擦除标注，不影响原图")
+            self._spin("eraser_size", 4, 120, "橡皮擦大小", "maximize")
+            self._label("整笔擦除")
         more.append(("wheel_enabled", "滚轮调节大小"))
         self._layout.addStretch()
         self._more(more)
         for _ in range(split):
             self._leading.addItem(self._layout.takeAt(0))
         self._sync(tool_id)
-        self.adjustSize()
-        fade_in(self)
         # 选项点击结束后把下一条工具命令还给画布；数值输入仍保留到提交为止。
         for button in self.findChildren(QToolButton):
+            if button.objectName() in ("Segment", "MoreOptions", "Swatch"):
+                button.ensurePolished()
+                button.setFixedHeight(T.GEMINI_METRICS["control"])
+                if button.toolButtonStyle() == Qt.ToolButtonIconOnly:
+                    button.setFixedWidth(T.GEMINI_METRICS["control"])
             if button.menu() is None and button.objectName() != "PickerItem":
                 button.clicked.connect(self._canvas.restore_focus)
+        self.adjustSize()
+        self.show()
 
     # ---- 控件构造 ----
 
@@ -545,36 +407,48 @@ class ToolOptions(QWidget):
         self._bind(key, button, lambda value: button.setIcon(_swatch_icon(value, current=True)))
         return button
 
-    def _width(self):
-        row = self._row()
-        self._layout.addWidget(row)
-        group = QButtonGroup(row)
-        presets = {}
-        for value, name in _WIDTH_PRESETS:
-            button = QToolButton()
-            button.setObjectName("Swatch")
-            button.setCheckable(True)
-            button.setToolTip(f"{name}（{value}）")
-            button.setIconSize(_SWATCH_BOX)
-            self._bind_icon(button, lambda v=value: _width_icon(v))
-            button.clicked.connect(lambda _=False, v=value: self._canvas.update_style("width", v))
-            group.addButton(button)
-            presets[value] = button
-            row.layout().addWidget(button)
-        self._spin("width", 1, 30, "粗细")
+    def _fill(self):
+        button = QToolButton()
+        button.setObjectName("Segment")
+        button.setCheckable(True)
+        button.setIconSize(_ICON)
+        modes = {"outline": ("描边", "fill"), "fill": ("填充", "both"), "both": ("描边加填充", "outline")}
 
         def refresh(value):
-            # 非预设值时三个预设都不选中，数字框显示真实值。
-            group.setExclusive(False)
-            for preset, button in presets.items():
-                button.setChecked(preset == value)
-            group.setExclusive(True)
+            name, following = modes[value]
+            button.setChecked(value != "outline")
+            button.setToolTip(f"{name} · 点击切换为{modes[following][0]}")
+            button.setAccessibleName(name)
+            button.setIcon(render())
 
-        self._bind("width", row, refresh)
+        def render():
+            return _symbol("square" if self._canvas.style.fill_mode == "both" else "paint-bucket")()
+
+        button.clicked.connect(lambda: self._canvas.update_style("fill_mode", modes[self._canvas.style.fill_mode][1]))
+        self._icons.append((button, render))
+        self._bind("fill_mode", button, refresh)
+        self._layout.addWidget(button)
+
+    def _serial_start(self):
+        button = QToolButton()
+        button.setObjectName("Segment")
+        button.setAccessibleName("起始编号")
+        button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        button.setIconSize(_ICON)
+        button.setFixedWidth(T.GEMINI_METRICS["buttonMin"])
+        self._bind_icon(button, _symbol("list-ordered"))
+
+        def refresh(value):
+            button.setText(f"从 {value}")
+            button.setToolTip(f"点击从 {1 - value} 开始编号")
+
+        button.clicked.connect(lambda: self._canvas.update_style("serial_start", 1 - self._canvas.style.serial_start))
+        self._bind("serial_start", button, refresh)
+        self._layout.addWidget(button)
 
     def _spin(self, key, low, high, tip, glyph=None):
         if glyph:
-            self._layout.addWidget(_Glyph(glyph, tip))
+            self._layout.addWidget(_Glyph(glyph, f"滚轮调节{tip}" if key == "width" else tip))
         spin = QSpinBox()
         spin.setToolTip(tip)
         spin.setRange(low, high)
@@ -591,7 +465,7 @@ class ToolOptions(QWidget):
         frame = QFrame()
         frame.setObjectName("SegmentGroup")
         row = QHBoxLayout(frame)
-        row.setContentsMargins(1, 1, 1, 1)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(T.OVERLAY_SPACING)
         self._layout.addWidget(frame)
         return frame, QButtonGroup(frame), SelectionPill(frame)
@@ -730,6 +604,7 @@ class ToolOptions(QWidget):
             button.setIconSize(_ICON)
             button.setToolTip(f"选中的序号{'减' if delta < 0 else '加'} 1")
             button.clicked.connect(lambda _=False, d=delta: self._canvas.adjust_serial(d))
+            self._bind("serial_type", button, lambda _, b=button: b.setVisible(self._canvas.selection_count > 0))
             self._layout.addWidget(button)
 
     def _more(self, entries):

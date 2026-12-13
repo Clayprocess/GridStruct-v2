@@ -5,8 +5,8 @@ import errno
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtCore import Qt, QRectF
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
 from styles import tokens as T
 from .motion import animation
 
@@ -38,6 +38,9 @@ class MessageDialog(BaseDialog):
     def __init__(self, parent, title, text, *, confirm_text="确定",
                  cancel_text=None, checkbox_text=None, destructive=False):
         super().__init__(parent)
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._drag_offset = None
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
         center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
@@ -77,6 +80,11 @@ class MessageDialog(BaseDialog):
         else:
             message.setFixedSize(label_width, height)
             layout.addWidget(message)
+        heading = QLabel(title, self)
+        heading.setTextFormat(Qt.PlainText)
+        heading.setProperty("class", "title")
+        heading.setAttribute(Qt.WA_TransparentForMouseEvents)
+        layout.insertWidget(0, heading)
         self.setMinimumWidth(layout.minimumSize().width())
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
@@ -103,6 +111,33 @@ class MessageDialog(BaseDialog):
         default.setToolTip(default.text() + (" (Enter / Esc)" if cancel_text else " (Enter)"))
         default.setDefault(True)
         default.setFocus()
+
+    def paintEvent(self, event):
+        mode = QGuiApplication.instance().property("theme_mode") or "light"
+        colors = T.GEMINI[mode]
+        radius = T.GEMINI_METRICS["cardRadius"]
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QColor(colors["edge"]))
+            painter.setBrush(QColor(colors["canvas"]))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = None
+        super().mouseReleaseEvent(event)
 
 
 def save_error_hint(error):

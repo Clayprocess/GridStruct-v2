@@ -1,7 +1,7 @@
 """截图画布与浮动工具配置，输出与识别通过模块公开接口调用。"""
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QAbstractButton,
+    QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QAbstractButton, QToolButton,
 )
 from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
 from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
@@ -82,6 +82,17 @@ class AnnotationWindow(QWidget):
             self._toolbar.hide_action("longshot")
         self._options = ToolOptions(self._canvas)
         self._toolbar.set_options_widget(self._options)
+        if scrollable:
+            # 连通信号前量取最宽的文字栏和带形状切换的矩形栏，避免预排版写入工具偏好。
+            available = self.screen().availableGeometry()
+            self._canvas.set_tool_by_id("text")
+            # 文字背景和描边开启后会多出色块，预排时计入可能的折行。
+            for swatch in self._options.findChildren(QToolButton, "Swatch"):
+                swatch.show()
+            text_height = self._toolbar.expanded_height(available)
+            self._canvas.set_tool_by_id("rect")
+            self._expanded_height = max(text_height, self._toolbar.expanded_height(available))
+            self._canvas.clear_tool()
         self._toolbar.toolSelected.connect(self._on_tool)
         self._toolbar.actionTriggered.connect(self._on_action)
         self._canvas.toolChanged.connect(self._tool_changed)
@@ -127,7 +138,8 @@ class AnnotationWindow(QWidget):
         if self._scrollable:
             available = self.screen().availableGeometry()
             # 只限制视口，保留 scene 与 DPR；工具配置展开时也给浮条留足位置。
-            height_limit = available.height() - self._toolbar.sizeHint().height() - T.SPACE_2
+            reserved = self._toolbar.scroll_height(self._expanded_height)
+            height_limit = available.height() - reserved - T.SPACE_2
             rect = self._canvas.sceneRect()
             width = min(round(rect.width()) + self._canvas.verticalScrollBar().sizeHint().width(),
                         available.width())
@@ -136,7 +148,11 @@ class AnnotationWindow(QWidget):
             x = max(available.left(), min(self.x() + _FRAME, available.right() - width + 1))
             y = max(available.top(), min(self.y() + _FRAME, available.top() + height_limit - height))
             self.setGeometry(x - _FRAME, y - _FRAME, width + 2 * _FRAME, height + 2 * _FRAME)
-        self._toolbar.set_position_near(self.geometry())
+            anchor = self.geometry()
+        else:
+            # 分数缩放下，裁图像素换回逻辑尺寸可能差一格，足以让主条翻到选区另一侧。
+            anchor = self._capture_region.adjusted(-_FRAME, -_FRAME, _FRAME, _FRAME)
+        self._toolbar.set_position_near(anchor)
 
     def _scroll_to_start(self):
         self._canvas.horizontalScrollBar().setValue(self._canvas.horizontalScrollBar().minimum())

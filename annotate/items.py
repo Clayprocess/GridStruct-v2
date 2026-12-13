@@ -254,23 +254,19 @@ class PencilMarkItem(_MarkItemBase):
     def __init__(self, style: MarkStyle):
         super().__init__(style)
         self._path = QPainterPath()
-        self.point_count = 0
 
     def move_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.moveTo(point)
-        self.point_count = 1
 
     def line_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.lineTo(point)
-        self.point_count += 1
 
     def set_straight(self, start: QPointF, end: QPointF):
         self.prepareGeometryChange()
         self._path = QPainterPath(start)
         self._path.lineTo(end)
-        self.point_count = 2
 
     def boundingRect(self):
         p = self._pad()
@@ -292,7 +288,6 @@ class HighlightMarkItem(_MarkItemBase):
     def __init__(self, style: MarkStyle):
         super().__init__(style)
         self._path = QPainterPath()
-        self.point_count = 0
         self._highlight_width = max(14, self._width * 4)
         self._opacity = style.opacity
 
@@ -304,12 +299,10 @@ class HighlightMarkItem(_MarkItemBase):
     def move_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.moveTo(point)
-        self.point_count = 1
 
     def line_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.lineTo(point)
-        self.point_count += 1
 
     def boundingRect(self):
         p = self._highlight_width + 2
@@ -387,27 +380,16 @@ class MosaicMarkItem(QGraphicsItem):
     tool_id = "mosaic"
     style_keys = ("mosaic_mode", "mosaic_strength", "mosaic_size")
 
-    def __init__(self, style=None):
+    def __init__(self, style, source):
         super().__init__()
-        self.style = copy(style) if style is not None else MarkStyle()
-        self._source = QPixmap()
-        self._pixmap = QPixmap()
+        self.style = copy(style)
+        self._source = source
         self._rect = QRectF()
-        # 画笔轨迹（图元坐标）；None 表示矩形马赛克。
         self._path = None
         self._stroke = None
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable)
 
-    def set_source(self, pixmap, rect):
-        self.prepareGeometryChange()
-        self._source = pixmap
-        self._pixmap = QPixmap()
-        self._rect = rect
-        self.set_style(self.style)
-
-    def start_brush(self, source, rect, pos):
-        self._source = source
-        self._rect = rect
+    def start_brush(self, pos):
         self._path = QPainterPath(pos)
         # 起点补一小段，单击也能点出一个圆形马赛克。
         self._path.lineTo(pos + QPointF(0.01, 0))
@@ -419,21 +401,12 @@ class MosaicMarkItem(QGraphicsItem):
         self.update()
 
     def set_style(self, style):
-        changed = (style.mosaic_mode, style.mosaic_strength) != (self.style.mosaic_mode, self.style.mosaic_strength)
-        if self._path is not None:
-            self.prepareGeometryChange()
-            self.style = copy(style)
-            self._stroke = None
-            self.update()
-            return
+        self.prepareGeometryChange()
         self.style = copy(style)
-        # 保留未处理的采样，二次调节强度时不会反复损失图像信息。
-        if self._source.isNull() or not (changed or self._pixmap.isNull()):
-            return
-        self._pixmap = _mosaic(self._source, style.mosaic_mode, style.mosaic_strength)
+        self._stroke = None
         self.update()
 
-    def set_preview_rect(self, rect: QRectF):
+    def set_rect(self, rect):
         self.prepareGeometryChange()
         self._rect = rect
 
@@ -456,31 +429,36 @@ class MosaicMarkItem(QGraphicsItem):
             self._stroke.setFillRule(Qt.WindingFill)
         return self._stroke
 
-    def paint(self, p: QPainter, _opt, _w):
-        if self._path is not None:
-            self._paint_brush(p)
-            return
-        if self._pixmap.isNull():
-            mode = QApplication.instance().property("theme_mode") or "light"
-            color = QColor(T.THEMES[mode]["foreground"])
-            color.setAlpha(40)
-            p.fillRect(self._rect, color)
-            return
-        p.drawPixmap(self._rect, self._pixmap, QRectF(self._pixmap.rect()))
-
-    def _paint_brush(self, p):
+    def pixel_rect(self, area):
+        # 两端分别取整。QRectF.toRect() 会取整宽高，起点落在半像素时可能多出一行。
         dpr = self._source.devicePixelRatio()
-        area = self.boundingRect().intersected(self._rect)
+        start = (area.topLeft() * dpr).toPoint()
+        end = (area.bottomRight() * dpr).toPoint()
+        return QRect(start, end - QPoint(1, 1))
+
+    def paint(self, p, _opt, _w):
+        # 移动和缩放只改变遮罩。把采样坐标还原到原图，不能把旧位置的像素搬到新位置。
+        dpr = self._source.devicePixelRatio()
+        area = self.sceneBoundingRect().intersected(QRectF(QPointF(), self._source.deviceIndependentSize()))
         if area.isEmpty():
             return
-        p.setClipPath(self.shape())
+        if self._path is not None:
+            p.setClipPath(self.shape(), Qt.IntersectClip)
+        p.setTransform(self.sceneTransform().inverted()[0], True)
+        # 底图贴到最近的设备像素。外框或滚动产生的小数偏移不能参与原图边界取整。
+        device = p.deviceTransform()
+        if device.m11() == device.m22() == dpr:
+            x, y = device.dx(), device.dy()
+            p.translate((math.floor(x + 0.5) - x) / dpr, (math.floor(y + 0.5) - y) / dpr)
+        p.scale(1 / dpr, 1 / dpr)
+        if self._path is None:
+            p.setClipRect(self.pixel_rect(area), Qt.IntersectClip)
         first_col, first_row = int(area.left() * dpr) // _TILE, int(area.top() * dpr) // _TILE
         last_col, last_row = (math.ceil(area.right() * dpr) - 1) // _TILE, (math.ceil(area.bottom() * dpr) - 1) // _TILE
         for row in range(first_row, last_row + 1):
             for col in range(first_col, last_col + 1):
                 tile = _mosaic_tile(self._source, self.style.mosaic_mode, self.style.mosaic_strength, col, row)
-                target = QRectF(col * _TILE / dpr, row * _TILE / dpr, tile.width() / dpr, tile.height() / dpr)
-                p.drawPixmap(target.translated(self._rect.topLeft()), tile, QRectF(tile.rect()))
+                p.drawPixmap(QPoint(col * _TILE, row * _TILE), tile)
 
 
 class SerialMarkItem(_MarkItemBase):

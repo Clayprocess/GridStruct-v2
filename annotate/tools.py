@@ -223,10 +223,11 @@ class PencilTool(MarkTool):
             self._item.line_to(pos)
 
     def on_release(self, pos, undo):
-        if self._item.point_count < 2:
+        # 原地移动事件不会给 Qt 路径增加线段。
+        if self._item._path.isEmpty():
             self._scene.removeItem(self._item)
         else:
-            undo.push(AddMarkCommand(self._scene, self._item))
+            undo.push(AddMarkCommand(self._scene, self._item, select=False))
         self._item = None
 
 
@@ -240,43 +241,42 @@ class MosaicTool(MarkTool):
     def on_press(self, scene, pos, undo):
         self._scene = scene
         self._start = QPointF(pos)
-        self._item = MosaicMarkItem(self._style)
+        self._item = MosaicMarkItem(self._style, scene.views()[0].scene_background())
         if self._item.style.mosaic_shape == "brush":
-            self._item.start_brush(scene.views()[0].scene_background(), scene.sceneRect(), pos)
+            self._item.start_brush(pos)
         else:
-            self._item.set_preview_rect(QRectF(pos, pos))
+            self._item.set_rect(self._mask_rect(pos))
         scene.addItem(self._item)
+
+    def _mask_rect(self, pos):
+        bounds = self._scene.sceneRect()
+        rect = QRectF(self._start, pos).normalized()
+        # 先按两轴跨度区分点按和拖框。长条越过原图边界时只裁剪，不能退回末端方块。
+        if rect.isEmpty() or max(rect.width(), rect.height()) < 4:
+            radius = max(8, self._item.style.mosaic_strength)
+            rect = QRectF(pos.x() - radius, pos.y() - radius, 2 * radius, 2 * radius)
+        rect = rect.intersected(bounds)
+        # 按 Qt 栅格取整，末端不足一个物理像素时预览和历史都不能保留空遮罩。
+        if self._item.pixel_rect(rect).isEmpty():
+            return QRectF()
+        return rect
 
     def on_move(self, pos):
         if self._item.style.mosaic_shape == "brush":
             self._item.extend_brush(pos)
-            return
-        rect = QRectF(self._start, QPointF(pos)).normalized()
-        if rect.width() >= 4 and rect.height() >= 4:
-            self._update_mosaic(rect)
         else:
-            self._item.set_preview_rect(rect)
+            self._item.set_rect(self._mask_rect(pos))
 
     def on_release(self, pos, undo):
-        if self._item.style.mosaic_shape != "brush":
-            rect = QRectF(self._start, QPointF(pos)).normalized()
-            if rect.width() < 4 or rect.height() < 4:
-                size = max(16, self._style.mosaic_strength * 2)
-                rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
-            self._update_mosaic(rect)
-        undo.push(AddMarkCommand(self._scene, self._item))
-        if self._item.style.mosaic_shape == "brush":
-            # 连续涂抹时不选中刚画的一笔：选中框挡视线，二级面板也会切到这一笔、锁住画笔/框选切换。
-            self._item.setSelected(False)
+        # 松手可能比最后一次移动更远，画笔和矩形都要用实际终点。
+        self.on_move(pos)
+        brush = self._item.style.mosaic_shape == "brush"
+        if not brush and self._item.boundingRect().isEmpty():
+            self._scene.removeItem(self._item)
+            self._item = None
+            return
+        undo.push(AddMarkCommand(self._scene, self._item, select=not brush))
         self._item = None
-
-    def _update_mosaic(self, rect):
-        bg = self._scene.views()[0].scene_background()
-        rect = rect.intersected(self._scene.sceneRect())
-        from capture import ScreenManager
-        physical = ScreenManager.image_rect_to_physical(rect, bg)
-        region = bg.copy(physical)
-        self._item.set_source(region, rect)
 
 
 class EraserTool(MarkTool):

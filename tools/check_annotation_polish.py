@@ -70,7 +70,14 @@ def check_popups(mode):
     for name, widget in (("loupe", popup), ("size", editor), ("toast", toast), ("message", message)):
         assert widget.grab().save(str(OUTPUT / f"{mode}-{name}.png"))
     assert all(b.height() == 32 for w in (toast, message) for b in w.findChildren(QPushButton))
-    message.reject()
+    assert message.windowFlags() & Qt.FramelessWindowHint
+    start = message.pos()
+    QTest.mousePress(message, Qt.LeftButton, pos=QPoint(24, 16))
+    QTest.mouseMove(message, QPoint(60, 36))
+    QTest.mouseRelease(message, Qt.LeftButton, pos=QPoint(24, 16))
+    assert message.pos() == start + QPoint(36, 20)
+    QTest.keyClick(message, Qt.Key_Escape)
+    assert not message.isVisible() and message.result() == QDialog.Rejected
     toast.findChild(QPushButton).click()
     QTest.keyClick(editor._w, Qt.Key_Return)
     assert sizes == ["打开", QSize(1600, 1200)]

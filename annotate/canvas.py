@@ -6,12 +6,13 @@ from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QGraphicsItem, QGraphicsTextItem, QFrame, QMenu, QApplication,
 )
 from PySide6.QtGui import (
-    QPainter, QPixmap, QKeySequence, QUndoStack, QPen, QColor, QCursor, QTextCursor,
+    QPainter, QPixmap, QKeySequence, QUndoStack, QPen, QColor, QCursor, QTextCursor, QTransform, QUndoCommand,
 )
 from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QSize, Signal
 from copy import copy
 
-from .items import MarkStyle, arrow_heads, SerialMarkItem, TextMarkItem, ArrowMarkItem
+from .items import (MarkStyle, arrow_heads, SerialMarkItem, TextMarkItem, ArrowMarkItem, LineMarkItem,
+                    RectMarkItem, MosaicMarkItem)
 from .tools import create_tool
 from .tools import TOOL_CLASSES, TextTool
 from .commands import (AddMarkCommand, RemoveMarkCommand, MoveMarksCommand, SerialIndexCommand,
@@ -28,6 +29,85 @@ _REMEMBERED_STYLE = ("color", "width", "font_size", "font_family",
                      "text_alignment", "text_background",
                      "text_outline", "background_color", "outline_color", "mosaic_shape", "mosaic_mode",
                      "mosaic_strength", "mosaic_size", "opacity", "eraser_size", "wheel_enabled")
+
+
+def _handles(item):
+    if isinstance(item, (ArrowMarkItem, LineMarkItem)):
+        return (item.mapToScene(item._p1), item.mapToScene(item._p2))
+    rect = item.mapRectToScene(item._rect) if isinstance(item, RectMarkItem) else item.sceneBoundingRect()
+    return rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()
+
+
+class _ResizeMark(QUndoCommand):
+    """每帧都从按下时的几何重算，拖回原点和撤销不累计缩放误差。"""
+
+    def __init__(self, item, index, start):
+        super().__init__("缩放标注")
+        self.item = item
+        self.index = index
+        self.start = start
+        self.delta = QPointF()
+        self.points = _handles(item)
+        self.transform = item.transform()
+        if isinstance(item, ArrowMarkItem):
+            self.control = item.control_point
+
+    @staticmethod
+    def _axis_delta(span, delta):
+        # 裁边后可能已不足 4，允许向外拉，但不能反向扩张或翻过固定点。
+        shrink = max(0, abs(span) - 4)
+        return min(delta, shrink) if span < 0 else max(delta, -shrink)
+
+    def preview(self, pos):
+        delta = pos - self.start
+        corner = self.points[self.index]
+        if len(self.points) == 2:
+            gap = corner + delta - self.points[1 - self.index]
+            if gap.x() ** 2 + gap.y() ** 2 < 16:
+                return
+        else:
+            span = corner - self.points[(self.index + 2) % 4]
+            delta = QPointF(self._axis_delta(span.x(), delta.x()), self._axis_delta(span.y(), delta.y()))
+        self.delta = delta
+        self.redo()
+
+    def redo(self):
+        self._apply(self.delta)
+
+    def undo(self):
+        self._apply(QPointF())
+
+    def _apply(self, delta):
+        item = self.item
+        if len(self.points) == 2:
+            ends = [point - item.pos() for point in self.points]
+            ends[self.index] += delta
+            item.set_line(*ends)
+            if isinstance(item, ArrowMarkItem) and self.control is not None:
+                item.set_control_point(self.control + delta / 2)
+            return
+        fixed = self.points[(self.index + 2) % 4] - item.pos()
+        corner = self.points[self.index] - item.pos()
+        # 矩形遮罩和直画使用同一对边界。仿射变换下的路径裁剪会漏掉半像素处的固定边。
+        if isinstance(item, RectMarkItem) or isinstance(item, MosaicMarkItem) and item.style.mosaic_shape == "rect":
+            item.set_rect(QRectF(fixed, corner + delta).normalized())
+            return
+        # 笔迹、折线和画笔遮罩按原始轮廓伸缩，固定对角不动。
+        span = corner - fixed
+        scale = QTransform().translate(fixed.x(), fixed.y())
+        scale.scale(1 + delta.x() / span.x(), 1 + delta.y() / span.y())
+        scale.translate(-fixed.x(), -fixed.y())
+        item.setTransform(self.transform * scale)
+
+
+class _DeleteMenu(QMenu):
+    # 弹出菜单会接管鼠标。取消后只有确实在菜单里松开的手势才需要补收笔。
+    left_released = False
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.left_released = True
+        super().mouseReleaseEvent(event)
 
 
 class AnnotationCanvas(QGraphicsView):
@@ -56,10 +136,12 @@ class AnnotationCanvas(QGraphicsView):
         self._move_start = None
         self._selection_style = None
         self._fresh_mark = None
-        self._drawing = False
+        self._stroke_pos = None
         self._brush_pos = None
         self._comment_edit = None
         self._curve_drag = None
+        self._resize_drag = None
+        self._handle_click = None
         self._tool = None
         self._undo = QUndoStack(self)
 
@@ -86,7 +168,6 @@ class AnnotationCanvas(QGraphicsView):
         """返回 False 表示该工具未实现（调用方打日志）。"""
         if tool_id not in self.styles:
             return False
-        self._end_stroke()
         self._clear_brush_preview()
         self._finish_tool()
         self._style = self.styles[tool_id]
@@ -108,7 +189,6 @@ class AnnotationCanvas(QGraphicsView):
         return True
 
     def clear_tool(self):
-        self._end_stroke()
         self._finish_tool()
         self._clear_brush_preview()
         self._tool = None
@@ -153,6 +233,8 @@ class AnnotationCanvas(QGraphicsView):
         self._selection_changed()
 
     def _selection_changed(self, *args):
+        # 控制柄绘制在视图前景，超出图元自身的刷新范围。
+        self.viewport().update()
         selected = self._selected_marks()
         if selected != [self._fresh_mark]:
             self._fresh_mark = None
@@ -244,9 +326,11 @@ class AnnotationCanvas(QGraphicsView):
                 self._undo.push(SerialIndexCommand(item, item.index + delta))
 
     def finish_editing(self):
+        if self._finish_drag():
+            return True
         if self._drawing:
             # 按住鼠标时按 Esc/Enter：正在画的这一笔先提交，退出确认才知道有未保存的标注。
-            self._end_stroke()
+            self._finish_tool()
             return True
         if self._comment_edit is not None:
             self._finish_comment()
@@ -259,12 +343,26 @@ class AnnotationCanvas(QGraphicsView):
     # ---------- undo ----------
 
     def undo(self):
-        self._finish_tool()
-        self._undo.undo()
+        index = self._undo.index()
+        held = self._finish_tool()
+        # 未松手时只撤当前手势，无效落笔不能把上一块打码撤走。
+        if not held or self._undo.index() > index:
+            self._undo.undo()
 
     def redo(self):
-        self._finish_tool()
-        self._undo.redo()
+        held = self._finish_tool()
+        if not held:
+            self._undo.redo()
+
+    def _restore_mark(self, item, *, select=None):
+        # Qt 离场后仍保留选中位。连续工具只保留一直在场的主动选择，入场后再清会误发选中信号。
+        continuous = self._continuous_drawing()
+        if continuous:
+            item.setSelected(False)
+        self._scene.addItem(item)
+        if not continuous and select is not None:
+            self._scene.clearSelection()
+            item.setSelected(select)
 
     def minimumSizeHint(self):
         # QAbstractScrollArea 默认最小 64×64：选区比这还矮（窄）时截图窗口被撑大，截图居中，
@@ -288,19 +386,26 @@ class AnnotationCanvas(QGraphicsView):
             item.setSelected(True)
         return pm
 
+    @property
+    def _drawing(self):
+        return self._stroke_pos is not None
+
     def _end_stroke(self):
-        """按住鼠标时切工具（Shift+数字）或清工具：这一笔按松开提交。
-        否则旧笔留在画面里却不进撤销栈，新工具还会收到没按下过的拖动。"""
-        if not self._drawing:
-            return
-        self._drawing = False
-        position = self.mapToScene(self.viewport().mapFromGlobal(QCursor.pos()))
+        # 按键或菜单中断时以画布最后收到的坐标收笔，系统光标可能已经移到别处。
+        position, self._stroke_pos = self._stroke_pos, None
         self._tool.on_release(position, self._undo)
 
     def _finish_tool(self):
+        held = self._drawing
+        if held:
+            self._end_stroke()
+        dragged = self._finish_drag()
         self._finish_comment()
         if self._tool is not None:
+            # 折线在两次点击之间仍有未提交的图元。
+            held = held or self._tool._item is not None
             self._tool.finish(self._undo)
+        return held or dragged
 
     def _finish_comment(self):
         if self._comment_edit is None:
@@ -355,25 +460,81 @@ class AnnotationCanvas(QGraphicsView):
         self._clear_brush_preview()
         super().leaveEvent(event)
 
+    def _handle_at(self, pos, modifiers, hit):
+        if modifiers & Qt.AltModifier:
+            return None
+        # Ctrl 要能选中压在柄上的另一件标注。其余情况按屏幕距离竞争，等距时优先命中的图元。
+        toggle = (self._continuous_drawing() and modifiers & Qt.ControlModifier
+                  and hit is not None and hit.flags() & QGraphicsItem.ItemIsSelectable)
+        nearest = None
+        best = (float("inf"), True)
+        for item in self._selected_marks():
+            if toggle and item is not hit:
+                continue
+            if isinstance(item, TextMarkItem) and item.hasFocus():
+                continue
+            points = list(enumerate(_handles(item)))
+            if isinstance(item, ArrowMarkItem) and item.control_point is not None:
+                points.append((None, item.mapToScene(item.control_point)))
+            for index, point in points:
+                distance = self.mapFromScene(point) - pos
+                rank = distance.x() ** 2 + distance.y() ** 2, item is not hit
+                if rank[0] <= 49 and rank < best:
+                    best = rank
+                    nearest = item, index
+        return nearest
+
+    def _finish_drag(self):
+        self._handle_click = None
+        if self._resize_drag is not None:
+            command, self._resize_drag = self._resize_drag, None
+            if not command.delta.isNull():
+                self._undo.push(command)
+        elif self._curve_drag is not None:
+            arrow, before, _ = self._curve_drag
+            self._curve_drag = None
+            after = arrow.control_point
+            if before != after:
+                self._undo.push(ArrowCurveCommand(arrow, before, after))
+        elif self._moving is not None:
+            changed = {item: before for item, before in self._moving.items() if item.pos() != before}
+            self._moving = None
+            self._move_start = None
+            if changed:
+                self._undo.push(MoveMarksCommand(changed, {item: QPointF(item.pos()) for item in changed}))
+        else:
+            return False
+        self.viewport().update()
+        return True
+
     def mousePressEvent(self, e):
         hit = self._selection_hit(e.pos())
-        select_existing = not self._continuous_drawing() or bool(e.modifiers() & Qt.ControlModifier)
+        continuous = self._continuous_drawing()
+        ctrl = bool(e.modifiers() & Qt.ControlModifier)
+        select_existing = not continuous or ctrl
+        selectable = hit is not None and bool(hit.flags() & QGraphicsItem.ItemIsSelectable)
         if self._comment_edit is not None and hit is not self._comment_edit[0].comment_item:
             self._finish_comment()
+        if e.button() == Qt.LeftButton:
+            handle = self._handle_at(e.pos(), e.modifiers(), hit)
+            if handle:
+                self._finish_tool()
+                self._clear_brush_preview()
+                # 小图形的主体可能完全落在柄内。Ctrl 单击切换选择，拖动只调这个柄。
+                self._handle_click = (hit, e.pos()) if continuous and ctrl and selectable else None
+                item, index = handle
+                start = self.mapToScene(e.pos())
+                if index is None:
+                    self._curve_drag = (item, item.control_point, item.mapFromScene(start))
+                else:
+                    self._resize_drag = _ResizeMark(item, index, start)
+                return
         if (e.button() == Qt.LeftButton and isinstance(hit, QGraphicsTextItem)
                 and isinstance(hit.parentItem(), ArrowMarkItem) and select_existing):
             if self._comment_edit is None:
                 self._edit_comment(hit.parentItem())
             super().mousePressEvent(e)
             return
-        if e.button() == Qt.LeftButton and select_existing and not e.modifiers() & Qt.AltModifier:
-            for arrow in self._scene.selectedItems():
-                if isinstance(arrow, ArrowMarkItem) and arrow.control_point is not None:
-                    distance = arrow.mapFromScene(self.mapToScene(e.pos())) - arrow.control_point
-                    if distance.x() ** 2 + distance.y() ** 2 <= 49:
-                        self._finish_tool()
-                        self._curve_drag = (arrow, arrow.control_point)
-                        return
         if (e.button() == Qt.RightButton and isinstance(hit, QGraphicsTextItem)
                 and hit.textInteractionFlags() != Qt.NoTextInteraction):
             # OCR 文字层的菜单不能被此前选中的标注抢占。
@@ -384,14 +545,15 @@ class AnnotationCanvas(QGraphicsView):
             return
         if e.button() == Qt.LeftButton and (self._tool_id == "text"):
             self._finish_tool()
-        # 连续涂画只落新笔；Ctrl 点选才编辑已有对象，Alt 仍可强制叠加几何标注。
-        if (e.button() == Qt.LeftButton and hit is not None
-                and hit.flags() & QGraphicsItem.ItemIsSelectable and select_existing
+        # 连续涂画时仅拖动已用 Ctrl 选中的对象，Alt 仍可强制叠加。
+        if (e.button() == Qt.LeftButton and selectable and (select_existing or hit.isSelected())
                 and not e.modifiers() & Qt.AltModifier
                 and not (self._tool is not None and self._tool.preview_on_hover and self._tool._item is not None)):
             self._finish_tool()
-            if e.modifiers() & Qt.ControlModifier:
+            if ctrl:
                 hit.setSelected(not hit.isSelected())
+                if continuous and not hit.isSelected():
+                    return
             elif not hit.isSelected():
                 self._scene.clearSelection()
                 hit.setSelected(True)
@@ -404,23 +566,36 @@ class AnnotationCanvas(QGraphicsView):
         if e.button() == Qt.LeftButton and self._tool is not None:
             if not self._scene.sceneRect().contains(self.mapToScene(e.pos())):
                 return
-            self._drawing = True
+            self._stroke_pos = self.mapToScene(e.pos())
             self._scene.clearSelection()
-            self._tool.on_press(self._scene, self.mapToScene(e.pos()),
-                                self._undo)
+            self._tool.on_press(self._scene, self._stroke_pos, self._undo)
         elif e.button() == Qt.RightButton and self._tool is not None and self._tool.preview_on_hover:
             self._tool.on_right_press(self.mapToScene(e.pos()), self._undo)
         elif e.button() == Qt.RightButton:
-            if hit is not None and hit.flags() & QGraphicsItem.ItemIsSelectable:
-                self._scene.clearSelection()
-                hit.setSelected(True)
-            if self._scene.selectedItems():
-                menu = QMenu(self)
-                delete = menu.addAction(menu_icon("trash"), "删除选中标注\tDelete / Backspace")
+            targets = self._scene.selectedItems()
+            if selectable:
+                targets = [hit]
+            if targets:
+                menu = _DeleteMenu(self)
+                label = "删除此标注" if selectable else "删除选中标注\tDelete / Backspace"
+                delete = menu.addAction(menu_icon("trash"), label)
                 if menu.exec(e.globalPosition().toPoint()) is delete:
-                    self._undo.push(RemoveMarkCommand(self._scene, self._scene.selectedItems()))
+                    self._delete_marks(targets)
+                elif menu.left_released:
+                    if self._drawing:
+                        self._end_stroke()
+                    self._finish_drag()
+                menu.deleteLater()
         else:
             super().mousePressEvent(e)
+
+    def _delete_marks(self, targets):
+        # 删除记录依赖当时的上下层顺序，须先提交仍在场的文字或未松手的图元。
+        # 收笔也可能丢弃空文字或无效手势，不能把这些临时目标再写入历史。
+        self._finish_tool()
+        remaining = [item for item in targets if item.scene() is self._scene]
+        if remaining:
+            self._undo.push(RemoveMarkCommand(self._scene, remaining))
 
     def mouseDoubleClickEvent(self, e):
         item = self._selection_hit(e.pos())
@@ -431,13 +606,13 @@ class AnnotationCanvas(QGraphicsView):
         if (e.button() == Qt.LeftButton and isinstance(item, QGraphicsTextItem)
                 and isinstance(item.parentItem(), ArrowMarkItem)):
             self._moving = None
-            self._drawing = False
+            self._stroke_pos = None
             self._edit_comment(item.parentItem())
             e.accept()
             return
         if isinstance(item, ArrowMarkItem) and e.button() == Qt.LeftButton:
             self._moving = None
-            self._drawing = False
+            self._stroke_pos = None
             self._finish_tool()
             before = item.comment_item.toPlainText()
             if before:
@@ -449,7 +624,7 @@ class AnnotationCanvas(QGraphicsView):
         if isinstance(item, TextMarkItem) and e.button() == Qt.LeftButton:
             self._moving = None
             self._move_start = None
-            self._drawing = False
+            self._stroke_pos = None
             self.set_tool_by_id("text")
             self._tool.edit(item, self._scene, self._undo)
             item.setSelected(True)
@@ -462,9 +637,16 @@ class AnnotationCanvas(QGraphicsView):
             super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e):
+        if self._handle_click and self._handle_click[1] != e.pos():
+            self._handle_click = None
+        if self._resize_drag is not None:
+            self._resize_drag.preview(self.mapToScene(e.pos()))
+            self.viewport().update()
+            return
         if self._curve_drag is not None:
-            arrow, _ = self._curve_drag
-            arrow.set_control_point(arrow.mapFromScene(self.mapToScene(e.pos())))
+            arrow, before, start = self._curve_drag
+            delta = arrow.mapFromScene(self.mapToScene(e.pos())) - start
+            arrow.set_control_point(before + delta)
             return
         if self._brush_radius() is not None:
             old_rect = self._brush_preview_rect()
@@ -474,35 +656,29 @@ class AnnotationCanvas(QGraphicsView):
             delta = self.mapToScene(e.pos()) - self._move_start
             for item, before in self._moving.items():
                 item.setPos(before + delta)
+            self.viewport().update()
             return
         if self._tool is not None and (self._drawing or self._tool.preview_on_hover):
-            self._tool.on_move(self.mapToScene(e.pos()))
+            position = self.mapToScene(e.pos())
+            if self._drawing:
+                self._stroke_pos = position
+            self._tool.on_move(position)
         else:
             self._hover_cursor(e.pos(), e.modifiers())
             super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
-        if self._curve_drag is not None and e.button() == Qt.LeftButton:
-            arrow, before = self._curve_drag
-            self._curve_drag = None
-            after = arrow.control_point
-            if before != after:
-                self._undo.push(ArrowCurveCommand(arrow, before, after))
-            return
-        if self._moving is not None:
+        if e.button() == Qt.LeftButton and any(drag is not None for drag in (
+                self._resize_drag, self._moving, self._curve_drag)):
             self.mouseMoveEvent(e)
-            changed = {item: before for item, before in self._moving.items() if item.pos() != before}
-            if changed:
-                self._undo.push(MoveMarksCommand(changed, {item: QPointF(item.pos()) for item in changed}))
-            self._moving = None
-            self._move_start = None
+            if self._handle_click:
+                self._handle_click[0].setSelected(False)
+            self._finish_drag()
             self._hover_cursor(e.pos(), e.modifiers())
             return
         if self._tool is not None and e.button() == Qt.LeftButton and self._drawing:
-            self._tool.on_release(self.mapToScene(e.pos()), self._undo)
-            self._drawing = False
-            if self._continuous_drawing():
-                self._scene.clearSelection()
+            self._stroke_pos = self.mapToScene(e.pos())
+            self._end_stroke()
         else:
             super().mouseReleaseEvent(e)
 
@@ -529,9 +705,10 @@ class AnnotationCanvas(QGraphicsView):
             self.redo()
             return
         if e.matches(QKeySequence.Delete) or (e.key() == Qt.Key_Backspace and not e.modifiers()):
+            self._finish_drag()
             sel = self._scene.selectedItems()
             if sel:
-                self._undo.push(RemoveMarkCommand(self._scene, sel))
+                self._delete_marks(sel)
         else:
             super().keyPressEvent(e)
 
@@ -597,8 +774,18 @@ class AnnotationCanvas(QGraphicsView):
     def _hover_cursor(self, pos, modifiers):
         """悬停在能拖动的标注上显示张开的手，告诉用户按下就是移动它，而不是在上面再画一笔。"""
         hit = self._selection_hit(pos)
-        movable = (hit is not None and hit.flags() & QGraphicsItem.ItemIsMovable
-                   and (not self._continuous_drawing() or modifiers & Qt.ControlModifier)
+        handle = self._handle_at(pos, modifiers, hit)
+        if handle:
+            item, index = handle
+            if index is None:
+                self.viewport().setCursor(Qt.SizeAllCursor)
+                return
+            points = _handles(item)
+            gap = points[0] - points[1] if len(points) == 2 else points[index] - points[(index + 2) % 4]
+            self.viewport().setCursor(Qt.SizeFDiagCursor if gap.x() * gap.y() >= 0 else Qt.SizeBDiagCursor)
+            return
+        movable = (not modifiers & Qt.AltModifier and hit is not None and hit.flags() & QGraphicsItem.ItemIsMovable
+                   and (hit.isSelected() or not self._continuous_drawing() or modifiers & Qt.ControlModifier)
                    and not (isinstance(hit, QGraphicsTextItem) and hit.hasFocus()))
         self.viewport().setCursor(Qt.OpenHandCursor if movable else self._tool_cursor())
 
@@ -612,10 +799,18 @@ class AnnotationCanvas(QGraphicsView):
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
         mode = QApplication.instance().property("theme_mode") or "light"
-        painter.setPen(QPen(QColor(T.THEMES[mode]["muted_foreground"]), 1, Qt.DashLine))
-        painter.setBrush(Qt.NoBrush)
-        for item in self._scene.selectedItems():
-            painter.drawRect(item.sceneBoundingRect())
+        for item in self._selected_marks():
+            if isinstance(item, TextMarkItem) and item.hasFocus():
+                continue
+            points = _handles(item)
+            if len(points) == 4:
+                painter.setPen(QPen(QColor(T.THEMES[mode]["muted_foreground"]), 1, Qt.DashLine))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRect(QRectF(points[0], points[2]))
+            painter.setPen(QPen(QColor(T.THEMES[mode]["foreground"]), 1))
+            painter.setBrush(QColor(T.THEMES[mode]["background"]))
+            for point in points:
+                painter.drawEllipse(point, 4, 4)
         radius = self._brush_radius()
         if radius is not None and self._brush_pos is not None:
             # 画在视图前景，既跟随缩放，也不会混入导出的截图。

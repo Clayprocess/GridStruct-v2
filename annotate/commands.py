@@ -37,19 +37,21 @@ class StyleMarksCommand(QUndoCommand):
 
 
 class AddMarkCommand(QUndoCommand):
-    def __init__(self, scene: QGraphicsScene, item):
+    def __init__(self, scene: QGraphicsScene, item, *, select=True):
         super().__init__("添加标注")
         self._scene = scene
         self._item = item
+        self._select = select
         self._in_scene = True  # on_press 已加入
         self.fresh = True  # 画布据此认出“刚画完、自动选中”的标注；重做不算新画
 
     def redo(self):
         if not self._in_scene:
-            self._scene.addItem(self._item)
             self._in_scene = True
+            self._scene.parent()._restore_mark(self._item, select=self._select)
+            return
         self._scene.clearSelection()
-        self._item.setSelected(True)
+        self._item.setSelected(self._select)
 
     def undo(self):
         self._scene.removeItem(self._item)
@@ -103,7 +105,7 @@ class RemoveMarkCommand(QUndoCommand):
     def undo(self):
         for it in self._items:
             if it.scene() is not self._scene:
-                self._scene.addItem(it)
+                self._scene.parent()._restore_mark(it)
         # 自上而下逐个塞回原上邻之下；上邻若也是被删项，此时已经归位。
         for it in sorted(self._items, key=self._order.index, reverse=True):
             above = self._order.index(it) + 1
