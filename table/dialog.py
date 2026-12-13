@@ -33,6 +33,7 @@ from .review import TableReview
 from .amounts import preview_amount
 from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, TableTabs
 from .result_view import ResultTable
+from .reference import TextReference
 from .spatial import SpatialCanvas, ToolRow, StatusLabel
 
 TOOLS = (
@@ -142,8 +143,9 @@ class TableDialog(BaseDialog):
         title.setSpacing(T.SPACE_2)
         self._sidebar = self._tool_button("收起或展开原图", "sidebar", self.space.toggle_source, True)
         self._sidebar.setFocusPolicy(Qt.NoFocus)
+        self._sidebar.setParent(self.space)
+        self._sidebar.setFixedSize(32, 32)
         self._sidebar.setVisible(bool(self.pages))
-        title.addWidget(self._sidebar)
         brand = QLabel("GridStruct")
         brand.setObjectName("WorkbenchTitle")
         title.addWidget(brand)
@@ -293,7 +295,7 @@ class TableDialog(BaseDialog):
             if self.size() == QSize(*T.WORKBENCH_MAX_SIZE):
                 bounds = self.screen().availableGeometry()
                 margins = self.windowHandle().frameMargins()
-                self.resize(self.size().boundedTo(bounds.size().shrunkBy(margins)))
+                self.resize((bounds.size() * .8).boundedTo(bounds.size().shrunkBy(margins)))
                 frame = self.frameGeometry()
                 frame.moveCenter(bounds.center())
                 self.move(max(frame.left(), bounds.left()), max(frame.top(), bounds.top()))
@@ -358,6 +360,9 @@ class TableDialog(BaseDialog):
                 document = OCRDocument(page.results)
             prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
             pane = OCRReviewPane(document, pixmap, page_prefix=prefix)
+            pane._translate.clicked.disconnect(pane._translate_text)
+            pane._translate.clicked.connect(self._translate_text)
+            pane._translate.setToolTip("离线翻译全文")
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
             pane._text.document().documentLayout().documentSizeChanged.connect(self.space.schedule)
@@ -568,13 +573,21 @@ class TableDialog(BaseDialog):
             TranslationPreview.dismiss(self._table_pane)
         self.space.schedule()
         self._translate.setEnabled(not editing)
-        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译选中格，未选中时翻译当前表")
+        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译当前整张表格")
+
+    def _translate_text(self):
+        pane = self.text_pane
+        if TranslationPreview.dismiss(pane):
+            return
+        panel = TextReference(pane, text=pane._text.toPlainText())
+        pane._document.changed.connect(panel.close)
+        self.space.open_panel(panel, pane._translate)
 
     def _translate_table(self):
         if TranslationPreview.dismiss(self._table_pane):
             return
         document = self._review.document
-        positions = self._selected_cells() or (
+        positions = (
             (r, c) for r, row in enumerate(document.cells) for c in range(len(row))
             if not document.grid.is_covered(r, c)
         )

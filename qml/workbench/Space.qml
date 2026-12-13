@@ -7,27 +7,25 @@ Rectangle {
     property var cards: []
     color: g.mode === "dark" ? g.canvas : g.sidebar
     onPitchChanged: dots.requestPaint()
-    onOriginChanged: dots.requestPaint()
+    clip: true
     Canvas {
         id: dots
-        anchors.fill: parent
+        // 多画一圈，平移只改变缓存纹理的位置。
+        width: space.width + 40
+        height: space.height + 40
+        x: (space.origin.x % space.pitch + space.pitch) % space.pitch - space.pitch
+        y: (space.origin.y % space.pitch + space.pitch) % space.pitch - space.pitch
         property color ink: g.dot
         onInkChanged: requestPaint()
         onPaint: {
             const ctx = getContext("2d")
             const step = space.pitch
-            const x0 = (space.origin.x % step + step) % step
-            const y0 = (space.origin.y % step + step) % step
             ctx.clearRect(0, 0, width, height)
             ctx.fillStyle = ink
-            ctx.beginPath()
-            for (let y = y0; y < height; y += step) {
-                for (let x = x0; x < width; x += step) {
-                    ctx.moveTo(x + 1, y)
-                    ctx.arc(x, y, 0.95, 0, 2 * Math.PI)
-                }
+            for (let y = step; y < height; y += step) {
+                for (let x = step; x < width; x += step)
+                    ctx.fillRect(x - 0.8, y - 0.8, 1.6, 1.6)
             }
-            ctx.fill()
         }
     }
     Repeater {
@@ -35,8 +33,8 @@ Rectangle {
         Rectangle {
             required property int index
             readonly property var card: space.cards[index]
-            x: card.x
-            y: card.y
+            x: card.x + space.origin.x
+            y: card.y + space.origin.y
             width: card.width
             height: card.height
             radius: g.cardRadius

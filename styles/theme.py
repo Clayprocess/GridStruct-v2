@@ -31,6 +31,8 @@ def build_qss(t: dict) -> str:
     m = T.GEMINI_METRICS
     r = T.RADIUS_MD
     g = T.GEMINI['dark' if t == T.DARK else 'light']
+    selected = t['table_selection'] if t == T.DARK else g['selected']
+    selected_text = t['workbench_selection_text'] if t == T.DARK else g['text']
     return f"""
 /* ===== 基础控件 ===== */
 QWidget {{
@@ -742,14 +744,22 @@ QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked,
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked:hover {{ background: {g['selected']}; color: {g['text']}; }}
 QWidget#TableWorkbench QTableWidget {{
     background: {g['sheet']}; gridline-color: {g['line']}; border: none; padding: 0;
-    selection-background-color: {g['selected']}; selection-color: {g['text']};
+}}
+QWidget#TableWorkbench QTextEdit#OCRFullText,
+QWidget#TableWorkbench QTextEdit#ReferenceOutput,
+QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit,
+QWidget#TableWorkbench QTableWidget#ReviewTable,
+QWidget#TableWorkbench QTableWidget#ReferenceOutput {{
+    selection-background-color: {selected}; selection-color: {selected_text};
 }}
 QWidget#TableWorkbench QHeaderView::section, QWidget#TableWorkbench QTableCornerButton::section {{
     background: {g['pill']}; color: {g['note']}; border: none;
 }}
 QWidget#TableWorkbench QTableWidget#ReviewTable::item:selected,
-QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:checked {{
-    background: {g['selected']}; color: {g['text']};
+QWidget#TableWorkbench QTableWidget#ReferenceOutput::item:selected,
+QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:checked,
+QWidget#TableWorkbench QTableWidget#ReferenceOutput QHeaderView::section:checked {{
+    background: {selected}; color: {selected_text};
 }}
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
     background: {g['sheet']}; color: {g['text']}; border: 1px solid {g['workbenchFocus']}; padding: 0;

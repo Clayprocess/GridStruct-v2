@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QStyle, QStyleOptionViewItem,
 
 from styles import tokens as T
 from ui import MultilineDelegate, subscribe_theme, workbench_icon
+from .reference import link_color
 
 AMOUNT_ROLE = Qt.UserRole + 17
 PENDING_ROLE = Qt.UserRole + 18
@@ -121,6 +122,7 @@ class TablePicker(QFrame):
 
 
 class AmountDelegate(MultilineDelegate):
+    linked = ()
     editing = Signal(bool)
 
     def eventFilter(self, editor, event):
@@ -172,7 +174,11 @@ class AmountDelegate(MultilineDelegate):
         if preview is None or preview.status not in ("changed", "ambiguous"):
             selected = bool(opt.state & QStyle.State_Selected)
             foreground = T.GEMINI[mode]["text"]
-            if not selected and index.data(PENDING_ROLE):
+            if selected and mode == "dark":
+                foreground = colors["workbench_selection_text"]
+            elif not selected and any(area.contains(index.column(), index.row()) for area in self.linked):
+                painter.fillRect(option.rect, link_color())
+            elif not selected and index.data(PENDING_ROLE):
                 painter.fillRect(option.rect, QColor(colors["table_pending"]))
                 foreground = colors["table_pending_foreground"]
             painter.setPen(QColor(foreground))

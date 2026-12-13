@@ -472,7 +472,11 @@ def check_title_bar(app):
             assert sidebar.isVisible() and sidebar.mapToGlobal(QPoint()) == anchor
             assert title.isVisible() and title.text() == dialog.windowTitle() == "GridStruct"
             assert title.width() >= title.sizeHint().width()
-            assert title.x() - sidebar.geometry().right() - 1 >= T.SPACE_2
+            assert sidebar.parentWidget() is dialog.space
+            assert title.geometry().bottom() < sidebar.mapTo(dialog, QPoint()).y()
+            assert dialog.childAt(sidebar.mapTo(dialog, sidebar.rect().center())) is sidebar
+            if not hidden:
+                assert dialog.space.heads["source"].contains(sidebar.geometry())
         handle = dialog.windowHandle()
         assert not handle.icon().isNull()
         for index, expected in enumerate((pinned, not pinned, pinned)):

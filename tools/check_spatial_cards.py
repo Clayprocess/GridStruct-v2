@@ -1,4 +1,4 @@
-"""工作台空间手势、编辑中断和长表贴边回归。"""
+"""工作台空间手势、编辑中断和长表平移回归。"""
 import os
 import sys
 from pathlib import Path
@@ -148,10 +148,16 @@ def check_long(app):
     dialog.resize(1300, 660)
     flush(app)
     table, space = dialog._table, dialog.space
+    space.pan(QPoint(0, -space.cards["result"].bottom() - 100))
+    assert not any(rect.intersects(space.rect()) for rect in space.cards.values())
+    space.reset()
     space.pan(QPoint(0, -520))
-    assert space.heads["result"].top() == 0
-    assert space.rect().contains(dialog._copy_button.mapTo(space, QPoint(5, 5)))
-    assert table.rowAt(1) > 10 and not table.verticalScrollBar().isVisible()
+    assert space.heads["result"].top() == space.cards["result"].top() < 0
+    assert space.heads["source"].top() == space.cards["source"].top() < 0
+    assert space.footer.bottom() == space.cards["result"].bottom() > space.height()
+    assert not space.rect().contains(dialog._copy_button.mapTo(space, QPoint(5, 5)))
+    assert table.rowAt(table.viewport().mapFrom(space, QPoint()).y()) > 10
+    assert not table.verticalScrollBar().isVisible()
     space.set_scale(.45)
     table.setCurrentCell(20, 1)
     space.reveal_cursor()
@@ -274,6 +280,8 @@ def check_reference_text(app):
     text = "工作台中的参考译文随画布缩放，核对光标所在位置。" * 18
     with patch("translation.is_installed", return_value=True), patch(
             "translation.TranslationClient.translate", return_value=text):
+        dialog.text_pane._text.selectAll()
+        dialog.text_pane._text.insertPlainText("Work with the reference.")
         dialog.text_pane._translate.click()
         panel = space.panel
         wait(app, lambda: panel.task is None, "译文尚未生成")
@@ -305,6 +313,8 @@ def check_long_reference(app, animated, position, dy):
     text = "工作台中的参考译文随画布缩放，核对光标所在位置。" * 50
     with patch("translation.is_installed", return_value=True), patch(
             "translation.TranslationClient.translate", return_value=text):
+        dialog.text_pane._text.selectAll()
+        dialog.text_pane._text.insertPlainText("Work with the reference.")
         dialog.text_pane._translate.click()
         panel = space.panel
         wait(app, lambda: panel.task is None, "长译文尚未生成")
@@ -412,7 +422,7 @@ def render(app, mode, settings):
     dialog.activateWindow()
     flush(app)
     space = dialog.space
-    output = Path(__file__).resolve().parents[1] / ".scratch" / "workbench2"
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "workbench21"
     output.mkdir(parents=True, exist_ok=True)
 
     def capture(name):

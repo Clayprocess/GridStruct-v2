@@ -62,7 +62,7 @@ def main():
         service.shutdown()
     atexit.register(release_service)
     failures = []
-    settings = type("Settings", (), {"direct": False, "value": lambda self, key, default, **kw:
+    settings = type("Settings", (), {"direct": False, "value": lambda self, key, default=None, **kw:
                                     key == "ocr/hide_empty_notice" or
                                     (key == "ocr/direct_copy" and self.direct) or default,
                                     "setValue": lambda self, key, value: None})()
