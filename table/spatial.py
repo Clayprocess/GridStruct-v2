@@ -325,6 +325,7 @@ class SpatialCanvas(QWidget):
         self._ime_editor = None
         self._blocked_ime = None
         self._blocked_key = None
+        self._jump_origin = None
         self._press = None
         self.space_down = False
         self.candidate = None
@@ -530,10 +531,17 @@ class SpatialCanvas(QWidget):
             button.raise_()
         target = None
         if "reference" in self.cards:
-            for key in ("reference", "result"):
-                if key in self.cards and not self.rect().contains(self.toggles[key].geometry()):
-                    target = key
-                    break
+            panel = self.panel
+            # 只露折叠箭头时正文和复制按钮仍不可达。
+            reference = all(self.rect().contains(w.rect().translated(w.mapTo(self, QPoint())))
+                            for w in (panel.direction, panel.copy))
+            result = "result" in self.cards and self.rect().contains(self.host._mode_bar.geometry())
+            if not reference:
+                target = "reference"
+            if not result and "result" in self.cards:
+                if reference or (self.cards["reference"].intersected(self.rect()).width()
+                                 > self.cards["result"].intersected(self.rect()).width()):
+                    target = "result"
         if not target and self._narrow_start and "source" in self.cards and not self.rect().intersects(self.cards["source"]):
             target = "source"
         self.jump.setVisible(bool(target))
@@ -544,9 +552,45 @@ class SpatialCanvas(QWidget):
             if self._slots[target].top() > self.height():
                 side = "chevron-down"
             self.jump.setIcon(workbench_icon(side, self.host._mode))
-            self.jump.adjustSize()
-            self.jump.move(self.width() - self.jump.width() - 12, self.height() - 44)
-            self.jump.raise_()
+            self._place_jump()
+
+    def _place_jump(self):
+        # 首选当前卡片的标题空隙。避开正文、完整底栏和两侧操作，短窗也不截走复制点击。
+        d = self.host
+        room = QRegion(self.rect())
+        controls = [*self.toggles.values(), d._mode_bar]
+        if "result" in self.cards:
+            controls.append(d._translate if d.mode == "table" else d.text_pane._translate)
+        if "reference" in self.cards:
+            p = self.panel
+            controls.extend((p.direction, p.title, p.copy, p.collapse))
+        for key, rect in self.cards.items():
+            room -= rect.adjusted(0, 0 if key == "source" else self.px(52), 0, 0)
+        for widget in controls:
+            if widget.isVisible():
+                room -= widget.rect().translated(widget.mapTo(self, QPoint())).adjusted(-3, -3, 3, 3)
+        if self.overlay.hud:
+            room -= self.overlay.hud_rect()
+        button = self.jump
+        button.setToolTip(button.text())
+        for style in (Qt.ToolButtonTextBesideIcon, Qt.ToolButtonIconOnly):
+            button.setToolButtonStyle(style)
+            button.adjustSize()
+            candidates = [r for r in room if r.width() >= button.width() and r.height() >= button.height()]
+            if candidates:
+                rect = max(candidates, key=lambda r: r.width())
+                button.move(rect.center() - button.rect().center())
+                button.raise_()
+                return
+        # 放大到只见正文时在正文边沿浮动，避开操作栏。
+        for key, rect in self.cards.items():
+            body = rect.adjusted(0, self.heads[key].height(), 0,
+                                 -self.footer.height() if key == "result" else 0).intersected(self.rect())
+            if body.width() >= button.width() and body.height() >= button.height():
+                button.move(body.right() - button.width() + 1, body.top())
+                button.raise_()
+                return
+        button.hide()
 
     def open_panel(self, panel, button):
         self.panel = panel
@@ -582,6 +626,7 @@ class SpatialCanvas(QWidget):
             self.stop()
             self._handles = []
             self.panel = self.link = None
+            self._jump_origin = None
             self.folded.discard("reference")
             self._toggle.setChecked(False)
             # 下一次快捷键可能早于零延迟布局到达，先同步移除本次译文。
@@ -1021,6 +1066,7 @@ class SpatialCanvas(QWidget):
         if self.composing or not self.isVisible():
             return
         self._cursor.stop()
+        self._jump_origin = None
         if not self._keys:
             self.arrange()
         self._stop_follow()
@@ -1065,12 +1111,19 @@ class SpatialCanvas(QWidget):
         return QPoint(dx, dy)
 
     def _jump(self):
+        if self._locked():
+            return
         key = self.jump.property("card")
-        if key == "reference" and not self.composing and (self.host.mode == "text" or not self.host.cell_editor()):
-            self.panel.output.setFocus()
-            self._stop_follow()
-            self._cursor.stop()
-        self.show_card(key)
+        if key == "reference":
+            before = self.offset
+            if self.host.mode == "text" or not self.host.cell_editor():
+                self.panel.output.setFocus()
+            self.show_card(key)
+            self._jump_origin = before
+        elif key == "result" and self._jump_origin is not None:
+            self.pan((self._jump_origin - self.offset).toPoint())
+        else:
+            self.show_card(key)
 
     def show_card(self, key):
         self.pan(self._show_delta(self.cards[key]))
@@ -1262,6 +1315,7 @@ class SpatialCanvas(QWidget):
         if point is None:
             point = self.rect().center()
         restore = self._zoom_anchor if self.zoom.state() == QAbstractAnimation.Running else self._anchor(point)
+        self._jump_origin = None
         self.scale = value
         self.host.update(0, 0, self.width(), self.y())
         self.arrange()
@@ -1347,6 +1401,7 @@ class SpatialCanvas(QWidget):
     def commit(self, order, below, manual=True):
         if self._locked():
             return
+        self._jump_origin = None
         self.order, self.below, self._manual = order, below, manual
         if self.settings is not None:
             relation = (below or "row") if manual else "auto"

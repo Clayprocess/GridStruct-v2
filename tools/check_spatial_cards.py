@@ -529,6 +529,49 @@ def pan_window(dialog, start, delta):
     QTest.mouseRelease(window, Qt.MiddleButton, pos=start + delta)
 
 
+def check_short_window(app, mode):
+    for initial in (412, 520):
+        image, records = sample("Sales revenue")
+        dialog = TableDialog([ImagePage(image, records)])
+        dialog.apply_analysis(*analyzed(image, records))
+        dialog.resize(740, initial)
+        dialog.show()
+        dialog.activateWindow()
+        flush(app)
+        dialog.set_mode(mode)
+        flush(app)
+        dialog.resize(740, 412)
+        flush(app)
+        space = dialog.space
+        table = mode == "table"
+        copy = dialog._copy_button if table else dialog.text_pane._copy
+        source = dialog._table if table else dialog.text_pane._text
+        try:
+            top_click(source.viewport(), QPoint(14, 12))
+            with patch("translation.is_installed", return_value=True), patch(
+                    "translation.TranslationClient.translate", side_effect=lambda text, *a, **kw: "译" + text):
+                QTest.keyClick(source, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+                panel = space.panel
+                wait(app, lambda: panel.task is None and not space.link.refresh.isActive()
+                     and not space.follow.state().value, "译文未完成")
+                flush(app)
+                before = space.offset.toPoint()
+                for button, prefix, card in ((copy, "Sales revenue", "reference"), (panel.copy, "译Sales revenue", "result")):
+                    app.clipboard().setText("sentinel")
+                    assert space.jump.isVisible() and space.jump.property("card") == card
+                    target = button.rect().translated(button.mapTo(space, QPoint()))
+                    assert space.rect().contains(target) and not space.jump.geometry().intersects(target)
+                    assert dialog.grab().save(str(OUTPUT / f"{mode}-{initial}-{card}.png"))
+                    with patch("table.dialog.show_toast"), patch("ocr.dialog.show_toast"):
+                        top_click(button)
+                    assert app.clipboard().text().startswith(prefix)
+                    top_click(space.jump)
+                    flush(app)
+                assert space.offset.toPoint() == before
+        finally:
+            close(app, dialog)
+
+
 def check_jump_input(app):
     paths = []
     for page in (1, 2):
@@ -1821,6 +1864,7 @@ def run_checks():
                 check_reference_order(app, settings, mode)
                 with patch("translation.is_installed", return_value=False):
                     check_newer_pair(app, settings, mode)
+                check_short_window(app, mode)
             check_text_tabs(app)
             check_wrap(app)
             check_camera(app)
