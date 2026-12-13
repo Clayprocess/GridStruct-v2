@@ -673,6 +673,73 @@ def check_extension(app):
     close(app, dialog)
 
 
+def check_reference_order(app, settings, mode):
+    settings.clear()
+    dialog = ready_dialog(app, 2)
+    dialog.set_mode(mode)
+    flush(app)
+    space = dialog.space
+
+    def shortcut():
+        QTest.keyClick(app.focusWidget(), Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+
+    def panel_rect():
+        panel = space.panel
+        rect = QRect(panel.mapTo(space, QPoint()), panel.size())
+        assert rect == space.cards["reference"] and panel.isVisible()
+        assert all(not rect.intersects(space.cards[key]) for key in ("source", "result"))
+        return rect
+
+    try:
+        with patch("table.reference.WorkbenchReference._start"):
+            pair = {k: QRect(r) for k, r in space.cards.items()}
+            for n in range(7):
+                shortcut()
+                assert bool(space.panel) == (n % 2 == 0)
+                assert space.order.count("reference") == int(bool(space.panel)), (mode, n, space.order)
+            flush(app)
+            assert panel_rect().left() == pair["result"].right() + 1 + space.gap
+            assert all(space.cards[k] == r for k, r in pair.items())
+            check_hit(space, space.jump)
+            QTest.mouseClick(space.jump, Qt.LeftButton)
+            check_hit(space, space.panel.collapse)
+            for side in ("left", "below"):
+                target = (space.cards["source"].topLeft() + QPoint(30, 20) if side == "left"
+                          else space.cards["result"].bottomLeft() + QPoint(100, -18))
+                drag_reference(app, space, target)
+                order, bottom = list(space.order), space.bottom
+                saved = settings.value("workbench/order_source_result_reference")
+                assert saved == ",".join([*order, bottom or "row"])
+                check_hit(space, space.panel.collapse)
+                QTest.mouseClick(space.panel.collapse, Qt.LeftButton)
+                flush(app)
+                assert space.panel is None
+                pair = {k: QRect(r) for k, r in space.cards.items()}
+                shortcut()
+                flush(app)
+                assert space.order == order and space.bottom == bottom, (mode, side, space.order, space.bottom)
+                assert all(space.cards[k] == r for k, r in pair.items()), (mode, side, pair, space.cards)
+                rect = panel_rect()
+                if side == "left":
+                    assert rect.right() < pair["source"].left()
+                else:
+                    assert rect.top() > pair["result"].bottom() and rect.left() == pair["result"].left()
+                assert settings.value("workbench/order_source_result_reference") == saved
+                space.show_card("reference")
+                check_hit(space, space.panel.collapse)
+            shortcut()
+            dialog.resize(640, 520)
+            flush(app)
+            pair = {k: QRect(r) for k, r in space.cards.items()}
+            shortcut()
+            flush(app)
+            assert panel_rect().top() > pair["result"].bottom()
+            assert all(space.cards[k] == r for k, r in pair.items())
+    finally:
+        close(app, dialog)
+        settings.clear()
+
+
 def check_camera(app):
     dialog = ready_dialog(app)
     dialog.resize(920, 720)
@@ -994,6 +1061,8 @@ if __name__ == "__main__":
             check_drag(app)
             settings.clear()
             check_long(app)
+            for mode in ("table", "text"):
+                check_reference_order(app, settings, mode)
             check_camera(app)
             check_source_alignment(app)
             check_extension(app)

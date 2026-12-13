@@ -266,7 +266,9 @@ class ResultTable(QTableWidget):
             event.ignore()
             return
         super().keyPressEvent(event)
-        self.reveal.emit()
+        # 单独按下 Ctrl、Shift 时组合键还没分发，不能先把画布拉回当前格。
+        if event.isAccepted():
+            self.reveal.emit()
 
     def _section_changed(self, section, old, size):
         if self._resizing:

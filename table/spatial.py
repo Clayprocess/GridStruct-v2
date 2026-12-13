@@ -148,18 +148,20 @@ class Feedback(QWidget):
                 painter.drawText(rect, Qt.AlignCenter, self.hud)
 
 
-def _positions(order, below, sizes, gap, start):
+def _positions(order, below, sizes, gap):
     cards = {}
-    x = start.x()
+    x = 0
     for key in order:
-        if key == below:
+        if key in below:
             continue
         w, h = sizes[key]
-        cards[key] = QRect(x, start.y(), w, h)
-        if key == "result" and below:
-            width, height = sizes[below]
-            cards[below] = QRect(x, start.y() + h + gap, width, height)
-            w = max(w, width)
+        cards[key] = QRect(x, 0, w, h)
+        if key == "result":
+            for lower in below:
+                width, height = sizes[lower]
+                cards[lower] = QRect(x, h + gap, width, height)
+                h += gap + height
+                w = max(w, width)
         x += w + gap
     return cards
 
@@ -355,7 +357,7 @@ class SpatialCanvas(QWidget):
             self._paint_cards[key] = rect
         region = QRegion(-1, -1, 1, 1)
         for rect in self._paint_cards.values():
-            region |= QRegion(rect.translated(-self.offset.toPoint()))
+            region |= QRegion(rect.translated(-self.host._stack.pos()))
         self.host._stack.setMask(region)
         self.update()
 
@@ -436,6 +438,10 @@ class SpatialCanvas(QWidget):
             self.panel = self.link = None
             self.folded.discard("reference")
             self._toggle.setChecked(False)
+            # 下一次快捷键可能早于零延迟布局到达，先同步移除本次译文。
+            self.order.remove("reference")
+            if self.below == "reference":
+                self.below = self.bottom = None
             self._keys = ()
             self.schedule()
 
@@ -447,16 +453,8 @@ class SpatialCanvas(QWidget):
         if self.panel:
             keys.append("reference")
         if self._keys != tuple(keys):
-            if self.panel:
-                pair, bottom = self.order, self.below
             self._keys = tuple(keys)
             self._pref = "workbench/order_" + "_".join(keys)
-            self.order, self.below = keys, None
-            if self.panel:
-                # 同一窗口内只在已有布局末尾接上译文，不让历史三卡偏好移动当前两卡。
-                self.order = [*pair, "reference"]
-                self.below = bottom
-                return
             if self.settings is not None:
                 saved = str(self.settings.value(self._pref, "")).split(",")
                 if sorted(saved[:-1]) == sorted(keys) and saved[-1] in ["auto", "row", *keys]:
@@ -464,14 +462,17 @@ class SpatialCanvas(QWidget):
                     self.below = saved[-1] if saved[-1] in keys and saved[-1] != "result" else None
                     self._manual = saved[-1] != "auto"
                     return
-            self._manual = False
+            if self.panel:
+                self.order = [*self.order, "reference"]
+            else:
+                self.order, self.below, self._manual = keys, None, False
 
     def _widths(self, below):
         # 译文是右侧的延伸，永不参与原图和结果两卡的分栏计算。
         width = self.width() - 48
         if self._narrow_start:
             source = result = max(362, width - 72)
-        elif self.host.pages and below != "source":
+        elif self.host.pages and not self.narrow and below != "source":
             source = max(360, round(.45 * (width - 16)))
             result = max(420, width - 16 - source)
         else:
@@ -647,12 +648,20 @@ class SpatialCanvas(QWidget):
 
     def _rects(self, order, below, sizes):
         start = QPoint(round(24 * self.scale), round(12 * self.scale))
-        cards = _positions(order, below, sizes, self.gap, start)
-        spare = self.px(self.width()) - max(r.right() + 1 for k, r in cards.items() if k != "reference") - start.x()
-        if spare > 0:
-            start.setX(start.x() + spare // 2)
+        lower = [below] if below else []
+        if self.narrow and "source" in order and below == "reference":
+            # 窄窗的原图已在结果下方，译文继续向下延展。
+            lower.insert(0, "source")
+        cards = _positions(order, lower, sizes, self.gap)
+        # 左侧译文向负坐标延伸，与右侧默认布局一样不挤走已有两卡。
+        pair = [r for key, r in cards.items() if key != "reference"]
+        left = min(r.left() for r in pair)
+        spare = self.px(self.width()) - (max(r.right() for r in pair) + 1 - left) - 2 * start.x()
+        start.setX(start.x() - left + max(0, spare // 2))
         start += self.offset.toPoint()
-        return _positions(order, below, sizes, self.gap, start)
+        for rect in cards.values():
+            rect.translate(start)
+        return cards
 
     def _place(self):
         # QSS 会在 polish 时清除此属性，排版后再声明底板不透明，Qt 才能复用已绘区域。
@@ -661,6 +670,7 @@ class SpatialCanvas(QWidget):
         self._slots = self._rects(self.order, self.bottom, self.sizes)
         self.heads = {}
         origin = self.offset.toPoint()
+        origin.setX(min(origin.x(), min(card.left() for card in self._slots.values())))
         # 整页随画布滚动。页面覆盖完整内容，裁剪留给视口，避免移动时重绘全部可见单元格。
         d._stack.setGeometry(origin.x(), origin.y(),
                              max(card.right() for card in self._slots.values()) + 1 - origin.x(),
@@ -712,7 +722,7 @@ class SpatialCanvas(QWidget):
         if d.mode == "table":
             tools = d._source_tools
             if not tools.isHidden():
-                tools.move(QPoint(edge - tools.width(), rect.bottom() - self.px(9) - tools.height()) - self.offset.toPoint())
+                tools.move(QPoint(edge - tools.width(), rect.bottom() - self.px(9) - tools.height()) - d._stack.pos())
                 if rect.height() == self.px(52):
                     edge -= tools.width() + 8
             image = d._area
@@ -767,7 +777,7 @@ class SpatialCanvas(QWidget):
         if d.mode == "text" and width < status.sizeHint().width():
             width = 0
         status.setGeometry(rect.right() - width - self.inset, rect.bottom() - self.px(38), width, self.px(34))
-        footer.setGeometry(self.footer.translated(-self.offset.toPoint()))
+        footer.setGeometry(self.footer.translated(-d._stack.pos()))
         content.setGeometry(body)
 
     def _locked(self):
