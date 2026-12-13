@@ -484,6 +484,12 @@ class _Witness(NamedTuple):
     motion: Motion | None = None
 
 
+class _Ambiguity(NamedTuple):
+    sample: QPixmap
+    positions: tuple[int, ...]
+    motion: Motion
+
+
 class LongShotFlow(QObject):
     """框选、人工/自动采集、暂停与结果交付由同一会话持有。"""
     controlsShown = Signal()
@@ -508,7 +514,7 @@ class LongShotFlow(QObject):
         self._last_frame = None
         self._bands = {}
         self._reference = None
-        self._witness = None
+        self._ambiguity = self._witness = None
         self._running = False
         self._recovering = False
         self._started = False
@@ -633,7 +639,7 @@ class LongShotFlow(QObject):
             self._resume()
 
     def _seed(self, horizontal):
-        self._witness = None
+        self._ambiguity = self._witness = None
         self._candidate = self._attempted_frame = None
         self._horizontal = horizontal
         self._accum = 0
@@ -773,6 +779,28 @@ class LongShotFlow(QObject):
         matches = self._motions(self._reference, sample)
         return not matches or any(m.delta for m in matches)
 
+    def _compatible(self, position, motion):
+        """只要另一条路径仍与全部已知交集相容，就不能靠它离开提名范围来解除歧义。"""
+        if position < 0 or not self._agrees(self._reference, position - self._stitcher.viewport_start, motion):
+            return False
+        witness = self._witness
+        return (not witness or witness.position is None
+                or self._agrees(witness.sample, position - witness.position, witness.motion))
+
+    def _check_ambiguity(self, position):
+        pending = self._ambiguity
+        if len(pending.positions) > 1:
+            links = self._motions(pending.sample, self._candidate)
+            if not links:
+                return None
+            for edge in links:
+                for origin in pending.positions:
+                    other = origin + edge.delta
+                    if other != position and self._compatible(other, pending.motion):
+                        return None
+        # 补采可以排除原先的位置，但旧样本始终只作核对，不作为写图来源。
+        return tuple(x for x in pending.positions if self._agrees(pending.sample, position - x, pending.motion))
+
     def _position(self):
         """先核对两个来源指向的绝对位置，短交叠只能提出异议。"""
         start = self._stitcher.viewport_start
@@ -796,12 +824,24 @@ class LongShotFlow(QObject):
             if witness.position is not None:
                 matches = [m for m in matches if (not via or start + m.delta in via)
                            and self._agrees(witness.sample, start + m.delta - witness.position, witness.motion)]
+                direct = {start + m.delta for m in matches}
+                others = {y for y in via - direct if y >= 0 and self._agrees(self._reference, y - start, witness.motion)}
+                if others:
+                    if not self._ambiguity and direct:
+                        self._ambiguity = _Ambiguity(self._candidate, tuple(direct | others), witness.motion)
+                    return None
+        pending = self._ambiguity
+        if pending and len(pending.positions) == 1:
+            matches = [m for m in matches
+                       if self._agrees(pending.sample, start + m.delta - pending.positions[0], pending.motion)]
         if len(matches) != 1:
+            if len(matches) > 1 and not pending:
+                self._ambiguity = _Ambiguity(self._candidate, tuple(start + m.delta for m in matches), matches[0])
             return None
         m = matches[0]
         if abs(m.delta) > m.overlap:
             # 大幅回退必须由已存正文独立定位，不能按几个框外重复行移动视口。
-            if m.delta < 0 and self._recovering:
+            if (m.delta < 0 and self._recovering) or self._stitcher._preserve_tail:
                 history = self._stitcher.history_position(self._candidate, self._inner, m)
                 if history and history[0] == start + m.delta:
                     return history, m
@@ -856,7 +896,7 @@ class LongShotFlow(QObject):
         if not self._started:
             self._seed(self._bar.direction.isChecked())
         self._layout_changed = True
-        self._witness = self._reference = self._candidate = self._attempted_frame = None
+        self._ambiguity = self._witness = self._reference = self._candidate = self._attempted_frame = None
         self._bands.clear()
         self._stop_sampling()
         self._bar.lock_capture("屏幕已变，请完成或重截")
@@ -1021,6 +1061,10 @@ class LongShotFlow(QObject):
             changed = self._reference_changed(sample)
         self._candidate = sample
         self._samples = self._samples + 1 if stable else 1
+        if (automatic and not stable and changed and self._reference is not None
+                and (self._preparing_base or self._recovering) and not self._ambiguity):
+            # 停稳前的单次观察也可能是唯一暴露竞争位置的画面，只记录冲突，不落图。
+            self._position()
         if self._preparing_base:
             if stable:
                 self._preparing_base = False
@@ -1077,14 +1121,21 @@ class LongShotFlow(QObject):
         else:
             position, motion = self._position() or (None, None)
             previous = self._stitcher.viewport_start
+            if position and self._ambiguity:
+                remaining = self._check_ambiguity(position[0])
+                if not remaining:
+                    return False
             if position is None or not self._stitcher.feed(frame, reverse=reverse, position=position, recover=self._recovering):
                 # 冲突帧不能覆盖否决它的证据。只有位置已确认但尚有缺口时才记录新坐标。
                 if not self._recovering:
                     if position and position[0] > before - position[1] - position[2]:
                         self._witness = _Witness(self._candidate, position[0], motion)
-                    elif self._witness is None:
+                    elif self._witness is None and not self._ambiguity:
                         self._witness = _Witness(self._candidate, None)
                 return False
+            if self._ambiguity:
+                self._ambiguity = (self._ambiguity._replace(positions=remaining)
+                                   if max(remaining) > position[0] else None)
             # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
             if self._stitcher.height != before or not self._recovering:
                 self._witness = _Witness(self._reference, previous, motion)
@@ -1145,7 +1196,7 @@ class LongShotFlow(QObject):
         self._auto_timer.stop()
         self._last_frame = None
         self._bands = {}
-        self._witness = self._reference = None
+        self._ambiguity = self._witness = self._reference = None
         self._candidate = None
         self._attempted_frame = None
         self._shot = None

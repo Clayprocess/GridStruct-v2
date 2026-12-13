@@ -304,7 +304,7 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
         app.processEvents()
         assert len(delivered) == 1 and delivered[0].toImage() == oriented(expected).toImage()
         assert flow._reference is flow._candidate is flow._witness is flow._attempted_frame is None
-        assert not flow._bands
+        assert flow._ambiguity is None and not flow._bands
     finally:
         flow.cancel()
         flow.deleteLater()
@@ -553,3 +553,76 @@ def test_recovery_checks_only_visible_history_including_margins(qapp, horizontal
     steps = confirmed(*range(100, 701, 100)) + [((1500,), 700, 916, True), ((1600,), 700, 916, True)]
     steps += [((y,), y, 916, False) for y in (300, 400, 500, 600, 700)]
     replay(qapp, page, steps + confirmed(800), top=top, bottom=bottom, horizontal=horizontal)
+
+
+def ambiguous_pages():
+    b = texture(1600)
+    b[280:692] = np.tile(b[280:474], (3, 1, 1))[:412]
+    a = b.copy()
+    a[498:900] = a[692:1094]
+    return a, b
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("increments", [(21,), (20, 21), (1, 3, 11, 20, 21, 22, 25, 30, 40)])
+def test_leaving_a_competitor_does_not_resolve_it(qapp, horizontal, increments):
+    a, b = ambiguous_pages()
+    for step in (0, *increments):
+        assert np.array_equal(a[280 + step:628 + step], b[474 + step:822 + step])
+    for page, origin in ((a, 130), (b, 324)):
+        sequence = (origin, *(origin + step for step in increments))
+        waiting = [((y,), 0, 216, True) for y in sequence]
+        for steps in (waiting, [(sequence, 0, 216, True)]):
+            replay(qapp, page, steps, top=150, bottom=150, horizontal=horizontal)
+        # 退回 72 看到的正文可排除其中一个起点，再按小步把缺少的内容真正采进选区。
+        slow = (72, 144, 151) if page is a else (72, 144, 216, 288, 345)
+        replay(qapp, page, waiting + confirmed(*slow), top=150, bottom=150, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_short_competitor_without_known_second_position(qapp, horizontal):
+    page = texture(1200)
+    page[300:652] = np.tile(page[300:474], (3, 1, 1))[:352]
+    replay(qapp, page, [((324,), 0, 216, True), ((325,), 0, 216, True)],
+           top=150, bottom=170, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_competition_survives_a_previous_known_position(qapp, horizontal):
+    a, b = ambiguous_pages()
+    copy = b.copy()
+    copy[560:1037] = b[366:843]
+    # 独立从 72 继续，144 首次出现竞争。216 也可能是 410，后续画面依然相同。
+    for y, z in zip((0, 72, 144, 216, 288, 345), (0, 72, 144, 410, 482, 539)):
+        assert np.array_equal(b[150 + y:498 + y], copy[150 + z:498 + z])
+    for page, end in ((b, (216, 288, 345)), (copy, (410, 482, 539))):
+        waiting = [((y,), 72, 288, True) for y in (144, *end)]
+        replay(qapp, page, confirmed(72) + waiting, top=150, bottom=150, horizontal=horizontal)
+    # 另一次采集把固定栏移出参考带，270 处能同时看到重复段的两端，消除周期歧义。
+    replay(qapp, b, confirmed(72, 144, 216, 270, 315, 345), horizontal=horizontal)
+    replay(qapp, copy, confirmed(72, 144, 216, 270, 315, 410, 482, 539), horizontal=horizontal)
+    replay(qapp, a, confirmed(72, 144, 151), top=150, bottom=150, horizontal=horizontal)
+    replay(qapp, b, confirmed(72, 240, 288, 345), top=150, bottom=150, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_direct_jump_with_only_an_edge_of_the_competing_copy(qapp, horizontal):
+    for page, offset in zip(ambiguous_pages(), (151, 345)):
+        for noise in ((), (150,), (152,)):
+            replay(qapp, page, [((offset,), 0, 216, True)], top=150, bottom=150, noise=noise, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_only_farther_reference_sees_a_competing_copy(qapp, horizontal):
+    page = texture(1200)
+    page[300:652] = np.tile(page[300:474], (3, 1, 1))[:352]
+    for step in ([(324,), (325,)], [(324, 325)], [(325,)]):
+        replay(qapp, page, confirmed(4, 0) + [(ys, 0, 216, True) for ys in step],
+               top=150, bottom=174, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_large_steps_inside_preserved_history_can_resume(qapp, horizontal):
+    steps = confirmed(*range(100, 701, 100)) + [((1500,), 700, 916, True)]
+    steps += [((y,), y, 916, False) for y in (300, 600, 700)]
+    replay(qapp, texture(2400), steps + confirmed(800), top=60, bottom=90, horizontal=horizontal)

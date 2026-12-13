@@ -137,6 +137,21 @@ def context_agrees(previous, new, start, rows, delta, motion):
     return _agree(a[src], b[dst])
 
 
+def _edge_copies(a, b, motion):
+    # 跳过中间样本时，另一段复制可能只露出边缘。沿列也有细节的重复块可以否决，
+    # 但不能提名写入。只查更远且交叠短于位移的部分，空白、横线或静止竖边不算。
+    lo, hi = motion.bounds
+    if not np.any(b[lo, 1:] != b[lo, :-1]) or not np.any(a[hi - 1, 1:] != a[hi - 1, :-1]):
+        return
+    edge = max(lo + motion.delta, (lo + hi) // 2) + 1
+    step = max(1, a.shape[1] // 160)
+    for offset in np.flatnonzero(_rows_agree(a[edge:hi, ::step], b[lo:lo + 1, ::step])):
+        i = edge + int(offset)
+        block = a[i:hi]
+        if _agree(block, b[lo:lo + len(block)]) and _has_position_detail(block.T, _row_keys(block.T)):
+            yield Motion(i - lo, lo, lo + len(block))
+
+
 def context_matches(previous, new, start, rows):
     """给出所有可解释活动正文的位置，保留反向、跨框以及短交叠的竞争位置。"""
     previous_image, a = _pixels(previous)
@@ -228,6 +243,8 @@ def context_matches(previous, new, start, rows):
             if left < start and right > end - d and right - left >= rows:
                 if np.array_equal(a[left + d:right + d], b[left:right]):
                     return [Motion(d, left, right)]
+    if len(matches) == 1 and matches[0].delta > 0 and not (matches[0].header or matches[0].footer):
+        matches.extend(_edge_copies(a, b, matches[0]))
     return matches
 
 
