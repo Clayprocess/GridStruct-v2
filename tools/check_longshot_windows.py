@@ -569,6 +569,42 @@ def main():
                     assert abs(flow._acceptance_wheels[0]) == 60
                 finish_short()
 
+            other = QWidget(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            active.append(other)
+            other.setGeometry(page.geometry().right() + 40, page.geometry().bottom() - 100, 180, 80)
+            other.show()
+            for automatic in (False, True):
+                activate(page)
+                injections.clear()
+                attempts.clear()
+                states = []
+                page.reset("sample-focus", 60, 216)
+                settled()
+                flow, delivered = start(page, automatic=automatic, short=True)
+                grab = flow._grab
+                switched = []
+
+                def switch_during_sample():
+                    # 只在真实滚轮改变合成页后切前台，不能由发轮前的检查替代。
+                    if page.offset == 96 and flow._sample_timer.isActive():
+                        activate(other)
+                        switched.append(page.offset)
+                    return grab()
+
+                flow._grab = switch_during_sample
+                if automatic:
+                    page.next_offset = 96
+                else:
+                    send(page, 96, multiplier, flow)
+                wait(lambda: not flow._running, "滚后采样切窗未暂停")
+                assert switched == [96] and "窗口已变化" in flow._bar._status.text()
+                assert flow._samples == 0 and len(page.wheels) == 1
+                assert len(attempts) == len(injections) == len(flow._receipts) == (1 + int(multiplier < 0) if automatic else 0)
+                confirm(0, 216, False)
+                finish_short()
+            other.close()
+            activate(page)
+
             for interruption in ("pointer", "foreground", "layout"):
                 injections.clear()
                 attempts.clear()

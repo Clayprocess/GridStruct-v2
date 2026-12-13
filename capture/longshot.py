@@ -912,8 +912,9 @@ class LongShotFlow(QObject):
                 return
             # 读屏会同步刷新布局，期间也可能结束会话。发轮前再查一次当前目标和指针。
             if self._reference is not None:
+                session = self._stitcher, self._scroll_target
                 sample = self._grab()
-                if self._bar is not bar or not self._running or self._layout_changed or not bar.mode.isChecked():
+                if self._bar is not bar or session != (self._stitcher, self._scroll_target) or not self._can_scroll():
                     return
                 if sample.size() != self._reference.size() or sample.devicePixelRatio() != self._reference.devicePixelRatio():
                     self._screens_changed()
@@ -956,17 +957,20 @@ class LongShotFlow(QObject):
         if self._running and self._auto_pending:
             self._pause("窗口未响应，请手动滚动")
 
-    def _sample_frame(self, sample=None):
-        if not self._running:
-            return
+    def _capture_target_valid(self):
         if self._scroll_target and _IS_WIN and QApplication.platformName() == "windows":
-            controls = int(self._bar.winId())
             try:
-                _check_capture_target(self._scroll_target, controls)
+                _check_capture_target(self._scroll_target, int(self._bar.winId()))
             except OSError:
                 self._pause("窗口已变化，请返回原窗口")
-                return
+                return False
+        return True
+
+    def _sample_frame(self, sample=None):
+        if not self._running or not self._capture_target_valid():
+            return
         bar = self._bar
+        session = self._stitcher, self._scroll_target, bar.mode.isChecked()
         try:
             if sample is None:
                 sample = self._grab()
@@ -977,7 +981,10 @@ class LongShotFlow(QObject):
             self._pause("截取失败，可重试或完成")
             show_message(self._bar, "长截图截取失败", "请检查屏幕设置，或重新框选区域后重试。")
             return
-        if self._bar is not bar or not self._running or self._layout_changed:
+        # 抓屏可同步触发会话变化。先排除失效画面，不能让它参与停稳计数、参考或预览。
+        if (self._bar is not bar or not self._running or self._layout_changed
+                or session != (self._stitcher, self._scroll_target, bar.mode.isChecked())
+                or not self._capture_target_valid()):
             return
         if self._reference is not None and sample.size() != self._reference.size():
             self._screens_changed()

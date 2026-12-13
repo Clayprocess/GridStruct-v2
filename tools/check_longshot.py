@@ -351,6 +351,71 @@ def check_short_region():
     print("PASS: short viewport, 80–150% wheel travel, automatic/manual, horizontal/vertical, gap recovery")
 
 
+def check_sample_target():
+    from capture import DesktopCapture, ScreenFrame
+
+    for horizontal in (False, True):
+        rotate = QTransform().rotate(-90) if horizontal else QTransform()
+        page = texture(64, 960)
+        first = page.copy(0, 0, 64, 648).transformed(rotate)
+        area = QRect(216, 0, 216, 64) if horizontal else QRect(0, 216, 64, 216)
+        shot = DesktopCapture([ScreenFrame(app.primaryScreen(), first.rect(), first, QPoint())])
+        for automatic in (False, True):
+            for target in ("other", "same", "controls"):
+                delivered = []
+                flow = LongShotFlow(app, delivered.append)
+                flow._manager = test_screen()
+                flow._manager.cursor_position = area.center
+                with patch("capture.wheelhook.WheelHook.start", return_value=True):
+                    flow.start_region(shot, area, area)
+                flush()
+                if horizontal:
+                    flow._bar.direction.click()
+                flow._bar.move(1000, 0)
+                flow._scroll_target = active = 101
+                flow._bar.mode.setChecked(automatic)
+                flow._begin_sampling(False)
+                old = flow._reference
+
+                def check(expected, controls):
+                    assert expected == 101 and controls == int(flow._bar.winId())
+                    if active not in (expected, controls):
+                        raise OSError("模拟切窗")
+
+                def grab(*args):
+                    nonlocal active
+                    pm = page.copy(0, 96, 64, 648)
+                    if target == "other":
+                        active = 202
+                        with QPainter(pm) as painter:
+                            painter.fillRect(0, 336, 64, 96, QColor(T.LIGHT["foreground"]))
+                    elif target == "controls":
+                        active = int(flow._bar.winId())
+                    return pm.transformed(rotate)
+
+                flow._manager.capture_region = grab
+                with patch("capture.longshot._IS_WIN", True), patch("capture.longshot.QApplication") as platform, \
+                        patch("capture.longshot._check_capture_target", side_effect=check), \
+                        patch.object(flow._bar, "set_preview", wraps=flow._bar.set_preview) as preview:
+                    platform.platformName.return_value = "windows"
+                    flow._sample_frame()
+                    if target == "other":
+                        assert not flow._running and "窗口已变化" in flow._bar._status.text()
+                        assert flow._candidate is flow._attempted_frame is flow._witness is None
+                        assert flow._reference is old and flow._samples == 0
+                        preview.assert_not_called()
+                    else:
+                        assert flow._running and flow._stitcher.viewport_start == 96
+                        preview.assert_called_once()
+                flow._finish()
+                flush()
+                expected = page.copy(0, 216, 64, 216 if target == "other" else 312)
+                assert len(delivered) == 1 and pixels(delivered[0]) == pixels(expected.transformed(rotate))
+                flow.deleteLater()
+                flush()
+    print("PASS: ordinary capture rejects foreground changes before sampling or preview, controls allowed")
+
+
 def check_auto_grab_interruption():
     from capture import DesktopCapture, ScreenFrame, ScreenManager
 
@@ -992,6 +1057,7 @@ def check_controls():
     print("PASS: one primary per stage, narrow preview, Esc at all control states, no dropdowns, placement and resume")
 
 
+check_sample_target()
 check_auto_grab_interruption()
 check_short_timer()
 check_short_region()
