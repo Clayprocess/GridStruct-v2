@@ -282,6 +282,7 @@ def check_late(zoom, output_focus):
         wait(app, panel.copy.isEnabled, "第一段未到")
         if output_focus:
             output = panel.output
+            space.show_card("reference")
             cursor = QTextCursor(output.document())
             cursor.movePosition(QTextCursor.End)
             pos = output.cursorRect(cursor).center()
@@ -411,6 +412,7 @@ def check_text_overlap():
                 cursor.setPosition(cursor.selectionStart() + 2)
                 point = view.cursorRect(cursor).center()
                 viewport = view.viewport()
+                dialog.space.show_card("reference" if view is panel.output else "result")
                 assert dialog.space.childAt(viewport.mapTo(dialog.space, point)) is viewport
                 QTest.mouseClick(viewport, Qt.LeftButton, pos=point)
                 flush(app)

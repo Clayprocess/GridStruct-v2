@@ -429,6 +429,9 @@ def check_table_picker(mode):
     assert picker.isVisible() and dialog._tabs.count() == 17
     assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
     assert not picker.geometry().intersects(dialog._translate.geometry())
+    assert picker.x() == dialog._table.x()
+    assert dialog.space.footer.contains(picker.geometry())
+    assert picker.geometry().right() < dialog._export.mapTo(dialog._table_pane, QPoint()).x()
     for widget in (dialog._source_tools, dialog._page_tools):
         assert not widget.geometry().intersects(dialog._area.geometry())
     before = picker.geometry(), picker._back.geometry(), picker._forward.geometry()

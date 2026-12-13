@@ -2,16 +2,17 @@
 
 from PySide6.QtCore import (
     QEvent, QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, Signal,
-    QPoint, QPointF, Qt, QTimer, Slot,
+    QPoint, QPointF, QRect, Qt, QTimer, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QLabel, QTableWidget, QTableWidgetSelectionRange,
+    QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QTableWidget, QTableWidgetSelectionRange,
 )
 
 from styles import tokens as T
 from ui import subscribe_theme
 from . import export
+from .reference import ReferenceDelegate
 from .model import CellMerge, GridSpec, TableCell, TableDocument
 
 
@@ -32,6 +33,73 @@ def _header_cursor(horizontal, mode):
     return QCursor(image, 8 if horizontal else 12, 12 if horizontal else 8)
 
 
+class ScaledHeader(QHeaderView):
+    scale = 1.
+
+    def paintSection(self, painter, rect, index):
+        painter.save()
+        painter.translate(rect.topLeft())
+        painter.scale(self.scale, self.scale)
+        super().paintSection(painter, QRect(QPoint(), rect.size() / self.scale), index)
+        painter.restore()
+
+
+def _resize_sections(header, sizes, scale):
+    # 连续边界取整，避免长表的误差逐行积累。
+    edge = 0.
+    for index, size in enumerate(sizes):
+        end = edge + size * scale
+        header.resizeSection(index, round(end) - round(edge))
+        edge = end
+
+
+class ReferenceGrid(ReferenceDelegate):
+    """译文更新时按原尺寸量行高，拉近拉远时复用同一份排版。"""
+
+    def __init__(self, view):
+        super().__init__(view)
+        view.setHorizontalHeader(ScaledHeader(Qt.Horizontal, view))
+        view.setVerticalHeader(ScaledHeader(Qt.Vertical, view))
+        for header in (view.verticalHeader(), view.horizontalHeader()):
+            header.setMinimumSectionSize(1)
+            header.setSectionResizeMode(QHeaderView.Fixed)
+        self.width = 0
+        view.model().dataChanged.connect(self.invalidate)
+
+    def invalidate(self):
+        self.width = 0
+
+    def fit(self, width, scale):
+        view = self.parent()
+        horizontal, vertical = view.horizontalHeader(), view.verticalHeader()
+        label = vertical.sizeHint().width()
+        if self.width != width:
+            self.width = width
+            available = width - label - 2
+            self.columns = [available / view.columnCount()] * view.columnCount()
+            _resize_sections(horizontal, self.columns, 1.)
+            view.resizeRowsToContents()
+            self.rows = [max(32, view.rowHeight(i)) for i in range(view.rowCount())]
+        self.scale = horizontal.scale = vertical.scale = scale
+        vertical.setFixedWidth(round(label * scale))
+        horizontal.setFixedHeight(round(horizontal.sizeHint().height() * scale))
+        _resize_sections(horizontal, self.columns, scale)
+        _resize_sections(vertical, self.rows, scale)
+        view.updateGeometries()
+        view.viewport().update()
+        return horizontal.height() + vertical.length() + 4
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setClipRect(option.rect)
+        painter.translate(option.rect.topLeft())
+        painter.scale(self.scale, self.scale)
+        option.rect = QRect(0, 0, round(self.columns[0] * self.parent().columnSpan(index.row(), index.column())) - 1,
+                            round(option.rect.height() / self.scale))
+        super().paint(painter, option, index)
+        painter.restore()
+
+
 class ResultTable(QTableWidget):
     """原生单元格编辑，连续选区不逐格绘制焦点框。"""
 
@@ -42,6 +110,8 @@ class ResultTable(QTableWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("ReviewTable")
+        self.setHorizontalHeader(ScaledHeader(Qt.Horizontal, self))
+        self.setVerticalHeader(ScaledHeader(Qt.Vertical, self))
         self.setFrameShape(QFrame.NoFrame)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setSelectionBehavior(QAbstractItemView.SelectItems)
@@ -57,6 +127,7 @@ class ResultTable(QTableWidget):
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.scale = 1.
         self._widths = []
+        self._columns = []
         self._heights = []
         self._manual = False
         self._fit_width = 0
@@ -65,7 +136,7 @@ class ResultTable(QTableWidget):
         self._scroll_timer = QTimer(self, interval=30)
         self._scroll_timer.timeout.connect(self._drag_scroll)
         for header in (self.horizontalHeader(), self.verticalHeader()):
-            header.setMinimumSectionSize(8)
+            header.setMinimumSectionSize(1)
             header.viewport().installEventFilter(self)
             header.sectionResized.connect(self._section_changed)
         self.viewport().installEventFilter(self)
@@ -205,6 +276,7 @@ class ResultTable(QTableWidget):
             if sizes is self._widths and old:
                 self._manual = True
                 self._widths = [self.columnWidth(i) / self.scale for i in range(self.columnCount())]
+                self._columns = self._widths
             else:
                 sizes[section] = size / self.scale
             self.geometryChanged.emit()
@@ -212,49 +284,48 @@ class ResultTable(QTableWidget):
     def measure(self, grid, reshaped):
         # 改数据才测整表。缩放始终从未舍入的基准尺寸出发，保留用户拖过的列宽。
         self._resizing = True
+        # 识别可能在缩放中途完成；内容度量统一回到 100% 的坐标系。
         if reshaped:
             self._manual = False
-            self._fit_width = 0
             self.resizeColumnsToContents()
             self._widths = []
             for column in range(grid.column_count):
                 width = grid.vertical_lines[column + 1] - grid.vertical_lines[column]
                 proportional = 240 * width / grid.vertical_lines[-1]
-                measured = self.columnWidth(column) / self.scale + T.SPACE_3
+                measured = self.columnWidth(column) + T.SPACE_3
                 self._widths.append(max(64, min(240, max(proportional, measured))))
-            self._resize_sections(self.horizontalHeader(), self._widths)
+        _resize_sections(self.horizontalHeader(), self._widths, 1.)
         self.resizeRowsToContents()
-        self._heights = [max(32, self.rowHeight(i) / self.scale) for i in range(self.rowCount())]
-        self._resize_sections(self.verticalHeader(), self._heights)
+        self._heights = [max(32, self.rowHeight(i)) for i in range(self.rowCount())]
+        _resize_sections(self.verticalHeader(), self._heights, self.scale)
         self._resizing = False
         self._fit_width = 0
         self.geometryChanged.emit()
 
-    def _resize_sections(self, header, sizes):
-        edge = 0.
-        for index, size in enumerate(sizes):
-            end = edge + size * self.scale
-            header.resizeSection(index, round(end) - round(edge))
-            edge = end
-
     def content_width(self):
-        # 排列预览要用未拉伸的列宽，否则从宽卡拖回窄卡时会保留上次的填充量。
-        width = self.horizontalHeader().length() if self._manual else round(sum(self._widths) * self.scale)
-        return width + self.verticalHeader().sizeHint().width() + 2
+        return round(sum(self._widths)) + self.verticalHeader().sizeHint().width() + 2
+
+    def cell_width(self, index):
+        first = index.column()
+        return sum(self._columns[first:first + self.columnSpan(index.row(), first)]) - 1
 
     def fit_columns(self, scale, available):
-        available = max(0, available - self.verticalHeader().sizeHint().width() - 2)
+        vertical, horizontal = self.verticalHeader(), self.horizontalHeader()
+        label = vertical.sizeHint().width()
+        available = max(0, available - label - 2)
         if self._fit_width == available and self.scale == scale:
             return
         self.scale = scale
         self._fit_width = available
         self._resizing = True
-        widths = self._widths
-        if widths and not self._manual:
-            extra = max(0, available / scale - sum(widths)) / len(widths)
-            widths = [width + extra for width in widths]
-        self._resize_sections(self.horizontalHeader(), widths)
-        self._resize_sections(self.verticalHeader(), self._heights)
+        # 表头和正文使用同一个逻辑宽度。只把最终边界取整，不把像素误差分摊回每一列。
+        extra = 0 if self._manual or not self._widths else max(0, available - sum(self._widths)) / len(self._widths)
+        self._columns = [width + extra for width in self._widths]
+        vertical.setFixedWidth(round(label * scale))
+        horizontal.setFixedHeight(round(horizontal.sizeHint().height() * scale))
+        horizontal.scale = vertical.scale = scale
+        _resize_sections(horizontal, self._columns, scale)
+        _resize_sections(vertical, self._heights, scale)
         self._resizing = False
         self.updateGeometries()
         self.viewport().update()

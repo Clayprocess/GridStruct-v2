@@ -399,6 +399,10 @@ QMenu, QWidget#TableWorkbench QWidget#CardSpace QMenu, QWidget#TableWorkbench QM
     selection-background-color: {g['hover']};
     selection-color: {g['text']};
 }}
+QWidget#TableWorkbench QMenu, QWidget#TableWorkbench QWidget#CardSpace QMenu {{
+    background: transparent; border: none; padding: 12px 12px 16px;
+    font-size: {m['buttonSize']}px;
+}}
 QMenu::item {{
     min-height: {m['control'] - 2 * T.MENU_ROW_PADDING}px;
     border-radius: {T.TOOL_RADIUS}px;
@@ -675,15 +679,36 @@ QWidget#TableWorkbench QToolButton[class="outline"] {{
     background: {g['pill']}; border: none; border-radius: 16px; padding: 5px 12px;
     min-height: 22px;
 }}
-QWidget#TableWorkbench QComboBox {{ padding-right: 26px; }}
-QWidget#TableWorkbench QComboBox#TableScheme {{ padding: 5px 20px 5px 8px; }}
-QWidget#TableWorkbench QFrame#CardTools QToolButton {{ min-width: 18px; }}
+QWidget#TableWorkbench QWidget#CardSpace QComboBox {{
+    combobox-popup: 0; min-height: 0; padding: 0 26px 0 10px; border: none; background: transparent;
+}}
+QWidget#TableWorkbench QFrame#CardTools QToolButton,
+QWidget#TableWorkbench QWidget#OCRReview QToolButton[class="ghost"] {{
+    min-height: 0; min-width: 0; padding: 0; border: none;
+}}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
+QWidget#TableWorkbench QScrollBar:vertical {{
+    width: 8px; background: transparent;
+}}
+QWidget#TableWorkbench QScrollBar::handle:vertical {{
+    background: {g['selected']}; border-radius: 3px; margin: 1px;
+}}
+QWidget#TableWorkbench QScrollBar::handle:vertical:hover {{ background: {g['note']}; }}
+QWidget#TableWorkbench QScrollBar::add-page:vertical,
+QWidget#TableWorkbench QScrollBar::sub-page:vertical {{ background: transparent; }}
+QWidget#TableWorkbench QProgressBar[class="slim"] {{ background: {g['pill']}; }}
+QWidget#TableWorkbench QProgressBar[class="slim"]::chunk {{ background: {g['note']}; }}
 QWidget#TableWorkbench QFrame#ReferenceEdge {{ background: {g['workbenchFocus']}; border: none; }}
+QWidget#TableWorkbench QFrame#ReferenceCard QPushButton,
+QWidget#TableWorkbench QFrame#ReferenceCard QToolButton {{
+    min-height: 0; min-width: 0; padding: 0; font-size: {m['buttonSize']}px;
+}}
 QWidget#TableWorkbench QFrame#ReferenceCard QLabel[class="error"] {{ color: {g['error']}; }}
 QWidget#TableWorkbench QTableWidget#ReferenceOutput::item {{ padding: 4px 6px; }}
-QWidget#TableWorkbench QComboBox QAbstractItemView {{
-    background: {g['sheet']}; selection-background-color: {g['selected']}; selection-color: {g['text']};
+QFrame#WorkbenchPopup, QWidget#TableWorkbench QComboBox QFrame#WorkbenchPopup,
+QWidget#TableWorkbench QWidget#CardSpace QComboBox QAbstractItemView,
+QWidget#TableWorkbench QWidget#CardSpace QComboBox QAbstractItemView QWidget {{
+    background: transparent; border: none; padding: 0; outline: none;
 }}
 QWidget#TableWorkbench QToolButton:hover, QWidget#TableWorkbench QPushButton:hover {{
     background: {g['hover']};

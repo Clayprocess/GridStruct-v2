@@ -28,6 +28,9 @@ from tools.check_recognition_workbench import analyzed, ready_dialog, close, flu
 from tools.check_table_clipboard import merged_dialog
 
 
+OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "video-wb"
+
+
 class KeyProbe(QObject):
     def __init__(self, editor):
         super().__init__(editor)
@@ -368,8 +371,8 @@ def check_long(app):
     space.reveal_cursor()
     point = table.visualItemRect(table.currentItem()).center()
     QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=point)
-    wait(app, lambda: space.scale >= .85, "双击未完成回放大")
-    assert space.scale >= .85 and isinstance(app.focusWidget(), QPlainTextEdit)
+    flush(app)
+    assert space.scale == .45 and isinstance(app.focusWidget(), QPlainTextEdit)
     assert table.currentRow() == 20 and table.graphicsProxyWidget() is None
     QTest.keyClick(app.focusWidget(), Qt.Key_Escape)
     QTest.keyClick(table, Qt.Key_0, Qt.ControlModifier)
@@ -421,6 +424,188 @@ def check_focus(app, mode, dialog):
     dialog._table.setFocus()
 
 
+def check_dropdowns(app, mode):
+    dialog = ready_dialog(app)
+    for key in ("table", "text"):
+        dialog.set_mode(key)
+        flush(app)
+        combo = dialog._schemes if key == "table" else dialog.text_pane._layouts
+        button = dialog._translate if key == "table" else dialog.text_pane._translate
+        with patch("translation.is_installed", return_value=False):
+            button.click()
+            panel = dialog.space.panel
+            for index, field in enumerate((combo, panel.direction)):
+                dialog.space.show_card(("source" if key == "table" else "result") if index == 0 else "reference")
+                flush(app)
+                check_hit(dialog.space, field)
+                assert field.height() == 32
+                QTest.mouseClick(field, Qt.LeftButton)
+                flush(app)
+                popup = app.activePopupWidget()
+                assert popup and popup.testAttribute(Qt.WA_TranslucentBackground)
+                image = popup.grab().toImage()
+                assert image.pixelColor(0, 0).alpha() == 0
+                assert image.pixelColor(image.width() // 2, round(10 * image.devicePixelRatio())) == QColor(T.GEMINI[mode]["popup"])
+                for i in range(field.count()):
+                    rect = field.view().visualRect(field.model().index(i, 0))
+                    assert rect.height() == 32 and field.view().viewport().rect().contains(rect)
+                assert image.save(str(OUTPUT / f"{mode}-{key}-{index}.png"))
+                if index:
+                    QTest.mouseMove(field.view().viewport(), QPoint(8, 8))
+                    QTest.mouseMove(field.view().viewport(), rect.center())
+                    QTest.qWait(app.doubleClickInterval() + 120)
+                    QTest.mouseClick(field.view().viewport(), Qt.LeftButton, pos=rect.center())
+                    flush(app)
+                    assert field.currentIndex() == field.count() - 1, (key, rect, field.currentIndex(), app.activePopupWidget())
+                else:
+                    QTest.keyClick(field.view(), Qt.Key_Escape)
+                flush(app)
+                assert not popup.isVisible()
+            panel.close()
+            flush(app)
+            dialog.space.reset()
+    dialog.set_mode("table")
+    flush(app)
+    combo = dialog._schemes
+    combo.showPopup()
+    QTest.qWait(app.doubleClickInterval() + 120)
+    last = combo.view().visualRect(combo.model().index(combo.count() - 1, 0))
+    QTest.mouseMove(combo.view().viewport(), last.center())
+    QTest.mouseClick(combo.view().viewport(), Qt.LeftButton, pos=last.center())
+    flush(app)
+    assert combo.currentText() == "仅留外框" and dialog._table.columnCount() == 1
+    dialog.space._menu("result", QPoint(40, 90))
+    flush(app)
+    menu = app.activePopupWidget()
+    image = menu.grab().toImage()
+    assert image.pixelColor(0, 0).alpha() == 0
+    assert image.pixelColor(image.width() // 2, round(10 * image.devicePixelRatio())) == QColor(T.GEMINI[mode]["popup"])
+    assert image.save(str(OUTPUT / f"{mode}-menu.png"))
+    menu.close()
+    close(app, dialog)
+
+
+def check_folding(app):
+    dialog = ready_dialog(app)
+    space = dialog.space
+    with patch("translation.is_installed", return_value=True), patch(
+            "translation.TranslationClient.translate", return_value="译文"):
+        dialog._translate.click()
+        panel = space.panel
+        wait(app, lambda: panel.task is None, "译表未完成")
+        flush(app)
+        original = {key: QRect(rect) for key, rect in space.cards.items()}
+        check_hit(space, space.jump)
+        QTest.mouseClick(space.jump, Qt.LeftButton)
+        flush(app)
+        check_hit(space, panel.copy)
+        for key in ("reference", "result", "source"):
+            space.show_card(key)
+            button = space.toggles[key]
+            check_hit(space, button)
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert key not in space.cards
+        QTest.qWait(200)
+        assert not space.cards
+        assert dialog.grab().save(str(OUTPUT / "folded.png"))
+        QTest.keyClicks(app.focusWidget(), "123")
+        assert dialog._table.state() != dialog._table.State.EditingState
+        for button in space.toggles.values():
+            check_hit(space, button)
+            assert button.height() == 32 and button.isChecked()
+        for key in ("source", "reference", "result"):
+            button = space.toggles[key]
+            check_hit(space, button)
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert key in space.cards
+        space.reset()
+        flush(app)
+        assert original == space.cards and space.panel is panel and panel.copy.isEnabled()
+        space.show_card("reference")
+        before = QRect(space.cards["reference"])
+        start = before.bottomRight() - QPoint(2, 2)
+        target = space.childAt(start)
+        local = target.mapFrom(space, start)
+        QTest.mousePress(target, Qt.LeftButton, pos=local)
+        QTest.mouseMove(target, local + QPoint(60, 80))
+        QTest.mouseRelease(target, Qt.LeftButton, pos=target.mapFrom(space, start + QPoint(60, 80)))
+        assert space.cards["reference"] == before.adjusted(0, 0, 60, 80)
+    close(app, dialog)
+
+
+def check_extension(app):
+    dialog = ready_dialog(app, 2)
+    space = dialog.space
+    baseline = {key: QRect(rect) for key, rect in space.cards.items()}
+    for mode in ("text", "table"):
+        dialog.set_mode(mode)
+        flush(app)
+        assert space.cards == baseline, (mode, baseline, space.cards)
+        assert space.cards["result"].height() >= 360
+        space.pan(QPoint(-25, -6))
+        original = {key: QRect(rect) for key, rect in space.cards.items()}
+        with patch("translation.is_installed", return_value=True), patch(
+                "translation.TranslationClient.translate", return_value="译文"):
+            (dialog._translate if mode == "table" else dialog.text_pane._translate).click()
+            wait(app, lambda: space.panel.task is None, "译文未完成")
+            QTest.qWait(160)
+            for key, rect in original.items():
+                assert space.cards[key] == rect, (key, rect, space.cards[key])
+            assert space.cards["reference"].left() > original["result"].right()
+            assert space.cards["reference"].height() >= original["result"].height()
+            if mode == "table":
+                output = space.panel.output
+                row, column = output.rowHeight(0), output.columnWidth(0)
+                space.set_scale(.45)
+                flush(app)
+                assert abs(output.rowHeight(0) - .45 * row) <= 1
+                assert abs(output.columnWidth(0) - .45 * column) <= 1
+                assert space.panel.direction.height() == dialog._translate.height()
+                space.set_scale(1.)
+                space.pan(original["result"].topLeft() - space.cards["result"].topLeft())
+            space.panel.close()
+            flush(app)
+            assert original == space.cards
+        space.reset()
+    close(app, dialog)
+
+
+def check_camera(app):
+    dialog = ready_dialog(app)
+    dialog.resize(920, 720)
+    flush(app)
+    space, grid = dialog.space, dialog._table
+    base = {key: rect.size() for key, rect in space.cards.items()}
+    columns = [grid.columnWidth(i) for i in range(grid.columnCount())]
+    for scale in (.45, .68, 1.35, 2, 1):
+        space.set_scale(scale)
+        flush(app)
+        for key, size in base.items():
+            actual = space.cards[key].size()
+            assert abs(actual.width() - size.width() * scale) <= 2, (scale, key, actual, size)
+            assert abs(actual.height() - size.height() * scale) <= 3, (scale, key, actual, size)
+        for i, width in enumerate(columns):
+            assert abs(grid.columnWidth(i) - width * scale) <= 1
+        assert dialog._translate.height() == round(32 * scale)
+        for button in (dialog._translate, dialog._copy_button, dialog._export):
+            assert space.cards["result"].contains(QRect(button.mapTo(space, QPoint()), button.size()))
+
+    # 实际渲染窄格：同一段文字在缩放前后应占用相同的行数。
+    grid.item(0, 0).setText("WWWW " * 12)
+    grid.setCurrentCell(1, 1)
+    flush(app)
+    lines = []
+    for scale in (1, .45, .68, 1.5, 2, 1):
+        space.set_scale(scale)
+        flush(app)
+        image = grid.viewport().grab(grid.visualItemRect(grid.item(0, 0))).toImage()
+        ink = [any(image.pixelColor(x, y).lightness() < 180 for x in range(image.width()))
+               for y in range(image.height())]
+        lines.append(sum(on and not prev for prev, on in zip([False] + ink, ink)))
+    assert lines[0] > 1 and len(set(lines)) == 1, lines
+    close(app, dialog)
+
+
 def check_zoom(app):
     d = ready_dialog(app)
     space = d.space
@@ -464,6 +649,7 @@ def wheel_at(app, space, point, delta):
 
 def check_reference_grid(app, space):
     view = space.panel.output
+    space.show_card("reference")
     space.pan(QPoint(-57, -48))
     item = view.item(7, 2)
 
@@ -493,6 +679,7 @@ def check_reference_text(app):
         wait(app, lambda: panel.task is None, "译文尚未生成")
         flush(app)
         view = panel.output
+        space.show_card("reference")
         space.pan(QPoint(-32, -90))
         cursor = view.textCursor()
         cursor.setPosition(251)
@@ -528,6 +715,7 @@ def check_long_reference(app, animated, position, dy):
         view = panel.output
         viewport = view.viewport()
         assert view.toPlainText() == text and len(text) == 1200
+        space.show_card("reference")
         space.pan(QPoint(-32, dy))
         cursor = view.textCursor()
         cursor.setPosition(position)
@@ -562,7 +750,13 @@ def check_long_reference(app, animated, position, dy):
 
 
 def drag_reference(app, space, target):
-    start = space.heads["reference"].topLeft() + QPoint(28, 24)
+    start = space.heads["reference"].topLeft() + QPoint(60, 24)
+    # 第三张卡延展到视口外时，先平移到能同时点中拖柄和目标的位置。
+    dx = min(0, space.width() - 16 - start.x())
+    dy = min(0, space.height() - 16 - start.y())
+    space.pan(QPoint(dx, dy))
+    start += QPoint(dx, dy)
+    target += QPoint(dx, dy)
     receiver = space.childAt(start)
     before = dict(space.cards)
     QTest.mousePress(receiver, Qt.LeftButton, pos=receiver.mapFrom(space, start))
@@ -628,7 +822,7 @@ def render(app, mode, settings):
     dialog.activateWindow()
     flush(app)
     space = dialog.space
-    output = Path(__file__).resolve().parents[1] / ".scratch" / "workbench21"
+    output = OUTPUT
     output.mkdir(parents=True, exist_ok=True)
 
     def capture(name):
@@ -652,7 +846,11 @@ def render(app, mode, settings):
         wait(app, lambda: panel.task is None, "译文尚未生成")
         assert panel.copy.isEnabled() and panel.output.item(1, 0).text() == "笔记本"
         assert panel.copy.y() < 52
+        capture("opened")
+        space.set_scale(.62, QPoint())
+        space.pan(-space.offset.toPoint())
         capture("triple")
+        space.reset()
         if mode == "light":
             check_reference_grid(app, space)
         drag_reference(app, space, space.cards["result"].bottomLeft() + QPoint(100, -18))
@@ -679,6 +877,7 @@ def render(app, mode, settings):
 
 
 if __name__ == "__main__":
+    OUTPUT.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
     with TemporaryDirectory() as folder:
@@ -692,11 +891,16 @@ if __name__ == "__main__":
             check_drag(app)
             settings.clear()
             check_long(app)
+            check_camera(app)
+            check_extension(app)
+            check_folding(app)
             check_zoom(app)
             check_reference_text(app)
             check_long_reference(app, False, 665, -90)
             check_long_reference(app, True, 808, -130)
             for mode in ("light", "dark"):
                 render(app, mode, settings)
+                settings.clear()
+                check_dropdowns(app, mode)
     app.aboutToQuit.emit()
     print("PASS: spatial cards")

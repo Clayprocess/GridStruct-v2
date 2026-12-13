@@ -1070,10 +1070,10 @@ def check_table(base):
     copy_selection(panel.output, "金额 100")
     copy_menu(panel.output, "金额 100")
     themes(dialog, "workbench-table")
-    assert panel.x() > dialog.space.cards["result"].right()
+    assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
     dialog.resize(860, 700)
     flush(app)
-    assert panel.y() >= dialog.space.cards["result"].bottom()
+    assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
     themes(dialog, "table-narrow")
     copied(panel, "金额 100\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
     assert snapshot() == original
@@ -1139,11 +1139,8 @@ def check_small_windows():
             QTest.qWait(T.MOTION_BASE + 30)
             flush(app)
             assert (dialog.width(), dialog.height()) == (width, height)
-            if width < 800:
-                assert panel.y() > dialog.space.cards["result"].bottom()
-                assert panel.width() == dialog.space.cards["result"].width()
-            else:
-                assert panel.x() > dialog.space.cards["result"].right()
+            assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
+            assert panel.width() == dialog.space.cards["result"].width()
             dialog.space.show_card("reference")
             assert not pane.preview.verticalScrollBar().isVisible()
             for button in (panel.copy, panel.cancel, panel.collapse):
@@ -1184,11 +1181,11 @@ def check_small_windows():
             if height == 600:
                 dialog.resize(1280, height)
                 flush(app)
-                assert panel.x() > dialog.space.cards["result"].right()
+                assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
             dialog.resize(860, height)
             flush(app)
             unobstructed(height)
-            assert panel.y() > dialog.space.cards["result"].bottom()
+            assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
             dialog.space.show_card("reference")
             assert table.horizontalHeader().isVisible()
             assert table.viewport().height() >= table.rowHeight(1) > 0

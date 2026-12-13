@@ -8,10 +8,11 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 
 from dataclasses import dataclass, field
 import logging
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QImage, QPixmap, QKeySequence, QShortcut
+from PySide6.QtGui import QPainter, QColor, QIcon, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QStackedWidget, QStyledItemDelegate,
@@ -32,7 +33,7 @@ from .pages import FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
 from .amounts import preview_amount
-from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, PillLabel, TablePicker, TableTabs
+from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, PillLabel, ScaledTool, TablePicker, TableTabs, WorkbenchDropdown
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import SpatialCanvas, ToolRow, StatusLabel
@@ -140,7 +141,7 @@ class TableDialog(BaseDialog):
         self.space = SpatialCanvas(self)
         self._zoom = self.space
         title = QHBoxLayout()
-        title.setContentsMargins(T.SPACE_4, T.SPACE_1, 160 if expanded else T.SPACE_4, T.SPACE_1)
+        title.setContentsMargins(T.SPACE_4, T.SPACE_1, T.GEMINI_METRICS["captionButtons"] if expanded else T.SPACE_4, T.SPACE_1)
         title.setSpacing(T.SPACE_2)
         self._sidebar = self._tool_button("收起或展开原图", "sidebar", self.space.toggle_source, True)
         self._sidebar.setFocusPolicy(Qt.NoFocus)
@@ -148,14 +149,16 @@ class TableDialog(BaseDialog):
         self._sidebar.setObjectName("SourceToggle")
         self._sidebar.setFixedSize(T.WORKBENCH_PILL_HEIGHT, T.WORKBENCH_PILL_HEIGHT)
         self._sidebar.setVisible(bool(self.pages))
+        self.space.build_toggles()
         brand = QLabel("GridStruct-V2")
         brand.setObjectName("WorkbenchTitle")
         title.addWidget(brand)
-        title.addStretch()
-        gear = self._tool_button("设置（右键可置顶窗口）", "settings", self._settings)
+        gear = self._tool_button("设置 · 右键置顶", "settings", self._settings)
+        gear.setFixedSize(T.WORKBENCH_PILL_HEIGHT, T.WORKBENCH_PILL_HEIGHT)
         gear.setContextMenuPolicy(Qt.CustomContextMenu)
         gear.customContextMenuRequested.connect(self._title_menu)
         title.addWidget(gear)
+        title.addStretch()
         layout.addLayout(title)
         layout.addWidget(self.space, 1)
         self._stack = QStackedWidget(self.space)
@@ -170,6 +173,7 @@ class TableDialog(BaseDialog):
         self._mode_bar.setParent(self.space)
         self._mode_bar._pin.hide()
         capsule = self._mode_bar._capsule
+        ScaledTool(capsule)
         inset = T.WORKBENCH_TRACK_INSET
         capsule.layout().setContentsMargins(inset, inset, inset, inset)
         for button in self._mode_bar._buttons.values():
@@ -218,6 +222,22 @@ class TableDialog(BaseDialog):
 
         subscribe_theme(self._refresh_theme, initial=False)
 
+    def paintEvent(self, event):
+        # 画布使用局部坐标，标题区与画布共用同一张点阵瓦片和原点。
+        with QPainter(self) as painter:
+            painter.translate(self.space.pos())
+            self.space.paint_dots(painter, event.rect().translated(-self.space.pos()))
+
+    def _caption_mode(self):
+        if sys.platform == "win32" and QApplication.platformName() == "windows":
+            import ctypes
+            # 系统深色、应用浅色时也要显式关闭沉浸深色，避免白色窗口按钮落在浅底上。
+            DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+            dark = ctypes.c_int(self._mode == "dark")
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(int(self.winId())), DWMWA_USE_IMMERSIVE_DARK_MODE,
+                ctypes.byref(dark), ctypes.sizeof(dark))
+
     def _settings(self):
         from settings import SettingsDialog
         dialog = SettingsDialog(self, apply_hotkeys=getattr(QApplication.instance(), "apply_hotkeys", None))
@@ -237,7 +257,10 @@ class TableDialog(BaseDialog):
     @Slot(str)
     def _refresh_theme(self, mode):
         self._mode = mode
+        self._caption_mode()
+        self.update()
         self.space.update()
+        self.space.schedule()
         for button, name in self._icons:
             button.setIcon(self._copy_icon() if button.property("class") == "primary" else workbench_icon(name, mode))
         # 从文字入口打开时，表格面板要到首次切换才创建。
@@ -249,7 +272,6 @@ class TableDialog(BaseDialog):
         for index in range(self._schemes.count()):
             self._schemes.setItemIcon(index, icon)
         self._table.viewport().update()
-        self.space.schedule()
 
     def _build_table_pane(self):
         self._table_pane = QWidget()
@@ -310,6 +332,7 @@ class TableDialog(BaseDialog):
         super().showEvent(event)
         if not event.spontaneous() and not self._shown_once:
             self._shown_once = True
+            self._caption_mode()
             # 此时原生窗口已创建，可从目标屏的工作区扣除真实标题栏和边框。
             if self.size() == QSize(*T.WORKBENCH_MAX_SIZE):
                 bounds = self.screen().availableGeometry()
@@ -377,6 +400,9 @@ class TableDialog(BaseDialog):
                 document = OCRDocument(page.results)
             prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
             pane = OCRReviewPane(document, pixmap, page_prefix=prefix)
+            WorkbenchDropdown(pane._layouts)
+            ScaledTool(pane._next)
+            ScaledTool(pane._no_spaces)
             pane._translate.clicked.disconnect(pane._translate_text)
             pane._translate.clicked.connect(self._translate_text)
             self._text_panes[self._index] = pane
@@ -410,6 +436,7 @@ class TableDialog(BaseDialog):
             self._settle_table()
         if self.text_pane is not None and self.pages and isinstance(self.pages[self._index], FilePage):
             self.text_pane.set_source_pixmap(None)
+        self.space.stop()
         self.mode = mode
         self._mode_bar.set_mode(mode)
         if mode == "text":
@@ -460,12 +487,13 @@ class TableDialog(BaseDialog):
         self._source_tools = ToolRow(self._table_pane)
         self._regions_button = self._label_button(
             "框选表格", "square-dashed", checkable=True,
-            tip="在原图上调整、删除或补画表格框；再次点击结束 (R)")
+            tip="调整表格框 (R)")
         self._regions_button.toggled.connect(self._toggle_regions)
         self._schemes = QComboBox()
         self._schemes.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self._schemes.setObjectName("TableScheme")
-        self._schemes.setToolTip("切换表格划分方式（支持撤销）")
+        self._schemes.setToolTip("切换网格方案")
+        WorkbenchDropdown(self._schemes)
         self._schemes.activated.connect(self._scheme_chosen)
         self._source_tools.group(self._regions_button, self._schemes)
         self._tools = QButtonGroup(self)
@@ -473,7 +501,7 @@ class TableDialog(BaseDialog):
         self._tool_buttons = {}
         for tool, label, icon_name, key in TOOLS:
             text = {SELECT: "选择", ADD_HORIZONTAL: "增加横线", ADD_VERTICAL: "增加竖线", DELETE: "删除线"}[tool]
-            button = self._label_button(text, icon_name, checkable=True, tip=f"{label} ({key})；再次点击退出")
+            button = self._label_button(text, icon_name, checkable=True, tip=f"{label} ({key})")
             button.clicked.connect(lambda _checked=False, value=tool: self._choose_tool(value))
             self._tools.addButton(button)
             self._tool_buttons[tool] = button
@@ -522,7 +550,7 @@ class TableDialog(BaseDialog):
         self._selected_count = QLabel()
         self._selected_count.setProperty("optional", True)
         self._amount_button = self._label_button("统一金额", "list-ordered", self._preview_amounts,
-                                               tip="统一选中单元格的金额格式并预览，无法确定的数值将保持原样")
+                                               tip="预览选中金额的统一格式")
         self._translate = self._label_button("翻译", "languages", self._translate_table)
         self._translate.setParent(self._table_pane)
         self._translate.setCheckable(True)
@@ -560,12 +588,12 @@ class TableDialog(BaseDialog):
             self._progress = QProgressBar()
             self._progress.setProperty("class", "slim")
             self._progress.setTextVisible(False)
-            self._progress.setFixedWidth(100)
+            self._progress.setFixedWidth(72)
             self._progress.setRange(0, len(self.pages))
             info.addWidget(self._progress)
             self._sync_page_progress()
         self._export = self._label_button("导出", "export", self._export_file, tip="导出表格 (Ctrl+S)")
-        self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制当前整表及已接续表，保留合并 (Ctrl+Shift+C)")
+        self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制整表及续表 (Ctrl+Shift+C)")
         self._export.setProperty("class", "outline")
         self._copy_button.setProperty("class", "primary")
         self._copy_button.setIcon(self._copy_icon())
@@ -1009,11 +1037,13 @@ class TableDialog(BaseDialog):
         grid = table.review.document.grid
         if row < 0 or row >= grid.row_count or column >= grid.column_count:
             row = column = 0
-        if first_result and self.space.isVisible() and self.space.narrow:
+        if first_result and self.space.isVisible():
             # 异步结果到达时仍选中首个待复核格，首屏优先留出操作区。
             self._table.setCurrentCell(row, column)
             self._table.setFocus(Qt.OtherFocusReason)
-            self.space.fit_first_open()
+            self.space._cursor.stop()
+            if self.space.narrow:
+                self.space.fit_first_open()
         else:
             self._focus_cell(row, column)
 

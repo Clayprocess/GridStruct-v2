@@ -2,17 +2,19 @@
 
 from math import ceil
 
-from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QRegion, QTransform
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPlainTextEdit, QTabBar, QTableWidget, QTextEdit, QToolButton, QWidget,
+    QMenu, QPlainTextEdit, QPushButton, QTabBar, QTableWidget, QTextEdit, QToolButton, QWidget,
 )
 
 from styles import tokens as T
-from ui import menu_icon, zoom_step
+from ui import menu_icon, workbench_icon, zoom_step
 from ui.motion import tween
 from .reference import ComparisonLink
+from .result_view import ReferenceGrid
+from .workbench import PillLabel, ScaledTool, WorkbenchDropdown, draw_popup
 
 _PAIR_WIDTH = 48 + 360 + 16 + 420
 _MOUSE_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove, QEvent.MouseButtonRelease)
@@ -46,6 +48,8 @@ class ToolRow(QFrame):
         row.setSpacing(2)
         for widget in widgets:
             row.addWidget(widget)
+            if isinstance(widget, QToolButton):
+                ScaledTool(widget)
         self.layout().addWidget(group)
         return group
 
@@ -53,13 +57,20 @@ class ToolRow(QFrame):
         self.window().space.schedule()
 
     def fit(self, width, *, icons=False):
+        scale = self.window().space.scale
         for button in self.findChildren(QToolButton):
             if button.property("labelled"):
                 compact = icons or width < 580
                 button.setToolButtonStyle(Qt.ToolButtonIconOnly if compact else Qt.ToolButtonTextBesideIcon)
+                button.setFixedWidth(round(32 * scale) if compact else button.sizeHint().width())
         for label in self.findChildren(QLabel):
             if label.property("optional"):
                 label.setVisible(width >= 460)
+        for group in self.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+            group.layout().setSpacing(round(2 * scale))
+            group.layout().invalidate()
+            group.layout().activate()
+        self.layout().setSpacing(round(T.SPACE_1 * scale))
         self.layout().invalidate()
         self.layout().activate()
         if icons:
@@ -161,9 +172,10 @@ class SpatialCanvas(QWidget):
         self.overlay = Feedback(self)
         self.overlay.hide()
         self.setObjectName('CardSpace')
-        self.cards = {}
+        self.cards = self._paint_cards = {}
         self.heads = {}
         self.panel = None
+        self._handles = []
         self.scale = 1.
         self.offset = QPointF()
         self._ime_editor = None
@@ -181,7 +193,6 @@ class SpatialCanvas(QWidget):
         self.zoom = tween(self, 80)
         self.zoom.valueChanged.connect(self._step)
         self.zoom.finished.connect(self._finish_zoom)
-        self._edit = None
         self._route = QTimer(self, singleShot=True, interval=150)
         self._keys = ()
         from settings import get_settings
@@ -191,9 +202,30 @@ class SpatialCanvas(QWidget):
             self.settings = None
         self._narrow_start = False
         self.hidden = self.settings is not None and self.settings.value("workbench/hideSource") == "yes"
-        self._wide = True
+        self.reference_width = self.reference_height = 0
         self._native_zoom = False
+        self.folded = set()
+        self.fold_motion = tween(self, 160)
+        self.fold_motion.valueChanged.connect(self._clip_cards)
+        self.fold_motion.finished.connect(self._place)
         QApplication.instance().installEventFilter(self)
+
+    def build_toggles(self):
+        self.toggles = {"source": self.host._sidebar}
+        for key in ("result", "reference"):
+            button = QToolButton(self)
+            button.setObjectName("SourceToggle")
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda checked=False, k=key: self.toggle(k))
+            self.toggles[key] = button
+        self.jump = QToolButton(self)
+        self.jump.setProperty("class", "outline")
+        self.jump.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        self.jump.setFocusPolicy(Qt.NoFocus)
+        self.jump.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.jump.clicked.connect(lambda: self.show_card(self.jump.property("card")))
+        self.jump.hide()
 
     @property
     def composing(self):
@@ -208,7 +240,7 @@ class SpatialCanvas(QWidget):
         if not self._press and self.zoom.state() != QAbstractAnimation.Running:
             self._cursor.start(0)
 
-    def paintEvent(self, event):
+    def paint_dots(self, painter, rect):
         mode = self.host._mode
         colors = T.GEMINI[mode]
         dpr = self.devicePixelRatioF()
@@ -224,16 +256,20 @@ class SpatialCanvas(QWidget):
                 dot.drawEllipse(QPointF(side / 2, side / 2), dpr, dpr)
             tile.setDevicePixelRatio(dpr)
             self._dots = QBrush(tile)
-        radius = T.GEMINI_METRICS["cardRadius"]
+        half = round(side / (2 * dpr))
+        painter.setBrushOrigin(self.offset.toPoint() - QPoint(half, half))
+        painter.fillRect(rect, self._dots)
+
+    def paintEvent(self, event):
+        colors = T.GEMINI[self.host._mode]
+        radius = self.px(T.GEMINI_METRICS["cardRadius"])
         inset = T.GEMINI_METRICS["inset"]
         with QPainter(self) as painter:
-            half = round(side / (2 * dpr))
-            painter.setBrushOrigin(self.offset.toPoint() - QPoint(half, half))
-            painter.fillRect(event.rect(), self._dots)
+            self.paint_dots(painter, event.rect())
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(colors["sheet"]))
             painter.setRenderHint(QPainter.Antialiasing)
-            for key, rect in self.cards.items():
+            for key, rect in self._paint_cards.items():
                 if event.region().intersects(rect):
                     painter.drawRoundedRect(rect, radius, radius)
                     painter.fillRect(rect.x() + inset, self.heads[key].bottom(),
@@ -242,11 +278,11 @@ class SpatialCanvas(QWidget):
     def resizeEvent(self, event):
         if self._narrow_start and not self.narrow:
             self._narrow_start = False
-            self._keys = ()
+            if not self.panel:
+                self._keys = ()
             self.hidden = self.settings is not None and self.settings.value("workbench/hideSource") == "yes"
         self.overlay.setGeometry(self.rect())
         self.overlay.raise_()
-        self._wide = self.width() >= (1200 if self._wide else 1224)
         self.schedule()
 
     @property
@@ -261,45 +297,141 @@ class SpatialCanvas(QWidget):
             if self._narrow_start or not self.offset.isNull() or self.scale != 1:
                 return
         # 上下排布还放不下开关时，首开临时收起原图，不覆盖用户偏好。
-        if self.host.pages and self.narrow and not self.rect().contains(self.host._sidebar.geometry()):
+        if self.host.pages and self.narrow and not self.rect().contains(self._slots["source"].topLeft() + QPoint(44, 42)):
             self._narrow_start = True
             self.hidden = True
             # 宽表右侧可能在屏幕外，临时使用左侧槽位，放宽后恢复保存的顺序。
             self.order = ["source", "result"]
             self.arrange()
-        elif self.cards["result"].right() > self.width():
+        elif "result" in self.cards and self.cards["result"].right() > self.width():
             self.show_card("result")
 
     def toggle_source(self):
-        if not self.composing:
+        self.toggle("source")
+
+    def toggle(self, key):
+        if self._locked():
+            self.toggles[key].setChecked(key not in self.cards)
+            return
+        self.stop()
+        if key == "source":
             self.hidden = not self.hidden
             if self.settings is not None:
                 self.settings.setValue("workbench/hideSource", "yes" if self.hidden else "no")
-            anchor = self.host._sidebar.pos()
-            self.arrange()
-            self.pan(anchor - self.host._sidebar.pos())
+        else:
+            self.folded.symmetric_difference_update({key})
+        self.arrange()
+        closing = key not in self.cards
+        if closing:
+            self._release_hidden_focus(self.host.focusWidget())
+        if not closing and not self.rect().contains(self.toggles[key].geometry()):
+            self.show_card(key)
+        self._fold_key = key
+        with QSignalBlocker(self.fold_motion):
+            self.fold_motion.setStartValue(1. if closing else 0.)
+            self.fold_motion.setEndValue(0. if closing else 1.)
+        self.fold_motion.start()
+
+    def _release_hidden_focus(self, widget):
+        # 裁剪不会像 hide 一样交出焦点，不能让键盘继续修改看不见的单元格。
+        if widget and self.host._stack.isAncestorOf(widget):
+            center = widget.mapTo(self, widget.rect().center())
+            if any(rect.contains(center) for key, rect in self._slots.items() if key not in self.cards):
+                self.setFocus(Qt.OtherFocusReason)
+
+    def _clip_cards(self, fraction):
+        # 隐藏译文控件会取消流式任务。这里只裁剪其可见区域，原生编辑器也保留原位。
+        self._paint_cards = dict(self.cards)
+        if fraction:
+            key = self._fold_key
+            rect = QRect(self._slots[key])
+            rect.setWidth(round(rect.width() * fraction))
+            self._paint_cards[key] = rect
+        region = QRegion(-1, -1, 1, 1)
+        for rect in self._paint_cards.values():
+            region |= QRegion(rect.translated(-self.offset.toPoint()))
+        self.host._stack.setMask(region)
+        self.update()
+
+    def _dock(self):
+        # 只在原槽越界时把展开入口移到画布边缘。三张卡都收起时仍有独立命中区。
+        names = {"source": ("原图", "sidebar"), "result": ("识别结果", "mode-text"), "reference": ("译文", "languages")}
+        for index, (key, button) in enumerate(self.toggles.items()):
+            if key not in self._slots:
+                button.hide()
+                continue
+            folded = key not in self.cards
+            name, icon = names[key]
+            label = ("展开" if folded else "收起") + name
+            button.setAccessibleName(label)
+            button.setToolTip(label + (" (Ctrl+\\)" if key == "source" else ""))
+            button.setChecked(folded)
+            size = T.WORKBENCH_PILL_HEIGHT if folded else self.px(T.WORKBENCH_PILL_HEIGHT)
+            button.setFixedSize(size, size)
+            button.setIconSize(QSize(size // 2, size // 2))
+            button.setIcon(workbench_icon(icon if folded else "chevron-left", self.host._mode))
+            button.move(self._slots[key].topLeft() + QPoint(self.px(12), (self.px(52) - size) // 2))
+            dock = folded or key == "source" and self._narrow_start
+            if not self.cards or (dock and not self.rect().contains(button.geometry())):
+                button.move(12 + index * 40, self.height() - 44)
+            button.show()
+            button.raise_()
+        target = None
+        if "reference" in self.cards:
+            for key in ("reference", "result"):
+                if key in self.cards and not self.rect().contains(self.toggles[key].geometry()):
+                    target = key
+                    break
+        if not target and self._narrow_start and "source" in self.cards and not self.rect().intersects(self.cards["source"]):
+            target = "source"
+        self.jump.setVisible(bool(target))
+        if target:
+            self.jump.setProperty("card", target)
+            self.jump.setText({"reference": "查看译文", "source": "查看原图", "result": "回到结果"}[target])
+            side = "chevron-right" if self._slots[target].x() > 0 else "chevron-left"
+            if self._slots[target].top() > self.height():
+                side = "chevron-down"
+            self.jump.setIcon(workbench_icon(side, self.host._mode))
+            self.jump.adjustSize()
+            self.jump.move(self.width() - self.jump.width() - 12, self.height() - 44)
+            self.jump.raise_()
 
     def open_panel(self, panel, button):
         self.panel = panel
-        panel.collapse.setToolTip("收起译文 (Ctrl+Shift+T / Esc)")
+        WorkbenchDropdown(panel.direction)
+        for action in panel.findChildren(QPushButton):
+            ScaledTool(action)
+        self.reference_width = self.reference_height = 0
+        self._handles = []
+        for cursor in (Qt.SizeHorCursor, Qt.SizeVerCursor, Qt.SizeFDiagCursor):
+            handle = QWidget(panel)
+            handle.setCursor(cursor)
+            handle.setToolTip("拖动调整译文大小")
+            self._handles.append(handle)
+        panel.collapse.setToolTip("关闭译文 (Esc)")
+        panel.collapse.setAccessibleName("关闭译文")
         self._toggle = button
         button.setChecked(True)
         panel.dismissed.connect(self._dismiss)
         panel.changed.connect(self.schedule)
         source = self.host._table if panel.cells else self.host.text_pane._text
         self.link = ComparisonLink(self, panel, source)
+        if panel.cells:
+            panel.output.setItemDelegate(ReferenceGrid(panel.output))
         panel.show()
         self.arrange()
-        self._move_to(self.offset + self._show_delta(self.cards["reference"]))
+        self._stop_follow()
+        self._cursor.stop()
 
     def _dismiss(self):
         if self.sender() is self.panel:
             self.stop()
+            self._handles = []
             self.panel = self.link = None
+            self.folded.discard("reference")
             self._toggle.setChecked(False)
             self._keys = ()
             self.schedule()
-            self.queue_cursor()
 
     def _layout_order(self):
         keys = []
@@ -309,13 +441,16 @@ class SpatialCanvas(QWidget):
         if self.panel:
             keys.append("reference")
         if self._keys != tuple(keys):
+            if self.panel:
+                pair, bottom = self.order, self.below
             self._keys = tuple(keys)
             self._pref = "workbench/order_" + "_".join(keys)
             self.order, self.below = keys, None
-            if len(keys) == 3 and self.settings is not None:
-                pair = self.settings.value("workbench/order_source_result", "")
-                if str(pair).startswith("result,source,"):
-                    self.order = ["result", "source", "reference"]
+            if self.panel:
+                # 同一窗口内只在已有布局末尾接上译文，不让历史三卡偏好移动当前两卡。
+                self.order = [*pair, "reference"]
+                self.below = bottom
+                return
             if self.settings is not None:
                 saved = str(self.settings.value(self._pref, "")).split(",")
                 if sorted(saved[:-1]) == sorted(keys) and saved[-1] in ["auto", "row", *keys]:
@@ -325,44 +460,93 @@ class SpatialCanvas(QWidget):
                     return
             self._manual = False
 
-    def _widths(self, order, below):
-        # 右置收起时保留左侧原宽，避免为固定原图按钮把结果卡反推到视口外。
-        slot = self.hidden and order[0] == "source" and below != "source"
-        count = len(order) - bool(below) - slot
-        width = self.width() - 48 - (count - 1) * 16 - (72 if slot else 0)
-        if count == 3:
-            source, ref = round(.28 * width), round(.34 * width)
-            result = width - source - ref
-        elif count == 2:
-            source = ref = round(.45 * width)
-            result = width - source
+    def _widths(self, below):
+        # 译文是右侧的延伸，永不参与原图和结果两卡的分栏计算。
+        width = self.width() - 48
+        if self._narrow_start:
+            source = result = max(362, width - 72)
+        elif self.host.pages and below != "source":
+            source = max(360, round(.45 * (width - 16)))
+            result = max(420, width - 16 - source)
         else:
-            result = min(960, .7 * self.width()) if self.host.mode == "text" else min(1440, width)
-            source = ref = result
-        widths = dict(source=max(360, source), result=max(362 if self.hidden else 420, result), reference=max(340, ref))
-        return {k: max(m, round(widths[k] * self.scale)) for k, m in
-                (("source", 348), ("result", 362), ("reference", 348))}
+            result = min(960, round(.7 * self.width())) if not self.host.pages else min(1440, width)
+            source = result = max(420, result)
+        return dict(source=source, result=result, reference=result)
+
+    def px(self, value):
+        return round(value * self.scale)
+
+    def _scale_text(self, view, size):
+        # Qt 把字号取整到像素。补回字距的舍入误差，保留原生选区、撤销和输入法定位。
+        document = view.document()
+        document.setUseDesignMetrics(True)
+        font = view.font()
+        font.setFamilies(["Arial", *font.families()])
+        font.setHintingPreference(QFont.PreferNoHinting)
+        pixels = size * self.scale
+        font.setPixelSize(round(pixels))
+        font.setLetterSpacing(QFont.PercentageSpacing, 100 * pixels / round(pixels))
+        if document.defaultFont() != font:
+            document.setDefaultFont(font)
+
+    def _size_tools(self):
+        d = self.host
+        bar = d._mode_bar
+        track = bar._capsule
+        for label in self.findChildren(PillLabel):
+            label.parent().setFixedSize(label.size * self.scale)
+        inset = self.px(T.WORKBENCH_TRACK_INSET)
+        track.layout().setContentsMargins(inset, inset, inset, inset)
+        track.layout().setSpacing(self.px(2))
+        track.setFixedSize(track.layout().sizeHint().width(), self.px(T.WORKBENCH_PILL_HEIGHT))
+        bar.setFixedHeight(self.px(48))
+        if len(d.pages) > 1:
+            for b in (d._previous_page, d._next_page):
+                b.setFixedSize(self.px(28), self.px(28))
+                b.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * self.scale)
+            d._page_input.setFixedSize(self.px(10 + 8 * len(str(len(d.pages)))), self.px(28))
+        name_font = d._source_name.font()
+        name_font.setPixelSize(self.px(T.GEMINI_METRICS["bodySize"]))
+        d._source_name.setFont(name_font)
+        if d.mode == "table":
+            rows = (d._source_tools, d._review_tools, d._info)
+            if len(d.pages) > 1:
+                d._progress.setFixedWidth(self.px(72))
+        elif d.text_pane:
+            rows = (d.text_pane._tools, d.text_pane._status)
+            d.text_pane._layouts.setFixedWidth(self.px(116))
+        else:
+            rows = ()
+        if len(d.pages) > 1:
+            rows += (d._page_tools,)
+        for row in rows:
+            for widget in [row, *row.findChildren(QWidget)]:
+                if isinstance(widget, (QLabel, QToolButton, QLineEdit, QComboBox)):
+                    font = widget.font()
+                    font.setPixelSize(self.px(T.FONT_SM if isinstance(widget, QLabel) else T.FONT_MD))
+                    widget.setFont(font)
+                if isinstance(widget, QToolButton):
+                    widget.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * self.scale)
+                    widget.setFixedHeight(self.px(32))
+                if isinstance(widget, QComboBox):
+                    widget.setFixedHeight(self.px(32))
 
     def arrange(self):
         d = self.host
         if self.composing or not self.isVisible():
             return
         self._layout_order()
-        self.bottom = self.below if self._manual else (
-            "reference" if len(self.order) == 3 and not self._wide else None)
-        if len(self.order) == 2 and "source" in self.order and self.narrow:
-            self.bottom = None if self._narrow_start else "source"
+        self.bottom = self.below if self._manual else None
+        if "source" in self.order and self.narrow and self.bottom != "reference":
+            self.bottom = "source"
         self.gap = self.inset = round(16 * self.scale)
-        self.foot = {"source": self.inset, "result": 56, "reference": 0}
+        self.foot = {"source": self.inset, "result": self.px(56), "reference": 0}
+        self._size_tools()
         table = d.mode == "table"
         pane = d.text_pane
-        d._sidebar.setChecked(self.hidden)
-        d._sidebar.setToolTip(("展开原图" if self.hidden else "收起原图") + " (Ctrl+\\)")
-        source = "source" in self.order and not self.hidden
-        d._source_name.setVisible(source)
+        source = "source" in self.order
         if len(d.pages) > 1:
-            d._page_tools.setVisible(source)
-            d._page_tools.adjustSize()
+            d._page_tools.fit(self.width(), icons=True)
         if table:
             d._area.setVisible(source)
             d._source_tools.setVisible(source and d._state.analyzed)
@@ -382,58 +566,56 @@ class SpatialCanvas(QWidget):
         # 预览和落位共用列宽、换行高度与卡间距，试排时不挪动正在编辑的控件。
         d = self.host
         pad = self.inset
-        widths = self._widths(order, below)
-        header = {"source": 52, "result": 52, "reference": 52}
+        widths = self._widths(below)
+        header = {"source": 52, "result": 92, "reference": 52}
         table = d.mode == "table"
         pane = d.text_pane
         if not preview:
-            self._tool_width = widths["result"]
-        available = widths["result"] - 2 * pad
-        height = 140
+            self._tool_width = self.px(widths["result"])
+        available = widths["result"] - 32
+        height = self.px(140)
         if table:
             grid = d._table
             if not preview:
                 grid.fit_columns(self.scale, available)
             if grid.rowCount():
-                widths["result"] = max(available, grid.content_width()) + 2 * pad
+                widths["result"] = max(available, grid.content_width()) + 32
                 height = grid.verticalHeader().length() + grid.horizontalHeader().height() + 2
                 if grid.state() == grid.State.EditingState:
                     height = max(height, round(92 * self.scale))
-            header["result"] += 40
-            if d._tabs.count() > 1 and available + 2 * pad < 510:
-                header["result"] += 36
         elif pane:
+            # 原生文档边距属于可撤销的格式，改编辑器外框来补偿，不能写进撤销历史。
+            available = self.px(widths["result"] - 40) + 8
             if preview:
                 text_height = pane._text.content_height(available)
             else:
-                pane._text.set_scale(self.scale)
+                pane._text.scale = self.scale
+                self._scale_text(pane._text, T.FONT_LG)
                 pane._text.resize(available, pane._text.height())
                 text_height = pane._text.document().size().height()
                 for b in (pane._next, pane._no_spaces):
                     b.setToolButtonStyle(Qt.ToolButtonIconOnly if widths["result"] < 480 else Qt.ToolButtonTextBesideIcon)
             height = max(round(90 * self.scale), ceil(text_height) + 6)
-            header["result"] += 40
-        sizes = {"result": (widths["result"], height + header["result"] + self.foot["result"] + pad)}
+        minimum = self.px(max(T.WORKBENCH_CARD_MIN_HEIGHT, min(540, round(self.height() * .58))))
+        height = max(minimum, height + self.px(header["result"]) + self.foot["result"] + pad)
+        sizes = {"result": (self.px(widths["result"]), height)}
         if below:
             widths[below] = widths["result"]
-        if self.hidden and "source" in order:
-            keep_width = order[0] != "source" and below != "source"
-            sizes["source"] = (widths["source"] if keep_width else 56), 52
-        elif "source" in order:
+        if "source" in order:
             w = widths["source"]
-            image_width = w - 2 * pad
+            image_width = self.px(w) - 2 * pad
+            # 预留合并和拆分同时可用的空间，选区变化不推动图片。
+            pages = 120 if len(d.pages) > 1 else 0
+            buttons = 8 * T.WORKBENCH_PILL_HEIGHT + 24
+            combo = 140 if buttons + 140 <= w - 32 else 68
+            source_head = 90 if w < buttons + combo + pages + 144 else 52
             if table:
                 tools = d._source_tools
                 if not preview:
+                    d._schemes.setFixedWidth(self.px(combo))
                     tools.fit(w, icons=True)
-                buttons = tools.width() - d._schemes.width()
-                combo = 140 if w >= 398 and buttons + 140 <= w - 32 else 68
-                if not preview:
-                    d._schemes.setFixedWidth(combo)
-                    tools.adjustSize()
-                pages = d._page_tools.width() if len(d.pages) > 1 else 0
-                if not tools.isHidden() and w < buttons + combo + pages + 144:
-                    header["source"] += 38
+                if not tools.isHidden():
+                    header["source"] = source_head
                 canvas = d._canvas
                 factor = image_width / canvas._pixmap.width()
                 if not preview and (canvas.scale != factor or canvas.width() != image_width):
@@ -444,21 +626,24 @@ class SpatialCanvas(QWidget):
                 factor = image_width / size.width()
                 if not preview:
                     pane.preview.setTransform(QTransform.fromScale(factor, factor))
-                h = ceil(size.height() * factor)
+                h = round(size.height() * factor)
             else:
                 h = 140
-            sizes["source"] = w, h + header["source"] + 2 * pad
+            sizes["source"] = self.px(w), max(minimum, h + self.px(source_head) + 2 * pad)
         if self.panel:
-            w = max(widths["reference"], self.panel.minimumSizeHint().width())
+            w = max(420, widths["reference"], self.reference_width)
             if self.panel.cells:
-                w = max(w, round(88 * self.scale) * self.panel.output.columnCount() + 76)
-            sizes["reference"] = w, self.panel.measure(w, self.scale, preview=preview)
-        return header, sizes
+                w = max(w, 88 * self.panel.output.columnCount() + 76)
+            elif not preview:
+                self._scale_text(self.panel.output, T.GEMINI_METRICS["bodySize"])
+            measured = self.panel.measure(w, self.scale, preview=preview)
+            sizes["reference"] = self.px(w), max(measured, sizes["result"][1], self.px(self.reference_height))
+        return {key: self.px(value) for key, value in header.items()}, sizes
 
     def _rects(self, order, below, sizes):
         start = QPoint(round(24 * self.scale), round(12 * self.scale))
         cards = _positions(order, below, sizes, self.gap, start)
-        spare = self.width() - max(r.right() + 1 for r in cards.values()) - start.x()
+        spare = self.px(self.width()) - max(r.right() + 1 for k, r in cards.items() if k != "reference") - start.x()
         if spare > 0:
             start.setX(start.x() + spare // 2)
         start += self.offset.toPoint()
@@ -468,19 +653,14 @@ class SpatialCanvas(QWidget):
         # QSS 会在 polish 时清除此属性，排版后再声明底板不透明，Qt 才能复用已绘区域。
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         d = self.host
-        self.cards = self._rects(self.order, self.bottom, self.sizes)
+        self._slots = self._rects(self.order, self.bottom, self.sizes)
         self.heads = {}
         origin = self.offset.toPoint()
         # 整页随画布滚动。页面覆盖完整内容，裁剪留给视口，避免移动时重绘全部可见单元格。
         d._stack.setGeometry(origin.x(), origin.y(),
-                             max(card.right() for card in self.cards.values()) + 1 - origin.x(),
-                             max(card.bottom() for card in self.cards.values()) + 1 - origin.y())
-        if "source" in self.cards:
-            d._sidebar.move(self.cards["source"].topLeft() + QPoint(12, (52 - d._sidebar.height()) // 2))
-            d._sidebar.raise_()
-            if self.hidden:
-                del self.cards["source"]
-        for key, card in self.cards.items():
+                             max(card.right() for card in self._slots.values()) + 1 - origin.x(),
+                             max(card.bottom() for card in self._slots.values()) + 1 - origin.y())
+        for key, card in self._slots.items():
             head = self.header[key]
             foot = self.foot[key]
             rect = QRect(card.x(), card.y(), card.width(), head)
@@ -488,28 +668,47 @@ class SpatialCanvas(QWidget):
             if key == "reference":
                 card = card.translated(-origin)
                 self.panel.place_card(card, card.y(), card.bottom() + 1)
+                right, bottom, corner = self._handles
+                w, h = card.width(), card.height()
+                right.setGeometry(w - 8, 12, 8, h - 24)
+                bottom.setGeometry(12, h - 8, w - 24, 8)
+                corner.setGeometry(w - 12, h - 12, 12, 12)
                 continue
             body = card.adjusted(self.inset, head + self.inset, -self.inset, -foot)
             if key == "source":
                 self._source(rect, body.translated(-origin))
             else:
-                self.footer = QRect(rect.x() + 16, card.bottom() + 1 - foot, rect.width() - 32, foot)
+                if d.mode == "text" and d.text_pane:
+                    body.setWidth(d.text_pane._text.width())
+                self.footer = QRect(rect.x() + self.inset, card.bottom() + 1 - foot, rect.width() - 2 * self.inset, foot)
                 bar = d._mode_bar
-                bar.setGeometry(rect.x() + T.WORKBENCH_PILL_PADDING, rect.y() + (52 - bar.height()) // 2,
+                bar.setGeometry(rect.x() + self.px(50), rect.y() + (self.px(52) - bar.height()) // 2,
                                 bar._capsule.width(), bar.height())
                 self._result(rect.translated(-origin), body.translated(-origin))
+        self.cards = {k: v for k, v in self._slots.items()
+                      if k not in self.folded and not (k == "source" and self.hidden)}
+        d._mode_bar.setVisible("result" in self.cards)
+        d._source_name.setVisible("source" in self.cards)
+        if len(d.pages) > 1:
+            d._page_tools.setVisible("source" in self.cards)
+        self._paint_cards = self.cards
+        if len(self.cards) < len(self._slots):
+            self._clip_cards(0.)
+        else:
+            d._stack.clearMask()
+        self._dock()
         self.update()
         d._mode_bar.raise_()
         self.overlay.raise_()
 
     def _source(self, rect, body):
         d = self.host
-        edge = rect.right() - 14
+        edge = rect.right() - self.px(14)
         if d.mode == "table":
             tools = d._source_tools
             if not tools.isHidden():
-                tools.move(QPoint(edge - tools.width(), rect.bottom() - 9 - tools.height()) - self.offset.toPoint())
-                if rect.height() == 52:
+                tools.move(QPoint(edge - tools.width(), rect.bottom() - self.px(9) - tools.height()) - self.offset.toPoint())
+                if rect.height() == self.px(52):
                     edge -= tools.width() + 8
             image = d._area
         elif d.text_pane:
@@ -520,11 +719,11 @@ class SpatialCanvas(QWidget):
             image.setGeometry(body)
         if len(d.pages) > 1:
             tools = d._page_tools
-            tools.move(edge - tools.width(), rect.y() + (52 - tools.height()) // 2)
+            tools.move(edge - tools.width(), rect.y() + (self.px(52) - tools.height()) // 2)
             edge -= tools.width() + 8
-        width = max(0, edge - rect.x() - 52)
+        width = max(0, edge - rect.x() - self.px(52))
         name = d._source_name
-        name.setGeometry(rect.x() + 52, rect.y(), width, 52)
+        name.setGeometry(rect.x() + self.px(52), rect.y(), width, self.px(52))
         name.setText(name.fontMetrics().elidedText(name.toolTip(), Qt.ElideMiddle, width))
 
     def _result(self, rect, body):
@@ -536,11 +735,10 @@ class SpatialCanvas(QWidget):
             status = d._info
             if d._tabs.count() > 1:
                 picker = d._table_picker
-                narrow = rect.width() < 510
-                picker.available = rect.width() - (32 if narrow else 314)
+                picker.available = self.footer.width() - d._export.width() - d._copy_button.width() - self.px(24)
                 picker.refresh()
-                start = T.WORKBENCH_PILL_PADDING + d._mode_bar._capsule.width() + T.SPACE_2
-                picker.move(rect.x() + (16 if narrow else start), rect.y() + (51 if narrow else 9))
+                picker.move(body.left(), body.bottom() + 1 + (self.footer.height() - picker.height()) // 2)
+                picker.raise_()
         elif d.text_pane:
             p = d.text_pane
             content, tools, footer, button = p._text, p._tools, p.footer, p._translate
@@ -548,17 +746,17 @@ class SpatialCanvas(QWidget):
         else:
             d._wait_label.setGeometry(body)
             return
-        button.move(rect.right() + 1 - button.width() - T.WORKBENCH_PILL_PADDING, rect.y() + (52 - button.height()) // 2)
-        available = rect.width() - 32
+        button.move(rect.right() + 1 - button.width() - self.px(T.WORKBENCH_PILL_PADDING), rect.y() + (self.px(52) - button.height()) // 2)
+        available = rect.width() - 2 * self.inset
         if d.mode == "table":
-            tools.fit(available)
+            tools.fit(available / self.scale)
         used = min(available, tools.sizeHint().width()) if not tools.isHidden() else 0
-        tools.setGeometry(rect.x() + 16, rect.bottom() - 38, used, 34)
+        tools.setGeometry(rect.x() + self.inset, rect.bottom() - self.px(38), used, self.px(34))
         room = max(0, available - used - 8)
         width = min(room, status.sizeHint().width())
         if d.mode == "text" and width < status.sizeHint().width():
             width = 0
-        status.setGeometry(rect.right() - width - 16, rect.bottom() - 38, width, 34)
+        status.setGeometry(rect.right() - width - self.inset, rect.bottom() - self.px(38), width, self.px(34))
         footer.setGeometry(self.footer.translated(-self.offset.toPoint()))
         content.setGeometry(body)
 
@@ -571,7 +769,7 @@ class SpatialCanvas(QWidget):
             self.link.pending = None
 
     def pan(self, delta):
-        if self._locked() or not self.cards or not self.isVisible():
+        if self._locked() or not self.isVisible():
             return
         if not self._keys:
             self.arrange()
@@ -585,9 +783,12 @@ class SpatialCanvas(QWidget):
         if step.isNull():
             return
         # 原生正文随整卡移动。保持视口尺寸、布局与选区，不触发文字重排或重算表头。
-        for rect in (*self.cards.values(), *self.heads.values(), self.footer):
+        for rect in (*self._slots.values(), *self.heads.values(), self.footer):
             rect.translate(step)
         self.scroll(step.x(), step.y())
+        self.host.update(0, 0, self.width(), self.y())
+        if self.panel or self.hidden or self.folded or self._narrow_start:
+            self._dock()
         if self.overlay.isVisible():
             self.overlay.move(0, 0)
         if isinstance(self.host.focusWidget(), _EDITORS):
@@ -615,7 +816,7 @@ class SpatialCanvas(QWidget):
         self.pan(self._show_delta(self.cards[key]))
 
     def reveal_cursor(self):
-        if self._locked() or self._press or not self.cards or not self.isVisible():
+        if self._locked() or self._press or "result" not in self.cards or not self.isVisible():
             return
         if self._layout.isActive():
             self.arrange()
@@ -634,6 +835,8 @@ class SpatialCanvas(QWidget):
         self.reveal_rect(rect)
 
     def reveal_rect(self, rect, *, smooth=False):
+        if smooth and self.folded:
+            return
         limit = self.rect().adjusted(8, 8, -8, -8)
         dx = max(0, limit.left() - rect.left()) + min(0, limit.right() - rect.right())
         dy = max(0, limit.top() - rect.top()) + min(0, limit.bottom() - rect.bottom())
@@ -657,18 +860,19 @@ class SpatialCanvas(QWidget):
         self.set_scale(1.)
         self.offset = QPointF()
         self.arrange()
-        self.show_card("result")
+        if "result" in self.cards:
+            self.show_card("result")
         if isinstance(QApplication.focusWidget(), (QTextEdit, QPlainTextEdit)):
             self.reveal_cursor()
 
     def _anchor(self, point):
         d = self.host
         views = []
-        if self.panel:
+        if "reference" in self.cards:
             views.append(self.panel.output)
-        if d.mode == "table":
+        if "result" in self.cards and d.mode == "table":
             views.append(d._table)
-        elif d.text_pane:
+        elif "result" in self.cards and d.text_pane:
             views.append(d.text_pane._text)
         for view in views:
             viewport = view.viewport()
@@ -707,10 +911,12 @@ class SpatialCanvas(QWidget):
         if self._locked() or value == self.scale:
             return
         self._stop_follow()
+        self._cursor.stop()
         if point is None:
             point = self.rect().center()
         restore = self._zoom_anchor if self.zoom.state() == QAbstractAnimation.Running else self._anchor(point)
         self.scale = value
+        self.host.update(0, 0, self.width(), self.y())
         self.arrange()
         if self.cards:
             restore()
@@ -738,19 +944,16 @@ class SpatialCanvas(QWidget):
 
     def _finish_zoom(self):
         self._zoom_anchor = None
-        if self._edit is not None:
-            item, self._edit = self._edit, None
-            self.host._table.editItem(item)
-            self.reveal_cursor()
 
     def stop(self):
+        if self.fold_motion.state() == QAbstractAnimation.Running:
+            self.fold_motion.setCurrentTime(self.fold_motion.duration())
         self._frame.stop()
         self.follow.stop()
         self.zoom.stop()
         self._zoom_anchor = None
         self._cursor.stop()
         self._native_zoom = False
-        self._edit = None
         self._press = None
         self.candidate = None
         self.overlay.slot = None
@@ -816,7 +1019,8 @@ class SpatialCanvas(QWidget):
         menu.addAction(menu_icon("undo-2"), "重置视图\tCtrl+0", self.reset)
         menu.addSeparator()
         menu.addAction(menu_icon("undo-2"), "恢复默认布局", lambda: self.commit(list(self._keys), None, False))
-        menu.addAction(menu_icon("open-wb"), "回到结果卡片", lambda: self.show_card("result"))
+        if "result" in self.cards:
+            menu.addAction(menu_icon("open-wb"), "回到结果卡片", lambda: self.show_card("result"))
         if "source" in self.cards:
             menu.addAction(menu_icon("scan"), "回到原图卡片", lambda: self.show_card("source"))
         menu.aboutToHide.connect(menu.deleteLater)
@@ -829,6 +1033,18 @@ class SpatialCanvas(QWidget):
             self.follow.stop()
         if self._press:
             key, start, button = self._press
+            if key == "size":
+                if kind in (QEvent.MouseMove, QEvent.MouseButtonRelease):
+                    delta = point - start
+                    width, height, axis = self._resize_start
+                    if axis != 1:
+                        self.reference_width = (width + delta.x()) / self.scale
+                    if axis != 0:
+                        self.reference_height = (height + delta.y()) / self.scale
+                    self.arrange()
+                    if kind == QEvent.MouseButtonRelease:
+                        self.stop()
+                return True
             if kind == QEvent.MouseMove:
                 if key == "pan":
                     self._pointer = point
@@ -852,19 +1068,18 @@ class SpatialCanvas(QWidget):
         if obj is self.host._canvas and event.button() == Qt.LeftButton and not self.space_down:
             return False
         key = next((k for k, r in self.cards.items() if r.contains(point)), None)
-        head = next((k for k, r in self.heads.items() if r.contains(point)), None)
+        head = key if key and self.heads[key].contains(point) else None
         control = isinstance(obj, (QAbstractButton, QLineEdit, QComboBox, QTabBar))
         if kind == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
             if not key and not control:
                 self.reset()
                 return True
-            d = self.host
-            if self.scale < .85 and d.mode == "table" and obj is d._table.viewport():
-                item = d._table.itemAt(event.position().toPoint())
-                if item:
-                    d._table.setCurrentItem(item)
-                    self._edit = item
-                    self._animate(.85, point)
+            if self.host.mode == "table" and obj is self.host._table.viewport():
+                table = self.host._table
+                item = table.itemAt(event.position().toPoint())
+                if item and item.flags() & Qt.ItemIsEditable:
+                    table.setCurrentItem(item)
+                    table.editItem(item)
                     return True
         if kind == QEvent.MouseButtonPress:
             if event.buttons() & ~event.button():
@@ -874,6 +1089,11 @@ class SpatialCanvas(QWidget):
                 self.stop()
                 self._stop_follow()
                 self._press = "pan", point, event.button()
+                return True
+            if key == "reference" and obj in self._handles and event.button() == Qt.LeftButton:
+                self.stop()
+                self._resize_start = (*self.sizes[key], self._handles.index(obj))
+                self._press = "size", point, event.button()
                 return True
             if head and not control and not isinstance(obj.parentWidget(), QTabBar):
                 if event.button() == Qt.RightButton:
@@ -908,11 +1128,18 @@ class SpatialCanvas(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if kind not in (*_MOUSE_EVENTS, QEvent.KeyPress, QEvent.KeyRelease, QEvent.InputMethod,
+        if kind == QEvent.Paint and isinstance(obj, QMenu) and obj in self.host.findChildren(QMenu):
+            with QPainter(obj) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                draw_popup(painter, obj.rect(), T.GEMINI[self.host._mode])
+        if kind not in (*_MOUSE_EVENTS, QEvent.FocusIn, QEvent.KeyPress, QEvent.KeyRelease, QEvent.InputMethod,
                         QEvent.Wheel, QEvent.WindowDeactivate, QEvent.UngrabMouse, QEvent.NativeGesture,
                         QEvent.FocusOut, QEvent.ShortcutOverride):
             return False
         if not isinstance(obj, QWidget) or obj.window() is not self.host:
+            return False
+        if kind == QEvent.FocusIn and (self.folded or self.hidden) and self._keys:
+            self._release_hidden_focus(obj)
             return False
         if kind in (QEvent.WindowDeactivate, QEvent.UngrabMouse):
             self.stop()
@@ -938,7 +1165,7 @@ class SpatialCanvas(QWidget):
                 return True
             return kind in (QEvent.Wheel, QEvent.NativeGesture, QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
         if kind in (QEvent.KeyPress, QEvent.KeyRelease, QEvent.ShortcutOverride):
-            if event.key() == Qt.Key_Escape and (self._press or self._edit is not None):
+            if event.key() == Qt.Key_Escape and self._press:
                 event.accept()
                 if kind == QEvent.KeyPress:
                     self.stop()
@@ -971,7 +1198,7 @@ class SpatialCanvas(QWidget):
         if obj is not self and not self.isAncestorOf(obj):
             return False
         if kind in (QEvent.Wheel, QEvent.NativeGesture):
-            if not self._locked() and not self._press and self._edit is None:
+            if not self._locked() and not self._press:
                 if kind == QEvent.Wheel:
                     if not self._native_zoom and not event.buttons():
                         self._wheel(event)

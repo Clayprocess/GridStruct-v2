@@ -652,7 +652,7 @@ def check_live_theme(app):
         icon_matches(dialog._schemes.itemIcon(0), "table", "table_foreground")
         colors = {**colors, "white": T.GEMINI_METRICS["white"]}
         icon_matches(pane._copy.icon(), "copy", "white")
-        icon_matches(dialog._sidebar.icon(), "sidebar", "table_foreground")
+        icon_matches(dialog._sidebar.icon(), "sidebar" if dialog.space.hidden else "chevron-left", "table_foreground")
         items = preferences._item("search").parentItem().childItems()
         nav = next(item for item in items if item.objectName() == "nav0")
         assert nav.property("chosen")
