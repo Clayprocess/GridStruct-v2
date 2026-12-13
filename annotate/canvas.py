@@ -570,7 +570,8 @@ class AnnotationCanvas(QGraphicsView):
                     hit.setSelected(True)
             if targets:
                 menu = QMenu(self)
-                delete = menu.addAction(menu_icon("trash"), "删除选中标注\tDelete / Backspace")
+                label = "删除此标注" if selectable else "删除选中标注\tDelete / Backspace"
+                delete = menu.addAction(menu_icon("trash"), label)
                 if menu.exec(e.globalPosition().toPoint()) is delete:
                     self._undo.push(RemoveMarkCommand(self._scene, targets))
         else:

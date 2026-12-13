@@ -421,8 +421,11 @@ def check_active_selection(app):
     def observe():
         changes.append(canvas._selected_marks())
 
+    labels = []
+
     def menu(delete):
         popup = app.activePopupWidget()
+        labels.append(popup.actions()[0].text())
         if delete:
             QTest.mouseClick(popup, Qt.LeftButton, pos=popup.actionGeometry(popup.actions()[0]).center())
         else:
@@ -446,6 +449,7 @@ def check_active_selection(app):
     assert all(items == [first] for items in changes)
     scene.selectionChanged.disconnect(selection)
     stack.indexChanged.disconnect(index)
+    assert labels == ["删除此标注", "删除此标注"]
     canvas.update_style("mosaic_strength", 20)
     assert first.style.mosaic_strength == 20 and second.style.mosaic_strength != 20
     canvas.undo()
@@ -455,6 +459,18 @@ def check_active_selection(app):
     QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, b)
     QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, b + QPoint(25, 0))
     assert canvas._selected_marks() == [first] and first.pos().isNull()
+    for delete in (False, True):
+        QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, b)
+        QTimer.singleShot(0, lambda: menu(delete))
+        QTest.mouseClick(view, Qt.RightButton, pos=QPoint(180, 200))
+        assert labels.pop() == "删除选中标注\tDelete / Backspace"
+        if not delete:
+            assert set(canvas._selected_marks()) == {first, second}
+            QTest.keyClick(canvas, Qt.Key_Backspace)
+        assert first.scene() is None and second.scene() is None
+        canvas.undo()
+        assert first.scene() is scene and second.scene() is scene and not canvas.selection_count
+        QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, a)
     QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, corner)
     QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, QPoint(28, 68))
     assert first.sceneBoundingRect().size().toSize().toTuple() == (4, 4)
