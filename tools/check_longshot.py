@@ -821,6 +821,39 @@ def check_settled_geometry():
     print("PASS: settled narrow cards and all button hit areas fit the available desktop")
 
 
+def check_limit_controls():
+    page = texture(128, MAX_STITCH_LENGTH)
+    capture = SimpleNamespace(crop=lambda *args: page, _parts=lambda *args: [])
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for width in (640, 300, 240):
+            available = QRect(0, 0, width, 640)
+            delivered = []
+            flow = LongShotFlow(app, delivered.append)
+            flow._manager = test_screen()
+            flow._manager.screen_at = lambda point: SimpleNamespace(availableGeometry=lambda: available)
+            with patch("capture.wheelhook.WheelHook.start", return_value=True):
+                flow.start_region(capture, QRect(8, 10, width - 16, 400))
+            flush()
+            bar = flow._bar
+            assert bar.grab().save(str(out / f"limit-{mode}-{bar.width()}.png"))
+            assert available.contains(bar.geometry())
+            check_geometry(bar, narrow=width < bar._wide_width)
+            assert bar._status.text() == f"已达 {MAX_STITCH_LENGTH} px 上限，请完成"
+            assert not any(button.isEnabled() for button in (bar._toggle, bar.mode, bar.direction))
+            assert bar._toggle.text() == "已停" and "Space" not in bar._toggle.toolTip()
+            assert bar._cancel.isEnabled() and bar._finish_button.isEnabled()
+            assert bar._size.text() == bar._preview.toolTip() == f"128 × {MAX_STITCH_LENGTH} px"
+            QTest.keyClick(bar, Qt.Key_Space)
+            assert not flow._running
+            QTest.mouseClick(bar._finish_button, Qt.LeftButton)
+            flush()
+            assert len(delivered) == 1 and pixels(delivered[0]) == pixels(page)
+            flow.deleteLater()
+            flush()
+    print("PASS: limit status and delivery in narrow and wide light/dark controls")
+
+
 def check_interrupted_start():
     delivered = []
     flow = LongShotFlow(app, delivered.append)
@@ -971,4 +1004,5 @@ check_interrupted_scroll()
 check_interrupted_start()
 check_controls()
 check_settled_geometry()
+check_limit_controls()
 render()

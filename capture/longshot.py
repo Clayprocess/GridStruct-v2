@@ -270,7 +270,13 @@ class LongShotBar(QWidget):
         self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
         self._finish_button.setEnabled(started)
 
-    def lock_capture(self):
+    def lock_capture(self, message):
+        self.set_status(message)
+        self._toggle.setText("已停")
+        self._toggle.setToolTip(message)
+        self._toggle_icon = "stop"
+        self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
+        self._finish_button.setEnabled(True)
         for button in (self._toggle, self.mode, self.direction):
             button.setEnabled(False)
 
@@ -280,6 +286,7 @@ class LongShotBar(QWidget):
 
     def set_preview(self, pixmap, viewport, horizontal=False, viewport_start=None):
         self._size.setText(f"{pixmap.width()} × {pixmap.height()} px")
+        self._preview.setToolTip(self._size.text())
         self.layout().activate()
         length = pixmap.width() if horizontal else pixmap.height()
         span = min(length, viewport.width() if horizontal else viewport.height())
@@ -714,7 +721,7 @@ class LongShotFlow(QObject):
             self._bar.set_status("正在自动滚动")
             self._auto_timer.start()
 
-    def _pause(self, message):
+    def _stop_sampling(self):
         self._running = False
         self._auto_pending = False
         self._auto_corrected = False
@@ -724,6 +731,9 @@ class LongShotFlow(QObject):
         self._preparing_base = False
         self._sample_timer.stop()
         self._auto_timer.stop()
+
+    def _pause(self, message):
+        self._stop_sampling()
         self._bar.set_running(False)
         if not message.startswith("已暂停"):
             message = f"已暂停：{message}"
@@ -828,8 +838,8 @@ class LongShotFlow(QObject):
         self._layout_changed = True
         self._witness = self._reference = self._candidate = self._attempted_frame = None
         self._bands.clear()
-        self._pause("屏幕已变，请完成或重截")
-        self._bar.lock_capture()
+        self._stop_sampling()
+        self._bar.lock_capture("屏幕已变，请完成或重截")
         for mask in self._masks:
             mask.close()
         self._masks = []
@@ -1070,8 +1080,8 @@ class LongShotFlow(QObject):
         return True
 
     def _stop_at_limit(self):
-        self._pause(f"已达 {MAX_STITCH_LENGTH} px 上限，请完成")
-        self._bar.lock_capture()
+        self._stop_sampling()
+        self._bar.lock_capture(f"已达 {MAX_STITCH_LENGTH} px 上限，请完成")
 
     def _finish(self):
         if not self._started:
