@@ -136,7 +136,11 @@ class AnnotationWindow(QWidget):
             x = max(available.left(), min(self.x() + _FRAME, available.right() - width + 1))
             y = max(available.top(), min(self.y() + _FRAME, available.top() + height_limit - height))
             self.setGeometry(x - _FRAME, y - _FRAME, width + 2 * _FRAME, height + 2 * _FRAME)
-        self._toolbar.set_position_near(self.geometry())
+            anchor = self.geometry()
+        else:
+            # 分数缩放下，裁图像素换回逻辑尺寸可能差一格，足以让主条翻到选区另一侧。
+            anchor = self._capture_region.adjusted(-_FRAME, -_FRAME, _FRAME, _FRAME)
+        self._toolbar.set_position_near(anchor)
 
     def _scroll_to_start(self):
         self._canvas.horizontalScrollBar().setValue(self._canvas.horizontalScrollBar().minimum())

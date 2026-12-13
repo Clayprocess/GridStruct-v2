@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QCursor, QPixmap
+from PySide6.QtGui import QCursor, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton, QToolTip
 
@@ -131,10 +131,42 @@ def check_first_expansion(app, group):
                 check_button_frames(app, group, region, above, animate, mode)
 
 
-def check_button_frames(app, group, region, above, animate, mode):
+def check_fractional_handoff(app):
+    screen = app.primaryScreen()
+    area, dpr = screen.availableGeometry(), screen.devicePixelRatio()
+    if dpr == 1.25:
+        assert area.size() == QSize(1024, 819)
+        cases = [(QRect(809, 602, 185, h), QSize(231, pixels))
+                 for h, pixels in ((149, 187), (148, 186), (150, 188))]
+    else:
+        assert dpr == 1.5 and area.size() == QSize(2560, 1440)
+        cases = [(QRect(2227, 103, 222, 150), QSize(334, 226))]
+    pixels = QPixmap(area.size() * dpr)
+    pixels.fill(T.PAPER_BACKGROUND)
+    with QPainter(pixels) as painter:
+        for x in range(0, pixels.width(), 5):
+            painter.fillRect(x, 0, 1, pixels.height(), T.GEMINI["light"]["text"])
+    pixels.setDevicePixelRatio(dpr)
+    capture = DesktopCapture([ScreenFrame(screen, area, pixels, area.topLeft())])
+    with patch("capture.flow.capture_virtual_desktop", return_value=capture):
+        for mode in ("light", "dark"):
+            apply_theme(app, mode)
+            for (region, native), group, animate in product(cases, ("text", "geo"), (False, True)):
+                with patch("ui.motion.motion_enabled", return_value=animate):
+                    check_button_frames(app, group, region, dpr == 1.25, animate, mode, native)
+
+
+def check_button_frames(app, group, region, above, animate, mode, native=None):
     flow = ScreenshotFlow(app)
     flow.start()
-    flow._win._set_selection(region)
+    if native is None:
+        flow._win._set_selection(region)
+    else:
+        overlay = flow._win._windows[0]
+        QTest.mousePress(overlay, Qt.LeftButton, pos=region.topLeft())
+        QTest.mouseMove(overlay, region.bottomRight())
+        QTest.mouseRelease(overlay, Qt.LeftButton, pos=region.bottomRight())
+        assert flow._win._sel == region and flow._win.selection_pixels is None
     QTest.qWait(120)
     old = flow._panel
     expected = button_state(old, group)
@@ -152,8 +184,13 @@ def check_button_frames(app, group, region, above, animate, mode):
         assert watch.new_paints and panel._options_above == above
         assert panel._options.isVisible() and panel._options.mask().isEmpty()
         for frame in watch.frames:
-            assert frame == expected, (group, mode, above, animate, expected, frame)
-        print("PASS first expansion", group, mode, above, animate, expected, watch.new_paints)
+            assert frame == expected, (region, group, mode, above, animate, expected, frame)
+        if native is not None:
+            canvas = flow._ann._canvas
+            assert canvas.scene_background().size() == native
+            rendered = canvas.render_to_pixmap().toImage()
+            assert rendered == canvas.scene_background().toImage().convertToFormat(rendered.format())
+        print("PASS first expansion", region, group, mode, above, animate, expected, watch.new_paints)
     finally:
         app.removeEventFilter(watch)
         flow.cancel()
@@ -163,7 +200,8 @@ def check_button_frames(app, group, region, above, animate, mode):
 def check_screens():
     # Qt 只在初始化平台时读取屏幕尺寸和缩放。
     with TemporaryDirectory() as folder:
-        for group, width, height, scale in (("text", 1920, 1080, "1"), ("geo", 800, 800, "1.25")):
+        for group, width, height, scale in (("text", 1920, 1080, "1"), ("geo", 800, 800, "1.25"),
+                                            ("drag", 1280, 1024, "1.25"), ("drag", 3840, 2160, "1.5")):
             screen = dict(name=group, x=0, y=0, width=width, height=height,
                           logicalDpi=96, logicalBaseDpi=96, dpr=1)
             (Path(folder) / "screen.json").write_text(json.dumps({"screens": [screen]}))
@@ -184,7 +222,10 @@ def main():
         (Path(folder) / "settings.ini").touch()
         if sys.argv[1:2] == ["--expand"]:
             try:
-                check_first_expansion(app, sys.argv[2])
+                if sys.argv[2] == "drag":
+                    check_fractional_handoff(app)
+                else:
+                    check_first_expansion(app, sys.argv[2])
             finally:
                 app.aboutToQuit.emit()
             return
