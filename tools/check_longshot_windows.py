@@ -114,7 +114,7 @@ class ShortPage(ScrollPage):
         w, h = math.ceil(self.pixel_width / self.dpr), math.ceil(self.pixel_height / self.dpr)
         self.region_local = QRect(12, 12, w, h)
         self.resize(w + 60, h + 24)
-        self.limit = 1200
+        self.limit = 1440
         self.slider = QScrollBar(Qt.Vertical, self)
         self.slider.setGeometry(w + 24, 12, 22, h)
         self.slider.setRange(0, self.limit)
@@ -135,7 +135,14 @@ class ShortPage(ScrollPage):
             p[540:583] = p[389:432]
         elif case == "bridge":
             p[492:631] = p[341:480]
-        elif case == "competitor":
+        elif case.startswith("pair-"):
+            p[492:642] = p[330:480]
+            p[654:793] = p[341:480]
+            if case == "pair-a":
+                p[330:804] = p[492:966].copy()
+        elif case == "falseback":
+            p[2080:2088] = p[720:728]
+        elif case in ("competitor", "rivalnoise"):
             p[318:653] = np.tile(p[318:474], (3, 1, 1))[:335]
         elif case == "repeat":
             p[389:605] = np.tile(p[216:389], (2, 1, 1))[:216]
@@ -155,8 +162,10 @@ class ShortPage(ScrollPage):
 
     def expected(self, end):
         rows = self.data[216:216 + end].copy()
-        if self.case == "sticky":
+        if self.case.startswith("sticky"):
             rows[:20] = self.data[:20]
+        if self.case == "sticky-both":
+            rows[-18:] = self.data[-18:]
         if self.case == "tail" and end == 432:
             rows[280, 40, 0] ^= 1
         return self.image(rows)
@@ -169,8 +178,14 @@ class ShortPage(ScrollPage):
         rows[:self.top] = rows[648 - self.bottom:] = p[0, 0]
         if self.case == "fixed-pattern":
             rows[:60] = rows[-60:] = p[1600:1660]
-        if self.case == "sticky":
+        if self.case.startswith("sticky"):
             rows[216:236] = p[:20]
+        if self.case == "sticky-both":
+            rows[414:432] = p[-18:]
+            if offset:
+                rows[180, 22, 1] ^= 1
+        if self.case == "rivalnoise" and offset == 324:
+            rows[150, 22, 1] ^= 1
         if self.case == "tail" and offset == 216:
             rows[[180, 280], 40, 0] ^= 1
         if self.case == "noise" and offset:
@@ -372,6 +387,9 @@ def main():
         return result
 
     def guarded_auto(horizontal, multiplier, tag):
+        # 先记录调用。不能让验收脚本的目标保护掩盖产品误发。
+        attempts.append(page.offset)
+        assert not block_send
         _check_scroll_target(int(page.winId()), flow._mask_hwnd())
         assert page.isVisible() and horizontal == page.horizontal
         injections.append((page.offset, flow._stitcher.viewport_start, multiplier))
@@ -379,8 +397,15 @@ def main():
 
     def confirm(viewport, height, recovering):
         s = flow._stitcher
-        wait(lambda: (s.viewport_start, s.height, flow._recovering) == (viewport, height, recovering),
-             lambda: (page.case, page.offset, s.viewport_start, s.height, flow._bar._status.text()))
+
+        def observed():
+            if (s.viewport_start, s.height, flow._recovering) != (viewport, height, recovering):
+                return False
+            # 连续两次否决状态相同，必须等到第二张画面也经过定位。
+            return not recovering or (flow._attempted_frame is not None
+                                      and equal_pixels(flow._attempted_frame.toImage(), page.page))
+
+        wait(observed, lambda: (page.case, page.offset, s.viewport_start, s.height, flow._bar._status.text()))
         measurements["paint_to_confirm_ms"].append((time.perf_counter() - page.last_paint) * 1000)
         check_result(page, flow, height)
         states.append((page.offset, viewport, height, recovering))
@@ -400,6 +425,7 @@ def main():
         assert len(delivered) == (0 if cancel else 1)
         assert not delivered or equal_pixels(delivered[0].toImage(), expected)
         assert not hook.isRunning() and hook._hook is None and not flow._masks
+        assert not flow._bands and flow._reference is flow._witness is flow._candidate is flow._attempted_frame is None
         assert not any(t.isActive() for t in (flow._sample_timer, flow._auto_timer, flow._ack_timer))
         assert len(page.wheels) == count
         measurements["cases"].append({"name": page.case, "horizontal": page.horizontal,
@@ -410,7 +436,8 @@ def main():
         active.remove(flow)
         flow.deleteLater()
 
-    injections = []
+    injections, attempts = [], []
+    block_send = False
     longshot._send_scroll = guarded_auto
     longshot.context_matches = timed_match(original_context, "context_ms")
     longshot.find_overlap = timed_match(original_overlap, "overlap_match_ms")
@@ -498,6 +525,7 @@ def main():
         page.close()
 
         gap = (324, 0, 216, True)
+        small = [(y, y, y + 216, False) for y in range(81, 487, 81)]
         cases = [
             ("alias200", 100, 100, [gap, (162, 162, 378, False), (324, 324, 540, False)]),
             ("fixed-pattern", 60, 60, [(173, 173, 389, False)]),
@@ -506,11 +534,17 @@ def main():
             ("alias173", 108, 108, [gap]),
             ("competitor", 150, 150, [gap]),
             ("competitor", 150, 151, [gap]),
-            ("bridge", 168, 168, [gap, (162, 162, 378, False), (324, 324, 540, False)]),
+            ("rivalnoise", 150, 151, [gap]),
+            ("rivalnoise", 150, 151, [(60, 60, 276, False), (0, 0, 216, False), gap]),
+            ("falseback", 0, 0, [(y, y, y + 216, False) for y in (180, 360, 540, 720)] + [(1440, 720, 936, True)]),
+            ("bridge", 168, 168, [gap, (162, 0, 216, True), *small[:4]]),
+            ("pair-a", 168, 168, [(162, 0, 216, True), gap, *small[:4]]),
+            ("pair-b", 168, 168, [gap, (486, 0, 216, True), *small]),
             ("tail", 0, 0, [(8, 8, 224, False), (600, 8, 224, True),
                              (0, 0, 224, False), (216, 216, 432, False)]),
             ("noise", 0, 0, [(120, 120, 336, False)]),
             ("sticky", 0, 0, [(96, 96, 312, False)]),
+            ("sticky-both", 216, 216, [(y, y, y + 216, False) for y in (96, 192, 96, 192)]),
             ("repeat", 0, 0, [(173, 173, 389, False)]),
             ("periodic", 216, 0, [(200, 200, 416, False)]),
             ("plain", 0, 0, [(216, 216, 432, False), (432, 432, 648, False)]),
@@ -534,6 +568,37 @@ def main():
                 if case == "noise":
                     assert abs(flow._acceptance_wheels[0]) == 60
                 finish_short()
+
+            for interruption in ("pointer", "foreground", "layout"):
+                injections.clear()
+                attempts.clear()
+                block_send = True
+                states = []
+                page.reset("before-send-" + interruption)
+                settled()
+                flow, delivered = start(page, automatic=True, short=True)
+                wait(flow._auto_timer.isActive, "自动滚动未就绪")
+                grab = flow._grab
+                interrupted = []
+
+                def interrupt_grab():
+                    sample = grab()
+                    if interruption == "pointer":
+                        QCursor.setPos(page.mapToGlobal(page.slider.geometry().center()))
+                    elif interruption == "foreground":
+                        activate(flow._bar)
+                    else:
+                        manager.changed.emit()
+                    interrupted.append(interruption)
+                    return sample
+
+                flow._grab = interrupt_grab
+                wait(lambda: not flow._running, "采后变化未暂停")
+                assert interrupted == [interruption] and not attempts and not injections
+                assert not page.wheels and not flow._receipts
+                confirm(0, 216, False)
+                finish_short()
+                block_send = False
 
             injections.clear()
             states = []
