@@ -36,6 +36,42 @@ def bounds(dialog, item):
     return item.mapRectToItem(dialog._root, item.boundingRect())
 
 
+def check_navigation_hover(app):
+    # 透明黑与悬停色同时插值 RGB 和透明度，首尾帧正常，中途却会比选中项更暗。
+    with patch("ui.motion.motion_enabled", return_value=True):
+        for mode in ("dark", "light"):
+            apply_theme(app, mode)
+            dialog = SettingsDialog()
+            dialog.show()
+            dialog._root.navigate(4)
+            view = dialog._view
+            QTest.qWait(T.MOTION_BASE + 50)
+            items = dialog._item("search").parentItem().childItems()
+            nav = next(item for item in items if item.objectName() == "nav5")
+            rect = bounds(dialog, nav)
+            point = rect.center().toPoint()
+            sample = point + QPoint(round(rect.width() / 4), 0)
+            palette = T.GEMINI[mode]
+            idle, hover = (QColor(palette[key]).getRgb()[:3] for key in ("sidebar", "hover"))
+            for target in (point, bounds(dialog, dialog._item("search")).center().toPoint()):
+                move = QMouseEvent(QEvent.MouseMove, target, view.mapToGlobal(target),
+                                   Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+                QCoreApplication.sendEvent(view, move)
+                assert nav.property("hovered") == (target == point)
+                transition = False
+                for _ in range(0, T.MOTION_BASE + 32, 16):
+                    QTest.qWait(16)
+                    frame = view.grabFramebuffer()
+                    rgb = frame.pixelColor(sample * frame.devicePixelRatio()).getRgb()[:3]
+                    assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, hover, rgb)), (
+                        mode, idle, rgb, hover)
+                    transition |= rgb not in (idle, hover)
+                assert transition, (mode, target, "未采到悬停过渡帧")
+                assert rgb == (hover if target == point else idle), (mode, target, rgb)
+            dialog.reject()
+            dialog.deleteLater()
+
+
 def check_short_navigation():
     for width, height in ((533, 400), (480, 360), (400, 400)):
         screen = SimpleNamespace(availableGeometry=lambda: QRect(-width, 0, width, height))
@@ -539,6 +575,7 @@ def main():
         read.return_value = config
         check_caption(app)
         check_short_navigation()
+        check_navigation_hover(app)
         check_surfaces(app)
         check_keypad(config, write)
         check_recording_escape(app, config)

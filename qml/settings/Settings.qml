@@ -115,7 +115,7 @@ Rectangle {
                         ToolTip.text: modelData[0] + " (↑ / ↓)"
                         background: Rectangle {
                             radius: g.navRadius
-                            color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.clear
+                            color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.sidebar
                             Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
                         }
                         contentItem: Row {
