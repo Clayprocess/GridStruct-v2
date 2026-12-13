@@ -134,7 +134,7 @@ def _integer(obj, index):
     return _get(obj, index, kind=c_int).value
 
 
-def _bounds(text_range, stopped, points=None):
+def _bounds(text_range, stopped, match=None):
     """主动取词沿用末行锚点，自动圆标只接受松手处真实可见的选区行。"""
     try:
         array = _get(text_range, 10)  # GetBoundingRectangles
@@ -166,9 +166,10 @@ def _bounds(text_range, stopped, points=None):
                     values.append(number.value)
                 if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
                     rect = tuple(round(v) for v in values)
-                    if points is None or _near_selection(rect, points):
-                        return rect
-                if points is None:
+                    hit = match(rect) if match else rect
+                    if hit:
+                        return hit
+                if match is None:
                     break
     except OSError:
         return None
@@ -197,6 +198,17 @@ def _selected(stack, element, stopped, fallback=None, points=None):
     count = _integer(ranges, 3)
     text = ""
     rect = None
+    candidate = None
+    crossed = False
+
+    def match(row):
+        nonlocal candidate, crossed
+        # 滚屏后起点可能已不可见，经过的文字行和松手靠近的行也可能分属不同范围。
+        if _near_selection(row, points):
+            candidate = row
+        crossed = crossed or _crosses_line(row, points)
+        return candidate if crossed else None
+
     truncated = count > _MAX_RANGES
     text_full = False
     for i in range(min(count, _MAX_RANGES)):
@@ -208,7 +220,7 @@ def _selected(stack, element, stopped, fallback=None, points=None):
                 return None
             # 文本已截断时，松手处可能还在后续段落，只查可见行，不再取原文。
             if text_full:
-                rect = _bounds(item, stopped, points)
+                rect = _bounds(item, stopped, match)
                 if rect:
                     break
                 continue
@@ -226,7 +238,7 @@ def _selected(stack, element, stopped, fallback=None, points=None):
             text = text + "\n" + part if text else part.lstrip()
             # 浏览器可能按段返回独立范围。先匹配松手所在行，再按字数截断译文来源。
             if points is not None and rect is None and part.strip() and not stopped():
-                rect = _bounds(item, stopped, points)
+                rect = _bounds(item, stopped, match)
             if length >= limit or len(text) > _LIMIT or (points and len(text) == _LIMIT):
                 truncated = length >= limit or i + 1 < count
                 if points is None or rect:
@@ -336,6 +348,24 @@ def _client_area(stack, automation, hwnd, point):
 
 def is_drag(start, end):
     return math.dist(start, end) >= 8
+
+
+def _crosses_line(rect, points):
+    # 只有按下和松手坐标。将两点连线分别裁到行内的横、纵像素区间，
+    # 两段重叠才算经过文字，避免斜拖只擦过行角外的空白。
+    first, last = 0, 1
+    for start, end, origin, size in zip(*points, rect[:2], rect[2:]):
+        if size <= 0:
+            return False
+        if start == end:
+            if not origin <= start < origin + size:
+                return False
+            continue
+        a = (origin - start) / (end - start)
+        b = (origin + size - 1 - start) / (end - start)
+        first = max(first, min(a, b))
+        last = min(last, max(a, b))
+    return first <= last
 
 
 def _near_selection(rect, points):

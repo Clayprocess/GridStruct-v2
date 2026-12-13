@@ -659,7 +659,51 @@ def check_windows_com():
         assert not uia._integer(desktop, 35)
 
 
-def check_paragraphs():
+def check_drag_badge(app, text):
+    from selection import gesture
+
+    ctrl = SelectionController(app)
+    ctrl.worker = Mock()
+    ctrl.worker.is_alive.return_value = False
+    ctrl.pipe = Mock()
+
+    def query(request):
+        hwnd, deadline, options = request
+        ctrl.pipe.recv.return_value = uia.read(hwnd, lambda: monotonic() >= deadline, **options)
+
+    ctrl.pipe.send.side_effect = query
+    ctrl.pipe.poll.return_value = True
+    with patch.object(gesture, "register", return_value=True), \
+            patch.object(gesture, "_external", return_value=(10, 0, 0, 800, 800)), \
+            patch("selection.card.translation_installed", return_value=(True, "")), \
+            patch.object(TranslationTask, "start") as launch:
+        ctrl.configure(True, True)
+        app.clipboard().setText("保留剪贴板")
+        for start, end, visible in (((303, 213), (311, 213), False),
+                                    ((311, 213), (303, 213), False),
+                                    ((150, 213), (311, 213), True)):
+            ctrl.pipe.reset_mock()
+            ctrl.monitor.input("down", start, 1000)
+            ctrl.monitor.input("up", end, 1070)
+            wait(app, lambda: ctrl.pipe.recv.called, "未收到拖选查询结果")
+            ctrl.pipe.send.assert_called_once()
+            assert not ctrl.pipe.send.call_args.args[0][2]["clipboard"]
+            assert bool(ctrl.badge and ctrl.badge.isVisible()) == visible, (start, end)
+            assert app.clipboard().text() == "保留剪贴板"
+            launch.assert_not_called()
+        QTest.mouseClick(ctrl.badge, Qt.LeftButton)
+        assert not ctrl.badge.isVisible() and ctrl.card.isVisible()
+        assert ctrl.card.source == text and ctrl.card.task.texts == (text,)
+        launch.assert_called_once()
+        ctrl.pipe.send.assert_called_once()
+        assert app.clipboard().text() == "保留剪贴板"
+        ctrl.shutdown()
+        ctrl.deleteLater()
+        ctrl.card.deleteLater()
+        ctrl.badge.deleteLater()
+
+
+def check_paragraphs(app):
     # 同一选区含多个范围，每个范围有独立的可见行，段间空白不应命中。
     lines = [(100, 20, 200, 24, 100, 44, 60, 24), (100, 340, 180, 24, 100, 364, 75, 24)]
     parts = [ctypes.create_unicode_buffer(text) for text in ("第一段", "第二段")]
@@ -731,14 +775,38 @@ def check_paragraphs():
             assert reads == [0] and bounds == list(range(min(stop_at, 32)))
 
         lines = lines[:5]
-        parts = [ctypes.create_unicode_buffer("line") for _ in lines]
+        parts = [ctypes.create_unicode_buffer(f"old{i}") for i in range(5)]
+        text = "\n".join(part.value for part in parts)
+        check_drag_badge(app, text)
         for point in ((311, 213), (150, 207)):
             assert not uia.read(10, lambda: False, points=(point, point)), point
         inside = (150, 213)
         assert uia.read(10, lambda: False, points=(inside, inside)) == uia.Selection(
-            "\n".join(["line"] * 5), (100, 208, 200, 24))
+            text, (100, 208, 200, 24))
         # 单行拖选松手也允许落在末字旁，不能按跨行与否区分双击。
         assert uia.read(10, lambda: False, points=(inside, (311, 213)))
+        for points in (((97, 213), (89, 213)), ((501, 213), (311, 213)),
+                       ((305, 209), (305, 217)), ((305, 206), (311, 212)),
+                       ((305, 25), (305, 401)), ((305, 401), (305, 25)),
+                       ((112, 203), (185, 203)), ((112, 264), (154, 264))):
+            assert not uia.read(10, lambda: False, points=points), points
+        for points in (((311, 213), inside), ((89, 213), (311, 213)),
+                       ((510, 35), bottom), (bottom, top)):
+            assert uia.read(10, lambda: False, points=points).text == text, points
+
+        # 先遇到松手处的边缘，再读到拖选经过的下一段。打断时不能采用未确认的候选行。
+        reverse = ((225, 410), (311, 213))
+        bounds.clear()
+        assert not uia.read(10, lambda: len(bounds) == 4, points=reverse)
+        assert bounds == [0, 1, 2, 3]
+        assert uia.read(10, lambda: False, points=reverse) == uia.Selection(text, lines[2][:4])
+
+        lines = [(100, 208, 200, 24)]
+        parts = parts[:1]
+        for points in (((311, 213), (303, 213)), ((150, 232), (160, 232)),
+                       ((285, 183), (309, 213))):
+            assert not uia.read(10, lambda: False, points=points), points
+        assert uia.read(10, lambda: False, points=((150, 200), (150, 239)))
 
 
 def check_uia_ranges():
@@ -1624,7 +1692,7 @@ def main():
     with TemporaryDirectory() as folder:
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         check_uia_ranges()
-        check_paragraphs()
+        check_paragraphs(app)
         check_gestures()
         check_copy_guard()
         check_copy_focus()
