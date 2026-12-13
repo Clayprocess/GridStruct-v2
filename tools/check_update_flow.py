@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from tools.build_portable import EXECUTABLES, MODELS
 from tools.build_release_manifest import build_release
-from update import apply_staged_update, stage_update
+from update import apply_staged_update, check_update, stage_update
 
 BASE = "https://updates.example.org"
 URL = BASE + "/manifest.json"
@@ -45,14 +45,14 @@ def check(root, requests):
     output = root / "site"
     layers = build_release(source, output, "2.1.0", "更正识别", BASE)["layers"]
     assert set(Path(name).name for name in layers["models"]["files"]) == set(MODELS)
-    assert stage_update(local, URL) is None and requests == ["/manifest.json"]
+    assert check_update(local, URL, current_version="2.0") is None and requests == ["/manifest.json"]
     print("PASS 同版只取清单，三份真实模型共", layers["models"]["size"], "字节（压缩后）")
 
     requests.clear()
     for exe in EXECUTABLES:
         (local / exe).write_bytes(b"old")
-    stage = stage_update(local, URL)
-    assert requests == ["/manifest.json", layers["app"]["url"].removeprefix(BASE)]
+    stage = stage_update(check_update(local, URL, current_version="2.0"))
+    assert requests == ["/manifest.json", "/manifest.json", layers["app"]["url"].removeprefix(BASE)]
     replace = os.replace
     first, second = [path for path in layers["app"]["files"] if path in EXECUTABLES]
 
@@ -73,8 +73,8 @@ def check(root, requests):
     assert not stage.directory.exists()
     print("PASS 只下载 app，第二个入口占用时恢复第一个入口")
 
-    apply_staged_update(stage_update(local, URL))
-    assert stage_update(local, URL) is None
+    apply_staged_update(stage_update(check_update(local, URL, current_version="2.0")))
+    assert check_update(local, URL, current_version="2.0") is None
     assert all((local / exe).read_bytes() == b"new" for exe in EXECUTABLES)
     assert settings.read_bytes() == b"preferences" and model.read_bytes() == b"user"
     assert stamps == [file.stat().st_mtime_ns for file in (settings, model)]

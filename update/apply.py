@@ -3,11 +3,11 @@
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 
-from .client import RECEIPT, StagedUpdate, changed_layers, check_root, obsolete_files, verify
+from .client import StagedUpdate, inspect_install, verify
+from .transaction import RECEIPT, begin, finish, locked_install, recover_locked
 from .manifest import EXES, checked_path, parse_manifest
 
 
@@ -21,7 +21,7 @@ def handoff(stage: StagedUpdate, *, helper=None):
         command = [sys.executable, "-m", "update.restart"]
     return subprocess.Popen(
         [*command, str(os.getpid()), stage.root, stage.directory, stage.url,
-         stage.digest, *stage.layers],
+         stage.digest, stage.baseline, stage.current_version, *stage.layers],
         env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
     )
 
@@ -31,7 +31,8 @@ def _prepare(stage):
     if hashlib.sha256(raw).hexdigest() != stage.digest:
         raise ValueError("交接清单已变化")
     data = parse_manifest(raw, stage.url)
-    if changed_layers(stage.root, data) != stage.layers:
+    layers, baseline, removed = inspect_install(stage.root, data, stage.current_version)
+    if baseline != stage.baseline or layers != stage.layers:
         raise ValueError("安装内容已变化，请重新检查更新")
 
     inventory = {}
@@ -46,86 +47,37 @@ def _prepare(stage):
                 with source.open("rb") as stream:
                     verify(stream, entry)
                 changes[path] = source
-    for path in obsolete_files(stage.root, data):
+    for path in removed:
         changes[path] = None
     receipt = stage.directory / RECEIPT
     with receipt.open("xb") as stream:
-        stream.write(json.dumps(inventory).encode())
+        stream.write(json.dumps({"version": data["version"], "files": inventory}).encode())
     changes[RECEIPT] = receipt
     return changes, data
 
 
-def _backup(stage, changes):
-    backup = stage.directory / "backup"
-    backup.mkdir()
-    saved = {}
-    for path in changes:
-        target = checked_path(stage.root, path)
-        if target.exists():
-            copy = backup / path
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target, copy)
-            saved[path] = copy
-    return saved
-
-
-def _rollback(stage, saved, applied, created):
-    # 单个文件恢复遇阻也要继续恢复其余文件，保留备份供人工处理。
-    errors = []
-    for path in reversed(applied):
-        try:
-            target = checked_path(stage.root, path)
-            if path in saved:
-                os.replace(saved[path], target)
-            else:
-                target.unlink()
-        except (OSError, ValueError) as error:
-            errors.append(error)
-    for directory in reversed(created):
-        try:
-            directory.rmdir()
-        except OSError as error:
-            errors.append(error)
-    if errors:
-        raise OSError(f"回滚未完成，请保留备份 {stage.directory / 'backup'}") from errors[0]
-
-
 def apply_staged_update(stage: StagedUpdate, *, restart=False):
-    """由独立进程在主程序退出后调用。失败时恢复旧文件，回滚本身受阻时保留现场。"""
-    check_root(stage.root)
-    applied = []
-    created = []
-    saved = {}
-    # 两个入口可能同时交接；第二个进程不能备份到一半新、一半旧的文件。
-    lock = stage.root.with_name(f".{stage.root.name}.update-lock")
-    lock.mkdir()
-    try:
-        changes, data = _prepare(stage)
-        saved = _backup(stage, changes)
-        for path, source in changes.items():
-            target = checked_path(stage.root, path)
-            if source is None:
-                target.unlink()
-            else:
-                missing = []
-                parent = target.parent
-                while not parent.exists():
-                    missing.append(parent)
-                    parent = parent.parent
-                for directory in reversed(missing):
-                    directory.mkdir()
-                    created.append(directory)
-                os.replace(source, target)
-            applied.append(path)
-        if changed_layers(stage.root, data):
-            raise ValueError("写入后校验失败")
-        if restart:
-            subprocess.Popen([stage.root / EXES[0]], cwd=stage.root,
-                             env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
-    except BaseException:
-        _rollback(stage, saved, applied, created)
-        stage.discard()
-        raise
-    finally:
-        lock.rmdir()
-    stage.discard()
+    """持锁重验基线。普通异常当场恢复，强制退出则由下次持锁者按同一日志恢复。"""
+    with locked_install(stage.root):
+        try:
+            changes, data = _prepare(stage)
+            begin(stage, changes)
+            for path, source in changes.items():
+                target = checked_path(stage.root, path)
+                if source is None:
+                    target.unlink()
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(source, target)
+            if inspect_install(stage.root, data, stage.current_version)[0]:
+                raise ValueError("写入后校验失败")
+            if restart:
+                subprocess.Popen([stage.root / EXES[0]], cwd=stage.root,
+                                 env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
+            finish(stage.root)
+        except BaseException:
+            recover_locked(stage.root)
+            if stage.directory.exists():
+                stage.discard()
+            raise
+        recover_locked(stage.root)

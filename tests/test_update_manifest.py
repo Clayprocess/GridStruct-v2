@@ -46,6 +46,13 @@ def build(bundle, output):
     return json.loads((output / "manifest.json").read_bytes())
 
 
+def stage_site(root):
+    from update import check_update, stage_update
+
+    plan = check_update(root, current_version="1.0")
+    return stage_update(plan) if plan else None
+
+
 def test_release_cli(bundle, tmp_path):
     output = tmp_path / "release"
     data = build(bundle, output)
@@ -93,13 +100,11 @@ def site(bundle, tmp_path, monkeypatch):
     ([APP, MODELS[0], DLL], ["app", "models", "runtime"]),
 ])
 def test_delta(bundle, site, modified, expected):
-    from update import stage_update
-
     output, data, requests = site
     for path in modified:
         write(bundle, path, b"old")
-    stage = stage_update(bundle)
-    assert requests == [BASE + "/manifest.json"] + [data["layers"][n]["url"] for n in expected]
+    stage = stage_site(bundle)
+    assert requests == [BASE + "/manifest.json"] * (2 if expected else 1) + [data["layers"][n]["url"] for n in expected]
     if not expected:
         assert stage is None
         return
@@ -121,7 +126,7 @@ def snapshot(root):
 def test_reject_before_install(bundle, site, fault):
     import stat
     from zipfile import ZipInfo
-    from update import content_hash, stage_update
+    from update import content_hash
 
     output, data, requests = site
     for name in (APP, DLL):
@@ -146,7 +151,7 @@ def test_reject_before_install(bundle, site, fault):
     layer["content_sha256"] = content_hash(layer["files"])
     (output / "manifest.json").write_text(json.dumps(data))
     with pytest.raises(ValueError):
-        stage_update(bundle)
+        stage_site(bundle)
     assert snapshot(bundle) == before
     assert not (bundle.parent / "escape").exists()
     assert not list(bundle.parent.glob(".gridstruct-update-*"))
@@ -159,7 +164,7 @@ def test_reject_before_install(bundle, site, fault):
     "_internal/weights.gguf", "_internal/llama-server.exe",
 ])
 def test_manifest_rejects_paths_before_download(bundle, site, path):
-    from update import content_hash, stage_update
+    from update import content_hash
 
     output, data, requests = site
     layer = data["layers"]["runtime"]
@@ -167,37 +172,37 @@ def test_manifest_rejects_paths_before_download(bundle, site, path):
     layer["content_sha256"] = content_hash(layer["files"])
     (output / "manifest.json").write_text(json.dumps(data))
     with pytest.raises(ValueError):
-        stage_update(bundle)
+        stage_site(bundle)
     assert requests == [BASE + "/manifest.json"]
 
 
 def test_install_and_repeat(bundle, site):
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     users = snapshot(bundle / "user-data")
     write(bundle, APP, b"old")
     (bundle / QML).unlink()
     stamp = (bundle / DLL).stat().st_mtime_ns
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     apply_staged_update(stage)
     assert not stage.directory.exists()
     assert (bundle / APP).read_bytes() == APP.encode()
     assert (bundle / QML).read_bytes() == QML.encode()
     assert (bundle / DLL).stat().st_mtime_ns == stamp
     assert snapshot(bundle / "user-data") == users
-    assert stage_update(bundle) is None
+    assert stage_site(bundle) is None
 
 @pytest.mark.parametrize("failure", [DLL, ".gridstruct-installed.json"])
 def test_rollback(bundle, site, monkeypatch, failure):
     import os
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     write(bundle, APP, b"old")
     write(bundle, DLL, b"locked")
     (bundle / QML).unlink()
     (bundle / QML).parent.rmdir()
     before = snapshot(bundle)
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     replace = os.replace
 
     def locked(source, dest):
@@ -215,11 +220,11 @@ def test_rollback(bundle, site, monkeypatch, failure):
 
 
 def test_recheck_on_handoff(bundle, site):
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     write(bundle, APP, b"old")
     before = snapshot(bundle)
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     write(stage.directory / "files", APP, b"changed")
     with pytest.raises(ValueError):
         apply_staged_update(stage)
@@ -228,16 +233,15 @@ def test_recheck_on_handoff(bundle, site):
 
 def test_restart_handoff(bundle, site, tmp_path):
     """独立进程只在父进程退出后替换。用不能执行的 EXE 验证启动失败也会回滚。"""
-    from update import stage_update
 
     write(bundle, APP, b"old")
     before = snapshot(bundle)
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     parent = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
     try:
         worker = subprocess.Popen(
             [sys.executable, "-m", "update.restart", str(parent.pid), stage.root, stage.directory,
-             stage.url, stage.digest, *stage.layers], cwd=ROOT,
+             stage.url, stage.digest, stage.baseline, stage.current_version, *stage.layers], cwd=ROOT,
             stderr=subprocess.PIPE,
         )
         with pytest.raises(subprocess.TimeoutExpired):
@@ -298,54 +302,50 @@ def test_unchanged_payload_reuses_objects(bundle, tmp_path):
 
 def test_only_remove_obsolete_managed_files(bundle, site):
     import shutil
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
     from tools.build_release_manifest import build_release
 
     output, data, requests = site
     local = bundle.parent / "installed"
     local.mkdir()
-    apply_staged_update(stage_update(local))
+    apply_staged_update(stage_site(local))
     (bundle / QML).unlink()
     write(local, "_internal/qml/mine.txt", b"local")
     shutil.rmtree(output)
     build_release(bundle, output, "2.2", "下架旧页面", BASE)
-    stage = stage_update(local)
+    stage = stage_site(local)
     assert stage.layers == ("app",)
     apply_staged_update(stage)
     assert not (local / QML).exists()
     assert (local / "_internal/qml/mine.txt").read_bytes() == b"local"
-    assert stage_update(local) is None
+    assert stage_site(local) is None
 
 
 @pytest.mark.parametrize("url", ["http://updates.example.org/manifest.json", "file:///a", ""])
 def test_reject_insecure_source(bundle, site, monkeypatch, url):
-    from update import stage_update
-
     monkeypatch.setenv("GRIDSTRUCT_UPDATE_URL", url)
     with pytest.raises(ValueError):
-        stage_update(bundle)
+        stage_site(bundle)
     assert site[2] == []
 
 
 def test_reject_cross_origin(bundle, site):
-    from update import stage_update
-
     output, data, requests = site
     data["layers"]["app"]["url"] = "https://elsewhere.example.org/app.zip"
     (output / "manifest.json").write_text(json.dumps(data))
     with pytest.raises(ValueError):
-        stage_update(bundle)
+        stage_site(bundle)
     assert requests == [BASE + "/manifest.json"]
 
 
 def test_reject_install_link(bundle, site):
     import os
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     (bundle / QML).unlink()
     folder = (bundle / QML).parent
     folder.rmdir()
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     users = snapshot(bundle / "user-data")
     if os.name == "nt":
         subprocess.run(["cmd", "/c", "mklink", "/J", folder, bundle / "user-data"], check=True)
@@ -359,11 +359,11 @@ def test_reject_install_link(bundle, site):
 
 def test_rollback_io_failure_keeps_backup(bundle, site, monkeypatch):
     import os
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     write(bundle, APP, b"old")
     write(bundle, DLL, b"old")
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     replace = os.replace
 
     def blocked(src, dest):
@@ -376,14 +376,20 @@ def test_rollback_io_failure_keeps_backup(bundle, site, monkeypatch):
         apply_staged_update(stage)
     assert (stage.directory / "backup" / APP).read_bytes() == b"old"
     assert (bundle / USER).read_bytes() == USER.encode()
+    monkeypatch.setattr(os, "replace", replace)
+    from update import recover_update
+
+    recover_update(bundle)
+    assert (bundle / APP).read_bytes() == b"old"
+    assert not stage.directory.exists()
 
 def test_parallel_apply_does_not_mix_installations(bundle, site, monkeypatch):
     import os
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     write(bundle, APP, b"old")
-    first = stage_update(bundle)
-    second = stage_update(bundle)
+    first = stage_site(bundle)
+    second = stage_site(bundle)
     replace = os.replace
     attempts = []
 
@@ -400,20 +406,18 @@ def test_parallel_apply_does_not_mix_installations(bundle, site, monkeypatch):
     second.discard()
 
 def test_reject_data_directory_as_install_root(bundle, site):
-    from update import stage_update
-
     with pytest.raises(ValueError):
-        stage_update(bundle / "user-data" / "translation")
+        stage_site(bundle / "user-data" / "translation")
     assert not site[2]
 
 
 def test_reject_content_changed_after_backup_started(bundle, site, monkeypatch):
     import shutil
-    from update import apply_staged_update, stage_update
+    from update import apply_staged_update
 
     write(bundle, APP, b"old")
     before = snapshot(bundle)
-    stage = stage_update(bundle)
+    stage = stage_site(bundle)
     copy = shutil.copy2
 
     def change(src, dest):
@@ -424,3 +428,256 @@ def test_reject_content_changed_after_backup_started(bundle, site, monkeypatch):
     with pytest.raises(ValueError):
         apply_staged_update(stage)
     assert snapshot(bundle) == before
+
+
+@pytest.mark.parametrize("path", [
+    "_internal/llama.dll", "_internal/ignored/GgMl-Base.DLL", "_internal/mtmd.dll",
+    "_internal/Lib/llama-server-impl.dll", "_internal/ggml-cpu-avx2.dll",
+    "_internal/TraNsLation/runtime.dll", "_internal/PySide6/Qt6WebEngineCore.dll",
+    "_internal/pyside6/QtWEBENGINEQuick/qmldir", "_internal/ICUUC.DLL",
+    "_internal/qml/MyTranslationPage.qml", "_internal/assets/icons/preview.html",
+])
+def test_forbidden_files_rejected_at_build_and_check(bundle, site, tmp_path, path):
+    from tools.build_release_manifest import build_release
+    from update import content_hash, parse_manifest
+
+    write(bundle, path, b"forbidden")
+    with pytest.raises(ValueError):
+        build_release(bundle, tmp_path / "bad", "3.0", "", BASE)
+    _, data, _ = site
+    layer = data["layers"]["app" if path.startswith(("_internal/qml/", "_internal/assets/")) else "runtime"]
+    layer["files"][path] = layer["files"][next(iter(layer["files"]))]
+    layer["content_sha256"] = content_hash(layer["files"])
+    with pytest.raises(ValueError):
+        parse_manifest(json.dumps(data).encode(), BASE + "/manifest.json")
+
+
+def publish_next(bundle, site, version):
+    import shutil
+    from tools.build_release_manifest import build_release
+
+    output = site[0]
+    shutil.rmtree(output)
+    build_release(bundle, output, version, "下一版", BASE)
+
+
+def test_old_stage_cannot_revert_new_release(bundle, site, tmp_path):
+    from update import apply_staged_update
+
+    root = tmp_path / "installed"
+    root.mkdir()
+    apply_staged_update(stage_site(root))
+    write(bundle, APP, b"v2.9")
+    publish_next(bundle, site, "2.9")
+    old = stage_site(root)
+    write(bundle, APP, b"v2.10")
+    write(bundle, "_internal/qml/added.qml", b"new page")
+    publish_next(bundle, site, "2.10")
+    new = stage_site(root)
+    assert new.layers == old.layers == ("app",)
+    apply_staged_update(new)
+    before = snapshot(root)
+    with pytest.raises(ValueError):
+        apply_staged_update(old)
+    assert snapshot(root) == before
+    publish_next(bundle, site, "2.9")
+    site[2].clear()
+    with pytest.raises(ValueError):
+        stage_site(root)
+    assert site[2] == [BASE + "/manifest.json"]
+
+
+def test_first_install_baseline_change(bundle, site):
+    from update import apply_staged_update
+
+    write(bundle, APP, b"first")
+    stage = stage_site(bundle)
+    write(bundle, APP, b"second")
+    before = snapshot(bundle)
+    with pytest.raises(ValueError):
+        apply_staged_update(stage)
+    assert snapshot(bundle) == before
+    assert not stage.directory.exists()
+
+
+@pytest.mark.parametrize("version", ["2.0", "3.0"])
+def test_release_switch_after_confirmation(bundle, site, tmp_path, version):
+    import shutil
+    from update import check_update, stage_update
+
+    local = tmp_path / "local"
+    shutil.copytree(bundle, local)
+    write(local, APP, b"v1")
+    plan = check_update(local, current_version="1.0")
+    assert plan.version == "2.0" and plan.layers == ("app",)
+    assert plan.size == site[1]["layers"]["app"]["size"]
+    for path in (APP, MODELS[0], DLL):
+        write(bundle, path, b"new version")
+    publish_next(bundle, site, version)
+    site[2].clear()
+    before = snapshot(local)
+    with pytest.raises(ValueError):
+        stage_update(plan)
+    assert site[2] == [BASE + "/manifest.json"]
+    assert snapshot(local) == before
+    assert not list(tmp_path.glob(".gridstruct-update-*"))
+
+
+CRASH = """
+import os
+from pathlib import Path
+import sys
+from update import apply_staged_update, StagedUpdate
+
+point, root, directory, url, digest, baseline, version, *layers = sys.argv[1:]
+root = Path(root)
+stage = StagedUpdate(root, Path(directory), url, digest, tuple(layers), baseline, version)
+replace, unlink = os.replace, Path.unlink
+
+def interrupted(source, target):
+    if point == "before_receipt" and target == root / ".gridstruct-installed.json":
+        os._exit(79)
+    replace(source, target)
+    if point == "committed" and target == root / ".gridstruct-update.complete":
+        os._exit(79)
+    if point in {"after_receipt", "during_recovery"} and target == root / ".gridstruct-installed.json":
+        os._exit(79)
+    if point == "first" and target.parent == root and target.suffix == ".exe":
+        os._exit(79)
+
+def deleting(path, *args, **kwargs):
+    unlink(path, *args, **kwargs)
+    if point == "delete" and path == root / "_internal/qml/Settings.qml":
+        os._exit(79)
+
+os.replace = interrupted
+Path.unlink = deleting
+apply_staged_update(stage)
+"""
+
+
+@pytest.mark.parametrize("point", [
+    "first", "delete", "before_receipt", "after_receipt", "during_recovery", "committed",
+])
+def test_crash_recovery_then_retry(bundle, site, tmp_path, point):
+    from update import apply_staged_update
+
+    local = tmp_path / "installed"
+    write(local, USER, b"mine")
+    apply_staged_update(stage_site(local))
+    before = snapshot(local)
+    original = (local / USER).stat()
+    for path in (APP, DOCUMENT, DLL, "_internal/qml/new/Page.qml"):
+        write(bundle, path, b"v3")
+    (bundle / QML).unlink()
+    publish_next(bundle, site, "3.0")
+    stage = stage_site(local)
+    worker = subprocess.run(
+        [sys.executable, "-c", CRASH, point, stage.root, stage.directory, stage.url,
+         stage.digest, stage.baseline, stage.current_version, *stage.layers],
+        cwd=ROOT, timeout=15,
+    )
+    assert worker.returncode == 79
+    assert snapshot(local) != before
+    if point == "during_recovery":
+        restore = """
+import os
+import sys
+from update import recover_update
+
+replace = os.replace
+def interrupt(source, target):
+    replace(source, target)
+    if "backup" in source.parts:
+        os._exit(80)
+os.replace = interrupt
+recover_update(sys.argv[1])
+"""
+        process = subprocess.run([sys.executable, "-c", restore, local], cwd=ROOT, timeout=15)
+        assert process.returncode == 80
+        subprocess.run([sys.executable, "-m", "update.restart", "--recover", local],
+                       cwd=ROOT, check=True, timeout=15)
+        assert snapshot(local) == before
+    retry = stage_site(local)
+    assert not stage.directory.exists()
+    if point == "committed":
+        assert retry is None
+    else:
+        assert snapshot(local) == before
+        apply_staged_update(retry)
+    assert stage_site(local) is None
+    assert (local / APP).read_bytes() == (local / DOCUMENT).read_bytes() == b"v3"
+    assert not (local / QML).exists()
+    assert (local / USER).read_bytes() == b"mine"
+    after = (local / USER).stat()
+    assert (after.st_ino, after.st_mtime_ns) == (original.st_ino, original.st_mtime_ns)
+    assert not list(tmp_path.glob(".installed.update-*"))
+    assert not list(tmp_path.glob(".gridstruct-update-*"))
+
+
+@pytest.mark.parametrize("version", ["2.0.0", "2.1", "10.0"])
+def test_existing_portable_version_is_a_floor(bundle, site, version):
+    from update import check_update
+
+    write(bundle, APP, b"current")
+    with pytest.raises(ValueError):
+        check_update(bundle, current_version=version)
+    assert site[2] == [BASE + "/manifest.json"]
+
+
+def test_receipt_only_change_rejects_old_stage(bundle, site, tmp_path):
+    from update import apply_staged_update
+
+    local = tmp_path / "installed"
+    local.mkdir()
+    apply_staged_update(stage_site(local))
+    write(bundle, APP, b"v3")
+    publish_next(bundle, site, "3.0")
+    stale = stage_site(local)
+    receipt = local / ".gridstruct-installed.json"
+    data = json.loads(receipt.read_bytes())
+    data["version"] = "2.1"
+    receipt.write_text(json.dumps(data))
+    before = snapshot(local)
+    with pytest.raises(ValueError):
+        apply_staged_update(stale)
+    assert snapshot(local) == before
+
+
+def test_untrusted_recovery_paths(bundle):
+    from update import recover_update
+
+    stage = bundle.parent / ".gridstruct-update-test"
+    stage.mkdir()
+    journal = bundle / ".gridstruct-update.pending"
+    journal.write_text(json.dumps(dict(directory=stage.name, files={USER: None}, missing=[])))
+    before = snapshot(bundle)
+    with pytest.raises(ValueError):
+        recover_update(bundle)
+    assert snapshot(bundle) == before
+
+
+def test_changed_archive_hash_cancels_before_zip(bundle, site):
+    from update import check_update, stage_update
+
+    write(bundle, APP, b"old")
+    plan = check_update(bundle, current_version="1.0")
+    output, data, requests = site
+    data["layers"]["app"]["sha256"] = "1" * 64
+    (output / "manifest.json").write_text(json.dumps(data))
+    requests.clear()
+    with pytest.raises(ValueError, match="重新确认"):
+        stage_update(plan)
+    assert requests == [BASE + "/manifest.json"]
+
+
+def test_build_rejects_icon_outside_catalog(bundle, tmp_path):
+    from tools.build_release_manifest import build_release
+
+    write(bundle, "_internal/assets/icons/unknown.svg", b"not from catalog")
+    with pytest.raises(RuntimeError, match="图标"):
+        build_release(bundle, tmp_path / "bad", "3.0", "", BASE)
+
+
+def test_update_flow_with_real_resources():
+    subprocess.run([sys.executable, ROOT / "tools/check_update_flow.py"], check=True, timeout=90)

@@ -27,19 +27,33 @@ def origin(url):
     return target.hostname
 
 
-def layer_for(path):
+def validate_path(path):
     # Windows 的尾部点、设备名、短文件名和数据流都可能绕过普通路径比较。
     for part in path.split("/"):
         if (not part or part.endswith((" ", ".")) or part.casefold() in {"user-data", "translation"}
                 or re.search(r'[\x00-\x1f<>:"\\|?*~]', part)
                 or re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", part.split(".")[0].rstrip(), re.I)):
             raise ValueError(f"禁止的更新路径 {path!r}")
-    filename = path.rsplit("/", 1)[-1].lower()
-    if filename.endswith(".gguf") or (filename.startswith("llama-") and filename.endswith(".exe")):
+    lower = path.casefold()
+    filename = lower.rsplit("/", 1)[-1]
+    # 与完整包 verify_archive、verify_bundle 和 QML 资源检查保持一致。
+    if (filename.endswith(".gguf") or (filename.startswith("llama-") and filename.endswith(".exe"))
+            or (filename.startswith(("llama", "ggml")) and filename.endswith(".dll"))
+            or filename == "mtmd.dll" or (lower.startswith("_internal/qml/") and "translation" in lower)):
         raise ValueError(f"离线扩展不能进入主包 {path}")
+    if "webengine" in lower or "icuuc.dll" in lower.split("/"):
+        raise ValueError(f"便携版禁止的运行库 {path}")
+
+
+def layer_for(path):
+    validate_path(path)
+    if path.casefold().startswith("_internal/assets/icons/") and not re.fullmatch(
+        r"_internal/assets/icons/(README\.md|[\w-]+\.svg)", path
+    ):
+        raise ValueError(f"图标目录包含非图标文件 {path}")
     if path in MODELS:
         return "models"
-    if path.startswith("_internal/") and not path.startswith(("_internal/qml/", "_internal/assets/")):
+    if path.startswith("_internal/") and not path.casefold().startswith(("_internal/qml/", "_internal/assets/")):
         return "runtime"
     if (path.startswith(("_internal/qml/", "_internal/assets/icons/", "_internal/assets/app/", "licenses/"))
             or path in (*EXES, "LICENSE", "THIRD_PARTY_NOTICES.md", "build-manifest.json", "使用说明.txt")):
@@ -97,6 +111,13 @@ def _validate_archive(entry, host):
         raise ValueError("拒绝跨站下载")
 
 
+def version_key(version):
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+        raise ValueError("版本号应为数字点分格式")
+    numbers = tuple(map(int, version.split(".")))
+    return numbers + (0,) * (3 - len(numbers))
+
+
 def parse_manifest(raw, url):
     """构建和下载共用同一协议，所有静态对象必须来自清单所在站点。"""
     host = origin(url)
@@ -104,8 +125,8 @@ def parse_manifest(raw, url):
         raise ValueError("更新清单过大")
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
+        version_key(data["version"])
         if (type(data["schema"]) is not int or data["schema"] != 1
-                or not isinstance(data["version"], str) or not data["version"]
                 or not isinstance(data["notes"], str) or set(data["layers"]) != set(LAYERS)):
             raise ValueError("不支持的更新清单")
         if "translation" in data:

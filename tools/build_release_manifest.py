@@ -14,7 +14,10 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from update import LAYERS, checked_path, content_hash, describe, layer_for, origin, parse_manifest
+from tools.icon_checks import check_icon_files
+from update import (
+    LAYERS, checked_path, content_hash, describe, layer_for, origin, parse_manifest, validate_path,
+)
 
 
 def collect(bundle, directory, groups):
@@ -24,6 +27,7 @@ def collect(bundle, directory, groups):
         path = file.relative_to(bundle).as_posix()
         checked_path(bundle, path)
         if file.is_dir():
+            validate_path(path)
             collect(bundle, file, groups)
         elif file.is_file():
             groups[layer_for(path)].append(path)
@@ -55,6 +59,8 @@ def build_release(bundle, output, version, notes, base_url, translation_zip=None
         raise ValueError("请使用无查询参数的基础地址和便携目录外的新输出目录")
     groups = {name: [] for name in LAYERS}
     collect(bundle, bundle, groups)
+    if (bundle / "_internal/assets/icons").exists():
+        check_icon_files(bundle / "_internal")
     output.mkdir(parents=True)
     layers = {name: pack(bundle, paths, output, name, base) for name, paths in groups.items()}
     data = dict(schema=1, version=version, notes=notes, layers=layers)
