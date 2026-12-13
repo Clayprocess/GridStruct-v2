@@ -4,23 +4,24 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import ctypes
 from functools import partial
-from multiprocessing import get_context
+from multiprocessing import Pipe, get_context
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Timer
 from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, QSize, Qt, QTimer
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from capture import ScreenshotFlow
 from selection import SelectionController, uia
@@ -172,18 +173,34 @@ def check_clipboard(app):
             patch.object(uia, "_allowed", return_value=True), patch.object(uia, "foreground", return_value=10), \
             patch.object(uia, "focused_window", return_value=11) as focus, \
             patch.object(uia, "window_pid", side_effect=lambda h: 19 if h in (10, 11, 12) else 20):
-        kernel.GlobalSize.side_effect = lambda h: len(memory[h.value])
         kernel.GetTickCount.return_value = 42
-        user.GetLastInputInfo.side_effect = lambda info: setattr(info._obj, "time", last_input) or 1
+        kernel.GlobalSize.side_effect = lambda h: len(memory[h.value])
+        user.GetClassNameW.side_effect = lambda hwnd, name, n: setattr(
+            name, "value", "CLIPBRDWNDCLASS" if case in ("ole", "foreignOle", "render", "foreignRender") else "Edit") or 1
+        def input_time(info):
+            if case == "newBeforeSample" and sequence == 2:
+                write()
+                user_input.set()
+            info._obj.time = last_input
+            return 1
+
+        user.GetLastInputInfo.side_effect = input_time
         kernel.GlobalLock.side_effect = lambda h: ctypes.addressof(memory[h.value])
         duplicate.side_effect = lambda h, fmt, flags: allocate(memory[h.value].raw[:-1])
         user.GetAsyncKeyState.return_value = 0
         user.GetClipboardFormatNameW.side_effect = lambda fmt, name, n: setattr(name, "value", "HTML Format")
         user.CountClipboardFormats.side_effect = lambda: len(data)
         user.EnumClipboardFormats.side_effect = lambda fmt: next(formats)
-        user.GetClipboardSequenceNumber.side_effect = lambda: sequence
+        user.GetClipboardSequenceNumber.side_effect = lambda: (
+            0 if case == "noSequence" and sequence > 1 and now < 3 else sequence)
         user.GetClipboardOwner.side_effect = lambda: owner
-        user.OpenClipboard.side_effect = lambda w: sequence == 1 or now >= locked_until
+        def open_clipboard(window):
+            if case == "newAtLock" and sequence == 2:
+                write()
+                user_input.set()
+            return sequence == 1 or now >= locked_until
+
+        user.OpenClipboard.side_effect = open_clipboard
 
         def write():
             nonlocal sequence
@@ -193,16 +210,35 @@ def check_clipboard(app):
                 data[13] = allocate(("选" * 3001 + "\0").encode("utf-16-le"))
 
         def send(n, events, size):
+            nonlocal sequence, last_input
             assert n == 4
-            assert all(event.keyboard.time == 42 for event in events)
+            assert all(event.keyboard.time == 0 for event in events)
+            if case != "lateTick":
+                last_input = 58 if case == "tick" else 42
             assert [(e.keyboard.key, e.keyboard.flags) for e in events] == [(17, 0), (67, 0), (67, 2), (17, 2)]
             if case not in ("late", "unchanged"):
                 write()
+                if case in ("newBeforeReturn", "newSameTick"):
+                    write()
+                    if case == "newBeforeReturn":
+                        last_input = 74
+                    else:
+                        user_input.set()
+                if case == "multi":
+                    data[0xc100] = allocate(b"<p>text</p>")
+                    sequence += 3
             return 4
 
         def tick(delay):
-            nonlocal now, failing, last_input
+            nonlocal now, failing, last_input, sequence
             now += delay
+            if case == "lockedMulti" and sequence == 2:
+                data[0xc100] = allocate(b"<p>text</p>")
+                sequence += 3
+            if case == "lateTick":
+                last_input = 58
+            if case == "input":
+                last_input = 43
             if delay == .04:
                 if case in ("cancelBackoff", "cancelTransient", "newBackoff"):
                     ctrl.dismiss()
@@ -216,6 +252,11 @@ def check_clipboard(app):
                 write()
 
         def get(fmt):
+            nonlocal sequence, owner
+            if case in ("render", "foreignRender") and sequence == 2:
+                sequence += 1
+                if case == "foreignRender":
+                    owner = 13
             if case == "during" and sequence == 2:
                 write()
             if case == "error" and sequence == 2:
@@ -248,7 +289,10 @@ def check_clipboard(app):
         user.SetClipboardData.side_effect = restore
         user.SendInput.side_effect = send
         sleep.side_effect = tick
-        for case in ("normal", "nontext", "changed", "focus", "unknown", "cancel", "foreign", "empty",
+        for case in ("render", "foreignRender", "lateTick", "newBeforeReturn", "newSameTick",
+                     "newBeforeSample", "newAtLock", "noSequence",
+                     "normal", "ole", "foreignOle", "multi", "lockedMulti", "tick", "nontext",
+                     "changed", "focus", "unknown", "cancel", "foreign", "empty",
                      "same", "during", "after", "otherWindow", "late", "busy", "failAll", "failDIB",
                      "locked", "retryChanged", "error", "timeout", "input", "unchanged"):
             data = {fmt: allocate(value) for fmt, value in original.items()}
@@ -258,10 +302,11 @@ def check_clipboard(app):
                 data[15] = allocate(b"files")
             formats = iter(data)
             now, sequence = 0, 1
-            last_input = 43 if case == "input" else 42
-            locked_until = 1.6 if case == "busy" else 4 if case == "locked" else 0
+            user_input = Event()
+            last_input = 42 if case in ("normal", "tick", "lateTick") else 26
+            locked_until = {"busy": 1.6, "locked": 4, "lockedMulti": .03}.get(case, 0)
             failing = case in ("failAll", "failDIB", "retryChanged")
-            owner = {"foreign": 13, "otherWindow": 12}.get(case, 11)
+            owner = {"foreign": 13, "foreignOle": 13, "ole": 12, "render": 12, "foreignRender": 12, "otherWindow": 12}.get(case, 11)
             user.reset_mock()
             kernel.reset_mock()
             focus.return_value = 99 if case == "focus" else 11
@@ -269,17 +314,37 @@ def check_clipboard(app):
             def cancelled():
                 return case == "cancel" or case == "after" and sequence > 1
 
-            result = clipboard.copy_selection(target, 100, cancelled, recheck)
+            result = clipboard.copy_selection(target, 100, cancelled, recheck, lambda locked_at=None: user_input.is_set())
             if case in ("changed", "focus", "unknown", "cancel", "timeout"):
                 user.SendInput.assert_not_called()
                 assert result is None
                 continue
             user.SendInput.assert_called_once()
-            if case in ("foreign", "same", "during", "after", "otherWindow", "input", "unchanged"):
+            if case in ("newBeforeReturn", "newSameTick", "newBeforeSample", "newAtLock", "input"):
+                assert isinstance(result, clipboard.Recovery) and result.saved
+                assert not result.retry()
+                if case == "newAtLock":
+                    write()
+                    assert not result.retry(confirmed=True) and result.changed
+                user.EmptyClipboard.assert_not_called()
+                assert user.GetClipboardData.call_count == len(original)
+                kernel.GlobalFree.assert_not_called()
+                result.release()
+                continue
+            if case in ("foreign", "foreignOle", "foreignRender", "same", "during", "otherWindow", "unchanged"):
                 user.EmptyClipboard.assert_not_called()
                 assert result is None and 13 in data
                 continue
-            if failing or case == "locked":
+            if case == "noSequence":
+                assert isinstance(result, clipboard.Recovery) and result.saved
+                assert not result.retry() and not result.retry(confirmed=True)
+                now = 3
+                assert not result.retry(confirmed=True)
+                user.EmptyClipboard.assert_not_called()
+                kernel.GlobalFree.assert_not_called()
+                assert result.retry(confirmed=True)
+                user.EmptyClipboard.assert_called_once()
+            elif failing or case == "locked":
                 assert isinstance(result, clipboard.Recovery) and result.saved
                 kernel.GlobalFree.assert_not_called()
                 assert user.OpenClipboard.call_count >= 5
@@ -290,10 +355,12 @@ def check_clipboard(app):
                     kernel.GlobalFree.assert_called_once()
                     continue
                 locked_until, failing = 0, False
-                assert result.retry() and not result.saved
+                if case == "locked":
+                    assert not result.retry()
+                assert result.retry(confirmed=True) and not result.saved
                 user.EmptyClipboard.assert_called_once()
             else:
-                empty_result = case in ("nontext", "late", "busy", "error")
+                empty_result = case in ("nontext", "late", "busy", "error", "after")
                 assert result == (None if empty_result else uia.Selection("选" * 3000, None, True)), case
             assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == ({} if case == "empty" else original)
 
@@ -302,6 +369,9 @@ def check_clipboard(app):
             nonlocal failing
             assert not data and user.SetClipboardData.call_count == 4 * len(original)
             kernel.GlobalFree.assert_not_called()
+            with patch.object(ctrl, "prepare") as prepare:
+                ctrl.trigger(hotkey=True)
+                prepare.assert_not_called()
             failing = False
             return True
 
@@ -324,6 +394,8 @@ def check_clipboard(app):
                 if case != "quit":
                     with patch.object(uia, "foreground", return_value=20 if case == "blur" else target.hwnd):
                         ctrl._check_copy()
+                if case == "quit":
+                    failing = False
                 ctrl.shutdown()
                 user.EmptyClipboard.assert_called_once()
                 present.assert_not_called()
@@ -333,9 +405,163 @@ def check_clipboard(app):
                     assert list(data) == [13] and user.SetClipboardData.call_count == len(original)
                     continue
                 warning.assert_not_called()
-                assert ask.call_count == int(case != "cancelTransient"), case
+                assert ask.call_count == int(case not in ("cancelTransient", "quit")), case
                 kernel.GlobalFree.assert_not_called()
                 assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == original, case
+
+
+def check_copy_queue(app, case):
+    from selection import clipboard
+
+    ctrl = SelectionController(app)
+    ctrl.clipboard = True
+    ctrl.worker = Mock()
+    ctrl.worker.is_alive.return_value = False
+    ctrl.pipe, child = Pipe()
+    ctrl._recheck = lambda target: True
+    ctrl._show = Mock()
+    sent, locked = Event(), Event()
+    sequence, tick, content = 101, 4000, "原文"
+    delayed_input = case in ("sameTick", "nextTick", "onlyUser", "queuedQuit", "blockedUI", "blockedQuit")
+
+    def snapshot(saved):
+        saved[13] = 987
+        return True
+
+    def write(text):
+        nonlocal content, sequence
+        sequence += 4 if case in ("multiClickQuit", "multiSlowQuit") else 1
+        content = text
+
+    def send(*args):
+        nonlocal tick, sequence
+        tick = 4016
+        if case in ("slowQuit", "multiSlowQuit"):
+            Timer(.55, write, ("选区",)).start()
+        elif case != "onlyUser":
+            write("选区")
+        if delayed_input:
+            write("用户新复制")
+            if case == "nextTick":
+                tick += 16
+            if case != "blockedUI":
+                QTimer.singleShot(0, ctrl, lambda: ctrl.copy_guard.input("key", None, 0))
+        if case == "multi":
+            sequence += 3
+        sent.set()
+        return 4
+
+    def unlock():
+        if sequence != 101:
+            locked.set()
+        return True
+
+    def restore(fmt, handle):
+        assert handle.value == 987
+        write("原文")
+        return handle.value
+
+    with child, patch.object(clipboard, "sys", SimpleNamespace(platform="win32")), \
+            patch.object(clipboard, "_user", create=True) as user, \
+            patch.object(clipboard, "_kernel", create=True) as kernel, \
+            patch.object(clipboard, "_last_input", lambda: tick), patch.object(clipboard, "_snapshot", snapshot), \
+            patch.object(clipboard, "_read_text", side_effect=lambda: uia.Selection(content)) as read, \
+            patch.object(uia, "_allowed", return_value=True), patch.object(uia, "window_pid", return_value=19), \
+            patch.object(uia, "foreground", return_value=10), patch.object(uia, "focused_window", return_value=11), \
+            patch("selection.gesture.register", return_value=True), \
+            patch("selection.controller.ask_confirmation", return_value=False) as ask:
+        kernel.GetTickCount.return_value = 4016
+        user.GetClipboardOwner.return_value = 11
+        user.GetClipboardSequenceNumber.side_effect = lambda: sequence
+        user.GetAsyncKeyState.return_value = 0
+        user.SendInput.side_effect = send
+        user.CloseClipboard.side_effect = unlock
+        user.SetClipboardData.side_effect = restore
+        ctrl.trigger(hotkey=True)
+        child.recv()
+        child.send(uia.CopyTarget(10, 11, frozenset({19}), (19, 1)))
+        ctrl._poll()
+        assert sent.wait(1)
+        if case not in ("slowQuit", "multiSlowQuit"):
+            assert locked.wait(1)
+        if case in ("blockedUI", "blockedQuit", "blockedClean"):
+            result = ctrl.copy_job.result(timeout=2)
+            assert isinstance(result, clipboard.Recovery) and result.saved
+            assert not result.retry()
+            kernel.GlobalFree.assert_not_called()
+            if case == "blockedUI":
+                ctrl._check_copy()
+            ctrl.shutdown()
+        elif case in ("sameTick", "nextTick", "onlyUser", "multi"):
+            # 输入通知已投递，但主线程尚未消费。后台不能根据经过的时间认领第二次复制。
+            Event().wait(.08)
+            read.assert_not_called()
+            user.EmptyClipboard.assert_not_called()
+            wait(app, lambda: not ctrl.copy_job, "等待剪贴板事务超时")
+            ctrl.shutdown()
+        else:
+            if case == "newQuit":
+                write("用户新复制")
+            if case not in ("slowQuit", "multiSlowQuit", "queuedQuit"):
+                tick += 16
+                ctrl.copy_guard.input("down", (1, 2), 0)
+            QTimer.singleShot(0, app.quit)
+            app.exec()
+        if delayed_input or case == "newQuit":
+            assert content == "用户新复制"
+            user.EmptyClipboard.assert_not_called()
+            kernel.GlobalFree.assert_called_once()
+        else:
+            assert content == "原文"
+            user.SetClipboardData.assert_called_once()
+            kernel.GlobalFree.assert_not_called()
+        assert read.call_count == ctrl._show.call_count == int(case == "multi")
+        assert ask.call_count == int(delayed_input and case != "blockedQuit")
+
+
+def check_quit_during_copy(app):
+    from selection import clipboard
+
+    ctrl = SelectionController(app)
+    ctrl.copy_window = QWidget()
+    ctrl.cancel_copy = Event()
+    target = uia.CopyTarget(10, 11, frozenset({19}), (19, 1))
+    locked = Event()
+
+    def snapshot(saved):
+        saved[13] = 987
+        return True
+
+    def after_lock(delay):
+        assert delay == .02
+        locked.set()
+        assert ctrl.cancel_copy.wait(3)
+
+    with patch.object(clipboard, "_user", create=True) as user, \
+            patch.object(clipboard, "_kernel", create=True) as kernel, \
+            patch.object(clipboard, "_last_input", return_value=42), \
+            patch.object(clipboard, "_snapshot", snapshot), patch.object(clipboard, "sleep", after_lock), \
+            patch.object(uia, "_allowed", return_value=True), patch.object(uia, "window_pid", return_value=19), \
+            patch.object(uia, "foreground", return_value=10), patch.object(uia, "focused_window", return_value=11), \
+            patch("selection.controller.ask_confirmation") as modal:
+        kernel.GetTickCount.return_value = 42
+        user.GetClipboardOwner.return_value = 11
+        user.GetClipboardSequenceNumber.side_effect = lambda: 102 if user.SendInput.called else 101
+        user.GetAsyncKeyState.return_value = 0
+        user.SendInput.return_value = 4
+        job = ctrl.copy_job = ctrl.executor.submit(
+            clipboard.copy_selection, target, int(ctrl.copy_window.winId()), ctrl.cancel_copy.is_set,
+            lambda target: True, lambda locked_at=None: ctrl.copy_input.is_set())
+        assert locked.wait(2)
+        QTimer.singleShot(0, app.quit)
+        app.exec()
+        assert job.result() is None and ctrl.copy_window is None
+        user.GetClipboardData.assert_not_called()
+        user.EmptyClipboard.assert_called_once()
+        user.SetClipboardData.assert_called_once()
+        assert user.SetClipboardData.call_args.args[1].value == 987
+        kernel.GlobalFree.assert_not_called()
+        modal.assert_not_called()
 
 
 def check_badge(app):
@@ -464,8 +690,7 @@ def check_uia_ranges():
         ole.SafeArrayGetUBound.side_effect = lambda a, d, v: setattr(v._obj, "value", count - 1)
         ole.SafeArrayGetElement.side_effect = lambda a, i, v: setattr(v._obj, "value", i._obj.value)
         with patch.object(uia, "_get", return_value=ctypes.c_void_p(1)), \
-                patch.object(uia, "_ole", ole, create=True), patch.object(ctypes, "oledll", create=True) as dll:
-            dll.oleaut32 = ole
+                patch.object(uia, "_ole", ole, create=True), patch.object(uia, "_arrays", ole, create=True):
             rect = uia._bounds(None, lambda: False)
             assert rect == ((4, 5, 6, 7) if count == 8 else None)
             assert ole.SafeArrayGetElement.call_count == (4 if count == 8 else 0)
@@ -500,6 +725,42 @@ def test_controller(app):
             yield ctrl, ready, entered
         finally:
             ctrl.shutdown()
+
+
+def check_late_poll(app):
+    # 第一条在工作端完成时就已过期，不能混到后续及时答复中。
+    parent, child = Pipe()
+    with ThreadPoolExecutor(1) as pool, parent, patch.object(uia, "monotonic", return_value=2), \
+            patch.object(uia, "read", side_effect=[uia.Selection("过期"), uia.Selection("及时")]):
+        pool.submit(uia.serve, child)
+        parent.send((10, 1, {}))
+        parent.send((10, 3, {}))
+        assert parent.poll(2) and parent.recv() == uia.Selection("及时")
+
+    with patch.object(uia, "foreground", return_value=10) as foreground, \
+            patch("selection.controller.show_toast") as toast:
+        for case in ("ready", "timeout", "focus", "cancel"):
+            ctrl = SelectionController(app)
+            ctrl.worker = Mock()
+            ctrl.worker.is_alive.return_value = False
+            ctrl._show = Mock()
+            ctrl.pipe, child = Pipe()
+            with child:
+                foreground.return_value = 10
+                ctrl.trigger(hotkey=True)
+                child.recv()
+                if case != "timeout":
+                    child.send(uia.Selection("及时答复"))
+                    assert ctrl.pipe.poll() and monotonic() < ctrl.deadline
+                if case == "focus":
+                    foreground.return_value = 11
+                if case == "cancel":
+                    ctrl.dismiss()
+                with patch("selection.controller.monotonic", return_value=ctrl.deadline + .03):
+                    ctrl._poll()
+                assert ctrl._show.call_count == int(case == "ready")
+                toast.assert_not_called()
+                ctrl.shutdown()
 
 
 def check_reader(app):
@@ -552,22 +813,28 @@ def check_copy_interruption(app):
     started = Event()
     finish = Event()
 
-    def delayed(target, window, cancelled, recheck):
+    def delayed(target, window, cancelled, recheck, interrupted):
         started.set()
         assert finish.wait(3) and cancelled()
         return uia.Selection("迟到的选区")
 
-    def verified(target, window, cancelled, recheck):
+    def verified(target, window, cancelled, recheck, interrupted):
         assert recheck(target)
         return uia.Selection("兼容取词")
 
     with test_controller(app) as (ctrl, _, _), patch.object(uia, "foreground", return_value=3), \
+            patch("selection.controller.show_toast") as toast, \
             patch("selection.clipboard.copy_selection", side_effect=verified) as copy, \
             patch("selection.gesture.register", return_value=True), \
             patch("selection.card.translation_installed", return_value=(False, "")):
         ctrl.trigger(hotkey=True)
         wait(app, lambda: not ctrl.timer.isActive(), "未结束普通取词")
         copy.assert_not_called()
+        ctrl._present(None)
+        toast.assert_called_once()
+        assert "兼容更多应用" in toast.call_args.args[0]
+        toast.reset_mock()
+        ctrl._hint_until = 0
         ctrl.configure(True, True)
         ctrl.probe(3, ((20, 20), (50, 20)))
         wait(app, lambda: not ctrl.timer.isActive(), "自动取词未结束")
@@ -580,17 +847,28 @@ def check_copy_interruption(app):
         ctrl.trigger(hotkey=True)
         wait(app, lambda: ctrl.card and ctrl.card.isVisible(), "快捷键兼容取词未打开译文卡")
         assert ctrl.card.source == "兼容取词"
+        toast.assert_not_called()
         ctrl.dismiss()
         copy.side_effect = delayed
-        ctrl.trigger(hotkey=True)
-        wait(app, started.is_set, "未开始复制")
-        check_capture(app, ctrl)
-        assert ctrl.cancel_copy.is_set()
-        finish.set()
-        wait(app, lambda: not ctrl.copy_job, "未完成剪贴板清理")
-        assert not ctrl.card.isVisible()
+        for physical_input in (True, False):
+            started.clear()
+            finish.clear()
+            ctrl.trigger(hotkey=True)
+            wait(app, started.is_set, "未开始复制")
+            assert not ctrl.monitor and ctrl.copy_guard
+            if physical_input:
+                ctrl.copy_guard.input("key", None, 0)
+            else:
+                check_capture(app, ctrl)
+            assert ctrl.copy_input.is_set() == physical_input and ctrl.cancel_copy.is_set()
+            finish.set()
+            wait(app, lambda: not ctrl.copy_job, "未完成剪贴板清理")
+            assert not ctrl.card.isVisible() and not ctrl.copy_guard
+            toast.assert_not_called()
         recovery = Mock(spec=clipboard.Recovery)
         recovery.emptied = True
+        recovery.sequence = 102
+        recovery.uncertain = False
         recovery.changed = False
         recovery.retry.return_value = True
         copy.side_effect = None
@@ -932,10 +1210,15 @@ def main():
         check_gestures()
         check_copy_guard()
         check_copy_focus()
+        for case in ("sameTick", "nextTick", "onlyUser", "multi", "clickQuit", "slowQuit", "newQuit",
+                     "multiClickQuit", "multiSlowQuit", "queuedQuit", "blockedUI", "blockedQuit", "blockedClean"):
+            check_copy_queue(app, case)
+        check_quit_during_copy(app)
         check_clipboard(app)
         check_badge(app)
         check_copy_interruption(app)
         check_reader(app)
+        check_late_poll(app)
         check_stream_selection()
         check_parts()
         check_conflict(app, config)

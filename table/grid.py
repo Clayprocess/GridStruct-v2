@@ -142,10 +142,10 @@ def rule_masks(image):
     return horizontal_mask, vertical_mask
 
 
-def detect_rules(image):
+def detect_rules(image, masks=None):
     """在原分辨率上找长横线/竖线。"""
     height, width = image.shape[:2]
-    horizontal_mask, vertical_mask = rule_masks(image)
+    horizontal_mask, vertical_mask = rule_masks(image) if masks is None else masks
     horizontal = _extract_lines(horizontal_mask, np.count_nonzero(horizontal_mask, axis=1) / width, True)
     vertical = _extract_lines(vertical_mask, np.count_nonzero(vertical_mask, axis=0) / height, False)
 
@@ -204,13 +204,14 @@ def text_grid(tokens, width, height):
     if len(rows) < MIN_TEXT_ROWS:
         return None
     insets = [_inset(token.box) for token in usable]
+    axis = _axis_clearance(insets, height, True)
     horizontal = [0]
     for previous, following in pairwise(rows):
         horizontal.append(_nearest_clear(round((previous.bottom + following.top) / 2),
                                          round(previous.center_y) + 1, round(following.center_y) - 1,
-                                         insets, horizontal=True))
+                                         axis))
     horizontal.append(height)
-    vertical, alignment = _column_lines(rows, width)
+    vertical, alignment = _column_lines(rows, width, insets)
     return GridSpec(_regularize(horizontal, height), vertical).compact(), alignment
 
 
@@ -238,7 +239,7 @@ def _cluster_rows(tokens):
     return rows
 
 
-def _column_lines(rows, extent):
+def _column_lines(rows, extent, insets):
     """同一位置的列间空白在足够多行里重复出现才算一列；行首项目符号不算。"""
     median_height = float(median(token.box.height for row in rows for token in row.tokens))
     minimum_gap = max(median_height * MIN_COLUMN_GAP_HEIGHT_RATIO, extent * MIN_COLUMN_GAP_WIDTH_RATIO)
@@ -264,7 +265,7 @@ def _column_lines(rows, extent):
     if not accepted:
         return (0, extent), 0.0
 
-    insets = [_inset(token.box) for row in rows for token in row.tokens]
+    axis = _axis_clearance(insets, extent, False)
     positions, supports = [], []
     for cluster in accepted:
         corridor_start = max(item[1] for item in cluster)
@@ -272,7 +273,7 @@ def _column_lines(rows, extent):
         target = (round((corridor_start + corridor_end) / 2) if corridor_start < corridor_end
                   else round(median(item[2] for item in cluster)))
         position = _nearest_clear(target, max(MIN_GRID_CELL_SIZE, target - tolerance),
-                                  min(extent - MIN_GRID_CELL_SIZE, target + tolerance), insets, horizontal=False)
+                                  min(extent - MIN_GRID_CELL_SIZE, target + tolerance), axis)
         if not positions or abs(position - positions[-1]) >= MIN_GRID_CELL_SIZE:
             positions.append(position)
             supports.append(min(1.0, len({item[0] for item in cluster}) / len(rows)))
@@ -298,6 +299,7 @@ def snap_grid(grid, rules, tokens):
 
 
 def _snap_axis(lines, extent, rule_lines, insets, horizontal):
+    axis = None
     snapped = [0]
     for index, target in enumerate(lines[1:-1], start=1):
         neighbour = max(MIN_SNAP_RADIUS, min(target - lines[index - 1], lines[index + 1] - target) // 2)
@@ -309,9 +311,10 @@ def _snap_axis(lines, extent, rule_lines, insets, horizontal):
                 line.support * RULE_SNAP_SUPPORT_WEIGHT + min(1.0, line.span / extent) * RULE_SNAP_SPAN_WEIGHT
                 - abs(line.position - target) / radius * RULE_SNAP_DISTANCE_PENALTY)).position)
         else:
+            if axis is None:
+                axis = _axis_clearance(insets, extent, horizontal)
             snapped.append(_nearest_clear(target, max(MIN_GRID_CELL_SIZE, target - radius),
-                                          min(extent - MIN_GRID_CELL_SIZE, target + radius), insets,
-                                          horizontal=horizontal))
+                                          min(extent - MIN_GRID_CELL_SIZE, target + radius), axis))
     snapped.append(extent)
     return _regularize(snapped, extent)
 
@@ -415,10 +418,10 @@ def _repeated_alignment(grid, tokens):
 
 # ---- 汇总 ----
 
-def suggest(image, tokens, structure=None):
+def suggest(image, tokens, structure=None, *, masks=None):
     """structure 为 SLANet 网格（失败时 None）；返回按分数排好的候选。"""
     height, width = image.shape[:2]
-    rules = detect_rules(image)
+    rules = detect_rules(image, masks)
     candidates = []
     if structure is not None:
         snapped = snap_grid(structure, rules, tokens)
@@ -457,18 +460,44 @@ def _inset(rect):
     return Rect(left, top, right, bottom)
 
 
-def _nearest_clear(target, lower, upper, boxes, *, horizontal):
+def _axis_clearance(boxes, extent, horizontal):
+    """按轴一次计算每个像素穿过的文字框数及最近框边距离。"""
+    if not boxes:
+        return [0] * (extent + 1), [0] * (extent + 1)
+    starts = np.fromiter((b.top if horizontal else b.left for b in boxes), np.intp, len(boxes))
+    ends = np.fromiter((b.bottom if horizontal else b.right for b in boxes), np.intp, len(boxes))
+    # 按中心裁表后文字框可能伸出裁区，框外的边仍参与距离计算。
+    offset = max(0, -starts.min(), -ends.min())
+    starts += offset
+    ends += offset
+    size = max(extent + offset, starts.max(), ends.max()) + 1
+    edges = np.zeros(size, dtype=bool)
+    edges[starts] = edges[ends] = True
+    valid = starts < ends
+    left = np.bincount(starts[valid], minlength=size)
+    right = np.bincount(ends[valid], minlength=size)
+    # 两端都不算穿字，当前位置结束的框先扣，开始的框到下一像素才计入。
+    crossings = np.cumsum(left - right) - left
+    positions = np.arange(size)
+    previous = np.maximum.accumulate(np.where(edges, positions, -size))
+    following = np.minimum.accumulate(np.where(edges, positions, size * 2)[::-1])[::-1]
+    distance = np.minimum(positions - previous, following - positions)
+    return crossings[offset:].tolist(), distance[offset:].tolist()
+
+
+def _nearest_clear(target, lower, upper, axis):
     """区间内穿过文字最少、离文字边缘最远且靠近目标的位置。"""
     if lower > upper:
         return target
-    best, best_rank = max(lower, min(upper, target)), (-math.inf, -math.inf)
-    spans = [(box.top, box.bottom) if horizontal else (box.left, box.right) for box in boxes]
+    crossings, distance = axis
+    best_count, best_score = math.inf, -math.inf
     for position in range(lower, upper + 1):
-        crossings = sum(start < position < end for start, end in spans)
-        clearance = min((min(abs(position - start), abs(position - end)) for start, end in spans), default=0)
-        rank = (-crossings, clearance - abs(position - target) * WHITESPACE_DISTANCE_PENALTY)
-        if rank > best_rank:
-            best, best_rank = position, rank
+        count = crossings[position]
+        if count > best_count:
+            continue
+        score = distance[position] - abs(position - target) * WHITESPACE_DISTANCE_PENALTY
+        if count < best_count or score > best_score:
+            best, best_count, best_score = position, count, score
     return best
 
 

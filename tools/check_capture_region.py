@@ -3,6 +3,7 @@ import os
 import sys
 from pathlib import Path
 from time import perf_counter
+from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -52,9 +53,11 @@ class FakeScreen:
 
 
 class FakeManager:
+    screen_at = ScreenManager.screen_at
     capture_region = ScreenManager.capture_region
     logical_to_physical = ScreenManager.logical_to_physical
     physical_rect_to_logical = ScreenManager.physical_rect_to_logical
+    logical_rect_to_physical = ScreenManager.logical_rect_to_physical
     def __init__(self, screens):
         self.screens = screens
         self._records = {s: (s.rect, s.physical, s.dpr) for s in screens}
@@ -143,6 +146,30 @@ def main():
                      QRect(-1, -1, 91, 25), QRect(1919, 1079, 1, 1), QRect(1917, 174, 12, 9)):
             check_physical(manager, rect.translated(screen.physical.topLeft()))
             samples += 1
+    # 负坐标的高分屏与右屏之间存在逻辑空隙，取最近屏边缘，不能映射到屏外。
+    for x, expected in ((screen.rect.right() + 2, screen), (-2, other)):
+        point = QPoint(x, 50)
+        assert manager.screen_at(point) is expected
+        assert expected.physical.contains(manager.logical_to_physical(point, expected))
+        assert expected.physical.contains(manager.logical_to_physical(point, None))
+    manager.refresh_count = 0
+    capture_virtual_desktop()
+    assert manager.refresh_count == 1
+    assert manager.logical_rect_to_physical(other.rect) == other.physical
+
+    # 第二屏抓取期间布局更新，第一屏也必须重抓。
+    def change_layout(*args):
+        manager._records = manager._records.copy()
+        return other.image
+
+    screen.calls.clear()
+    with patch.object(other, "grabWindow", side_effect=change_layout):
+        try:
+            capture_virtual_desktop()
+        except RuntimeError:
+            assert len(screen.calls) == 3
+        else:
+            raise AssertionError("持续变更的布局不能返回旧快照")
     for rect in (QRect(4000, 4000, 20, 20), QRect()):
         check(manager, rect, baseline)
         samples += 1

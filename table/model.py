@@ -4,7 +4,7 @@
 """
 
 from bisect import bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 
 # 模型置信度只是复核提示，不代表真实正确率；阈值沿用 v1。
@@ -74,14 +74,15 @@ class GridSpec:
     horizontal_lines: tuple
     vertical_lines: tuple
     merges: tuple = ()
+    _merge_map: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         for lines in (self.horizontal_lines, self.vertical_lines):
             if len(lines) < 2 or lines[0] != 0 or any(a >= b for a, b in pairwise(lines)):
                 raise ValueError("网格线必须从 0 开始严格递增")
         for index, merge in enumerate(self.merges):
-            if (merge.bottom > self.row_count or merge.right > self.column_count
-                    or merge.bottom - merge.top < 1 or merge.right - merge.left < 1):
+            if not (0 <= merge.top < merge.bottom <= self.row_count
+                    and 0 <= merge.left < merge.right <= self.column_count):
                 raise ValueError("合并单元格超出网格")
             if any(merge.overlaps(other) for other in self.merges[index + 1:]):
                 raise ValueError("合并单元格不能重叠")
@@ -95,7 +96,14 @@ class GridSpec:
         return len(self.vertical_lines) - 1
 
     def merge_at(self, row, column):
-        return next((merge for merge in self.merges if merge.contains(row, column)), None)
+        if not self.merges:
+            return None
+        if self._merge_map is None:
+            index = {(r, c): merge for merge in self.merges
+                     for r in range(merge.top, merge.bottom)
+                     for c in range(merge.left, merge.right)}
+            object.__setattr__(self, "_merge_map", index)
+        return self._merge_map.get((row, column))
 
     def anchor(self, row, column):
         merge = self.merge_at(row, column)

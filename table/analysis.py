@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 
-from .grid import suggest
+from . import grid
 from .model import Rect, Token
 from .slanet import SlanetPlus, TableStructureError
 
@@ -79,15 +79,14 @@ def _line_count(mask, axis, extent):
     return int(np.count_nonzero(full[1:] & ~full[:-1]) + full[0]) if full.size else 0
 
 
-def table_regions(pixels):
+def table_regions(pixels, masks=None):
     """整页里由表格线围成的表格区域，按阅读顺序；一张都没有返回空，由调用方退回整块内容。
 
     只认有线表：无线表、三线表的位置靠文字排布猜不准，交给用户框选。
     """
     import cv2
-    from .grid import rule_masks
     height, width = pixels.shape[:2]
-    horizontal, vertical = rule_masks(pixels)
+    horizontal, vertical = grid.rule_masks(pixels) if masks is None else masks
     # 扫描件的表格线常有断点，膨胀几像素再取连通块，同一张表连成一块。
     gap = max(3, round(min(width, height) * 0.004))
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * gap + 1, 2 * gap + 1))
@@ -138,10 +137,11 @@ class TableResult:
     note: str = ""
 
 
-def analyze_region(pixels, tokens, rect=None):
+def analyze_region(pixels, tokens, rect=None, *, masks=None):
     """在整页像素里裁出 rect 分析；只取中心落在框内的文字，框外的正文不进表格。"""
     if rect is not None:
-        pixels = pixels[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1].copy()
+        area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
+        pixels = pixels[area].copy()
         tokens = tuple(_shift(token, rect.left(), rect.top()) for token in tokens
                        if rect.contains(round(token.box.center_x), round(token.box.center_y)))
     note = ""
@@ -150,7 +150,7 @@ def analyze_region(pixels, tokens, rect=None):
     except TableStructureError as exc:
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
-    return TableResult(rect, tokens, suggest(pixels, tokens, structure), note)
+    return TableResult(rect, tokens, grid.suggest(pixels, tokens, structure, masks=masks), note)
 
 
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None):
@@ -170,8 +170,13 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
             on_results(results)
         tokens = tokens_from_results(results, image)
     pixels = image_to_bgr(image)
+    masks = None
     if regions is None:
-        regions = table_regions(pixels) or [content_rect(tokens, pixels)]
+        masks = grid.rule_masks(pixels)
+        regions = table_regions(pixels, masks) or [content_rect(tokens, pixels)]
+        # 二值化依赖图内亮度，形态学核长取决于宽高。只有整页原样分析才可复用。
+        if regions != [QRect(0, 0, pixels.shape[1], pixels.shape[0])]:
+            masks = None
     if on_stage is not None:
         on_stage("structure")
-    return tokens, tuple(analyze_region(pixels, tokens, rect) for rect in regions)
+    return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks) for rect in regions)

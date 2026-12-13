@@ -142,9 +142,13 @@ def unreplaced_tokens(tokens, corrections):
         return tokens
     remaining = []
     for token in tokens:
+        y = token.box.center_y
+        boxes = [part.box for part in corrections if part.box.top <= y < part.box.bottom]
+        if not boxes:
+            remaining.append(token)
+            continue
         spans = _char_spans(token)
-        keep = [not any(part.box.left <= (left + right) / 2 < part.box.right
-                        and part.box.top <= token.box.center_y < part.box.bottom for part in corrections)
+        keep = [not any(box.left <= (left + right) / 2 < box.right for box in boxes)
                 for left, right in spans]
         if all(keep):
             remaining.append(token)
@@ -183,6 +187,8 @@ def carry_over(base, recognized):
                 rect = correction.box
                 target = recognized.grid.anchor(*recognized.grid.cell_at(rect.center_x, rect.center_y))
                 grouped.setdefault(target, []).append(correction)
+    if not grouped:
+        return recognized
     all_corrections = tuple(part for parts in grouped.values() for part in parts)
     cells = []
     for row, values in enumerate(recognized.cells):

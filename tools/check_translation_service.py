@@ -309,6 +309,119 @@ class ServiceTest(unittest.TestCase):
                 result.result(timeout=2)
         tr.uninstall_package(self.data)
 
+    def test_release_blocks_new_requests(self):
+        # 让旧请求清理完后，释放线程暂时让出条件锁，确定性地插入竞争者。
+        first = Event()
+        state = self.service._state
+        wait = state.wait_for
+
+        def compete(predicate, timeout=None):
+            done = wait(predicate, timeout)
+            state.release()
+            try:
+                with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                    pool.submit(self.translate).result(timeout=3)
+                pool.submit(self.service.warmup).result(timeout=3)
+                self.assertEqual(self.verify.call_count, 1)
+            finally:
+                state.acquire()
+            return done
+
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.translate, "stall", on_delta=lambda _: first.set())
+            self.assertTrue(first.wait(10))
+            with patch.object(state, "wait_for", compete):
+                self.service.release()
+            with self.assertRaises(tr.TranslationCancelled):
+                result.result(timeout=2)
+        self.assertIsNone(self.service._active)
+        self.assertIsNone(self.service._server)
+        tr.uninstall_package(self.data)
+
+    def test_release_while_closing_idle_server(self):
+        self.assertEqual(self.translate(), "译文")
+        closing, resume = Event(), Event()
+
+        def pause():
+            closing.set()
+            self.assertTrue(resume.wait(5))
+
+        self.service._resources.callback(pause)
+        with ThreadPoolExecutor(3) as pool:
+            released = pool.submit(self.service.release)
+            try:
+                self.assertTrue(closing.wait(2))
+                foreground = pool.submit(self.translate)
+                warmup = pool.submit(self.service.warmup)
+                with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                    foreground.result(timeout=2)
+                warmup.result(timeout=2)
+            finally:
+                resume.set()
+            released.result(timeout=3)
+        self.assertEqual(self.verify.call_count, 1)
+        self.assertIsNone(self.service._server)
+        tr.uninstall_package(self.data)
+
+    def test_release_between_admission_and_state_lock(self):
+        from translation.service import _Request
+
+        def cross_release(*args):
+            self.service.release()
+            return _Request(*args)
+
+        with patch("translation.service._Request", cross_release):
+            with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                self.translate()
+            self.service.warmup()
+        self.verify.assert_not_called()
+        self.assertEqual(self.translate(), "译文")
+
+    def test_release_after_warmup_before_foreground_resumes(self):
+        service = self.service
+        state = service._state
+        start, wait = service._start, state.wait
+        warming, waiting, resume = Event(), Event(), Event()
+
+        def warm(*args):
+            warming.set()
+            self.assertTrue(waiting.wait(3))
+            return start(*args)
+
+        def delay_foreground(timeout=None):
+            if service._foreground and not waiting.is_set():
+                # 预热先完成，前台仍在条件锁外，释放线程先拿到锁。
+                state.release()
+                try:
+                    waiting.set()
+                    self.assertTrue(resume.wait(8))
+                finally:
+                    state.acquire()
+                return True
+            return wait(timeout)
+
+        with ThreadPoolExecutor(3) as pool, patch.object(service, "_start", warm), \
+                patch.object(state, "wait", delay_foreground):
+            warmup = pool.submit(service.warmup)
+            self.assertTrue(warming.wait(2))
+            pending = pool.submit(self.translate)
+            warmup.result(timeout=5)
+            self.assertIsNone(service._active)
+            self.assertIsNotNone(service._foreground)
+            released = pool.submit(service.release)
+            try:
+                self.assertTrue(service._foreground.release.wait(2))
+                with state:
+                    self.assertFalse(released.done())
+            finally:
+                resume.set()
+            released.result(timeout=3)
+            self.assertIsNone(service._foreground)
+            self.assertIsNone(service._server)
+            self.assertEqual(self.translate(), "译文")
+            with self.assertRaises(tr.TranslationCancelled):
+                pending.result(timeout=1)
+
     def test_chunked(self):
         self.assertEqual(self.translate("chunked"), "译文")
 

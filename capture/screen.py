@@ -86,6 +86,25 @@ class _ExplorerEvents(QAbstractNativeEventFilter):
         return False, 0
 
 
+def _clamp_point(point, rect):
+    return QPoint(max(rect.left(), min(point.x(), rect.right())),
+                  max(rect.top(), min(point.y(), rect.bottom())))
+
+
+def _nearest_screen(records, point):
+    # 混合 DPI 下 Qt 保留物理原点，显示器之间可能有逻辑空隙。
+    for screen, (logical, _, _) in records.items():
+        if logical.contains(point):
+            return screen
+    return min(records, key=lambda s: (point - _clamp_point(point, records[s][0])).manhattanLength(),
+               default=None)
+
+
+def _physical_point(point, logical, physical, dpr):
+    offset = point - logical.topLeft()
+    return physical.topLeft() + QPoint(round(offset.x() * dpr), round(offset.y() * dpr))
+
+
 class ScreenManager(QObject):
     changed = Signal()
     _instance = None
@@ -206,17 +225,20 @@ class ScreenManager(QObject):
         raise RuntimeError("屏幕分辨率或缩放正在切换，请稍候重试截图。")
 
     def screen_at(self, point):
-        return next((screen for screen, (logical, physical, dpr) in self._records.items()
-                     if logical.contains(point)), None)
+        return _nearest_screen(self._records, point)
 
     def physical_screen_at(self, point):
         return next((screen for screen, (logical, physical, dpr) in self._records.items()
                      if physical.contains(point)), None)
 
     def logical_to_physical(self, point, screen):
-        logical, physical, dpr = self._records[screen]
-        offset = point - logical.topLeft()
-        return physical.topLeft() + QPoint(round(offset.x() * dpr), round(offset.y() * dpr))
+        records = self._records
+        if screen not in records:
+            screen = _nearest_screen(records, point)
+        if screen is None:
+            raise RuntimeError("未检测到可用屏幕，请确认显示器已连接后重试。")
+        logical, physical, dpr = records[screen]
+        return _clamp_point(_physical_point(point, logical, physical, dpr), physical)
 
     def physical_to_logical(self, point, screen):
         logical, physical, dpr = self._records[screen]
@@ -232,8 +254,10 @@ class ScreenManager(QObject):
                 if not intersection.isEmpty():
                     result = result.united(self.logical_rect_to_physical(intersection, candidate))
             return result
-        start = self.logical_to_physical(rect.topLeft(), screen)
-        end = self.logical_to_physical(rect.topLeft() + QPoint(rect.width(), rect.height()), screen)
+        # 矩形的排他端点可以越过最后一个像素，不能套用光标的边界限制。
+        record = self._records[screen]
+        start = _physical_point(rect.topLeft(), *record)
+        end = _physical_point(rect.topLeft() + QPoint(rect.width(), rect.height()), *record)
         return QRect(start, QSize(end.x() - start.x(), end.y() - start.y()))
 
     def physical_rect_to_logical(self, rect, screen=None):
@@ -254,15 +278,18 @@ class ScreenManager(QObject):
 
     def cursor_position(self):
         from PySide6.QtGui import QCursor
-        if sys.platform != "win32":
-            return QCursor.pos()
-        from ctypes import wintypes
-        point = wintypes.POINT()
-        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
-            raise ctypes.WinError()
-        physical = QPoint(point.x, point.y)
-        screen = self.physical_screen_at(physical)
-        return self.physical_to_logical(physical, screen) if screen else QCursor.pos()
+        if sys.platform == "win32":
+            from ctypes import wintypes
+            point = wintypes.POINT()
+            if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+                raise ctypes.WinError()
+            physical = QPoint(point.x, point.y)
+            screen = self.physical_screen_at(physical)
+            if screen:
+                return _clamp_point(self.physical_to_logical(physical, screen), self._records[screen][0])
+        position = QCursor.pos()
+        screen = self.screen_at(position)
+        return _clamp_point(position, self._records[screen][0]) if screen else position
 
     @staticmethod
     def image_point_to_physical(point, pixmap):
@@ -347,36 +374,18 @@ def capture_virtual_desktop():
     manager = ScreenManager.instance()
     for desktop_attempt in range(3):
         manager.refresh()
-        if not manager.screens:
+        records = manager._records
+        if not records:
             raise RuntimeError("未检测到可用屏幕，请确认显示器已连接后重试。")
-        signature = manager._signature
         frames = []
-        layout_changed = False
-        for screen in manager.screens:
-            for attempt in range(3):
-                manager.refresh()
-                if screen not in manager.screens:
-                    layout_changed = True
-                    break
-                geometry = screen.geometry()
-                dpr = screen.devicePixelRatio()
-                pixmap = screen.grabWindow(0)
-                # 例如 1920px / 225% 的逻辑宽取整为 853，反乘无法还原原生宽度。
-                expected = manager._records[screen][1].size()
-                if (not pixmap.isNull() and pixmap.size() == expected
-                        and screen.geometry() == geometry and screen.devicePixelRatio() == dpr):
-                    break
-                if attempt < 2:
-                    print(f"[GridStruct-V2] Capture size changed, retrying: {screen.name()} "
-                          f"attempt={attempt + 1} actual={pixmap.size()} expected={expected}", flush=True)
-            else:
-                raise RuntimeError("屏幕分辨率或缩放正在切换，请稍候重试截图。")
-            if layout_changed:
+        for screen, (geometry, physical, dpr) in records.items():
+            pixmap = screen.grabWindow(0)
+            # 显示器变更信号会替换整份记录。任何一屏不符都重抓，不能拼接两个布局。
+            if (manager._records is not records or pixmap.isNull() or pixmap.size() != physical.size()
+                    or screen.geometry() != geometry or screen.devicePixelRatio() != dpr):
                 break
-            frames.append(ScreenFrame(screen, geometry, pixmap,
-                          manager.logical_to_physical(geometry.topLeft(), screen)))
-        manager.refresh()
-        if not layout_changed and manager._signature == signature:
+            frames.append(ScreenFrame(screen, geometry, pixmap, physical.topLeft()))
+        else:
             return DesktopCapture(frames)
         print("[GridStruct-V2] Screen layout changed, retrying desktop capture", flush=True)
     raise RuntimeError("显示器布局正在变化，请稍候重试截图。")

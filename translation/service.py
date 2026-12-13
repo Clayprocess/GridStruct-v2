@@ -3,7 +3,7 @@
 from contextlib import ExitStack
 from http.client import HTTPException
 import re
-from threading import Condition, Event, Thread, current_thread
+from threading import Condition, Event, Lock, Thread, current_thread
 from time import monotonic
 
 from . import package
@@ -60,6 +60,9 @@ class TranslationService:
         self.first_timeout = first_timeout
         self.stall_timeout = stall_timeout
         self._state = Condition()
+        self._admission = Lock()
+        self._releasing = 0
+        self._generation = 0
         self._active = None
         self._foreground = None
         self._server = None
@@ -86,18 +89,27 @@ class TranslationService:
                 self._state.wait(min(left, 0.25))
 
     def release(self):
-        with self._state:
-            if self._foreground:
-                self._foreground.release.set()
-                self._state.notify_all()
-            request = self._active
-            if request:
-                request.release.set()
-                if request.owner is not current_thread():
-                    self._state.wait_for(lambda: self._active is not request)
-            else:
+        # 清理子进程时会长时间占用状态锁，入场检查不能在这把锁外排队等到释放结束。
+        with self._admission:
+            self._releasing += 1
+            self._generation += 1
+        try:
+            with self._state:
+                if self._foreground:
+                    self._foreground.release.set()
+                if self._active:
+                    self._active.release.set()
+                    if self._active.owner is current_thread():
+                        raise TranslationCancelled("已取消翻译。")
+                # 预热可能已经退出，等待中的前台还没重新取得锁、归还名额。
+                if self._active or self._foreground:
+                    self._state.notify_all()
+                    self._state.wait_for(lambda: self._active is None and self._foreground is None)
                 self._drop()
                 self._state.notify_all()
+        finally:
+            with self._admission:
+                self._releasing -= 1
 
     shutdown = release
 
@@ -110,8 +122,10 @@ class TranslationService:
         request.check()
         server = Server(metadata, self._resources)
         server.ready(request)
-        self._server = server
+        with self._state:
+            self._server = server
         Thread(target=self._monitor, args=(server,), daemon=True).start()
+        return server
 
     def translate(self, text, source, target, cancel=None, *, on_delta=None, on_stage=None):
         return self._run(cancel, (text, source, target), on_delta, on_stage)
@@ -120,10 +134,20 @@ class TranslationService:
         self._run(cancel)
 
     def _run(self, cancel, translation=None, on_delta=None, on_stage=None):
+        with self._admission:
+            generation = self._generation
+            releasing = self._releasing
         request = _Request(cancel, self.timeout)
-        with self._state:
+        if releasing:
             if translation:
-                if self._foreground:
+                raise TranslationError("翻译服务正忙，请稍后重试。")
+            return
+        with self._state:
+            # 请求在两次取锁之间也可能跨过整个释放过程。
+            with self._admission:
+                blocked = generation != self._generation
+            if translation:
+                if blocked or self._foreground:
                     raise TranslationError("翻译服务正忙，请稍后重试。")
                 # 等预热期间即占用唯一前台名额，取消等待不能回收预热持有的资源。
                 self._foreground = request
@@ -136,10 +160,11 @@ class TranslationService:
                     if self._active is not request:
                         self._foreground = None
                         self._state.notify_all()
-            elif self._active or self._foreground:
+            elif blocked or self._active or self._foreground:
                 return
             else:
                 self._active = request
+            server = self._server
         on_stage = on_stage or (lambda stage: None)
         generating = False
         try:
@@ -147,10 +172,12 @@ class TranslationService:
             if translation:
                 text, source, target = translation
                 prompt = prompt_for(text, source, target)
-            if self._server and self._server.process.poll() is not None:
-                self._drop()
-            if not self._server:
-                self._start(request, on_stage)
+            if server and server.process.poll() is not None:
+                with self._state:
+                    self._drop()
+                    server = None
+            if not server:
+                server = self._start(request, on_stage)
             request.check()
             if not translation:
                 return
@@ -161,7 +188,7 @@ class TranslationService:
             generating = True
             sent = 0
             result = ""
-            for delta in self._server.stream(prompt, request):
+            for delta in server.stream(prompt, request):
                 request.check()
                 # 一次请求对应一段。首尾空白与完稿同样去掉，避免选中的文字在收尾时移位。
                 result += delta if result else delta.lstrip()
@@ -193,7 +220,7 @@ class TranslationService:
             return result
         except (OSError, HTTPException, ValueError) as exc:
             request.check()
-            if self._server is None:
+            if server is None:
                 raise TranslationError("离线翻译启动失败，请在设置中重新导入离线翻译包。") from exc
             raise TranslationError("离线翻译服务连接中断，请重试。") from exc
         except TranslationError:
@@ -201,9 +228,9 @@ class TranslationService:
             raise
         finally:
             # 断流后核实推理已停可能需要几百毫秒，此时新请求仍要立即报忙。
-            reusable = self._server and self._server.process.poll() is None
+            reusable = server and server.process.poll() is None
             if reusable and generating and not request.release.is_set():
-                reusable = self._server.stopped()
+                reusable = server.stopped()
             with self._state:
                 try:
                     if not reusable or request.release.is_set():
