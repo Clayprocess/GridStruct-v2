@@ -61,6 +61,7 @@ def check_outputs(app, flow, expected, region=np.s_[:]):
             choose.assert_called_once()
         saved = pixels(QImage(str(path)))
     assert app.clipboard().text() == "before save"
+    assert canvas._undo.isClean() and not canvas._drawing
     QTest.keyClick(canvas, Qt.Key_C, Qt.ControlModifier)
     copied = pixels(app.clipboard().image())
     assert flow._ann is None
@@ -68,6 +69,69 @@ def check_outputs(app, flow, expected, region=np.s_[:]):
     assert errors == [0, 0], errors
     assert np.array_equal(saved, copied)
     flush(app)
+
+
+def check_thin_masks(app, ratio, mode, raw, effect):
+    for span, vertical, reverse, outside in product((3, 4, 2, 1, 0), (False, True), (False, True), (False, True)):
+        flow = start_flow(app, raw, ratio, mode)
+        canvas = flow._ann._canvas
+        view, stack = canvas.viewport(), canvas._undo
+        limit = 300 if vertical else 480
+        first, last = (limit - 60, 60) if reverse else (60, limit - 60)
+        if outside:
+            last = -12 if reverse else limit + 12
+        start, end = QPoint(first, 60), QPoint(last, 60 + span)
+        if vertical:
+            start, end = start.transposed(), end.transposed()
+        mouse(view, QEvent.MouseButtonPress, start, Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, end, Qt.LeftButton)
+        # 既有的越界点按手势在末端完全离场时没有覆盖，不得留下空历史。
+        empty = outside and span <= 2
+        expected = raw.copy()
+        if not empty:
+            a, b = (end - QPoint(10, 10), end + QPoint(10, 10)) if span == 0 else (start, end)
+            x1, x2 = sorted((max(0, a.x()), max(0, b.x())))
+            y1, y2 = sorted((max(0, a.y()), max(0, b.y())))
+            x1, y1, x2, y2 = (int(n * ratio + 0.5) for n in (x1, y1, x2, y2))
+            expected[y1:y2, x1:x2] = effect[y1:y2, x1:x2]
+            assert np.any(expected != raw)
+        case = ratio, mode, start, end
+        assert np.array_equal(pixels(view.grab().toImage()), expected), case
+        assert stack.count() == 0 and canvas._drawing
+        if reverse:
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
+            assert stack.index() == 0 and stack.count() == int(not empty), case
+            mouse(view, QEvent.MouseButtonRelease, QPoint(100, 100), Qt.NoButton)
+            assert np.array_equal(pixels(canvas.render_to_pixmap().toImage()), raw)
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        elif vertical:
+            QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+            assert not canvas._drawing
+            mouse(view, QEvent.MouseButtonRelease, QPoint(100, 100), Qt.NoButton)
+        elif outside:
+            mouse(view, QEvent.MouseButtonRelease, end, Qt.NoButton)
+        if not canvas._drawing:
+            assert stack.count() == stack.index() == int(not empty), case
+            assert stack.isClean() == empty
+        check_outputs(app, flow, expected)
+    print("PASS thin mask preview, history and delivery", ratio, mode)
+
+
+def check_brush_tail(app, ratio, mode, raw, effect):
+    for release in (320, 510, 70):
+        flow = start_flow(app, raw, ratio, mode)
+        canvas = flow._ann._canvas
+        canvas.update_style("mosaic_shape", "brush")
+        canvas.update_style("mosaic_size", 8)
+        view = canvas.viewport()
+        mouse(view, QEvent.MouseButtonPress, QPoint(70, 140), Qt.LeftButton)
+        if release != 70:
+            mouse(view, QEvent.MouseMove, QPoint(306, 140), Qt.LeftButton)
+        mouse(view, QEvent.MouseButtonRelease, QPoint(release, 140), Qt.NoButton)
+        x1, y1, x2, y2 = (int(n * ratio + 0.5) for n in (69, 139, max(71, release), 141))
+        assert canvas._undo.count() == 1
+        check_outputs(app, flow, effect, np.s_[y1:y2, x1:x2])
+    print("PASS brush tail, outside release and dot", ratio, mode)
 
 
 def check_expand(app, ratio, mode, raw, effect):
@@ -252,7 +316,7 @@ def main():
     app = QApplication([])
     assert app.platformName() == "offscreen"
     try:
-        for ratio, mode in product((1.25, 1.5), ("blur", "pixel")):
+        for ratio, mode in product(sorted({1.25, 1.5, app.primaryScreen().devicePixelRatio()}), ("blur", "pixel")):
             with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
                 (Path(folder) / "settings.ini").touch()
                 apply_theme(app, "dark" if mode == "blur" else "light")
@@ -260,6 +324,9 @@ def main():
                 raw = np.random.default_rng(103).integers(0, 256, shape, np.uint8)
                 raw[:, :, 3] = 255
                 effect = filtered(raw, mode)
+                if ratio == app.primaryScreen().devicePixelRatio():
+                    check_thin_masks(app, ratio, mode, raw, effect)
+                    check_brush_tail(app, ratio, mode, raw, effect)
                 check_held_strokes(app, ratio, mode, raw, effect)
                 check_endpoints(app, ratio, mode, raw)
                 check_nearby_handles(app, ratio, mode, raw, effect)

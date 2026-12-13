@@ -245,31 +245,38 @@ class MosaicTool(MarkTool):
         if self._item.style.mosaic_shape == "brush":
             self._item.start_brush(pos)
         else:
-            self._item.set_rect(QRectF(pos, pos))
+            self._item.set_rect(self._mask_rect(pos))
         scene.addItem(self._item)
+
+    def _mask_rect(self, pos):
+        bounds = self._scene.sceneRect()
+        rect = QRectF(self._start, pos).normalized()
+        short, long = sorted((rect.width(), rect.height()))
+        # 画布内窄至一像素也能框选。越界且横向或纵向偏移不超过 2 时，沿用末端点按裁边。
+        if not short or long < 4 or (short <= 2 and not bounds.contains(pos)):
+            radius = max(8, self._item.style.mosaic_strength)
+            rect = QRectF(pos.x() - radius, pos.y() - radius, 2 * radius, 2 * radius)
+        rect = rect.intersected(bounds)
+        # 按 Qt 栅格取整，末端不足一个物理像素时预览和历史都不能保留空遮罩。
+        dpr = self._scene.views()[0].scene_background().devicePixelRatio()
+        if QRectF(rect.topLeft() * dpr, rect.bottomRight() * dpr).toRect().isEmpty():
+            return QRectF()
+        return rect
 
     def on_move(self, pos):
         if self._item.style.mosaic_shape == "brush":
             self._item.extend_brush(pos)
-            return
-        rect = QRectF(self._start, QPointF(pos)).normalized()
-        self._item.set_rect(rect.intersected(self._scene.sceneRect()))
+        else:
+            self._item.set_rect(self._mask_rect(pos))
 
     def on_release(self, pos, undo):
+        # 松手可能比最后一次移动更远，画笔和矩形都要用实际终点。
+        self.on_move(pos)
         brush = self._item.style.mosaic_shape == "brush"
-        if not brush:
-            rect = QRectF(self._start, QPointF(pos)).normalized()
-            if rect.width() < 4 or rect.height() < 4:
-                size = max(16, self._style.mosaic_strength * 2)
-                rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
-            rect = rect.intersected(self._scene.sceneRect())
-            # 按 Qt 导出时的物理像素边界取整，末端剩半个像素的窄框可能没有任何覆盖。
-            dpr = self._scene.views()[0].scene_background().devicePixelRatio()
-            if QRectF(rect.topLeft() * dpr, rect.bottomRight() * dpr).toRect().isEmpty():
-                self._scene.removeItem(self._item)
-                self._item = None
-                return
-            self._item.set_rect(rect)
+        if not brush and self._item.boundingRect().isEmpty():
+            self._scene.removeItem(self._item)
+            self._item = None
+            return
         undo.push(AddMarkCommand(self._scene, self._item, select=not brush))
         self._item = None
 
