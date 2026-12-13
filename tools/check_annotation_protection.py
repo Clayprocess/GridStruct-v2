@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 from check_annotation_end import drag, flush, mouse
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -312,6 +312,79 @@ def check_held_strokes(app, ratio, mode, raw, effect):
     print("PASS held gestures, invalid strokes, undo, redo and cancel", ratio, mode)
 
 
+def check_pending_deletion(app, ratio, mode, raw, effect):
+    for tool, target in (("text", "old"), ("text", "cancel"), ("empty", "old"),
+                         ("serial", "old"), ("serial", "new"), ("serial", "cancel")):
+        flow = start_flow(app, raw, ratio, mode)
+        window = flow._ann
+        canvas = window._canvas
+        view, stack = canvas.viewport(), canvas._undo
+
+        def marks():
+            return [item for item in canvas.scene().items(Qt.AscendingOrder) if hasattr(item, "style_keys")]
+
+        drag(view, QPoint(54, 54), QPoint(160, 150))
+        mask, = marks()
+        stack.setClean()
+        window.select_tool("serial" if tool == "serial" else "text")
+        origin = QPoint(305, 180)
+        point = origin if target == "new" else QPoint(90, 80)
+        if tool == "serial":
+            QTest.mousePress(view, Qt.LeftButton, pos=origin)
+            QTest.mouseMove(view, point)
+        else:
+            QTest.mouseClick(view, Qt.LeftButton, pos=origin)
+            if tool == "text":
+                app.clipboard().setText("Test")
+                QTest.keyClick(canvas, Qt.Key_V, Qt.ControlModifier)
+        first, pending = marks()
+        assert first is mask and stack.index() == 1 and stack.isClean()
+        labels = []
+
+        def choose():
+            menu = app.activePopupWidget()
+            action = menu.actions()[0]
+            labels.append(action.text())
+            if target == "cancel":
+                QTest.keyClick(menu, Qt.Key_Escape)
+            else:
+                QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+
+        QTimer.singleShot(0, choose)
+        QTest.mouseClick(view, Qt.RightButton, pos=point)
+        assert labels == ["删除此标注"]
+        if target == "cancel":
+            assert stack.isClean() and marks() == [mask, pending]
+        else:
+            assert stack.undoText() == "删除标注" and stack.index() == (2 if tool == "empty" else 3)
+        if tool == "serial":
+            QTest.mouseRelease(view, Qt.LeftButton, pos=point)
+        QTest.mouseClick(window._toolbar._buttons["mosaic"], Qt.LeftButton)
+        states = [[], [mask]]
+        if tool != "empty":
+            states.append([mask, pending])
+        if target != "cancel":
+            states.append([item for item in states[-1] if item is not (pending if target == "new" else mask)])
+        count = len(states) - 1
+        images = {}
+        x1, y1, x2, y2 = (int(n * ratio + 0.5) for n in (54, 54, 160, 150))
+        area = np.s_[y1:y2, x1:x2]
+        for _ in range(2):
+            for index in (*range(count, -1, -1), *range(1, count + 1)):
+                if index != stack.index():
+                    modifiers = Qt.ControlModifier if index < stack.index() else Qt.ControlModifier | Qt.ShiftModifier
+                    QTest.keyClick(canvas, Qt.Key_Z, modifiers)
+                assert (stack.index(), stack.count(), stack.isClean()) == (index, count, index == 1)
+                assert marks() == states[index], (tool, target, index)
+                image = pixels(canvas.render_to_pixmap().toImage())
+                assert np.array_equal(image[area], (effect if mask in states[index] else raw)[area])
+                if index == 0:
+                    assert np.array_equal(image, raw)
+                assert np.array_equal(image, images.setdefault(index, image))
+        check_outputs(app, flow, images[count])
+    print("PASS menu deletion during text and serial, layer order and replay", ratio, mode)
+
+
 def main():
     app = QApplication([])
     assert app.platformName() == "offscreen"
@@ -325,6 +398,7 @@ def main():
                 raw[:, :, 3] = 255
                 effect = filtered(raw, mode)
                 if ratio == app.primaryScreen().devicePixelRatio():
+                    check_pending_deletion(app, ratio, mode, raw, effect)
                     check_thin_masks(app, ratio, mode, raw, effect)
                     check_brush_tail(app, ratio, mode, raw, effect)
                 check_held_strokes(app, ratio, mode, raw, effect)

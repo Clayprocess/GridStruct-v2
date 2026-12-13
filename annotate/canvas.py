@@ -573,9 +573,17 @@ class AnnotationCanvas(QGraphicsView):
                 label = "删除此标注" if selectable else "删除选中标注\tDelete / Backspace"
                 delete = menu.addAction(menu_icon("trash"), label)
                 if menu.exec(e.globalPosition().toPoint()) is delete:
-                    self._undo.push(RemoveMarkCommand(self._scene, targets))
+                    self._delete_marks(targets)
         else:
             super().mousePressEvent(e)
+
+    def _delete_marks(self, targets):
+        # 删除记录依赖当时的上下层顺序，须先提交仍在场的文字或未松手的图元。
+        # 收笔也可能丢弃空文字或无效手势，不能把这些临时目标再写入历史。
+        self._finish_tool()
+        remaining = [item for item in targets if item.scene() is self._scene]
+        if remaining:
+            self._undo.push(RemoveMarkCommand(self._scene, remaining))
 
     def mouseDoubleClickEvent(self, e):
         item = self._selection_hit(e.pos())
@@ -688,7 +696,7 @@ class AnnotationCanvas(QGraphicsView):
             self._finish_drag()
             sel = self._scene.selectedItems()
             if sel:
-                self._undo.push(RemoveMarkCommand(self._scene, sel))
+                self._delete_marks(sel)
         else:
             super().keyPressEvent(e)
 
