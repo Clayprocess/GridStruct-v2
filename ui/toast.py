@@ -27,7 +27,9 @@ def show_toast(text, action=None):
     layout = QHBoxLayout(body)
     layout.setContentsMargins(T.SPACE_4, T.SPACE_2, T.SPACE_2 if action else T.SPACE_4, T.SPACE_2)
     layout.setSpacing(T.SPACE_2)
-    layout.addWidget(QLabel(text))
+    message = QLabel(text)
+    message.setTextFormat(Qt.PlainText)
+    layout.addWidget(message)
     if action is not None:
         label, callback = action
         button = QPushButton(label)
@@ -38,10 +40,19 @@ def show_toast(text, action=None):
         button.clicked.connect(callback)
         button.clicked.connect(toast.close)
         layout.addWidget(button)
-    toast.adjustSize()
     # 放在鼠标所在屏幕底部居中：不挡住刚操作的位置，也不会落到别的屏幕上。
-    area = QGuiApplication.screenAt(QCursor.pos()).availableGeometry()
-    toast.move(area.center().x() - toast.width() // 2, area.bottom() - toast.height() - 48)
+    area = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
+    toast.ensurePolished()
+    margins = layout.contentsMargins()
+    width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * body.frameWidth()
+    if action is not None:
+        width -= button.sizeHint().width() + layout.spacing()
+    if message.sizeHint().width() > width:
+        message.setWordWrap(True)
+        message.setFixedWidth(width)
+        message.setFixedHeight(message.heightForWidth(width))
+    toast.resize(toast.sizeHint())
+    toast.move(area.center().x() - toast.width() // 2, max(area.top(), area.bottom() - toast.height() - 48))
     toast.show()
     # 无父窗口，闭包持有提示直到超时；点击提前销毁时，Qt 按上下文取消回调。
     QTimer.singleShot(T.TOAST_MS if action is None else T.TOAST_ACTION_MS, toast, lambda: toast.close())

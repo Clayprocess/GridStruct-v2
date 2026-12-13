@@ -1,7 +1,7 @@
 """点击选区尺寸提示弹出的宽高输入框。"""
 
 from PySide6.QtCore import QSize, Qt, Slot
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QWidget
 from styles import tokens as T
 from ui import subscribe_theme, tinted_icon
 
@@ -41,6 +41,13 @@ class SizeEditor(QWidget):
         self._h.valueChanged.connect(lambda value: self._follow(self._w, value * self._ratio))
         self._w.selectAll()
         self._w.setFocus()
+
+    def show_at(self, point):
+        area = (QApplication.screenAt(point) or QApplication.primaryScreen()).availableGeometry()
+        self.adjustSize()
+        self.move(max(area.left(), min(point.x(), area.right() + 1 - self.width())),
+                  max(area.top(), min(point.y(), area.bottom() + 1 - self.height())))
+        self.show()
 
     @Slot(str)
     def _refresh_icon(self, mode):

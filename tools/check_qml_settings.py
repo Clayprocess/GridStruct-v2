@@ -5,14 +5,15 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
-from PySide6.QtGui import QColor, QFontDatabase, QWheelEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -30,6 +31,73 @@ def click(dialog, item):
     QTest.qWait(30)
 
 
+def bounds(dialog, item):
+    return item.mapRectToItem(dialog._root, item.boundingRect())
+
+
+def check_short_navigation():
+    for width, height in ((533, 400), (480, 360), (400, 400)):
+        screen = SimpleNamespace(availableGeometry=lambda: QRect(-width, 0, width, height))
+        with patch.object(QApplication, "screenAt", return_value=screen):
+            dialog = SettingsDialog()
+        dialog._root.setProperty("expanded", True)
+        dialog.show()
+        QTest.qWait(50)
+        assert dialog.size() == QSize(width - 48, height - 48)
+        view = dialog._view
+        sidebar = dialog._item("sidebar")
+        area = bounds(dialog, sidebar)
+        actions = [bounds(dialog, dialog._item(name)) for name in ("save", "cancel")]
+        assert sidebar.clip() and all(area.bottom() < button.top() for button in actions)
+        nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
+        assert len(nav) == 7
+        for index in (*range(7), *range(5, -1, -1)):
+            if index != dialog._root.property("page"):
+                QTest.keyClick(view, Qt.Key_Down if index > dialog._root.property("page") else Qt.Key_Up)
+            QTest.qWait(20)
+            item = nav[index]
+            rect = bounds(dialog, item)
+            assert item.hasActiveFocus() and area.contains(rect), (index, rect, area)
+            for child in nav:
+                visible = bounds(dialog, child).intersected(area)
+                assert not any(visible.intersects(button) for button in actions)
+            # 在保存按钮所在的横坐标点击实际导航项，保存或关闭都属于回归。
+            neighbor = next(c for c in nav if c is not item and area.contains(bounds(dialog, c)))
+            click(dialog, neighbor)
+            assert dialog._root.property("page") != index
+            point = QPoint(round(actions[0].center().x()), round(rect.center().y()))
+            QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, point)
+            assert dialog.isVisible() and not dialog.result() and dialog._root.property("page") == index
+        dialog.reject()
+        dialog.deleteLater()
+
+
+def check_fade_input(dialog):
+    scroll = dialog._item("scroll")
+    toggle = dialog._selection_clipboard
+    assert toggle.isEnabled()
+    initial = toggle.isChecked()
+    for target in (54, 18):
+        offset = bounds(dialog, toggle).center().y() - target
+        scroll.setProperty("contentY", scroll.property("contentY") + offset)
+        QTest.qWait(30)
+        rect = bounds(dialog, toggle)
+        assert rect.center().y() == target
+        if target == 18:
+            assert rect.bottom() <= T.GEMINI_METRICS["caption"]
+        click(dialog, toggle)
+        assert toggle.isChecked() != initial, (target, rect)
+    start = scroll.property("contentY")
+    pos = QPoint(420, 51)
+    wheel = QWheelEvent(pos, dialog._view.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    # Qt Quick 会丢弃与上次点击同为零时间戳的合成滚轮事件。
+    wheel.setTimestamp(int(monotonic() * 1000))
+    QCoreApplication.sendEvent(dialog._view, wheel)
+    QTest.qWait(250)
+    assert wheel.isAccepted() and scroll.property("contentY") < start
+
+
 def check_surfaces(app):
     output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
     output.mkdir(parents=True, exist_ok=True)
@@ -43,7 +111,7 @@ def check_surfaces(app):
         required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
                     | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         assert flags & required == required and not flags & Qt.WindowTitleHint
-    area = dialog.screen().availableGeometry()
+    area = QApplication.primaryScreen().availableGeometry()
     assert area.contains(dialog.geometry()) and dialog.geometry().center() == area.center()
     assert dialog.width() == min(920, area.width() - 48) and dialog.height() == min(660, area.height() - 48)
     dialog.show()
@@ -60,6 +128,21 @@ def check_surfaces(app):
         scale = picture.width() / dialog.width()
         assert picture.pixelColor(round((corner.x() + 8) * scale), round((corner.y() + 24) * scale)) == QColor(
             T.GEMINI[mode]["popup"])
+        point = corner.toPoint() + QPoint(44, 56)
+        # 920 宽的测试窗口可能超出离屏设备范围，直接投递控件坐标，避免系统钳制鼠标。
+        move = QMouseEvent(QEvent.MouseMove, point, dialog._view.mapToGlobal(point),
+                           Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        QCoreApplication.sendEvent(dialog._view, move)
+        QTest.qWait(40)
+        assert dialog._theme.property("highlightedIndex") == 1
+        hover = dialog._view.grabFramebuffer()
+        assert hover.save(str(output / f"{mode}-hover.png"))
+        expected = T.GEMINI[mode]["selected" if mode == "dark" else "hover"]
+        assert hover.pixelColor(round((corner.x() + 8) * scale), round(point.y() * scale)) == QColor(expected)
+        QTest.keyClick(dialog._view, Qt.Key_Up)
+        assert dialog._theme.property("highlightedIndex") == 0
+        QTest.keyClick(dialog._view, Qt.Key_Down)
+        assert dialog._theme.property("highlightedIndex") == 1
         QTest.keyClick(dialog._view, Qt.Key_Escape)
         assert not dialog._theme.property("down") and dialog.isVisible()
         dialog.resize(920, 440)
@@ -71,11 +154,22 @@ def check_surfaces(app):
         image = dialog._view.grabFramebuffer()
         assert image.save(str(output / f"{mode}-fade.png"))
         scale = image.width() / dialog.width()
-        # 取卡片左内边距，避开文字与分隔线。上端覆盖、下端露出，中段必须有过渡。
-        colors = [image.pixelColor(round(246 * scale), round(y * scale)) for y in (32, 48, 68)]
+        # 页名在不同平台的字形高度不一致，改取开关右边的卡片内边距。
+        title = bounds(dialog, dialog._item("pageTitle"))
+        section = dialog._selection_auto.parentItem()
+        while section.objectName() != "selectionSection":
+            section = section.parentItem()
+        card = bounds(dialog, section)
+        right = max(title.right(), bounds(dialog, dialog._selection_auto).right(),
+                    bounds(dialog, dialog._selection_clipboard).right())
+        x = (right + card.right()) / 2
+        assert card.left() < right < x < card.right()
+        assert card.top() + T.GEMINI_METRICS["cardRadius"] < 32 < 68 < card.bottom()
+        colors = [image.pixelColor(round(x * scale), round(y * scale)) for y in (32, 48, 68)]
         assert colors[0] == QColor(T.GEMINI[mode]["canvas"]), colors
         assert colors[2] == QColor(T.GEMINI[mode]["card"]), colors
         assert min(colors[0].red(), colors[2].red()) < colors[1].red() < max(colors[0].red(), colors[2].red()), colors
+        check_fade_input(dialog)
         for button in (dialog._theme, dialog._uninstall, dialog._discard, dialog._release, dialog._item("save")):
             assert button.height() == 32
         assert dialog._uninstall.property("glyph") == dialog._discard.property("glyph") == "trash"
@@ -342,6 +436,7 @@ def main():
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_short_navigation()
         check_surfaces(app)
         check_keypad(config, write)
         check_recording_escape(app, config)

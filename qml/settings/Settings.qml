@@ -49,60 +49,82 @@ Rectangle {
         height: parent.height
         color: g.sidebar
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }
-        Column {
+        Flickable {
+            id: sidebar
+            objectName: "sidebar"
             x: g.medium
-            y: Math.min(g.header, Math.max(root.topInset, root.height - implicitHeight - g.header))
+            y: Math.min(g.header, Math.max(root.topInset, actions.y - navItems.height - g.large))
             width: parent.width - 2 * x
-            spacing: g.tiny
-            GeminiSearchInput {
-                id: search
-                objectName: "search"
-                x: g.tiny
-                width: parent.width - 2 * x
-                Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
-                Keys.onReturnPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
-                Keys.onEnterPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+            height: actions.y - g.small - y
+            clip: true
+            contentWidth: width
+            contentHeight: navItems.height
+            boundsBehavior: Flickable.StopAtBounds
+            onHeightChanged: if (navigation.count) reveal(search.activeFocus ? search : navigation.itemAt(root.page))
+            function reveal(item) {
+                contentY = Math.max(0, Math.min(contentHeight - height, item.y, Math.max(contentY, item.y + item.height - height)))
             }
-            Item { width: 1; height: g.tiny }
-            Repeater {
-                id: navigation
-                model: root.pages
-                delegate: Button {
-                    id: nav
-                    required property int index
-                    required property var modelData
-                    objectName: "nav" + index
-                    readonly property bool current: root.page === index
-                    readonly property bool chosen: current && !root.query
-                    focus: current
-                    activeFocusOnTab: activeFocus || (current && !root.query)
-                    hoverEnabled: true
-                    width: parent.width
-                    height: g.navHeight
-                    padding: 0
-                    Accessible.name: modelData[0]
-                    Accessible.selected: chosen
-                    background: Rectangle {
-                        radius: g.navRadius
-                        color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.clear
-                        Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
-                    }
-                    contentItem: Row {
-                        leftPadding: g.medium
-                        spacing: g.medium
-                        GeminiIcon {
-                            objectName: "icon" + nav.index
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: nav.modelData[1]
+            ScrollBar.vertical: ScrollBar {
+                width: g.tiny
+                background: null
+                contentItem: Rectangle { color: g.off; radius: width / 2 }
+            }
+            Column {
+                id: navItems
+                width: parent.width
+                spacing: g.tiny
+                GeminiSearchInput {
+                    id: search
+                    objectName: "search"
+                    onActiveFocusChanged: if (activeFocus) sidebar.contentY = 0
+                    x: g.tiny
+                    width: parent.width - 2 * x
+                    Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onReturnPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onEnterPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                }
+                Item { width: 1; height: g.tiny }
+                Repeater {
+                    id: navigation
+                    model: root.pages
+                    delegate: Button {
+                        id: nav
+                        required property int index
+                        required property var modelData
+                        objectName: "nav" + index
+                        readonly property bool current: root.page === index
+                        readonly property bool chosen: current && !root.query
+                        focus: current
+                        onActiveFocusChanged: if (activeFocus) sidebar.reveal(nav)
+                        activeFocusOnTab: activeFocus || (current && !root.query)
+                        hoverEnabled: true
+                        width: parent.width
+                        height: g.navHeight
+                        padding: 0
+                        Accessible.name: modelData[0]
+                        Accessible.selected: chosen
+                        background: Rectangle {
+                            radius: g.navRadius
+                            color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.clear
+                            Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
                         }
-                        GeminiText { text: nav.modelData[0]; height: parent.height }
+                        contentItem: Row {
+                            leftPadding: g.medium
+                            spacing: g.medium
+                            GeminiIcon {
+                                objectName: "icon" + nav.index
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: nav.modelData[1]
+                            }
+                            GeminiText { text: nav.modelData[0]; height: parent.height }
+                        }
+                        onClicked: root.navigate(index)
+                        Keys.onUpPressed: root.navigate(Math.max(0, index - 1))
+                        Keys.onDownPressed: root.navigate(Math.min(root.pages.length - 1, index + 1))
+                        Keys.onReturnPressed: root.save()
+                        Keys.onEnterPressed: root.save()
+                        GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
                     }
-                    onClicked: root.navigate(index)
-                    Keys.onUpPressed: root.navigate(Math.max(0, index - 1))
-                    Keys.onDownPressed: root.navigate(Math.min(root.pages.length - 1, index + 1))
-                    Keys.onReturnPressed: root.save()
-                    Keys.onEnterPressed: root.save()
-                    GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
                 }
             }
         }
@@ -404,6 +426,7 @@ Rectangle {
                     readonly property string unavailable: !root.tray ? root.trayHint
                         : !root.windows ? "仅 Windows 支持桌面划词翻译。" : ""
                     id: selectionSection
+                    objectName: "selectionSection"
                     GeminiRow {
                         title: "划词后显示翻译圆标"
                         keywords: "自动悬浮 双击 拖选"
@@ -519,8 +542,9 @@ Rectangle {
                 GradientStop { position: g.caption / g.header; color: g.canvas }
                 GradientStop { position: 1; color: Qt.alpha(g.canvas, 0) }
             }
-            MouseArea { anchors.fill: parent }
+            MouseArea { width: parent.width; height: g.caption }
             GeminiText {
+                objectName: "pageTitle"
                 x: g.margin
                 height: g.caption + g.medium
                 text: root.query ? "搜索结果" : root.pages[root.page][0]
@@ -538,6 +562,7 @@ Rectangle {
     }
     // 保留正文之后的键盘访问顺序，按钮在左栏底部，不占右栏滚动空间。
     Row {
+        id: actions
         x: Math.round((g.navWidth - width) / 2)
         anchors.bottom: parent.bottom
         anchors.bottomMargin: g.large

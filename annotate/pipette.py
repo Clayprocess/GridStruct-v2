@@ -75,14 +75,16 @@ class PipettePopup(QWidget):
         self.update()
 
         # 默认在鼠标右下，靠屏幕边缘时翻到另一侧，不盖住鼠标。
-        geo = (QGuiApplication.screenAt(cursor_global) or self.screen()).availableGeometry()
+        screen = QGuiApplication.screenAt(cursor_global) or QGuiApplication.screenAt(self.geometry().center())
+        geo = (screen or QGuiApplication.primaryScreen()).availableGeometry()
         x = cursor_global.x() + _OFFSET.x()
         if x + self.width() > geo.right():
             x = cursor_global.x() - _OFFSET.x() - self.width()
         y = cursor_global.y() + _OFFSET.y()
         if y + self.height() > geo.bottom():
             y = cursor_global.y() - _OFFSET.y() - self.height()
-        self.move(x, y)
+        self.move(max(geo.left(), min(x, geo.right() + 1 - self.width())),
+                  max(geo.top(), min(y, geo.bottom() + 1 - self.height())))
         if not self.isVisible():
             self.show()
         return QColor(self._color)

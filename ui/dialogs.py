@@ -5,6 +5,7 @@ import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
 from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QCursor, QGuiApplication
 from styles import tokens as T
 from .motion import animation
 
@@ -38,12 +39,15 @@ class MessageDialog(BaseDialog):
         super().__init__(parent)
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
-        self.setMinimumWidth(360)
+        center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
+        area = (QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()).availableGeometry()
+        available = area.width() - 2 * T.SPACE_4
+        self.setMinimumWidth(min(360, available))
         layout = QVBoxLayout(self)
         margin = T.GEMINI_METRICS["margin"]
         layout.setContentsMargins(margin, margin, margin, margin)
         layout.setSpacing(T.SPACE_4)
-        width = 480
+        width = min(480, available - 2 * margin)
         self.ensurePolished()
         metrics = self.fontMetrics()
         bounds = metrics.boundingRect(QRect(0, 0, width, 0), Qt.TextWordWrap, text)
@@ -60,9 +64,12 @@ class MessageDialog(BaseDialog):
             measure = details.document().clone()
             measure.setTextWidth(width - margins.left() - margins.right() - details.verticalScrollBar().sizeHint().width())
             limit = metrics.lineSpacing() * 10 + 2 * measure.documentMargin()
+            limit = min(limit, area.height() // 2)
             height = int(min(measure.size().height(), limit))
             details.setFixedSize(width, height + margins.top() + margins.bottom() + T.SPACE_1)
             layout.addWidget(details)
+            # Qt 自动定宽会限制到屏宽的 2/3，不能让详情框的滚动条落在客户区外。
+            self.setMinimumWidth(width + 2 * margin)
         else:
             message = QLabel(text)
             message.setTextFormat(Qt.PlainText)

@@ -45,7 +45,7 @@ ComboBox {
         }
         background: Rectangle {
             radius: g.navRadius
-            color: parent.highlighted ? g.hover : g.clear
+            color: parent.highlighted ? (g.mode === "dark" ? g.selected : g.hover) : g.clear
             Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
         }
     }

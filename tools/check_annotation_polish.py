@@ -5,16 +5,17 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QPoint, QPointF, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QWidget
 
 from annotate.canvas import AnnotationCanvas
 from annotate.pipette import PipettePopup
@@ -47,6 +48,10 @@ def check_popups(mode):
     for pos in (QPoint(), QPoint(2560, 1440), QPoint(100, 100)):
         assert popup.pick(pos, pos) == ink
         assert popup._crop.size() == QSize(15, 7)
+    with patch.object(QGuiApplication, "screenAt", return_value=None):
+        for cursor in (QPoint(900, 1100), QPoint(-900, -1100)):
+            assert popup.pick(QPoint(100, 100), cursor) == ink
+            assert QGuiApplication.primaryScreen().availableGeometry().contains(popup.geometry())
     sizes = []
     editor = SizeEditor(QSize(800, 600), sizes.append)
     editor.show()
@@ -66,6 +71,46 @@ def check_popups(mode):
     QTest.keyClick(editor._w, Qt.Key_Return)
     assert sizes == ["打开", QSize(1600, 1200)]
     popup.close()
+
+
+def check_narrow_popups(mode):
+    parent = QWidget()
+    text = "项目归档/" * 100
+    report = ("已导出 3 张表；还有 2 处待复核；1 页还在分析，未包含；2 张表还在分析，未包含；"
+              "1 页识别失败，未包含；第 3 页勾了接上一页但上一页没有可接的表，已单独导出")
+    for width in (533, 400):
+        area = QRect(0, 0, width, 400)
+        screen = SimpleNamespace(availableGeometry=lambda: area)
+        with patch.object(QGuiApplication, "screenAt", return_value=screen):
+            dialog = MessageDialog(parent, "警告", text, cancel_text="取消", confirm_text="卸载扩展包", destructive=True)
+        dialog.show()
+        QTest.qWait(30)
+        details = dialog.findChild(QPlainTextEdit)
+        assert dialog.width() <= width and dialog.height() <= area.height()
+        assert dialog.rect().contains(details.geometry()) and details.verticalScrollBar().isVisible()
+        assert details.verticalScrollBar().maximum() > 0 and details.horizontalScrollBar().maximum() == 0
+        details.selectAll()
+        details.copy()
+        assert QApplication.clipboard().text() == text
+        buttons = dialog.findChildren(QPushButton)
+        assert len(buttons) == 2
+        for button in buttons:
+            assert dialog.rect().contains(button.geometry()) and button.y() > details.geometry().bottom()
+        assert dialog.grab().save(str(OUTPUT / f"{mode}-details-{width}.png"))
+        dialog.reject()
+        clicked = []
+        with patch.object(QGuiApplication, "screenAt", return_value=screen):
+            toast = show_toast(report, ("复制路径", lambda: clicked.append(True)))
+        QTest.qWait(30)
+        label = toast.findChild(QLabel)
+        button = toast.findChild(QPushButton)
+        assert area.contains(toast.geometry()), toast.geometry()
+        assert label.wordWrap() and label.height() >= label.heightForWidth(label.width()) > label.fontMetrics().height()
+        assert not label.geometry().intersects(button.geometry())
+        assert area.contains(QRect(button.mapToGlobal(QPoint()), button.size()))
+        assert toast.grab().save(str(OUTPUT / f"{mode}-export-{width}.png"))
+        QTest.mouseClick(button, Qt.LeftButton)
+        assert clicked == [True] and not toast.isVisible()
 
 
 def check_cursors(canvas, mode):
@@ -145,6 +190,7 @@ def main():
         for mode in ("light", "dark"):
             apply_theme(app, mode)
             check_popups(mode)
+            check_narrow_popups(mode)
             check_cursors(canvas, mode)
         check_stroke(canvas)
         canvas.close()

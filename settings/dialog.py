@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 from subprocess import list2cmdline
 
-from PySide6.QtWidgets import QFileDialog, QApplication, QVBoxLayout
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
+from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QVBoxLayout
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
 from PySide6.QtGui import QCursor, QDesktopServices
 from PySide6.QtQuick import QQuickItem
 
@@ -121,14 +121,16 @@ class SettingsDialog(BaseDialog):
         super().__init__(parent)
         self._apply_hotkeys = apply_hotkeys
         self.setWindowTitle("设置")
-        screen = parent.screen() if parent else QApplication.screenAt(QCursor.pos()) or self.screen()
+        center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
+        screen = QApplication.screenAt(center) or QApplication.primaryScreen()
         area = screen.availableGeometry()
         margin = T.GEMINI_METRICS["margin"]
         width, height = min(920, area.width() - 2 * margin), min(660, area.height() - 2 * margin)
         self.setMinimumSize(min(640, width), min(440, height))
         self.resize(width, height)
         self.move(area.center() - self.rect().center())
-        self._modal_pending = False
+        self._modal_pending = None
+        self._focus_connection = None
         self._s = get_settings()
         self._original_theme = QApplication.instance().property("theme_preference") or self._s.value("theme", "system")
         self._original_language = self._s.value("language", "system")
@@ -154,6 +156,8 @@ class SettingsDialog(BaseDialog):
         self._root.moveWindow.connect(self._move_window)
         self._root.save.connect(self._save)
         self._root.cancel.connect(self.reject)
+        self._root.pageChanged.connect(self._interrupt_modal)
+        self._root.queryChanged.connect(self._interrupt_modal)
 
         self._theme = self._item("theme")
         self._theme.setCurrentIndex(self._theme.findData(self._s.value("theme", "system")))
@@ -219,23 +223,47 @@ class SettingsDialog(BaseDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._view.quickWindow().activeFocusItemChanged.connect(self._scroll_to_focus)
+        if self._focus_connection is None:
+            focus = self._view.quickWindow().activeFocusItemChanged
+            self._focus_connection = focus.connect(self._scroll_to_focus)
 
     def hideEvent(self, event):
-        self._view.quickWindow().activeFocusItemChanged.disconnect(self._scroll_to_focus)
+        # 最小化后直接关闭会收到两次隐藏事件，只断开实际持有的连接。
+        if self._focus_connection is not None:
+            self.disconnect(self._focus_connection)
+            self._focus_connection = None
+        self._interrupt_modal()
         super().hideEvent(event)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange and self.isMinimized():
+            self._interrupt_modal()
+        super().changeEvent(event)
+
+    @Slot()
+    def _interrupt_modal(self):
+        self._modal_pending = None
+        for child in self.findChildren(QDialog, options=Qt.FindDirectChildrenOnly):
+            if child.isVisible():
+                child.reject()
 
     def _defer_modal(self, action):
         # 嵌套事件循环可能销毁整棵 QML 树。先让 click() 退栈，窗口销毁时由 Qt 取消排程。
-        if self._modal_pending:
+        if self._modal_pending is not None:
             return
-        self._modal_pending = True
+        page = self._root.property("page")
+        request = object()
 
         def run():
-            if self.isVisible():
+            # 切页后马上返回或最小化后马上恢复，也不能执行上一次点击。
+            if self._modal_pending is not request:
+                return
+            if self.isVisible() and not self.isMinimized() and self._root.property("page") == page:
                 action()
-            self._modal_pending = False
+            if self._modal_pending is request:
+                self._modal_pending = None
 
+        self._modal_pending = request
         QTimer.singleShot(0, self, run)
 
     def _item(self, name):
