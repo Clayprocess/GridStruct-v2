@@ -335,3 +335,34 @@ def test_blank_selection_has_continuous_context(qapp, bottom):
     page = texture(1000)
     page[389:432] = page[0, 0]
     replay(qapp, page, [((173,), 173, 389, False)], top=124, bottom=bottom)
+
+
+@pytest.mark.parametrize("blank", [3, 11])
+def test_trailing_blank_cannot_shorten_single_side(qapp, blank):
+    page = texture(1000)
+    page[648 - blank:648] = page[864 - blank:864] = page[12, 0]
+    replay(qapp, page, [((216,), 216, 432, False)], top=216)
+
+
+@pytest.mark.parametrize("extra", [1, 8, 43])
+def test_history_crossing_is_measured_from_recovered_viewport(qapp, extra):
+    page = texture(1600)
+    replay(qapp, page, [((extra,), extra, 216 + extra, False), ((600,), extra, 216 + extra, True),
+                        ((0,), 0, 216 + extra, False), ((216,), 216, 432, False)])
+
+
+def test_two_gaps_do_not_trim_saved_tail(qapp):
+    replay(qapp, texture(1900), [((120, 240, 360), 360, 576, False), ((900,), 360, 576, True),
+                                 ((40,), 40, 576, False), ((180,), 180, 576, False),
+                                 ((80,), 80, 576, False), ((220, 420), 420, 636, False),
+                                 ((1030,), 420, 636, True), ((50,), 50, 636, False),
+                                 ((210, 410, 600), 600, 816, False)])
+
+
+def test_clipped_intermediate_is_not_delivered_before_the_bridge(qapp):
+    page = texture(1200)
+    page[492:631] = page[341:480]
+    replay(qapp, page, [((162,), 0, 216, True)], top=168, bottom=168)
+    replay(qapp, page, [((162, 324), 324, 540, False)], top=168, bottom=168)
+    replay(qapp, page, [((324,), 0, 216, True), ((162,), 162, 378, False),
+                        ((324,), 324, 540, False)], top=168, bottom=168)

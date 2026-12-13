@@ -10,6 +10,7 @@
 import logging
 import sys
 from time import monotonic
+from typing import NamedTuple
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QApplication,
     QBoxLayout, QSizePolicy, QStyle, QStyleOptionButton,
@@ -19,7 +20,7 @@ from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPoint, QPointF, QSize, Si
 from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
-from .longshot_matching import context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end
+from .longshot_matching import Motion, context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end
 
 _IS_WIN = sys.platform == "win32"
 MAX_STITCH_LENGTH = 29000
@@ -328,6 +329,14 @@ class ImageStitcher:
         self._viewport_end = 0
         self._header = self._footer = 0
 
+    def history_position(self, pm):
+        if self._horizontal:
+            pm = pm.transformed(QTransform().rotate(90))
+        end = _find_viewport_end(self._stitched, pm, header=self._header, footer=self._footer)
+        if end:
+            return end - pm.height(), self._header, self._footer
+        return None
+
     def relocate(self, pm: QPixmap) -> bool:
         """恢复定位只移动视口，绝不执行普通反向滚动的裁尾。"""
         return self.feed(pm, recover=True)
@@ -392,7 +401,7 @@ class ImageStitcher:
                         painter.drawPixmap(QPointF(0, (end - footer) / pm.devicePixelRatio()), strip)
             self._viewport_end = end
             self._last_input = QPixmap(pm)
-            self._preserve_tail |= recover
+            self._preserve_tail |= recover or end < self.height
             return True
         cut = header + overlap
         dpr = pm.devicePixelRatio() or 1.0
@@ -430,6 +439,14 @@ class ImageStitcher:
         return self._stitched.height() if self._stitched else 0
 
 
+class _Witness(NamedTuple):
+    """只保留一个不同位置。未证实的中间帧不能直接当成已知坐标。"""
+
+    sample: QPixmap
+    position: int | None
+    pending: Motion | None = None
+
+
 class LongShotFlow(QObject):
     """框选、人工/自动采集、暂停与结果交付由同一会话持有。"""
     controlsShown = Signal()
@@ -454,6 +471,7 @@ class LongShotFlow(QObject):
         self._last_frame = None
         self._bands = {}
         self._reference = None
+        self._witness = None
         self._running = False
         self._recovering = False
         self._started = False
@@ -578,6 +596,8 @@ class LongShotFlow(QObject):
             self._resume()
 
     def _seed(self, horizontal):
+        self._witness = None
+        self._candidate = self._attempted_frame = None
         self._horizontal = horizontal
         self._accum = 0
         self._reverse = False
@@ -700,13 +720,52 @@ class LongShotFlow(QObject):
                                    self._inner.x(), self._inner.width())
         return context_matches(previous, current, self._inner.y(), self._inner.height())
 
-    def _position(self, matches):
-        if len(matches) != 1:
-            return None
-        m = matches[0]
-        if m.delta > m.overlap or (m.delta == 0 and not self._recovering):
-            return None
-        return self._stitcher.viewport_start + m.delta, m.header, m.footer
+    def _remember_failure(self, matches):
+        m = matches[0] if len(matches) == 1 else None
+        start = self._stitcher.viewport_start
+        height = self._inner.width() if self._horizontal else self._inner.height()
+        if m and m.overlap < m.delta <= height:
+            self._witness = _Witness(self._candidate, None, m)
+        else:
+            self._witness = _Witness(self._candidate, start + m.delta if m else None)
+
+    def _positions(self, matches):
+        """先求可提交的绝对位置序列及可复用的远端坐标，定位过程不修改任何帧。"""
+        start = self._stitcher.viewport_start
+        height = self._inner.width() if self._horizontal else self._inner.height()
+        m = matches[0] if len(matches) == 1 else None
+        witness = self._witness
+        if witness and (self._recovering or witness.pending or not m or m.delta > m.overlap):
+            links = self._motions(witness.sample, self._candidate)
+            link = links[0] if len(links) == 1 else None
+            if link and link.delta == 0 and (self._recovering or witness.pending):
+                return (), None
+            if not matches and self._recovering and not links:
+                history = self._stitcher.history_position(self._selected(self._candidate))
+                return ((history,) if history else ()), None
+            if witness.position is not None and links:
+                via = {witness.position + edge.delta for edge in links}
+                common = [edge for edge in matches if start + edge.delta in via]
+                m = common[0] if len(common) == 1 else None
+                if m and link and link.delta == 0 and m.delta > 0:
+                    return ((start + m.delta, m.header, m.footer),), None
+            # 中间样本必须覆盖首尾两次都没见过的区段。不能把重复采样当作独立证据。
+            middle = witness.pending
+            if (middle and link and not self._recovering and 0 < link.delta <= height
+                    and middle.delta > link.overlap and link.delta > middle.overlap
+                    and not (middle.header or middle.footer or link.header or link.footer)
+                    and (not matches or (m and m.delta > m.overlap))):
+                mid = start + middle.delta
+                return ((mid, 0, 0), (mid + link.delta, 0, 0)), None
+            if m and m.delta > m.overlap:
+                # 退到两端之间时只交付当前选区。后续再次前进才能追加另一半。
+                if (self._recovering and middle and link and link.delta < 0
+                        and -link.delta > m.overlap and m.delta > link.overlap):
+                    return ((start + m.delta, m.header, m.footer),), start + m.delta - link.delta
+
+        if not m or m.delta > m.overlap or (m.delta == 0 and not self._recovering):
+            return (), None
+        return ((start + m.delta, m.header, m.footer),), None
 
     def _enter_recovery(self):
         self._recovering = True
@@ -753,6 +812,8 @@ class LongShotFlow(QObject):
         if not self._started:
             self._seed(self._bar.direction.isChecked())
         self._layout_changed = True
+        self._witness = self._reference = self._candidate = self._attempted_frame = None
+        self._bands.clear()
         self._pause("屏幕已变，请完成或重截")
         self._bar.lock_capture()
         for mask in self._masks:
@@ -791,8 +852,11 @@ class LongShotFlow(QObject):
         # 高精度滚轮的半格也可能已滚过大半个短框。
         if abs(self._accum) < 120 and self._reference is None:
             return
+        self._begin_sampling(self._accum > 0)
+
+    def _begin_sampling(self, reverse):
         self._bar.direction.setEnabled(False)
-        self._reverse = self._accum > 0
+        self._reverse = reverse
         self._accum = 0
         self._samples = 0
         self._matched = False
@@ -817,11 +881,23 @@ class LongShotFlow(QObject):
             return
         try:
             _check_scroll_target(self._scroll_target, self._mask_hwnd())
+            # 停采至下一轮之间页面可能还在滑动。先定位当前画面，不用下一格试探位置。
+            if self._reference is not None:
+                sample = self._grab()
+                if sample.size() != self._reference.size() or sample.devicePixelRatio() != self._reference.devicePixelRatio():
+                    self._screens_changed()
+                    return
+                if sample.toImage() != self._reference.toImage() and (
+                        self._selected(sample).toImage() != self._last_frame.toImage()
+                        or any(m.delta for m in self._motions(self._reference, sample))):
+                    self._begin_sampling(False)
+                    self._sample_frame(sample)
+                    return
             self._auto_pending = True
             tag = self._hook.expect_scroll(120 if self._horizontal else -120, self._horizontal)
             _send_scroll(self._horizontal, self._auto_multiplier, tag)
             self._ack_timer.start()
-        except OSError:
+        except (OSError, RuntimeError):
             logging.exception("自动滚动失败")
             self._pause("滚动失败，请改为手动滚动")
             return
@@ -846,7 +922,7 @@ class LongShotFlow(QObject):
         if self._running and self._auto_pending:
             self._pause("窗口未响应，请手动滚动")
 
-    def _sample_frame(self):
+    def _sample_frame(self, sample=None):
         if not self._running:
             return
         if self._scroll_target and _IS_WIN and QApplication.platformName() == "windows":
@@ -857,7 +933,8 @@ class LongShotFlow(QObject):
                 self._pause("窗口已变化，请返回原窗口")
                 return
         try:
-            sample = self._grab()
+            if sample is None:
+                sample = self._grab()
         except (OSError, RuntimeError):
             logging.exception("长截图截取失败")
             self._pause("截取失败，可重试或完成")
@@ -907,11 +984,9 @@ class LongShotFlow(QObject):
             self._saw_change = False
         # 短框自动滚动也要保留动画中的精确中间帧，等静止后才发下一格滚轮。
         if changed and not attempted:
-            if not automatic or stable:
+            if not automatic or stable or self._reference is not None:
                 self._attempted_frame = sample
                 self._matched = self._append_frame(frame)
-            elif self._reference is not None:
-                self._matched = self._append_frame(frame, require_context=True)
             if not self._running:
                 return
         # 16ms 的两次读屏可能刚好落在同一显示帧，仍需约 50ms 静止才能结束采样。
@@ -928,27 +1003,43 @@ class LongShotFlow(QObject):
                 self._bar.direction.setEnabled(not self._has_increment)
                 self._bar.set_status("页面未滚动，可能已到末尾")
 
-    def _append_frame(self, frame, *, require_context=False):
+    def _append_frame(self, frame):
         before = self._stitcher.height
         reverse = self._reverse and not self._recovering
-        position = None
-        if self._reference is not None:
-            matches = self._motions(self._reference, self._candidate)
-            position = self._position(matches)
-            if position is None:
+        if self._reference is None:
+            if not self._stitcher.feed(frame, reverse=reverse, recover=self._recovering):
+                self._bar.set_status("正在对齐拼接位置…")
                 return False
-        elif require_context:
-            return False
-        if not self._stitcher.feed(frame, reverse=reverse, position=position, recover=self._recovering):
-            self._bar.set_status("正在对齐拼接位置…")
-            return False
-        if self._reference is not None:
-            self._reference = self._candidate
-        self._last_frame = frame
+            self._last_frame = frame
+        else:
+            matches = self._motions(self._reference, self._candidate)
+            positions, far = self._positions(matches)
+            if not positions:
+                if not self._recovering:
+                    self._remember_failure(matches)
+                return False
+            for position in positions:
+                current = position == positions[-1]
+                sample = self._candidate if current else self._witness.sample
+                selected = frame if current else self._selected(sample)
+                previous = self._stitcher.viewport_start
+                if not self._stitcher.feed(selected, reverse=reverse, position=position, recover=self._recovering):
+                    if not self._recovering:
+                        self._remember_failure(matches)
+                    return False
+                # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
+                if far is not None:
+                    self._witness = _Witness(self._witness.sample, far)
+                elif self._stitcher.height != before or not self._recovering:
+                    self._witness = _Witness(self._reference, previous)
+                self._reference = sample
+                self._last_frame = selected
+                if self._stitcher.height >= MAX_STITCH_LENGTH:
+                    break
         self._has_increment = True
         self._bands.clear()
         result = self._stitcher.result
-        self._bar.set_preview(result, frame, self._horizontal, self._stitcher.viewport_start)
+        self._bar.set_preview(result, self._last_frame, self._horizontal, self._stitcher.viewport_start)
         if self._bar.mode.isChecked():
             self._bar.set_status("正在自动滚动")
         elif self._stitcher.height == before:
@@ -1000,7 +1091,7 @@ class LongShotFlow(QObject):
         self._auto_timer.stop()
         self._last_frame = None
         self._bands = {}
-        self._reference = None
+        self._witness = self._reference = None
         self._candidate = None
         self._attempted_frame = None
         self._shot = None

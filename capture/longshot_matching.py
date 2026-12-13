@@ -145,14 +145,18 @@ def context_matches(previous, new, start, rows):
         return result
 
     matches = candidates(first, last)
-    if (not matches or all(abs(m.delta) > m.overlap for m in matches)) and (first or last < len(a)):
+    if first or last < len(a):
         # 白底行恰好没有变化时，完整正文仍可核对，不能误删尾部。
-        lo = 0 if first and np.all(a[:first] == a[0]) else first
-        hi = len(a) if last < len(a) and np.all(a[last:] == a[-1]) else last
-        if (lo, hi) != (first, last):
-            full = candidates(lo, hi)
-            if any(abs(m.delta) <= rows for m in full):
-                matches = full
+        # 仅延展已提名的位移，逐侧验证，避免把另一侧的真固定栏也当成白底。
+        for i, m in enumerate(matches):
+            d = abs(m.delta)
+            lo, hi = first, last
+            x, y = (a, b) if m.delta > 0 else (b, a)
+            if first and np.all(x[:first] == x[0]) and np.array_equal(x[d:first + d], y[:first]):
+                lo = 0
+            if last < len(a) and np.all(y[last:] == y[-1]) and np.array_equal(x[last:], y[last - d:len(a) - d]):
+                hi = len(a)
+            matches[i] = Motion(m.delta, lo + max(0, -m.delta), hi - max(0, m.delta))
     if same:
         # 仅框外独立变化不能拖动选区。重复正文必须在两侧都有连续的随动细节。
         matches = [m for m in matches
