@@ -485,6 +485,80 @@ def check_dropdowns(app, mode):
     close(app, dialog)
 
 
+def check_folded_edits(app):
+    dialog = ready_dialog(app)
+    space, table, review = dialog.space, dialog._table, dialog._review
+
+    def state():
+        return (table.model().index(0, 0).data(), review.document.cell(0, 0).text,
+                review.document.pending_count, len(review._undo), len(review._redo))
+
+    def key(code, modifiers=Qt.ControlModifier):
+        QTest.keyClick(app.focusWidget(), code, modifiers)
+
+    def toggle():
+        button = space.toggles["result"]
+        check_hit(space, button)
+        QTest.mouseClick(button, Qt.LeftButton)
+
+    def settled():
+        wait(app, lambda: not space.fold_motion.state().value, "结果卡未完成收展")
+
+    def blocked():
+        before = state()
+        for code in (Qt.Key_Return, Qt.Key_Z, Qt.Key_Y, Qt.Key_F8):
+            key(code, Qt.NoModifier if code == Qt.Key_F8 else Qt.ControlModifier)
+            assert state() == before, (code, state(), before)
+        key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        assert state() == before and not table.hasFocus()
+
+    try:
+        table.setCurrentCell(0, 1)
+        table.setFocus()
+        assert state() == ("Page1", "Page1", 1, 0, 0)
+        toggle()
+        blocked()
+        settled()
+        blocked()
+        toggle()
+        if space.fold_motion.state().value:
+            blocked()
+        settled()
+        table.setFocus()
+        key(Qt.Key_Return)
+        assert state()[2:] == (0, 1, 0)
+        key(Qt.Key_Z)
+        assert state()[2:] == (1, 0, 1)
+        toggle()
+        settled()
+        blocked()
+        toggle()
+        settled()
+        table.setCurrentCell(0, 0)
+        table.editItem(table.currentItem())
+        editor = app.focusWidget()
+        editor.selectAll()
+        QTest.keyClicks(editor, "Correct 8675")
+        toggle()
+        settled()
+        assert state() == ("Correct 8675", "Correct 8675", 1, 1, 0)
+        blocked()
+        # 原图上明确点击撤销/重做仍应生效。
+        for button, value in ((dialog._undo_button, "Page1"), (dialog._redo_button, "Correct 8675")):
+            check_hit(space, button)
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert state()[:2] == (value, value)
+        toggle()
+        settled()
+        table.setFocus()
+        key(Qt.Key_Z)
+        assert state() == ("Page1", "Page1", 1, 0, 1)
+        key(Qt.Key_Y)
+        assert state() == ("Correct 8675", "Correct 8675", 1, 1, 0)
+    finally:
+        close(app, dialog)
+
+
 def check_folding(app):
     dialog = ready_dialog(app)
     space = dialog.space
@@ -893,6 +967,7 @@ if __name__ == "__main__":
             check_long(app)
             check_camera(app)
             check_extension(app)
+            check_folded_edits(app)
             check_folding(app)
             check_zoom(app)
             check_reference_text(app)

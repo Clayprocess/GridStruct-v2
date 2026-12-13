@@ -332,11 +332,17 @@ class SpatialCanvas(QWidget):
             self.fold_motion.setEndValue(0. if closing else 1.)
         self.fold_motion.start()
 
+    @property
+    def result_interactive(self):
+        return "result" not in self.folded and not (
+            self.fold_motion.state() == QAbstractAnimation.Running and self._fold_key == "result")
+
     def _release_hidden_focus(self, widget):
         # 裁剪不会像 hide 一样交出焦点，不能让键盘继续修改看不见的单元格。
         if widget and self.host._stack.isAncestorOf(widget):
             center = widget.mapTo(self, widget.rect().center())
-            if any(rect.contains(center) for key, rect in self._slots.items() if key not in self.cards):
+            if any(rect.contains(center) for key, rect in self._slots.items()
+                   if key not in self.cards or key == "result" and not self.result_interactive):
                 self.setFocus(Qt.OtherFocusReason)
 
     def _clip_cards(self, fraction):
@@ -1029,6 +1035,9 @@ class SpatialCanvas(QWidget):
     def _mouse(self, obj, event):
         point = self.mapFromGlobal(event.globalPosition().toPoint())
         kind = event.type()
+        if (kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and not self.result_interactive
+                and self.host._stack.isAncestorOf(obj) and self._slots["result"].contains(point)):
+            return True
         if kind == QEvent.MouseButtonPress:
             self.follow.stop()
         if self._press:
@@ -1138,7 +1147,7 @@ class SpatialCanvas(QWidget):
             return False
         if not isinstance(obj, QWidget) or obj.window() is not self.host:
             return False
-        if kind == QEvent.FocusIn and (self.folded or self.hidden) and self._keys:
+        if kind == QEvent.FocusIn and (self.folded or self.hidden or not self.result_interactive) and self._keys:
             self._release_hidden_focus(obj)
             return False
         if kind in (QEvent.WindowDeactivate, QEvent.UngrabMouse):

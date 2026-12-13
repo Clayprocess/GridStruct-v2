@@ -307,10 +307,12 @@ class TableDialog(BaseDialog):
             PillLabel(button)
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
-                               ("Ctrl+Shift+Z", self._redo), ("Ctrl+S", self._export.click),
-                               ("Ctrl+Shift+T", self._translate.click),
-                               (QKeySequence("Ctrl+Shift+C"), self._copy), (QKeySequence("Ctrl+Return"), self._confirm)):
-            QShortcut(sequence, self._table_pane, slot)
+                               ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm)):
+            # 窗口快捷键不随卡片裁剪失效。原图工具条上的主动点击仍能撤销画线。
+            QShortcut(sequence, self._table_pane, lambda action=slot: self.space.result_interactive and action())
+        QShortcut("Ctrl+S", self._table_pane, self._export.click)
+        QShortcut("Ctrl+Shift+T", self._table_pane, self._translate.click)
+        QShortcut("Ctrl+Shift+C", self._table_pane, self._copy)
         self._cancel_amount_shortcut = QShortcut(QKeySequence("Escape"), self._table_pane, self._cancel_amounts)
         self._cancel_amount_shortcut.setEnabled(False)
         self._next_shortcut = QShortcut(QKeySequence("F8"), self._table_pane, self._next_pending)
@@ -1239,7 +1241,7 @@ class TableDialog(BaseDialog):
         self._canvas.set_grid(grid)
 
     def _next_pending(self):
-        if self._amount_preview or self._review is None:
+        if self._amount_preview or self._review is None or not self.space.result_interactive:
             return
         self._commit_editor()
         cells = self._review.pending_cells()
