@@ -254,23 +254,19 @@ class PencilMarkItem(_MarkItemBase):
     def __init__(self, style: MarkStyle):
         super().__init__(style)
         self._path = QPainterPath()
-        self.point_count = 0
 
     def move_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.moveTo(point)
-        self.point_count = 1
 
     def line_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.lineTo(point)
-        self.point_count += 1
 
     def set_straight(self, start: QPointF, end: QPointF):
         self.prepareGeometryChange()
         self._path = QPainterPath(start)
         self._path.lineTo(end)
-        self.point_count = 2
 
     def boundingRect(self):
         p = self._pad()
@@ -292,7 +288,6 @@ class HighlightMarkItem(_MarkItemBase):
     def __init__(self, style: MarkStyle):
         super().__init__(style)
         self._path = QPainterPath()
-        self.point_count = 0
         self._highlight_width = max(14, self._width * 4)
         self._opacity = style.opacity
 
@@ -304,12 +299,10 @@ class HighlightMarkItem(_MarkItemBase):
     def move_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.moveTo(point)
-        self.point_count = 1
 
     def line_to(self, point: QPointF):
         self.prepareGeometryChange()
         self._path.lineTo(point)
-        self.point_count += 1
 
     def boundingRect(self):
         p = self._highlight_width + 2

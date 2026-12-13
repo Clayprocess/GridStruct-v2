@@ -191,6 +191,63 @@ def check_endpoints(app, ratio, mode, raw):
     flush(app)
 
 
+def check_held_strokes(app, ratio, mode, raw, effect):
+    # 先造有重做分支的历史，新手势尚未释放就执行命令，最后一次释放故意落在别处。
+    for tool, action in product(("pencil", "highlight", "brush", "rect", "mosaic", "eraser", "polyline"),
+                                ("undo", "redo", "cancel")):
+        flow = start_flow(app, raw, ratio, mode)
+        canvas = flow._ann._canvas
+        view, stack = canvas.viewport(), canvas._undo
+        drag(view, QPoint(32, 54), QPoint(286, 190))
+        mask, = canvas._selected_marks()
+        stack.setClean()
+        drag(view, QPoint(320, 64), QPoint(380, 120))
+        canvas.undo()
+        pending = stack.command(1)
+        if tool == "brush":
+            canvas.update_style("mosaic_shape", "brush")
+        elif tool != "mosaic":
+            flow._ann.select_tool(tool)
+        start = QPoint(50, 230)
+        end = {"rect": start + QPoint(2, 1), "mosaic": QPoint(50, 312),
+               "highlight": start}.get(tool, QPoint(180, 240))
+        valid = tool in ("pencil", "brush")
+        mouse(view, QEvent.MouseButtonPress, start, Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, end, Qt.LeftButton)
+        if tool == "polyline":
+            mouse(view, QEvent.MouseButtonRelease, end, Qt.NoButton)
+        if action == "cancel":
+            with patch("annotate.window._confirm_exit", return_value=False) as confirm:
+                if not valid:
+                    # 让上笔也未保存，取消退出后还能检查无效落笔没有覆盖重做。
+                    stack.resetClean()
+                QTest.keyClick(canvas, Qt.Key_Escape)
+                confirm.assert_called_once()
+        elif action == "redo" and mode == "pixel":
+            QTest.keyClick(canvas, Qt.Key_Y, Qt.ControlModifier)
+        else:
+            mods = Qt.ControlModifier | Qt.ShiftModifier if action == "redo" else Qt.ControlModifier
+            QTest.keyClick(canvas, Qt.Key_Z, mods)
+        count = 2 if valid and action != "undo" else 1
+        for released in (False, True):
+            if released:
+                mouse(view, QEvent.MouseButtonRelease, QPoint(250, 270), Qt.NoButton)
+            assert mask.scene() is canvas.scene() and not canvas._drawing, (tool, action)
+            assert (stack.index(), stack.count()) == (count, 2), (tool, action)
+            assert len([i for i in canvas.scene().items() if hasattr(i, "style_keys")]) == count
+            if not valid:
+                assert stack.command(1) is pending and stack.canRedo()
+        if count == 2:
+            canvas.undo()
+        if valid or action != "cancel":
+            assert stack.isClean()
+        canvas.redo()
+        assert stack.index() == 2 and mask.scene() is canvas.scene()
+        x1, y1, x2, y2 = (int(n * ratio + 0.5) for n in (32, 54, 286, 190))
+        check_outputs(app, flow, effect, np.s_[y1:y2, x1:x2])
+    print("PASS held gestures, invalid strokes, undo, redo and cancel", ratio, mode)
+
+
 def main():
     app = QApplication([])
     assert app.platformName() == "offscreen"
@@ -203,6 +260,7 @@ def main():
                 raw = np.random.default_rng(103).integers(0, 256, shape, np.uint8)
                 raw[:, :, 3] = 255
                 effect = filtered(raw, mode)
+                check_held_strokes(app, ratio, mode, raw, effect)
                 check_endpoints(app, ratio, mode, raw)
                 check_nearby_handles(app, ratio, mode, raw, effect)
                 check_expand(app, ratio, mode, raw, effect)

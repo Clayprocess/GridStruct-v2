@@ -223,7 +223,8 @@ class PencilTool(MarkTool):
             self._item.line_to(pos)
 
     def on_release(self, pos, undo):
-        if self._item.point_count < 2:
+        # 原地移动事件不会给 Qt 路径增加线段。
+        if self._item._path.isEmpty():
             self._scene.removeItem(self._item)
         else:
             undo.push(AddMarkCommand(self._scene, self._item, select=False))

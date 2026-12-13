@@ -126,7 +126,7 @@ class AnnotationCanvas(QGraphicsView):
         self._move_start = None
         self._selection_style = None
         self._fresh_mark = None
-        self._drawing = False
+        self._stroke_pos = None
         self._brush_pos = None
         self._comment_edit = None
         self._curve_drag = None
@@ -158,7 +158,6 @@ class AnnotationCanvas(QGraphicsView):
         """返回 False 表示该工具未实现（调用方打日志）。"""
         if tool_id not in self.styles:
             return False
-        self._end_stroke()
         self._clear_brush_preview()
         self._finish_tool()
         self._style = self.styles[tool_id]
@@ -180,7 +179,6 @@ class AnnotationCanvas(QGraphicsView):
         return True
 
     def clear_tool(self):
-        self._end_stroke()
         self._finish_tool()
         self._clear_brush_preview()
         self._tool = None
@@ -322,7 +320,7 @@ class AnnotationCanvas(QGraphicsView):
             return True
         if self._drawing:
             # 按住鼠标时按 Esc/Enter：正在画的这一笔先提交，退出确认才知道有未保存的标注。
-            self._end_stroke()
+            self._finish_tool()
             return True
         if self._comment_edit is not None:
             self._finish_comment()
@@ -335,12 +333,16 @@ class AnnotationCanvas(QGraphicsView):
     # ---------- undo ----------
 
     def undo(self):
-        self._finish_tool()
-        self._undo.undo()
+        index = self._undo.index()
+        held = self._finish_tool()
+        # 未松手时只撤当前手势，无效落笔不能把上一块打码撤走。
+        if not held or self._undo.index() > index:
+            self._undo.undo()
 
     def redo(self):
-        self._finish_tool()
-        self._undo.redo()
+        held = self._finish_tool()
+        if not held:
+            self._undo.redo()
 
     def _restore_mark(self, item, *, select=None):
         # Qt 离场后仍保留选中位。连续工具只保留一直在场的主动选择，入场后再清会误发选中信号。
@@ -374,20 +376,26 @@ class AnnotationCanvas(QGraphicsView):
             item.setSelected(True)
         return pm
 
+    @property
+    def _drawing(self):
+        return self._stroke_pos is not None
+
     def _end_stroke(self):
-        """按住鼠标时切工具（Shift+数字）或清工具：这一笔按松开提交。
-        否则旧笔留在画面里却不进撤销栈，新工具还会收到没按下过的拖动。"""
-        if not self._drawing:
-            return
-        self._drawing = False
-        position = self.mapToScene(self.viewport().mapFromGlobal(QCursor.pos()))
+        # 按键或菜单中断时以画布最后收到的坐标收笔，系统光标可能已经移到别处。
+        position, self._stroke_pos = self._stroke_pos, None
         self._tool.on_release(position, self._undo)
 
     def _finish_tool(self):
-        self._finish_drag()
+        held = self._drawing
+        if held:
+            self._end_stroke()
+        dragged = self._finish_drag()
         self._finish_comment()
         if self._tool is not None:
+            # 折线在两次点击之间仍有未提交的图元。
+            held = held or self._tool._item is not None
             self._tool.finish(self._undo)
+        return held or dragged
 
     def _finish_comment(self):
         if self._comment_edit is None:
@@ -548,10 +556,9 @@ class AnnotationCanvas(QGraphicsView):
         if e.button() == Qt.LeftButton and self._tool is not None:
             if not self._scene.sceneRect().contains(self.mapToScene(e.pos())):
                 return
-            self._drawing = True
+            self._stroke_pos = self.mapToScene(e.pos())
             self._scene.clearSelection()
-            self._tool.on_press(self._scene, self.mapToScene(e.pos()),
-                                self._undo)
+            self._tool.on_press(self._scene, self._stroke_pos, self._undo)
         elif e.button() == Qt.RightButton and self._tool is not None and self._tool.preview_on_hover:
             self._tool.on_right_press(self.mapToScene(e.pos()), self._undo)
         elif e.button() == Qt.RightButton:
@@ -578,13 +585,13 @@ class AnnotationCanvas(QGraphicsView):
         if (e.button() == Qt.LeftButton and isinstance(item, QGraphicsTextItem)
                 and isinstance(item.parentItem(), ArrowMarkItem)):
             self._moving = None
-            self._drawing = False
+            self._stroke_pos = None
             self._edit_comment(item.parentItem())
             e.accept()
             return
         if isinstance(item, ArrowMarkItem) and e.button() == Qt.LeftButton:
             self._moving = None
-            self._drawing = False
+            self._stroke_pos = None
             self._finish_tool()
             before = item.comment_item.toPlainText()
             if before:
@@ -596,7 +603,7 @@ class AnnotationCanvas(QGraphicsView):
         if isinstance(item, TextMarkItem) and e.button() == Qt.LeftButton:
             self._moving = None
             self._move_start = None
-            self._drawing = False
+            self._stroke_pos = None
             self.set_tool_by_id("text")
             self._tool.edit(item, self._scene, self._undo)
             item.setSelected(True)
@@ -631,7 +638,10 @@ class AnnotationCanvas(QGraphicsView):
             self.viewport().update()
             return
         if self._tool is not None and (self._drawing or self._tool.preview_on_hover):
-            self._tool.on_move(self.mapToScene(e.pos()))
+            position = self.mapToScene(e.pos())
+            if self._drawing:
+                self._stroke_pos = position
+            self._tool.on_move(position)
         else:
             self._hover_cursor(e.pos(), e.modifiers())
             super().mouseMoveEvent(e)
@@ -646,8 +656,8 @@ class AnnotationCanvas(QGraphicsView):
             self._hover_cursor(e.pos(), e.modifiers())
             return
         if self._tool is not None and e.button() == Qt.LeftButton and self._drawing:
-            self._tool.on_release(self.mapToScene(e.pos()), self._undo)
-            self._drawing = False
+            self._stroke_pos = self.mapToScene(e.pos())
+            self._end_stroke()
         else:
             super().mouseReleaseEvent(e)
 
