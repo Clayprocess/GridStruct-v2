@@ -11,6 +11,10 @@ from PySide6.QtWidgets import QWidget
 from . import uia
 
 
+def spans_lines(points):
+    return abs(points[1][1] - points[0][1]) >= 16
+
+
 class Gesture:
     def __init__(self, double_ms):
         self.double_ms = double_ms
@@ -28,12 +32,13 @@ class Gesture:
         self.reset()
         if not down or not hwnd or hwnd != down[0]:
             return False
-        _, (x, y), start = down
-        if (point[0] - x) ** 2 + (point[1] - y) ** 2 >= 8 ** 2:
+        _, origin, start = down
+        if uia.is_drag(origin, point):
             return True
         if time - start > self.double_ms:
             return False
         self.click = down
+        x, y = origin
         return bool(last and last[0] == hwnd and 0 <= start - last[2] <= self.double_ms
                     and max(abs(x - last[1][0]), abs(y - last[1][1])) <= 4)
 
@@ -80,7 +85,7 @@ class Monitor(QWidget):
         super().__init__()
         self.controller = controller
         self.gesture = Gesture(500)
-        self.delay = QTimer(self, singleShot=True, interval=100)
+        self.delay = QTimer(self, singleShot=True)
         self.delay.timeout.connect(self._probe)
 
     def start(self):
@@ -109,7 +114,9 @@ class Monitor(QWidget):
                 if data.header.kind == 1 and not data.flags & 0x10000:  # 跳过抬键 RI_KEY_BREAK
                     self.input("key", None, 0)
                 elif data.header.kind == 0 and data.buttons:
-                    event = {1: "down", 2: "up"}.get(data.buttons, "other")
+                    # 同一份 RAWMOUSE 可同时上报滚轮与左键释放。
+                    buttons = data.buttons & ~0xC00
+                    event = {0: "wheel", 1: "down", 2: "up"}.get(buttons, "other")
                     # Qt 转发的 MSG 不一定保留 pt 和 time，按原消息取有符号的跨屏坐标。
                     pos = _user.GetMessagePos()
                     point = C.c_short(pos).value, C.c_short(pos >> 16).value
@@ -117,6 +124,9 @@ class Monitor(QWidget):
         return False, 0
 
     def input(self, event, point, time):
+        if event == "wheel" and self.gesture.down:
+            # 按住左键滚屏扩展选区，仍需等同一窗口内的松手。
+            return
         badge = self.controller.badge
         if event in ("down", "up") and badge and badge.isVisible() and self.controller.over_badge(point):
             self.reset()
@@ -134,8 +144,9 @@ class Monitor(QWidget):
             down = self.gesture.down
             if self.gesture.release(window, point, time):
                 # 等前台完成选区更新，三击时合并前一次双击。
-                self.pending = window[0], (down[1], point)
-                self.delay.start()
+                points = down[1], point
+                self.pending = window[0], points
+                self.delay.start(180 if spans_lines(points) else 100)
 
     def _probe(self):
         self.controller.probe(*self.pending)

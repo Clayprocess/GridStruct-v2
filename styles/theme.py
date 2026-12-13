@@ -2,7 +2,9 @@
 # 用法：apply_theme(app, "light" | "dark" | "system")
 # 业务代码不许手写 setStyleSheet，一律走这里。
 
+import ctypes
 import hashlib
+import sys
 import tempfile
 from pathlib import Path
 
@@ -852,14 +854,20 @@ def _system_scheme_changed(_scheme):
 
 def apply_theme(app: QApplication, mode: str = "system") -> str:
     """应用主题，返回实际生效的 'light' | 'dark'。"""
-    preference = mode
+    if mode != "system" and mode not in T.THEMES:
+        raise ValueError(f"unknown theme mode: {mode}")
+    previous = app.property("theme_preference")
+    if previous is None:
+        app.styleHints().colorSchemeChanged.connect(_system_scheme_changed)
+    app.setProperty("theme_preference", mode)
+    expanded = (sys.platform == "win32" and app.platformName() == "windows"
+                and sys.getwindowsversion().build >= 22000 and hasattr(Qt, "ExpandedClientAreaHint"))
+    if expanded and previous != mode:
+        # Qt 可能同步发出换色信号。先写偏好，回到跟随系统时先清除强制配色再读系统色。
+        schemes = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}
+        app.styleHints().setColorScheme(schemes.get(mode, Qt.ColorScheme.Unknown))
     if mode == "system":
         mode = "dark" if _system_is_dark() else "light"
-    if mode not in T.THEMES:
-        raise ValueError(f"unknown theme mode: {mode}")
-    if app.property("theme_preference") is None:
-        app.styleHints().colorSchemeChanged.connect(_system_scheme_changed)
-    app.setProperty("theme_preference", preference)
     if app.property("theme_mode") == mode:
         return mode
     t = T.THEMES[mode]
@@ -869,4 +877,10 @@ def apply_theme(app: QApplication, mode: str = "system") -> str:
     app.setPalette(palette)
     app.setStyleSheet(build_qss(t))
     app.setProperty("theme_mode", mode)
+    if expanded:
+        # Qt 的扩展标题栏三键在原生子窗口中，单独更新 DWM 属性不会刷新它。
+        for window in app.topLevelWidgets():
+            if window.isVisible() and window.windowFlags() & Qt.ExpandedClientAreaHint:
+                hwnd = ctypes.c_void_p(int(window.winId()))
+                ctypes.windll.user32.RedrawWindow(hwnd, None, None, 0x81)  # RDW_INVALIDATE | RDW_ALLCHILDREN
     return mode

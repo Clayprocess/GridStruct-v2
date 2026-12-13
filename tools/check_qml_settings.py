@@ -1,6 +1,8 @@
 """离屏操作真实设置页，覆盖搜索中断、快捷键录入、主题回滚与销毁。"""
 
 from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import sys
@@ -16,7 +18,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSet
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 import translation as tr
 from settings import SettingsDialog
@@ -33,6 +35,90 @@ def click(dialog, item):
 
 def bounds(dialog, item):
     return item.mapRectToItem(dialog._root, item.boundingRect())
+
+
+def check_navigation_hover(app):
+    def pixel(frame, position):
+        return frame.pixelColor(position * frame.devicePixelRatio()).getRgb()[:3]
+
+    with patch("ui.motion.motion_enabled", return_value=True):
+        apply_theme(app, "light")
+        dialog = SettingsDialog()
+        dialog._theme.setCurrentIndex(dialog._theme.findData("light"))
+        dialog.show()
+        view = dialog._view
+        QTest.qWait(T.MOTION_BASE + 50)
+        items = dialog._item("search").parentItem().childItems()
+        current, nav = [item for item in items if item.objectName() in ("nav0", "nav1")]
+        area = bounds(dialog, dialog._item("sidebar"))
+        rect = bounds(dialog, nav)
+        point = rect.center().toPoint()
+        away = bounds(dialog, current).center().toPoint()
+        assert current.property("chosen") and not nav.property("chosen")
+        assert area.contains(rect) and area.contains(away)
+        # 紧凑布局的文字可能延伸到按钮右端，取左边缘与图标间的留白。
+        icon, label = nav.property("contentItem").childItems()
+        sample = QPoint(round((rect.left() + bounds(dialog, icon).left()) / 2), point.y())
+        outside = QPoint(round(area.left() / 2), point.y())
+        selected = QPoint(sample.x(), away.y())
+        cancel = dialog._item("cancel")
+        pills = []
+        for control in (cancel, dialog._theme):
+            box = bounds(dialog, control)
+            pills.append((control, QPoint(round(box.left() + T.GEMINI_METRICS["small"]), round(box.center().y()))))
+
+        def hover_cycle(control, pos, mode, idle, hover):
+            center = bounds(dialog, control).center().toPoint()
+            assert not control.property("hovered") and pixel(view.grabFramebuffer(), pos) == idle
+            # 透明黑与悬停色插值时首尾帧正常，中间帧却比选中项更暗。
+            for target in (center, away):
+                move = QMouseEvent(QEvent.MouseMove, target, view.mapToGlobal(target),
+                                   Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+                QCoreApplication.sendEvent(view, move)
+                assert control.property("hovered") == (target == center)
+                transition = False
+                for _ in range(0, T.MOTION_BASE + 32, 16):
+                    QTest.qWait(16)
+                    frame = view.grabFramebuffer()
+                    rgb = pixel(frame, pos)
+                    assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, hover, rgb)), (
+                        mode, idle, rgb, hover)
+                    transition |= rgb not in (idle, hover)
+                assert transition, (mode, target, "未采到悬停过渡帧")
+                assert rgb == (hover if target == center else idle), (mode, target, rgb)
+
+        for mode, arrow, new in (("light", Qt.Key_Down, "dark"), ("dark", Qt.Key_Up, "light")):
+            palette = T.GEMINI[mode]
+            idle, hover = (QColor(palette[key]).getRgb()[:3] for key in ("sidebar", "hover"))
+            hover_cycle(nav, sample, mode, idle, hover)
+            click(dialog, dialog._theme)
+            assert dialog._theme.property("down")
+            QTest.keyClick(view, arrow)
+            QTest.keyClick(view, Qt.Key_Return)
+            assert app.property("theme_mode") == new and not dialog._theme.property("down")
+            # 切主题时文字和侧栏立即换色，空闲项不能带着旧底色慢慢追上。
+            palette = T.GEMINI[new]
+            idle, active = (QColor(palette[k]).getRgb()[:3] for k in ("pill", "selected"))
+            for _ in range(0, T.MOTION_BASE + 32, 16):
+                frame = view.grabFramebuffer()
+                assert not nav.property("hovered") and not nav.property("chosen")
+                item, side = pixel(frame, sample), pixel(frame, outside)
+                assert item == side == QColor(palette["sidebar"]).getRgb()[:3], (new, item, side)
+                assert pixel(frame, selected) == QColor(palette["selected"]).getRgb()[:3]
+                assert label.property("color") == QColor(palette["text"])
+                # 下拉刚关闭时可能仍在退悬停，整段过渡必须属于新主题。
+                for control, pos in pills:
+                    assert control.property("contentItem").property("color") == QColor(palette["text"])
+                    rgb = pixel(frame, pos)
+                    assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, active, rgb)), (
+                        new, control.objectName(), rgb)
+                    if control is cancel:
+                        assert rgb == idle
+                QTest.qWait(16)
+            for control, pos in pills:
+                hover_cycle(control, pos, new, idle, active)
+        dialog.reject()
+        dialog.deleteLater()
 
 
 def check_short_navigation():
@@ -153,6 +239,116 @@ def check_fade_input(dialog):
     assert wheel.isAccepted() and scroll.property("contentY") < start
 
 
+def check_caption(app):
+    values = []
+    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22000))
+
+    def record(hwnd, attribute, pointer, size):
+        values.append((hwnd.value, attribute, pointer._obj.value, size))
+        return 0
+
+    with patch.object(QApplication, "platformName", return_value="windows"), \
+            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11, create=True), \
+            patch.object(app.styleHints(), "setColorScheme", create=True) as scheme, \
+            patch("styles.theme._system_is_dark", return_value=True), \
+            patch("settings.dialog._read_autostart", return_value=None), \
+            patch.object(ctypes, "windll", create=True) as dll:
+        dll.dwmapi.DwmSetWindowAttribute.side_effect = record
+        redraw = dll.user32.RedrawWindow
+        expanded = hasattr(Qt, "ExpandedClientAreaHint")
+        if expanded:
+            apply_theme(app, "system")
+            scheme.assert_called_once_with(Qt.ColorScheme.Unknown)
+            assert app.property("theme_mode") == "dark"
+            apply_theme(app, "light")
+            scheme.assert_called_with(Qt.ColorScheme.Light)
+            redraw.assert_not_called()
+        dialog = SettingsDialog()
+        dialog.show()
+        hwnd = int(dialog.winId())
+        assert values[-1] == (hwnd, 20, 0, 4)
+        assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
+        dialog.showMaximized()
+        assert dialog.isMaximized()
+        other = QPushButton()
+        other.show()
+        other.activateWindow()
+        values.clear()
+        app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+        app.processEvents()
+        assert values[-1] == (hwnd, 20, 0, 4)
+        dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+        assert values[-1] == (hwnd, 20, 1, 4)
+        if expanded:
+            scheme.assert_called_with(Qt.ColorScheme.Dark)
+            redraw.assert_called_once()
+            handle, update, region, flags = redraw.call_args.args
+            assert (handle.value, update, region, flags) == (hwnd, None, None, 0x81)
+            apply_theme(app, "dark")
+            redraw.assert_called_once()
+        dialog.reject()
+        assert values[-1] == (hwnd, 20, 0, 4)
+        if expanded:
+            scheme.assert_called_with(Qt.ColorScheme.Light)
+            assert redraw.call_count == 2
+        else:
+            scheme.assert_not_called()
+            redraw.assert_not_called()
+        other.close()
+        other.deleteLater()
+        dialog.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert app.property("theme_mode") == "light"
+
+
+def check_caption_hit():
+    if not hasattr(Qt, "ExpandedClientAreaHint"):
+        return
+    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
+    with patch.object(QApplication, "platformName", return_value="windows"), \
+            patch("settings.dialog.sys", win11), patch("settings.dialog._read_autostart", return_value=None):
+        dialog = SettingsDialog()
+    dialog.resize(920, 660)
+    dialog.show()
+    QTest.qWait(30)
+    drag = bounds(dialog, dialog._item("dragArea"))
+    assert drag.bottom() <= bounds(dialog, dialog._item("search")).top()
+    msg = wintypes.MSG(hWnd=2**33 + 7, message=0x84)
+
+    def to_client(hwnd, pos):
+        assert hwnd.value == msg.hWnd
+        pos._obj.x += 2600
+        pos._obj.y += 900
+        return 1
+
+    def hit(x, y):
+        msg.lParam = ((y - 900) & 0xffff) << 16 | ((x - 2600) & 0xffff)
+        return dialog.nativeEvent(b"windows_generic_MSG", ctypes.addressof(msg))
+
+    with patch("settings.dialog.BaseDialog.nativeEvent", return_value=(False, 0)), \
+            patch.object(ctypes, "windll", create=True) as dll, \
+            patch.object(dialog, "devicePixelRatioF") as ratio, patch.object(dialog, "isMaximized") as maximized:
+        user = dll.user32
+        user.ScreenToClient.side_effect = to_client
+        for scale in (1, 1.25, 1.5, 1.75, 2, 2.25, 2.5):
+            ratio.return_value = scale
+            user.GetDpiForWindow.return_value = round(96 * scale)
+            user.GetSystemMetricsForDpi.side_effect = lambda key, dpi: round({32: 6, 33: 4, 92: 2}[key] * dpi / 96)
+            right, bottom = round(drag.width() * scale), round(drag.height() * scale)
+            maximized.return_value = False
+            assert hit(right - 1, bottom - 1) == (True, 2)
+            for x, y in ((right, 20), (right + 40, 20), (50, bottom), (50, bottom + 10),
+                         (0, 20), (40, 0), (round(6 * scale), 30), (40, round(4 * scale))):
+                assert hit(x, y) == (False, 0), (scale, x, y)
+            maximized.return_value = True
+            assert hit(0, 0) == (True, 2)
+            assert hit(-1, 10) == hit(10, -1) == hit(right, 10) == (False, 0)
+        for msg.message in (0x20a, 0xa3):  # 滚轮与非客户区双击仍由系统处理。
+            assert hit(50, 20) == (False, 0)
+    dialog.reject()
+    dialog.deleteLater()
+
+
 def check_surfaces(app):
     output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
     output.mkdir(parents=True, exist_ok=True)
@@ -173,6 +369,16 @@ def check_surfaces(app):
     dialog.show()
     for mode in ("light", "dark"):
         apply_theme(app, mode)
+        about = SettingsDialog.about_dialog("0.2.4")
+        assert about.windowFlags() & Qt.FramelessWindowHint
+        about.show()
+        QTest.qWait(40)
+        assert about.grab().save(str(output / f"{mode}-about.png"))
+        confirm = about.findChild(QPushButton)
+        assert confirm.height() == 32
+        QTest.mouseClick(confirm, Qt.LeftButton)
+        assert not about.isVisible() and about.result()
+        about.deleteLater()
         dialog.resize(920, 660)
         dialog._root.navigate(0)
         QTest.qWait(40)
@@ -364,6 +570,28 @@ def check_long_package_error():
     dialog.deleteLater()
 
 
+def click_setting(dialog, item):
+    # Flickable 裁掉的控件仍可能报告 visible。点击前让整块热区避开标题和底部反馈。
+    scroll = dialog._item("scroll")
+    area = bounds(dialog, scroll)
+    area.setTop(T.GEMINI_METRICS["header"])
+    area.setBottom(scroll.property("availableHeight"))
+    pos = area.center().toPoint()
+    view = dialog._view
+    while bounds(dialog, item).bottom() > area.bottom():
+        start = scroll.property("contentY")
+        wheel = QWheelEvent(pos, view.mapToGlobal(pos), QPoint(), QPoint(0, -120),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        wheel.setTimestamp(int(monotonic() * 1000))
+        QCoreApplication.sendEvent(view, wheel)
+        assert wheel.isAccepted()
+        # 滚动尚未停稳时，第一次点击只会中止惯性。
+        wait(QApplication.instance(), lambda: not scroll.property("moving"), "设置正文未停止滚动")
+        assert scroll.property("contentY") > start
+    assert item.isVisible() and item.isEnabled() and area.contains(bounds(dialog, item)), bounds(dialog, item)
+    click(dialog, item)
+
+
 def check_keypad(config, write):
     register = Mock(return_value=None)
     with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
@@ -373,8 +601,10 @@ def check_keypad(config, write):
         dialog.show()
         QTest.qWait(30)
         edit = dialog._hotkeys["document"]
-        click(dialog, edit)
+        click_setting(dialog, edit)
+        assert edit.hasActiveFocus()
         QTest.keyClick(dialog._view, Qt.Key_1, Qt.AltModifier | Qt.KeypadModifier)
+        assert dialog._hotkey_texts()["document"] == "Alt+1"
         dialog._save()
         register.assert_not_called()
         assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "Alt+1", "selection": "Alt+T", "pin": "Alt+2"}
@@ -395,11 +625,12 @@ def check_recording_escape(app, config):
     dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
     dialog._root.navigate(1)
     QTest.qWait(30)
-    click(dialog, dialog._guides)
+    click_setting(dialog, dialog._guides)
+    assert dialog._guides.isChecked()
     dialog._root.navigate(4)
     QTest.qWait(30)
     edit = dialog._hotkeys["screenshot"]
-    click(dialog, edit)
+    click_setting(dialog, edit)
     assert edit.hasActiveFocus()
     QTest.keyClick(dialog._view, Qt.Key_F3)
     assert dialog._hotkey_texts()["screenshot"] == "F3"
@@ -496,7 +727,10 @@ def main():
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_caption(app)
+        check_caption_hit()
         check_short_navigation()
+        check_navigation_hover(app)
         check_surfaces(app)
         check_keypad(config, write)
         check_recording_escape(app, config)
@@ -554,7 +788,8 @@ def main():
         click(dialog, dialog._ocr_copy)
         dialog._root.navigate(1)
         QTest.qWait(30)
-        click(dialog, dialog._guides)
+        click_setting(dialog, dialog._guides)
+        assert dialog._guides.isChecked()
         click(dialog, dialog._item("save"))
         assert dialog.result() and config.value("capture_guides", type=bool)
         assert config.value("ocr/direct_copy", type=bool)

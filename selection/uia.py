@@ -74,7 +74,7 @@ _TEXT_PATTERN = UUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a").bytes_le
 @dataclass(frozen=True)
 class Selection:
     text: str
-    rect: tuple[int, int, int, int] | None = None
+    rect: tuple[float, float, float, float] | None = None
     truncated: bool = False
 
 
@@ -134,8 +134,8 @@ def _integer(obj, index):
     return _get(obj, index, kind=c_int).value
 
 
-def _bounds(text_range, stopped):
-    """坐标为可选数据。取最后一行的可见矩形，失败时保留已取得的译文来源。"""
+def _bounds(text_range, stopped, match=None):
+    """主动取词沿用末行锚点，自动圆标只接受松手处真实可见的选区行。"""
     try:
         array = _get(text_range, 10)  # GetBoundingRectangles
         if not array.value:
@@ -155,15 +155,22 @@ def _bounds(text_range, stopped):
             count = upper.value - lower.value + 1
             if count < 4 or count % 4:
                 return None
-            values = []
-            for index in range(upper.value - 3, upper.value + 1):
-                if stopped():
-                    return None
-                number = C.c_double()
-                _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
-                values.append(number.value)
-            if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
-                return tuple(round(v) for v in values)
+            # 从末行向前查找，逆向拖选也能命中首行。逐行匹配，避免段间留白误触。
+            for end in range(upper.value, lower.value, -4):
+                values = []
+                for index in range(end - 3, end + 1):
+                    if stopped():
+                        return None
+                    number = C.c_double()
+                    _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
+                    values.append(number.value)
+                if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
+                    rect = tuple(values)
+                    hit = match(rect) if match else rect
+                    if hit:
+                        return hit
+                if match is None:
+                    break
     except OSError:
         return None
 
@@ -182,7 +189,33 @@ def _ranges(stack, element):
     return _interface(stack, _get(pattern, 5))  # TextPattern.GetSelection
 
 
-def _selected(stack, element, stopped, fallback=None):
+def _last_character(item, stopped, points):
+    # 部分 UIA 提供程序会漏报跨段选区末行。只在副本上收窄到末字，不再读取文本。
+    with ExitStack() as scope:
+        tail = _interface(scope, _get(item, 3))  # Clone
+        move = _method(tail, 15, c_int, c_void_p, c_int)  # MoveEndpointByRange
+        if stopped() or move(tail, 0, item, 1) != 0:
+            return None
+        if stopped() or _get(tail, 14, c_int(0), c_int(0), c_int(-1), kind=c_int).value != -1:
+            return None
+        # UIA 的字符单位由控件定义，检查两个端点仍在原选区内。
+        if stopped() or _get(tail, 5, c_int(0), item, c_int(0), kind=c_int).value < 0:
+            return None
+        if stopped() or _get(tail, 5, c_int(1), item, c_int(1), kind=c_int).value != 0:
+            return None
+        if stopped():
+            return None
+        row = _bounds(tail, stopped)
+        if not row:
+            return None
+        pixels = _pixel_rect(row)
+        # 补查只认实际穿过末字且松手仍在该行内的拖选，不借用上下空白。
+        if (pixels[2] and pixels[1] <= points[1][1] < pixels[1] + pixels[3]
+                and _crosses_line(pixels, points) and _near_selection(row, points)):
+            return row
+
+
+def _selected(stack, element, stopped, fallback=None, points=None):
     if stopped() or _integer(element, 35):  # CurrentIsPassword，读取失败也不进入 TextPattern。
         return None
     ranges = _ranges(stack, element)
@@ -191,7 +224,25 @@ def _selected(stack, element, stopped, fallback=None):
     count = _integer(ranges, 3)
     text = ""
     rect = None
+    candidate = None
+    crossed = False
+    below = True
+
+    def match(row):
+        nonlocal candidate, crossed, below
+        pixels = _pixel_rect(row)
+        if not pixels[2] or not pixels[3]:
+            return None
+        # 滚屏后起点可能已不可见，经过的文字行和松手靠近的行也可能分属不同范围。
+        if _near_selection(row, points):
+            candidate = row
+        crossed = crossed or _crosses_line(pixels, points)
+        # 只有松手低于全部已报行时，才可能需要补查末行。
+        below = below and points[1][1] >= row[1] + row[3]
+        return candidate if crossed else None
+
     truncated = count > _MAX_RANGES
+    text_full = False
     for i in range(min(count, _MAX_RANGES)):
         if stopped():
             return None
@@ -199,6 +250,12 @@ def _selected(stack, element, stopped, fallback=None):
             item = _interface(scope, _get(ranges, 4, c_int(i)))
             if stopped():
                 return None
+            # 文本已截断时，松手处可能还在后续段落，只查可见行，不再取原文。
+            if text_full:
+                rect = _bounds(item, stopped, match)
+                if rect:
+                    break
+                continue
             # BSTR 长度按 UTF-16 单元计。为代理对、前导空白和截断探测留出有限余量。
             remaining = _LIMIT - len(text)
             limit = remaining * 2 + 64
@@ -211,11 +268,18 @@ def _selected(stack, element, stopped, fallback=None):
             length = _ole.SysStringLen(bstr)
             part = C.wstring_at(bstr, min(length, limit)).replace("\0", " ")
             text = text + "\n" + part if text else part.lstrip()
-            if length >= limit or len(text) > _LIMIT:
+            # 浏览器可能按段返回独立范围。先匹配松手所在行，再按字数截断译文来源。
+            if points is not None and rect is None and part.strip() and not stopped():
+                rect = _bounds(item, stopped, match)
+                if (count == 1 and rect is None and crossed and below and "\n" in part
+                        and points[1][1] > points[0][1] and is_drag(*points) and not stopped()):
+                    rect = _last_character(item, stopped, points)
+            if length >= limit or len(text) > _LIMIT or (points and len(text) == _LIMIT):
                 truncated = length >= limit or i + 1 < count
-                break
-            # 只查询首个范围。大选区直接回退到鼠标，避免生成整份文档的矩形。
-            if text and i == 0 and not stopped():
+                if points is None or rect:
+                    break
+                text_full = True
+            if points is None and text and i == 0 and not stopped():
                 rect = _bounds(item, stopped)
     if not stopped():
         result = normalize(text, rect, truncated)
@@ -317,12 +381,44 @@ def _client_area(stack, automation, hwnd, point):
     return _integer(item, 21) not in (50000, 50014, 50027, 50037, 50038) and not _integer(item, 35)
 
 
-def _near_selection(rect, point):
+def is_drag(start, end):
+    return math.dist(start, end) >= 8
+
+
+def _pixel_rect(row):
+    # 整数鼠标坐标落在 [x, x + width) 内，等价于落在两端分别向上取整的半开区间内。
+    x, y, width, height = row
+    left, top = math.ceil(x), math.ceil(y)
+    return left, top, math.ceil(x + width) - left, math.ceil(y + height) - top
+
+
+def _crosses_line(rect, points):
+    # 只有按下和松手坐标。将两点连线分别裁到行内的横、纵像素区间，
+    # 两段重叠才算经过文字，避免斜拖只擦过行角外的空白。
+    first, last = 0, 1
+    for start, end, origin, size in zip(*points, rect[:2], rect[2:]):
+        if start == end:
+            if not origin <= start < origin + size:
+                return False
+            continue
+        a = (origin - start) / (end - start)
+        b = (origin + size - 1 - start) / (end - start)
+        first = max(first, min(a, b))
+        last = min(last, max(a, b))
+    return first <= last
+
+
+def _near_selection(rect, points):
     if not rect:
         return False
     x, y, width, height = rect
+    # 双击、三击不能借用拖选的边缘容差，否则行旁空白会唤起旧选区。
+    if not is_drag(*points):
+        return all(x <= px < x + width and y <= py < y + height for px, py in points)
+    point = points[-1]
     # 松手可能比实际字形略靠外。没有可见选区坐标时只保留主动取词。
-    return (width > 0 and height > 0 and x - 8 <= point[0] <= x + width + 8
+    margin = max(8, min(24, height // 2))
+    return (width > 0 and height > 0 and x - margin <= point[0] <= x + width + margin
             and y - 8 <= point[1] <= y + height + 8)
 
 
@@ -354,19 +450,24 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
             if owner == app_pid or owner != pid and not _allowed(owner):
                 return None
 
+            def same_focus():
+                # 同窗换页后旧选区仍可能可读。比较 UIA 元素身份，不能比较接口指针。
+                current = _interface(stack, _get(automation, 8))
+                return (not stopped() and _get(automation, 3, element, current, kind=c_int).value
+                        and not stopped() and not _integer(current, 35))
+
             def fallback():
                 target = _copy_target(hwnd, pid, owner, app_pid, _runtime_id(stack, element))
-                if not target or target.focus != focus:
-                    return None
-                current = _interface(stack, _get(automation, 8))
-                if (_get(automation, 3, element, current, kind=c_int).value
-                        and not _integer(current, 35) and not stopped()):
+                if target and target.focus == focus and not stopped() and same_focus():
                     return target
 
-            result = _selected(stack, element, stopped, fallback if focus else None)
-            if points and result and not _near_selection(result.rect, points[-1]):
+            result = _selected(stack, element, stopped, fallback if focus else None, points)
+            if points and result and (not _near_selection(result.rect, points) or not same_focus()):
                 return None
-            return result if foreground() == hwnd else None
+            # 松手容差从 UIA 原始边界计算，复核通过后才转换成 Qt 的整数锚点。
+            if isinstance(result, Selection) and result.rect:
+                result = Selection(result.text, _pixel_rect(result.rect), result.truncated)
+        return result if foreground() == hwnd and not stopped() else None
     except OSError:
         return None
 

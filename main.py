@@ -213,7 +213,7 @@ def main() -> int:
             app.quit()
 
     def _about():
-        show_message(None, "关于 GridStruct-V2", f"GridStruct-V2 {VERSION}\n本机离线截图、标注、贴图、文字与表格识别工具。\n设置与贴图记录保存在程序目录的 user-data 文件夹内。")
+        SettingsDialog.about_dialog(VERSION).exec()
 
     callbacks = {
         "screenshot": flow.start,
