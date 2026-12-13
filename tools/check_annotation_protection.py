@@ -117,6 +117,24 @@ def check_thin_masks(app, ratio, mode, raw, effect):
     print("PASS thin mask preview, history and delivery", ratio, mode)
 
 
+def check_side_clip(app, ratio, mode, raw, effect):
+    for vertical in (False, True):
+        flow = start_flow(app, raw, ratio, mode)
+        view = flow._ann._canvas.viewport()
+        start, end = QPoint(60, 1), QPoint(249, -1)
+        if vertical:
+            start, end = start.transposed(), end.transposed()
+        mouse(view, QEvent.MouseButtonPress, start, Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, end, Qt.LeftButton)
+        first, last, width = (int(n * ratio + 0.5) for n in (60, 249, 1))
+        area = np.s_[first:last, :width] if vertical else np.s_[:width, first:last]
+        expected = raw.copy()
+        expected[area] = effect[area]
+        assert np.array_equal(pixels(view.grab().toImage()), expected)
+        check_outputs(app, flow, expected)
+    print("PASS long masks clipped along the side", ratio, mode)
+
+
 def check_brush_tail(app, ratio, mode, raw, effect):
     for release in (320, 510, 70):
         flow = start_flow(app, raw, ratio, mode)
@@ -400,6 +418,7 @@ def main():
                 if ratio == app.primaryScreen().devicePixelRatio():
                     check_pending_deletion(app, ratio, mode, raw, effect)
                     check_thin_masks(app, ratio, mode, raw, effect)
+                    check_side_clip(app, ratio, mode, raw, effect)
                     check_brush_tail(app, ratio, mode, raw, effect)
                 check_held_strokes(app, ratio, mode, raw, effect)
                 check_endpoints(app, ratio, mode, raw)
