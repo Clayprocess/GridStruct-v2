@@ -1,59 +1,155 @@
 """工作台全文快照和对照高亮。两边的原生选区、光标与撤销历史各自保留。"""
 
-from bisect import bisect_right
 import re
 
-from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QPoint, QRect, QTimer, Qt
-from PySide6.QtGui import QBrush, QColor, QTextCursor, QTextFormat
+from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QPoint, QRect, QTimer, Qt, Slot
+from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate, QTextEdit
 
 from styles import tokens as T
 from ui import TranslationPreview, TranslationTask, subscribe_theme, translation_installed
 
 
-def _parts(text):
+def _chunks(line):
     # 单次请求上限为 3000 字、含提示 3800 字节。超长段优先在句尾或词间切分。
-    for number, line in enumerate(text.split("\n")):
+    while len(line) > 3000 or len(line.encode()) > 3600:
+        limit = len(line[:3000].encode()[:3600].decode(errors="ignore"))
+        breaks = re.finditer(r"[。！？!?]|\.(?=\s)|\s", line[:limit])
+        end = max((m.end() for m in breaks if m.end() >= limit // 2), default=limit)
+        yield line[:end]
+        line = line[end:]
+    if line:
+        yield line
+
+
+def _parts(lines):
+    for number, line in enumerate(lines):
         if number:
             yield "\u2029"
-        while len(line) > 3000 or len(line.encode()) > 3600:
-            limit = len(line[:3000].encode()[:3600].decode(errors="ignore"))
-            breaks = re.finditer(r"[。！？!?]|\.(?=\s)|\s", line[:limit])
-            end = max((m.end() for m in breaks if m.end() >= limit // 2), default=limit)
-            yield line[:end]
-            line = line[end:]
-        if line:
-            yield line
+        yield from _chunks(line)
 
 
-class TextReference(TranslationPreview):
+def _ranges(lines):
+    # Qt 光标按 UTF-16 计数。软换行和段落符各占一个位置，模型自己的换行计入段内长度。
+    start = 0
+    for line in lines:
+        end = start + len(line.encode("utf-16-le")) // 2
+        yield start, end if line.strip() else start
+        start = end + 1
+
+
+class WorkbenchReference(TranslationPreview):
     def _start(self):
         self._cancel()
-        self.starts = [0]
+        self.copy.setEnabled(False)
+        self.settings.hide()
+        if not any(t.strip() for t in self.texts):
+            self._state("当前表格为空，没有可翻译的内容。" if self.cells else "当前没有可翻译的文字。")
+            self.retry.hide()
+            return
         session = self._session
         managing = session.package_action in {"import", "download"} and session.package_success is None
-        if managing or not translation_installed()[0] or not self.texts[0].strip():
+        if managing or not translation_installed()[0]:
             super()._start()
             return
-        self.copy.setEnabled(False)
-        self.output.clear()
-        self.settings.hide()
-        text = self.texts[0]
-        self.task = TranslationTask.for_text(text, self.direction.currentData(), _parts(text))
+        self._translate()
+
+    def _submit(self, text, direction, parts):
+        self.task = TranslationTask.for_text(text, direction, parts)
         self.task.streamed.connect(self._delta)
         self.task.updated.connect(self._update)
-        self.task.progress.connect(self._progress)
-        self.task.finished.connect(self._finished)
+        self.task.progress.connect(self._cell_progress if self.cells else self._progress)
+        self.task.finished.connect(self._cell_finished if self.cells else self._finished)
         self._state("未完成 · 正在准备翻译…")
         self.task.start()
 
+
+class TextReference(WorkbenchReference):
+    def __init__(self, pane):
+        raw = pane._text.document().toRawText().replace("\u00a0", " ")
+        self.lines = re.split("[\u2028\u2029\n]", raw)
+        self.source_ranges = list(_ranges(self.lines))
+        super().__init__(pane, text="\n".join(self.lines))
+
+    def _start(self):
+        self.output_ranges = []
+        super()._start()
+
+    def _translate(self):
+        self.output.clear()
+        self._submit(self.texts[0], self.direction.currentData(), _parts(self.lines))
+
     def _render_result(self, index, result, note, hint):
-        # 模型自己插入的换行属于同一段，只有分段器保留的段落分隔符才推进原文段号。
         result = result.replace("\r\n", "\n").replace("\r", "\n")
-        self.starts = [0]
-        for part in result.split("\u2029")[:-1]:
-            self.starts.append(self.starts[-1] + part.count("\n") + 1)
+        self.output_ranges = list(_ranges(result.split("\u2029")))
         super()._render_result(index, result.replace("\u2029", "\n"), note, hint)
+
+
+class TableReference(WorkbenchReference):
+    def __init__(self, owner, *, cells, extent, spans):
+        from translation import TranslationError, detect_direction, skip_reason
+        # 入口只判定原格一次。拆段后即使是数字或单个英文词，仍按整格方向翻译。
+        self.directions = []
+        for _, _, _, text in cells:
+            reason = skip_reason(text)
+            direction = None
+            translatable = not reason
+            if translatable:
+                try:
+                    direction = detect_direction(text)
+                except TranslationError as exc:
+                    reason = str(exc)
+            self.directions.append((translatable, direction, reason))
+        super().__init__(owner, cells=cells, extent=extent, spans=spans)
+
+    def _translate(self):
+        for item in self.output.entries:
+            item.setText("")
+            item.setData(Qt.UserRole, "")
+            item.setData(Qt.ForegroundRole, None)
+            item.setToolTip("")
+        self.hints.clear()
+        self.skipped = []
+        self.remaining = iter(enumerate(self.texts))
+        self._next_cell()
+
+    def _next_cell(self):
+        for index, text in self.remaining:
+            translatable, detected, reason = self.directions[index]
+            direction = self.direction.currentData() or detected
+            if not translatable or not direction:
+                if translatable:
+                    self.skipped.append(self.cells[index][2])
+                super()._render_result(index, text, "跳过 · " + reason, False)
+                continue
+            self.index = index
+            self._submit(text, direction, _chunks(text))
+            return
+        self.task = None
+        message = "已完成"
+        if self.hints:
+            message += f" · {len(self.hints)} 格可对照原文"
+        if self.skipped:
+            message += " · " + "、".join(self.skipped) + " 无法判断方向，已保留原文"
+        self._state(message)
+
+    @Slot(str)
+    def _cell_progress(self, message):
+        super()._progress(f"第 {self.index + 1}/{len(self.cells)} 格 · {message}")
+
+    def _render_result(self, index, result, note, hint):
+        super()._render_result(self.index, result, note, hint)
+
+    @Slot(str, bool)
+    def _cell_finished(self, message, success):
+        task = self.sender()
+        if task is not self.task:
+            return
+        if not success or task.cancel.is_set():
+            super()._finished(f"{self.cells[self.index][2]} · {message}", success)
+            return
+        # 共享翻译服务在本轮 finished 的后续槽中释放任务，再接下一格。
+        QTimer.singleShot(0, self, lambda: self._next_cell() if self.task is task else None)
 
 
 def link_color():
@@ -64,8 +160,24 @@ def link_color():
     return color
 
 
+def draw_link_frame(painter, rect):
+    mode = QApplication.instance().property("theme_mode")
+    colors = T.THEMES[mode]
+    painter.save()
+    painter.setPen(QPen(QColor(colors["table_selection_text"] if mode == "dark" else T.GEMINI[mode]["text"]), 2))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawRect(rect.adjusted(2, 2, -2, -2))
+    painter.restore()
+
+
 class ReferenceDelegate(QStyledItemDelegate):
     linked = ()
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if option.state & QStyle.State_Selected and any(
+                area.contains(index.column(), index.row()) for area in self.linked):
+            draw_link_frame(painter, option.rect)
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
@@ -148,7 +260,7 @@ class ComparisonLink(QObject):
             self.refresh.start()
 
     def _sync(self):
-        if self.space.panel is not self.panel or self.space._press or self.space.composing:
+        if self.space.panel is not self.panel or self.space.composing:
             return
         view = self.active
         target = self.output if view is self.source else self.source
@@ -157,7 +269,7 @@ class ComparisonLink(QObject):
         else:
             rect = self._text(view, target)
         # 流式增量只更新标记，不能把用户已经拖走的画布反复拉回。
-        if rect and self.pending is view and not QApplication.mouseButtons():
+        if rect and self.pending is view and not self.space._press and not QApplication.mouseButtons():
             self.pending = None
             rect.translate(target.viewport().mapTo(self.space, QPoint()))
             self.space.reveal_rect(rect, smooth=True)
@@ -178,21 +290,21 @@ class ComparisonLink(QObject):
     def _text(self, view, target):
         _mark(view)
         cursor = view.textCursor()
-        first = view.document().findBlock(cursor.selectionStart()).blockNumber()
-        last = view.document().findBlock(max(cursor.selectionStart(), cursor.selectionEnd() - 1)).blockNumber()
-        starts = self.panel.starts
-        doc = target.document()
-        if view is self.source:
-            if first >= len(starts) or not doc.findBlockByNumber(starts[first]).text():
-                _mark(target)
-                return
-            first = starts[first]
-            last = starts[last + 1] - 1 if last + 1 < len(starts) else doc.blockCount() - 1
-        else:
-            first, last = (bisect_right(starts, i) - 1 for i in (first, last))
-        mark = QTextCursor(doc.findBlockByNumber(first))
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        source, output = self.panel.source_ranges, self.panel.output_ranges
+        pairs = zip(source, output) if view is self.source else zip(output, source)
+        matches = []
+        for (left, right), (first, last) in pairs:
+            if left == right or first == last:
+                continue
+            if (left <= start <= right if start == end else left < end and right > start):
+                matches.append((first, last))
+        if not matches:
+            _mark(target)
+            return
+        mark = QTextCursor(target.document())
+        mark.setPosition(matches[0][0])
         rect = target.cursorRect(mark)
-        block = doc.findBlockByNumber(last)
-        mark.setPosition(block.position() + block.length() - 1, QTextCursor.KeepAnchor)
+        mark.setPosition(matches[-1][1], QTextCursor.KeepAnchor)
         _mark(target, mark)
         return rect

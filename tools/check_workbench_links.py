@@ -3,18 +3,23 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QTextCursor
+from PySide6.QtCore import QPoint, QRect, QSettings, Qt
+from PySide6.QtGui import QColor, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
+from PySide6.QtWidgets import QApplication, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange
 
 from styles import apply_theme, tokens as T
 from table import TableDialog
+from table.model import CellMerge
+from tools.check_table_clipboard import merged_dialog
+from translation import TranslationError
+from translation.service import prompt_for
 from tools.check_recognition_workbench import close, flush, ready_dialog, sample, wait
 from tools.check_spatial_cards import sample_invoice
 
@@ -53,8 +58,30 @@ def selected_pixels(view, rect):
         return
     image = view.viewport().grab(rect).toImage()
     pixels = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
-    for key in ("table_selection", "workbench_selection_text"):
+    for key in ("table_selection", "table_selection_text"):
         assert QColor(T.DARK[key]).rgb() in pixels, (view.objectName(), key)
+
+
+def check_dark_table():
+    table = QTableWidget(1, 1)
+    table.setObjectName("ReviewTable")
+    table.setFocusPolicy(Qt.NoFocus)
+    table.setItem(0, 0, QTableWidgetItem("核对金额"))
+    table.show()
+    table.selectAll()
+    flush(app)
+    image = table.viewport().grab(table.visualItemRect(table.item(0, 0))).toImage()
+    pixels = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
+    bg, fg = (QColor(T.DARK[key]) for key in ("table_selection", "table_selection_text"))
+    assert bg.rgb() in pixels and fg.rgb() in pixels
+
+    def luminance(color):
+        def linear(v):
+            return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+        return .05 + sum(w * linear(v) for w, v in zip((.2126, .7152, .0722), color.getRgbF()))
+
+    assert luminance(bg) / luminance(fg) >= 7
+    close(app, table)
 
 
 def check_table():
@@ -164,6 +191,195 @@ def check_text(mode):
     close(app, dialog)
 
 
+def check_positions():
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    editor = pane._text
+    editor.setFocus()
+    editor.selectAll()
+    QTest.keyClick(editor, Qt.Key_Return)
+    editor.insertPlainText("𠀀Alpha")
+    QTest.keyClick(editor, Qt.Key_Return, Qt.ShiftModifier)
+    QTest.keyClicks(editor, "Bravo")
+    editor.insertPlainText("\n\n\nCharlie")
+    assert editor.document().toRawText() == "\u2029𠀀Alpha\u2028Bravo\u2029\u2029\u2029Charlie", repr(editor.document().toRawText())
+    with patch("translation.TranslationClient.translate",
+               side_effect=lambda text, *a, **kw: "译𠀀\n甲" if text == "𠀀Alpha" else "译" + text):
+        pane._translate.click()
+        panel = dialog.space.panel
+        wait(app, lambda: panel.task is None, "软换行翻译")
+    output = panel.output
+    assert output.toPlainText() == "\n译𠀀\n甲\n译Bravo\n\n\n译Charlie"
+    for view, peer, prefix in ((editor, output, "译"), (output, editor, "")):
+        for word in ("Charlie", "Bravo"):
+            cursor = view.document().find(word)
+            cursor.clearSelection()
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.cursorRect(cursor).center())
+            flush(app)
+            assert marked_text(peer) == prefix + word
+        view.setFocus()
+        view.selectAll()
+        flush(app)
+        assert marked_text(peer) == peer.document().toRawText().lstrip("\u2029")
+        cursor = view.textCursor()
+        end = cursor.position()
+        blank = view.document().lastBlock().previous().previous().position()
+        for start, stop in ((end, blank), (blank, end)):
+            cursor.setPosition(start)
+            cursor.setPosition(stop, QTextCursor.KeepAnchor)
+            view.setTextCursor(cursor)
+            flush(app)
+            assert marked_text(peer) == prefix + "Charlie"
+            assert view.textCursor().anchor() == start
+    editor.selectAll()
+    editor.insertPlainText("  \n")
+    pane._translate.click()
+    panel = dialog.space.panel
+    assert not panel.task and not panel.copy.isEnabled() and "没有可翻译" in panel.status.text()
+    close(app, dialog)
+
+
+def check_late(zoom):
+    gate = Event()
+
+    def slow(text, *args, **kwargs):
+        if text == "Line 1":
+            gate.wait(6)
+        kwargs["on_delta"]("译" + text)
+        return "译" + text
+
+    dialog = ready_dialog(app)
+    dialog.set_mode("text")
+    editor = dialog.text_pane._text
+    editor.selectAll()
+    editor.insertPlainText("\n".join(f"Line {i}" for i in range(160)))
+    editor.moveCursor(QTextCursor.Start)
+    flush(app)
+    space = dialog.space
+    with patch("translation.TranslationClient.translate", side_effect=slow):
+        dialog.text_pane._translate.click()
+        panel = space.panel
+        wait(app, panel.copy.isEnabled, "第一段未到")
+        editor.setFocus()
+        cursor = QTextCursor(editor.document().findBlockByNumber(140))
+        cursor.setPosition(editor.document().findBlockByNumber(142).position() + 4, QTextCursor.KeepAnchor)
+        editor.setTextCursor(cursor)
+        flush(app)
+        QTest.qWait(160)
+        before = space.offset
+        point = QPoint(10, 100)
+        if zoom:
+            wheel = QWheelEvent(point, space.mapToGlobal(point), QPoint(), QPoint(0, 120),
+                                Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+            app.sendEvent(space, wheel)
+            wait(app, lambda: space.scale == 1.08, "缩放未停止")
+        else:
+            QTest.mousePress(space, Qt.MiddleButton, pos=point)
+            QTest.mouseMove(space, point + QPoint(0, 540))
+            QTest.mouseRelease(space, Qt.MiddleButton, pos=point + QPoint(0, 540))
+        QTest.qWait(170)
+        moved = space.offset
+        assert moved != before
+        gate.set()
+        wait(app, lambda: panel.task is None, "延迟译文")
+        QTest.qWait(220)
+        assert space.offset == moved, (moved, space.offset)
+        assert marked_text(panel.output) == "译Line 140\u2029译Line 141\u2029译Line 142"
+        panel.output.setFocus()
+        panel.output.setTextCursor(panel.output.document().find("译Line 3"))
+        QTest.qWait(220)
+        assert space.offset != moved and marked_text(editor) == "Line 3"
+    close(app, dialog)
+
+
+def check_long_cells():
+    def limited(text, source, target, *args, **kwargs):
+        prompt_for(text, source, target)
+        return "译" + text
+
+    long = "Long cell " * 320
+    wide = "中文" * 640
+    rows = [(long, "", "Next item"), (wide, "123.00", "AB-CD"), ("Привет", "Last item", "")]
+    dialog = merged_dialog(app, rows, (CellMerge(0, 0, 1, 2),))
+    table = dialog._table
+    table.setCurrentCell(0, 2)
+    review = dialog._review
+    snapshot = review.document, tuple(review._undo), tuple(review._redo)
+    with patch("translation.TranslationClient.translate", side_effect=limited):
+        dialog._translate.click()
+        panel = dialog.space.panel
+        wait(app, lambda: panel.task is None, "合并长格")
+    output = panel.output
+    assert output.columnSpan(0, 0) == 2
+    for row, text in enumerate((long, wide)):
+        result = output.item(row, 0).text()
+        assert result.count("译") >= 2 and result.replace("译", "") == text
+    assert output.item(0, 2).text() == "译Next item" and output.item(2, 1).text() == "译Last item"
+    assert output.item(2, 0).text() == "Привет" and "A3" in panel.status.text()
+    assert output.item(1, 1).text() == "123.00" and output.item(1, 2).text() == "AB-CD"
+    with patch("translation.TranslationClient.translate", side_effect=["第一段", TranslationError("服务断开")]) as client:
+        panel.retry.click()
+        wait(app, lambda: panel.task is None, "服务断开后未中止")
+        assert client.call_count == 2 and "A1" in panel.error.text() and "服务断开" in panel.error.text()
+        assert not output.item(0, 2).text()
+
+    started = Event()
+
+    def cancel_second(text, source, target, cancel, **kwargs):
+        if started.is_set():
+            cancel.wait(4)
+        started.set()
+        return "已到"
+
+    with patch("translation.TranslationClient.translate", side_effect=cancel_second) as client:
+        panel.retry.click()
+        wait(app, lambda: client.call_count == 2, "长格未拆段")
+        panel.cancel.click()
+        wait(app, lambda: panel._session.active is None, "取消后任务仍在执行")
+        assert client.call_count == 2 and "已取消" in panel.status.text() and not output.item(0, 2).text()
+    assert (review.document, tuple(review._undo), tuple(review._redo)) == snapshot
+    close(app, dialog)
+    dialog = merged_dialog(app, [("", " "), ("", "")], ())
+    dialog._translate.click()
+    panel = dialog.space.panel
+    assert not panel.task and not panel.copy.isEnabled() and "表格为空" in panel.status.text()
+    close(app, dialog)
+
+
+def check_overlap():
+    dialog = merged_dialog(app, [("Office supplies", ""), ("File folders", "Copy paper")],
+                           (CellMerge(0, 0, 1, 2),))
+    dialog.resize(1600, 820)
+    flush(app)
+    table = dialog._table
+    table.selectAll()
+    table.copy_selection()
+    copied = app.clipboard().text()
+    dialog._translate.click()
+    panel = dialog.space.panel
+    wait(app, lambda: panel.task is None, "合并格联动")
+    for view, peer in ((panel.output, table), (table, panel.output)):
+        peer.selectAll()
+        selection = peer.selectedIndexes()
+        images = []
+        for row, col in ((0, 0), (1, 1)):
+            pos = view.visualItemRect(view.item(row, col)).center()
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=pos)
+            flush(app)
+            assert peer.selectedIndexes() == selection
+            images.append([peer.viewport().grab(peer.visualItemRect(peer.item(i, i))).toImage() for i in (0, 1)])
+        for before, after in zip(*images):
+            changed = sum(before.pixel(x, y) != after.pixel(x, y)
+                          for x in range(before.width()) for y in range(before.height()))
+            assert changed > before.width(), (peer.objectName(), changed)
+        if peer is table:
+            peer.copy_selection()
+            assert app.clipboard().text() == copied
+            screenshot(dialog, "table-overlap")
+    close(app, dialog)
+
+
 if __name__ == "__main__":
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
@@ -175,10 +391,16 @@ if __name__ == "__main__":
               patch("translation.TranslationClient.translate", side_effect=translate)):
             apply_theme(app, "light")
             check_size()
+            check_positions()
+            check_long_cells()
+            for zoom in (False, True):
+                check_late(zoom)
             for mode in ("light", "dark"):
                 apply_theme(app, mode)
+                check_overlap()
                 check_table()
                 check_text(mode)
+            check_dark_table()
     app.clipboard().clear()
     app.aboutToQuit.emit()
-    print("PASS: 工作区尺寸、全文/全表、双向跨段/多格、复制、撤销与暗色选区实绘")
+    print("PASS: 软换行与空段、长格、重叠选区实绘、迟到译文、复制、撤销与通用表格对比度")

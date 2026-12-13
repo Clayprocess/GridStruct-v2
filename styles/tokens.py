@@ -85,7 +85,7 @@ DARK.update({
     "table_muted": "#b5bdc9", "table_border": "#454b56",
     "table_selection": "#96bff5", "table_selected_foreground": "#edf0f5",
     # 工具按钮选中时仍是深灰底，亮蓝正文选区单独配深色文字。
-    "workbench_selection_text": "#10243d",
+    "table_selection_text": "#10243d",
     "table_pending": "#55401e", "table_pending_foreground": "#ffe4a3",
     "table_hover": "#373d47", "table_focus": "#8abbff", "table_tab_active": "#76c99d",
 })
@@ -108,6 +108,11 @@ WORKBENCH_CANVAS_MIN_HEIGHT = 164
 TABLE_CANVAS_MIN_HEIGHT = 144
 TRANSLATION_TABLE_MIN_HEIGHT = 120
 WORKBENCH_MAX_SIZE = (1600, 900)
+WORKBENCH_PILL_HEIGHT = 32
+WORKBENCH_PILL_PADDING = 14
+WORKBENCH_PILL_GAP = 6
+WORKBENCH_TRACK_INSET = 3
+WORKBENCH_SEGMENT_HEIGHT = WORKBENCH_PILL_HEIGHT - 2 * WORKBENCH_TRACK_INSET
 
 # PDF 透明页面按白纸合成，原始内容不随界面主题变色。
 PAPER_BACKGROUND = "#ffffff"

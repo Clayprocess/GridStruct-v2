@@ -42,8 +42,6 @@ class ResultTable(QTableWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("ReviewTable")
-        # 表格底色完全不透明，Qt Quick 底板更新时不必再重画一次整张表。
-        self.viewport().setAttribute(Qt.WA_OpaquePaintEvent)
         self.setFrameShape(QFrame.NoFrame)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setSelectionBehavior(QAbstractItemView.SelectItems)

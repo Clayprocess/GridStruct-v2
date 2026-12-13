@@ -27,6 +27,9 @@ def measure(app, dialog):
     assert space.devicePixelRatioF() == 1.5
     space.reset()
     flush(app)
+    assert space.testAttribute(Qt.WA_OpaquePaintEvent)
+    tile = space._dots.texture().cacheKey()
+    initial = space.grab().toImage()
     point = QPoint(12, 980)
     before = space.cards["result"].topLeft()
     times = []
@@ -41,15 +44,39 @@ def measure(app, dialog):
         burst = (perf_counter() - start) * 1000
         flush(app)
         assert space.cards["result"].topLeft() == before - QPoint(0, 400)
-        for _ in range(24):
+        for _ in range(120):
             start = perf_counter()
             space.pan(QPoint(0, -8))
             flush(app)
             times.append(1000 * (perf_counter() - start))
         print(f"{dialog.mode} DPR {space.devicePixelRatioF()} 400 moves {burst:.1f} ms, "
-              f"layout {place.call_count}, frame median {sorted(times)[12]:.1f} ms, "
-              f"p95 {sorted(times)[22]:.1f} ms", flush=True)
-        assert not place.call_count and burst < 400 and sorted(times)[12] < 100
+              f"layout {place.call_count}, frame median {sorted(times)[60]:.1f} ms, "
+              f"p95 {sorted(times)[113]:.1f} ms", flush=True)
+        assert not place.call_count and burst < 400 and sorted(times)[60] < 16.7
+        assert space._dots.texture().cacheKey() == tile
+        space.pan(QPoint(0, 400 + 8 * len(times)))
+        flush(app)
+        assert initial == space.grab().toImage(), "平移返回原位后有残影"
+        QTest.mousePress(space, Qt.MiddleButton, pos=point)
+        times.clear()
+        for i in range(1, 122):
+            pos = point + QPoint(5 * i, -3 * i)
+            start = perf_counter()
+            app.sendEvent(space, QMouseEvent(QEvent.MouseMove, pos, space.mapToGlobal(pos),
+                                             Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
+            space._frame.stop()
+            space._flush_pan()
+            flush(app)
+            times.append(1000 * (perf_counter() - start))
+            delta = space.cards["result"].topLeft() - before
+            assert delta.x() % 2 == delta.y() % 2 == 0
+            assert (delta - (pos - point)).manhattanLength() <= 2
+        QTest.mouseRelease(space, Qt.MiddleButton, pos=pos)
+        assert space.cards["result"].topLeft() == before + pos - point
+        assert not place.call_count
+        print(f"{dialog.mode} diagonal median {sorted(times)[60]:.1f} ms, p95 {sorted(times)[114]:.1f} ms")
+        space.pan(point - pos)
+        flush(app)
         start = perf_counter()
         for _ in range(8):
             wheel = QWheelEvent(point, space.mapToGlobal(point), QPoint(), QPoint(0, 15),

@@ -1,15 +1,53 @@
 """表格校对的表格切换和金额预览；不持有校对文档。"""
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QStyle, QStyleOptionViewItem, QToolButton, QApplication, QScrollArea, QTabBar
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QScrollArea, QStyle, QStyleOptionToolButton,
+    QStyleOptionViewItem, QTabBar, QToolButton,
+)
 
 from styles import tokens as T
 from ui import MultilineDelegate, subscribe_theme, workbench_icon
-from .reference import link_color
+from .reference import draw_link_frame, link_color
 
 AMOUNT_ROLE = Qt.UserRole + 17
 PENDING_ROLE = Qt.UserRole + 18
+
+
+class PillLabel(QObject):
+    """保留原按钮的状态、快捷键和 QSS 背景，统一绘制图文。"""
+
+    def __init__(self, button, *, segment=False):
+        super().__init__(button)
+        if not segment:
+            button.setProperty("workbenchPill", True)
+        button.ensurePolished()
+        width = button.fontMetrics().horizontalAdvance(button.text()) + T.ICON_SIZE + T.WORKBENCH_PILL_GAP
+        button.setFixedSize(width + 2 * T.WORKBENCH_PILL_PADDING,
+                            T.WORKBENCH_SEGMENT_HEIGHT if segment else T.WORKBENCH_PILL_HEIGHT)
+        button.installEventFilter(self)
+
+    def eventFilter(self, button, event):
+        if event.type() != QEvent.Paint:
+            return False
+        # 原生 ToolButtonTextBesideIcon 的间距和左对齐由平台样式决定，QSS 无法指定图文间距。
+        option = QStyleOptionToolButton()
+        button.initStyleOption(option)
+        option.text, option.icon = "", QIcon()
+        with QPainter(button) as painter:
+            button.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, button)
+            icon = QRect(T.WORKBENCH_PILL_PADDING, (button.height() - T.ICON_SIZE) // 2, T.ICON_SIZE, T.ICON_SIZE)
+            button.icon().paint(painter, icon, Qt.AlignCenter,
+                                QIcon.Normal if button.isEnabled() else QIcon.Disabled,
+                                QIcon.On if button.isChecked() else QIcon.Off)
+            label = button.rect().adjusted(icon.right() + 1 + T.WORKBENCH_PILL_GAP, 0, -T.WORKBENCH_PILL_PADDING, 0)
+            color = option.palette.buttonText().color()
+            if button.isChecked():
+                color = QColor(T.GEMINI[button.window()._mode]["text"])
+            painter.setPen(color)
+            painter.drawText(label, Qt.AlignCenter, button.text())
+        return True
 
 
 class TableTabs(QTabBar):
@@ -174,9 +212,10 @@ class AmountDelegate(MultilineDelegate):
         if preview is None or preview.status not in ("changed", "ambiguous"):
             selected = bool(opt.state & QStyle.State_Selected)
             foreground = T.GEMINI[mode]["text"]
+            linked = any(area.contains(index.column(), index.row()) for area in self.linked)
             if selected and mode == "dark":
-                foreground = colors["workbench_selection_text"]
-            elif not selected and any(area.contains(index.column(), index.row()) for area in self.linked):
+                foreground = colors["table_selection_text"]
+            elif not selected and linked:
                 painter.fillRect(option.rect, link_color())
             elif not selected and index.data(PENDING_ROLE):
                 painter.fillRect(option.rect, QColor(colors["table_pending"]))
@@ -184,6 +223,8 @@ class AmountDelegate(MultilineDelegate):
             painter.setPen(QColor(foreground))
             painter.setFont(opt.font)
             painter.drawText(rect, int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
+            if selected and linked:
+                draw_link_frame(painter, option.rect)
             if current:
                 painter.setPen(QPen(QColor(T.GEMINI[mode]["note"]), 1))
                 painter.setBrush(Qt.NoBrush)

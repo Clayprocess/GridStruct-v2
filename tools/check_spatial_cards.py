@@ -19,7 +19,7 @@ from table.analysis import TableResult
 from table.grid import Candidate, Suggestion
 from table.model import GridSpec, Rect, Token
 from table.pages import ImagePage
-from tools.check_recognition_workbench import ready_dialog, close, flush, wait
+from tools.check_recognition_workbench import analyzed, ready_dialog, close, flush, sample, wait
 from tools.check_table_clipboard import merged_dialog
 
 
@@ -94,6 +94,127 @@ def check_input(app):
         close(app, dialog)
 
 
+def check_hit(space, button):
+    point = button.mapTo(space, button.rect().center())
+    assert space.childAt(point) is button, (button.text(), point, space.childAt(point))
+
+
+def check_pills(dialog):
+    def center_y(button):
+        return button.mapTo(dialog.space, button.rect().center()).y()
+
+    bar = dialog._mode_bar
+    track = bar._capsule
+    left, right = bar._buttons.values()
+    assert track.height() == 32
+    assert left.x() == track.width() - right.x() - right.width() == 3
+    assert left.y() == right.y() == 3 and left.size() == right.size() and left.height() == 26
+    assert bar._buttons[dialog.mode].isChecked()
+    assert dialog._sidebar.size().toTuple() == (32, 32)
+    if dialog.mode == "table":
+        translate, export, copy = dialog._translate, dialog._export, dialog._copy_button
+    else:
+        pane = dialog.text_pane
+        translate, export, copy = pane._translate, pane._export, pane._copy
+    assert center_y(track) == center_y(translate) == center_y(dialog._sidebar)
+    assert center_y(copy) == center_y(export)
+    assert translate.height() == export.height() == copy.height() == 32
+    for button in (translate, export, copy, left, right):
+        assert button.font().pixelSize() == 13 and button.font().weight() == QFont.Medium
+        assert button.iconSize().toTuple() == (16, 16)
+        assert button.width() == 14 + 16 + 6 + button.fontMetrics().horizontalAdvance(button.text()) + 14
+
+
+def check_controls(dialog):
+    space = dialog.space
+    for button in (*dialog._mode_bar._buttons.values(), dialog._sidebar):
+        check_hit(space, button)
+    if dialog.mode == "table":
+        for button in (dialog._translate, dialog._amount_button, dialog._next):
+            check_hit(space, button)
+        table = dialog._table
+        first = table.visualItemRect(table.item(0, 0)).center()
+        assert space.rect().contains(table.viewport().mapTo(space, first))
+    else:
+        check_hit(space, dialog.text_pane._translate)
+
+
+def check_slots(app, settings):
+    for bounds in (QRect(0, 0, 800, 600), QRect(-640, 0, 640, 440)):
+        for order in ("source,result,auto", "result,source,row", "result,source,source"):
+            settings.clear()
+            settings.setValue("workbench/order_source_result", order)
+            image, results = sample()
+            dialog = TableDialog([ImagePage(image, results), ImagePage(image, results)])
+            for page in range(2):
+                dialog.apply_analysis(*analyzed(image, results), page=page)
+            with patch.object(dialog.screen(), "availableGeometry", return_value=bounds):
+                dialog.show()
+                flush(app)
+            assert bounds.contains(dialog.frameGeometry())
+            check_controls(dialog)
+            assert not settings.contains("workbench/hideSource")
+            anchor = dialog._sidebar.pos()
+            for _ in range(2):
+                QTest.mouseClick(dialog._sidebar, Qt.LeftButton)
+                flush(app)
+                assert dialog._sidebar.pos() == anchor
+                check_hit(dialog.space, dialog._sidebar)
+            check_controls(dialog)
+            close(app, dialog)
+
+    # 宽表的末列可以在屏外，收展和翻译仍要在首屏。
+    settings.clear()
+    settings.setValue("workbench/order_source_result", "result,source,source")
+    image, result = sample_invoice()
+    dialog = TableDialog(image)
+    dialog.apply_analysis(result.tokens, (result,))
+    with patch.object(dialog.screen(), "availableGeometry", return_value=QRect(0, 0, 640, 440)):
+        dialog.show()
+        flush(app)
+    for button in (dialog._sidebar, dialog._translate, dialog._amount_button):
+        check_hit(dialog.space, button)
+    dialog.resize(1500, 850)
+    flush(app)
+    assert dialog.space.bottom == "source" and dialog.space.order == ["result", "source"]
+    close(app, dialog)
+
+    for mode in ("text", "table"):
+        settings.clear()
+        dialog = ready_dialog(app, 2)
+        dialog.set_mode(mode)
+        flush(app)
+        space = dialog.space
+        check_pills(dialog)
+        for side in ("left", "right", "below"):
+            space.commit(*space.move_card("source", "result", side))
+            flush(app)
+            if mode == "table":
+                table = dialog._table
+                table.setCurrentCell(0, 0)
+                table.editItem(table.currentItem())
+                editor = app.focusWidget()
+                editor.setPlainText("草稿")
+                flush(app)
+            check_controls(dialog)
+            anchor = dialog._sidebar.pos()
+            left = space.cards["result"].left()
+            for hidden in (True, False):
+                QTest.mouseClick(dialog._sidebar, Qt.LeftButton)
+                flush(app)
+                assert space.hidden == hidden and dialog._sidebar.pos() == anchor
+                check_controls(dialog)
+                if side == "right":
+                    assert space.cards["result"].left() == left
+                if mode == "table":
+                    assert app.focusWidget() is editor and editor.toPlainText() == "草稿"
+            if mode == "table":
+                QTest.keyClick(editor, Qt.Key_Escape)
+                flush(app)
+        close(app, dialog)
+    settings.clear()
+
+
 def check_drag(app):
     dialog = ready_dialog(app)
     space = dialog.space
@@ -108,15 +229,17 @@ def check_drag(app):
     # 矮表会在下一轮布局为编辑器增高。拖动中的 Esc 只取消拖动，须比较同一编辑态。
     flush(app)
     original = dict(space.cards)
-    start = space.heads["source"].topLeft() + QPoint(24, 20)
+    start = space.heads["source"].topLeft() + QPoint(64, 20)
+    handle = space.childAt(start)
+    assert handle is not dialog._sidebar
     end = space.heads["result"].topRight() + QPoint(-10, 20)
     for cancel in (True, False):
-        QTest.mousePress(space, Qt.LeftButton, pos=start)
-        QTest.mouseMove(space, end)
+        QTest.mousePress(handle, Qt.LeftButton, pos=handle.mapFrom(space, start))
+        QTest.mouseMove(handle, handle.mapFrom(space, end))
         assert space.overlay.slot
         if cancel:
             QTest.keyClick(editor, Qt.Key_Escape)
-        QTest.mouseRelease(space, Qt.LeftButton, pos=end)
+        QTest.mouseRelease(handle, Qt.LeftButton, pos=handle.mapFrom(space, end))
         flush(app)
         assert (space.cards == original) == cancel
         assert app.focusWidget() is editor and editor.toPlainText() == "尚未提交"
@@ -231,7 +354,8 @@ def check_zoom(app):
     for scale, expected in ((3, 2), (.1, .45)):
         space.set_scale(scale)
         assert space.scale == expected
-        assert space.background.rootObject().property("pitch") == 20 * expected
+        space.grab()
+        assert space._dots.texture().width() == round(20 * expected * space.devicePixelRatioF())
     QTest.mouseDClick(space, Qt.LeftButton, pos=QPoint(10, space.height() - 10))
     assert space.scale == 1.
     table.setColumnWidth(0, 178)
@@ -432,6 +556,7 @@ def render(app, mode, settings):
             assert all(not rect.intersects(r) for k, r in space.cards.items() if key != k)
         assert dialog.grab().save(str(output / f"{mode}-{name}.png"))
 
+    check_pills(dialog)
     check_focus(app, mode, dialog)
     dialog._table.clearSelection()
     capture("dual")
@@ -479,6 +604,7 @@ if __name__ == "__main__":
         with patch("settings.get_settings", return_value=settings):
             apply_theme(app, "light")
             check_input(app)
+            check_slots(app, settings)
             check_drag(app)
             settings.clear()
             check_long(app)

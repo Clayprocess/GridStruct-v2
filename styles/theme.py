@@ -32,7 +32,8 @@ def build_qss(t: dict) -> str:
     r = T.RADIUS_MD
     g = T.GEMINI['dark' if t == T.DARK else 'light']
     selected = t['table_selection'] if t == T.DARK else g['selected']
-    selected_text = t['workbench_selection_text'] if t == T.DARK else g['text']
+    table_text = t['table_selection_text'] if t == T.DARK else t['table_selected_foreground']
+    selected_text = table_text if t == T.DARK else g['text']
     return f"""
 /* ===== 基础控件 ===== */
 QWidget {{
@@ -696,12 +697,12 @@ QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0;
 QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
 QTableWidget#ReviewTable {{
     background: {t['table_card']}; color: {t['table_foreground']}; border: none; border-radius: 0;
-    gridline-color: {t['table_border']}; selection-background-color: {t['table_selection']}; selection-color: {t['table_selected_foreground']};
+    gridline-color: {t['table_border']}; selection-background-color: {t['table_selection']}; selection-color: {table_text};
 }}
 QTableWidget#ReviewTable::item {{ padding: 4px 6px; border: none; }}
-QTableWidget#ReviewTable::item:selected {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; border: none; }}
+QTableWidget#ReviewTable::item:selected {{ background: {t['table_selection']}; color: {table_text}; border: none; }}
 QTableWidget#ReviewTable QHeaderView::section {{ background: {t['table_control']}; color: {t['table_muted']}; border-color: {t['table_border']}; }}
-QTableWidget#ReviewTable QHeaderView::section:checked {{ background: {t['table_selection']}; color: {t['table_selected_foreground']}; }}
+QTableWidget#ReviewTable QHeaderView::section:checked {{ background: {t['table_selection']}; color: {table_text}; }}
 QTableWidget#ReviewTable QPlainTextEdit {{ background: {t['table_card']}; color: {t['table_foreground']}; border: 1px solid {t['table_focus']}; }}
 
 /* ===== 识别工作台公共模式栏 ===== */
@@ -739,7 +740,18 @@ QWidget#TableWorkbench QToolButton[class="primary"]:disabled {{
 QWidget#TableWorkbench QFrame#TablePicker {{ border: none; background: transparent; }}
 QWidget#TableWorkbench QTabBar#TableTabs::tab {{ border: none; border-radius: 14px; }}
 QWidget#TableWorkbench QTabBar#TableTabs::tab:selected {{ background: {g['selected']}; color: {g['text']}; }}
-QWidget#TableWorkbench QFrame#RecognitionModeCapsule {{ border: none; background: {g['pill']}; }}
+QWidget#TableWorkbench QFrame#RecognitionModeCapsule {{
+    border: none; background: {g['pill']}; border-radius: {T.WORKBENCH_PILL_HEIGHT // 2}px;
+}}
+QWidget#TableWorkbench QToolButton[workbenchPill="true"],
+QWidget#TableWorkbench QToolButton#SourceToggle {{
+    padding: 0; min-height: 0; border-radius: {T.WORKBENCH_PILL_HEIGHT // 2}px;
+    font-size: {T.FONT_MD}px; font-weight: 500;
+}}
+QWidget#TableWorkbench QToolButton#RecognitionModeSegment {{
+    padding: 0; border-radius: {T.WORKBENCH_SEGMENT_HEIGHT // 2}px;
+    font-size: {T.FONT_MD}px; font-weight: 500;
+}}
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked,
 QWidget#TableWorkbench QToolButton#RecognitionModeSegment:checked:hover {{ background: {g['selected']}; color: {g['text']}; }}
 QWidget#TableWorkbench QTableWidget {{
