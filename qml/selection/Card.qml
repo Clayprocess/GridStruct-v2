@@ -10,7 +10,8 @@ Rectangle {
     border.color: g.mode === "dark" ? g.comboBorder : g.line
 
     property bool running
-    property bool actionHeld
+    property bool pointerHeld
+    readonly property bool actionHeld: pointerHeld || direction.popup.visible
     property bool missing
     property bool truncated
     property string status
@@ -44,7 +45,7 @@ Rectangle {
     }
 
     function resetCard() {
-        actionHeld = false
+        pointerHeld = false
         direction.popup.close()
         direction.currentIndex = 0
         clearOutput()
@@ -55,19 +56,20 @@ Rectangle {
         scroll.contentY = 0
         status = ""
     }
+    function updateOutput(text, append) {
+        // selectionStart 总是较小的下标，反向拖选时必须保留另一端作为起点。
+        const cursor = output.cursorPosition
+        const anchor = cursor === output.selectionStart ? output.selectionEnd : output.selectionStart
+        if (append) output.insert(output.length, text)
+        else output.text = text
+        if ((pointerHeld || anchor !== cursor) && Math.max(anchor, cursor) <= output.length)
+            output.select(anchor, cursor)
+    }
     function appendChunk(chunk) {
-        // 逐段插入，保留阅读时已经拖选的文字。
-        const start = output.selectionStart
-        const end = output.selectionEnd
-        output.insert(output.length, chunk)
-        if (start !== end) output.select(start, end)
+        updateOutput(chunk, true)
     }
     function finishOutput(text) {
-        if (text === output.text) return
-        const start = output.selectionStart
-        const end = output.selectionEnd
-        output.text = text
-        if (start !== end && end <= output.length) output.select(start, end)
+        if (text !== output.text) updateOutput(text, false)
     }
 
     component IconButton: Button {
@@ -78,9 +80,6 @@ Rectangle {
         padding: g.small
         opacity: enabled ? 1 : 0.38
         hoverEnabled: true
-        onPressed: root.actionHeld = true
-        onReleased: root.actionHeld = false
-        onCanceled: root.actionHeld = false
         Accessible.name: text
         ToolTip.visible: hovered
         ToolTip.text: text

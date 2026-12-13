@@ -136,7 +136,7 @@ class SelectionCard(GeminiView):
     def _fit(self):
         if not self._automatic or self._drag:
             return
-        # 右对齐的按钮会随宽度移动，松手或取消后再按最新译文排版。
+        # 文字换行和窗口移位都会改变指针命中位置，操作结束后再按最新译文排版。
         if self.root.property("actionHeld"):
             self._resize.stop()
             return
@@ -192,9 +192,16 @@ class SelectionCard(GeminiView):
         self._fit()
 
     def event(self, event):
-        if event.type() == QEvent.WindowDeactivate and self.isVisible():
+        kind = event.type()
+        if kind == QEvent.WindowDeactivate and self.isVisible():
             self.close()
-        return super().event(event)
+        # 先让控件处理松手和弹出菜单，再恢复布局，避免将点击交给移位后的内容。
+        handled = super().event(event)
+        if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and event.button() == Qt.LeftButton:
+            self.root.setProperty("pointerHeld", True)
+        elif kind == QEvent.UngrabMouse or (kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton):
+            self.root.setProperty("pointerHeld", False)
+        return handled
 
     def closeEvent(self, event):
         self._automatic = False

@@ -1171,6 +1171,199 @@ def check_stream_selection():
     card.deleteLater()
 
 
+def release_at(card, screen_pos):
+    QTest.mouseMove(card, card.mapFromGlobal(screen_pos))
+    QTest.mouseRelease(card, Qt.LeftButton, Qt.NoModifier, card.mapFromGlobal(screen_pos))
+    QTest.qWait(240)
+
+
+def check_pointer_selection(app):
+    from selection.card import SelectionCard
+
+    card = SelectionCard()
+    root = card.root
+    output = root.findChild(QQuickItem, "output")
+    screen = app.primaryScreen()
+    area = screen.availableGeometry()
+
+    def cursor(index):
+        return output.mapToScene(output.positionToRectangle(index).center()).toPoint()
+
+    with patch("selection.card.translation_installed", return_value=(True, "")), \
+            patch.object(TranslationTask, "start"), patch("selection.card._anchor") as anchor:
+        for x, length, extra in ((area.right() - 4, 44, 1), (area.left() + 10, 42, 10)):
+            anchor.return_value = screen, QRect(x, area.top() + 20, 3, 4)
+            card.present(uia.Selection("Hello"))
+            text = ("甲乙丙丁戊己庚辛壬癸零一二三四五六七八九十" * 3)[:length]
+            card.task.streamed.emit(0, text)
+            QTest.qWait(230)
+            # 左侧只改变换行，按字体实测第二行起点。
+            line = output.positionToRectangle(0).height()
+            start = 0 if extra == 1 else output.positionAt(1, line * 1.5)
+            expected = text[start:start + 6]
+            before = card.geometry()
+            QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, cursor(start))
+            end = cursor(start + 6)
+            QTest.mouseMove(card, end)
+            assert root.property("selected") == expected and len(expected) == 6
+            dest = card.mapToGlobal(end) + QPoint(1, 0)
+            card.task.streamed.emit(0, "续" * extra)
+            QTest.qWait(95)
+            assert root.property("result") == text + "续" * extra
+            held = card.geometry()
+            release_at(card, dest)
+            app.clipboard().setText("原内容")
+            QTest.keyClick(card, Qt.Key_C, Qt.ControlModifier)
+            assert root.property("selected") == app.clipboard().text() == expected, (
+                expected, root.property("selected"), app.clipboard().text())
+            assert held == before and card.width() == root.property("preferredWidth")
+            card.close()
+        # 已开始扩宽时反向拖选，输出结束前后仍可主动改变选区终点。
+        card.present(uia.Selection("Hello"))
+        task = card.task
+        task.streamed.emit(0, text * 3)
+        QTest.qWait(40)
+        before = card.geometry()
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, cursor(8))
+        QTest.mouseMove(card, cursor(2))
+        assert root.property("selected") == text[2:8]
+        task.streamed.emit(0, "续" * 2000)
+        QTest.qWait(95)
+        QTest.mouseMove(card, cursor(1))
+        assert root.property("selected") == text[1:8]
+        task.updated.emit(0, root.property("result") + "完", "", False)
+        task.finished.emit("", True)
+        assert card.geometry() == before and root.property("result").endswith("完")
+        release_at(card, card.mapToGlobal(cursor(3)))
+        assert root.property("selected") == text[3:8] and card.size() == QSize(640, 540)
+
+        # Esc 后在别处松开，不能让下次翻译沿用上次的按压状态。
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, cursor(0))
+        QTest.keyClick(card, Qt.Key_Escape)
+        assert not card.isVisible()
+        other = QWidget()
+        QTest.mouseRelease(other, Qt.LeftButton)
+        card.present(uia.Selection("Next"))
+        card.task.streamed.emit(0, text)
+        QTest.qWait(230)
+        before = card.geometry()
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, cursor(0))
+        QTest.mouseMove(card, cursor(6))
+        dest = card.mapToGlobal(cursor(6)) + QPoint(1, 0)
+        card.task.streamed.emit(0, "译" * 2000)
+        QTest.qWait(95)
+        assert card.geometry() == before
+        release_at(card, dest)
+        assert root.property("selected") == text[:6] and card.size() == QSize(640, 540)
+        card.close()
+
+        # 在还没拖出选区时收到最终译文，按下点仍是选区起点。
+        card.present(uia.Selection("Hello"))
+        card.task.streamed.emit(0, text)
+        QTest.qWait(230)
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, cursor(2))
+        card.task.updated.emit(0, text + "完", "", False)
+        card.task.finished.emit("", True)
+        release_at(card, card.mapToGlobal(cursor(8)))
+        assert root.property("selected") == text[2:8]
+        card.close()
+    card.deleteLater()
+
+
+def check_direction_menu(app):
+    from selection.card import SelectionCard
+
+    card = SelectionCard()
+    root = card.root
+    combo = root.findChild(QQuickItem, "direction")
+    screen = app.primaryScreen()
+    area = screen.availableGeometry()
+
+    def center(item):
+        return item.mapToScene(item.boundingRect().center()).toPoint()
+
+    def english_item():
+        items = popup.property("contentItem").property("contentItem").childItems()
+        item = next(item for item in items if item.property("index") == 1)
+        assert item.property("contentItem").property("text") == "英 → 中"
+        return item
+
+    with patch("selection.card.translation_installed", return_value=(True, "")), \
+            patch.object(TranslationTask, "start") as launch, patch("selection.card._anchor") as anchor:
+        for x, manual in ((area.left() + 10, False), (area.right() - 4, False), (area.right() - 4, True)):
+            launch.reset_mock()
+            anchor.return_value = screen, QRect(x, area.bottom() - 1, 2, 2)
+            card.present(uia.Selection("Hello"))
+            old = card.task
+            text = "abc\n行\n行\n" + "行" * 22
+            old.streamed.emit(0, text)
+            QTest.qWait(240)
+            if manual:
+                QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, QPoint(4, 4))
+                release_at(card, card.mapToGlobal(QPoint(44, -36)))
+                assert card.width() == 364
+            before = card.geometry()
+            click(card, combo)
+            popup = next(child for child in combo.children() if "Popup" in child.metaObject().className())
+            assert popup.property("visible")
+            english = english_item()
+            pos = center(english)
+            original = card.mapToGlobal(pos)
+            QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, pos)
+            assert english.property("down")
+            old.streamed.emit(0, "行")
+            QTest.qWait(95)
+            assert root.property("result") == text + "行"
+            held = card.mapToGlobal(center(english))
+            release_at(card, original + QPoint(1, 0))
+            assert combo.property("currentIndex") == 1 and not popup.property("visible")
+            assert original == held and old.cancel.is_set()
+            new = card.task
+            assert new is not old and new.direction == ("en", "zh") and launch.call_count == 2
+            new.streamed.emit(0, "新译文")
+            old.streamed.emit(0, "迟到")
+            old.updated.emit(0, "旧译文", "", False)
+            old.finished.emit("", True)
+            assert root.property("result") == "新译文" and card.task is new
+            assert launch.call_count == 2 and not new.cancel.is_set()
+            new.streamed.emit(0, "续" * 2000)
+            QTest.qWait(240)
+            if manual:
+                assert card.geometry() == before
+            else:
+                assert card.size() == QSize(640, 540)
+            card.close()
+
+        card.present(uia.Selection("Hello"))
+        task = card.task
+        task.streamed.emit(0, "行" * 100)
+        QTest.qWait(40)
+        before = card.geometry()
+        pos = center(combo)
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, pos)
+        task.streamed.emit(0, "续" * 2000)
+        QTest.qWait(95)
+        assert before == card.geometry()
+        release_at(card, card.mapToGlobal(pos))
+        assert popup.property("visible") and before == card.geometry()
+        english = english_item()
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, center(english))
+        outside = QPoint(230, 80)
+        release_at(card, card.mapToGlobal(outside))
+        assert combo.property("currentIndex") == 0 and card.task is task
+        QTest.mouseClick(card, Qt.LeftButton, Qt.NoModifier, outside)
+        QTest.qWait(240)
+        assert not popup.property("visible") and card.task is task and not task.cancel.is_set()
+        assert card.size() == QSize(640, 540)
+        click(card, combo)
+        QTest.keyClick(card, Qt.Key_Escape)
+        assert not card.isVisible() and task.cancel.is_set() and not popup.property("visible")
+        card.present(uia.Selection("Next"))
+        assert card.size() == QSize(404, 180) and combo.property("currentIndex") == 0
+        card.close()
+    card.deleteLater()
+
+
 def press_stream_button(card, name, dx=1):
     button = card.root.findChild(QQuickItem, name)
     pos = button.mapToScene(button.boundingRect().center()).toPoint()
@@ -1182,9 +1375,7 @@ def press_stream_button(card, name, dx=1):
     card.task.streamed.emit(0, "字" * 2000)
     QTest.qWait(95)
     held = card.geometry()
-    QTest.mouseMove(card, card.mapFromGlobal(end))
-    QTest.mouseRelease(card, Qt.LeftButton, Qt.NoModifier, card.mapFromGlobal(end))
-    QTest.qWait(240)
+    release_at(card, end)
     assert held == before, (name, before, held)
 
 
@@ -1447,6 +1638,8 @@ def main():
         check_reader(app)
         check_late_poll(app)
         check_stream_selection()
+        check_pointer_selection(app)
+        check_direction_menu(app)
         check_stream_buttons(app)
         check_card_geometry(app)
         check_parts()
