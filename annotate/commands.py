@@ -37,10 +37,12 @@ class StyleMarksCommand(QUndoCommand):
 
 
 class AddMarkCommand(QUndoCommand):
-    def __init__(self, scene: QGraphicsScene, item):
+    def __init__(self, scene: QGraphicsScene, item, *, select=True):
         super().__init__("添加标注")
         self._scene = scene
         self._item = item
+        # 重做也要沿用落笔时的选择规则，否则续画会移走刚恢复的遮罩。
+        self._select = select
         self._in_scene = True  # on_press 已加入
         self.fresh = True  # 画布据此认出“刚画完、自动选中”的标注；重做不算新画
 
@@ -49,7 +51,7 @@ class AddMarkCommand(QUndoCommand):
             self._scene.addItem(self._item)
             self._in_scene = True
         self._scene.clearSelection()
-        self._item.setSelected(True)
+        self._item.setSelected(self._select)
 
     def undo(self):
         self._scene.removeItem(self._item)

@@ -226,7 +226,7 @@ class PencilTool(MarkTool):
         if self._item.point_count < 2:
             self._scene.removeItem(self._item)
         else:
-            undo.push(AddMarkCommand(self._scene, self._item))
+            undo.push(AddMarkCommand(self._scene, self._item, select=False))
         self._item = None
 
 
@@ -255,7 +255,8 @@ class MosaicTool(MarkTool):
         self._item.set_rect(rect.intersected(self._scene.sceneRect()))
 
     def on_release(self, pos, undo):
-        if self._item.style.mosaic_shape != "brush":
+        brush = self._item.style.mosaic_shape == "brush"
+        if not brush:
             rect = QRectF(self._start, QPointF(pos)).normalized()
             if rect.width() < 4 or rect.height() < 4:
                 size = max(16, self._style.mosaic_strength * 2)
@@ -266,10 +267,7 @@ class MosaicTool(MarkTool):
                 self._item = None
                 return
             self._item.set_rect(rect)
-        undo.push(AddMarkCommand(self._scene, self._item))
-        if self._item.style.mosaic_shape == "brush":
-            # 连续涂抹时不选中刚画的一笔：选中框挡视线，二级面板也会切到这一笔、锁住画笔/框选切换。
-            self._item.setSelected(False)
+        undo.push(AddMarkCommand(self._scene, self._item, select=not brush))
         self._item = None
 
 

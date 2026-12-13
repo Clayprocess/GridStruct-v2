@@ -611,8 +611,6 @@ class AnnotationCanvas(QGraphicsView):
         if self._tool is not None and e.button() == Qt.LeftButton and self._drawing:
             self._tool.on_release(self.mapToScene(e.pos()), self._undo)
             self._drawing = False
-            if self._continuous_drawing():
-                self._scene.clearSelection()
         else:
             super().mouseReleaseEvent(e)
 

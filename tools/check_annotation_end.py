@@ -243,6 +243,84 @@ def striped_canvas(app, tool):
     return canvas
 
 
+def check_redone_strokes(app):
+    from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
+
+    image = sample()
+    with QPainter(image) as painter:
+        for x in range(0, image.width(), 3):
+            painter.fillRect(x, 0, 1, image.height(), T.GEMINI["light"]["text"])
+    region = QRect(QPoint(100, 100), image.size())
+    capture = DesktopCapture([ScreenFrame(app.primaryScreen(), region, image, region.topLeft())])
+    with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)), \
+            patch("capture.flow.capture_virtual_desktop", return_value=capture):
+        (Path(folder) / "settings.ini").touch()
+        for tool, mode in (("mosaic", "pixel"), ("mosaic", "blur"), ("pencil", ""), ("highlight", "")):
+            for at_corner in (False, True):
+                flow = ScreenshotFlow(app)
+                flow.start()
+                flow._win._set_selection(region)
+                flow._select_tool(tool)
+                canvas = flow._ann._canvas
+                if tool == "mosaic":
+                    canvas.update_style("mosaic_shape", "brush")
+                    canvas.update_style("mosaic_mode", mode)
+                flush(app)
+                check_next_stroke(app, canvas, at_corner)
+                assert flow._ann is None
+                flush(app)
+                print("PASS redo then draw and copy", tool, mode, "corner" if at_corner else "inside")
+
+
+def check_next_stroke(app, canvas, at_corner):
+    view = canvas.viewport()
+    old_area = QRect(38, 86, 28, 8)
+
+    def history(redo, expected):
+        modifiers = Qt.ControlModifier | Qt.ShiftModifier if redo else Qt.ControlModifier
+        QTest.keyClick(canvas, Qt.Key_Z, modifiers)
+        flush(app)
+        assert canvas.render_to_pixmap().toImage() == expected
+
+    original = canvas.render_to_pixmap().toImage()
+    drag(view, QPoint(35, 90), QPoint(150, 90))
+    first, = [item for item in canvas.scene().items() if hasattr(item, "style_keys")]
+    bounds = first.sceneBoundingRect()
+    masked = canvas.render_to_pixmap().toImage()
+    assert not canvas.selection_count and masked.copy(old_area) != original.copy(old_area)
+    history(False, original)
+    history(True, masked)
+    start = bounds.bottomRight().toPoint() if at_corner else QPoint(115, 90)
+    drag(view, start, QPoint(240, 90))
+    both = canvas.render_to_pixmap().toImage()
+    assert both.copy(old_area) == masked.copy(old_area) and both != masked
+    assert first.sceneBoundingRect() == bounds
+    assert len([item for item in canvas.scene().items() if hasattr(item, "style_keys")]) == 2
+    for _ in range(2):
+        history(False, masked)
+        history(False, original)
+        history(True, masked)
+        assert not canvas.selection_count
+        history(True, both)
+        assert not canvas.selection_count
+
+    # 主动选择仍允许拖动和缩放，撤销两次后复制必须保留原遮挡。
+    QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(80, 90))
+    assert canvas._selected_marks() == [first]
+    drag(view, QPoint(80, 90), QPoint(80, 120))
+    moved = first.sceneBoundingRect()
+    assert moved == bounds.translated(0, 30)
+    corner = moved.bottomRight().toPoint()
+    drag(view, corner, corner + QPoint(40, 20))
+    assert first.sceneBoundingRect() == moved.adjusted(0, 0, 40, 20)
+    QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
+    assert first.sceneBoundingRect() == moved
+    history(False, both)
+    app.clipboard().clear()
+    QTest.keyClick(canvas, Qt.Key_C, Qt.ControlModifier)
+    assert app.clipboard().image() == both
+
+
 def check_empty_mosaic(app):
     canvas = striped_canvas(app, "mosaic")
     view = canvas.viewport()
@@ -266,6 +344,7 @@ def check_empty_mosaic(app):
     assert canvas._undo.index() == 0 and canvas._undo.count() == 1
     canvas.redo()
     assert canvas.render_to_pixmap().toImage() == masked
+    assert canvas._selected_marks() == [mark]
     # 小方块还有一部分留在画布内时应保留裁剪结果。
     drag(view, QPoint(100, 40), QPoint(100, 245))
     clipped, = canvas._selected_marks()
@@ -490,6 +569,7 @@ def main():
             check_exit_confirm(app)
             check_switch_while_drawing(app)
             check_resize(app)
+            check_redone_strokes(app)
             check_empty_mosaic(app)
             check_tiny_handles(app)
             check_mosaic_sampling(app)
