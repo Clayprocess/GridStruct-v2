@@ -778,6 +778,62 @@ def check_text_writes(app):
         close(app, dialog)
 
 
+def check_text_menu(app):
+    dialog = two_page_dialog(app, 920, 720)
+    dialog.set_mode("text")
+    flush(app)
+    space, editor = dialog.space, dialog.text_pane._text
+    clip = app.clipboard()
+    text = "Invoice\nNo. 107\n-123.01"
+
+    def choose(name):
+        point = editor.viewport().mapTo(dialog, QPoint(15, 10))
+        assert dialog.childAt(point) is editor.viewport()
+        QTest.mouseClick(dialog.windowHandle(), Qt.RightButton, pos=point)
+        flush(app)
+        menu = app.activePopupWidget()
+        action = next(a for a in menu.actions() if a.objectName() == "edit-" + name)
+        assert action.isEnabled()
+        QTest.mouseClick(menu.windowHandle(), Qt.LeftButton, pos=menu.actionGeometry(action).center())
+        dialog.activateWindow()
+        flush(app)
+
+    try:
+        top_click(editor.viewport(), QPoint(14, 12))
+        clip.setText(text)
+        QTest.keyClick(editor, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClick(editor, Qt.Key_V, Qt.ControlModifier)
+        for _ in range(7):
+            QTest.keyClick(editor, Qt.Key_Left, Qt.ShiftModifier)
+        flush(app)
+        doc = editor.document()
+        steps = doc.availableUndoSteps()
+        for name in ("copy", "cut", "delete", "paste"):
+            y = editor.viewport().mapTo(space, editor.cursorRect().topLeft()).y()
+            space.pan(QPoint(0, space.height() + 2 - y))
+            clip.setText("999")
+            choose(name)
+            assert clip.text() == ("-123.01" if name == "copy" else "999")
+            assert doc.availableUndoSteps() == steps and editor.textCursor().selectedText() == "-123.01"
+            assert editor.toPlainText() == dialog.text_pane._document.text() == text
+            if name != "copy":
+                assert space.rect().contains(editor.cursorRect().translated(editor.viewport().mapTo(space, QPoint())))
+        for key, index in ((Qt.Key_Right, 1), (Qt.Key_Left, 0)):
+            QTest.keyClick(app.focusWidget(), key, Qt.AltModifier)
+            flush(app)
+            assert dialog._index == index
+        path = OUTPUT / "menu.txt"
+        with patch("ocr.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "txt")), patch("ocr.dialog.show_toast"):
+            QTest.keyClick(app.focusWidget(), Qt.Key_S, Qt.ControlModifier)
+        assert path.read_text() == text
+        choose("paste")
+        assert editor.toPlainText() == "Invoice\nNo. 107\n999"
+        choose("undo")
+        assert editor.toPlainText() == dialog.text_pane._document.text() == text
+    finally:
+        close(app, dialog)
+
+
 def check_amount_pan(app, mode):
     values = ("-12345678.90", "12345678.90", "-12.345.678,12", "(12345678.90)", "1234567,89", "-12345678.91")
     grid = GridSpec((0, 80), tuple(range(0, 1201, 200)))
@@ -1951,6 +2007,7 @@ def run_checks():
             check_native_writes(app)
             check_edge_deletion(app)
             check_text_writes(app)
+            check_text_menu(app)
             check_folding(app)
             check_zoom(app)
             check_reference_text(app)

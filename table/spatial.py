@@ -1170,9 +1170,12 @@ class SpatialCanvas(QWidget):
             return view.cursorRect()
         return rect
 
-    def prepare_write(self, view, *, whole=False, target=None, defer=False, event=None):
+    def prepare_write(self, view, *, whole=False, target=None, defer=False, event=None, from_menu=False):
         """只定位首次不可见的目标，不重放写入事件。"""
-        if not self.result_interactive or not view.isVisible() or not self.host.isActiveWindow():
+        if not self.result_interactive or not view.isVisible():
+            return False
+        # 原生菜单关闭到触发动作之间，Qt 可能尚未把活动窗口交回工作台。
+        if not self.host.isActiveWindow() and not (from_menu and QApplication.activeWindow() is None):
             return False
         if self.composing and not isinstance(event, QInputMethodEvent):
             return False
@@ -1213,6 +1216,19 @@ class SpatialCanvas(QWidget):
             else:
                 self.reveal_rect(rect, smooth=defer)
         return False
+
+    def _guard_text_menu(self, menu, view):
+        def apply(command):
+            if self.prepare_write(view, from_menu=True):
+                command()
+
+        # 原生菜单直接调用编辑器，不经过 KeyPress。保留复制、全选和原生撤销的连接。
+        commands = {"edit-cut": view.cut, "edit-paste": view.paste,
+                    "edit-delete": lambda: view.textCursor().removeSelectedText()}
+        for action in menu.actions():
+            if command := commands.get(action.objectName()):
+                action.triggered.disconnect()
+                action.triggered.connect(lambda checked=False, run=command: apply(run))
 
     def _input_key(self, view, event):
         key = event.key()
@@ -1556,6 +1572,10 @@ class SpatialCanvas(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
+        if kind == QEvent.Show and isinstance(obj, QMenu) and self.host.text_pane:
+            view = self.host.text_pane._text
+            if obj.parentWidget() is view.viewport():
+                self._guard_text_menu(obj, view)
         if kind == QEvent.Paint and isinstance(obj, QMenu) and obj in self.host.findChildren(QMenu):
             with QPainter(obj) as painter:
                 painter.setRenderHint(QPainter.Antialiasing)
