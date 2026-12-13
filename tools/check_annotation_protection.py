@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
-from check_annotation_end import drag, flush
-from PySide6.QtCore import QPoint, QRect, Qt
+from check_annotation_end import drag, flush, mouse
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -111,6 +111,86 @@ def check_expand(app, ratio, mode, raw, effect):
     print("PASS expanded masks, fixed edges, corners, tiles, history and exports", ratio, mode)
 
 
+def check_nearby_handles(app, ratio, mode, raw, effect):
+    for left in (88, 92):
+        flow = start_flow(app, raw, ratio, mode)
+        canvas = flow._ann._canvas
+        view = canvas.viewport()
+        drag(view, QPoint(left, 95), QPoint(286, 190))
+        mask, = canvas._selected_marks()
+        box = mask.sceneBoundingRect()
+        flow._ann.select_tool("arrow")
+        canvas.update_style("arrow_type", "curve")
+        drag(view, QPoint(30, 35), QPoint(161, 89))
+        arrow, = canvas._selected_marks()
+        control = arrow.control_point
+        flow._ann.select_tool("pencil")
+        for p in (QPoint(207, 160), QPoint(30, 35)):
+            QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, p)
+        assert set(canvas._selected_marks()) == {arrow, mask}
+        # 两柄重合的命中区内分别落在两侧。等距时，画面上层命中的箭头胜出。
+        for x in (left - 6, left - 7, left - 8, (82 + left) // 2, left - 1, left):
+            point = QPoint(x, 95)
+            curve = x <= (82 + left) // 2
+            mouse(view, QEvent.MouseMove, point, Qt.NoButton)
+            assert view.cursor().shape() == (Qt.SizeAllCursor if curve else Qt.SizeFDiagCursor)
+            drag(view, point, point + QPoint(12, 0))
+            assert arrow.control_point == control + QPoint(12 if curve else 0, 0)
+            assert mask.sceneBoundingRect() == (box if curve else box.adjusted(12, 0, 0, 0))
+            canvas.undo()
+            assert arrow.control_point == control and mask.sceneBoundingRect() == box
+        point = QPoint(left - 7, 95)
+        QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, point)
+        assert canvas._selected_marks() == [mask]
+        QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(30, 35))
+        QTest.mousePress(view, Qt.LeftButton, Qt.AltModifier, point)
+        QTest.mouseMove(view, point + QPoint(16, 0))
+        QTest.mouseRelease(view, Qt.LeftButton, Qt.AltModifier, point + QPoint(16, 0))
+        assert canvas._undo.undoText() == "添加标注" and mask.sceneBoundingRect() == box
+        canvas.undo()
+        for p in (QPoint(207, 160), QPoint(30, 35)):
+            QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, p)
+        drag(view, point, point + QPoint(53, 0))
+        canvas.undo()
+        canvas.redo()
+        assert canvas._undo.undoText() == "调整箭头曲线" and mask.sceneBoundingRect() == box
+        x1, y1, x2, y2 = (int(n * ratio + 0.5) for n in (left, 106, 286, 190))
+        check_outputs(app, flow, effect, np.s_[y1:y2, x1:x2])
+    print("PASS nearest mixed handles and protected pixels", ratio, mode)
+
+
+def check_endpoints(app, ratio, mode, raw):
+    flow = start_flow(app, raw, ratio, mode)
+    canvas = flow._ann._canvas
+    view = canvas.viewport()
+    drag(view, QPoint(92, 95), QPoint(286, 190))
+    mask, = canvas._selected_marks()
+    box = mask.sceneBoundingRect()
+    for tool, offset in (("line", 0), ("arrow", 6)):
+        flow._ann.select_tool(tool)
+        if tool == "arrow":
+            canvas.update_style("arrow_type", "line")
+        tip = QPoint(92 - offset, 95)
+        QTest.mousePress(view, Qt.LeftButton, Qt.AltModifier, tip)
+        QTest.mouseRelease(view, Qt.LeftButton, Qt.AltModifier, QPoint(220, 36))
+        line, = canvas._selected_marks()
+        assert line.tool_id == tool
+        flow._ann.select_tool("highlight")
+        for point in (QPoint(207, 160), QPoint(220, 36)):
+            QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, point)
+        assert set(canvas._selected_marks()) == {mask, line}
+        mouse(view, QEvent.MouseMove, tip, Qt.NoButton)
+        assert view.cursor().shape() == Qt.SizeBDiagCursor
+        QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, tip)
+        QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, tip + QPoint(20, 0))
+        assert line._p1 == tip + QPoint(20, 0) and mask.sceneBoundingRect() == box
+        canvas.undo()
+        assert line._p1 == tip
+        canvas.undo()
+    flow.cancel()
+    flush(app)
+
+
 def main():
     app = QApplication([])
     assert app.platformName() == "offscreen"
@@ -123,6 +203,8 @@ def main():
                 raw = np.random.default_rng(103).integers(0, 256, shape, np.uint8)
                 raw[:, :, 3] = 255
                 effect = filtered(raw, mode)
+                check_endpoints(app, ratio, mode, raw)
+                check_nearby_handles(app, ratio, mode, raw, effect)
                 check_expand(app, ratio, mode, raw, effect)
     finally:
         app.aboutToQuit.emit()

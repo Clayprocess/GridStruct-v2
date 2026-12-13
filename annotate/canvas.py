@@ -442,18 +442,27 @@ class AnnotationCanvas(QGraphicsView):
         self._clear_brush_preview()
         super().leaveEvent(event)
 
-    def _handle_at(self, pos):
-        # 极小图形的命中范围会重叠，等距时保留原有顺序。
+    def _handle_at(self, pos, modifiers, hit):
+        if modifiers & Qt.AltModifier:
+            return None
+        # Ctrl 要能选中压在柄上的另一件标注。其余情况按屏幕距离竞争，等距时优先命中的图元。
+        toggle = (self._continuous_drawing() and modifiers & Qt.ControlModifier
+                  and hit is not None and hit.flags() & QGraphicsItem.ItemIsSelectable)
         nearest = None
-        best = float("inf")
+        best = (float("inf"), True)
         for item in self._selected_marks():
+            if toggle and item is not hit:
+                continue
             if isinstance(item, TextMarkItem) and item.hasFocus():
                 continue
-            for index, point in enumerate(_handles(item)):
+            points = list(enumerate(_handles(item)))
+            if isinstance(item, ArrowMarkItem) and item.control_point is not None:
+                points.append((None, item.mapToScene(item.control_point)))
+            for index, point in points:
                 distance = self.mapFromScene(point) - pos
-                squared = distance.x() ** 2 + distance.y() ** 2
-                if squared <= 49 and squared < best:
-                    best = squared
+                rank = distance.x() ** 2 + distance.y() ** 2, item is not hit
+                if rank[0] <= 49 and rank < best:
+                    best = rank
                     nearest = item, index
         return nearest
 
@@ -488,15 +497,19 @@ class AnnotationCanvas(QGraphicsView):
         selectable = hit is not None and bool(hit.flags() & QGraphicsItem.ItemIsSelectable)
         if self._comment_edit is not None and hit is not self._comment_edit[0].comment_item:
             self._finish_comment()
-        # 小图形的主体可能完全落在柄内。Ctrl 单击切换选择，真正拖动时只调这个柄。
-        click = (hit, e.pos()) if continuous and ctrl and selectable else None
-        if e.button() == Qt.LeftButton and not e.modifiers() & Qt.AltModifier:
-            handle = self._handle_at(e.pos())
-            if handle and (not click or hit is handle[0]):
+        if e.button() == Qt.LeftButton:
+            handle = self._handle_at(e.pos(), e.modifiers(), hit)
+            if handle:
                 self._finish_tool()
                 self._clear_brush_preview()
-                self._handle_click = click
-                self._resize_drag = _ResizeMark(*handle, self.mapToScene(e.pos()))
+                # 小图形的主体可能完全落在柄内。Ctrl 单击切换选择，拖动只调这个柄。
+                self._handle_click = (hit, e.pos()) if continuous and ctrl and selectable else None
+                item, index = handle
+                start = self.mapToScene(e.pos())
+                if index is None:
+                    self._curve_drag = (item, item.control_point, item.mapFromScene(start))
+                else:
+                    self._resize_drag = _ResizeMark(item, index, start)
                 return
         if (e.button() == Qt.LeftButton and isinstance(hit, QGraphicsTextItem)
                 and isinstance(hit.parentItem(), ArrowMarkItem) and select_existing):
@@ -504,18 +517,6 @@ class AnnotationCanvas(QGraphicsView):
                 self._edit_comment(hit.parentItem())
             super().mousePressEvent(e)
             return
-        if e.button() == Qt.LeftButton and not e.modifiers() & Qt.AltModifier:
-            for arrow in self._scene.selectedItems():
-                if continuous and hit is not arrow:
-                    continue
-                if isinstance(arrow, ArrowMarkItem) and arrow.control_point is not None:
-                    start = arrow.mapFromScene(self.mapToScene(e.pos()))
-                    distance = start - arrow.control_point
-                    if distance.x() ** 2 + distance.y() ** 2 <= 49:
-                        self._finish_tool()
-                        self._handle_click = click
-                        self._curve_drag = (arrow, arrow.control_point, start)
-                        return
         if (e.button() == Qt.RightButton and isinstance(hit, QGraphicsTextItem)
                 and hit.textInteractionFlags() != Qt.NoTextInteraction):
             # OCR 文字层的菜单不能被此前选中的标注抢占。
@@ -741,15 +742,18 @@ class AnnotationCanvas(QGraphicsView):
 
     def _hover_cursor(self, pos, modifiers):
         """悬停在能拖动的标注上显示张开的手，告诉用户按下就是移动它，而不是在上面再画一笔。"""
-        handle = self._handle_at(pos)
-        if handle and not modifiers & Qt.AltModifier:
+        hit = self._selection_hit(pos)
+        handle = self._handle_at(pos, modifiers, hit)
+        if handle:
             item, index = handle
+            if index is None:
+                self.viewport().setCursor(Qt.SizeAllCursor)
+                return
             points = _handles(item)
             gap = points[0] - points[1] if len(points) == 2 else points[index] - points[(index + 2) % 4]
             self.viewport().setCursor(Qt.SizeFDiagCursor if gap.x() * gap.y() >= 0 else Qt.SizeBDiagCursor)
             return
-        hit = self._selection_hit(pos)
-        movable = (hit is not None and hit.flags() & QGraphicsItem.ItemIsMovable
+        movable = (not modifiers & Qt.AltModifier and hit is not None and hit.flags() & QGraphicsItem.ItemIsMovable
                    and (hit.isSelected() or not self._continuous_drawing() or modifiers & Qt.ControlModifier)
                    and not (isinstance(hit, QGraphicsTextItem) and hit.hasFocus()))
         self.viewport().setCursor(Qt.OpenHandCursor if movable else self._tool_cursor())
