@@ -105,19 +105,27 @@ def check_reference_hint(app, dialog):
     space = dialog.space
     panel = space.panel
     assert panel is not None and panel.isVisible(), dialog.mode
+    # 译表首次获焦会联动定位原表，先处理焦点事件，再把译文卡移回可见区取坐标。
+    panel.output.setFocus()
+    flush(app)
     space.show_card("reference")
     flush(app)
     # 译文卡左侧只折叠，右侧关闭按钮才对应两种关闭快捷键。
     assert space.toggles["reference"].toolTip() == "收起译文"
-    button = panel.collapse
-    point = button.mapTo(dialog, button.rect().center())
-    assert dialog.childAt(point) is button
-    panel.output.setFocus()
-    QTest.mouseMove(dialog.windowHandle(), QPoint(3, 3))
-    QTest.mouseMove(dialog.windowHandle(), point)
-    wait(app, QToolTip.isVisible, "悬停关闭译文按钮未显示提示")
-    assert QToolTip.text() == button.toolTip() == "关闭译文 (Ctrl+Shift+T / Esc)", (dialog.mode, QToolTip.text())
-    assert panel.output.hasFocus()
+    hints = [(panel.collapse, "关闭译文 (Ctrl+Shift+T / Esc)")]
+    if dialog.mode == "table":
+        hints.append((panel.copy, "复制译文表格，可直接粘贴到 Excel / WPS"))
+    for button, expected in hints:
+        QTest.mouseMove(dialog.windowHandle(), QPoint(3, 3))
+        QToolTip.hideText()
+        wait(app, lambda: not QToolTip.isVisible(), "上一个悬停提示未消失")
+        point = button.mapTo(dialog, button.rect().center())
+        assert dialog.childAt(point) is button
+        QTest.mouseMove(dialog.windowHandle(), point)
+        wait(app, QToolTip.isVisible, f"悬停未显示提示：{expected}")
+        assert dialog.childAt(point) is button, (dialog.mode, expected, point)
+        assert QToolTip.text() == button.toolTip() == expected, (dialog.mode, expected, QToolTip.text())
+        assert panel.output.hasFocus()
     QToolTip.hideText()
 
 
