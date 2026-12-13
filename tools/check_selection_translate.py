@@ -669,14 +669,17 @@ def check_paragraphs():
     ole.SafeArrayGetVartype.side_effect = lambda a, v: setattr(v._obj, "value", 5)
     ole.SafeArrayGetUBound.side_effect = lambda a, d, v: setattr(v._obj, "value", len(lines[a.value - 1]) - 1)
     ole.SafeArrayGetElement.side_effect = lambda a, i, v: setattr(v._obj, "value", lines[a.value - 1][i._obj.value])
-    ole.SysStringLen.return_value = 3
+    ole.SysStringLen.side_effect = lambda ptr: len(ctypes.wstring_at(ptr))
+    reads, bounds = [], []
 
     def get(item, slot, *args):
         if slot == 4:
             return args[0].value
         if slot == 12:
+            reads.append(item)
             return ctypes.c_void_p(ctypes.addressof(parts[item]))
         if slot == 10:
+            bounds.append(item)
             return ctypes.c_void_p(item + 1)
         assert slot == 8
         return "focus"
@@ -684,7 +687,7 @@ def check_paragraphs():
     with patch.object(uia, "_ole", ole, create=True), patch.object(uia, "_arrays", ole, create=True), \
             patch.object(uia, "_ranges"), patch.object(uia, "_get", get), \
             patch.object(uia, "_interface", lambda stack, obj: obj), patch.object(uia, "_automation"), \
-            patch.object(uia, "_integer", side_effect=lambda obj, slot: {20: 19, 35: 0, 3: 2}[slot]), \
+            patch.object(uia, "_integer", side_effect=lambda obj, slot: {20: 19, 35: 0, 3: len(parts)}[slot]), \
             patch.object(uia, "_allowed", return_value=True), patch.object(uia, "window_pid", return_value=19), \
             patch.object(uia, "foreground", return_value=10), patch.object(uia, "_client_area", return_value=True):
         for start, end, row in (((100, 25), (185, 374), (100, 364, 75, 24)),
@@ -697,9 +700,45 @@ def check_paragraphs():
         with patch.object(uia, "_client_area", side_effect=[True, False]):
             assert not uia.read(10, lambda: False, points=((100, 25), (170, 374)))
         parts[1] = ctypes.create_unicode_buffer("文" * 3000)
-        ole.SysStringLen.side_effect = [3, 3000]
         result = uia.read(10, lambda: False, points=((100, 25), (170, 374)))
         assert result.truncated and len(result.text) == 3000 and result.rect == (100, 364, 75, 24)
+
+        lines = [(100, 20 + i * 94, 200, 24, 100, 44 + i * 94, 75, 24) for i in range(5)]
+        parts = [ctypes.create_unicode_buffer(str(i) * 800) for i in range(5)]
+        text = "\n".join(part.value for part in parts)[:3000]
+        top, bottom = (101, 35), (184, 434)
+        for start, end, row in ((top, bottom, lines[-1][4:]), (bottom, top, lines[0][:4])):
+            reads.clear()
+            result = uia.read(10, lambda: False, points=(start, end))
+            assert result == uia.Selection(text, row, True), end
+            assert reads == [0, 1, 2, 3]
+
+        parts = [ctypes.create_unicode_buffer(text)]
+        assert uia.read(10, lambda: False) == uia.Selection(text, lines[0][4:])
+        parts.extend([ctypes.create_unicode_buffer("后续")] * 4)
+        reads.clear()
+        assert uia.read(10, lambda: False, points=(top, bottom)) == uia.Selection(text, lines[-1][4:], True)
+        assert reads == [0]
+
+        # 截断后的矩形查找仍受段数和取消、超时限制。
+        lines.extend((100, 20 + i * 94, 200, 24) for i in range(5, 33))
+        parts.extend([parts[0]] * 28)
+        outside = (top, (101, 35 + 32 * 94))
+        for stop_at in (5, 33):
+            reads.clear()
+            bounds.clear()
+            assert not uia.read(10, lambda: len(bounds) >= stop_at, points=outside)
+            assert reads == [0] and bounds == list(range(min(stop_at, 32)))
+
+        lines = lines[:5]
+        parts = [ctypes.create_unicode_buffer("line") for _ in lines]
+        for point in ((311, 213), (150, 207)):
+            assert not uia.read(10, lambda: False, points=(point, point)), point
+        inside = (150, 213)
+        assert uia.read(10, lambda: False, points=(inside, inside)) == uia.Selection(
+            "\n".join(["line"] * 5), (100, 208, 200, 24))
+        # 单行拖选松手也允许落在末字旁，不能按跨行与否区分双击。
+        assert uia.read(10, lambda: False, points=(inside, (311, 213)))
 
 
 def check_uia_ranges():
@@ -1132,6 +1171,59 @@ def check_stream_selection():
     card.deleteLater()
 
 
+def press_stream_button(card, name, dx=1):
+    button = card.root.findChild(QQuickItem, name)
+    pos = button.mapToScene(button.boundingRect().center()).toPoint()
+    # 以按下时的屏幕坐标为准，不跟着窗口或控件移动。
+    end = card.mapToGlobal(pos) + QPoint(dx, 0)
+    before = card.geometry()
+    QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, pos)
+    assert button.property("down")
+    card.task.streamed.emit(0, "字" * 2000)
+    QTest.qWait(95)
+    held = card.geometry()
+    QTest.mouseMove(card, card.mapFromGlobal(end))
+    QTest.mouseRelease(card, Qt.LeftButton, Qt.NoModifier, card.mapFromGlobal(end))
+    QTest.qWait(240)
+    assert held == before, (name, before, held)
+
+
+def check_stream_buttons(app):
+    from selection.card import SelectionCard
+
+    card = SelectionCard()
+    root = card.root
+    screen = app.primaryScreen()
+    with patch("selection.card.translation_installed", return_value=(True, "")), \
+            patch.object(TranslationTask, "start"), \
+            patch("selection.card._anchor", return_value=(screen, QRect(20, 10, 4, 5))):
+        for name in ("stop", "copy", "close"):
+            card.present(uia.Selection("Hello"))
+            task = card.task
+            task.streamed.emit(0, "字" * 42)
+            QTest.qWait(220)
+            app.clipboard().setText("原有内容")
+            press_stream_button(card, name)
+            if name == "copy":
+                assert app.clipboard().text() == "字" * 2042 and card.task is task
+            else:
+                assert task.cancel.is_set() and card.task is None
+            assert card.isVisible() == (name != "close")
+            if card.isVisible():
+                assert card.size() == QSize(640, 540).boundedTo(screen.availableGeometry().size())
+            card.close()
+        # 动画已开始时按下，再移出按钮取消，不能误复制或卡在中间尺寸。
+        card.present(uia.Selection("Hello"))
+        card.task.streamed.emit(0, "字" * 100)
+        QTest.qWait(40)
+        app.clipboard().setText("保留")
+        press_stream_button(card, "copy", -80)
+        assert app.clipboard().text() == "保留" and root.property("running")
+        assert card.size() == QSize(640, 540).boundedTo(screen.availableGeometry().size())
+        card.close()
+    card.deleteLater()
+
+
 def check_card_geometry(app):
     from selection.card import SelectionCard
 
@@ -1192,6 +1284,9 @@ def check_card_geometry(app):
         assert card.geometry() == manual and scroll.property("contentHeight") > scroll.height()
         root.copyRequested.emit()
         assert app.clipboard().text() == root.property("result")
+        press_stream_button(card, "copy")
+        assert app.clipboard().text() == root.property("result")
+        assert card.geometry() == manual
         card.present(uia.Selection("Next"))
         QTest.qWait(220)
         assert card.size() == small
@@ -1352,6 +1447,7 @@ def main():
         check_reader(app)
         check_late_poll(app)
         check_stream_selection()
+        check_stream_buttons(app)
         check_card_geometry(app)
         check_parts()
         check_conflict(app, config)

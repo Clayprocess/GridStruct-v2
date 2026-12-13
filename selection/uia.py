@@ -134,7 +134,7 @@ def _integer(obj, index):
     return _get(obj, index, kind=c_int).value
 
 
-def _bounds(text_range, stopped, release=None):
+def _bounds(text_range, stopped, points=None):
     """主动取词沿用末行锚点，自动圆标只接受松手处真实可见的选区行。"""
     try:
         array = _get(text_range, 10)  # GetBoundingRectangles
@@ -166,9 +166,9 @@ def _bounds(text_range, stopped, release=None):
                     values.append(number.value)
                 if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
                     rect = tuple(round(v) for v in values)
-                    if release is None or _near_selection(rect, release):
+                    if points is None or _near_selection(rect, points):
                         return rect
-                if release is None:
+                if points is None:
                     break
     except OSError:
         return None
@@ -188,7 +188,7 @@ def _ranges(stack, element):
     return _interface(stack, _get(pattern, 5))  # TextPattern.GetSelection
 
 
-def _selected(stack, element, stopped, fallback=None, release=None):
+def _selected(stack, element, stopped, fallback=None, points=None):
     if stopped() or _integer(element, 35):  # CurrentIsPassword，读取失败也不进入 TextPattern。
         return None
     ranges = _ranges(stack, element)
@@ -198,6 +198,7 @@ def _selected(stack, element, stopped, fallback=None, release=None):
     text = ""
     rect = None
     truncated = count > _MAX_RANGES
+    text_full = False
     for i in range(min(count, _MAX_RANGES)):
         if stopped():
             return None
@@ -205,6 +206,12 @@ def _selected(stack, element, stopped, fallback=None, release=None):
             item = _interface(scope, _get(ranges, 4, c_int(i)))
             if stopped():
                 return None
+            # 文本已截断时，松手处可能还在后续段落，只查可见行，不再取原文。
+            if text_full:
+                rect = _bounds(item, stopped, points)
+                if rect:
+                    break
+                continue
             # BSTR 长度按 UTF-16 单元计。为代理对、前导空白和截断探测留出有限余量。
             remaining = _LIMIT - len(text)
             limit = remaining * 2 + 64
@@ -218,12 +225,14 @@ def _selected(stack, element, stopped, fallback=None, release=None):
             part = C.wstring_at(bstr, min(length, limit)).replace("\0", " ")
             text = text + "\n" + part if text else part.lstrip()
             # 浏览器可能按段返回独立范围。先匹配松手所在行，再按字数截断译文来源。
-            if release is not None and rect is None and part.strip() and not stopped():
-                rect = _bounds(item, stopped, release)
-            if length >= limit or len(text) > _LIMIT:
+            if points is not None and rect is None and part.strip() and not stopped():
+                rect = _bounds(item, stopped, points)
+            if length >= limit or len(text) > _LIMIT or (points and len(text) == _LIMIT):
                 truncated = length >= limit or i + 1 < count
-                break
-            if release is None and text and i == 0 and not stopped():
+                if points is None or rect:
+                    break
+                text_full = True
+            if points is None and text and i == 0 and not stopped():
                 rect = _bounds(item, stopped)
     if not stopped():
         result = normalize(text, rect, truncated)
@@ -325,10 +334,18 @@ def _client_area(stack, automation, hwnd, point):
     return _integer(item, 21) not in (50000, 50014, 50027, 50037, 50038) and not _integer(item, 35)
 
 
-def _near_selection(rect, point):
+def is_drag(start, end):
+    return math.dist(start, end) >= 8
+
+
+def _near_selection(rect, points):
     if not rect:
         return False
     x, y, width, height = rect
+    # 双击、三击不能借用拖选的边缘容差，否则行旁空白会唤起旧选区。
+    if not is_drag(*points):
+        return all(x <= px < x + width and y <= py < y + height for px, py in points)
+    point = points[-1]
     # 松手可能比实际字形略靠外。没有可见选区坐标时只保留主动取词。
     margin = max(8, min(24, height // 2))
     return (width > 0 and height > 0 and x - margin <= point[0] <= x + width + margin
@@ -372,8 +389,8 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
                         and not _integer(current, 35) and not stopped()):
                     return target
 
-            result = _selected(stack, element, stopped, fallback if focus else None, points[-1] if points else None)
-            if points and result and not _near_selection(result.rect, points[-1]):
+            result = _selected(stack, element, stopped, fallback if focus else None, points)
+            if points and result and not _near_selection(result.rect, points):
                 return None
             return result if foreground() == hwnd else None
     except OSError:

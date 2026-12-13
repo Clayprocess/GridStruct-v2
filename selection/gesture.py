@@ -32,12 +32,13 @@ class Gesture:
         self.reset()
         if not down or not hwnd or hwnd != down[0]:
             return False
-        _, (x, y), start = down
-        if (point[0] - x) ** 2 + (point[1] - y) ** 2 >= 8 ** 2:
+        _, origin, start = down
+        if uia.is_drag(origin, point):
             return True
         if time - start > self.double_ms:
             return False
         self.click = down
+        x, y = origin
         return bool(last and last[0] == hwnd and 0 <= start - last[2] <= self.double_ms
                     and max(abs(x - last[1][0]), abs(y - last[1][1])) <= 4)
 

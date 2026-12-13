@@ -104,6 +104,7 @@ class SelectionCard(GeminiView):
         self._drag = None
         self.root.preferredHeightChanged.connect(self._fit)
         self.root.preferredWidthChanged.connect(self._fit)
+        self.root.actionHeldChanged.connect(self._fit)
         self.root.dragStarted.connect(self._begin_drag)
         self.root.dragged.connect(self._drag_to)
         self.root.dragEnded.connect(self._end_drag)
@@ -134,6 +135,10 @@ class SelectionCard(GeminiView):
     @Slot()
     def _fit(self):
         if not self._automatic or self._drag:
+            return
+        # 右对齐的按钮会随宽度移动，松手或取消后再按最新译文排版。
+        if self.root.property("actionHeld"):
+            self._resize.stop()
             return
         area = self._area
         size = QSize(self.root.property("preferredWidth"), max(_MIN_HEIGHT, self.root.property("preferredHeight")))

@@ -10,6 +10,7 @@ Rectangle {
     border.color: g.mode === "dark" ? g.comboBorder : g.line
 
     property bool running
+    property bool actionHeld
     property bool missing
     property bool truncated
     property string status
@@ -43,6 +44,7 @@ Rectangle {
     }
 
     function resetCard() {
+        actionHeld = false
         direction.popup.close()
         direction.currentIndex = 0
         clearOutput()
@@ -76,6 +78,9 @@ Rectangle {
         padding: g.small
         opacity: enabled ? 1 : 0.38
         hoverEnabled: true
+        onPressed: root.actionHeld = true
+        onReleased: root.actionHeld = false
+        onCanceled: root.actionHeld = false
         Accessible.name: text
         ToolTip.visible: hovered
         ToolTip.text: text
