@@ -85,7 +85,10 @@ class _LinePlan(QTextBlockUserData):
             elif following:
                 target = max(target, width - metrics.horizontalAdvance(following) + 1.)
             target = min(width - .25, target)
-            advance = max(1., target - metrics.horizontalAdvance(prefix))
+            # 末字可占不足一个逻辑像素，但不能让字形向前倒退。
+            advance = target - metrics.horizontalAdvance(prefix)
+            if advance <= 0:
+                continue
             gap = advance - normal.horizontalAdvance(last)
             span = QTextLayout.FormatRange()
             span.start = position

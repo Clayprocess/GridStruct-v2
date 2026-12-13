@@ -1149,6 +1149,7 @@ def check_wrap(app):
         for text, widths in (("合同金额人民币壹万两千叁佰元整", (898, 880)),
                              ("Invoice 2026-12-13 Amount USD 12,345.67 ", (885, 891)),
                              ("2026年度审计 总计 USD 1234.50 元整 ", (880, 904)),
+                             ("i" * 12, (940, 1366)),
                              ("合同\t\t金额 1200\t\t\t合计 ", (880,)),
                              ("ABCDE1234\tX\t", (898, 1025)),
                              ("0123456789AB中文 xyz\U0001f697 café æ Ⅵ ", (920,))):
@@ -1170,7 +1171,7 @@ def check_wrap(app):
                     cursor = view.textCursor()
                     cursor.setPosition(expected[3][0] + 4)
                     point = view.viewport().mapTo(space, view.cursorRect(cursor).center())
-                    for scale in (.45, .68, 1.08, 1.5, 2., 1.):
+                    for scale in (.45, .51, .68, 1.08, 1.5, 2., 1.):
                         space.set_scale(scale, point)
                         flush(app)
                         # 同尺寸再次排版不能让 Qt 行缓存变空，先看行数再访问光标矩形。
