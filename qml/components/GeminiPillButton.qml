@@ -29,9 +29,11 @@ Button {
     }
     background: Rectangle {
         radius: height / 2
-        color: button.primary ? g.copy : button.down || button.hovered ? g.selected : g.pill
+        // 只过渡交互状态，让底色和文字在切主题的同一帧更新。
+        property real highlight: button.down || button.hovered ? 1 : 0
+        color: button.primary ? g.copy : Qt.tint(g.pill, Qt.alpha(g.selected, highlight))
         opacity: button.down ? 0.7 : button.primary && button.hovered ? 0.88 : 1
-        Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+        Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
     }
     GeminiFocus {}

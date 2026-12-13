@@ -61,26 +61,36 @@ def check_navigation_hover(app):
         sample = QPoint(round((rect.left() + bounds(dialog, icon).left()) / 2), point.y())
         outside = QPoint(round(area.left() / 2), point.y())
         selected = QPoint(sample.x(), away.y())
-        for mode, arrow, new in (("light", Qt.Key_Down, "dark"), ("dark", Qt.Key_Up, "light")):
-            palette = T.GEMINI[mode]
-            idle, hover = (QColor(palette[key]).getRgb()[:3] for key in ("sidebar", "hover"))
-            assert not nav.property("hovered") and pixel(view.grabFramebuffer(), sample) == idle
+        cancel = dialog._item("cancel")
+        pills = []
+        for control in (cancel, dialog._theme):
+            box = bounds(dialog, control)
+            pills.append((control, QPoint(round(box.left() + T.GEMINI_METRICS["small"]), round(box.center().y()))))
+
+        def hover_cycle(control, pos, mode, idle, hover):
+            center = bounds(dialog, control).center().toPoint()
+            assert not control.property("hovered") and pixel(view.grabFramebuffer(), pos) == idle
             # 透明黑与悬停色插值时首尾帧正常，中间帧却比选中项更暗。
-            for target in (point, away):
+            for target in (center, away):
                 move = QMouseEvent(QEvent.MouseMove, target, view.mapToGlobal(target),
                                    Qt.NoButton, Qt.NoButton, Qt.NoModifier)
                 QCoreApplication.sendEvent(view, move)
-                assert nav.property("hovered") == (target == point)
+                assert control.property("hovered") == (target == center)
                 transition = False
                 for _ in range(0, T.MOTION_BASE + 32, 16):
                     QTest.qWait(16)
                     frame = view.grabFramebuffer()
-                    rgb = pixel(frame, sample)
+                    rgb = pixel(frame, pos)
                     assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, hover, rgb)), (
                         mode, idle, rgb, hover)
                     transition |= rgb not in (idle, hover)
                 assert transition, (mode, target, "未采到悬停过渡帧")
-                assert rgb == (hover if target == point else idle), (mode, target, rgb)
+                assert rgb == (hover if target == center else idle), (mode, target, rgb)
+
+        for mode, arrow, new in (("light", Qt.Key_Down, "dark"), ("dark", Qt.Key_Up, "light")):
+            palette = T.GEMINI[mode]
+            idle, hover = (QColor(palette[key]).getRgb()[:3] for key in ("sidebar", "hover"))
+            hover_cycle(nav, sample, mode, idle, hover)
             click(dialog, dialog._theme)
             assert dialog._theme.property("down")
             QTest.keyClick(view, arrow)
@@ -88,6 +98,7 @@ def check_navigation_hover(app):
             assert app.property("theme_mode") == new and not dialog._theme.property("down")
             # 切主题时文字和侧栏立即换色，空闲项不能带着旧底色慢慢追上。
             palette = T.GEMINI[new]
+            idle, active = (QColor(palette[k]).getRgb()[:3] for k in ("pill", "selected"))
             for _ in range(0, T.MOTION_BASE + 32, 16):
                 frame = view.grabFramebuffer()
                 assert not nav.property("hovered") and not nav.property("chosen")
@@ -95,7 +106,17 @@ def check_navigation_hover(app):
                 assert item == side == QColor(palette["sidebar"]).getRgb()[:3], (new, item, side)
                 assert pixel(frame, selected) == QColor(palette["selected"]).getRgb()[:3]
                 assert label.property("color") == QColor(palette["text"])
+                # 下拉刚关闭时可能仍在退悬停，整段过渡必须属于新主题。
+                for control, pos in pills:
+                    assert control.property("contentItem").property("color") == QColor(palette["text"])
+                    rgb = pixel(frame, pos)
+                    assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, active, rgb)), (
+                        new, control.objectName(), rgb)
+                    if control is cancel:
+                        assert rgb == idle
                 QTest.qWait(16)
+            for control, pos in pills:
+                hover_cycle(control, pos, new, idle, active)
         dialog.reject()
         dialog.deleteLater()
 

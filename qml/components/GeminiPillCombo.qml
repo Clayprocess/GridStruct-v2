@@ -16,8 +16,9 @@ ComboBox {
     background: Rectangle {
         radius: height / 2
         border.color: g.comboBorder
-        color: control.hovered || control.down ? g.selected : g.pill
-        Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+        property real highlight: control.hovered || control.down ? 1 : 0
+        color: Qt.tint(g.pill, Qt.alpha(g.selected, highlight))
+        Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
     }
     indicator: GeminiIcon {
         name: "chevron-down"
@@ -45,8 +46,9 @@ ComboBox {
         }
         background: Rectangle {
             radius: g.navRadius
-            color: parent.highlighted ? (g.mode === "dark" ? g.selected : g.hover) : g.clear
-            Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+            color: g.mode === "dark" ? g.selected : g.hover
+            opacity: parent.highlighted ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
         }
     }
     popup: Popup {
