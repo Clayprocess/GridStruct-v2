@@ -450,22 +450,24 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
             if owner == app_pid or owner != pid and not _allowed(owner):
                 return None
 
+            def same_focus():
+                # 同窗换页后旧选区仍可能可读。比较 UIA 元素身份，不能比较接口指针。
+                current = _interface(stack, _get(automation, 8))
+                return (not stopped() and _get(automation, 3, element, current, kind=c_int).value
+                        and not stopped() and not _integer(current, 35))
+
             def fallback():
                 target = _copy_target(hwnd, pid, owner, app_pid, _runtime_id(stack, element))
-                if not target or target.focus != focus:
-                    return None
-                current = _interface(stack, _get(automation, 8))
-                if (_get(automation, 3, element, current, kind=c_int).value
-                        and not _integer(current, 35) and not stopped()):
+                if target and target.focus == focus and not stopped() and same_focus():
                     return target
 
             result = _selected(stack, element, stopped, fallback if focus else None, points)
-            if points and result and not _near_selection(result.rect, points):
+            if points and result and (not _near_selection(result.rect, points) or not same_focus()):
                 return None
             # 松手容差从 UIA 原始边界计算，复核通过后才转换成 Qt 的整数锚点。
             if isinstance(result, Selection) and result.rect:
                 result = Selection(result.text, _pixel_rect(result.rect), result.truncated)
-            return result if foreground() == hwnd else None
+        return result if foreground() == hwnd and not stopped() else None
     except OSError:
         return None
 

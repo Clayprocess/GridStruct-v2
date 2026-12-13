@@ -70,7 +70,8 @@ def check_gestures():
                 assert uia._client_area(None, None, 20, (1, 2)) == (hit == 1 and control == 50020)
     with patch.object(uia, "_automation"), patch.object(uia, "_client_area", return_value=True), \
             patch.object(uia, "_interface"), patch.object(uia, "_get"), patch.object(uia, "_allowed", return_value=True), \
-            patch.object(uia, "window_pid", return_value=19), patch.object(uia, "_integer", return_value=19), \
+            patch.object(uia, "window_pid", return_value=19), \
+            patch.object(uia, "_integer", side_effect=lambda obj, slot: {20: 19, 35: 0}[slot]), \
             patch.object(uia, "foreground", return_value=10), patch.object(uia, "_selected") as selected:
         stale = uia.Selection("旧选区", (350, 350, 100, 20))
         selected.return_value = stale
@@ -717,6 +718,8 @@ def check_paragraphs(app):
     reads, bounds = [], []
 
     def get(item, slot, *args, kind=ctypes.c_void_p):
+        if slot == 3 and args:  # CompareElements
+            return kind(args[0] == args[1])
         if slot == 3:  # 单范围的副本用第二组几何，不能再对它取文。
             assert item == 0 and len(parts) == 1
             return 1
@@ -737,6 +740,45 @@ def check_paragraphs(app):
             return ctypes.c_void_p(item + 1)
         assert slot == 8
         return "focus"
+
+    def check_focus(cut, row):
+        # 同一顶层窗口切页时，旧控件可能仍能给出全部矩形。UIA 也可能为同一控件返回不同包装。
+        def query(item, slot, *args, kind=ctypes.c_void_p):
+            if slot == 8:
+                positions.append(ole.SafeArrayGetElement.call_count)
+                if positions[-1] < cut:
+                    return "original"
+                if case == "lost":
+                    raise OSError("焦点已失效")
+                return "current"
+            if slot == 3 and args:
+                assert args == ("original", "current")
+                if case == "invalid":
+                    raise OSError("无法比较元素")
+                return kind(case != "changed")
+            return get(item, slot, *args, kind=kind)
+
+        def integer(item, slot):
+            if item == "current":
+                assert slot == 35
+                if case == "unknown":
+                    raise OSError("无法读取密码属性")
+                if case == "cancel":
+                    cancelled.set()
+                return int(case == "password")
+            return {20: 19, 35: 0, 3: 1}[slot]
+
+        with patch.object(uia, "_get", query), patch.object(uia, "_integer", integer), \
+                patch.object(uia, "focused_window") as copy_focus:
+            for case in ("changed", "lost", "invalid", "password", "unknown", "cancel", "same"):
+                positions, cancelled = [], Event()
+                reads.clear()
+                ole.SafeArrayGetElement.reset_mock()
+                result = uia.read(10, cancelled.is_set, points=(top, end), clipboard=True)
+                assert result == (uia.Selection(parts[0].value, row) if case == "same" else None), (cut, case)
+                assert positions == [0, ole.SafeArrayGetElement.call_count] and positions[-1] >= cut
+                assert reads == [0]
+            copy_focus.assert_not_called()
 
     with patch.object(uia, "_ole", ole, create=True), patch.object(uia, "_arrays", ole, create=True), \
             patch.object(uia, "_ranges"), patch.object(uia, "_get", get), \
@@ -863,6 +905,8 @@ def check_paragraphs(app):
             assert result == uia.Selection(parts[0].value, lines[1]), result
             assert reads == [0] and bounds == [0, 1]
             move.assert_called_once_with(1, 0, 0, 1)
+            check_focus(8, lines[1])
+            check_focus(12, lines[1])
             for point in ((201, 127), (178, 112)):
                 assert not uia.read(10, lambda: False, points=(top, point))
             for offsets in ((-1, 0), (1, 1)):
@@ -877,6 +921,7 @@ def check_paragraphs(app):
             assert not uia.read(10, lambda: False, points=((304, 30), (304, 112)))
             assert not uia.read(10, lambda: False, points=(top, (340, 63)))
             lines[0] += (100, 100, 102, 24)
+            check_focus(4, lines[0][-4:])
             parts = [ctypes.create_unicode_buffer("甲" * 308 + "\n" + "乙" * 309)]
             for point in (end, (201, 127)):
                 result = uia.read(10, lambda: False, points=(top, point))
