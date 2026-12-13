@@ -78,29 +78,34 @@ class Motion(NamedTuple):
         return self.last - self.first
 
 
-def _offsets(source, target):
-    # 长交叠从任一端提名，另一端有光标也能找到。短于锚的有纹理竞争只用于否决。
-    band = min(24, len(source))
-    yield from (int(i) for i in _anchor_positions(source, target[:band]))
-    yield from (len(source) - band - int(i) for i in _anchor_positions(target, source[-band:]))
-    for i in np.flatnonzero(np.all(source[-band:] == target[0], axis=1)):
-        yield len(source) - band + int(i)
+def _rows_agree(a, b):
+    # 短交叠里的整组不同数字不能被大片相同文字稀释。先按列抽样，最终核对每个像素。
+    return np.all(np.abs(_gray_rows(a) - _gray_rows(b)) <= _GRAY_TOLERANCE, axis=1)
 
 
-def _agree(a, b, ka, kb):
-    changed = np.flatnonzero(np.any(ka != kb, axis=1))
-    if not len(changed):
-        return np.array_equal(a, b)
-    first = 0
-    # 不用大面积相同行稀释一整行的冲突。仅对行键不符的行复用现有灰度容差。
-    for i in changed:
-        if not np.array_equal(a[first:i], b[first:i]):
+def history_agrees(saved, current):
+    saved_image, a = _pixels(saved)
+    current_image, b = _pixels(current)
+    return _agree(a, b)
+
+
+def _offsets(source, target, keys):
+    # 有效交叠至少含四种行。取其中较少见的一行，避免白底列表每个空行都参与全图核对。
+    _, indices, counts = np.unique(keys, axis=0, return_index=True, return_counts=True)
+    if len(indices) < 4:
+        return []
+    first = np.argsort(indices)[:4]
+    i = indices[first[np.argmin(counts[first])]]
+    step = max(1, source.shape[1] // 160)
+    return np.flatnonzero(_rows_agree(source[i:, ::step], target[i:i + 1, ::step])).tolist()
+
+
+def _agree(a, b):
+    # 不同像素可能恰好产生相同的行键，核对时直接按原像素找需要容差验证的行。
+    for i in np.flatnonzero(np.any(a != b, axis=1)):
+        if not _rows_agree(a[i:i + 1], b[i:i + 1])[0]:
             return False
-        first = i + 1
-        x, y = _gray_rows(a[i:i + 1]), _gray_rows(b[i:i + 1])
-        if np.any(np.abs(x - y) > _GRAY_TOLERANCE) and _error(x, y) > _MAX_ERROR:
-            return False
-    return np.array_equal(a[first:], b[first:])
+    return True
 
 
 def context_matches(previous, new, start, rows):
@@ -112,16 +117,25 @@ def context_matches(previous, new, start, rows):
     end = start + rows
     if not len(changed):
         return [Motion(0, 0, len(a))]
-    first = min(start, int(changed[0]))
-    last = max(end, int(changed[-1]) + 1)
+    # 固定栏上的局部噪声与平移残差采用同一判据。
+    for edge in (changed[changed < start], changed[changed >= end][::-1]):
+        for i in edge:
+            if not _rows_agree(a[i:i + 1], b[i:i + 1])[0]:
+                break
+            moving[i] = False
+    changed = np.flatnonzero(moving)
+    first = int(changed.min(initial=start))
+    last = int(changed.max(initial=end - 1)) + 1
     same = not moving[start:end].any()
     if same and (first == start or last == end):
         return [Motion(0, 0, len(a))]
     ka, kb = _row_keys(a), _row_keys(b)
 
     def candidates(lo, hi, header=0, footer=0):
-        x, y = ka[lo:hi], kb[lo:hi]
-        shifts = set(_offsets(x, y)) | {-s for s in _offsets(y, x)}
+        # 固定栏遮住首行时，从未被遮住的选区正文提名，再按两帧可见范围核对。
+        anchor = slice(start + header, end - footer) if header or footer else slice(lo, hi)
+        x, y = a[anchor], b[anchor]
+        shifts = set(_offsets(x, y, kb[anchor])) | {-s for s in _offsets(y, x, ka[anchor])}
         result = []
         for d in sorted(shifts):
             left, right = lo + max(0, -d), hi - max(0, d)
@@ -136,22 +150,30 @@ def context_matches(previous, new, start, rows):
                     visible &= ((k < start) | (k >= start + header)) & ((k < end - footer) | (k >= end))
                 dst = j[visible]
                 src = dst + d
-            if _agree(a[src], b[dst], ka[src], kb[dst]) and _has_position_detail(b[dst], kb[dst]):
+            if (_agree(a[src], b[dst])
+                    and _has_position_detail(b[dst], kb[dst]) and _has_position_detail(a[src], ka[src])):
                 result.append(Motion(d, left, right, header, footer))
         return result
 
     matches = candidates(first, last)
     if first or last < len(a):
-        # 白底行恰好没有变化时，完整正文仍可核对，不能误删尾部。
-        # 仅延展已提名的位移，逐侧验证，避免把另一侧的真固定栏也当成白底。
+        # 列表边缘相同的字形和空行也可能随正文滚动，只按已提名的位移延展至首个冲突。
         for i, m in enumerate(matches):
             d = abs(m.delta)
-            lo, hi = first, last
             x, y = (a, b) if m.delta > 0 else (b, a)
-            if first and np.all(x[:first] == x[0]) and np.array_equal(x[d:first + d], y[:first]):
-                lo = 0
-            if last < len(a) and np.all(y[last:] == y[-1]) and np.array_equal(x[last:], y[last - d:len(a) - d]):
-                hi = len(a)
+            lo, hi = first, last
+            if first:
+                edge = y[:first]
+                different = np.any(x[d:first + d] != edge, axis=1)
+                if _has_position_detail(edge, (kb if m.delta > 0 else ka)[:first]):
+                    different |= moving[d:first + d]
+                lo = int(np.flatnonzero(different).max(initial=-1)) + 1
+            if last < len(a):
+                edge = x[last:]
+                different = np.any(edge != y[last - d:len(a) - d], axis=1)
+                if _has_position_detail(edge, (ka if m.delta > 0 else kb)[last:]):
+                    different |= moving[last - d:len(a) - d]
+                hi += int(np.flatnonzero(different).min(initial=len(a) - last))
             matches[i] = Motion(m.delta, lo + max(0, -m.delta), hi - max(0, m.delta))
     if same:
         # 仅框外独立变化不能拖动选区。重复正文必须在两侧都有连续的随动细节。

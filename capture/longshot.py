@@ -20,7 +20,9 @@ from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPoint, QPointF, QSize, Si
 from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
-from .longshot_matching import context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end
+from .longshot_matching import (
+    context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end, history_agrees,
+)
 
 _IS_WIN = sys.platform == "win32"
 MAX_STITCH_LENGTH = 29000
@@ -252,6 +254,13 @@ class LongShotBar(QWidget):
 
     def set_status(self, text: str):
         self._status.setText(text)
+        self._status.setToolTip("")
+
+    def show_recovery(self):
+        text = "已暂停，已保留当前内容。往回慢滚"
+        hint = text + "或小步拖动滚动条"
+        self._status.setText(hint if self._status.fontMetrics().horizontalAdvance(hint) <= self._status.width() else text)
+        self._status.setToolTip(hint)
 
     def set_running(self, running, started=True):
         text = "暂停" if running else ("继续" if started else "开始")
@@ -369,7 +378,8 @@ class ImageStitcher:
             return True
         if pm.width() != self._stitched.width() or pm.devicePixelRatio() != self._stitched.devicePixelRatio():
             return False
-        check_history = position is not None or shift is not None or self._preserve_tail or recover or reverse
+        exact_history = shift is not None or self._preserve_tail or recover or reverse
+        check_history = position is not None or exact_history
         header, footer = self._header, self._footer
         if shift is not None:
             if not 0 < shift <= pm.height() - header - footer:
@@ -403,8 +413,10 @@ class ImageStitcher:
         overlap = min(rows, saved - start)
         if overlap and check_history:
             history = self._stitched.copy(0, start + header, pm.width(), overlap)
-            if history.toImage() != pm.copy(0, header, pm.width(), overlap).toImage():
-                return False
+            current = pm.copy(0, header, pm.width(), overlap)
+            if history.toImage() != current.toImage():
+                if exact_history or end <= self.height or not history_agrees(history, current):
+                    return False
         if end <= self.height:
             if reverse and not (self._preserve_tail or recover):
                 if end >= self.height:
@@ -660,7 +672,7 @@ class LongShotFlow(QObject):
             self._candidate = None
             self._attempted_frame = None
             self._sample_deadline = monotonic() + 1.0
-            self._bar.set_status("已保留当前内容，往回慢滚即可对齐")
+            self._bar.show_recovery()
             self._sample_timer.start()
             return
         if self._bar.mode.isChecked():
@@ -776,7 +788,7 @@ class LongShotFlow(QObject):
         self._auto_timer.stop()
         # 滚动条拖动不会触发滚轮钩子；恢复期间仍采样，回到历史位置即可自动定位。
         self._sample_timer.start()
-        self._bar.set_status("已保留当前内容，往回慢滚即可对齐")
+        self._bar.show_recovery()
 
     def _recover_frame(self, frame):
         if not self._append_frame(frame):

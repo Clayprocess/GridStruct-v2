@@ -259,6 +259,7 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
     try:
         for positions, viewport, height, recovering in steps:
             reference = flow._reference
+            saved = flow._stitcher.height
             delta = 60 if positions[0] < current else -60
             if horizontal:
                 flow._on_horizontal_wheel(-delta)
@@ -280,7 +281,7 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
             if foot:
                 expected[-foot:] = page[-foot:]
             for row in noise:
-                if current == steps[-1][0][-1] and row >= 216:
+                if current == steps[-1][0][-1] and row >= 216 and viewport + row - 216 >= saved:
                     expected[viewport + row - 216, 40, 0] ^= 1
             assert s.result.toImage() == oriented(expected).toImage(), positions
         flow._finish()
@@ -443,6 +444,23 @@ def test_noisy_rival_cannot_disappear_at_anchor(qapp, horizontal, overlap, index
     for prefix in ([], [((60,), 60, 276, False), ((0,), 0, 216, False)]):
         replay(qapp, page, prefix + [((324,), 0, 216, True)], top=150, bottom=174 - overlap,
                noise=(150 + index,), horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_previous_viewport_can_contradict_a_single_ordinary_match(qapp, horizontal):
+    page = texture(1200)
+    page[300:648] = np.tile(page[300:474], (2, 1, 1))
+    # 从 0 只看得到 +150，保留的 60 却只支持 +264。两者指向不同位置。
+    replay(qapp, page, [((60,), 60, 276, False), ((0,), 0, 216, False), ((324,), 0, 216, True)],
+           top=150, bottom=174, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_noise_in_an_overlap_does_not_rewrite_history(qapp, horizontal):
+    replay(qapp, texture(1200), [((120,), 120, 336, False)], noise=(230,), horizontal=horizontal)
+    replay(qapp, texture(1200), [((8,), 8, 224, False), ((500,), 8, 224, True),
+                                ((0,), 0, 224, False), ((108,), 108, 324, False), ((216,), 216, 432, False)],
+           noise=(180, 280), horizontal=horizontal)
 
 
 @pytest.mark.parametrize("horizontal", [False, True])
