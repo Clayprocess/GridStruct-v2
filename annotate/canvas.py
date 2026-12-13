@@ -334,7 +334,13 @@ class AnnotationCanvas(QGraphicsView):
 
     def redo(self):
         self._finish_tool()
+        index = self._undo.index()
         self._undo.redo()
+        # 撤销矩形打码后可能已换成连续画笔，恢复遮罩不能抢走下一笔。
+        if self._undo.index() > index and self._continuous_drawing():
+            command = self._undo.command(index)
+            if isinstance(command, AddMarkCommand) and command._item.tool_id == "mosaic":
+                command._item.setSelected(False)
 
     def minimumSizeHint(self):
         # QAbstractScrollArea 默认最小 64×64：选区比这还矮（窄）时截图窗口被撑大，截图居中，

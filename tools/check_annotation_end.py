@@ -254,24 +254,26 @@ def check_redone_strokes(app):
     region = QRect(QPoint(100, 100), image.size())
     capture = DesktopCapture([ScreenFrame(app.primaryScreen(), region, image, region.topLeft())])
     with patch("capture.flow.capture_virtual_desktop", return_value=capture):
-        for tool, mode in (("mosaic", "pixel"), ("mosaic", "blur"), ("pencil", ""), ("highlight", "")):
-            for at_corner in (False, True):
-                flow = ScreenshotFlow(app)
-                flow.start()
-                flow._win._set_selection(region)
-                flow._select_tool(tool)
-                canvas = flow._ann._canvas
-                if tool == "mosaic":
-                    canvas.update_style("mosaic_shape", "brush")
-                    canvas.update_style("mosaic_mode", mode)
-                flush(app)
-                check_next_stroke(app, canvas, at_corner)
-                assert flow._ann is None
-                flush(app)
-                print("PASS redo then draw and copy", tool, mode, "corner" if at_corner else "inside")
+        cases = (("mosaic", "pixel", None), ("mosaic", "blur", None), ("pencil", "", None),
+                 ("highlight", "", None), ("mosaic", "pixel", "mosaic"),
+                 ("mosaic", "pixel", "pencil"), ("mosaic", "pixel", "highlight"))
+        for (tool, mode, switch_to), at_corner in product(cases, (False, True)):
+            flow = ScreenshotFlow(app)
+            flow.start()
+            flow._win._set_selection(region)
+            flow._select_tool(tool)
+            canvas = flow._ann._canvas
+            if tool == "mosaic":
+                canvas.update_style("mosaic_shape", "rect" if switch_to else "brush")
+                canvas.update_style("mosaic_mode", mode)
+            flush(app)
+            check_next_stroke(app, canvas, at_corner, switch_to)
+            assert flow._ann is None
+            flush(app)
+            print("PASS redo then draw and copy", tool, mode, switch_to, "corner" if at_corner else "inside")
 
 
-def check_next_stroke(app, canvas, at_corner):
+def check_next_stroke(app, canvas, at_corner, switch_to):
     view = canvas.viewport()
     old_area = QRect(38, 86, 28, 8)
 
@@ -282,12 +284,21 @@ def check_next_stroke(app, canvas, at_corner):
         assert canvas.render_to_pixmap().toImage() == expected
 
     original = canvas.render_to_pixmap().toImage()
-    drag(view, QPoint(35, 90), QPoint(150, 90))
+    if switch_to:
+        drag(view, QPoint(35, 70), QPoint(150, 100))
+        assert canvas.selection_count == 1
+    else:
+        drag(view, QPoint(35, 90), QPoint(150, 90))
+        assert not canvas.selection_count
     first, = [item for item in canvas.scene().items() if hasattr(item, "style_keys")]
     bounds = first.sceneBoundingRect()
     masked = canvas.render_to_pixmap().toImage()
-    assert not canvas.selection_count and masked.copy(old_area) != original.copy(old_area)
+    assert masked.copy(old_area) != original.copy(old_area)
     history(False, original)
+    if switch_to == "mosaic":
+        canvas.update_style("mosaic_shape", "brush")
+    elif switch_to:
+        canvas.window().select_tool(switch_to)
     history(True, masked)
     start = bounds.bottomRight().toPoint() if at_corner else QPoint(115, 90)
     drag(view, start, QPoint(240, 90))
