@@ -257,10 +257,12 @@ class LongShotBar(QWidget):
         self._status.setToolTip("")
 
     def show_recovery(self):
-        text = "已暂停，已保留当前内容。往回慢滚"
-        hint = text + "或小步拖动滚动条"
-        self._status.setText(hint if self._status.fontMetrics().horizontalAdvance(hint) <= self._status.width() else text)
-        self._status.setToolTip(hint)
+        automatic = self.mode.isChecked()
+        self._status.setText("待对齐，往回慢滚后自动续滚" if automatic else "待对齐，已保留。请往回慢滚")
+        hint = "当前内容已保留。请往回慢滚或拖动滚动条退回已采集处。"
+        if automatic:
+            hint += "对齐后，鼠标仍在原选区且窗口未变时会自动续滚。"
+        self._status.setToolTip(hint + "对齐后可用滚轮小步滚动，仍无法拼接请扩大选区重截。")
 
     def set_running(self, running, started=True):
         text = "暂停" if running else ("继续" if started else "开始")
@@ -822,6 +824,7 @@ class LongShotFlow(QObject):
             except OSError:
                 self._pause("窗口已变化，请返回原窗口")
                 return True
+            self._bar.set_status("已对齐，正在自动滚动")
             self._auto_timer.start()
         return True
 

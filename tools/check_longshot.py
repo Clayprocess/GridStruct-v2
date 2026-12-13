@@ -872,7 +872,7 @@ def check_settled_geometry():
             flow._sample_timer.stop()
             flush()
             check_geometry(bar, narrow=True)
-            assert "已暂停" in bar._status.text() and "往回慢滚" in bar._status.text()
+            assert "待对齐" in bar._status.text() and "已保留" in bar._status.text() and "往回慢滚" in bar._status.text()
             assert "滚动条" in bar._status.toolTip()
             flow._screens_changed()
             assert not bar._status.toolTip()
@@ -884,6 +884,44 @@ def check_settled_geometry():
             flow.deleteLater()
             flush()
     print("PASS: settled narrow cards and all button hit areas fit the available desktop")
+
+
+def check_recovery_controls():
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for horizontal in (False, True):
+            for width in (240, 300, 640):
+                flow, delivered = start_flow()
+                bar = flow._bar
+                if horizontal:
+                    bar.direction.click()
+                bar.place_near(QRect(8, 10, width - 16, 400), QRect(0, 0, width, 640))
+                flow._enter_recovery()
+                for automatic in (False, True):
+                    if automatic:
+                        bar.mode.click()
+                    flush()
+                    check_geometry(bar, narrow=width < bar._wide_width)
+                    assert flow._running and flow._sample_timer.isActive() and not flow._auto_timer.isActive()
+                    assert bar._toggle.text() == "暂停" and bar._toggle.isEnabled()
+                    assert "待对齐" in bar._status.text() and "往回慢滚" in bar._status.text()
+                    hint = bar._status.toolTip()
+                    assert "已保留" in hint and "滚动条" in hint and "小步滚动" in hint and "扩大选区" in hint
+                    assert ("自动续滚" in bar._status.text()) == automatic
+                    assert ("自动续滚" in hint) == automatic
+                    assert bar.grab().save(str(out / f"recover-{mode}-{horizontal}-{bar.width()}-{automatic}.png"))
+                    QTest.mouseClick(bar._toggle, Qt.LeftButton)
+                    assert not flow._running and not flow._sample_timer.isActive()
+                    assert bar._status.text() == "已暂停" and bar._toggle.text() == "继续"
+                    assert not bar._status.toolTip()
+                    QTest.keyClick(bar, Qt.Key_Space)
+                    assert flow._recovering and flow._sample_timer.isActive() and "待对齐" in bar._status.text()
+                bar._finish_button.click()
+                flush()
+                assert len(delivered) == 1 and pixels(delivered[0]) == pixels(frame(0))
+                flow.deleteLater()
+                flush()
+    print("PASS: waiting, real pause and automatic recovery on both axes in light and dark")
 
 
 def check_limit_controls():
@@ -1057,6 +1095,7 @@ def check_controls():
     print("PASS: one primary per stage, narrow preview, Esc at all control states, no dropdowns, placement and resume")
 
 
+check_recovery_controls()
 check_sample_target()
 check_auto_grab_interruption()
 check_short_timer()
