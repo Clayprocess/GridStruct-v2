@@ -191,12 +191,21 @@ def check_short_region():
 
     width, height = 1242, 216
 
-    def run(horizontal, automatic, positions, *, bars="none", gap=False, finish_on_gap=False):
+    def run(horizontal, automatic, positions, *, bars="none", fixed=100, gap=False, finish_on_gap=False):
         data = np.random.default_rng(104).integers(4, 251, (2100, width, 3), dtype=np.uint8)
         if bars == "duplicate":
             data[492:604] = data[368:480]
+        elif bars == "inner":
+            data[540:583] = data[389:432]
+        elif bars == "tail":
+            # 历史到 440，下一帧始于 432。用 35 行周期让两段相隔 35 的 43 行完全相同。
+            data[432:475] = np.tile(data[397:432], (2, 1, 1))[:43]
+            assert np.array_equal(data[397:440], data[432:475])
         elif bars == "period":
             data[216:632] = np.tile(data[216:324], (4, 1, 1))[:416]
+        elif bars == "separator":
+            data[389:432] = data[0, 0]
+            data[400] = data[1]
         elif bars == "none":
             # 80% 步幅的 43 行交叠全部空白，只能用框外纹理确认位置。
             data[389:432] = QColor(T.LIGHT["background"]).getRgb()[:3]
@@ -220,8 +229,8 @@ def check_short_region():
             grabs.append(QRect(pixels))
             local = pixels.translated(-origin)
             rows = data[offset:offset + 648].copy()
-            if bars == "duplicate":
-                rows[:100], rows[-100:] = data[0, 0], data[-1, 0]
+            if bars in ("duplicate", "inner", "separator"):
+                rows[:fixed], rows[-fixed:] = data[0, 0], data[-1, 0]
             elif bars == "identical":
                 rows[:60] = rows[-60:] = data[1550:1610]
             elif bars in ("upper", "period"):
@@ -253,7 +262,8 @@ def check_short_region():
             flow._sample_frame()
             flow._sample_frame()
             assert flow._auto_timer.isActive()
-        for step in positions:
+
+        def forward():
             if automatic:
                 flow._auto_pending = True
                 flow._on_injected_wheel(120 if horizontal else -120)
@@ -262,51 +272,65 @@ def check_short_region():
             else:
                 flow._on_wheel(-60)
             assert flow._sample_timer.isActive()
+
+        for step in positions:
+            forward()
             for offset in step:
                 flow._sample_frame()
                 if automatic and offset != step[-1]:
                     # 低帧率动画可能在两次采样间没有重绘。
                     flow._sample_frame()
                     assert flow._sample_timer.isActive(), "只停留一帧就漏掉了后续滚动"
-            if gap and offset == 324:
+            if gap and offset in (324, 600):
                 flow._sample_deadline = -1
                 flow._sample_frame()
-                expected = page.copy(0, 216, width, height).transformed(orientation)
-                assert flow._recovering and pixels(flow._stitcher.result) == pixels(expected), bars
+                history = height + (8 if bars == "tail" else 0)
+                expected = page.copy(0, 216, width, history).transformed(orientation)
+                assert flow._recovering and pixels(flow._stitcher.result) == pixels(expected), (
+                    bars, fixed, horizontal, automatic, flow._stitcher.height)
                 assert not flow._auto_timer.isActive()
                 if finish_on_gap:
                     break
-                # 没采到的 108 行不能从框外借，用户退半步后才有框内证据。
-                offset = 162
+                # 回到历史起点或半步处，未采到的行不能从框外借。
+                offset = 0 if bars == "tail" else 162
                 with patch("capture.longshot._check_scroll_target"):
                     flow._sample_frame()
                     if automatic:
                         flow._sample_frame()
                 assert not flow._recovering and flow._auto_timer.isActive() == automatic
-                assert pixels(flow._stitcher.result) == pixels(page.copy(0, 216, width, 378).transformed(orientation))
-                offset = 324
-                flow._queue_sample(-120)
+                assert flow._stitcher.viewport_start == offset
+                expected = page.copy(0, 216, width, max(history, height + offset)).transformed(orientation)
+                assert pixels(flow._stitcher.result) == pixels(expected)
+                offset = 216 if bars == "tail" else 324
+                forward()
                 flow._sample_frame()
             if automatic:
                 for _ in range(3):
                     flow._sample_frame()
                 assert not flow._sample_timer.isActive()
             expected = page.copy(0, 216, width, height + offset).transformed(orientation)
+            assert not flow._recovering
             assert pixels(flow._stitcher.result) == pixels(expected), (horizontal, automatic, step, flow._stitcher.height)
             assert flow._stitcher.result.devicePixelRatio() == dpr
         assert len(grabs) > 1 and all(rect == screen for rect in grabs[1:])
         flow._finish()
         flush()
         assert len(delivered) == 1 and pixels(delivered[0]) == pixels(expected)
+        assert delivered[0].devicePixelRatio() == dpr
         flow.deleteLater()
         flush()
 
     for horizontal in (False, True):
         for automatic in (False, True):
             run(horizontal, automatic, [(173,), (381,), (597,), (797, 867), (1075, 1191)])
-            run(horizontal, automatic, [(324,)], bars="duplicate", gap=True, finish_on_gap=True)
-            run(horizontal, automatic, [(324,)], bars="duplicate", gap=True)
+            for finish in (True, False):
+                for bars, fixed in (("duplicate", 100), ("duplicate", 168), ("inner", 108)):
+                    run(horizontal, automatic, [(324,)], bars=bars, fixed=fixed, gap=True, finish_on_gap=finish)
+                run(horizontal, automatic, [(8,), (600,)], bars="tail", gap=True, finish_on_gap=finish)
             run(horizontal, automatic, [(162, 324)], bars="duplicate")
+            run(horizontal, automatic, [(324,)], bars="inner", fixed=216, gap=True, finish_on_gap=True)
+            run(horizontal, automatic, [(81,), (162,), (243,), (324,)], bars="inner", fixed=216)
+            run(horizontal, automatic, [(173,)], bars="separator")
             run(horizontal, automatic, [(173,)], bars="identical")
             run(horizontal, automatic, [(100, 173)], bars="identical")
             run(horizontal, automatic, [(200,)], bars="period")

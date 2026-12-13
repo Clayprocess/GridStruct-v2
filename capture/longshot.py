@@ -358,8 +358,10 @@ class ImageStitcher:
             return False
         if pm.width() != self._stitched.width() or pm.devicePixelRatio() != self._stitched.devicePixelRatio():
             return False
-        if self._preserve_tail:
-            end = _find_viewport_end(self._stitched, pm, header=self._header, footer=self._footer)
+        header, footer = self._header, self._footer
+        use_shift = shift is not None and shift > 0 and not (header or footer)
+        if self._preserve_tail and (reverse or not use_shift):
+            end = _find_viewport_end(self._stitched, pm, header=header, footer=footer)
             if end:
                 self._viewport_end = end
                 self._last_input = QPixmap(pm)
@@ -367,7 +369,7 @@ class ImageStitcher:
             if reverse:
                 return False
         elif reverse:
-            end = _find_viewport_end(self._stitched, pm, header=self._header, footer=self._footer)
+            end = _find_viewport_end(self._stitched, pm, header=header, footer=footer)
             if not end or end >= self._stitched.height():
                 return False
             self._stitched = self._stitched.copy(0, 0, pm.width(), end)
@@ -382,10 +384,19 @@ class ImageStitcher:
         # 回滚定位后，历史末尾的重复块也不能绕过缺行或位置冲突的判定。
         if shift is not None and not 0 < shift <= pm.height():
             return False
-        header, footer = self._header, self._footer
-        if shift is not None and not (header or footer) and self._viewport_end == self.height:
-            # 位移等于框高时两帧恰好相接，只有参考带逐像素确认后才允许从第 0 行追加。
-            cut = pm.height() - shift
+        if use_shift:
+            # 位移相对上次视口。回滚后视口和历史末端不同，不能按末尾的重复图案重新定位。
+            end = self._viewport_end + shift
+            start = end - pm.height()
+            cut = min(self.height, end) - start
+            if self._preserve_tail and cut:
+                saved = self._stitched.copy(0, start, pm.width(), cut)
+                if saved.toImage() != pm.copy(0, 0, pm.width(), cut).toImage():
+                    return False
+                if end <= self.height:
+                    self._viewport_end = end
+                    self._last_input = QPixmap(pm)
+                    return True
         else:
             cut = find_overlap(self._stitched, pm, header=header, footer=footer)
             if cut <= 0 and not self._preserve_tail:

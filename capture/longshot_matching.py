@@ -72,29 +72,50 @@ def find_context_shift(previous: QPixmap, new: QPixmap, start: int, rows: int) -
     # 两端独立剔除原地不动的栏。保留全部连续正文，缩到固定宽度会漏掉大步幅的真重叠。
     previous_image, a = _pixels(previous)
     new_image, b = _pixels(new)
-    changed = np.flatnonzero(np.any(a != b, axis=1))
+    moving = np.any(a != b, axis=1)
+    changed = np.flatnonzero(moving)
     if not len(changed):
         return 0
     end = start + rows
     first = min(start, int(changed[0]))
     last = max(end, int(changed[-1]) + 1)
+    clipped = first > 0 or last < len(a)
 
     def match(lo, hi):
-        overlap = _matching_rows(a[lo:hi], b[lo:hi], 24, outside=min(start - lo, hi - end))
+        # 剔除固定栏后，即使交叠恰好只在两侧正文中，也能揭示跨框缺行。
+        outside = 0 if clipped else min(start - lo, hi - end)
+        overlap = _matching_rows(a[lo:hi], b[lo:hi], 24, outside=outside)
         if not overlap:
             return overlap
-        # 连续正文能证明跳过了整框时，框内的局部重复不能推翻缺行证据。
         shift = hi - lo - overlap
-        return shift if shift <= rows else 0
+        if shift > rows:
+            return 0
+        # 固定栏截短了参考带，若交叠不足一框，孤立的重复块就能覆盖全部证据。
+        # 此时还须由框内正文独立确认，不能仅凭框外纹理推断两帧相接。
+        if clipped and overlap < rows:
+            # 一端没有任何旁证时，若新增部分长过全部交叠，只凭单端重复块无法确认跨越的区间。
+            if (lo == start or hi == end) and overlap < shift:
+                return 0
+            inner = _matching_rows(a[start:end], b[start:end], 24)
+            if not inner or inner != rows - shift:
+                return 0
+        return shift
 
     shift = match(first, last)
-    if shift is not None or first == start or last == end:
-        return shift
-    # 固定栏可能有局部动画。两侧分别连同框内核对，有冲突时不选边。
-    above, below = match(first, end), match(start, last)
-    if above is None:
-        return below
-    return above if below is None or above == below else 0
+    if shift is None and first < start and last > end:
+        # 固定栏可能有局部动画。两侧分别连同框内核对，有冲突时不选边。
+        above, below = match(first, end), match(start, last)
+        if above is not None and below is not None:
+            return above if above == below else 0
+        # 只有紧邻选区的行静止时，才可把这一侧当成带动画的固定栏忽略。
+        if above is not None:
+            return 0 if moving[end] else above
+        if below is not None:
+            return 0 if moving[start - 1] else below
+    # 剩余正文与框内的局部匹配相矛盾时，不能再绕过参考带按该局部匹配追加。
+    if clipped and shift is None and (first < start or last > end):
+        return 0
+    return shift
 
 
 def find_viewport_end(stitched: QPixmap, frame: QPixmap, *, header=0, footer=0) -> int:

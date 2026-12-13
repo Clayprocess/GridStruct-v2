@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QImage, QPixmap
 
+from capture.longshot import ImageStitcher
 from capture.longshot_matching import find_context_shift, find_overlap
 
 
@@ -61,6 +62,74 @@ def test_gap_cannot_use_repeated_block_as_a_shorter_shift(qapp, top, bottom):
     assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
 
 
+@pytest.mark.parametrize("top,bottom,apparent", [
+    (168, 168, 200), (158, 175, 195), (184, 146, 216), (216, 138, 206), (135, 216, 198),
+])
+def test_clipped_band_can_show_identical_frames_for_a_gap_and_a_short_step(qapp, top, bottom, apparent):
+    page = texture(972)
+    end = 648 - bottom
+    # 真实跳过 324 行，重复块恰好覆盖假位移的全部交叠。168/168 时即 [492:604] = [368:480]。
+    length = end - top - apparent
+    page[top + 324:top + 324 + length] = page[top + apparent:end]
+    other = page.copy()
+    other[end:end + apparent] = page[top + 324 + length:end + 324]
+    before, after = page[:648], page[324:].copy()
+    after[:top], after[end:] = before[:top], before[end:]
+    assert np.array_equal(before[top:end], other[top:end])
+    assert np.array_equal(after[top:end], other[top + apparent:end + apparent])
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+
+
+@pytest.mark.parametrize("top,bottom,length", [
+    (108, 108, 43), (109, 117, 61), (151, 151, 32), (168, 168, 43), (216, 123, 48),
+    (216, 216, 43),
+])
+def test_clipped_context_cannot_fall_back_to_a_local_repeat(qapp, top, bottom, length):
+    page = texture(972)
+    page[540:540 + length] = page[432 - length:432]
+    before, after = page[:648], page[324:].copy()
+    after[:top], after[648 - bottom:] = before[:top], before[648 - bottom:]
+    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == length
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+
+
+@pytest.mark.parametrize("bars,step", [(216, 86), (168, 162), (168, 173), (108, 216), (100, 200)])
+def test_fixed_bars_keep_confirmable_steps(qapp, bars, step):
+    page = texture(864)
+    before, after = page[:648], page[step:step + 648].copy()
+    after[:bars], after[-bars:] = before[:bars], before[-bars:]
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == step
+
+
+@pytest.mark.parametrize("side", ["upper", "lower"])
+@pytest.mark.parametrize("opposite", [168, 216])
+def test_one_sided_alias_is_insufficient_for_a_large_step(qapp, side, opposite):
+    page = texture(972)
+    # 重复块覆盖框内和一侧正文，但另一侧仍在滚动且不支持该位移。
+    if side == "upper":
+        page[492:583] = page[341:432]
+        top, bottom = 168, opposite
+    else:
+        page[540:631] = page[389:480]
+        top, bottom = opposite, 168
+    before, after = page[:648], page[324:].copy()
+    after[:top], after[-bottom:] = before[:top], before[-bottom:]
+    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 43
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+
+
+@pytest.mark.parametrize("lines", [0, 1])
+@pytest.mark.parametrize("fixed,expected", [(100, 173), (168, 0)])
+def test_blank_or_single_rule_needs_enough_surrounding_content(qapp, lines, fixed, expected):
+    page = texture(864)
+    page[389:432] = page[0, 0]
+    page[400:400 + lines] = page[1]
+    before, after = page[:648], page[173:821].copy()
+    after[:fixed], after[-fixed:] = before[:fixed], before[-fixed:]
+    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 0
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == expected
+
+
 @pytest.mark.parametrize("step", [100, 173])
 def test_matching_fixed_patterns_do_not_block_unique_inner_overlap(qapp, step):
     page = texture(1000)
@@ -103,8 +172,6 @@ def test_conflicting_single_sides_refuse_append(qapp):
 
 
 def test_gap_after_relocating_inside_history_cannot_use_false_tail(qapp):
-    from capture.longshot import ImageStitcher
-
     page = texture(972)
     page[540:583] = page[489:532]
     stitcher = ImageStitcher()
@@ -118,3 +185,38 @@ def test_gap_after_relocating_inside_history_cannot_use_false_tail(qapp):
     assert shift == 0
     assert not stitcher.feed(next_frame, shift=shift)
     assert stitcher.result.toImage() == pixmap(page[216:532]).toImage()
+
+
+@pytest.mark.parametrize("extra,period", [(8, 35), (3, 48), (16, 71), (12, 108)])
+def test_relocated_shift_counts_only_rows_beyond_history(qapp, extra, period):
+    page = texture(864)
+    page[432:432 + period + extra] = np.tile(page[432 - period:432], (2, 1, 1))[:period + extra]
+    first, current = pixmap(page[216:432]), pixmap(page[432:648])
+    stitcher = ImageStitcher()
+    assert stitcher.feed(first)
+    assert stitcher.feed(pixmap(page[216 + extra:432 + extra]))
+    assert stitcher.relocate(first)
+    assert find_overlap(stitcher.result, current) == period + extra
+    shift = find_context_shift(pixmap(page[:648]), pixmap(page[216:]), 216, 216)
+    assert shift == 216
+    assert stitcher.feed(current, shift=shift)
+    assert stitcher.viewport_start == 216
+    assert stitcher.result.toImage() == pixmap(page[216:648]).toImage()
+
+
+def test_relocated_shift_must_agree_with_every_already_saved_row(qapp):
+    page = texture(864)
+    stitcher = ImageStitcher()
+    first = pixmap(page[216:432])
+    assert stitcher.feed(first)
+    assert stitcher.feed(pixmap(page[296:512]))
+    assert stitcher.relocate(first)
+    assert stitcher.feed(pixmap(page[256:472]), shift=40)
+    assert stitcher.viewport_start == 40
+    saved = pixmap(page[216:512])
+    assert stitcher.result.toImage() == saved.toImage()
+    # 前 40 行与历史冲突，但尾部有另一段完全相同的 43 行。
+    page[472:515] = page[469:512].copy()
+    assert not stitcher.feed(pixmap(page[472:688]), shift=216)
+    assert stitcher.viewport_start == 40
+    assert stitcher.result.toImage() == saved.toImage()
