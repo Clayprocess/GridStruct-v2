@@ -32,6 +32,7 @@ class _LinePlan(QTextBlockUserData):
         self.key = block.revision(), width, font
         self.display = None
         self.ends = []
+        self.tabs = []
         text = block.text()
         raw = text.encode("utf-16-le")
         breaks = QTextBoundaryFinder(QTextBoundaryFinder.Line, text)
@@ -50,6 +51,7 @@ class _LinePlan(QTextBlockUserData):
             for part in parts[:-1]:
                 stop = start + len(part.encode("utf-16-le")) // 2
                 edge = line.cursorToX(stop + 1)[0]
+                self.tabs.append((line.textStart(), end, stop, edge / width))
                 if part and 0 < edge - line.cursorToX(stop)[0] < 2:
                     position = layout.previousCursorPosition(stop)
                     prefix = raw[start * 2:position * 2].decode("utf-16-le")
@@ -75,7 +77,7 @@ class _LinePlan(QTextBlockUserData):
                 self.ends.append((position, prefix, last, following, advance / width))
         layout.endLayout()
 
-    def formats(self, metrics, normal, width, option):
+    def formats(self, metrics, normal, width, option, block, font):
         ranges = []
         for position, prefix, last, following, fraction in self.ends:
             # 回退字体未必同比缩放。行末字距只补足下一词不能挤进本行所需的空间。
@@ -96,7 +98,66 @@ class _LinePlan(QTextBlockUserData):
             span.format.setFontLetterSpacingType(QFont.AbsoluteSpacing)
             span.format.setFontLetterSpacing(gap)
             ranges.append(span)
+        if self.tabs:
+            return self._fit_tabs(block.text(), font, option, width, ranges)
         return ranges
+
+    def _fit_tabs(self, text, font, option, width, ranges):
+        # 字体取整可能让制表符跨档。按与正文同宽的原生行实测，不能把整档差值塞进末字。
+        def measure(formats):
+            layout = QTextLayout(text, font)
+            layout.setTextOption(option)
+            layout.setFormats(formats)
+            layout.beginLayout()
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(width)
+            layout.endLayout()
+            return layout
+
+        layout = measure(ranges)
+        changes = {}
+        step = option.tabStopDistance()
+        for i, (start, end, tab, fraction) in enumerate(self.tabs):
+            line = layout.lineForTextPosition(tab)
+            if line.textStart() != start:
+                continue
+            x = line.cursorToX(tab)[0]
+            edge = line.cursorToX(tab + 1)[0]
+            wanted = fraction * width
+            if tab > start and edge < wanted - step / 2:
+                changes[tab] = wanted - step - x + .25
+            elif tab > start and (edge > wanted + step / 2 or 0 < edge - x < 1):
+                changes[tab] = wanted - x - 1.25
+            if start + line.textLength() > end and (i + 1 == len(self.tabs) or self.tabs[i + 1][0] != start):
+                # 以制表符结尾的行没有末字可调，保留制表位，给下一词首字补回舍入余量。
+                stop = layout.nextCursorPosition(end) if end == tab + 1 else end
+                changes[stop] = width - line.horizontalAdvance() + .5
+        if not changes:
+            return ranges
+        spans = {span.start: span for span in ranges}
+        for stop, delta in changes.items():
+            if abs(delta) > 2:
+                continue
+            pos = layout.previousCursorPosition(stop)
+            span = QTextLayout.FormatRange()
+            span.start, span.length = pos, stop - pos
+            gap = spans[pos].format.fontLetterSpacing() if pos in spans else 0.
+            span.format.setFontLetterSpacingType(QFont.AbsoluteSpacing)
+            span.format.setFontLetterSpacing(gap + delta)
+            spans[pos] = span
+        candidate = list(spans.values())
+        measured = measure(candidate)
+        for start, end, tab, _ in self.tabs:
+            line = measured.lineForTextPosition(tab)
+            if line.textStart() != start or start + line.textLength() != end:
+                return ranges
+            if tab + 1 < end and round(line.cursorToX(tab)[0]) == round(line.cursorToX(tab + 1)[0]):
+                return ranges
+        for stop in changes:
+            line = measured.lineForTextPosition(measured.previousCursorPosition(stop))
+            if line.cursorToX(stop)[0] <= line.cursorToX(measured.previousCursorPosition(stop))[0]:
+                return ranges
+        return candidate
 
 
 class StatusLabel(QLabel):
@@ -522,6 +583,7 @@ class SpatialCanvas(QWidget):
             self._toggle.setChecked(False)
             # 下一次快捷键可能早于零延迟布局到达，先同步移除本次译文。
             self.order.remove("reference")
+            self.cards.pop("reference", None)
             if self.below == "reference":
                 self.below = self.bottom = None
             self._keys = ()
@@ -612,8 +674,8 @@ class SpatialCanvas(QWidget):
                 block.setUserData(plan)
             if plan and plan.display != display:
                 plan.display = display
-                if plan.ends or block.layout().formats():
-                    block.layout().setFormats(plan.formats(metrics, normal, actual, option) if display else [])
+                if plan.ends or plan.tabs or block.layout().formats():
+                    block.layout().setFormats(plan.formats(metrics, normal, actual, option, block, scaled) if display else [])
                     dirty = True
             block = block.next()
         # setFormats 会清空行缓存。同一字号下也必须让文档重新生成可命中的行。

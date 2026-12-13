@@ -1250,6 +1250,63 @@ def check_text_tabs(app):
         assert view.textCursor().position() == index, (index, view.textCursor().position())
 
     try:
+        dialog.resize(885, 720)
+        for suffix in ("", "  "):
+            text = "单位：元123456.78-125.01A编号-125.01(99.18)\t总计合计" + suffix
+            source.setFocus()
+            source.selectAll()
+            app.clipboard().setText(text)
+            QTest.keyClick(source, Qt.Key_V, Qt.ControlModifier)
+            flush(app)
+            expected = breaks(source)
+            for _ in range(5):
+                QTest.keyClick(source, Qt.Key_Minus, Qt.ControlModifier)
+            flush(app)
+            assert breaks(source) == expected, (breaks(source), expected)
+            tab = text.index("\t")
+            for i in (tab, tab + 1):
+                click(source, i)
+            QTest.keyClicks(source, "X")
+            flush(app)
+            assert source.toPlainText() == pane._document.text() == text.replace("\t", "\tX")
+            QTest.keyClick(source, Qt.Key_Z, Qt.ControlModifier)
+            flush(app)
+            assert source.toPlainText() == pane._document.text() == text
+            a, b = (source.viewport().mapTo(dialog, point(source, i)) for i in (tab + 1, tab + 5))
+            assert dialog.childAt(a) is dialog.childAt(b) is source.viewport()
+            window = dialog.windowHandle()
+            QTest.mousePress(window, Qt.LeftButton, pos=a)
+            QTest.mouseMove(window, b)
+            QTest.mouseRelease(window, Qt.LeftButton, pos=b)
+            QTest.keyClick(source, Qt.Key_C, Qt.ControlModifier)
+            assert app.clipboard().text() == "总计合计"
+            for scale in (.45, .63, .7, .74, 1.5, 2., 1.):
+                space.set_scale(scale, QPoint())
+                flush(app)
+                assert breaks(source) == expected
+                for i in range(len(text) + 1):
+                    assert source.cursorForPosition(point(source, i)).position() == i
+        dialog.resize(940, 720)
+        with patch("translation.is_installed", return_value=False):
+            pane._translate.click()
+        output = space.panel.output
+        for width, scale, value in (
+            (940, .45, "单位：元ii编号(99.18)总计Aii编号123456.782026年\tAA支出-125.01合计"),
+            (920, .46, "收入余额下月CNY A下月 -125.01  ii支出(99.18)下月\t下月\t2026年CNY 编号ii支出合计"),
+        ):
+            dialog.resize(width, 720)
+            space.set_scale(1., QPoint())
+            output.setPlainText(value)
+            flush(app)
+            expected = breaks(output)
+            space.set_scale(scale, QPoint())
+            flush(app)
+            assert breaks(output) == expected, (breaks(output), expected)
+        space.panel.close()
+        dialog.resize(898, 720)
+        space.set_scale(1., QPoint())
+        space.show_card("result")
+        flush(app)
         for suffix in ("", " "):
             text = "总计\t单位\t收入\t支出\t余额\t合计" + suffix
             source.setFocus()
