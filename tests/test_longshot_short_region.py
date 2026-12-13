@@ -451,8 +451,12 @@ def test_previous_viewport_can_contradict_a_single_ordinary_match(qapp, horizont
     page = texture(1200)
     page[300:648] = np.tile(page[300:474], (2, 1, 1))
     # 从 0 只看得到 +150，保留的 60 却只支持 +264。两者指向不同位置。
-    replay(qapp, page, [((60,), 60, 276, False), ((0,), 0, 216, False), ((324,), 0, 216, True)],
-           top=150, bottom=174, horizontal=horizontal)
+    start = [((60,), 60, 276, False), ((0,), 0, 216, False)]
+    rejected = [((324,), 0, 216, True)]
+    for rest in (rejected, rejected + [((325,), 0, 216, True)], [((324, 325), 0, 216, True)],
+                 rejected + [((0,), 0, 216, False), ((325,), 0, 216, True)],
+                 rejected + [((81,), 81, 297, False)]):
+        replay(qapp, page, start + rest, top=150, bottom=174, horizontal=horizontal)
 
 
 @pytest.mark.parametrize("horizontal", [False, True])

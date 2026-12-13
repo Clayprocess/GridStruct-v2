@@ -752,18 +752,20 @@ class LongShotFlow(QObject):
         matches = self._motions(self._reference, sample)
         return not matches or any(m.delta for m in matches)
 
-    def _position(self, matches):
+    def _position(self):
         """先核对两个来源指向的绝对位置，短交叠只能提出异议。"""
         start = self._stitcher.viewport_start
+        matches = self._motions(self._reference, self._candidate)
         witness = self._witness
         if witness:
             links = self._motions(witness.sample, self._candidate)
-            if self._recovering and any(edge.delta == 0 for edge in links):
+            if witness.position is None and any(edge.delta == 0 for edge in links):
                 return None
-            if self._recovering and not matches and not links:
-                return self._stitcher.history_position(self._candidate, self._inner)
-            if witness.position is not None and links:
-                via = {witness.position + edge.delta for edge in links}
+            via = {witness.position + m.delta for m in links} if witness.position is not None else set()
+            if self._recovering and not matches:
+                history = self._stitcher.history_position(self._candidate, self._inner)
+                return history if not links or (history and history[0] in via) else None
+            if via:
                 matches = [m for m in matches if start + m.delta in via]
         if len(matches) != 1:
             return None
@@ -1036,14 +1038,15 @@ class LongShotFlow(QObject):
                 return False
             self._last_frame = frame
         else:
-            matches = self._motions(self._reference, self._candidate)
-            position = self._position(matches)
+            position = self._position()
             previous = self._stitcher.viewport_start
             if position is None or not self._stitcher.feed(frame, reverse=reverse, position=position, recover=self._recovering):
+                # 冲突帧不能覆盖否决它的证据。只有位置已确认但尚有缺口时才记录新坐标。
                 if not self._recovering:
-                    m = matches[0] if len(matches) == 1 else None
-                    known = previous + m.delta if m and abs(m.delta) <= m.overlap else None
-                    self._witness = _Witness(self._candidate, known)
+                    if position and position[0] > before - position[1] - position[2]:
+                        self._witness = _Witness(self._candidate, position[0])
+                    elif self._witness is None:
+                        self._witness = _Witness(self._candidate, None)
                 return False
             # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
             if self._stitcher.height != before or not self._recovering:
