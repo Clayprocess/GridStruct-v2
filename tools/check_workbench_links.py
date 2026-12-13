@@ -80,7 +80,8 @@ def check_dark_table():
             return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
         return .05 + sum(w * linear(v) for w, v in zip((.2126, .7152, .0722), color.getRgbF()))
 
-    assert luminance(bg) / luminance(fg) >= 7
+    assert bg == QColor(T.GEMINI["dark"]["selected"]) and fg == QColor(T.GEMINI["dark"]["text"])
+    assert luminance(fg) / luminance(bg) >= 7
     close(app, table)
 
 
@@ -107,6 +108,24 @@ def check_table():
     assert "Hardcover book" in app.clipboard().text() and "Copy paper" in app.clipboard().text()
     screenshot(dialog, "table-selection")
     selected_pixels(table, table.visualRect(table.model().index(1, 0)))
+    if dialog._mode == "dark":
+        bg = QColor(T.GEMINI["dark"]["selected"])
+        for header, section in ((table.horizontalHeader(), 0), (table.verticalHeader(), 1)):
+            rect = header.viewport().rect()
+            if header.orientation() == Qt.Horizontal:
+                rect.setWidth(header.sectionSize(section))
+            else:
+                rect.setTop(header.sectionViewportPosition(section))
+                rect.setHeight(header.sectionSize(section))
+            image = header.viewport().grab(rect).toImage()
+            assert sum(image.pixel(x, y) == bg.rgb() for x in range(image.width())
+                       for y in range(image.height())) > image.width() * image.height() / 2
+        image = output.viewport().grab().toImage()
+
+        def fill(row):
+            point = output.visualRect(output.model().index(row, 0)).topRight() + QPoint(-5, 4)
+            return image.pixelColor(point * image.devicePixelRatio()).lightness()
+        assert fill(1) > fill(4) + 15
     for view, peer, row in ((output, table, 4), (table, output, 6)):
         pos = view.visualRect(view.model().index(row, 0)).center()
         QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=pos)

@@ -83,9 +83,7 @@ DARK.update({
     "table_surface": "#25282d", "table_control": "#2c3037",
     "table_card": "#1b1d21", "table_foreground": "#edf0f5",
     "table_muted": "#b5bdc9", "table_border": "#454b56",
-    "table_selection": "#96bff5", "table_selected_foreground": "#edf0f5",
-    # 工具按钮选中时仍是深灰底，亮蓝正文选区单独配深色文字。
-    "table_selection_text": "#10243d",
+    "table_selected_foreground": "#edf0f5",
     "table_pending": "#55401e", "table_pending_foreground": "#ffe4a3",
     "table_hover": "#373d47", "table_focus": "#8abbff", "table_tab_active": "#76c99d",
 })
@@ -190,6 +188,7 @@ GEMINI = {
         "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
     },
 }
+DARK.update(table_selection=GEMINI["dark"]["selected"], table_selection_text=GEMINI["dark"]["text"])
 GEMINI_METRICS = {
     "white": "#FFFFFF", "shadow": "#24000000", "clear": "#00000000",
     "titleSize": 16, "bodySize": 14, "noteSize": FONT_SM, "iconSize": ICON_SIZE,
