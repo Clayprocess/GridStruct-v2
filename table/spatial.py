@@ -408,7 +408,7 @@ class SpatialCanvas(QWidget):
             handle.setCursor(cursor)
             handle.setToolTip("拖动调整译文大小")
             self._handles.append(handle)
-        panel.collapse.setToolTip("关闭译文 (Esc)")
+        panel.collapse.setToolTip("关闭译文 (Ctrl+Shift+T / Esc)")
         panel.collapse.setAccessibleName("关闭译文")
         self._toggle = button
         button.setChecked(True)
