@@ -255,9 +255,18 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
     if horizontal:
         flow._bar.direction.click()
     flow._bar.move(1000, 0)
+    previews = []
+    render = flow._bar.set_preview
+
+    def preview(result, frame, axis, position):
+        previews.append((position, result.toImage()))
+        render(result, frame, axis, position)
+
+    flow._bar.set_preview = preview
     current = 0
     try:
         for positions, viewport, height, recovering in steps:
+            previews.clear()
             reference = flow._reference
             saved = flow._stitcher.height
             delta = 60 if positions[0] < current else -60
@@ -284,6 +293,13 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
                 if current == steps[-1][0][-1] and row >= 216 and viewport + row - 216 >= saved:
                     expected[viewport + row - 216, 40, 0] ^= 1
             assert s.result.toImage() == oriented(expected).toImage(), positions
+            if recovering:
+                assert not previews
+            else:
+                assert previews[-1] == (viewport, oriented(expected).toImage())
+                for y, image in previews[:-1]:
+                    length = image.width() if horizontal else image.height()
+                    assert y in positions and image == oriented(page[216:216 + length]).toImage()
         flow._finish()
         app.processEvents()
         assert len(delivered) == 1 and delivered[0].toImage() == oriented(expected).toImage()
@@ -500,3 +516,40 @@ def test_static_list_edges_are_checked_at_the_proposed_shift(qapp, horizontal, t
         page[y - 4:y] = page[10:14]
     replay(qapp, page, [((216,), 216, 432, False), ((432,), 432, 648, False)],
            top=top, bottom=bottom, horizontal=horizontal)
+
+
+def confirmed(*positions):
+    return [((y,), y, y + 216, False) for y in positions]
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("extra", [1, 2, 4, 8, 17])
+def test_absent_nomination_still_has_comparable_pixels(qapp, horizontal, extra):
+    a = texture(1400)
+    b = a.copy()
+    b[514:682] = b[290:458]
+    a[458:682] = a[682:906]
+    # 只有 60 处的已定位样本不同。裁回 0 后，该样本仍能排除 B 的假位置。
+    assert np.count_nonzero(np.any(a[250:518] != b[250:518], axis=(1, 2))) == 60
+    for y in (0, extra):
+        assert np.array_equal(a[290 + y:558 + y], b[514 + y:782 + y])
+    for middle in (False, True):
+        start = confirmed(60, 0)
+        good = confirmed(100) if middle else []
+        replay(qapp, a, start + good + confirmed(100 + extra), top=190, bottom=190, horizontal=horizontal)
+        stop = [((324,), 0, 216, True)] if middle else []
+        stop.append(((324 + extra,), 0, 216, True))
+        replay(qapp, b, start + stop, top=190, bottom=190, horizontal=horizontal)
+        replay(qapp, b, start + stop + confirmed(81, 162, 243, 324, 324 + extra),
+               top=190, bottom=190, horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("top,bottom", [(60, 90), (60, 0), (0, 90), (168, 168), (0, 0)])
+def test_recovery_checks_only_visible_history_including_margins(qapp, horizontal, top, bottom):
+    page = texture(2500)
+    page[1816:2032] = page[516:732]
+    # 1600 的选区是历史 300 的完整复制，两边仍能看到不同的正文。
+    steps = confirmed(*range(100, 701, 100)) + [((1500,), 700, 916, True), ((1600,), 700, 916, True)]
+    steps += [((y,), y, 916, False) for y in (300, 400, 500, 600, 700)]
+    replay(qapp, page, steps + confirmed(800), top=top, bottom=bottom, horizontal=horizontal)

@@ -21,7 +21,7 @@ from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
 from .longshot_matching import (
-    context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end, history_agrees,
+    Motion, context_agrees, context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end, history_agrees,
 )
 
 _IS_WIN = sys.platform == "win32"
@@ -347,7 +347,7 @@ class ImageStitcher:
         self._viewport_end = 0
         self._header = self._footer = 0
 
-    def history_position(self, sample, inner):
+    def history_position(self, sample, inner, motion=None):
         """两份参考都无法定位时，只查远处历史，并核对选区两侧已保存的正文。"""
         height = inner.width() if self._horizontal else inner.height()
         if max(self.viewport_start, self.height - height - self.viewport_start) < height:
@@ -362,8 +362,9 @@ class ImageStitcher:
         start = end - height
         if abs(start - self.viewport_start) < height:
             return None
-        before = min(top, max(0, start - self._header))
-        after = min(sample.height() - top - height, max(0, self.height - end - self._footer))
+        lo, hi = motion.bounds if motion else (0, sample.height())
+        before = min(top - lo, max(0, start - self._header))
+        after = min(hi - top - height, max(0, self.height - end - self._footer))
         for y, row, n in ((start - before, top - before, before), (end, top + height, after)):
             if n and self._stitched.copy(0, y, pm.width(), n).toImage() != sample.copy(0, row, pm.width(), n).toImage():
                 return None
@@ -480,6 +481,7 @@ class _Witness(NamedTuple):
 
     sample: QPixmap
     position: int | None
+    motion: Motion | None = None
 
 
 class LongShotFlow(QObject):
@@ -758,6 +760,13 @@ class LongShotFlow(QObject):
                                    self._inner.x(), self._inner.width())
         return context_matches(previous, current, self._inner.y(), self._inner.height())
 
+    def _agrees(self, previous, delta, motion):
+        if self._horizontal:
+            rotate = QTransform().rotate(90)
+            return context_agrees(previous.transformed(rotate), self._candidate.transformed(rotate),
+                                  self._inner.x(), self._inner.width(), delta, motion)
+        return context_agrees(previous, self._candidate, self._inner.y(), self._inner.height(), delta, motion)
+
     def _reference_changed(self, sample):
         if sample.toImage() == self._reference.toImage():
             return False
@@ -775,23 +784,31 @@ class LongShotFlow(QObject):
                 return None
             via = {witness.position + m.delta for m in links} if witness.position is not None else set()
             if self._recovering and not matches:
-                history = self._stitcher.history_position(self._candidate, self._inner)
-                return history if not links or (history and history[0] in via) else None
-            if via:
-                matches = [m for m in matches if start + m.delta in via]
+                history = self._stitcher.history_position(self._candidate, self._inner, witness.motion)
+                if not history or (links and history[0] not in via):
+                    return None
+                if witness.position is not None:
+                    if not self._agrees(self._reference, history[0] - start, witness.motion):
+                        return None
+                    if not self._agrees(witness.sample, history[0] - witness.position, witness.motion):
+                        return None
+                return history, witness.motion
+            if witness.position is not None:
+                matches = [m for m in matches if (not via or start + m.delta in via)
+                           and self._agrees(witness.sample, start + m.delta - witness.position, witness.motion)]
         if len(matches) != 1:
             return None
         m = matches[0]
         if abs(m.delta) > m.overlap:
             # 大幅回退必须由已存正文独立定位，不能按几个框外重复行移动视口。
             if m.delta < 0 and self._recovering:
-                history = self._stitcher.history_position(self._candidate, self._inner)
+                history = self._stitcher.history_position(self._candidate, self._inner, m)
                 if history and history[0] == start + m.delta:
-                    return history
+                    return history, m
             return None
         if m.delta == 0 and not self._recovering:
             return None
-        return start + m.delta, m.header, m.footer
+        return (start + m.delta, m.header, m.footer), m
 
     def _enter_recovery(self):
         self._recovering = True
@@ -1058,19 +1075,19 @@ class LongShotFlow(QObject):
                 return False
             self._last_frame = frame
         else:
-            position = self._position()
+            position, motion = self._position() or (None, None)
             previous = self._stitcher.viewport_start
             if position is None or not self._stitcher.feed(frame, reverse=reverse, position=position, recover=self._recovering):
                 # 冲突帧不能覆盖否决它的证据。只有位置已确认但尚有缺口时才记录新坐标。
                 if not self._recovering:
                     if position and position[0] > before - position[1] - position[2]:
-                        self._witness = _Witness(self._candidate, position[0])
+                        self._witness = _Witness(self._candidate, position[0], motion)
                     elif self._witness is None:
                         self._witness = _Witness(self._candidate, None)
                 return False
             # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
             if self._stitcher.height != before or not self._recovering:
-                self._witness = _Witness(self._reference, previous)
+                self._witness = _Witness(self._reference, previous, motion)
             self._reference = self._candidate
             self._last_frame = frame
         self._has_increment = True

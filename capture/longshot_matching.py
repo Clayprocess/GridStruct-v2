@@ -77,6 +77,11 @@ class Motion(NamedTuple):
     def overlap(self):
         return self.last - self.first
 
+    @property
+    def bounds(self):
+        # 两帧对应区间的外沿给出可见正文边界，不能把位移本身当作固定栏。
+        return self.first + min(0, self.delta), self.last + max(0, self.delta)
+
 
 def _rows_agree(a, b):
     # 短交叠里的整组不同数字不能被大片相同文字稀释。先按列抽样，最终核对每个像素。
@@ -106,6 +111,30 @@ def _agree(a, b):
         if not _rows_agree(a[i:i + 1], b[i:i + 1])[0]:
             return False
     return True
+
+
+def _visible_rows(left, right, delta, start, end, header, footer):
+    if not header and not footer:
+        return slice(left + delta, right + delta), slice(left, right)
+    # 两帧任一端被固定控件遮住的行，都不能参与平移核对。
+    rows = np.arange(left, right)
+    visible = np.ones(len(rows), dtype=bool)
+    for k in (rows, rows + delta):
+        visible &= ((k < start) | (k >= start + header)) & ((k < end - footer) | (k >= end))
+    dst = rows[visible]
+    return dst + delta, dst
+
+
+def context_agrees(previous, new, start, rows, delta, motion):
+    """只排除明确矛盾。即使不足以提名，也可按假定位核对；没有交集时不否决。"""
+    lo, hi = motion.bounds
+    left, right = lo + max(0, -delta), hi - max(0, delta)
+    if left >= right:
+        return True
+    src, dst = _visible_rows(left, right, delta, start, start + rows, motion.header, motion.footer)
+    previous_image, a = _pixels(previous)
+    new_image, b = _pixels(new)
+    return _agree(a[src], b[dst])
 
 
 def context_matches(previous, new, start, rows):
@@ -141,15 +170,7 @@ def context_matches(previous, new, start, rows):
             left, right = lo + max(0, -d), hi - max(0, d)
             if right - left < 4 or d == 0:
                 continue
-            src, dst = slice(left + d, right + d), slice(left, right)
-            if header or footer:
-                # 两帧任一端被固定控件遮住的行，都不能参与平移核对。
-                j = np.arange(left, right)
-                visible = np.ones(len(j), dtype=bool)
-                for k in (j, j + d):
-                    visible &= ((k < start) | (k >= start + header)) & ((k < end - footer) | (k >= end))
-                dst = j[visible]
-                src = dst + d
+            src, dst = _visible_rows(left, right, d, start, end, header, footer)
             if (_agree(a[src], b[dst])
                     and _has_position_detail(b[dst], kb[dst]) and _has_position_detail(a[src], ka[src])):
                 result.append(Motion(d, left, right, header, footer))
