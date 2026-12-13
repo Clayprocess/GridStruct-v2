@@ -35,8 +35,8 @@ Rectangle {
         let y = item.mapToItem(cards, 0, 0).y
         if (y < scroll.contentY + g.small)
             scroll.contentY = Math.max(0, y - g.small)
-        else if (y + item.height + g.small > scroll.contentY + scroll.availableHeight)
-            scroll.contentY = y + item.height + g.small - scroll.availableHeight
+        else if (g.header + y + item.height + g.small > scroll.contentY + scroll.availableHeight)
+            scroll.contentY = g.header + y + item.height + g.small - scroll.availableHeight
     }
     onQueryChanged: scroll.contentY = 0
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) cancel() }
@@ -51,7 +51,7 @@ Rectangle {
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }
         Column {
             x: g.medium
-            y: root.topInset + g.margin
+            y: Math.min(g.header, Math.max(root.topInset, root.height - implicitHeight - g.header))
             width: parent.width - 2 * x
             spacing: g.tiny
             GeminiSearchInput {
@@ -118,8 +118,6 @@ Rectangle {
         id: toggle
         required property string label
         Accessible.name: label
-        // 多行说明向下展开，开关仍与首行标题对齐。
-        y: parent.y > g.rowPadding ? g.rowPadding - g.ring - parent.y : 0
         // 保留原来的点击热区，按桌面参考图绘制扁轨道和短胶囊滑块。
         indicator: Rectangle {
             anchors.verticalCenter: parent.verticalCenter
@@ -156,23 +154,14 @@ Rectangle {
         x: g.navWidth
         width: parent.width - x
         height: parent.height
-        GeminiText {
-            x: g.margin
-            y: root.topInset
-            height: g.header
-            text: root.query ? "搜索结果" : root.pages[root.page][0]
-            font.pixelSize: g.titleSize
-            font.weight: Font.DemiBold
-        }
         Flickable {
             id: scroll
             objectName: "scroll"
             width: parent.width
-            y: g.header + root.topInset
-            height: parent.height - y
+            height: parent.height
             contentWidth: width
             readonly property real availableHeight: height - feedback.height
-            contentHeight: cards.height + g.small + feedback.height
+            contentHeight: g.header + cards.height + g.small + feedback.height
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar {
@@ -249,6 +238,7 @@ Rectangle {
             }
             Column {
                 id: cards
+                y: g.header
                 x: g.margin
                 width: parent.width - 2 * x
                 spacing: g.large
@@ -382,7 +372,7 @@ Rectangle {
                             Accessible.name: "识别文档快捷键"
                             onCancelled: shortcuts.exitRecording()
                         }
-                        GeminiPillButton { text: "清除"; enabled: !!document.sequence; onClicked: document.clear() }
+                        GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!document.sequence; onClicked: document.clear() }
                     }
                     GeminiRow {
                         title: "划词翻译"
@@ -393,7 +383,7 @@ Rectangle {
                             Accessible.name: "划词翻译快捷键"
                             onCancelled: shortcuts.exitRecording()
                         }
-                        GeminiPillButton { text: "清除"; enabled: !!selectionKey.sequence; onClicked: selectionKey.clear() }
+                        GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!selectionKey.sequence; onClicked: selectionKey.clear() }
                     }
                     GeminiRow {
                         title: "全局快捷键"
@@ -447,7 +437,8 @@ Rectangle {
                         Column {
                             width: offline.available
                             spacing: g.medium
-                            Row {
+                            Flow {
+                                width: parent.width
                                 spacing: g.small
                                 GeminiPillButton {
                                     objectName: "download"
@@ -463,6 +454,7 @@ Rectangle {
                             }
                             GeminiPillButton {
                                 objectName: "discard"
+                                glyph: "trash"
                                 text: "清除未完成的下载"
                                 visible: !!root.packageInfo.clearable
                             }
@@ -479,7 +471,7 @@ Rectangle {
                         keywords: "卸载"
                         stacked: true
                         GeminiPillButton { objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
-                        GeminiPillButton { objectName: "uninstall"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
+                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
                     }
                     GeminiRow {
                         title: "存储与许可"
@@ -517,6 +509,25 @@ Rectangle {
                 }
             }
         }
+        // 让内容滚到标题背后。上方保持不透明，原生窗口按钮与页名下方都不透字。
+        Rectangle {
+            objectName: "fade"
+            width: parent.width - g.small
+            height: g.header
+            gradient: Gradient {
+                GradientStop { position: 0; color: g.canvas }
+                GradientStop { position: g.caption / g.header; color: g.canvas }
+                GradientStop { position: 1; color: Qt.alpha(g.canvas, 0) }
+            }
+            MouseArea { anchors.fill: parent }
+            GeminiText {
+                x: g.margin
+                height: g.caption + g.medium
+                text: root.query ? "搜索结果" : root.pages[root.page][0]
+                font.pixelSize: g.titleSize
+                font.weight: Font.DemiBold
+            }
+        }
         GeminiText {
             objectName: "empty"
             anchors.centerIn: parent
@@ -535,7 +546,8 @@ Rectangle {
         GeminiPillButton { objectName: "save"; text: "保存设置"; primary: true; onClicked: root.save() }
     }
     MouseArea {
-        width: root.width
+        objectName: "dragArea"
+        width: root.width - g.captionButtons
         height: root.topInset
         onPressed: root.moveWindow()
     }

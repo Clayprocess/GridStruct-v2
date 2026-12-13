@@ -241,20 +241,15 @@ class MosaicTool(MarkTool):
         self._scene = scene
         self._start = QPointF(pos)
         self._item = MosaicMarkItem(self._style)
-        self._path = None
-        if self._style.mosaic_shape == "brush":
-            # 起点补一小段，单击也能点出一个圆形马赛克。
-            self._path = QPainterPath(pos)
-            self._path.lineTo(pos + QPointF(0.01, 0))
-            self._item.start_brush(scene.views()[0].scene_background(), scene.sceneRect(), self._path)
+        if self._item.style.mosaic_shape == "brush":
+            self._item.start_brush(scene.views()[0].scene_background(), scene.sceneRect(), pos)
         else:
             self._item.set_preview_rect(QRectF(pos, pos))
         scene.addItem(self._item)
 
     def on_move(self, pos):
-        if self._path is not None:
-            self._path.lineTo(pos)
-            self._item.set_path(self._path)
+        if self._item.style.mosaic_shape == "brush":
+            self._item.extend_brush(pos)
             return
         rect = QRectF(self._start, QPointF(pos)).normalized()
         if rect.width() >= 4 and rect.height() >= 4:
@@ -263,14 +258,14 @@ class MosaicTool(MarkTool):
             self._item.set_preview_rect(rect)
 
     def on_release(self, pos, undo):
-        if self._path is None:
+        if self._item.style.mosaic_shape != "brush":
             rect = QRectF(self._start, QPointF(pos)).normalized()
             if rect.width() < 4 or rect.height() < 4:
                 size = max(16, self._style.mosaic_strength * 2)
                 rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
             self._update_mosaic(rect)
         undo.push(AddMarkCommand(self._scene, self._item))
-        if self._path is not None:
+        if self._item.style.mosaic_shape == "brush":
             # 连续涂抹时不选中刚画的一笔：选中框挡视线，二级面板也会切到这一笔、锁住画笔/框选切换。
             self._item.setSelected(False)
         self._item = None

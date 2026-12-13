@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QColor, QFontDatabase, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -21,13 +21,83 @@ import translation as tr
 from settings import SettingsDialog
 from tools.check_translation_package import OfflineInstall
 from tools.check_translation_ui import wait
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 
 
 def click(dialog, item):
     center = item.mapToScene(item.boundingRect().center()).toPoint()
     QTest.mouseClick(dialog._view, Qt.LeftButton, Qt.NoModifier, center)
     QTest.qWait(30)
+
+
+def check_surfaces(app):
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
+    output.mkdir(parents=True, exist_ok=True)
+    with patch.object(QApplication, "platformName", return_value="windows"), \
+            patch("settings.dialog.sys", SimpleNamespace(platform="win32",
+                  getwindowsversion=lambda: SimpleNamespace(build=22000))), \
+            patch("settings.dialog._read_autostart", return_value=None):
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    if hasattr(Qt, "ExpandedClientAreaHint"):
+        flags = dialog.windowFlags()
+        required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
+                    | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        assert flags & required == required and not flags & Qt.WindowTitleHint
+    area = dialog.screen().availableGeometry()
+    assert area.contains(dialog.geometry()) and dialog.geometry().center() == area.center()
+    assert dialog.width() == min(920, area.width() - 48) and dialog.height() == min(660, area.height() - 48)
+    dialog.show()
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        dialog.resize(920, 660)
+        dialog._root.navigate(0)
+        QTest.qWait(40)
+        click(dialog, dialog._theme)
+        assert dialog._theme.property("down")
+        picture = dialog._view.grabFramebuffer()
+        assert picture.save(str(output / f"{mode}-dropdown.png"))
+        corner = dialog._theme.mapToScene(dialog._theme.boundingRect().bottomLeft())
+        scale = picture.width() / dialog.width()
+        assert picture.pixelColor(round((corner.x() + 8) * scale), round((corner.y() + 24) * scale)) == QColor(
+            T.GEMINI[mode]["popup"])
+        QTest.keyClick(dialog._view, Qt.Key_Escape)
+        assert not dialog._theme.property("down") and dialog.isVisible()
+        dialog.resize(920, 440)
+        dialog._root.navigate(5)
+        QTest.qWait(40)
+        scroll = dialog._item("scroll")
+        scroll.setProperty("contentY", 60)
+        QTest.qWait(40)
+        image = dialog._view.grabFramebuffer()
+        assert image.save(str(output / f"{mode}-fade.png"))
+        scale = image.width() / dialog.width()
+        # 取卡片左内边距，避开文字与分隔线。上端覆盖、下端露出，中段必须有过渡。
+        colors = [image.pixelColor(round(246 * scale), round(y * scale)) for y in (32, 48, 68)]
+        assert colors[0] == QColor(T.GEMINI[mode]["canvas"]), colors
+        assert colors[2] == QColor(T.GEMINI[mode]["card"]), colors
+        assert min(colors[0].red(), colors[2].red()) < colors[1].red() < max(colors[0].red(), colors[2].red()), colors
+        for button in (dialog._theme, dialog._uninstall, dialog._discard, dialog._release, dialog._item("save")):
+            assert button.height() == 32
+        assert dialog._uninstall.property("glyph") == dialog._discard.property("glyph") == "trash"
+    dialog.setMinimumWidth(485)
+    dialog.resize(485, 440)
+    QTest.qWait(50)
+    for button in (dialog._download, dialog._import_zip, dialog._release, dialog._uninstall):
+        assert button.mapToScene(button.boundingRect().topRight()).x() < dialog.width()
+    assert dialog._uninstall.y() >= dialog._release.y() + dialog._release.height()
+    assert dialog._warmup.y() == 0
+    dialog.resize(920, 660)
+    QTest.qWait(40)
+    assert dialog._uninstall.y() == dialog._release.y()
+    assert dialog._uninstall.x() >= dialog._release.x() + dialog._release.width()
+    with patch("settings.dialog.check_updates") as update:
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog._root.navigate(6)
+        dialog._item("update").click()
+        dialog.reject()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+        update.assert_not_called()
 
 
 def check_package_results(app):
@@ -88,7 +158,9 @@ def check_long_package_error():
         QTest.qWait(40)
 
     query("卸载")
-    assert dialog._root.property("topInset") == 36 and scroll.height() == 340
+    assert dialog._root.property("topInset") == 36 and scroll.height() == 440
+    assert dialog._item("fade").height() == 64
+    assert dialog._item("dragArea").width() == 480
     area = scroll.mapRectToItem(dialog._root, scroll.boundingRect())
     assert area.bottom() == dialog._root.height()
     for name in ("cancel", "save"):
@@ -262,11 +334,15 @@ def check_selection_settings(app, config):
 
 def main():
     app = QApplication([])
+    if sys.platform == "win32" and app.platformName() == "offscreen":
+        for filename in ("arial.ttf", "msyh.ttc"):
+            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / filename))
     apply_theme(app, "light")
     with TemporaryDirectory() as folder, patch("settings.dialog._write_autostart") as write, \
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_surfaces(app)
         check_keypad(config, write)
         check_recording_escape(app, config)
         check_package_results(app)

@@ -539,14 +539,8 @@ class FloatPanel(QWidget):
         btn.setCheckable(checkable)
         btn.setAutoRaise(True)
         control = T.GEMINI_METRICS["control"]
-        if btn_id == CONFIRM_ID:
-            btn.setObjectName("CopyCapture")
-            btn.setProperty("class", "primary")
-            btn.setFixedHeight(control)
-            btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        else:
-            btn.setProperty("class", "ghost")
-            btn.setFixedSize(control, control)
+        btn.setProperty("class", "ghost")
+        btn.setFixedSize(control, control)
         btn.setIconSize(QSize(_ICON_SIZE, _ICON_SIZE))
         self._buttons[btn_id] = btn
         self._icon_names[btn_id] = icon_name
@@ -753,8 +747,7 @@ class FloatPanel(QWidget):
                           (muted.blue() + base.blue()) // 2).name()
         for btn_id, btn in self._buttons.items():
             name = self._icon_names[btn_id]
-            color = T.GEMINI_METRICS["white"] if btn_id == CONFIRM_ID else T.GEMINI[mode]["text"]
-            icon = tinted_icon(name, color, _ICON_SIZE, QIcon())
+            icon = tinted_icon(name, g["text"], _ICON_SIZE, QIcon())
             btn.setIcon(tinted_icon(name, disabled, _ICON_SIZE, icon, QIcon.Disabled))
         for caret in self._carets:
             caret.setIcon(tinted_icon("chevron-down", t["muted_foreground"], _CARET_SIZE))

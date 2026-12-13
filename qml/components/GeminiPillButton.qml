@@ -5,7 +5,7 @@ Button {
     id: button
     property bool primary: false
     property string glyph
-    implicitWidth: Math.max(g.buttonMin, label.implicitWidth + g.large * 2)
+    implicitWidth: Math.max(g.buttonMin, label.implicitWidth + g.buttonPadding * 2)
     implicitHeight: g.control
     padding: 0
     opacity: enabled ? 1 : 0.48
@@ -14,7 +14,8 @@ Button {
     Keys.onEnterPressed: clicked()
     contentItem: GeminiText {
         id: label
-        leftPadding: button.glyph ? g.iconSize + g.small : 0
+        font.pixelSize: g.buttonSize
+        leftPadding: button.glyph ? g.iconSize + g.iconGap : 0
         Loader {
             active: !!button.glyph
             anchors.verticalCenter: parent.verticalCenter
@@ -28,7 +29,7 @@ Button {
     }
     background: Rectangle {
         radius: height / 2
-        color: button.primary ? g.accent : button.down || button.hovered ? g.selected : g.pill
+        color: button.primary ? g.copy : button.down || button.hovered ? g.selected : g.pill
         opacity: button.down ? 0.7 : button.primary && button.hovered ? 0.88 : 1
         Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }

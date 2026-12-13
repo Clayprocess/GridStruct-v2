@@ -15,7 +15,7 @@ def show_toast(text, action=None):
         # ToolTip 类型窗口在 Windows 上点击即被系统收起，可点的提示改用置顶 Tool 窗口。
         flags |= Qt.Tool
     toast = QWidget(None, flags)
-    # 顶层窗口透明，圆角深底交给子控件 QFrame#Toast 的 QSS 画：顶层自己的 QSS 底色在透明窗口上不绘制。
+    # 顶层窗口透明，圆角底色交给子控件 QFrame#Toast 的 QSS 画：顶层自己的 QSS 底色在透明窗口上不绘制。
     toast.setAttribute(Qt.WA_TranslucentBackground)
     toast.setAttribute(Qt.WA_ShowWithoutActivating)
     toast.setAttribute(Qt.WA_DeleteOnClose)
@@ -25,13 +25,14 @@ def show_toast(text, action=None):
     body.setObjectName("Toast")
     outer.addWidget(body)
     layout = QHBoxLayout(body)
-    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setContentsMargins(T.SPACE_4, T.SPACE_2, T.SPACE_2 if action else T.SPACE_4, T.SPACE_2)
     layout.setSpacing(T.SPACE_2)
     layout.addWidget(QLabel(text))
     if action is not None:
         label, callback = action
         button = QPushButton(label)
         button.setObjectName("ToastAction")
+        button.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         button.setFocusPolicy(Qt.NoFocus)
         button.setCursor(Qt.PointingHandCursor)
         button.clicked.connect(callback)

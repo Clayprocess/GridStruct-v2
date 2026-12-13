@@ -17,7 +17,7 @@ from .tools import TOOL_CLASSES, TextTool
 from .commands import (AddMarkCommand, RemoveMarkCommand, MoveMarksCommand, SerialIndexCommand,
                        ArrowCommentCommand, ArrowCurveCommand, StyleMarksCommand)
 from styles import tokens as T
-from ui import menu_icon
+from ui import menu_icon, paint_svg
 from settings import get_settings
 
 _TOOL_ONLY_STYLE = ("wheel_enabled", "serial_start", "serial_global", "serial_auto_renumber")
@@ -95,6 +95,8 @@ class AnnotationCanvas(QGraphicsView):
             return False
         self._tool = tool
         self._tool_id = tool_id
+        if tool_id == "pencil":
+            self._pencil_cursor = self._make_pencil_cursor()
         self._scene.setProperty("serial_auto_renumber", self.styles["serial"].serial_auto_renumber)
         self._scene.clearSelection()
         self.viewport().setCursor(self._tool_cursor())
@@ -176,7 +178,7 @@ class AnnotationCanvas(QGraphicsView):
 
     def update_style(self, key, value):
         selected = self._selected_marks()
-        old_preview = self._brush_preview_rect() if key in ("eraser_size", "mosaic_size", "mosaic_shape") else None
+        old_preview = self._brush_preview_rect() if key in ("eraser_size", "mosaic_size", "mosaic_shape", "width") else None
         if selected and key not in _TOOL_ONLY_STYLE:
             fresh = self._fresh_mark
             changes = {}
@@ -207,6 +209,10 @@ class AnnotationCanvas(QGraphicsView):
                 self._scene.setProperty("serial_auto_renumber", value)
             if isinstance(self._tool, TextTool):
                 self._tool.restyle()
+        if key == "mosaic_shape":
+            self.viewport().setCursor(self._tool_cursor())
+            if self.viewport().underMouse():
+                self._brush_pos = self.viewport().mapFromGlobal(QCursor.pos())
         if old_preview is not None:
             self.viewport().update(old_preview.united(self._brush_preview_rect()))
         self._selection_changed()
@@ -324,7 +330,8 @@ class AnnotationCanvas(QGraphicsView):
     # ---------- 事件 ----------
 
     def _brush_radius(self):
-        """橡皮擦和马赛克画笔在光标处画出笔刷大小；其他工具返回 None。"""
+        if self._tool_id == "highlight":
+            return max(14, self._style.width * 4) / 2
         if self._tool_id == "eraser":
             return self._style.eraser_size / 2
         if self._tool_id == "mosaic" and self._style.mosaic_shape == "brush":
@@ -561,10 +568,30 @@ class AnnotationCanvas(QGraphicsView):
         self.update_style("color", color)
         event.accept()
 
+    def _make_pencil_cursor(self):
+        # 24px 素材的笔尖在左下 (3, 21)。白边保证深浅截图上都能看清。
+        dpr = self.devicePixelRatioF()
+        size = round(24 * dpr)
+        image = QPixmap(size, size)
+        image.setDevicePixelRatio(dpr)
+        image.fill(Qt.transparent)
+        with QPainter(image) as painter:
+            rect = QRectF(0, 0, 24, 24)
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                paint_svg(painter, "pencil", T.GEMINI_METRICS["white"], rect.translated(dx, dy))
+            paint_svg(painter, "pencil", T.GEMINI["light"]["text"], rect)
+        return QCursor(image, 3, 21)
+
     def _tool_cursor(self):
         if not self._tool_id:
             return Qt.ArrowCursor
-        return Qt.BlankCursor if self._tool_id == "eraser" else Qt.CrossCursor
+        if self._brush_radius() is not None:
+            return Qt.BlankCursor
+        if self._tool_id == "text":
+            return Qt.IBeamCursor
+        if self._tool_id == "pencil":
+            return self._pencil_cursor
+        return Qt.CrossCursor
 
     def _hover_cursor(self, pos, modifiers):
         """悬停在能拖动的标注上显示张开的手，告诉用户按下就是移动它，而不是在上面再画一笔。"""

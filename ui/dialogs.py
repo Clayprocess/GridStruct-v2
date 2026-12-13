@@ -15,7 +15,7 @@ class BaseDialog(QDialog):
         self.setWindowTitle("GridStruct-V2")
         # 截图遮罩和贴图始终置顶，提示必须在它们上方才能完成当前操作。
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self._fade = animation(self, b"windowOpacity", T.MOTION_FAST)
+        self._fade = animation(self, b"windowOpacity", T.MOTION_BASE)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -40,8 +40,9 @@ class MessageDialog(BaseDialog):
         self.setWindowTitle(title)
         self.setMinimumWidth(360)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_4, T.SPACE_4, T.SPACE_4, T.SPACE_4)
-        layout.setSpacing(T.SPACE_3)
+        margin = T.GEMINI_METRICS["margin"]
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setSpacing(T.SPACE_4)
         width = 480
         self.ensurePolished()
         metrics = self.fontMetrics()
@@ -72,16 +73,19 @@ class MessageDialog(BaseDialog):
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)
         actions = QHBoxLayout()
+        actions.setSpacing(T.SPACE_2)
         actions.addStretch()
         if destructive and not cancel_text:
             cancel_text = "取消"
         if cancel_text:
             cancel = QPushButton(cancel_text)
             cancel.setProperty("class", "outline")
+            cancel.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
             cancel.clicked.connect(self.reject)
             actions.addWidget(cancel)
         confirm = QPushButton(confirm_text)
         confirm.setProperty("class", "destructive" if destructive else "primary")
+        confirm.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         confirm.clicked.connect(self.accept)
         actions.addWidget(confirm)
         layout.addLayout(actions)
@@ -91,10 +95,13 @@ class MessageDialog(BaseDialog):
         default.setFocus()
 
 
-def show_message(parent, title, text):
+def show_message(parent, title, text, *, blocking=True):
     dialog = MessageDialog(parent, title, text)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
-    return dialog.exec()
+    if blocking:
+        return dialog.exec()
+    # QML 发起的保存失败要立即反馈，但不能在点击栈中启动嵌套事件循环。
+    dialog.open()
 
 
 def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消", destructive=False):

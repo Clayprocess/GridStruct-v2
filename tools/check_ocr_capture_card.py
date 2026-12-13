@@ -359,8 +359,8 @@ def check_corners(app):
         assert panel._buttons["confirm"].text() == "复制截图"
         for key, button in panel._buttons.items():
             assert button.iconSize().width() == 18 and not button.icon().isNull(), key
-            if key != "confirm":
-                assert button.width() == button.height() == 32, (key, button.size())
+            assert button.toolButtonStyle() == Qt.ToolButtonIconOnly and button.property("class") == "ghost"
+            assert button.width() == button.height() == 32, (key, button.size())
         for caret in panel._carets:
             menu = caret.menu()
             menu.popup(QPoint())

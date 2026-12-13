@@ -536,7 +536,6 @@ def interrupt_confirmation(settings, title, interrupt):
 
     def interrupt_modal():
         message = app.activeModalWidget()
-        timeout.timeout.connect(message.reject)
         events.append((isinstance(message, MessageDialog), message.windowTitle()))
         message.rejected.connect(lambda: events.append("取消确认"))
         interrupt()
@@ -544,8 +543,13 @@ def interrupt_confirmation(settings, title, interrupt):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
     timeout.start()
-    QTimer.singleShot(0, interrupt_modal)
+    # 若 click() 内就进入模态循环，超时会关闭弹窗并令本例失败。
+    timeout.timeout.connect(lambda: app.activeModalWidget().reject())
     button.click()
+    assert app.activeModalWidget() is settings and timeout.isActive()
+    button.click()
+    QTimer.singleShot(0, interrupt_modal)
+    flush(app)
     assert timeout.isActive(), (title, events)
     timeout.stop()
     expected = "卸载离线翻译扩展包" if title == "卸载扩展包" else title
@@ -609,6 +613,7 @@ def check_failed_reimport(path):
         settings.show()
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
             settings._import_zip.click()
+            flush(app)
             wait(app, settings._import_zip.isEnabled, "坏 ZIP 未返回")
         error = settings._package_result.property("text")
         settings.reject()
@@ -725,6 +730,7 @@ def check_package(base):
             original = source.read_bytes()
             with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
                 settings._import_zip.click()
+                flush(app)
                 wait(app, settings._import_zip.isEnabled, f"{source.name} 导入未结束")
             assert source.read_bytes() == original
             assert tr.is_installed() == (source == fixture.source), settings._package_result.property("text")
@@ -748,6 +754,7 @@ def check_package(base):
 
             QTimer.singleShot(80, confirm)
             settings._uninstall.click()
+            flush(app)
             assert confirmation == [(True, "取消", "destructive")]
             wait(app, settings._release.isEnabled, "卸载未结束")
 

@@ -29,7 +29,7 @@ Item {
         id: copy
         x: g.inset
         y: row.vertical ? g.rowPadding : Math.round((parent.height - height) / 2)
-        width: row.vertical ? row.available : row.available - actions.width - g.large
+        width: row.vertical ? row.available : row.available - actions.implicitWidth - g.large
         spacing: g.tiny
         GeminiText { id: label; text: row.title; width: parent.width }
         GeminiText {
@@ -39,10 +39,15 @@ Item {
             width: parent.width
         }
     }
-    Row {
+    Flow {
         id: actions
+        // 换行后 implicitWidth 是最宽一行，用它反推自身宽度会让窗口拉宽后仍保持换行。
+        width: row.available
         spacing: g.small
-        x: row.vertical ? g.inset : parent.width - width - g.inset
-        y: row.vertical ? copy.y + copy.height + g.medium : Math.round((row.height - height) / 2)
+        x: row.vertical ? g.inset : parent.width - implicitWidth - g.inset
+        // 双行说明向下展开，开关和点击热区仍与首行标题对齐。
+        y: row.vertical ? copy.y + copy.height + g.medium
+            : height === g.switchHeight && copy.height > height ? g.rowPadding - g.ring
+            : Math.round((row.height - height) / 2)
     }
 }

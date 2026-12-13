@@ -29,6 +29,7 @@ def main():
             for address in ("", "invalid", recipient):
                 settings.setValue("feedback/email", address)
                 dialog = SettingsDialog()
+                dialog.show()
                 dialog._root.navigate(6)
                 buttons = {b.property("text"): b for b in map(dialog._item, ("copy", "teams", "help"))}
                 buttons["复制反馈模板"].click()
@@ -43,6 +44,7 @@ def main():
                     assert teams.isEnabled()
                     launch.return_value = True
                     teams.click()
+                    app.processEvents()
                     url = urlsplit(bytes(launch.call_args.args[0].toEncoded()).decode("ascii"))
                     assert (url.scheme, url.netloc, url.path) == (
                         "https", "teams.microsoftonline.cn", "/l/chat/0/0")
@@ -51,11 +53,13 @@ def main():
                     warning.assert_not_called()
                     launch.return_value = False
                     teams.click()
+                    app.processEvents()
                     assert "复制反馈模板" in warning.call_args.args[2]
                 else:
                     assert not teams.isEnabled()
                     assert "尚未配置" in dialog._item("feedbackRow").property("hint")
                     teams.click()
+                    app.processEvents()
                     launch.assert_not_called()
                 dialog.resize(640, 440)
                 for mode in ("light", "dark", "light"):
@@ -69,6 +73,7 @@ def main():
                     launch.reset_mock()
                     launch.return_value = True
                     QTest.keyClick(app.focusWidget(), Qt.Key_Return)
+                    app.processEvents()
                     launch.assert_called_once_with(QUrl("https://github.com/Clayprocess/GridStruct-v2#readme"))
                     assert dialog.isVisible() and not dialog.result()
                     launch.reset_mock()

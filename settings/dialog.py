@@ -7,13 +7,13 @@ from pathlib import Path
 from subprocess import list2cmdline
 
 from PySide6.QtWidgets import QFileDialog, QApplication, QVBoxLayout
-from PySide6.QtCore import QSettings, Qt, QUrl, QUrlQuery, Slot
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
+from PySide6.QtGui import QCursor, QDesktopServices
 from PySide6.QtQuick import QQuickItem
 
 from qml import GeminiView
 from ui import BaseDialog, TranslationTask, ask_confirmation, show_message, show_toast, translation_installed
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import stored_hotkeys, get_settings, translation_warmup_enabled
 
@@ -121,8 +121,14 @@ class SettingsDialog(BaseDialog):
         super().__init__(parent)
         self._apply_hotkeys = apply_hotkeys
         self.setWindowTitle("设置")
-        self.resize(760, 540)
-        self.setMinimumSize(640, 440)
+        screen = parent.screen() if parent else QApplication.screenAt(QCursor.pos()) or self.screen()
+        area = screen.availableGeometry()
+        margin = T.GEMINI_METRICS["margin"]
+        width, height = min(920, area.width() - 2 * margin), min(660, area.height() - 2 * margin)
+        self.setMinimumSize(min(640, width), min(440, height))
+        self.resize(width, height)
+        self.move(area.center() - self.rect().center())
+        self._modal_pending = False
         self._s = get_settings()
         self._original_theme = QApplication.instance().property("theme_preference") or self._s.value("theme", "system")
         self._original_language = self._s.value("language", "system")
@@ -130,8 +136,10 @@ class SettingsDialog(BaseDialog):
         expanded = (QApplication.platformName() == "windows" and hasattr(Qt, "ExpandedClientAreaHint")
                     and sys.getwindowsversion().build >= 22000)
         if expanded:
-            self.setWindowFlags(self.windowFlags() | Qt.ExpandedClientAreaHint
-                                | Qt.NoTitleBarBackgroundHint | Qt.WindowMinMaxButtonsHint)
+            # 保留原生三键与贴边布局，去掉系统标题，避免与页名叠绘。
+            flags = (self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+                     | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint)
+            self.overrideWindowFlags(Qt.WindowType(int(flags) & ~int(Qt.WindowTitleHint)))
             self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
         self._view = GeminiView("settings/Settings.qml", self)
         layout = QVBoxLayout(self)
@@ -146,7 +154,6 @@ class SettingsDialog(BaseDialog):
         self._root.moveWindow.connect(self._move_window)
         self._root.save.connect(self._save)
         self._root.cancel.connect(self.reject)
-        self._view.quickWindow().activeFocusItemChanged.connect(self._scroll_to_focus)
 
         self._theme = self._item("theme")
         self._theme.setCurrentIndex(self._theme.findData(self._s.value("theme", "system")))
@@ -158,7 +165,7 @@ class SettingsDialog(BaseDialog):
         self._autostart.setChecked(bool(self._original_autostart))
         self._shot_dir = self._item("directory")
         self._shot_dir.setProperty("text", self._s.value("screenshot_dir", ""))
-        self._item("browse").clicked.connect(self._browse_dir)
+        self._item("browse").clicked.connect(partial(self._defer_modal, self._browse_dir))
         self._img_fmt = self._item("format")
         self._img_fmt.setCurrentIndex(self._img_fmt.findData(self._s.value("image_format", "png")))
         self._snap_only = self._toggle("snapOnly", "snap_only_window", False)
@@ -194,21 +201,42 @@ class SettingsDialog(BaseDialog):
         self._uninstall = self._item("uninstall")
         self._package_result = self._item("packageResult")
         self._download.clicked.connect(self._toggle_download)
-        self._import_zip.clicked.connect(self._choose_package)
+        self._import_zip.clicked.connect(partial(self._defer_modal, self._choose_package))
         self._discard.clicked.connect(lambda: self._package_action("discard"))
         self._release.clicked.connect(lambda: self._package_action("release"))
-        self._uninstall.clicked.connect(self._confirm_uninstall)
+        self._uninstall.clicked.connect(partial(self._defer_modal, self._confirm_uninstall))
         self._session = TranslationTask.session()
         self._session.packageChanged.connect(self._refresh_package)
         self._refresh_package()
 
         recipient = self._s.value("feedback/email", "", type=str).strip()
         self._root.setProperty("feedback", bool(re.fullmatch(r"[^@\s,;]+@[^@\s,;]+", recipient)))
-        self._item("help").clicked.connect(self._open_help)
-        self._item("teams").clicked.connect(lambda: self._open_feedback(recipient))
+        self._item("help").clicked.connect(partial(self._defer_modal, self._open_help))
+        self._item("teams").clicked.connect(partial(self._defer_modal, lambda: self._open_feedback(recipient)))
         self._item("copy").clicked.connect(self._copy_template)
-        self._item("update").clicked.connect(lambda: check_updates(self))
+        self._item("update").clicked.connect(partial(self._defer_modal, lambda: check_updates(self)))
         self._root.navigate(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._view.quickWindow().activeFocusItemChanged.connect(self._scroll_to_focus)
+
+    def hideEvent(self, event):
+        self._view.quickWindow().activeFocusItemChanged.disconnect(self._scroll_to_focus)
+        super().hideEvent(event)
+
+    def _defer_modal(self, action):
+        # 嵌套事件循环可能销毁整棵 QML 树。先让 click() 退栈，窗口销毁时由 Qt 取消排程。
+        if self._modal_pending:
+            return
+        self._modal_pending = True
+
+        def run():
+            if self.isVisible():
+                action()
+            self._modal_pending = False
+
+        QTimer.singleShot(0, self, run)
 
     def _item(self, name):
         return self._root.findChild(QQuickItem, name)
@@ -360,7 +388,7 @@ class SettingsDialog(BaseDialog):
         if self._apply_hotkeys is not None:
             if not self._check_hotkeys():
                 self._root.navigate(4)
-                show_message(self, "热键无效", self._root.property("hotkeyError"))
+                show_message(self, "热键无效", self._root.property("hotkeyError"), blocking=False)
                 return
             snapshot = getattr(self._apply_hotkeys, "snapshot", None)
             restore_hotkeys = snapshot() if snapshot else partial(self._apply_hotkeys, stored_hotkeys(self._s))
@@ -368,7 +396,7 @@ class SettingsDialog(BaseDialog):
             problem = self._apply_hotkeys(texts)
             if problem:
                 self._root.navigate(4)
-                show_message(self, "快捷键冲突", problem)
+                show_message(self, "快捷键冲突", problem, blocking=False)
                 return
         autostart = self._apply_hotkeys is not None and sys.platform == "win32"
         if autostart:
@@ -376,7 +404,7 @@ class SettingsDialog(BaseDialog):
                 _write_autostart(self._autostart.isChecked())
             except OSError as exc:
                 show_message(self, "无法保存设置",
-                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(restore_hotkeys))
+                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(restore_hotkeys), blocking=False)
                 return
         values = {f"hotkey/{name}": text for name, text in texts.items()}
         values.update({
@@ -428,8 +456,10 @@ class SettingsDialog(BaseDialog):
                     _restore_autostart(self._original_autostart)
                 except OSError as exc:
                     message += f"\n开机自启未能恢复：{exc}，请重新设置。"
-            show_message(self, "无法保存设置", message)
+            show_message(self, "无法保存设置", message, blocking=False)
             return
-        self.accept()
         if self._language.currentData() != self._original_language:
-            show_message(self.parentWidget(), "语言设置已保存", "重启 GridStruct-V2 后应用新的语言设置。")
+            parent = self.parentWidget()
+            QTimer.singleShot(0, parent or QApplication.instance(),
+                              partial(show_message, parent, "语言设置已保存", "重启 GridStruct-V2 后应用新的语言设置。"))
+        self.accept()

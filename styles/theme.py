@@ -442,13 +442,6 @@ QWidget#FloatPanelRow QToolButton, QWidget#ToolOptions QToolButton {{
 QWidget#FloatPanelRow QToolButton:hover, QWidget#ToolOptions QToolButton:hover {{
     background: {g['hover']};
 }}
-QWidget#FloatPanelRow QToolButton#CopyCapture {{
-    border-radius: {m['control']//2}px;
-    background: {g['copy']}; color: {m['white']};
-    padding: 0 {T.SPACE_3}px; font-weight: 500;
-}}
-QWidget#FloatPanelRow QToolButton#CopyCapture:hover,
-QWidget#FloatPanelRow QToolButton#CopyCapture:pressed {{ background: {g['copyHover']}; }}
 QFrame#FloatPanelSeparator, QFrame#OptionSeparator {{
     background: {g['edge']}; border: none;
     min-width: {T.HAIRLINE}px; max-width: {T.HAIRLINE}px;
@@ -540,12 +533,23 @@ QMenu::indicator {{
 QMenu::indicator:checked {{ image: url({_icon_url("check", g["text"])}); }}
 
 /* 截图选区的宽高输入框（capture/size_editor.py） */
-QFrame#SizeEditor {{
-    background-color: {t['popover']};
-    color: {t['popover_foreground']};
-    border: 1px solid {t['border']};
-    border-radius: {T.RADIUS_LG}px;
+QFrame#SizeEditor, QFrame#Toast {{
+    background: {g['popup']}; border: 1px solid {g['edge']};
+    border-radius: {m['cardRadius']}px;
 }}
+QFrame#SizeEditor QLabel, QFrame#Toast QLabel {{
+    color: {g['text']}; font-size: {m['buttonSize']}px;
+}}
+QFrame#SizeEditor QSpinBox, QFrame#SizeEditor QToolButton, QPushButton#ToastAction {{
+    color: {g['text']}; background: {g['pill']}; border: 1px solid transparent;
+    border-radius: {m['control']//2}px; padding: 0;
+}}
+QFrame#SizeEditor QSpinBox:focus, QFrame#SizeEditor QToolButton:focus {{
+    border-color: {g['workbenchFocus']};
+}}
+QFrame#SizeEditor QToolButton:hover, QPushButton#ToastAction:hover {{ background: {g['hover']}; }}
+QFrame#SizeEditor QToolButton:checked {{ background: {g['selected']}; }}
+QPushButton#ToastAction {{ padding: 0 {m['buttonPadding']}px; }}
 
 /* ===== 识别工作台（表格与文字共用） ===== */
 QScrollArea#TableCanvasArea, QGraphicsView#OCRPreview {{
@@ -777,33 +781,32 @@ QWidget#TableWorkbench QTableWidget#ReferenceOutput QHeaderView::section:checked
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
     background: {g['sheet']}; color: {g['text']}; border: 1px solid {g['workbenchFocus']}; padding: 0;
 }}
-QDialog#MessageDialog QPushButton:focus {{
-    border-color: {t['table_focus']};
+QDialog#MessageDialog {{ background: {g['canvas']}; }}
+QDialog#MessageDialog QLabel, QDialog#MessageDialog QCheckBox {{
+    color: {g['text']}; font-size: {m['bodySize']}px;
 }}
+QDialog#MessageDialog QPlainTextEdit {{
+    color: {g['text']}; background: {g['card']}; border: none;
+    border-radius: {m['cardRadius']}px; padding: {m['medium']}px;
+}}
+QDialog#MessageDialog QPushButton {{
+    border-radius: {m['control']//2}px; min-width: {m['buttonMin'] - 2*m['buttonPadding']}px;
+    padding: 0 {m['buttonPadding']}px; border: 1px solid transparent;
+    font-size: {m['buttonSize']}px;
+}}
+QDialog#MessageDialog QPushButton[class="outline"] {{ background: {g['pill']}; color: {g['text']}; }}
+QDialog#MessageDialog QPushButton[class="outline"]:hover {{ background: {g['hover']}; }}
+QDialog#MessageDialog QPushButton[class="primary"] {{ background: {g['copy']}; color: {m['white']}; }}
+QDialog#MessageDialog QPushButton[class="primary"]:hover {{ background: {g['copyHover']}; }}
+QDialog#MessageDialog QPushButton:focus {{ border-color: {g['workbenchFocus']}; }}
 /* ===== 贴图（pin/window.py）：卡片本体由 paintEvent 画，这里只管浮动提示 ===== */
 /* 提示浮在任意截图内容上，明暗主题都用深底浅字，与截图尺寸提示同源。 */
-QLabel#PinHud, QFrame#Toast {{
+QLabel#PinHud {{
     background-color: rgba{T.CAPTURE_TIP};
     color: {T.DARK['foreground']};
     border-radius: 12px;
     padding: 4px 12px;
     font-size: {T.FONT_SM}px;
-}}
-QFrame#Toast QLabel {{
-    color: {T.DARK['foreground']};
-    font-size: {T.FONT_SM}px;
-}}
-QPushButton#ToastAction {{
-    background: transparent;
-    color: {T.DARK['foreground']};
-    border: none;
-    padding: 0;
-    font-size: {T.FONT_SM}px;
-    font-weight: 600;
-    text-decoration: underline;
-}}
-QPushButton#ToastAction:hover {{
-    color: {T.DARK['muted_foreground']};
 }}
 QTextEdit#PinText {{
     background: transparent;

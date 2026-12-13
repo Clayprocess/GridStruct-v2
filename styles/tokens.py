@@ -168,7 +168,7 @@ THEMES = {"light": LIGHT, "dark": DARK}
 # Widgets 和 Qt Quick 共用的 Gemini 表面与排版。半透明色按 Qt 的 AARRGGBB 顺序。
 GEMINI = {
     "light": {
-        "edge": "#DCDCE0", "secondarySheet": "#F5F5F7",
+        "popup": "#FFFFFF", "edge": "#DCDCE0", "secondarySheet": "#F5F5F7",
         "dot": "#14000000", "sheet": "#FFFFFF", "copy": "#296BDD", "copyHover": "#215FCD",
         "workbenchFocus": "#626262",
         "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
@@ -178,7 +178,7 @@ GEMINI = {
         "comboBorder": "#00000000", "error": LIGHT["error_text"],
     },
     "dark": {
-        "edge": "#393A40", "secondarySheet": "#1F2023",
+        "popup": "#25262B", "edge": "#393A40", "secondarySheet": "#1F2023",
         "dot": "#12FFFFFF", "sheet": "#191A1D", "copy": "#4468E0", "copyHover": "#385CCB",
         "workbenchFocus": "#B7B7B7",
         "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
@@ -192,11 +192,13 @@ GEMINI_METRICS = {
     "white": "#FFFFFF", "shadow": "#24000000", "clear": "#00000000",
     "titleSize": 16, "bodySize": 14, "noteSize": FONT_SM, "iconSize": ICON_SIZE,
     "navWidth": 210, "navHeight": 34, "navRadius": 10, "cardRadius": 14,
-    "rowHeight": 52, "inset": 18, "rowPadding": 14, "control": 32,
+    "rowHeight": 52, "inset": 18, "rowPadding": 14, "control": WORKBENCH_PILL_HEIGHT,
     "switchWidth": 42, "switchHeight": 24, "thumb": 20, "ring": 2,
     "tiny": SPACE_1, "small": SPACE_2, "medium": SPACE_3, "large": SPACE_4,
     "margin": 24, "header": 64, "caption": 36, "buttonMin": 76, "comboMin": 108,
-    "feedbackLineHeight": 18,
+    "feedbackLineHeight": 18, "buttonSize": FONT_MD,
+    "iconGap": WORKBENCH_PILL_GAP, "buttonPadding": WORKBENCH_PILL_PADDING,
+    "captionButtons": 160,
 }
 
 ANNOTATION_COLORS = ["#ef4444", "#18181b", "#ffffff", "#3b82f6", "#22c55e", "#eab308"]
