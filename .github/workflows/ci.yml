@@ -68,6 +68,8 @@ jobs:
         run: python tools/check_image_edges.py
       - name: Qt Quick 设置搜索、快捷键与中断回滚
         run: python tools/check_qml_settings.py
+      - name: 快捷键、焦点隔离与悬浮提示
+        run: python tools/check_shortcuts.py
       - name: 设置保存失败回滚
         run: python tools/check_settings_save.py
       - name: 表格编辑中断

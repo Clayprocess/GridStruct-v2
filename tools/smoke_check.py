@@ -888,7 +888,7 @@ def hotkey_settings():
             dialog._apply_hotkeys = lambda texts: applied.append(dict(texts))
             autostart.side_effect = OSError("denied")
             dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+Q"}, HOTKEY_DEFAULTS]
+            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+T", "pin": "Alt+2"}, HOTKEY_DEFAULTS]
             assert "longshot" not in dialog._hotkeys, "长截图只在截图工具条里，不该有全局热键"
             assert s.value("hotkey/screenshot") is None
             autostart.side_effect = None
@@ -900,14 +900,14 @@ def hotkey_settings():
             assert not dialog._check_hotkeys() and dialog._root.property("hotkeyError")
             dialog._hotkeys["document"].setKeySequence("Ctrl+Alt+D")
             dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "Ctrl+Alt+D", "selection": "Alt+Q"}]
+            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "Ctrl+Alt+D", "selection": "Alt+T", "pin": "Alt+2"}]
             assert s.value("hotkey/screenshot") == "Ctrl+Shift+A"
             assert s.value("hotkey/document") == "Ctrl+Alt+D"
             dialog._hotkeys["document"].clear()
             assert dialog._check_hotkeys()
             applied.clear()
             dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+Q"}]
+            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+T", "pin": "Alt+2"}]
             dialog.deleteLater()
             if sys.platform == "win32":
                 applied.clear()
@@ -915,8 +915,8 @@ def hotkey_settings():
                 dialog = SettingsDialog(apply_hotkeys=lambda texts: applied.append(texts))
                 dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+B")
                 dialog._save()
-                assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+Q"},
-                                   {"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+Q"}]
+                assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+T", "pin": "Alt+2"},
+                                   {"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+T", "pin": "Alt+2"}]
                 assert dialog.result() == 0 and s.value("hotkey/screenshot") == "Ctrl+Shift+A"
                 dialog.deleteLater()
 
@@ -939,7 +939,7 @@ def capture_settings_defaults():
             overlay.deleteLater()
             if saved:
                 dialog._reset_hotkeys()
-                assert dialog._hotkey_texts()["screenshot"] == "Ctrl+1"
+                assert dialog._hotkey_texts()["screenshot"] == "Alt+1"
                 assert get_settings().value("hotkey/screenshot") == "Ctrl+Alt+S"
             else:
                 # 模拟旧版本已保存的设置，重开时应保留每一项。
@@ -950,7 +950,7 @@ def capture_settings_defaults():
                 dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Alt+S")
             dialog._save()
             dialog.deleteLater()
-        assert get_settings().value("hotkey/screenshot") == "Ctrl+1"
+        assert get_settings().value("hotkey/screenshot") == "Alt+1"
 
 
 def saved_settings():
@@ -1185,13 +1185,13 @@ def drawing_interaction():
         options = window._options
         controls = {b.toolTip(): b for b in options.findChildren(QToolButton)}
         width = next(b for b in options.findChildren(QSpinBox) if b.toolTip() == "粗细")
-        row = [controls["当前颜色，点击自定义"], width, controls["椭圆"], controls["更多选项"]]
+        row = [controls["当前颜色，点击自定义"], width, controls["椭圆 (Shift+1 循环切换)"], controls["更多选项"]]
         x = [widget.mapTo(options, QPoint()).x() for widget in row]
         assert all(a < b for a, b in zip(x, x[1:])), x
         window._toolbar.activateWindow()
-        controls["椭圆"].setFocus()
+        controls["椭圆 (Shift+1 循环切换)"].setFocus()
         flush()
-        QTest.mouseClick(controls["椭圆"], Qt.LeftButton)
+        QTest.mouseClick(controls["椭圆 (Shift+1 循环切换)"], Qt.LeftButton)
         flush()
         assert canvas.tool_id == "ellipse" and canvas.hasFocus() and app.activeWindow() is window
 

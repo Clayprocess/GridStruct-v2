@@ -79,7 +79,18 @@ _END_BUTTONS: list[tuple[str, str, str]] = [
     (CANCEL_ID, "退出截图", "x"),
     (CONFIRM_ID, "复制截图", "copy"),
 ]
-_SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S", "ocr": "Shift+O",
+_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
+
+
+def shortcut_action(event):
+    if event.modifiers() == Qt.ShiftModifier:
+        return _OUTPUT_KEYS.get(event.key())
+    if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_S:
+        return "save"
+
+
+_SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S",
+              **{action: f"Shift+{chr(key)}" for key, action in _OUTPUT_KEYS.items()},
               CONFIRM_ID: "Ctrl+C / Enter", CANCEL_ID: "Esc"}
 _SHORTCUTS.update({
     tool_id: f"Shift+{number}" + (" 循环切换" if len(tools) > 1 else "")
@@ -259,7 +270,7 @@ class FloatPanel(QWidget):
         undo = self._make_button(*UNDO_ACTION)
         undo.setEnabled(False)
         # 同 PixPin 默认工具条只放撤销；重做没有按钮，在提示里写上快捷键。
-        undo.setToolTip("撤销 (Ctrl+Z)，重做 (Ctrl+Y)")
+        undo.setToolTip("撤销 (Ctrl+Z)，重做 (Ctrl+Y / Ctrl+Shift+Z)")
         undo.clicked.connect(lambda: self.actionTriggered.emit("undo"))
         layout.addWidget(undo)
         layout.addWidget(self._make_separator())
@@ -337,9 +348,9 @@ class FloatPanel(QWidget):
         tools.addWidget(self._ocr_pending, 0, Qt.AlignVCenter)
         # 等待时可取消、失败后可重试，都留在这张卡片里，不弹窗打断截图。
         self._ocr_buttons = {}
-        for action_id, text, tip in (("ocr_next", "下一处 (F8)", "跳到下一处待核对文字"),
+        for action_id, text, tip in (("ocr_next", "下一处 (F8)", "跳到下一处待核对文字 (F8)"),
                                      ("ocr_cancel", "取消识别", "停止等待这次识别，保留截图"),
-                                     ("ocr", "重试", "重新识别当前截图")):
+                                     ("ocr", "重试", "重新识别当前截图 (Shift+O)")):
             button = QToolButton()
             button.setText(text)
             button.setProperty("class", "ghost")
@@ -550,7 +561,7 @@ class FloatPanel(QWidget):
         """组按钮右侧的小箭头，点开切换组内工具（同 PixPin）。"""
         caret = QToolButton(self)
         caret.setObjectName("ToolCaret")
-        caret.setToolTip("切换" + "、".join(tool[1] for tool in tools))
+        caret.setToolTip(_tip(tools[0][0], "切换" + "、".join(tool[1] for tool in tools)))
         caret.setAccessibleName(caret.toolTip())
         caret.setAutoRaise(True)
         caret.setFixedSize(T.TOOL_CARET_WIDTH, T.GEMINI_METRICS["control"])

@@ -35,8 +35,8 @@ WM_HOTKEY = 0x0312
 
 # 默认快捷键，存于设置 hotkey/<名称>，格式为 QKeySequence 的 PortableText。
 # 默认为空的是可选快捷键：不设就不注册，只走托盘。
-# 长截图只从截图工具条进入（实测决定），不占全局快捷键。
-HOTKEY_DEFAULTS = {"screenshot": "Ctrl+1", "document": "", "selection": "Alt+Q"}
+# 预留 Alt+3 长截图、Alt+4 录制区域，本版不注册。
+HOTKEY_DEFAULTS = {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2"}
 
 _QT_MODIFIERS = (
     (Qt.ControlModifier, MOD_CONTROL),
@@ -137,6 +137,9 @@ class GlobalHotkey(QObject):
             return None
         self._callbacks[hid] = callback
         return hid
+
+    def set_callback(self, hid, callback):
+        self._callbacks[hid] = callback
 
     def release(self, hid: int) -> None:
         _user32.UnregisterHotKey(None, hid)

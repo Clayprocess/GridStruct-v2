@@ -399,7 +399,7 @@ class TranslationPreview(QFrame):
         elif compact:
             layout.setContentsMargins(0, T.SPACE_2, 0, 0)
             self.copy.setProperty("class", "outline")
-            self.copy.setToolTip("复制当前译文，继续核对截图")
+            self.copy.setToolTip("复制译文 (Ctrl+C)")
             self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
             header.insertLayout(header.count() - 1, actions)
         else:
@@ -469,7 +469,8 @@ class TranslationPreview(QFrame):
             self.output._copy_selection()
         elif not self.cells and self.output.textCursor().hasSelection():
             self.output.copy()
-        elif self.copy.isEnabled():
+        # 工作台的 Ctrl+C 只复制选区，完整译文走「复制译表 / 复制译文」。
+        elif not self.spatial and self.copy.isEnabled():
             self._copy()
 
     def hideEvent(self, event):

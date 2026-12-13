@@ -15,7 +15,7 @@ from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPe
 from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, QTimer, Slot
 
 from styles import tokens as T
-from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message
+from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message, zoom_step
 
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
@@ -239,6 +239,8 @@ class _PinBase(QWidget):
         arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
         if key == Qt.Key_Escape or (key == Qt.Key_W and modifiers & Qt.ControlModifier):
             self.close()
+        elif key == Qt.Key_S and modifiers == Qt.ControlModifier:
+            self._save()
         elif key in arrows and not modifiers:
             if not self._locked:
                 self.move(self.pos() + QPoint(*arrows[key]))
@@ -380,20 +382,26 @@ class _PinBase(QWidget):
         menu = QMenu(self)
         menu.setObjectName("ActionChecks")
         editing = self.kind == "text" and not self._content.isReadOnly()
-        menu.addAction(menu_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字", self.copy)
-        menu.addAction(menu_icon("save-as"), "保存为文件", self._save)
+        menu.addAction(menu_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字",
+                       "Ctrl+C" if self.kind == "image" else "", self.copy)
+        menu.addAction(menu_icon("save-as"), "保存为文件", "Ctrl+S", self._save)
         menu.addSeparator()
         if self.kind == "text":
             if self._content.textCursor().hasSelection():
-                menu.addAction(menu_icon("copy"), "复制选中文字", self._content.copy)
+                menu.addAction(menu_icon("copy"), "复制选中文字", "Ctrl+C", self._content.copy)
             if editing:
                 menu.addAction(menu_icon("check"), "完成编辑", "Esc", lambda: self._content.setReadOnly(True))
             else:
                 menu.addAction(menu_icon("pencil"), "编辑文字", self._edit_text)
         else:
             menu.addAction(menu_icon("pencil"), "标注", "Space", lambda: self.annotateRequested.emit(self))
-            clockwise = menu.addAction(menu_icon("rotate-cw"), "顺时针旋转 90°", "1", lambda: self._rotate(90))
-            counter = menu.addAction(menu_icon("rotate-ccw"), "逆时针旋转 90°", "2", lambda: self._rotate(-90))
+            counter = menu.addAction(menu_icon("rotate-ccw"), "逆时针旋转 90°", "1", lambda: self._rotate(-90))
+            clockwise = menu.addAction(menu_icon("rotate-cw"), "顺时针旋转 90°", "2", lambda: self._rotate(90))
+            zoom = menu.addMenu(menu_icon("plus"), "缩放")
+            zoom.setEnabled(not self._locked)
+            zoom.addAction(menu_icon("plus"), "放大\tCtrl++ / Ctrl+=", lambda: self.zoom(1.1))
+            zoom.addAction(menu_icon("minus"), "缩小\tCtrl+-", lambda: self.zoom(1 / 1.1))
+            zoom.addAction(menu_icon("undo-2"), "复原大小和方向\tCtrl+0", self._reset_view)
             clockwise.setEnabled(not self._locked)
             counter.setEnabled(not self._locked)
             if self._ocr_controller is not None and self._ocr_controller.running:
@@ -430,7 +438,8 @@ class _PinBase(QWidget):
             action.setChecked(round(self._opacity * 100) == percent)
             action.triggered.connect(lambda checked=False, value=percent: self.set_opacity(value / 100))
         menu.addSeparator()
-        menu.addAction(menu_icon("x"), "关闭贴图", "" if editing else "Esc", self.close)
+        keys = "Ctrl+W" if editing else "Esc / Ctrl+W"
+        menu.addAction(menu_icon("x"), f"关闭贴图\t{keys}", self.close)
         return menu
 
     def state(self):
@@ -494,20 +503,27 @@ class _PinImageView(QGraphicsView):
     def _on_text(self, pos):
         return isinstance(self.itemAt(pos), QGraphicsTextItem)
 
+    def selected_text_item(self):
+        # 右键菜单会转移场景焦点，文字层仍按各行的光标选区绘制高亮。
+        layer = self.parentWidget()._text_layer
+        if layer is not None:
+            return next((item for item in layer.childItems() if item.textCursor().hasSelection()), None)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MiddleButton:
             self.parentWidget().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
-            self._press_on_text = self._on_text(event.position().toPoint())
+            target = self.itemAt(event.position().toPoint())
+            selected = self.selected_text_item()
+            if selected is not None and selected is not target:
+                cursor = selected.textCursor()
+                cursor.clearSelection()
+                selected.setTextCursor(cursor)
+            self._press_on_text = isinstance(target, QGraphicsTextItem)
             if self._press_on_text:
                 super().mousePressEvent(event)
                 return
-            item = self.scene().focusItem()
-            if isinstance(item, QGraphicsTextItem):
-                cursor = item.textCursor()
-                cursor.clearSelection()
-                item.setTextCursor(cursor)
-                item.clearFocus()
+            self.scene().setFocusItem(None)
             document = self.parentWidget()._document
             if document is not None:
                 document.focus(())
@@ -531,7 +547,9 @@ class _PinImageView(QGraphicsView):
         key, modifiers = event.key(), event.modifiers()
         pin_shortcut = (key == Qt.Key_Escape
                         or key == Qt.Key_W and modifiers & Qt.ControlModifier
-                        or key in (Qt.Key_1, Qt.Key_2) and not modifiers)
+                        or key in (Qt.Key_1, Qt.Key_2, Qt.Key_Space, Qt.Key_T, Qt.Key_L) and not modifiers
+                        or key in (Qt.Key_C, Qt.Key_S, Qt.Key_0, Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus)
+                        and modifiers & Qt.ControlModifier)
         if isinstance(item, QGraphicsTextItem) and not pin_shortcut:
             super().keyPressEvent(event)
         else:
@@ -562,8 +580,8 @@ class _PinImageView(QGraphicsView):
 
 class PinWindow(_PinBase):
     kind = "image"
-    _HINT = ("拖动移动 · 滚轮缩放 · Ctrl+滚轮调不透明度 · 中键复原\n"
-             "1 顺时针、2 逆时针旋转 · Space 标注 · 双击空白关闭 · 右键更多操作")
+    _HINT = ("逆时针旋转 90° (1) · 顺时针旋转 90° (2)\n"
+             "标注 (Space) · 复原 (Ctrl+0) · 右键更多操作")
     annotateRequested = Signal(object)
 
     def __init__(self, pixmap: QPixmap, document=None):
@@ -582,10 +600,21 @@ class PinWindow(_PinBase):
             self._ocr_controller.adopt_document(document, self._base)
 
     def keyPressEvent(self, event):
-        # 同 PixPin：在贴图上按 Space 打开标注。
-        if event.key() in (Qt.Key_1, Qt.Key_2) and not event.modifiers():
+        key, modifiers = event.key(), event.modifiers() & ~Qt.KeypadModifier
+        if key in (Qt.Key_1, Qt.Key_2) and not event.modifiers():
             if not event.isAutoRepeat():
-                self._rotate(90 if event.key() == Qt.Key_1 else -90)
+                self._rotate(-90 if key == Qt.Key_1 else 90)
+        elif key == Qt.Key_C and modifiers == Qt.ControlModifier:
+            item = self._content.selected_text_item()
+            if item is not None:
+                QGuiApplication.clipboard().setText(item.textCursor().selectedText().replace("\u2029", "\n"))
+            else:
+                self.copy()
+        elif key == Qt.Key_0 and modifiers == Qt.ControlModifier:
+            self._reset_view()
+        elif step := zoom_step(event):
+            if not self._locked:
+                self.zoom(1.1 ** step)
         elif event.key() == Qt.Key_Space and not event.modifiers():
             if self._closing or self._closed:
                 return
@@ -601,6 +630,11 @@ class PinWindow(_PinBase):
         # 视口必须容纳末列，描边则紧贴实际图像。多出的不足一逻辑像素保持透明。
         self._display_size = bounds.size()
         return QSize(ceil(bounds.width()), ceil(bounds.height()))
+
+    def _reset_view(self):
+        if not self._locked:
+            self._rotate(-self._rotation)
+            self.zoom(1 / self._scale)
 
     def _rotate(self, degrees):
         if self._locked or self._closing or self._closed:
@@ -777,7 +811,7 @@ class PinTextWindow(_PinBase):
         self._content.setAcceptRichText(False)
         self._content.setPlainText(text)
         self._content.setReadOnly(True)
-        self._content.setToolTip("划选复制文字 · 拖动边缘移动 · 右键编辑（按 Esc 完成）")
+        self._content.setToolTip("全选 (Ctrl+A) · 复制选中文字 (Ctrl+C) · 右键编辑")
         self._content.textChanged.connect(self.stateChanged.emit)
         # 编辑时贴图随内容伸缩，左上角不动。
         self._content.textChanged.connect(self._resize_content)

@@ -9,7 +9,7 @@ from .toast import show_toast
 from .menu import menu_icon, round_corners
 from .delegates import MultilineDelegate
 from .floating_tools import FloatingTools
-from .zoom import PreviewZoom, ZoomBar
+from .zoom import PreviewZoom, ZoomBar, zoom_step
 from .recognition_modes import RecognitionModeBar
 
 from .translation_preview import TranslationPreview, translation_installed, TranslationTask
@@ -20,5 +20,5 @@ __all__ = [
     "BaseDialog", "MessageDialog", "save_error_hint", "show_message", "ask_confirmation", "standard_window", "topmost_button",
     "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "icon_image", "set_taskbar_app_id", "tinted_icon", "paint_svg",
     "painted_icon", "floating_window_type", "show_desktop_check", "show_toast", "menu_icon", "round_corners",
-    "MultilineDelegate", "FloatingTools", "PreviewZoom", "ZoomBar", "RecognitionModeBar",
+    "MultilineDelegate", "FloatingTools", "PreviewZoom", "ZoomBar", "zoom_step", "RecognitionModeBar",
 ]

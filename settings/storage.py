@@ -8,23 +8,27 @@ from PySide6.QtCore import QSettings
 from tray import HOTKEY_DEFAULTS, parse_hotkey
 
 
-def stored_hotkeys(settings):
-    """启动和保存失败回滚必须使用同一套实际组合。旧用户已用 Alt+Q 时保留原入口。"""
+_V1_DEFAULTS = {"screenshot": "Ctrl+1", "document": "", "selection": "Alt+Q"}
+
+
+def stored_hotkeys(settings, defaults=HOTKEY_DEFAULTS):
+    """先认领已保存的组合，再给缺失项分配默认键，按 Windows 实际键码防撞。"""
     result = {}
     used = set()
-    for name, default in HOTKEY_DEFAULTS.items():
-        text = settings.value(f"hotkey/{name}", default)
+    for name in sorted(defaults, key=lambda name: not settings.contains(f"hotkey/{name}")):
+        path = f"hotkey/{name}"
+        text = settings.value(path, defaults[name])
         try:
-            key = parse_hotkey(text) if text or name == "screenshot" else None
+            key = parse_hotkey(text) if text else None
         except ValueError:
-            text = default
-            key = parse_hotkey(default) if default else None
-        if name == "selection" and key in used and not settings.contains("hotkey/selection"):
+            text = defaults[name]
+            key = parse_hotkey(text) if text else None
+        if key in used and not settings.contains(path):
             text = ""
         result[name] = text
         if key:
             used.add(key)
-    return result
+    return {name: result[name] for name in defaults}
 
 
 def data_directory(*, create=True) -> Path:
@@ -45,7 +49,13 @@ def get_settings() -> QSettings:
         legacy = QSettings("GridStruct", "GridStruct")
         for key in legacy.allKeys():
             settings.setValue(key, legacy.value(key))
-        settings.setValue("config_version", 1)
+    if settings.value("config_version", 0, type=int) < 2:
+        if not first_run or settings.allKeys():
+            # v1 只在点保存后才落盘。先冻结旧入口（含已被占用的划词默认键），再分配新键。
+            for name, text in stored_hotkeys(settings, HOTKEY_DEFAULTS | _V1_DEFAULTS).items():
+                if not settings.contains(f"hotkey/{name}"):
+                    settings.setValue(f"hotkey/{name}", text)
+        settings.setValue("config_version", 2)
         settings.sync()
         if settings.status() != QSettings.NoError:
             raise OSError(f"无法保存配置文件，请检查文件夹写入权限：{path}")

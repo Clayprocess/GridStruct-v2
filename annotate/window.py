@@ -1,13 +1,13 @@
 """截图画布与浮动工具配置，输出与识别通过模块公开接口调用。"""
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox,
+    QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QAbstractButton,
 )
 from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
 from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 
 from .canvas import AnnotationCanvas
-from .toolbar import FloatPanel, shortcut_tool
+from .toolbar import FloatPanel, shortcut_action, shortcut_tool
 from .options import ToolOptions
 from ui import TranslationPreview, ask_confirmation, floating_window_type, MessageDialog, show_toast
 from ui.motion import animation
@@ -264,7 +264,7 @@ class AnnotationWindow(QWidget):
             else:
                 open_table(pixmap, None)
             self.close()
-        elif action == "longshot":
+        elif action == "longshot" and self._toolbar._overflow["longshot"].isVisible():
             # 改做长截图会关掉当前截图，和 Esc 同一条确认规则。
             if self.confirm_discard("改做长截图", "丢弃并开始长截图"):
                 self.longshotRequested.emit(QRect(self._capture_region))
@@ -330,7 +330,7 @@ class AnnotationWindow(QWidget):
             if any(panel.isVisible() and (panel.isAncestorOf(focus) or panel.isAncestorOf(obj) or obj is panel)
                    for panel in self._toolbar.findChildren(TranslationPreview)):
                 return False
-        if obj is self._toolbar.ocr_editor:
+        if obj is self._toolbar.ocr_editor or self._toolbar.ocr_editor.hasFocus():
             # 在识别全文里打字：Enter 换行，字母、Shift+数字、Ctrl+Z、Ctrl+C 都归编辑框，不切工具、不撤销标注。
             return False
         text = self._canvas.scene().focusItem()
@@ -346,16 +346,27 @@ class AnnotationWindow(QWidget):
                 self._on_action("copy")
             event.accept()
             return True
+        if isinstance(obj, (QLineEdit, QAbstractSpinBox)) or (isinstance(obj, QComboBox) and obj.isEditable()):
+            return False
+        action = shortcut_action(event)
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            # 数值框提交后 Enter 还会冒泡到工具条，不能因此结束截图。
+            if obj.window() is self._toolbar and not isinstance(obj, QAbstractButton):
+                return False
+            action = "confirm"
+        if action:
+            if not event.isAutoRepeat():
+                self._on_action(action)
+            return True
         # 面板控件会先消化字母和撤销，工具命令必须在 QWidget 的局部编辑之前分发。
         tool = shortcut_tool(event, self._canvas.tool_id)
         if tool:
-            if isinstance(obj, (QLineEdit, QAbstractSpinBox)) or (isinstance(obj, QComboBox) and obj.isEditable()):
-                return False
             if not event.isAutoRepeat() and tool != self._canvas.tool_id:
                 self.select_tool(tool)
         elif event.matches(QKeySequence.Undo):
             self._on_action("undo")
-        elif event.matches(QKeySequence.Redo):
+        elif event.matches(QKeySequence.Redo) or (
+                event.key() == Qt.Key_Z and event.modifiers() == (Qt.ControlModifier | Qt.ShiftModifier)):
             self._on_action("redo")
         else:
             return False
@@ -368,8 +379,6 @@ class AnnotationWindow(QWidget):
             self._on_action("escape")
         elif modifiers & Qt.ControlModifier and key in (Qt.Key_S, Qt.Key_C):
             self._on_action("save" if key == Qt.Key_S else "copy")
-        elif modifiers & Qt.ShiftModifier and key == Qt.Key_O:
-            self._on_action("ocr")
         elif key in (Qt.Key_Return, Qt.Key_Enter):
             self._on_action("confirm")
         else:

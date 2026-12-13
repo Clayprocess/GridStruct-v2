@@ -1,6 +1,6 @@
 """系统托盘：单击截图，右键按创建、贴图、设置与帮助、退出分组。"""
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Signal, Slot
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
 from ui import app_icon, menu_icon, round_corners, subscribe_theme
@@ -23,6 +23,8 @@ _ICONS = {
 
 
 class _TrayIcon(QSystemTrayIcon):
+    hotkeyChanged = Signal(str, str)
+
     def __init__(self, app, callbacks):
         super().__init__(app_icon(app.property("theme_mode")), app)
         self.setToolTip(TRAY_TOOLTIP)
@@ -50,6 +52,9 @@ class _TrayIcon(QSystemTrayIcon):
         # 制表符后只显示右侧提示，不通过 QAction 再注册一遍快捷键。
         action, label = self._actions[name]
         action.setText(f"{label}\t{shortcut}" if shortcut else label)
+        self.hotkeyChanged.emit(name, shortcut)
+        if name == "screenshot":
+            self.setToolTip(f"{TRAY_TOOLTIP} · 截图 ({shortcut})" if shortcut else TRAY_TOOLTIP)
 
 
 def create_tray(app, callbacks: dict | None) -> _TrayIcon:

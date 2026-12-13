@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import menu_icon
+from ui import menu_icon, zoom_step
 from ui.motion import tween
 from .reference import ComparisonLink
 
@@ -281,6 +281,7 @@ class SpatialCanvas(QWidget):
 
     def open_panel(self, panel, button):
         self.panel = panel
+        panel.collapse.setToolTip("收起译文 (Ctrl+Shift+T / Esc)")
         self._toggle = button
         button.setChecked(True)
         panel.dismissed.connect(self._dismiss)
@@ -356,6 +357,7 @@ class SpatialCanvas(QWidget):
         table = d.mode == "table"
         pane = d.text_pane
         d._sidebar.setChecked(self.hidden)
+        d._sidebar.setToolTip(("展开原图" if self.hidden else "收起原图") + " (Ctrl+\\)")
         source = "source" in self.order and not self.hidden
         d._source_name.setVisible(source)
         if len(d.pages) > 1:
@@ -809,6 +811,10 @@ class SpatialCanvas(QWidget):
             menu.addAction(menu_icon("chevron-right"), "移到右侧", lambda: self.commit(*self.move_card(key, others[-1], "right")))
             if key != "result":
                 menu.addAction(menu_icon("chevron-down"), "移到结果下方", lambda: self.commit(*self.move_card(key, "result", "below")))
+        menu.addAction(menu_icon("plus"), "放大\tCtrl++ / Ctrl+=", lambda: self.set_scale(self.scale * 1.08))
+        menu.addAction(menu_icon("minus"), "缩小\tCtrl+-", lambda: self.set_scale(self.scale / 1.08))
+        menu.addAction(menu_icon("undo-2"), "重置视图\tCtrl+0", self.reset)
+        menu.addSeparator()
         menu.addAction(menu_icon("undo-2"), "恢复默认布局", lambda: self.commit(list(self._keys), None, False))
         menu.addAction(menu_icon("open-wb"), "回到结果卡片", lambda: self.show_card("result"))
         if "source" in self.cards:
@@ -936,6 +942,12 @@ class SpatialCanvas(QWidget):
                 event.accept()
                 if kind == QEvent.KeyPress:
                     self.stop()
+                return True
+            # 文本编辑器会接管缩放组合键，统一缩放卡片，保留正文和选区。
+            if step := zoom_step(event):
+                event.accept()
+                if kind == QEvent.KeyPress:
+                    self.set_scale(self.scale * 1.08 ** step)
                 return True
             if kind == QEvent.ShortcutOverride:
                 return False

@@ -96,6 +96,7 @@ class SelectionCard(GeminiView):
         self.root.dragRequested.connect(lambda: self.windowHandle().startSystemMove())
         self.root.dismissRequested.connect(self.close)
         QShortcut("Escape", self, self.close)
+        QShortcut("Ctrl+C", self, lambda: self._copy(self.root.property("selected")))
 
     def present(self, selection):
         self.source = selection.text
@@ -131,8 +132,10 @@ class SelectionCard(GeminiView):
         dialog.deleteLater()
 
     @Slot()
-    def _copy(self):
-        QApplication.clipboard().setText(self.root.property("result"))
+    def _copy(self, selected=""):
+        text = selected or self.root.property("result")
+        if text:
+            QApplication.clipboard().setText(text)
 
     def _cancel(self):
         self.timeout.stop()
