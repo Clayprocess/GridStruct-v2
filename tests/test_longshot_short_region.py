@@ -49,3 +49,72 @@ def test_unrelated_reference_cannot_override_selected_pixels(qapp):
     after = page[200:].copy()
     after[220] = page[100]
     assert find_context_shift(pixmap(page[:648]), pixmap(after), 216, 216) is None
+
+
+@pytest.mark.parametrize("top,bottom", [(100, 100), (95, 104), (0, 216), (216, 0)])
+def test_gap_cannot_use_repeated_block_as_a_shorter_shift(qapp, top, bottom):
+    page = texture(972)
+    page[492:604] = page[368:480]
+    before, after = page[:648], page[324:].copy()
+    after[:top] = before[:top]
+    after[648 - bottom:] = before[648 - bottom:]
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+
+
+@pytest.mark.parametrize("step", [100, 173])
+def test_matching_fixed_patterns_do_not_block_unique_inner_overlap(qapp, step):
+    page = texture(1000)
+    before, after = page[:648].copy(), page[step:step + 648].copy()
+    before[:60] = before[-60:] = after[:60] = after[-60:] = page[900:960]
+    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 216 - step
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == step
+
+
+@pytest.mark.parametrize("fixed_top", [True, False])
+@pytest.mark.parametrize("animated", [False, True])
+def test_one_moving_side_disambiguates_repeated_content(qapp, fixed_top, animated):
+    page = texture(848)
+    page[216:632] = np.tile(page[216:324], (4, 1, 1))[:416]
+    before, after = page[:648], page[200:].copy()
+    fixed = slice(0, 216) if fixed_top else slice(432, 648)
+    after[fixed] = before[fixed]
+    if animated:
+        # 固定栏中的时钟变化，不能让另一侧仍在滚动的参考带失效。
+        after[fixed][60:68, :10] = page[800:808, :10]
+    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 124
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 200
+
+
+def test_detached_matching_patterns_cannot_veto_inner_overlap(qapp):
+    page = texture(1000)
+    before, after = page[:648].copy(), page[173:821].copy()
+    before[-60:] = after[:60] = page[900:960]
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) is None
+    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 43
+
+
+def test_conflicting_single_sides_refuse_append(qapp):
+    before, after = texture(648), texture(1300)[652:].copy()
+    before[540:556] = before[416:432]
+    after[:232] = before[200:432]
+    after[216:324] = before[540:648]
+    # 上侧连同选区可对上 200，下侧连同选区却指向 324，不能按较小位移追加。
+    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+
+
+def test_gap_after_relocating_inside_history_cannot_use_false_tail(qapp):
+    from capture.longshot import ImageStitcher
+
+    page = texture(972)
+    page[540:583] = page[489:532]
+    stitcher = ImageStitcher()
+    first = pixmap(page[216:432])
+    assert stitcher.feed(first)
+    assert stitcher.feed(pixmap(page[316:532]))
+    assert stitcher.relocate(first)
+    next_frame = pixmap(page[540:756])
+    assert find_overlap(stitcher.result, next_frame) == 43
+    shift = find_context_shift(pixmap(page[:648]), pixmap(page[324:]), 216, 216)
+    assert shift == 0
+    assert not stitcher.feed(next_frame, shift=shift)
+    assert stitcher.result.toImage() == pixmap(page[216:532]).toImage()

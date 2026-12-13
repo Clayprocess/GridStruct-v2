@@ -36,43 +36,65 @@ def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0
 
 def _unique_overlap(stitched, new, strip_h, header, footer):
     height = min(stitched.height(), new.height()) - header - footer
-    band = min(strip_h, max(4, height // 4))
-    if stitched.width() != new.width() or height < band:
+    if stitched.width() != new.width() or height <= 0:
         return 0
     tail = stitched.copy(0, stitched.height() - footer - height, stitched.width(), height)
     source_image, source = _pixels(tail)
     target_image, target = _pixels(new)
-    target = target[header:new.height() - footer]
+    cut = _matching_rows(source, target[header:header + height], strip_h)
+    return cut + header if cut else cut
+
+
+def _matching_rows(source, target, strip_h, outside=0):
+    """正值为唯一交叠行数，None 表示没有证据，0 表示多个位置均可匹配。"""
+    band = min(strip_h, max(4, len(source) // 4))
+    if len(source) < band:
+        return None
     source_keys, target_keys = _row_keys(source), _row_keys(target)
-    positions = _anchor_positions(target_keys[:height], source_keys[-band:])
-    match = 0
+    positions = _anchor_positions(target_keys, source_keys[-band:])
+    match = None
     for position in positions:
         cut = int(position) + band
-        if not np.array_equal(source_keys[-cut:], target_keys[:cut]):
+        # 两帧的交叠都完全落在框外时，无法证明框内正文的位移。
+        if cut <= outside or not np.array_equal(source_keys[-cut:], target_keys[:cut]):
             continue
         overlap = source[-cut:]
         if not _has_position_detail(overlap, source_keys[-cut:]) or not np.array_equal(overlap, target[:cut]):
             continue
         if match:
-            return None
-        match = cut + header
+            return 0
+        match = cut
     return match
 
 
 def find_context_shift(previous: QPixmap, new: QPixmap, start: int, rows: int) -> int | None:
     """None 允许退回框内匹配，0 表示重复位置或缺行，禁止猜测。"""
-    # 远端可能已越过滚动窗口。缩窄参考带时仍须完整核对选区内所有重叠像素。
-    end = previous.height() - start - rows
-    for margin in (max(start, end), 48):
-        top, bottom = max(0, start - margin), max(0, end - margin)
-        overlap = _unique_overlap(previous, new, 24, top, bottom)
-        if overlap is None:
-            return 0
-        if overlap:
-            shift = previous.height() - bottom - overlap
-            # 即使能在参考带里定位，超过框高的部分也从未进入过选区。
-            return shift if shift <= rows else 0
-    return None
+    # 两端独立剔除原地不动的栏。保留全部连续正文，缩到固定宽度会漏掉大步幅的真重叠。
+    previous_image, a = _pixels(previous)
+    new_image, b = _pixels(new)
+    changed = np.flatnonzero(np.any(a != b, axis=1))
+    if not len(changed):
+        return 0
+    end = start + rows
+    first = min(start, int(changed[0]))
+    last = max(end, int(changed[-1]) + 1)
+
+    def match(lo, hi):
+        overlap = _matching_rows(a[lo:hi], b[lo:hi], 24, outside=min(start - lo, hi - end))
+        if not overlap:
+            return overlap
+        # 连续正文能证明跳过了整框时，框内的局部重复不能推翻缺行证据。
+        shift = hi - lo - overlap
+        return shift if shift <= rows else 0
+
+    shift = match(first, last)
+    if shift is not None or first == start or last == end:
+        return shift
+    # 固定栏可能有局部动画。两侧分别连同框内核对，有冲突时不选边。
+    above, below = match(first, end), match(start, last)
+    if above is None:
+        return below
+    return above if below is None or above == below else 0
 
 
 def find_viewport_end(stitched: QPixmap, frame: QPixmap, *, header=0, footer=0) -> int:

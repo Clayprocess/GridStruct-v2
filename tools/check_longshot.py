@@ -190,13 +190,22 @@ def check_short_region():
     from capture import DesktopCapture, ScreenFrame
 
     width, height = 1242, 216
-    page = texture(width, 3000)
-    # 80% 步幅的 43 行交叠全部空白，只能用框外纹理确认位置。
-    with QPainter(page) as painter:
-        painter.fillRect(0, 216 + 173, width, 43, QColor(T.LIGHT["background"]))
 
-    def run(horizontal, automatic, positions, *, gap=False):
-        oriented = page.transformed(QTransform().rotate(-90)) if horizontal else page
+    def run(horizontal, automatic, positions, *, bars="none", gap=False, finish_on_gap=False):
+        data = np.random.default_rng(104).integers(4, 251, (2100, width, 3), dtype=np.uint8)
+        if bars == "duplicate":
+            data[492:604] = data[368:480]
+        elif bars == "period":
+            data[216:632] = np.tile(data[216:324], (4, 1, 1))[:416]
+        elif bars == "none":
+            # 80% 步幅的 43 行交叠全部空白，只能用框外纹理确认位置。
+            data[389:432] = QColor(T.LIGHT["background"]).getRgb()[:3]
+
+        def image(rows):
+            return QPixmap.fromImage(QImage(rows.data, width, len(rows), rows.strides[0], QImage.Format_RGB888).copy())
+
+        page = image(data)
+        orientation = QTransform().rotate(-90) if horizontal else QTransform()
         origin = QPoint(-1800, 25)
         dpr = 1.5
         screen_size = (648, width) if horizontal else (width, 648)
@@ -210,8 +219,16 @@ def check_short_region():
         def capture_region(rect, pixels):
             grabs.append(QRect(pixels))
             local = pixels.translated(-origin)
-            delta = QPoint(offset, 0) if horizontal else QPoint(0, offset)
-            pm = oriented.copy(local.translated(delta))
+            rows = data[offset:offset + 648].copy()
+            if bars == "duplicate":
+                rows[:100], rows[-100:] = data[0, 0], data[-1, 0]
+            elif bars == "identical":
+                rows[:60] = rows[-60:] = data[1550:1610]
+            elif bars in ("upper", "period"):
+                rows[:216] = data[0, 0]
+            elif bars == "lower":
+                rows[-216:] = data[-1, 0]
+            pm = image(rows).transformed(orientation).copy(local)
             pm.setDevicePixelRatio(dpr)
             return pm
 
@@ -254,11 +271,19 @@ def check_short_region():
             if gap and offset == 324:
                 flow._sample_deadline = -1
                 flow._sample_frame()
-                assert flow._recovering and flow._stitcher.height == height
+                expected = page.copy(0, 216, width, height).transformed(orientation)
+                assert flow._recovering and pixels(flow._stitcher.result) == pixels(expected), bars
+                assert not flow._auto_timer.isActive()
+                if finish_on_gap:
+                    break
                 # 没采到的 108 行不能从框外借，用户退半步后才有框内证据。
                 offset = 162
-                flow._sample_frame()
-                assert not flow._recovering and flow._stitcher.height == 378
+                with patch("capture.longshot._check_scroll_target"):
+                    flow._sample_frame()
+                    if automatic:
+                        flow._sample_frame()
+                assert not flow._recovering and flow._auto_timer.isActive() == automatic
+                assert pixels(flow._stitcher.result) == pixels(page.copy(0, 216, width, 378).transformed(orientation))
                 offset = 324
                 flow._queue_sample(-120)
                 flow._sample_frame()
@@ -266,9 +291,7 @@ def check_short_region():
                 for _ in range(3):
                     flow._sample_frame()
                 assert not flow._sample_timer.isActive()
-            expected = page.copy(0, 216, width, height + offset)
-            if horizontal:
-                expected = expected.transformed(QTransform().rotate(-90))
+            expected = page.copy(0, 216, width, height + offset).transformed(orientation)
             assert pixels(flow._stitcher.result) == pixels(expected), (horizontal, automatic, step, flow._stitcher.height)
             assert flow._stitcher.result.devicePixelRatio() == dpr
         assert len(grabs) > 1 and all(rect == screen for rect in grabs[1:])
@@ -281,7 +304,17 @@ def check_short_region():
     for horizontal in (False, True):
         for automatic in (False, True):
             run(horizontal, automatic, [(173,), (381,), (597,), (797, 867), (1075, 1191)])
+            run(horizontal, automatic, [(324,)], bars="duplicate", gap=True, finish_on_gap=True)
+            run(horizontal, automatic, [(324,)], bars="duplicate", gap=True)
+            run(horizontal, automatic, [(162, 324)], bars="duplicate")
+            run(horizontal, automatic, [(173,)], bars="identical")
+            run(horizontal, automatic, [(100, 173)], bars="identical")
+            run(horizontal, automatic, [(200,)], bars="period")
+            run(horizontal, automatic, [(200,)], bars="upper")
+            run(horizontal, automatic, [(216,)], bars="lower")
+            run(horizontal, automatic, [(324,)], bars="upper", gap=True)
     run(False, False, [(324,)], gap=True)
+    print("PASS: stationary bars, repeated blocks, gap delivery, rollback and exact resumption")
     print("PASS: short viewport, 80–150% wheel travel, automatic/manual, horizontal/vertical, gap recovery")
 
 

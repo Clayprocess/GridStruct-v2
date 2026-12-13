@@ -379,11 +379,12 @@ class ImageStitcher:
             self._last_input = QPixmap(pm)
             self._viewport_end = end
             return True
+        # 回滚定位后，历史末尾的重复块也不能绕过缺行或位置冲突的判定。
+        if shift is not None and not 0 < shift <= pm.height():
+            return False
         header, footer = self._header, self._footer
         if shift is not None and not (header or footer) and self._viewport_end == self.height:
             # 位移等于框高时两帧恰好相接，只有参考带逐像素确认后才允许从第 0 行追加。
-            if not 0 < shift <= pm.height():
-                return False
             cut = pm.height() - shift
         else:
             cut = find_overlap(self._stitched, pm, header=header, footer=footer)
