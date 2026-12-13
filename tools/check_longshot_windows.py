@@ -178,7 +178,7 @@ def main():
         assert user32.SetForegroundWindow(int(window.winId())), "无法激活本进程验收窗口"
         assert user32.GetForegroundWindow() == int(window.winId()), "本进程窗口没有取得前台"
 
-    def start(page, automatic=False, controls_foreground=False):
+    def start(page, automatic=False, controls_foreground=False, short=False):
         initial = manager.capture_region(page.region)
         assert equal_pixels(initial.toImage(), page.expected(page.span)), "可见首帧与合成像素不一致"
         frame = ScreenFrame(app.primaryScreen(), page.region, initial,
@@ -186,7 +186,12 @@ def main():
         delivered = []
         flow = LongShotFlow(app, delivered.append)
         active.append(flow)
-        flow.start_region(DesktopCapture([frame]), page.region)
+        area, physical = page.region, None
+        if short:
+            physical = QRect(frame.physical_origin.x(), frame.physical_origin.y() + (page.pixel_height - 216) // 2,
+                             page.pixel_width, 216)
+            area = manager.physical_rect_to_logical(physical, app.primaryScreen())
+        flow.start_region(DesktopCapture([frame]), area, physical)
         assert flow._hook and flow._hook.isRunning(), "真实 WheelHook 未启动"
         flow._acceptance_wheels = []
         (flow._hook.horizontalWheel if page.horizontal else flow._hook.wheel).connect(flow._acceptance_wheels.append)
@@ -194,7 +199,7 @@ def main():
         assert flow._running and not flow._bar.mode.isChecked()
         if page.horizontal:
             flow._bar.direction.click()
-        assert not flow._bar.geometry().intersects(page.region), "控制条与合成选区相交"
+        assert not flow._bar.geometry().intersects(area), "控制条与合成选区相交"
         original_grab = flow._grab
 
         def timed_grab():
@@ -325,6 +330,25 @@ def main():
                                           "passed": "48px overlap, loss, relocate, preserve history, extend, ordinary reverse, finish",
                                           "recovery_input": "native wheel" if horizontal else "visible offset change without wheel"})
             page.close()
+
+        page = new_page()
+        send(page, 0)
+        multiplier = 1 if page.wheels[-1] == -120 else -1
+        flow, delivered = start(page, short=True)
+        top = (page.pixel_height - 216) // 2
+        for position, smooth in ((173, 0), (389, 0), (713, 12)):
+            page.smooth_steps = smooth
+            send(page, position, multiplier, flow)
+            wait(lambda: flow._stitcher.height == 216 + position,
+                 lambda: f"短框未跟上：{flow._bar._status.text()} offset={page.offset} height={flow._stitcher.height}")
+            expected = page.page.copy(0, top, page.pixel_width, 216 + position)
+            assert equal_pixels(flow._stitcher.result.toImage(), expected), "短框有漏行、重复或框外内容"
+        flow._finish()
+        wait(lambda: bool(delivered), "短框完成后没有交付")
+        assert equal_pixels(delivered[0].toImage(), expected)
+        measurements["cases"].append({"name": "short_viewport", "height_px": 216,
+                                      "passed": "173px, 216px, smooth 324px, exact pixels and delivery"})
+        page.close()
 
         page = new_page()
         page.limit = 2 * page.step + 39

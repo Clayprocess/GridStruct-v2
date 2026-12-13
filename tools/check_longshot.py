@@ -9,7 +9,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QImage, QPixmap, QTransform, QFontDatabase, QPainter, QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
@@ -186,6 +186,105 @@ def sample(flow, pm, delta=-120, expire=False):
         flow._sample_frame()
 
 
+def check_short_region():
+    from capture import DesktopCapture, ScreenFrame
+
+    width, height = 1242, 216
+    page = texture(width, 3000)
+    # 80% 步幅的 43 行交叠全部空白，只能用框外纹理确认位置。
+    with QPainter(page) as painter:
+        painter.fillRect(0, 216 + 173, width, 43, QColor(T.LIGHT["background"]))
+
+    def run(horizontal, automatic, positions, *, gap=False):
+        oriented = page.transformed(QTransform().rotate(-90)) if horizontal else page
+        origin = QPoint(-1800, 25)
+        dpr = 1.5
+        screen_size = (648, width) if horizontal else (width, 648)
+        physical = QRect(origin + (QPoint(216, 0) if horizontal else QPoint(0, 216)),
+                         QSize(height, width) if horizontal else QSize(width, height))
+        region = QRect(origin + (QPoint(144, 0) if horizontal else QPoint(0, 144)),
+                       QSize(144, 828) if horizontal else QSize(828, 144))
+        offset = 0
+        grabs = []
+
+        def capture_region(rect, pixels):
+            grabs.append(QRect(pixels))
+            local = pixels.translated(-origin)
+            delta = QPoint(offset, 0) if horizontal else QPoint(0, offset)
+            pm = oriented.copy(local.translated(delta))
+            pm.setDevicePixelRatio(dpr)
+            return pm
+
+        screen = QRect(origin, QSize(*screen_size))
+        initial = capture_region(region, screen)
+        geometry = QRect(origin, screen.size() / dpr)
+        shot = DesktopCapture([ScreenFrame(app.primaryScreen(), geometry, initial, origin)])
+        delivered = []
+        flow = LongShotFlow(app, delivered.append)
+        flow._manager = test_screen()
+        flow._manager.cursor_position = region.center
+        flow._manager.capture_region = capture_region
+        with patch("capture.wheelhook.WheelHook.start", return_value=True):
+            flow.start_region(shot, region, physical)
+        flush()
+        if horizontal:
+            flow._bar.direction.click()
+        flow._bar.move(100, 100)
+        if automatic:
+            with patch("capture.longshot.QCursor.setPos"), patch("capture.longshot._focus_scroll_target", return_value=123):
+                flow._bar.mode.click()
+            flow._sample_frame()
+            flow._sample_frame()
+            assert flow._auto_timer.isActive()
+        for step in positions:
+            if automatic:
+                flow._auto_pending = True
+                flow._on_injected_wheel(120 if horizontal else -120)
+            elif horizontal:
+                flow._on_horizontal_wheel(60)
+            else:
+                flow._on_wheel(-60)
+            assert flow._sample_timer.isActive()
+            for offset in step:
+                flow._sample_frame()
+                if automatic and offset != step[-1]:
+                    # 低帧率动画可能在两次采样间没有重绘。
+                    flow._sample_frame()
+                    assert flow._sample_timer.isActive(), "只停留一帧就漏掉了后续滚动"
+            if gap and offset == 324:
+                flow._sample_deadline = -1
+                flow._sample_frame()
+                assert flow._recovering and flow._stitcher.height == height
+                # 没采到的 108 行不能从框外借，用户退半步后才有框内证据。
+                offset = 162
+                flow._sample_frame()
+                assert not flow._recovering and flow._stitcher.height == 378
+                offset = 324
+                flow._queue_sample(-120)
+                flow._sample_frame()
+            if automatic:
+                for _ in range(3):
+                    flow._sample_frame()
+                assert not flow._sample_timer.isActive()
+            expected = page.copy(0, 216, width, height + offset)
+            if horizontal:
+                expected = expected.transformed(QTransform().rotate(-90))
+            assert pixels(flow._stitcher.result) == pixels(expected), (horizontal, automatic, step, flow._stitcher.height)
+            assert flow._stitcher.result.devicePixelRatio() == dpr
+        assert len(grabs) > 1 and all(rect == screen for rect in grabs[1:])
+        flow._finish()
+        flush()
+        assert len(delivered) == 1 and pixels(delivered[0]) == pixels(expected)
+        flow.deleteLater()
+        flush()
+
+    for horizontal in (False, True):
+        for automatic in (False, True):
+            run(horizontal, automatic, [(173,), (381,), (597,), (797, 867), (1075, 1191)])
+    run(False, False, [(324,)], gap=True)
+    print("PASS: short viewport, 80–150% wheel travel, automatic/manual, horizontal/vertical, gap recovery")
+
+
 def check_flow():
     with patch("capture.longshot.show_message", side_effect=AssertionError("unexpected modal")):
         flow, _ = setup_flow()
@@ -315,7 +414,7 @@ def start_flow():
     flow = LongShotFlow(app, delivered.append)
     flow._manager = test_screen()
     with patch("capture.wheelhook.WheelHook.start", return_value=True):
-        flow.start_region(SimpleNamespace(crop=lambda *args: frame(0)), QRect(0, 0, 160, 400))
+        flow.start_region(SimpleNamespace(crop=lambda *args: frame(0), _parts=lambda *args: []), QRect(0, 0, 160, 400))
     flush()
     assert flow._running and not flow._horizontal and not flow._bar.mode.isChecked()
     return flow, delivered
@@ -433,7 +532,7 @@ def check_settled_geometry():
             flow._manager = test_screen()
             flow._manager.screen_at = lambda point: SimpleNamespace(availableGeometry=lambda: screen)
             with patch("capture.wheelhook.WheelHook.start", return_value=True):
-                flow.start_region(SimpleNamespace(crop=lambda *args: frame(0)), region)
+                flow.start_region(SimpleNamespace(crop=lambda *args: frame(0), _parts=lambda *args: []), region)
             QTest.qWait(350)
             bar = flow._bar
             for button in bar.findChildren(QPushButton):
@@ -458,7 +557,7 @@ def check_interrupted_start():
     delivered = []
     flow = LongShotFlow(app, delivered.append)
     flow._manager = test_screen()
-    capture = SimpleNamespace(crop=lambda *args: frame(0))
+    capture = SimpleNamespace(crop=lambda *args: frame(0), _parts=lambda *args: [])
     with patch("capture.wheelhook.WheelHook.start", return_value=True):
         flow.start_region(capture, QRect(0, 0, 160, 400))
         flow.cancel()
@@ -592,6 +691,7 @@ def check_controls():
     print("PASS: one primary per stage, narrow preview, Esc at all control states, no dropdowns, placement and resume")
 
 
+check_short_region()
 check_pixels()
 check_sticky_recovery()
 check_flow()

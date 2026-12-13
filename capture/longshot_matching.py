@@ -31,6 +31,10 @@ def _has_position_detail(pixels, keys):
 
 def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0, footer=0) -> int:
     """返回唯一重叠高度；动态像素或重复位置无法确认时返回 0。"""
+    return _unique_overlap(stitched, new, strip_h, header, footer) or 0
+
+
+def _unique_overlap(stitched, new, strip_h, header, footer):
     height = min(stitched.height(), new.height()) - header - footer
     band = min(strip_h, max(4, height // 4))
     if stitched.width() != new.width() or height < band:
@@ -50,9 +54,25 @@ def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0
         if not _has_position_detail(overlap, source_keys[-cut:]) or not np.array_equal(overlap, target[:cut]):
             continue
         if match:
-            return 0
+            return None
         match = cut + header
     return match
+
+
+def find_context_shift(previous: QPixmap, new: QPixmap, start: int, rows: int) -> int | None:
+    """None 允许退回框内匹配，0 表示重复位置或缺行，禁止猜测。"""
+    # 远端可能已越过滚动窗口。缩窄参考带时仍须完整核对选区内所有重叠像素。
+    end = previous.height() - start - rows
+    for margin in (max(start, end), 48):
+        top, bottom = max(0, start - margin), max(0, end - margin)
+        overlap = _unique_overlap(previous, new, 24, top, bottom)
+        if overlap is None:
+            return 0
+        if overlap:
+            shift = previous.height() - bottom - overlap
+            # 即使能在参考带里定位，超过框高的部分也从未进入过选区。
+            return shift if shift <= rows else 0
+    return None
 
 
 def find_viewport_end(stitched: QPixmap, frame: QPixmap, *, header=0, footer=0) -> int:
