@@ -9,6 +9,7 @@
 """
 
 import os
+from itertools import product
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -252,9 +253,7 @@ def check_redone_strokes(app):
             painter.fillRect(x, 0, 1, image.height(), T.GEMINI["light"]["text"])
     region = QRect(QPoint(100, 100), image.size())
     capture = DesktopCapture([ScreenFrame(app.primaryScreen(), region, image, region.topLeft())])
-    with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)), \
-            patch("capture.flow.capture_virtual_desktop", return_value=capture):
-        (Path(folder) / "settings.ini").touch()
+    with patch("capture.flow.capture_virtual_desktop", return_value=capture):
         for tool, mode in (("mosaic", "pixel"), ("mosaic", "blur"), ("pencil", ""), ("highlight", "")):
             for at_corner in (False, True):
                 flow = ScreenshotFlow(app)
@@ -352,6 +351,70 @@ def check_empty_mosaic(app):
     assert canvas.render_to_pixmap().toImage().pixelColor(97, 237) != original.pixelColor(97, 237)
     canvas.close()
     flush(app)
+
+
+def check_fractional_mosaic(app):
+    from annotate import AnnotationCanvas
+
+    # 两种缩放下，最后一格分别从 210 或 175 开始，对应物理坐标 262.5。
+    image = QPixmap(263, 263)
+    image.fill(T.PAPER_BACKGROUND)
+    with QPainter(image) as painter:
+        for i in range(0, 263, 3):
+            painter.fillRect(i, 0, 1, 263, T.GEMINI["light"]["text"])
+            painter.fillRect(0, i, 263, 1, T.GEMINI["light"]["text"])
+        painter.fillRect(0, 180, 90, 83, T.PAPER_BACKGROUND)
+        painter.fillRect(180, 0, 83, 90, T.PAPER_BACKGROUND)
+    for (dpr, edge), mode, bottom in product(((1.25, 210), (1.5, 175)), ("pixel", "blur"), (True, False)):
+        image.setDevicePixelRatio(dpr)
+        canvas = AnnotationCanvas(image)
+        canvas.resize(image.deviceIndependentSize().toSize())
+        canvas.show()
+        canvas.set_tool_by_id("mosaic")
+        canvas.update_style("mosaic_shape", "rect")
+        canvas.update_style("mosaic_mode", mode)
+        canvas.update_style("mosaic_strength", 10)
+        view = canvas.viewport()
+        original = canvas.render_to_pixmap().toImage()
+        background = canvas.scene().items()
+        drag(view, QPoint(20, 22), QPoint(90, 90))
+        masked = canvas.render_to_pixmap().toImage()
+        region = QRect(50, 50, 30, 30)
+        assert masked.copy(region) != original.copy(region)
+        for offset in (0, 1, -1):
+            canvas.undo()
+            assert canvas.render_to_pixmap().toImage() == original and canvas._undo.canRedo()
+            end = edge + 10 + offset
+            if bottom:
+                drag(view, QPoint(130, 45), QPoint(132, end), QPoint(131, edge - 2))
+            else:
+                drag(view, QPoint(45, 130), QPoint(end, 132), QPoint(edge - 2, 131))
+            output = canvas.render_to_pixmap().toImage()
+            if offset >= 0:
+                assert output == original and canvas.scene().items() == background, (dpr, mode, bottom, offset)
+                assert not canvas.selection_count and canvas._undo.canRedo()
+                assert canvas._undo.index() == 0 and canvas._undo.count() == 1
+                canvas.redo()
+                assert canvas.render_to_pixmap().toImage() == masked
+            else:
+                strip = QRect(0, 262, 263, 1) if bottom else QRect(262, 0, 1, 263)
+                assert output.copy(strip) != original.copy(strip)
+                assert canvas.selection_count == 1 and not canvas._undo.canRedo()
+        # 纯色区有实际覆盖，即使导出外观不变也要能选中、撤销和重做。
+        canvas.undo()
+        if bottom:
+            drag(view, QPoint(30, 45), QPoint(30, edge + 9))
+        else:
+            drag(view, QPoint(45, 30), QPoint(edge + 9, 30))
+        assert canvas.render_to_pixmap().toImage() == original
+        assert canvas.selection_count == canvas._undo.index() == 1
+        canvas.undo()
+        assert canvas.scene().items() == background
+        canvas.redo()
+        assert canvas.selection_count == 1 and canvas.render_to_pixmap().toImage() == original
+        canvas.close()
+        flush(app)
+        print("PASS fractional edge and undo", dpr, mode, "bottom" if bottom else "right")
 
 
 def check_tiny_handles(app):
@@ -569,7 +632,10 @@ def main():
             check_exit_confirm(app)
             check_switch_while_drawing(app)
             check_resize(app)
-            check_redone_strokes(app)
+            with TemporaryDirectory() as strokes, patch("settings.storage.data_directory", return_value=Path(strokes)):
+                (Path(strokes) / "settings.ini").touch()
+                check_redone_strokes(app)
+                check_fractional_mosaic(app)
             check_empty_mosaic(app)
             check_tiny_handles(app)
             check_mosaic_sampling(app)

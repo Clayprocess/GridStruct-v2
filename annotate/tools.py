@@ -262,7 +262,9 @@ class MosaicTool(MarkTool):
                 size = max(16, self._style.mosaic_strength * 2)
                 rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
             rect = rect.intersected(self._scene.sceneRect())
-            if rect.isEmpty():
+            # 按 Qt 导出时的物理像素边界取整，末端剩半个像素的窄框可能没有任何覆盖。
+            dpr = self._scene.views()[0].scene_background().devicePixelRatio()
+            if QRectF(rect.topLeft() * dpr, rect.bottomRight() * dpr).toRect().isEmpty():
                 self._scene.removeItem(self._item)
                 self._item = None
                 return
