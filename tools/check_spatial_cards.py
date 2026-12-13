@@ -873,6 +873,78 @@ def check_extension(app):
     close(app, dialog)
 
 
+def check_newer_pair(app, settings, mode):
+    def shortcut():
+        QTest.keyClick(app.focusWidget(), Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+
+    def positions():
+        widgets = (dialog._canvas, dialog._table) if mode == "table" else (
+            dialog.text_pane.preview, dialog.text_pane._text)
+        return [QRect(widget.mapTo(space, QPoint()), widget.size()) for widget in widgets]
+
+    def drag(key, dest):
+        start = space.heads[key].topLeft() + QPoint(40, 11)
+        window = dialog.windowHandle()
+        QTest.mousePress(window, Qt.LeftButton, pos=space.mapTo(dialog, start))
+        QTest.mouseMove(window, space.mapTo(dialog, dest))
+        assert space.overlay.slot
+        QTest.mouseRelease(window, Qt.LeftButton, pos=space.mapTo(dialog, dest))
+        flush(app)
+
+    for side in ("below", "left"):
+        settings.clear()
+        for reopened in (False, True):
+            dialog = ready_dialog(app, 2)
+            dialog.resize(1250, 720)
+            dialog.set_mode(mode)
+            flush(app)
+            space = dialog.space
+            space.set_scale(.45, QPoint())
+            flush(app)
+            try:
+                if not reopened:
+                    shortcut()
+                    flush(app)
+                    dest = (space.cards["result"].bottomLeft() + QPoint(20, -12) if side == "below"
+                            else space.cards["source"].topLeft() + QPoint(10, 15))
+                    drag("reference", dest)
+                    check_hit(space, space.panel.collapse)
+                    QTest.mouseClick(space.panel.collapse, Qt.LeftButton)
+                    flush(app)
+                    drag("source", space.heads["result"].topRight() + QPoint(-6, 10))
+                    settings.sync()
+                assert space.order == ["result", "source"]
+                assert settings.value("workbench/order_source_result") == "result,source,row"
+                before = positions()
+                assert before[1].right() < before[0].left()
+                for n in (1, 7):
+                    for _ in range(n):
+                        shortcut()
+                    flush(app)
+                    assert space.panel.isVisible() and space.order.count("reference") == 1
+                    assert positions() == before, (mode, side, before, positions())
+                    rect = QRect(space.panel.mapTo(space, QPoint()), space.panel.size())
+                    assert not any(rect.intersects(space.cards[k]) for k in ("source", "result"))
+                    if side == "below":
+                        assert rect.left() == space.cards["result"].left() and rect.top() > space.cards["result"].bottom()
+                    else:
+                        assert rect.right() < space.cards["result"].left()
+                    shortcut()
+                    flush(app)
+                    assert space.panel is None and positions() == before
+                if reopened and side == "below":
+                    drag("source", space.cards["result"].bottomLeft() + QPoint(20, -12))
+                    stacked = positions()
+                    assert stacked[0].top() > stacked[1].bottom()
+                    shortcut()
+                    flush(app)
+                    assert positions() == stacked, (stacked, positions())
+                    assert space.panel.mapTo(space, QPoint()).y() > space.cards["source"].bottom()
+            finally:
+                close(app, dialog)
+    settings.clear()
+
+
 def check_reference_order(app, settings, mode):
     settings.clear()
     dialog = ready_dialog(app, 2)
@@ -1454,6 +1526,8 @@ def run_checks():
             check_long(app)
             for mode in ("table", "text"):
                 check_reference_order(app, settings, mode)
+                with patch("translation.is_installed", return_value=False):
+                    check_newer_pair(app, settings, mode)
             check_text_tabs(app)
             check_wrap(app)
             check_camera(app)

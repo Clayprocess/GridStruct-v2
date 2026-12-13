@@ -535,21 +535,37 @@ class SpatialCanvas(QWidget):
             if self.settings is not None:
                 saved = str(self.settings.value(self._pref, "")).split(",")
                 if sorted(saved[:-1]) == sorted(keys) and saved[-1] in ["auto", "row", *keys]:
-                    self.order = saved[:-1]
-                    self.below = saved[-1] if saved[-1] in keys and saved[-1] != "result" else None
-                    self._manual = saved[-1] != "auto"
+                    if self.panel:
+                        # 两卡关闭译文后可能已换位。只取译文的吸附关系，不回放旧的两卡顺序。
+                        slot = saved.index("reference")
+                        if saved[-1] == "reference":
+                            slot = self.order.index("result") + 1
+                            self.below, self._manual = "reference", True
+                        self.order.insert(slot, "reference")
+                    else:
+                        self.order = saved[:-1]
+                        self.below = "source" if saved[-1] == "source" else None
+                        self._manual = saved[-1] != "auto"
                     return
             if self.panel:
                 self.order = [*self.order, "reference"]
             else:
                 self.order, self.below, self._manual = keys, None, False
 
-    def _widths(self, below):
+    def _lower_cards(self, order, below):
+        if below == "reference" and "source" in order:
+            # 原图已经在结果下方时，译文只能从原图下沿继续扩展。
+            if self.narrow or (self.settings is not None and self.settings.value(
+                    "workbench/order_source_result") == "result,source,source"):
+                return ["source", "reference"]
+        return [below] if below else []
+
+    def _widths(self, lower):
         # 译文是右侧的延伸，永不参与原图和结果两卡的分栏计算。
         width = self.width() - 48
         if self._narrow_start:
             source = result = max(362, width - 72)
-        elif self.host.pages and not self.narrow and below != "source":
+        elif self.host.pages and not self.narrow and "source" not in lower:
             source = max(360, round(.45 * (width - 16)))
             result = max(420, width - 16 - source)
         else:
@@ -677,7 +693,8 @@ class SpatialCanvas(QWidget):
         # 预览和落位共用列宽、换行高度与卡间距，试排时不挪动正在编辑的控件。
         d = self.host
         pad = self.inset
-        widths = self._widths(below)
+        lower = self._lower_cards(order, below)
+        widths = self._widths(lower)
         header = {"source": 52, "result": 92, "reference": 52}
         table = d.mode == "table"
         pane = d.text_pane
@@ -716,8 +733,8 @@ class SpatialCanvas(QWidget):
         minimum = self.px(max(T.WORKBENCH_CARD_MIN_HEIGHT, min(540, round(self.height() * .58))))
         height = max(minimum, height + self.px(header["result"]) + self.foot["result"] + pad)
         sizes = {"result": (self.px(widths["result"]), height)}
-        if below:
-            widths[below] = widths["result"]
+        for key in lower:
+            widths[key] = widths["result"]
         if "source" in order:
             w = widths["source"]
             image_width = self.px(w) - 2 * pad
@@ -758,11 +775,7 @@ class SpatialCanvas(QWidget):
 
     def _rects(self, order, below, sizes):
         start = QPoint(round(24 * self.scale), round(12 * self.scale))
-        lower = [below] if below else []
-        if self.narrow and "source" in order and below == "reference":
-            # 窄窗的原图已在结果下方，译文继续向下延展。
-            lower.insert(0, "source")
-        cards = _positions(order, lower, sizes, self.gap)
+        cards = _positions(order, self._lower_cards(order, below), sizes, self.gap)
         # 左侧译文向负坐标延伸，与右侧默认布局一样不挤走已有两卡。
         pair = [r for key, r in cards.items() if key != "reference"]
         left = min(r.left() for r in pair)
