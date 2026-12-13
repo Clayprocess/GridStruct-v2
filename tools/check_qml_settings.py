@@ -219,29 +219,61 @@ def check_fade_input(dialog):
 
 def check_caption(app):
     values = []
+    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22000))
 
     def record(hwnd, attribute, pointer, size):
         values.append((hwnd.value, attribute, pointer._obj.value, size))
         return 0
 
     with patch.object(QApplication, "platformName", return_value="windows"), \
-            patch("settings.dialog.sys", SimpleNamespace(platform="win32",
-                  getwindowsversion=lambda: SimpleNamespace(build=22000))), \
+            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11, create=True), \
+            patch.object(app.styleHints(), "setColorScheme", create=True) as scheme, \
+            patch("styles.theme._system_is_dark", return_value=True), \
             patch("settings.dialog._read_autostart", return_value=None), \
             patch.object(ctypes, "windll", create=True) as dll:
         dll.dwmapi.DwmSetWindowAttribute.side_effect = record
+        redraw = dll.user32.RedrawWindow
+        expanded = hasattr(Qt, "ExpandedClientAreaHint")
+        if expanded:
+            apply_theme(app, "system")
+            scheme.assert_called_once_with(Qt.ColorScheme.Unknown)
+            assert app.property("theme_mode") == "dark"
+            apply_theme(app, "light")
+            scheme.assert_called_with(Qt.ColorScheme.Light)
+            redraw.assert_not_called()
         dialog = SettingsDialog()
         dialog.show()
         hwnd = int(dialog.winId())
         assert values[-1] == (hwnd, 20, 0, 4)
+        assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
+        dialog.showMaximized()
+        assert dialog.isMaximized()
+        other = QPushButton()
+        other.show()
+        other.activateWindow()
         values.clear()
         app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
         app.processEvents()
         assert values[-1] == (hwnd, 20, 0, 4)
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
         assert values[-1] == (hwnd, 20, 1, 4)
+        if expanded:
+            scheme.assert_called_with(Qt.ColorScheme.Dark)
+            redraw.assert_called_once()
+            handle, update, region, flags = redraw.call_args.args
+            assert (handle.value, update, region, flags) == (hwnd, None, None, 0x81)
+            apply_theme(app, "dark")
+            redraw.assert_called_once()
         dialog.reject()
         assert values[-1] == (hwnd, 20, 0, 4)
+        if expanded:
+            scheme.assert_called_with(Qt.ColorScheme.Light)
+            assert redraw.call_count == 2
+        else:
+            scheme.assert_not_called()
+            redraw.assert_not_called()
+        other.close()
+        other.deleteLater()
         dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         assert app.property("theme_mode") == "light"
