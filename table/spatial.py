@@ -901,6 +901,8 @@ class SpatialCanvas(QWidget):
             self._clip_cards(0.)
         else:
             d._stack.clearMask()
+        if d._amount_preview:
+            self._place_amount_tools()
         self._dock()
         self.update()
         d._mode_bar.raise_()
@@ -962,13 +964,35 @@ class SpatialCanvas(QWidget):
             tools.fit(available / self.scale)
         used = min(available, tools.sizeHint().width()) if not tools.isHidden() else 0
         tools.setGeometry(rect.x() + self.inset, rect.bottom() - self.px(38), used, self.px(34))
-        room = max(0, available - used - 8)
+        room = 0 if d._amount_preview else max(0, available - used - 8)
         width = min(room, status.sizeHint().width())
         if d.mode == "text" and width < status.sizeHint().width():
             width = 0
         status.setGeometry(rect.right() - width - self.inset, rect.bottom() - self.px(38), width, self.px(34))
         footer.setGeometry(self.footer.translated(-d._stack.pos()))
         content.setGeometry(body)
+
+    def _place_amount_tools(self):
+        # 金额扩列时让应用、取消留在当前可见的表头内。
+        tools = self.host._review_tools
+        rect = self.heads["result"]
+        x = max(rect.left() + self.inset, min(self.inset, rect.right() - tools.width() - self.inset))
+        tools.move(x - self.host._stack.x(), tools.y())
+
+    def reveal_amounts(self, cells):
+        self.stop()
+        self.arrange()
+        table = self.host._table
+        origin = table.viewport().mapTo(self, QPoint())
+        bounds = QRect()
+        for row, column in cells:
+            rect = table.visualItemRect(table.item(row, column)).translated(origin)
+            if bounds.isNull():
+                first = rect
+            bounds |= rect
+        # 预览按扩列后的实际区域定位。超宽选区从第一格开始，平移不更改快照。
+        fits = bounds.width() <= self.width() - 16 and bounds.height() <= self.height() - 16
+        self.reveal_rect(bounds if fits else first)
 
     def _locked(self):
         return self.composing or bool(self.host._amount_preview)
@@ -979,7 +1003,7 @@ class SpatialCanvas(QWidget):
             self.link.pending = None
 
     def pan(self, delta):
-        if self._locked() or not self.isVisible():
+        if self.composing or not self.isVisible():
             return
         self._cursor.stop()
         if not self._keys:
@@ -997,6 +1021,8 @@ class SpatialCanvas(QWidget):
         for rect in (*self._slots.values(), *self.heads.values(), self.footer):
             rect.translate(step)
         self.scroll(step.x(), step.y())
+        if self.host._amount_preview:
+            self._place_amount_tools()
         self.host.update(0, 0, self.width(), self.y())
         if self.panel or self.hidden or self.folded or self._narrow_start:
             self._dock()
@@ -1379,6 +1405,10 @@ class SpatialCanvas(QWidget):
         key = next((k for k, r in self.cards.items() if r.contains(point)), None)
         head = key if key and self.heads[key].contains(point) else None
         control = isinstance(obj, (QAbstractButton, QLineEdit, QComboBox, QTabBar))
+        pan = event.button() == Qt.MiddleButton or (
+            event.button() == Qt.LeftButton and (self.space_down or not key and not control))
+        if self.host._amount_preview and not (kind == QEvent.MouseButtonPress and pan):
+            return obj is self.host._table or self.host._table.isAncestorOf(obj)
         if kind == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
             if not key and not control:
                 self.reset()
@@ -1393,8 +1423,7 @@ class SpatialCanvas(QWidget):
         if kind == QEvent.MouseButtonPress:
             if event.buttons() & ~event.button():
                 return False
-            if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton
-                                                     and (self.space_down or (not key and not control))):
+            if pan:
                 self.stop()
                 self._stop_follow()
                 self._press = "pan", point, event.button()
@@ -1431,7 +1460,7 @@ class SpatialCanvas(QWidget):
                 self.pan(QPoint(0, round((delta.y() or delta.x()) * factor)))
             else:
                 self.pan(delta * factor)
-        elif delta.y():
+        elif delta.y() and not self.host._amount_preview:
             old = self.zoom.endValue() if self.zoom.state() == QAbstractAnimation.Running else self.scale
             self._animate(old * 1.08 ** (delta.y() / 120), self.mapFromGlobal(event.globalPosition().toPoint()))
 
@@ -1454,6 +1483,8 @@ class SpatialCanvas(QWidget):
             self.stop()
             return False
         if kind == QEvent.InputMethod:
+            if self.host._amount_preview and obj is self.host._table:
+                return True
             if obj is self._blocked_ime:
                 if not event.preeditString():
                     self._blocked_ime = None
@@ -1504,10 +1535,11 @@ class SpatialCanvas(QWidget):
                 return False
             if kind == QEvent.KeyRelease and not event.isAutoRepeat() and event.key() == self._blocked_key:
                 self._blocked_key = None
-            if kind == QEvent.KeyPress and self._writing_view(obj) and self._input_key(obj, event):
-                return True
             if self.host._amount_preview:
-                return obj is self.host._table and event.key() != Qt.Key_Escape
+                if event.key() != Qt.Key_Space:
+                    return obj is self.host._table and event.key() != Qt.Key_Escape
+            elif kind == QEvent.KeyPress and self._writing_view(obj) and self._input_key(obj, event):
+                return True
             if not isinstance(obj, _EDITORS) and not isinstance(self.host.focusWidget(), _EDITORS):
                 if event.key() == Qt.Key_Space and not isinstance(obj, QAbstractButton):
                     if not event.isAutoRepeat():
@@ -1526,11 +1558,11 @@ class SpatialCanvas(QWidget):
         if obj is not self and not self.isAncestorOf(obj):
             return False
         if kind in (QEvent.Wheel, QEvent.NativeGesture):
-            if not self._locked() and not self._press:
+            if not self._press:
                 if kind == QEvent.Wheel:
                     if not self._native_zoom and not event.buttons():
                         self._wheel(event)
-                elif event.gestureType() == Qt.ZoomNativeGesture:
+                elif event.gestureType() == Qt.ZoomNativeGesture and not self.host._amount_preview:
                     self._native_zoom = True
                     self._animate(self.scale * (1 + event.value()), self.mapFromGlobal(event.globalPosition().toPoint()))
                 elif event.gestureType() == Qt.EndNativeGesture:
@@ -1539,6 +1571,4 @@ class SpatialCanvas(QWidget):
                     self.pan(event.delta())
             event.accept()
             return True
-        if self.host._amount_preview:
-            return obj is self.host._table or self.host._table.isAncestorOf(obj)
         return kind in _MOUSE_EVENTS and self._mouse(obj, event)

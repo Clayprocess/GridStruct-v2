@@ -673,7 +673,7 @@ class TableDialog(BaseDialog):
                 item.setData(AMOUNT_ROLE, preview)
                 item.setToolTip(preview.reason or f"{preview.before} → {preview.after}")
         self._lock_amount_preview(True)
-        self.space.arrange()
+        self.space.reveal_amounts(self._amount_preview)
 
     def _lock_amount_preview(self, locked):
         self._cancel_amount_shortcut.setEnabled(locked)
@@ -701,10 +701,11 @@ class TableDialog(BaseDialog):
         with QSignalBlocker(self._table):
             for row, column in self._amount_preview:
                 self._table.item(row, column).setData(AMOUNT_ROLE, None)
-        self._amount_preview = {}
+        cells, self._amount_preview = self._amount_preview, {}
         self._lock_amount_preview(False)
         self._refresh()
         self._set_enabled(True)
+        self.space.reveal_amounts(cells)
 
     def _apply_amounts(self):
         changes = [(r, c, p.after) for (r, c), p in self._amount_preview.items() if p.status == "changed"]
@@ -1243,6 +1244,8 @@ class TableDialog(BaseDialog):
         history = review._undo if action == self._undo else review._redo
         if not history:
             return
+        if self.space._layout.isActive():
+            self.space.arrange()
         previous, _, origin = history[-1]
         if previous.grid != review.document.grid or origin != review.origin:
             target = QRegion(table.viewport().rect())

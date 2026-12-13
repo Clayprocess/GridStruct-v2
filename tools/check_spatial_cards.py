@@ -660,6 +660,56 @@ def check_text_writes(app):
         close(app, dialog)
 
 
+def check_amount_pan(app, mode):
+    values = ("-12345678.90", "12345678.90", "-12.345.678,12", "(12345678.90)", "1234567,89", "-12345678.91")
+    grid = GridSpec((0, 80), tuple(range(0, 1201, 200)))
+    tokens = tuple(Token(value, .99, Rect(i * 200 + 10, 20, i * 200 + 190, 55)) for i, value in enumerate(values))
+    result = TableResult(QRect(0, 0, 1200, 80), tokens, Suggestion(Candidate(grid, "structure", 1), (), "金额"))
+    dialog = TableDialog(sample()[0])
+    dialog.apply_analysis(tokens, (result,))
+    dialog.resize(640, 520)
+    dialog.show()
+    dialog.activateWindow()
+    flush(app)
+    space, table, review = dialog.space, dialog._table, dialog._review
+
+    def cell(column):
+        return table.visualItemRect(table.item(0, column)).translated(table.viewport().mapTo(space, QPoint()))
+
+    try:
+        table.setFocus()
+        space.set_scale(.45, QPoint())
+        space.show_card("result")
+        flush(app)
+        before = review.document
+        for button in (dialog._amount_cancel, dialog._amount_apply):
+            QTest.keyClick(table, Qt.Key_A, Qt.ControlModifier)
+            assert len(table.selectedIndexes()) == 6 and space.rect().contains(cell(5))
+            top_click(dialog._amount_button)
+            flush(app)
+            assert len(dialog._amount_preview) == 6 and space.rect().contains(cell(0))
+            for start, delta, column in ((500, -250, 5), (260, 250, 0)):
+                pan_window(dialog, QPoint(start, 196), QPoint(delta, 0))
+                flush(app)
+                assert space.rect().contains(cell(column)), (cell(column), space.rect())
+                assert dialog.grab().save(str(OUTPUT / f"{mode}-amount-column-{column}.png"))
+                assert len(table.selectedIndexes()) == len(dialog._amount_preview) == 6
+                assert review.document == before and not review.can_undo
+                QTest.keyClick(table, Qt.Key_Plus, Qt.ControlModifier)
+                assert space.scale == .45
+            top_click(button)
+            flush(app)
+            if button == dialog._amount_cancel:
+                assert review.document == before and not review.can_undo
+        assert review.document.cell(0, 5).text == "-12,345,678.91" and len(review._undo) == 1
+        QTest.keyClick(table, Qt.Key_Z, Qt.ControlModifier)
+        assert review.document == before and review.can_redo
+        QTest.keyClick(table, Qt.Key_Y, Qt.ControlModifier)
+        assert review.document.cell(0, 5).text == "-12,345,678.91"
+    finally:
+        close(app, dialog)
+
+
 def check_amount_pixels(app, mode):
     dialog = ready_dialog(app)
     dialog.resize(920, 720)
@@ -1777,6 +1827,7 @@ def run_checks():
                 check_dropdowns(app, mode)
                 check_copy_mark(app, mode)
                 check_amount_pixels(app, mode)
+                check_amount_pan(app, mode)
 
 
 if __name__ == "__main__":
