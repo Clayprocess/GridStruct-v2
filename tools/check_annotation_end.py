@@ -219,6 +219,111 @@ def check_resize(app):
         flush(app)
 
 
+def drag(view, start, end, via=None):
+    mouse(view, QEvent.MouseButtonPress, start, Qt.LeftButton)
+    if via is not None:
+        mouse(view, QEvent.MouseMove, via, Qt.LeftButton)
+    mouse(view, QEvent.MouseMove, end, Qt.LeftButton)
+    mouse(view, QEvent.MouseButtonRelease, end, Qt.NoButton)
+
+
+def striped_canvas(app, tool):
+    from annotate import AnnotationCanvas
+    image = sample()
+    with QPainter(image) as painter:
+        for x in range(7, image.width(), 10):
+            painter.fillRect(x, 0, 1, image.height(), T.GEMINI["light"]["text"])
+    canvas = AnnotationCanvas(image)
+    canvas.resize(image.size())
+    canvas.show()
+    canvas.set_tool_by_id("mosaic" if tool == "brush" else tool)
+    if tool in ("mosaic", "brush"):
+        canvas.update_style("mosaic_shape", "brush" if tool == "brush" else "rect")
+    flush(app)
+    return canvas
+
+
+def check_empty_mosaic(app):
+    canvas = striped_canvas(app, "mosaic")
+    view = canvas.viewport()
+    original = canvas.render_to_pixmap().toImage()
+    background = canvas.scene().items()
+    for via, end in ((QPoint(102, 230), QPoint(102, 280)), (QPoint(100, 10), QPoint(100, -40)),
+                     (QPoint(10, 42), QPoint(-40, 42)), (QPoint(390, 40), QPoint(440, 40))):
+        drag(view, QPoint(100, 40), end, via)
+        assert canvas.scene().items() == background and not canvas.selection_count, end
+        assert canvas._undo.count() == 0 and canvas.render_to_pixmap().toImage() == original
+    drag(view, QPoint(4, 4), QPoint(50, 60))
+    mark, = canvas._selected_marks()
+    assert mark.sceneBoundingRect().getRect() == (4, 4, 46, 56) and canvas._undo.count() == 1
+    masked = canvas.render_to_pixmap().toImage()
+    assert masked.pixelColor(17, 30) != original.pixelColor(17, 30)
+    assert masked.pixelColor(57, 30) == original.pixelColor(57, 30)
+    canvas.undo()
+    assert canvas.render_to_pixmap().toImage() == original
+    # 在撤销后误拖到画布外，也不能冲掉可重做的有效打码。
+    drag(view, QPoint(100, 40), QPoint(100, 280))
+    assert canvas._undo.index() == 0 and canvas._undo.count() == 1
+    canvas.redo()
+    assert canvas.render_to_pixmap().toImage() == masked
+    # 小方块还有一部分留在画布内时应保留裁剪结果。
+    drag(view, QPoint(100, 40), QPoint(100, 245))
+    clipped, = canvas._selected_marks()
+    assert clipped.sceneBoundingRect().getRect() == (90, 235, 20, 5)
+    assert canvas.render_to_pixmap().toImage().pixelColor(97, 237) != original.pixelColor(97, 237)
+    canvas.close()
+    flush(app)
+
+
+def check_tiny_handles(app):
+    for tool in ("rect", "ellipse", "line", "arrow", "mosaic", "brush"):
+        canvas = striped_canvas(app, tool)
+        view = canvas.viewport()
+        start, end = QPoint(40, 40), QPoint(140, 100)
+        drag(view, start, end)
+        if tool == "brush":
+            QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(90, 70))
+        mark, = canvas._selected_marks()
+        line = tool in ("line", "arrow")
+
+        def points():
+            if line:
+                return mark.mapToScene(mark._p1).toPoint(), mark.mapToScene(mark._p2).toPoint()
+            rect = mark.mapRectToScene(mark._rect) if tool in ("rect", "ellipse") else mark.sceneBoundingRect()
+            return tuple(p.toPoint() for p in (rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()))
+
+        original = points()
+        before = canvas.render_to_pixmap().toImage()
+        for index, corner in enumerate(original):
+            opposite = (index + len(original) // 2) % len(original)
+            fixed = original[opposite]
+            dx = 4 if corner.x() > fixed.x() else -4
+            dy = 0 if line else (4 if corner.y() > fixed.y() else -4)
+            small = fixed + QPoint(dx, dy)
+            # 四角拖过对角会停在最小尺寸，线段则允许直接反向。
+            drag(view, corner, small if line else fixed - QPoint(dx, dy))
+            tiny = points()
+            assert tiny[index] == small and tiny[opposite] == fixed, (tool, index, tiny)
+            reduced = canvas.render_to_pixmap().toImage()
+            assert reduced != before
+            drag(view, small, corner)
+            assert points() == original, (tool, index, points(), original)
+            assert canvas.render_to_pixmap().toImage() == before
+            for action, expected, image in ((canvas.undo, tiny, reduced), (canvas.undo, original, before),
+                                            (canvas.redo, tiny, reduced), (canvas.redo, original, before)):
+                action()
+                assert points() == expected and canvas.render_to_pixmap().toImage() == image, (tool, index)
+        if line:
+            drag(view, end, QPoint(10, 10))
+            assert points() == (start, QPoint(10, 10))
+            canvas.undo()
+            assert points() == original
+            canvas.redo()
+            assert points() == (start, QPoint(10, 10))
+        canvas.close()
+        flush(app)
+
+
 def check_mosaic_sampling(app):
     from annotate import AnnotationCanvas
     image = sample()
@@ -385,6 +490,8 @@ def main():
             check_exit_confirm(app)
             check_switch_while_drawing(app)
             check_resize(app)
+            check_empty_mosaic(app)
+            check_tiny_handles(app)
             check_mosaic_sampling(app)
             check_compact_options(app)
             check_flow_phases(app)
@@ -395,6 +502,7 @@ def main():
     print("PASS: pin annotation hides the longshot button")
     print("PASS: switching tools mid-stroke commits the stroke, no stray item, no error")
     print("PASS: resize / move / interrupt / undo / redo / export, mosaic sampling, compact options")
+    print("PASS: empty mosaic on four edges, continued masking, tiny corners and endpoints, reversal and history")
     print("PASS: session phases: select -> longshot -> annotate -> longshot again -> idle; failed start never sticks")
 
 

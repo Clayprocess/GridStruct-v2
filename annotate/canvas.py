@@ -427,13 +427,19 @@ class AnnotationCanvas(QGraphicsView):
         super().leaveEvent(event)
 
     def _handle_at(self, pos):
+        # 极小图形的命中范围会重叠，等距时保留原有顺序。
+        nearest = None
+        best = float("inf")
         for item in self._selected_marks():
             if isinstance(item, TextMarkItem) and item.hasFocus():
                 continue
             for index, point in enumerate(_handles(item)):
                 distance = self.mapFromScene(point) - pos
-                if distance.x() ** 2 + distance.y() ** 2 <= 49:
-                    return item, index
+                squared = distance.x() ** 2 + distance.y() ** 2
+                if squared <= 49 and squared < best:
+                    best = squared
+                    nearest = item, index
+        return nearest
 
     def _finish_drag(self):
         if self._resize_drag is not None:

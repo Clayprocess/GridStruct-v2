@@ -918,6 +918,8 @@ class FloatPanel(QWidget):
         x = max(geo.left(), min(anchor_x, geo.right() - size.width() + 1))
         # 宽面板把整个窗口向左推时，用主条行的留白抵消位移。
         self._button_layout.setContentsMargins(anchor_x - x, 0, 0, 0)
+        # 容器尺寸不变时，外层布局不会重排按钮，必须在窗口左移前落实留白。
+        self._button_layout.activate()
         self._button_container.updateGeometry()
         if self._manual is not None:
             bar_y = max(geo.top() + margins.top(),

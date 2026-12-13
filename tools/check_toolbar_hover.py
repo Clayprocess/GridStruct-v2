@@ -1,7 +1,10 @@
 """框选和标注时把焦点留在画布，验证第一次悬停就能显示工具提示。"""
 
+import json
 import os
+import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -10,11 +13,12 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPoint, QRect, QSize
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QCursor, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QToolTip
+from PySide6.QtWidgets import QApplication, QToolButton, QToolTip
 
+from annotate import FloatPanel
 from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
 from styles import apply_theme
 from styles import tokens as T
@@ -79,6 +83,95 @@ def check_fast_handoff(app, screen):
                 app.processEvents()
 
 
+def button_state(panel, group):
+    row, button = panel._button_row, panel._buttons[group]
+    return (row.mapToGlobal(QPoint()), button.mapToGlobal(QPoint()),
+            row.isVisible(), button.isVisible(), panel.windowOpacity())
+
+
+class ButtonPaints(QObject):
+    def __init__(self, old, group):
+        super().__init__()
+        self.old = old
+        self.group = group
+        self.frames = []
+        self.new_paints = 0
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Paint and isinstance(widget, FloatPanel):
+            self.frames.append(button_state(widget, self.group))
+        if event.type() in (QEvent.Paint, QEvent.Hide) and isinstance(widget, QToolButton):
+            panel = widget.window()
+            if isinstance(panel, FloatPanel) and widget is panel._buttons[self.group]:
+                if event.type() == QEvent.Paint:
+                    self.frames.append(button_state(panel, self.group))
+                    if panel is not self.old:
+                        self.new_paints += 1
+                elif panel is not self.old:
+                    self.frames.append("标注按钮被隐藏")
+        return False
+
+
+def check_first_expansion(app, group):
+    screen = app.primaryScreen()
+    area, dpr = screen.availableGeometry(), screen.devicePixelRatio()
+    wide = group == "text"
+    assert (area.size(), dpr) == ((QSize(1920, 1080), 1) if wide else (QSize(640, 640), 1.25))
+    pixels = QPixmap(area.size() * dpr)
+    pixels.setDevicePixelRatio(dpr)
+    pixels.fill()
+    capture = DesktopCapture([ScreenFrame(screen, area, pixels, area.topLeft())])
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        x = area.right() - 250 if wide else area.center().x() - 120
+        for above, animate in product((False, True), repeat=2):
+            region = QRect(x, area.bottom() - 130 if above else area.top() + 10, 240, 120)
+            with patch("capture.flow.capture_virtual_desktop", return_value=capture), \
+                    patch("ui.motion.motion_enabled", return_value=animate):
+                check_button_frames(app, group, region, above, animate, mode)
+
+
+def check_button_frames(app, group, region, above, animate, mode):
+    flow = ScreenshotFlow(app)
+    flow.start()
+    flow._win._set_selection(region)
+    QTest.qWait(120)
+    old = flow._panel
+    expected = button_state(old, group)
+    assert expected[2:] == (True, True, 1)
+    watch = ButtonPaints(old, group)
+    app.installEventFilter(watch)
+    try:
+        # 首次 Show 与延后定位之间可能已绘制，不能手动补调定位。
+        QTest.mouseClick(old._buttons[group], Qt.LeftButton)
+        panel = flow._ann._toolbar
+        watch.frames.append(button_state(panel, group))
+        for _ in range(0, T.MOTION_BASE + 65, 5):
+            QTest.qWait(5)
+            watch.frames.append(button_state(panel, group))
+        assert watch.new_paints and panel._options_above == above
+        assert panel._options.isVisible() and panel._options.mask().isEmpty()
+        for frame in watch.frames:
+            assert frame == expected, (group, mode, above, animate, expected, frame)
+        print("PASS first expansion", group, mode, above, animate, expected, watch.new_paints)
+    finally:
+        app.removeEventFilter(watch)
+        flow.cancel()
+        app.processEvents()
+
+
+def check_screens():
+    # Qt 只在初始化平台时读取屏幕尺寸和缩放。
+    with TemporaryDirectory() as folder:
+        for group, width, height, scale in (("text", 1920, 1080, "1"), ("geo", 800, 800, "1.25")):
+            screen = dict(name=group, x=0, y=0, width=width, height=height,
+                          logicalDpi=96, logicalBaseDpi=96, dpr=1)
+            (Path(folder) / "screen.json").write_text(json.dumps({"screens": [screen]}))
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen:configfile=screen.json", QT_SCALE_FACTOR=scale)
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--expand", group],
+                           cwd=folder, env=env, check=True)
+
+
 def main():
     app = QApplication([])
     apply_theme(app, "light")
@@ -89,6 +182,12 @@ def main():
     capture = DesktopCapture([ScreenFrame(screen, frame, pixels, frame.topLeft())])
     with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
         (Path(folder) / "settings.ini").touch()
+        if sys.argv[1:2] == ["--expand"]:
+            try:
+                check_first_expansion(app, sys.argv[2])
+            finally:
+                app.aboutToQuit.emit()
+            return
         with patch("capture.flow.capture_virtual_desktop", return_value=capture):
             flow = ScreenshotFlow(app)
             try:
@@ -121,4 +220,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        check_screens()
     main()

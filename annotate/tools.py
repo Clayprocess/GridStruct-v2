@@ -260,7 +260,12 @@ class MosaicTool(MarkTool):
             if rect.width() < 4 or rect.height() < 4:
                 size = max(16, self._style.mosaic_strength * 2)
                 rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
-            self._item.set_rect(rect.intersected(self._scene.sceneRect()))
+            rect = rect.intersected(self._scene.sceneRect())
+            if rect.isEmpty():
+                self._scene.removeItem(self._item)
+                self._item = None
+                return
+            self._item.set_rect(rect)
         undo.push(AddMarkCommand(self._scene, self._item))
         if self._item.style.mosaic_shape == "brush":
             # 连续涂抹时不选中刚画的一笔：选中框挡视线，二级面板也会切到这一笔、锁住画笔/框选切换。

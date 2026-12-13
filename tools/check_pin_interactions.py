@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QGraphicsTextItem, QMenu, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QGraphicsTextItem, QMenu, QPushButton
 
 import pin
 from ocr import OCRDocument, OCRResult
@@ -143,17 +143,21 @@ def check_multiline(app):
     flush(app, 180)
     view = window._content
     first, middle, last = window._text_layer.childItems()
-    for reverse in (False, True):
+
+    def copy_selection(reverse, via_middle):
         a = view.mapFromScene(29, 16)
         b = view.mapFromScene(87, 60)
         if reverse:
             a, b = b, a
         origin = window.pos()
         QTest.mousePress(view.viewport(), Qt.LeftButton, pos=a)
+        if via_middle:
+            QTest.mouseMove(view.viewport(), view.mapFromScene(60, 38))
         QTest.mouseMove(view.viewport(), b)
         QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=b)
         assert window.pos() == origin
         expected = "一行文字\n第二行文字\n第三行文"
+        app.clipboard().clear()
         key(window, Qt.Key_C, Qt.ControlModifier)
         assert app.clipboard().text() == expected, app.clipboard().text()
         assert [item.textCursor().selectedText() for item in (first, middle, last)] == expected.splitlines()
@@ -164,6 +168,12 @@ def check_multiline(app):
             assert app.clipboard().text() == expected
         QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(125, 65))
         assert all(not item.textCursor().hasSelection() for item in (first, middle, last))
+
+    for angle in (0, 90, 180, 270):
+        assert window._rotation == angle
+        for reverse in (False, True):
+            copy_selection(reverse, via_middle=False)
+            copy_selection(reverse, via_middle=True)
         key(window, Qt.Key_2)
     window._allow_close = True
     window.close()
@@ -306,8 +316,43 @@ def check_destructive_dialog(dialog, confirm_text=None):
     return 0
 
 
+def check_close_keys(app):
+    def press():
+        dialog = app.activeModalWidget()
+        try:
+            focus.append(dialog.focusWidget().text())
+            if tab:
+                QTest.keyClick(dialog.focusWidget(), Qt.Key_Tab)
+                focus.append(dialog.focusWidget().text())
+            QTest.keyClick(dialog.focusWidget(), button)
+            results.append((dialog.isVisible(), dialog.result()))
+        finally:
+            if dialog.isVisible():
+                dialog.reject()
+
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        window = pin.PinWindow(sample())
+        window.show()
+        flush(app)
+        for tab, button in ((False, Qt.Key_Return), (False, Qt.Key_Enter),
+                            (False, Qt.Key_Escape), (True, Qt.Key_Return)):
+            focus, results = [], []
+            QTimer.singleShot(30, press)
+            closed = window.close()
+            if tab:
+                assert focus == ["取消", "关闭贴图"] and results == [(False, QDialog.Accepted)]
+                assert closed and not window.isVisible()
+            else:
+                assert focus == ["取消"] and results == [(False, QDialog.Rejected)]
+                assert not closed and window.isVisible()
+        flush(app)
+    print("PASS close pin: Return, keypad Enter and Esc keep pin; Tab then Return closes")
+
+
 def check_reduced_motion(app):
     with patch("ui.motion.motion_enabled", return_value=False):
+        check_close_keys(app)
         for window in (pin.PinWindow(sample()), pin.PinTextWindow("text")):
             closed = []
             window.closed.connect(closed.append)
