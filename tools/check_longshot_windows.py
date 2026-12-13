@@ -1,6 +1,7 @@
 """真实 Windows 长截图验收；只采集本进程合成窗口，不写入用户桌面图像。"""
 import ctypes
 import json
+import math
 import platform
 import sys
 import time
@@ -8,9 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QFont, QImage, QPainter, QTransform
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QScrollBar, QStyle, QStyleOptionSlider, QWidget
 from PySide6.QtTest import QTest
 import numpy as np
 
@@ -35,6 +36,10 @@ class ScrollPage(QWidget):
         self.wheels = []
         self.smooth_steps = 0
         self.dpr = app.primaryScreen().devicePixelRatio()
+        self.build_page()
+
+    def build_page(self):
+        horizontal = self.horizontal
         self.region_local = QRect(12, 12, 800, 600)
         self.pixel_width = round(800 * self.dpr)
         self.pixel_height = round(600 * self.dpr)
@@ -55,9 +60,8 @@ class ScrollPage(QWidget):
                                          QColor(T.LIGHT["foreground"]))
         if horizontal:
             self.page = self.page.transformed(QTransform().rotate(-90))
-        self.maximum = (self.page.width() - self.pixel_width if horizontal
-                        else self.page.height() - self.pixel_height)
-        self.limit = self.maximum
+        self.limit = (self.page.width() - self.pixel_width if horizontal
+                      else self.page.height() - self.pixel_height)
 
     @property
     def region(self):
@@ -102,6 +106,96 @@ class ScrollPage(QWidget):
         event.accept()
 
 
+class ShortPage(ScrollPage):
+    """选区和两端定位带都在自建窗口内，滑块在采样区外。"""
+
+    def build_page(self):
+        self.pixel_width, self.pixel_height = (648, 1242) if self.horizontal else (1242, 648)
+        w, h = math.ceil(self.pixel_width / self.dpr), math.ceil(self.pixel_height / self.dpr)
+        self.region_local = QRect(12, 12, w, h)
+        self.resize(w + 60, h + 24)
+        self.limit = 1200
+        self.slider = QScrollBar(Qt.Vertical, self)
+        self.slider.setGeometry(w + 24, 12, 22, h)
+        self.slider.setRange(0, self.limit)
+        self.slider.sliderMoved.connect(self.set_offset)
+        self.source = np.random.default_rng(104).integers(4, 251, (2100, 1242, 3), dtype=np.uint8)
+        self.reset("plain")
+
+    def reset(self, case, top=0, bottom=0):
+        self.case, self.top, self.bottom = case, top, bottom
+        self.data = p = self.source.copy()
+        if case == "history":
+            p[548:772] = p[216:440]
+        elif case == "tail":
+            p[432:475] = np.tile(p[397:432], (2, 1, 1))[:43]
+        elif case == "alias200":
+            p[492:604] = p[368:480]
+        elif case == "alias173":
+            p[540:583] = p[389:432]
+        elif case == "bridge":
+            p[492:631] = p[341:480]
+        elif case == "competitor":
+            p[318:653] = np.tile(p[318:474], (3, 1, 1))[:335]
+        elif case == "repeat":
+            p[389:605] = np.tile(p[216:389], (2, 1, 1))[:216]
+        elif case == "periodic":
+            p[216:632] = np.tile(p[216:324], (4, 1, 1))[:416]
+        elif case.startswith("jump"):
+            y = int(case[4:])
+            p[216 + y:259 + y] = p[389:432]
+        self.blink = False
+        self.wheels.clear()
+        self.set_offset(0)
+
+    def image(self, rows):
+        pixels = np.ascontiguousarray(np.rot90(rows) if self.horizontal else rows)
+        h, w, _ = pixels.shape
+        return QImage(pixels.data, w, h, pixels.strides[0], QImage.Format_RGB888).copy()
+
+    def expected(self, end):
+        rows = self.data[216:216 + end].copy()
+        if self.case == "sticky":
+            rows[:20] = self.data[:20]
+        if self.case == "tail" and end == 432:
+            rows[280, 40, 0] ^= 1
+        return self.image(rows)
+
+    def set_offset(self, offset):
+        super().set_offset(offset)
+        self.slider.setValue(self.offset)
+        p = self.data
+        rows = p[self.offset:self.offset + 648].copy()
+        rows[:self.top] = rows[648 - self.bottom:] = p[0, 0]
+        if self.case == "fixed-pattern":
+            rows[:60] = rows[-60:] = p[1600:1660]
+        if self.case == "sticky":
+            rows[216:236] = p[:20]
+        if self.case == "tail" and offset == 216:
+            rows[[180, 280], 40, 0] ^= 1
+        if self.case == "noise" and offset:
+            rows[180, 40, 0] ^= 1
+        if self.blink:
+            rows[30:34, 4:12] = p[1, 0]
+        self.page = self.image(rows)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.scale(1 / self.dpr, 1 / self.dpr)
+            painter.drawImage(round(12 * self.dpr), round(12 * self.dpr), self.page)
+        self.last_paint = time.perf_counter()
+
+    def drag_home(self):
+        opt = QStyleOptionSlider()
+        self.slider.initStyleOption(opt)
+        handle = self.slider.style().subControlRect(QStyle.CC_ScrollBar, opt, QStyle.SC_ScrollBarSlider, self.slider)
+        target = QPoint(handle.center().x(), 1)
+        QTest.mousePress(self.slider, Qt.LeftButton, Qt.NoModifier, handle.center())
+        QTest.mouseMove(self.slider, target)
+        QTest.mouseRelease(self.slider, Qt.LeftButton, Qt.NoModifier, target)
+        assert self.offset == self.slider.value() == 0
+
+
 def equal_pixels(actual, expected):
     return actual.convertToFormat(QImage.Format_RGB32) == expected.convertToFormat(QImage.Format_RGB32)
 
@@ -120,7 +214,7 @@ def main():
                                  "dpr": screen.devicePixelRatio()} for screen in app.screens()],
                     "capture_ms": [], "confirm_ms": [], "overlap_match_ms": [],
                     "viewport_match_ms": [], "feed_ms": [], "feed_nonmatch_ms": [],
-                    "preview_ms": [], "cases": []}
+                    "context_ms": [], "paint_to_confirm_ms": [], "preview_ms": [], "cases": []}
     heartbeats = []
     heartbeat = QTimer()
     heartbeat.setInterval(10)
@@ -147,8 +241,9 @@ def main():
         if not user32.SetCursorPos(point.x(), point.y()):
             raise ctypes.WinError(ctypes.get_last_error())
 
-    def new_page(horizontal=False):
-        page = ScrollPage(app, horizontal)
+    def new_page(horizontal=False, page_type=ScrollPage):
+        page = page_type(app, horizontal)
+        assert app.primaryScreen().availableGeometry().contains(page.geometry()), "合成窗口需要完整位于主屏"
         active.append(page)
         page.show()
         assert QTest.qWaitForWindowExposed(page), "合成窗口未显示"
@@ -160,14 +255,18 @@ def main():
         assert manager.screen_at(page.region.topLeft()) == manager.screen_at(page.region.bottomRight()), "选区需要完整位于主屏"
         return page
 
-    def send(page, destination, multiplier=1, flow=None, controls_foreground=False):
+    def send(page, destination, multiplier=1, flow=None, controls_foreground=False, half=False):
         # 发出系统输入前，确认光标下与前台均为本进程创建的目标窗口。
         position_cursor(page)
         controls = int(flow._bar.winId()) if controls_foreground else 0
         _check_scroll_target(int(page.winId()), flow._mask_hwnd() if flow else 0, controls)
         page.next_offset = destination
         count = len(page.wheels)
-        _send_scroll(page.horizontal, multiplier)
+        if half:
+            delta = (60 if page.horizontal else -60) * multiplier
+            ctypes.windll.user32.mouse_event(0x1000 if page.horizontal else 0x0800, 0, 0, delta, 0)
+        else:
+            _send_scroll(page.horizontal, multiplier)
         wait(lambda: len(page.wheels) > count, "真实滚轮未到达合成窗口")
 
     def activate(window):
@@ -179,21 +278,26 @@ def main():
         assert user32.GetForegroundWindow() == int(window.winId()), "本进程窗口没有取得前台"
 
     def start(page, automatic=False, controls_foreground=False, short=False):
-        initial = manager.capture_region(page.region)
-        assert equal_pixels(initial.toImage(), page.expected(page.span)), "可见首帧与合成像素不一致"
-        frame = ScreenFrame(app.primaryScreen(), page.region, initial,
-                            manager.logical_to_physical(page.region.topLeft(), app.primaryScreen()))
+        origin = manager.logical_to_physical(page.region.topLeft(), app.primaryScreen())
+        bounds = QRect(origin.x(), origin.y(), page.pixel_width, page.pixel_height)
+        initial = manager.capture_region(page.region, bounds)
+        expected = page.page if isinstance(page, ShortPage) else page.expected(page.span)
+        assert equal_pixels(initial.toImage(), expected), "可见首帧与合成像素不一致"
+        frame = ScreenFrame(app.primaryScreen(), page.region, initial, origin)
         delivered = []
         flow = LongShotFlow(app, delivered.append)
         active.append(flow)
         area, physical = page.region, None
         if short:
-            physical = QRect(frame.physical_origin.x(), frame.physical_origin.y() + (page.pixel_height - 216) // 2,
-                             page.pixel_width, 216)
+            pad = (page.span - 216) // 2
+            physical = (QRect(origin.x() + pad, origin.y(), 216, page.pixel_height) if page.horizontal
+                        else QRect(origin.x(), origin.y() + pad, page.pixel_width, 216))
             area = manager.physical_rect_to_logical(physical, app.primaryScreen())
         flow.start_region(DesktopCapture([frame]), area, physical)
         assert flow._hook and flow._hook.isRunning(), "真实 WheelHook 未启动"
         flow._acceptance_wheels = []
+        flow._receipts = []
+        flow._hook.injectedWheel.connect(flow._receipts.append)
         (flow._hook.horizontalWheel if page.horizontal else flow._hook.wheel).connect(flow._acceptance_wheels.append)
         settled()
         assert flow._running and not flow._bar.mode.isChecked()
@@ -234,6 +338,7 @@ def main():
         import shiboken6
         assert all(not shiboken6.isValid(window) for window in windows), "残留采集窗口"
 
+    original_context = longshot.context_matches
     original_overlap = longshot.find_overlap
     original_viewport = longshot._find_viewport_end
     original_feed = longshot.ImageStitcher.feed
@@ -266,6 +371,48 @@ def main():
         measurements["preview_ms"].append((time.perf_counter() - begin) * 1000)
         return result
 
+    def guarded_auto(horizontal, multiplier, tag):
+        _check_scroll_target(int(page.winId()), flow._mask_hwnd())
+        assert page.isVisible() and horizontal == page.horizontal
+        injections.append((page.offset, flow._stitcher.viewport_start, multiplier))
+        _send_scroll(horizontal, multiplier, tag)
+
+    def confirm(viewport, height, recovering):
+        s = flow._stitcher
+        wait(lambda: (s.viewport_start, s.height, flow._recovering) == (viewport, height, recovering),
+             lambda: (page.case, page.offset, s.viewport_start, s.height, flow._bar._status.text()))
+        measurements["paint_to_confirm_ms"].append((time.perf_counter() - page.last_paint) * 1000)
+        check_result(page, flow, height)
+        states.append((page.offset, viewport, height, recovering))
+
+    def finish_short(cancel=False):
+        hook = flow._hook
+        count = len(page.wheels)
+        expected = page.expected(flow._stitcher.height)
+        begin = time.perf_counter()
+        if cancel:
+            QTest.keyClick(flow._bar, Qt.Key_Escape)
+        else:
+            flow._bar._finish_button.click()
+        wait(lambda: not flow.is_active, "短框停止失败")
+        elapsed = (time.perf_counter() - begin) * 1000
+        settled()
+        assert len(delivered) == (0 if cancel else 1)
+        assert not delivered or equal_pixels(delivered[0].toImage(), expected)
+        assert not hook.isRunning() and hook._hook is None and not flow._masks
+        assert not any(t.isActive() for t in (flow._sample_timer, flow._auto_timer, flow._ack_timer))
+        assert len(page.wheels) == count
+        measurements["cases"].append({"name": page.case, "horizontal": page.horizontal,
+                                      "bars": [page.top, page.bottom], "steps": states, "finish_ms": elapsed,
+                                      "wheel": page.wheels.copy(), "hook": flow._acceptance_wheels,
+                                      "injected": injections.copy(), "receipts": flow._receipts,
+                                      "deliveries": len(delivered)})
+        active.remove(flow)
+        flow.deleteLater()
+
+    injections = []
+    longshot._send_scroll = guarded_auto
+    longshot.context_matches = timed_match(original_context, "context_ms")
     longshot.find_overlap = timed_match(original_overlap, "overlap_match_ms")
     longshot._find_viewport_end = timed_match(original_viewport, "viewport_match_ms")
     longshot.ImageStitcher.feed = timed_feed
@@ -349,6 +496,111 @@ def main():
         measurements["cases"].append({"name": "short_viewport", "height_px": 216,
                                       "passed": "173px, 216px, smooth 324px, exact pixels and delivery"})
         page.close()
+
+        gap = (324, 0, 216, True)
+        cases = [
+            ("alias200", 100, 100, [gap, (162, 162, 378, False), (324, 324, 540, False)]),
+            ("fixed-pattern", 60, 60, [(173, 173, 389, False)]),
+            ("plain", 0, 216, [(216, 216, 432, False)]),
+            ("alias200", 168, 168, [gap]),
+            ("alias173", 108, 108, [gap]),
+            ("competitor", 150, 150, [gap]),
+            ("competitor", 150, 151, [gap]),
+            ("bridge", 168, 168, [gap, (162, 162, 378, False), (324, 324, 540, False)]),
+            ("tail", 0, 0, [(8, 8, 224, False), (600, 8, 224, True),
+                             (0, 0, 224, False), (216, 216, 432, False)]),
+            ("noise", 0, 0, [(120, 120, 336, False)]),
+            ("sticky", 0, 0, [(96, 96, 312, False)]),
+            ("repeat", 0, 0, [(173, 173, 389, False)]),
+            ("periodic", 216, 0, [(200, 200, 416, False)]),
+            ("plain", 0, 0, [(216, 216, 432, False), (432, 432, 648, False)]),
+            *((f"jump{y}", 0, 0, [(y, 0, 216, True)]) for y in (431, 432, 433, 600)),
+        ]
+        for horizontal in (False, True):
+            page = new_page(horizontal, ShortPage)
+            send(page, 0)
+            multiplier = 1 if page.wheels[-1] == -120 else -1
+            for case, top, bottom, steps in cases:
+                injections.clear()
+                states = []
+                page.reset(case, top, bottom)
+                settled()
+                flow, delivered = start(page, short=True)
+                for offset, viewport, height, recovering in steps:
+                    direction = multiplier if offset > page.offset else -multiplier
+                    send(page, offset, direction, flow, half=case == "noise")
+                    confirm(viewport, height, recovering)
+                assert len(flow._acceptance_wheels) == len(steps) and not injections
+                if case == "noise":
+                    assert abs(flow._acceptance_wheels[0]) == 60
+                finish_short()
+
+            injections.clear()
+            states = []
+            page.reset("animation")
+            page.next_offset = 0
+            settled()
+            flow, delivered = start(page, automatic=True, short=True)
+            wait(lambda: len(page.wheels) == 1, "自动滚轮未到达动画窗口")
+            page.blink = True
+            page.set_offset(0)
+            wait(lambda: not flow._running, "仅框外动画没有按到底暂停")
+            confirm(0, 216, False)
+            assert len(page.wheels) == 1 and len(flow._receipts) == len(injections) == 1 + int(multiplier < 0)
+            finish_short()
+
+            for destination in (333, 216, None):
+                injections.clear()
+                states = []
+                page.reset("history")
+                settled()
+                page.next_offset = 8
+                flow, delivered = start(page, automatic=True, short=True)
+                confirm(8, 224, False)
+                page.next_offset = 332
+                confirm(8, 224, True)
+                assert page.offset == 332 and len(page.wheels) == 2
+                sent = len(injections)
+                assert len(flow._receipts) == sent == 2 + int(multiplier < 0)
+                if destination is None:
+                    finish_short(cancel=True)
+                    continue
+                QTest.qWait(1350)
+                page.blink = True
+                page.set_offset(332)
+                settled()
+                page.set_offset(331)
+                settled()
+                confirm(8, 224, True)
+                assert len(injections) == sent and len(page.wheels) == 2
+                page.set_offset(332)
+                flow._bar._toggle.click()
+                flow._bar._toggle.click()
+                QTest.qWait(1350)
+                confirm(8, 224, True)
+                assert len(injections) == sent and len(page.wheels) == 2
+                page.blink = False
+                page.next_offset = destination
+                page.drag_home()
+                if destination == 216:
+                    QCursor.setPos(page.mapToGlobal(page.slider.geometry().center()))
+                else:
+                    position_cursor(page)
+                confirm(0, 224, False)
+                assert len(page.wheels) == 2 and len(injections) == sent
+                if destination == 216:
+                    wait(lambda: not flow._running, "光标离开选区后仍在自动滚动")
+                    position_cursor(page)
+                    flow._bar._toggle.click()
+                    confirm(216, 432, False)
+                else:
+                    confirm(0, 224, True)
+                    QTest.qWait(1350)
+                assert page.offset == destination and len(page.wheels) == 3
+                assert len(flow._receipts) == len(injections) == sent + 1
+                assert not flow._acceptance_wheels
+                finish_short()
+            page.close()
 
         page = new_page()
         page.limit = 2 * page.step + 39
@@ -441,6 +693,8 @@ def main():
         other.close()
         page.close()
     finally:
+        longshot._send_scroll = _send_scroll
+        longshot.context_matches = original_context
         longshot.find_overlap = original_overlap
         longshot._find_viewport_end = original_viewport
         longshot.ImageStitcher.feed = original_feed
@@ -455,15 +709,24 @@ def main():
         QCursor.setPos(old_cursor)
 
     for key in ("capture_ms", "confirm_ms", "overlap_match_ms", "viewport_match_ms",
-                "feed_ms", "feed_nonmatch_ms", "preview_ms"):
+                "context_ms", "paint_to_confirm_ms", "feed_ms", "feed_nonmatch_ms", "preview_ms"):
         samples = measurements[key]
         measurements[key] = {"count": len(samples), "p50": float(np.percentile(samples, 50)),
                              "p95": float(np.percentile(samples, 95)), "max": max(samples)}
+    class MemoryCounters(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong), ("peak", ctypes.c_size_t),
+                    ("remaining", ctypes.c_size_t * 7)]
+
+    memory = MemoryCounters()
+    assert ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.c_void_p(-1), ctypes.byref(memory), ctypes.sizeof(memory))
+    measurements["process_peak_working_set_mib"] = memory.peak / 2**20
     gaps = np.diff(heartbeats) * 1000
     measurements["gui_heartbeat_gap_ms"] = {"count": len(gaps), "p95": float(np.percentile(gaps, 95)), "max": float(gaps.max())}
     measurements["limits"] = "Only actual current primary-screen DPR; mixed-DPI/negative-origin and animation stress require separate checks."
     measurements["timing_scope"] = {
-        "feed_nonmatch_ms": "feed minus both matching functions called within that feed; includes image conversion, copy, assembly and bookkeeping; not pure copy",
+        "context_ms": "short reference candidate search and pixel verification outside feed",
+        "paint_to_confirm_ms": "last synthetic paint to observed position or recovery, includes event loop and sampling",
+        "feed_nonmatch_ms": "feed minus matching functions called within that feed; includes image conversion, copy, assembly and bookkeeping",
         "feed_ms": "all feed calls in existing cases, including initial frames, accepted frames and rejections",
         "preview_ms": "set_preview computation and QLabel pixmap assignment; excludes later compositor presentation",
         "confirm_ms": "four fast-scroll actions until confirmed stitched output; too few samples for a formal performance gate",
