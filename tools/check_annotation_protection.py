@@ -1,8 +1,10 @@
 """用独立的整图滤镜核对矩形打码、保存文件和离屏剪贴板。"""
 
 from itertools import product
+from math import floor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -76,12 +78,13 @@ def check_outputs(app, flow, expected, region=np.s_[:]):
     flush(app)
 
 
-def window_pixels(window, ratio):
+def window_pixels(window, ratio, *, grab=False):
     # 子控件 grab 会在新原点重画，取用户最后实际看到的顶层绘制缓冲。
     view = window._canvas.viewport()
     x, y = (int(n * ratio + 0.5) for n in view.mapTo(window, QPoint()).toTuple())
-    w, h = (int(n * ratio + 0.5) for n in view.size().toTuple())
-    return pixels(window.backingStore().paintDevice().copy(x, y, w, h))
+    right, bottom = (int(n * ratio + 0.5) for n in view.mapTo(window, QPoint(view.width(), view.height())).toTuple())
+    image = window.grab().toImage() if grab else window.backingStore().paintDevice()
+    return pixels(image.copy(x, y, right - x, bottom - y))
 
 
 def masked(raw, effect, ratio, *boxes):
@@ -119,6 +122,104 @@ def check_drag_boundary(app, ratio, mode, raw, effect):
         expected = masked(raw, effect, ratio, (60, 60, 460 if action == "back" else 480, 62))
         check_outputs(app, flow, expected)
     print("PASS last paint, boundary release, interrupted and reversed drag", ratio, mode)
+
+
+def check_window_mask(app, ratio, mode, raw, effect):
+    def compare(expected, stage, selected=False):
+        QTest.qWait(35)
+        frame = window_pixels(window, ratio)
+        grab = window_pixels(window, ratio, grab=True)
+        assert np.array_equal(frame, grab), (stage, "backing store")
+        difference = (frame != expected).any(2)
+        if selected:
+            # 虚线与四个控制柄会盖住边界。只排除这些装饰，仍查框内和框外。
+            x, y, right, bottom = (int(n * ratio + 0.5) for n in box)
+            pad = int(6 * ratio)
+            for row, col in product((y, bottom), (x, right)):
+                difference[row - pad:row + pad, col - pad:col + pad] = False
+                difference[row - 2:row + 2, x:right] = False
+                difference[y:bottom, col - 2:col + 2] = False
+        assert not difference.any(), (ratio, mode, stage, difference.sum())
+
+    for offset in range(4):
+        flow = start_flow(app, raw, ratio, mode)
+        window = flow._ann
+        canvas = window._canvas
+        view = canvas.viewport()
+        compare(raw, "background")
+        box = (60 + offset, 61 + offset, 400 + offset, 81 + offset)
+        expected = masked(raw, effect, ratio, box)
+        mouse(view, QEvent.MouseButtonPress, QPoint(*box[:2]), Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, QPoint(*box[2:]), Qt.LeftButton)
+        compare(expected, ("preview", box))
+        mouse(view, QEvent.MouseButtonRelease, QPoint(*box[2:]), Qt.NoButton)
+        assert canvas.selection_count == 1
+        compare(expected, "selected", True)
+        if offset:
+            drag(view, QPoint(160, 71), QPoint(165, 74))
+            box = (65 + offset, 64 + offset, 405 + offset, 84 + offset)
+            assert canvas._undo.undoText() == "移动标注"
+            compare(masked(raw, effect, ratio, box), "moved", True)
+            drag(view, QPoint(*box[2:]), QPoint(471, 289))
+            assert canvas._undo.undoText() == "缩放标注"
+            box = (*box[:2], 471, 289)
+            expected = masked(raw, effect, ratio, box)
+            compare(expected, "expanded", True)
+        QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+        assert not canvas.selection_count
+        compare(expected, ("deselected", box))
+        check_outputs(app, flow, expected)
+    flow = start_flow(app, raw, ratio, mode)
+    window = flow._ann
+    canvas = window._canvas
+    boxes = ((0, 0, 61, 62), (401, 0, 480, 63), (0, 241, 62, 300), (402, 242, 480, 300))
+    for start, end in (((61, 62), (-1, -1)), ((401, 63), (481, -1)),
+                       ((62, 241), (-1, 301)), ((402, 242), (481, 301))):
+        drag(canvas.viewport(), QPoint(*start), QPoint(*end))
+    QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+    assert canvas._undo.count() == 4 and not canvas.selection_count
+    expected = masked(raw, effect, ratio, *boxes)
+    compare(expected, "corners")
+    check_outputs(app, flow, expected)
+    print("PASS window backing store and grab, move, resize, deselect and delivery", ratio, mode)
+
+
+def check_scrolled_mask(app, ratio, mode):
+    # 合成长图保留真实滚动条和窗口外框。滚动后按源图原点求当前可见的物理行。
+    height = (app.primaryScreen().size().height() // 4 + 75) * 4
+    raw = np.random.default_rng(77).integers(0, 256, (int(height * ratio), int(316 * ratio), 4), np.uint8)
+    raw[:, :, 3] = 255
+    image = QImage(raw.data, raw.shape[1], raw.shape[0], QImage.Format_RGBA8888)
+    pm = QPixmap.fromImage(image)
+    pm.setDevicePixelRatio(ratio)
+    flow = ScreenshotFlow(app)
+    flow._longshot = SimpleNamespace(region=QRect(30, 30, 316, 200))
+    flow._on_longshot_result(pm)
+    flow._longshot = None
+    window = flow._ann
+    canvas = window._canvas
+    view = canvas.viewport()
+    window.select_tool("mosaic")
+    canvas.update_style("mosaic_shape", "rect")
+    canvas.update_style("mosaic_mode", mode)
+    canvas.update_style("mosaic_strength", 10)
+    flush(app)
+    canvas.verticalScrollBar().setValue(147)
+    drag(view, QPoint(61, 54), QPoint(302, 135))
+    QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+    assert not canvas.selection_count
+    expected = masked(raw, filtered(raw, mode), ratio, (61, 201, 302, 282))
+    for scroll in (147, 148, 149, 150):
+        canvas.verticalScrollBar().setValue(scroll)
+        QTest.qWait(35)
+        assert canvas.verticalScrollBar().value() == scroll
+        y = view.mapTo(window, QPoint()).y()
+        top = int(y * ratio + 0.5) - floor((y - scroll) * ratio + 0.5)
+        frame = window_pixels(window, ratio)
+        assert np.array_equal(frame, expected[top:top + len(frame)]), (ratio, mode, scroll, top)
+        assert np.array_equal(frame, window_pixels(window, ratio, grab=True))
+    check_outputs(app, flow, expected)
+    print("PASS scrolled backing store, grab and whole image delivery", ratio, mode)
 
 
 def check_thin_masks(app, ratio, mode, raw, effect):
@@ -553,6 +654,8 @@ def main():
                     check_menu_release(app, ratio, mode, raw, effect)
                     check_pending_deletion(app, ratio, mode, raw, effect)
                     check_drag_boundary(app, ratio, mode, raw, effect)
+                    check_window_mask(app, ratio, mode, raw, effect)
+                    check_scrolled_mask(app, ratio, mode)
                     check_thin_masks(app, ratio, mode, raw, effect)
                     check_side_clip(app, ratio, mode, raw, effect)
                     check_brush_tail(app, ratio, mode, raw, effect)

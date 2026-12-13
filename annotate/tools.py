@@ -257,8 +257,7 @@ class MosaicTool(MarkTool):
             rect = QRectF(pos.x() - radius, pos.y() - radius, 2 * radius, 2 * radius)
         rect = rect.intersected(bounds)
         # 按 Qt 栅格取整，末端不足一个物理像素时预览和历史都不能保留空遮罩。
-        dpr = self._scene.views()[0].scene_background().devicePixelRatio()
-        if QRectF(rect.topLeft() * dpr, rect.bottomRight() * dpr).toRect().isEmpty():
+        if self._item.pixel_rect(rect).isEmpty():
             return QRectF()
         return rect
 

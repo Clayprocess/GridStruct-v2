@@ -429,21 +429,36 @@ class MosaicMarkItem(QGraphicsItem):
             self._stroke.setFillRule(Qt.WindingFill)
         return self._stroke
 
+    def pixel_rect(self, area):
+        # 两端分别取整。QRectF.toRect() 会取整宽高，起点落在半像素时可能多出一行。
+        dpr = self._source.devicePixelRatio()
+        start = (area.topLeft() * dpr).toPoint()
+        end = (area.bottomRight() * dpr).toPoint()
+        return QRect(start, end - QPoint(1, 1))
+
     def paint(self, p, _opt, _w):
         # 移动和缩放只改变遮罩。把采样坐标还原到原图，不能把旧位置的像素搬到新位置。
         dpr = self._source.devicePixelRatio()
         area = self.sceneBoundingRect().intersected(QRectF(QPointF(), self._source.deviceIndependentSize()))
         if area.isEmpty():
             return
-        p.setClipPath(self.shape(), Qt.IntersectClip)
+        if self._path is not None:
+            p.setClipPath(self.shape(), Qt.IntersectClip)
         p.setTransform(self.sceneTransform().inverted()[0], True)
+        # 底图贴到最近的设备像素。外框或滚动产生的小数偏移不能参与原图边界取整。
+        device = p.deviceTransform()
+        if device.m11() == device.m22() == dpr:
+            x, y = device.dx(), device.dy()
+            p.translate((math.floor(x + 0.5) - x) / dpr, (math.floor(y + 0.5) - y) / dpr)
+        p.scale(1 / dpr, 1 / dpr)
+        if self._path is None:
+            p.setClipRect(self.pixel_rect(area), Qt.IntersectClip)
         first_col, first_row = int(area.left() * dpr) // _TILE, int(area.top() * dpr) // _TILE
         last_col, last_row = (math.ceil(area.right() * dpr) - 1) // _TILE, (math.ceil(area.bottom() * dpr) - 1) // _TILE
         for row in range(first_row, last_row + 1):
             for col in range(first_col, last_col + 1):
                 tile = _mosaic_tile(self._source, self.style.mosaic_mode, self.style.mosaic_strength, col, row)
-                target = QRectF(col * _TILE / dpr, row * _TILE / dpr, tile.width() / dpr, tile.height() / dpr)
-                p.drawPixmap(target, tile, QRectF(tile.rect()))
+                p.drawPixmap(QPoint(col * _TILE, row * _TILE), tile)
 
 
 class SerialMarkItem(_MarkItemBase):
