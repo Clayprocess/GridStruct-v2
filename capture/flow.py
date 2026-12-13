@@ -2,6 +2,7 @@
 # P0-A 垂直切片拥有者。标注工具的具体实现后续挂到 FloatPanel.toolSelected 上。
 
 from enum import Enum, auto
+import logging
 
 from PySide6.QtCore import QObject, QRect, QTimer, Signal
 from PySide6.QtWidgets import QApplication
@@ -56,7 +57,8 @@ class ScreenshotFlow(QObject):
         try:
             self._shot = capture_virtual_desktop()
         except (RuntimeError, OSError) as exc:
-            show_message(None, "无法截图", str(exc))
+            logging.exception("截图失败")
+            show_message(None, "无法截图", "无法读取屏幕，请检查显示设置后重试。" if isinstance(exc, OSError) else str(exc))
             return
         self._win = ScreenShotWindow(self._shot, keep_open=True)
         self._win.regionSelected.connect(self._on_region)
@@ -143,7 +145,8 @@ class ScreenshotFlow(QObject):
             capture = capture_virtual_desktop()
         except (RuntimeError, OSError) as exc:
             self._phase = Phase.IDLE
-            show_message(None, "无法开始长截图", str(exc))
+            logging.exception("长截图启动失败")
+            show_message(None, "无法开始长截图", "无法读取屏幕，请检查显示设置后重试。" if isinstance(exc, OSError) else str(exc))
             return
         self._phase = Phase.LONGSHOT
         self._get_longshot().start_region(capture, self._pending_longshot_region, self._pending_longshot_pixels)
@@ -167,7 +170,7 @@ class ScreenshotFlow(QObject):
             return
         self._longshot_escape = self._hotkeys.register_escape(self._escape_longshot)
         if self._longshot_escape is None:
-            show_toast("全局 Esc 不可用；请点击长截图操作条后按 Esc，或点“取消”。")
+            show_toast("当前无法直接按 Esc 取消；请点击长截图控制条上的「取消」。")
 
     def _escape_longshot(self):
         # 全局热键会先于 Qt 弹出层收到 Esc，保留先收菜单/对话框、再退出会话的顺序。

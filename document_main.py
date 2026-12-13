@@ -2,6 +2,7 @@
 # 用法：python document_main.py [图片或 PDF ...]；把文件拖到 EXE 上也会直接打开。
 # 与托盘主程序同包、共用 _internal 和 user-data，可以同时运行；所有识别窗口关掉即退出。
 
+import logging
 import sys
 
 if __name__ == "__main__":
@@ -27,8 +28,9 @@ def main() -> int:
     install_theme_updates(app)
     try:
         config = get_settings()
-    except OSError as exc:
-        show_message(None, "无法读取便携配置", f"{exc}\n请将应用放在有写入权限的目录。")
+    except OSError:
+        logging.exception("无法读取配置文件")
+        show_message(None, "无法读取配置文件", "请检查配置文件是否损坏，并将程序放在可写入的文件夹（如桌面）后重试。")
         return 1
     apply_theme(app, config.value("theme", "system"))
     enable_menu_effects(app)

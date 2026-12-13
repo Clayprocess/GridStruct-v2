@@ -21,7 +21,7 @@ def prompt_for(text, source, target):
     language = "英语" if target == "en" else "中文"
     prompt = f"将以下文本翻译为{language}，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
     if len(prompt.encode("utf-8")) > 3800:
-        raise TranslationError("文字超过模型上下文预算，请选择较短片段。")
+        raise TranslationError("选中内容过长，请分段翻译。") from ValueError("文字超过模型上下文预算，请选择较短片段。")
     # PR1 固定模板在单轮、无 system 消息时的渲染结果。
     return f"<｜hy_begin▁of▁sentence｜><｜hy_User｜>{prompt}<｜hy_Assistant｜>"
 
@@ -40,9 +40,9 @@ class _Request:
             raise TranslationCancelled("已取消翻译。")
         now = monotonic()
         if now >= self.deadline:
-            raise TranslationError("本机翻译总时长超时。")
+            raise TranslationError("离线翻译响应超时，请重试。") from ValueError("本机翻译总时长超时。")
         if now >= self.progress_deadline:
-            raise TranslationError(f"本机翻译{self.stage}超时。")
+            raise TranslationError("离线翻译响应超时，请重试。") from ValueError(f"本机翻译{self.stage}超时。")
 
     def remaining(self):
         self.check()
@@ -166,7 +166,7 @@ class TranslationService:
                 # 一次请求对应一段。首尾空白与完稿同样去掉，避免选中的文字在收尾时移位。
                 result += delta if result else delta.lstrip()
                 if re.search(r"</?think\b", result, re.I):
-                    raise TranslationError("模型返回了思考块，翻译已停止。")
+                    raise TranslationError("翻译结果异常，已自动停止，请重试。") from ValueError("模型返回了思考块，翻译已停止。")
                 request.stage = "生成停滞"
                 request.progress_deadline = monotonic() + self.stall_timeout
                 if on_delta:
@@ -188,14 +188,14 @@ class TranslationService:
             if on_delta and sent < len(result):
                 on_delta(result[sent:])
             if not result:
-                raise TranslationError("模型未生成译文。")
+                raise TranslationError("未能生成译文，请重试。") from ValueError("模型未生成译文。")
             request.check()
             return result
         except (OSError, HTTPException, ValueError) as exc:
             request.check()
             if self._server is None:
-                raise TranslationError("本机翻译运行时启动失败，请检查离线包与运行权限。") from exc
-            raise TranslationError("本机翻译连接中断或响应无效，请重试。") from exc
+                raise TranslationError("离线翻译启动失败，请在设置中重新导入离线翻译包。") from exc
+            raise TranslationError("离线翻译服务连接中断，请重试。") from exc
         except TranslationError:
             request.check()
             raise

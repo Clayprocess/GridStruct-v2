@@ -17,7 +17,9 @@ from .package import PACKAGE_ID, TranslationError
 _URL = f"https://github.com/Clayprocess/GridStruct-v2/releases/download/translation-pack-v2/{PACKAGE_ID}.zip"
 _HOSTS = {"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 _TIMEOUT = 12
-_SIZE_ERROR = "扩展包大小不符，请重新下载。"
+_SIZE_ERROR = "下载文件大小不符。"
+_INVALID = "下载数据异常，请重新下载。"
+_UNAVAILABLE = "在线下载服务暂不可用，请稍后重试或改用「导入本地 ZIP」。"
 
 
 def _strong(tag):
@@ -81,7 +83,7 @@ def discard_download(data_dir=None, *, expected=None):
             if os.path.lexists(dest.parent / ".download"):
                 with open_cache(dest.parent, writable=True) as cache:
                     if expected is not None and cache.files and _identity(cache) != expected:
-                        raise TranslationError("下载缓存已改变。")
+                        raise TranslationError("下载文件已变化，请清除未完成的下载后重试。") from ValueError("下载缓存已改变。")
                     cache.clear()
     except OSError as exc:
         raise package._operation_error(exc) from exc
@@ -99,10 +101,10 @@ def _network(cancel):
     except (HTTPException, OSError) as exc:
         _check(cancel)
         if isinstance(exc, ssl.SSLCertVerificationError):
-            raise TranslationError("下载证书验证失败，请检查网络和代理设置。") from exc
+            raise TranslationError("网络连接或证书验证失败，请检查网络和代理设置后重试。") from exc
         raise _Interrupted("下载中断或超时，请检查网络后重试。") from exc
     except ValueError as exc:
-        raise TranslationError("下载地址或网络响应无效。") from exc
+        raise TranslationError(_UNAVAILABLE) from exc
 
 
 @contextmanager
@@ -117,19 +119,19 @@ def _request(offset, tag, cancel):
             with _network(cancel):
                 target = urlsplit(url)
                 if target.scheme != "https" or target.netloc.lower() not in _HOSTS:
-                    raise TranslationError("已拒绝不受信的下载重定向。")
+                    raise TranslationError(_UNAVAILABLE) from ValueError("已拒绝不受信的下载重定向。")
                 response = stack.enter_context(transport.get(target, headers, deadline, _TIMEOUT, cancel))
                 if "Transfer-Encoding" in response.headers and "Content-Length" in response.headers:
-                    raise TranslationError("下载响应同时包含 Transfer-Encoding 和 Content-Length。")
+                    raise TranslationError(_INVALID) from ValueError("下载响应同时包含 Transfer-Encoding 和 Content-Length。")
                 if response.status in {301, 302, 303, 307, 308}:
                     location = response.headers.get("Location")
                     if not location:
-                        raise TranslationError("下载重定向缺少目标。")
+                        raise TranslationError(_UNAVAILABLE) from ValueError("下载重定向缺少目标。")
                     url = urljoin(url, location)
                     continue
             yield response
             return
-    raise TranslationError("下载重定向超过 5 次。")
+    raise TranslationError(_UNAVAILABLE) from ValueError("下载重定向超过 5 次。")
 
 
 def _progress(offset, total):
@@ -150,10 +152,10 @@ def _check_media_type(headers):
     for value in headers.get_all("Content-Type", []):
         match = _MEDIA_TYPE.fullmatch(value.strip(" \t"))
         if not match or match[1].lower().startswith("multipart/"):
-            raise TranslationError("下载响应的 Content-Type 无效，请重新下载。")
+            raise TranslationError(_INVALID) from ValueError("下载响应的 Content-Type 无效，请重新下载。")
         types.add((match[1].lower(), match[2].strip()))
     if len(types) > 1:
-        raise TranslationError("下载响应的 Content-Type 不唯一，请重新下载。")
+        raise TranslationError(_INVALID) from ValueError("下载响应的 Content-Type 不唯一，请重新下载。")
 
 
 def _receive(response, cache, offset, tag, cancel, on_stage):
@@ -167,18 +169,18 @@ def _receive(response, cache, offset, tag, cancel, on_stage):
         expected = f"bytes {offset}-{total - 1}/{total}"
         if (not 0 < offset < total or headers.get_all("Content-Range") != [expected]
                 or tags and etag != tag):
-            raise TranslationError("续传响应的 Content-Range 或版本不符，请重新下载。")
+            raise TranslationError("续传校验未通过，请重新下载。") from ValueError("续传响应的 Content-Range 或版本不符，请重新下载。")
     elif response.status == 200:
         offset = 0
         cache.reset(json.dumps(_metadata(etag)).encode("ascii") if _strong(etag) else None)
     elif response.status == 404:
-        raise TranslationError("HTTP 404，发行资产尚未发布或暂不可用，可先使用本地 ZIP 导入。")
+        raise TranslationError(_UNAVAILABLE) from ValueError("HTTP 404，发行资产尚未发布或暂不可用，可先使用本地 ZIP 导入。")
     elif response.status in {408, 429, 500, 502, 503, 504}:
-        raise _Interrupted(f"下载服务暂不可用（HTTP {response.status}），请稍后重试。")
+        raise _Interrupted(_UNAVAILABLE) from ValueError(f"下载服务暂不可用（HTTP {response.status}），请稍后重试。")
     else:
-        raise TranslationError(f"下载失败（HTTP {response.status}），可使用本地 ZIP 导入。")
+        raise TranslationError(_UNAVAILABLE) from ValueError(f"下载失败（HTTP {response.status}），可使用本地 ZIP 导入。")
     if "Content-Length" in headers and headers.get_all("Content-Length") != [str(total - offset)]:
-        raise TranslationError(_SIZE_ERROR)
+        raise TranslationError(_INVALID) from ValueError(_SIZE_ERROR)
     next_update = 0
     while True:
         with _network(cancel):
@@ -188,7 +190,7 @@ def _receive(response, cache, offset, tag, cancel, on_stage):
             break
         offset += len(chunk)
         if offset > total:
-            raise TranslationError(_SIZE_ERROR)
+            raise TranslationError(_INVALID) from ValueError(_SIZE_ERROR)
         cache.write(PART, chunk)
         if on_stage and (monotonic() >= next_update or offset == total):
             on_stage(_progress(offset, total))
@@ -219,7 +221,7 @@ def download_package(data_dir=None, cancel=None, *, on_stage=None, queued_identi
                 try:
                     discard_download(data_dir, expected=queued_identity)
                 except TranslationError as exc:
-                    raise package.TranslationCancelled("已取消下载，但未完成缓存正被占用而保留。") from exc
+                    raise package.TranslationCancelled("已取消下载。未下载完的文件正被占用，请稍后清除。") from exc
             raise package.TranslationCancelled("已取消下载。")
         with (package._locked(data_dir, exclusive=True, cancel=cancel) as lease,
               open_cache(lease[0].parent, writable=True, create=True) as cache):

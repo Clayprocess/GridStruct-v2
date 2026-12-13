@@ -71,4 +71,4 @@ def test_lock_creation_failure_is_visible_and_exits_with_error(monkeypatch):
 
     assert main.main() == 1
     shared_memory.assert_called_once_with("PixShot_SingleInstance_v1")
-    message.assert_called_once_with(None, "无法检查应用是否已启动", "Permission denied")
+    message.assert_called_once_with(None, "程序启动失败", "无法确认程序是否已在运行，请稍后重试或重启电脑。")

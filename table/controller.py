@@ -1,6 +1,7 @@
 """后台表格分析服务与窗口入口。"""
 
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QStandardPaths, QThread, Signal, Slot
@@ -39,7 +40,10 @@ class _Worker(QObject):
                              tokens=request.tokens, regions=request.regions,
                              on_results=lambda results: self.recognized.emit(request, results))
         except Exception as exc:
-            self.finished.emit(request, None, str(exc))
+            logging.exception("表格识别失败")
+            message = ("缺少识别组件，请重新解压完整安装包后重试。" if isinstance(exc, FileNotFoundError)
+                       else "请重试。若反复出现，请重启程序。")
+            self.finished.emit(request, None, message)
         else:
             self.finished.emit(request, result, "")
 

@@ -86,7 +86,7 @@ def main():
             assert document.text().startswith("Invoice 2026 Amount: 12O.OO\nTax: 6.00"), document.text()
             assert len(first.text_pane._text.spans) == 4
             # 低置信度：波浪线标记 + 计数，F8 跳过去并在原图高亮那一行。
-            assert first.text_pane._pending.text() == "低置信度 1 处" and first.text_pane._pending.isVisible()
+            assert first.text_pane._pending.text() == "待核对 1 处" and first.text_pane._pending.isVisible()
             assert any(selection.format.underlineStyle() == QTextCharFormat.WaveUnderline
                        for selection in first.text_pane._text.extraSelections())
             first.text_pane._text.next_pending()
@@ -258,7 +258,7 @@ def main():
             assert QApplication.clipboard().text() == "legacy"
             legacy.deleteLater()
             empty = OCRResultDialog([])
-            assert empty.text_pane._text.toPlainText() == "" and empty.text_pane._status.text() == "未检测到文字，可直接输入"
+            assert empty.text_pane._text.toPlainText() == "" and empty.text_pane._status.text() == "未识别到文字，可直接输入"
             empty.text_pane._copy_all()
             assert QApplication.clipboard().text() == ""
             empty.deleteLater()

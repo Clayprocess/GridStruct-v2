@@ -13,15 +13,16 @@ if os.name == "nt":
 
 PART = "package.part"
 META = "package.json"
-_CHANGED = "下载缓存路径、链接数或长度已改变，已停止操作，请检查缓存目录。"
+_CHANGED = "下载文件已变化，请清除未完成的下载后重试。"
+_CHANGED_DETAIL = "下载缓存路径、链接数或长度已改变，已停止操作，请检查缓存目录。"
 
 
 def _identity(info, directory=False):
     if directory:
         if not stat.S_ISDIR(info.st_mode):
-            raise TranslationError(_CHANGED)
+            raise TranslationError(_CHANGED) from ValueError(_CHANGED_DETAIL)
     elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise TranslationError(_CHANGED)
+        raise TranslationError(_CHANGED) from ValueError(_CHANGED_DETAIL)
     return info.st_dev, info.st_ino, 0 if directory else info.st_size
 
 
@@ -82,7 +83,7 @@ class Cache:
         stream = self.stack.enter_context(os.fdopen(fd, "r+b" if self.writable else "rb", buffering=0))
         actual = _file_id(stream)
         if identity is not None and identity != actual:
-            raise TranslationError(_CHANGED)
+            raise TranslationError(_CHANGED) from ValueError(_CHANGED_DETAIL)
         self.files[name] = stream
         self.expected[name] = actual
 
@@ -92,12 +93,12 @@ class Cache:
         else:
             current = _identity(self.folder.lstat(), directory=True)
         if current != self.directory:
-            raise TranslationError(_CHANGED)
+            raise TranslationError(_CHANGED) from ValueError(_CHANGED_DETAIL)
         for name in self.files.keys() | {PART, META}:
             expected = self.expected.get(name)
             if (self._lookup(name) != expected
                     or expected is not None and _file_id(self.files[name]) != expected):
-                raise TranslationError(_CHANGED)
+                raise TranslationError(_CHANGED) from ValueError(_CHANGED_DETAIL)
 
     def clear(self):
         self.verify()
@@ -119,7 +120,7 @@ class Cache:
         written = stream.write(data)
         self.expected[name] = (device, inode, size + written)
         if written != len(data):
-            raise TranslationError("下载缓存写入不完整，请检查磁盘空间。")
+            raise TranslationError("无法保存下载文件，请检查磁盘空间后重试。")
 
     def reset(self, metadata):
         self.clear()

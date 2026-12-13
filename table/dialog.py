@@ -7,6 +7,7 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 """
 
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import (
     BaseDialog, RecognitionModeBar, TranslationPreview,
-    menu_icon, show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
+    menu_icon, save_error_hint, show_message, show_toast, standard_window, subscribe_theme, tinted_icon, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -43,13 +44,13 @@ TOOLS = (
     (DELETE, "删除网格线（也可 Alt+单击）", "eraser", "D"),
 )
 STAGES = {
-    "loading": "首次加载本地文字模型…",
+    "loading": "正在准备识别引擎（首次使用稍慢）…",
     "recognizing": "正在识别文字…",
     "structure": "正在分析表格结构…",
 }
 EXPORT_FILTERS = "Excel 工作簿 (*.xlsx);;CSV (*.csv);;网页 (*.html)"
 MULTI_EXPORT_FILTERS = "Excel 工作簿 (*.xlsx);;网页 (*.html)"
-REGION_HINT = "拖动空白处画新框，拖框移动、拖边角改大小，Delete 删除选中的框；改完再点“框选表格”重新分析改过的框"
+REGION_HINT = "在原图拖动画框或调整边界，按 Delete 删除；完成后再次点击「框选表格」应用。"
 
 
 def _key(rect):
@@ -115,7 +116,7 @@ class TableDialog(BaseDialog):
         self._regions_mode = False
         self.entry_document = text_document
         self.mode = initial_mode or ("text" if text_document is not None else "table")
-        self.setWindowTitle("GridStruct")
+        self.setWindowTitle("GridStruct-V2")
         self._text_panes = {}
         self.text_pane = None
         self._table_pane = None
@@ -147,11 +148,11 @@ class TableDialog(BaseDialog):
         self._sidebar.setObjectName("SourceToggle")
         self._sidebar.setFixedSize(T.WORKBENCH_PILL_HEIGHT, T.WORKBENCH_PILL_HEIGHT)
         self._sidebar.setVisible(bool(self.pages))
-        brand = QLabel("GridStruct")
+        brand = QLabel("GridStruct-V2")
         brand.setObjectName("WorkbenchTitle")
         title.addWidget(brand)
         title.addStretch()
-        gear = self._tool_button("设置（右键可切换窗口置顶）", "settings", self._settings)
+        gear = self._tool_button("设置（右键可置顶窗口）", "settings", self._settings)
         gear.setContextMenuPolicy(Qt.CustomContextMenu)
         gear.customContextMenuRequested.connect(self._title_menu)
         title.addWidget(gear)
@@ -457,7 +458,7 @@ class TableDialog(BaseDialog):
         self._schemes = QComboBox()
         self._schemes.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self._schemes.setObjectName("TableScheme")
-        self._schemes.setToolTip("按表格结构、文字行或外框选择网格方案；可撤销")
+        self._schemes.setToolTip("切换表格划分方式（支持撤销）")
         self._schemes.activated.connect(self._scheme_chosen)
         self._source_tools.group(self._regions_button, self._schemes)
         self._tools = QButtonGroup(self)
@@ -505,16 +506,16 @@ class TableDialog(BaseDialog):
         self._review_tools = ToolRow(self._table_pane)
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
-        self._pending.setToolTip("低置信度或跨列切分的文字；改字或确认后消失")
+        self._pending.setToolTip("识别把握较低或跨列拆分的单元格，核对后标记消失")
         self._position = QLabel()
         self._position.setProperty("optional", True)
-        self._next = self._label_button("下一处", "arrow-right", self._next_pending, tip="下一处待复核 (F8)")
-        self._confirm_button = self._label_button("确认并下一处", "circle-check", self._confirm, tip="提交当前修改或确认正确，再跳到下一处 (Ctrl+Enter)")
+        self._next = self._label_button("下一处", "arrow-right", self._next_pending, tip="跳到下一处待核对 (F8)")
+        self._confirm_button = self._label_button("确认并下一处", "circle-check", self._confirm, tip="确认当前单元格并跳到下一处 (Ctrl+Enter)")
         self._review_group = self._review_tools.group(self._position, self._pending, self._next, self._confirm_button)
         self._selected_count = QLabel()
         self._selected_count.setProperty("optional", True)
         self._amount_button = self._label_button("统一金额", "list-ordered", self._preview_amounts,
-                                               tip="自动识别选区金额格式，原表预览；有歧义的值不修改")
+                                               tip="统一选中单元格的金额格式并预览，无法确定的数值将保持原样")
         self._translate = self._label_button("翻译", "languages", self._translate_table)
         self._translate.setParent(self._table_pane)
         self._translate.setCheckable(True)
@@ -621,7 +622,7 @@ class TableDialog(BaseDialog):
             return
         changed = sum(p.status == "changed" for p in self._amount_preview.values())
         ambiguous = sum(p.status == "ambiguous" for p in self._amount_preview.values())
-        self._amount_summary.setText(f"{changed} 格可转换" + (f" · {ambiguous} 格待判断" if ambiguous else ""))
+        self._amount_summary.setText(f"可统一 {changed} 格" + (f" · {ambiguous} 格保持原样" if ambiguous else ""))
         self._amount_apply.setEnabled(changed > 0)
         with QSignalBlocker(self._table):
             for (row, column), preview in self._amount_preview.items():
@@ -715,11 +716,9 @@ class TableDialog(BaseDialog):
     @staticmethod
     def _table_state(result, has_text, resized_from=None):
         suggestion = result.suggestion
-        message = suggestion.message if has_text else "未检测到文字，可手动划线后直接导出空表"
+        message = suggestion.message if has_text else "未识别到文字，可手动划分表格线或调整框选范围"
         if result.tokens == () and has_text:
-            message = "框里没有识别到文字，可手动划线后直接导出空表"
-        if result.note and suggestion.selected.strategy != "structure":
-            message += f"（结构模型：{result.note}）"
+            message = "框内未识别到文字，可调整框选范围或手动划线"
         rect = QRect(result.rect) if result.rect is not None else None
         origin = (rect.x(), rect.y()) if rect is not None else (0, 0)
         if resized_from is None:
@@ -849,10 +848,10 @@ class TableDialog(BaseDialog):
         except ValueError:
             number = None
         if number is None:
-            report(f"页码无效：请输入 1–{total} 之间的数字")
+            report(f"请输入 1 到 {total} 之间的页码")
             return
         if not 1 <= number <= total:
-            report(f"没有第 {number} 页：共 {total} 页")
+            report(f"请输入 1 到 {total} 之间的页码")
             return
         self.show_page(number - 1)
         if self.mode == "table":
@@ -1134,7 +1133,7 @@ class TableDialog(BaseDialog):
         self._undo_button.setEnabled(review is not None and review.can_undo)
         self._redo_button.setEnabled(review is not None and review.can_redo)
         count = review.document.pending_count if review is not None else 0
-        self._pending.setText(f"待复核 {count} 处")
+        self._pending.setText(f"待核对 {count} 处")
         self._next_shortcut.setEnabled(count > 0 and not self._amount_preview)
         row, column = self._table.currentRow(), self._table.currentColumn()
         self._position.setText(f"当前 {_column_name(column)}{row + 1}" if row >= 0 else "")
@@ -1268,7 +1267,7 @@ class TableDialog(BaseDialog):
     def _pending_note(self, sheets, whole=True):
         # 不拦输出：xlsx 会标黄加批注，复制和其他格式只在提示里带上剩余数量。
         count = sum(document.pending_count for _name, document, _members in sheets)
-        note = f"；还有 {count} 处待复核" if count else ""
+        note = f"（尚有 {count} 处待核对）" if count else ""
         if not whole:
             return note
         waiting = sum(not state.analyzed and not state.error for state in self._states)
@@ -1283,7 +1282,7 @@ class TableDialog(BaseDialog):
         unjoined = [page + 1 for page, state in enumerate(self._states)
                     if state.tables and state.tables[0].joined and not self._can_join(page)]
         if unjoined:
-            note += f"；第 {'、'.join(map(str, unjoined))} 页勾了接上一页但上一页没有可接的表，已单独导出"
+            note += f"；第 {'、'.join(map(str, unjoined))} 页未找到可衔接的上一页表格，已单独导出"
         return note
 
     def _copy(self):
@@ -1328,7 +1327,8 @@ class TableDialog(BaseDialog):
             show_message(self, "导出失败", str(exc))
             return
         except OSError as exc:
-            show_message(self, "导出失败", f"无法写入文件：{path}\n{exc}")
+            logging.exception("导出表格失败")
+            show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
             return
         settings.setValue("table/export_dir", str(Path(path).parent))
         count = f" {len(sheets)} 张表" if len(sheets) > 1 else ""
@@ -1347,11 +1347,9 @@ def _column_name(index):
 
 def _cell_tip(cell):
     if cell.status == PENDING and cell.split:
-        confidence = f"；模型置信度 {cell.weighted_confidence:.0%}" if cell.low_confidence else ""
-        return f"待复核：这格文字和相邻格被识别成了一整段，已沿表格线切开{confidence}，核对后改字或点“确认并下一处”"
+        return "待核对：原文字跨越多列，已按表格线自动拆分，请核对内容。"
     if cell.status == PENDING:
-        confidence = "未知" if cell.weighted_confidence is None else f"{cell.weighted_confidence:.0%}"
-        return f"待复核：模型置信度 {confidence}，改字或点“确认并下一处”"
+        return "待核对：识别把握较低，请核对内容。"
     if cell.status == CORRECTED:
-        return f"已人工修改；原识别：{cell.original_text or '（空）'}"
+        return f"已修改（原识别：{cell.original_text or '（空）'}）"
     return ""

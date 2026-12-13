@@ -135,7 +135,7 @@ def check_tray(app, folder):
     tray = create_tray(app, callbacks)
     actions = tray.contextMenu().actions()
     assert [a.text() if not a.isSeparator() else "|" for a in actions] == [
-        "截图", "识别文档…", "划词翻译", "|", "从剪贴板贴图 / 文字", "恢复所有贴图鼠标操作", "|",
+        "截图", "识别文档…", "划词翻译", "|", "贴出剪贴板内容", "取消所有贴图鼠标穿透", "|",
         "设置", "检查更新", "关于", "|", "退出"]
     tray.activated.emit(QSystemTrayIcon.Trigger)
     callbacks["screenshot"].assert_called_once_with()
@@ -178,7 +178,7 @@ def check_tray(app, folder):
         dialog._hotkeys["screenshot"].setKeySequence("F5")
         dialog._save()
         assert shot.text() == "截图\tF5"
-        assert all(word in warning.call_args.args[2] for word in ("不可写", "快捷键恢复失败", "开机自启未能恢复"))
+        assert all(word in warning.call_args.args[2] for word in ("不可写", "快捷键恢复失败", "未能恢复原来的开机自启设置"))
         assert apply({"screenshot": "F5", "document": "", "selection": "Alt+Q"}) is None
         assert doc.text() == "识别文档…"
         dialog.deleteLater()
@@ -232,7 +232,7 @@ def check_unavailable_rollback(app, folder, registry_failure):
         dialog.deleteLater()
         warning.reset_mock()
         dialog = SettingsDialog(apply_hotkeys=apply)
-        assert "未启用" in dialog._hotkeys["selection"].property("text")
+        assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
         dialog._save()
         assert dialog.result() and settings.value("theme") == "dark"

@@ -63,7 +63,7 @@ def logon_sid(process=-1):
         _check(info(token, 28, buffer, size, c.byref(size)))
         group = Groups.from_buffer(buffer)
         if group.count != 1:
-            raise TranslationError("无法确定 Windows 登录会话。")
+            raise TranslationError("离线翻译服务启动失败，请重试。若反复出现，请重启程序。") from ValueError("无法确定 Windows 登录会话。")
         value = LPWSTR()
         convert = _api(_advapi, "ConvertSidToStringSidW", BOOL, _ptr, _ptr)
         _check(convert(group.sid, c.byref(value)))
@@ -211,7 +211,7 @@ def check_peer(sock, pid):
         if (row[0], row[1], row[2] & 0xFFFF, row[3], row[4] & 0xFFFF, row[5]) == (
                 5, loopback, local, loopback, remote, pid):
             return
-    raise TranslationError("本机翻译连接不属于受监护进程。")
+    raise TranslationError("离线翻译服务连接中断，请重试。") from ValueError("本机翻译连接不属于受监护进程。")
 
 
 def _check_cancel(cancel):
@@ -231,7 +231,7 @@ def startup_lock(name, cancel=None):
             _check_cancel(cancel)
             remaining = end - monotonic()
             if remaining <= 0:
-                raise TranslationError("等待共享翻译服务启动超时。")
+                raise TranslationError("离线翻译服务启动超时，请重启程序后重试。") from ValueError("等待共享翻译服务启动超时。")
             if _winapi.WaitForSingleObject(mutex, min(50, int(remaining * 1000))) in (0, 128):
                 break
         try:
@@ -274,7 +274,7 @@ def _check_pipe(pipe, server):
         else:
             allowed = {exe, Path(sys._base_executable).resolve()}
         if Path(image.value).resolve() not in allowed or logon_sid(process) != logon_sid():
-            raise TranslationError("翻译管道对端身份不符。")
+            raise TranslationError("离线翻译服务连接中断，请重试。") from ValueError("翻译管道对端身份不符。")
     finally:
         _winapi.CloseHandle(process)
 
@@ -297,7 +297,7 @@ def connect(name, cancel=None):
                 raise
         _check_cancel(cancel)
         if monotonic() >= deadline:
-            raise TranslationError("共享翻译服务连接繁忙，请稍后重试。")
+            raise TranslationError("离线翻译服务正忙，请稍后重试。")
         try:
             _winapi.WaitNamedPipe(path, 50)
         except FileNotFoundError:
@@ -373,7 +373,7 @@ def cache_identity(handle, directory=False):
     _check(query(handle, c.byref(info)))
     if (info.attributes & 0x400 or bool(info.attributes & 0x10) != directory
             or not directory and info.links != 1):
-        raise TranslationError("下载缓存不能是链接、重解析点或特殊文件。")
+        raise TranslationError("下载文件夹含有不支持的文件，请更换程序存放位置后重试。") from ValueError("下载缓存不能是链接、重解析点或特殊文件。")
     length = 0 if directory else (info.high << 32) | info.low
     return info.volume, tuple(info.index), length
 

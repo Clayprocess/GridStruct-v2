@@ -167,7 +167,7 @@ def main():
                 assert warning.called and pin._restore_failed
                 assert {window.kind for window in pin._open_pins} == {"image", "text"}
                 recovered_pin = next(window for window in pin._open_pins if window.kind == "image")
-                assert recovered_pin._document is None and "OCR 数据未恢复" in recovered_pin._ocr_status
+                assert recovered_pin._document is None and "识别文字未能恢复" in recovered_pin._ocr_status
                 recovered_pin.zoom(1.1)
                 flush(app, 350)
                 assert not pin.save_pins() and session_path.read_bytes() == before
@@ -179,7 +179,7 @@ def main():
             changed = pixmap.toImage()
             changed.setPixelColor(0, 0, T.THEMES["light"]["foreground"])
             mismatched_pin = pin.show_pin(QPixmap.fromImage(changed), document=document)
-            assert mismatched_pin._document is None and "未复用" in mismatched_pin._ocr_status
+            assert mismatched_pin._document is None and "图片内容已变化" in mismatched_pin._ocr_status
             assert infer.call_count == 0
             checks.append("different pixels invalidate supplied OCR without inference or misaligned layer")
             clear_pins(app)

@@ -78,7 +78,7 @@ def check_longshot_confirm(app):
     with patch("annotate.window._confirm_exit", return_value=False) as confirm:
         window.trigger_action("longshot")
         assert confirm.called, "有标注时改做长截图必须先确认（原来直接丢掉标注）"
-        assert "未复制或保存的标注" in confirm.call_args.args[1]
+        assert "未保存的标注" in confirm.call_args.args[1]
         assert not requested and window.isVisible()
     with patch("annotate.window._confirm_exit", return_value=True):
         window.trigger_action("longshot")

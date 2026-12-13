@@ -59,7 +59,7 @@ def check_popups(mode):
     editor._w.setValue(1600)
     assert editor._h.value() == 1200
     assert editor._w.height() == editor._h.height() == editor._lock.height() == editor._lock.width() == 32
-    toast = show_toast("已保存截图", ("打开文件夹", lambda: sizes.append("打开")))
+    toast = show_toast("截图已保存", ("打开文件夹", lambda: sizes.append("打开")))
     assert not toast.findChild(QLabel).wordWrap() and not toast.findChild(QScrollArea)
     notice = show_toast("已复制截图")
     assert notice.windowFlags() & Qt.WindowTransparentForInput and not notice.findChild(QScrollArea)
@@ -80,8 +80,8 @@ def check_popups(mode):
 def check_narrow_popups(mode):
     parent = QWidget()
     text = "项目归档/" * 100
-    report = ("已导出 3 张表；还有 2 处待复核；1 页还在分析，未包含；2 张表还在分析，未包含；"
-              "1 页识别失败，未包含；第 3 页勾了接上一页但上一页没有可接的表，已单独导出")
+    report = ("已导出 3 张表（尚有 2 处待核对）；1 页还在分析，未包含；2 张表还在分析，未包含；"
+              "1 页识别失败，未包含；第 3 页未找到可衔接的上一页表格，已单独导出")
     for width in (533, 400):
         area = QRect(0, 0, width, 400)
         screen = SimpleNamespace(availableGeometry=lambda: area)
@@ -112,7 +112,7 @@ def check_narrow_popups(mode):
                 break
         assert details
         with patch.object(QGuiApplication, "screenAt", return_value=screen):
-            dialog = MessageDialog(parent, "警告", text, cancel_text="取消", confirm_text="卸载扩展包", destructive=True)
+            dialog = MessageDialog(parent, "警告", text, cancel_text="取消", confirm_text="卸载翻译包", destructive=True)
         dialog.show()
         QTest.qWait(30)
         details = dialog.findChild(QPlainTextEdit)

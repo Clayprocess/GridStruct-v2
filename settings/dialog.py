@@ -1,6 +1,7 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
 from functools import partial
+import logging
 import re
 import sys
 from pathlib import Path
@@ -99,20 +100,20 @@ class _PackageTask(TranslationTask):
         if self.action == "download":
             from translation import download_package
             download_package(cancel=self.cancel.is_set, on_stage=self.progress.emit, queued_identity=self.identity)
-            return "下载完成，已安装并通过校验。"
+            return "下载并安装完成，可立即使用离线翻译。"
         if self.action == "discard":
             from translation import discard_download
             discard_download()
             return "已清除未完成的下载。"
         if self.action == "import":
             changed = install_package(self.path, cancel=self.cancel.is_set, on_stage=self.progress.emit)
-            return "导入完成。" if changed else "已安装，文件校验通过。"
+            return "导入完成。" if changed else "离线翻译包已安装且完整，无需重复导入。"
         self.client.release()
         if self.action == "uninstall":
-            self.progress.emit("正在卸载扩展包…")
+            self.progress.emit("正在卸载离线翻译包…")
             uninstall_package()
-            return "已卸载扩展包。"
-        return "已释放翻译内存，或当前没有加载模型。"
+            return "已卸载离线翻译包。"
+        return "已释放翻译占用的内存。"
 
 
 class SettingsDialog(BaseDialog):
@@ -314,14 +315,14 @@ class SettingsDialog(BaseDialog):
             self._package_action("download")
 
     def _choose_package(self):
-        path, _ = QFileDialog.getOpenFileName(self, "从 ZIP 导入离线包", "", "离线扩展包 (*.zip)")
+        path, _ = QFileDialog.getOpenFileName(self, "导入离线翻译包", "", "离线翻译包 (*.zip)")
         if path:
             self._package_action("import", path)
 
     def _confirm_uninstall(self):
-        if ask_confirmation(self, "卸载离线翻译扩展包",
-                            "将停止两个入口的翻译并删除本地扩展包，保留导入时的 ZIP。",
-                            confirm_text="卸载扩展包", destructive=True):
+        if ask_confirmation(self, "卸载离线翻译包",
+                            "将停止正在进行的翻译并删除本机离线翻译包，您保存的本地 ZIP 文件不受影响。",
+                            confirm_text="卸载翻译包", destructive=True):
             self._package_action("uninstall")
 
     def _package_action(self, action, path=None):
@@ -347,7 +348,7 @@ class SettingsDialog(BaseDialog):
             "downloading": downloading,
             "percent": int(progress[1]) if progress else -1,
             "clearable": clearable,
-            "download": "取消下载" if downloading else "继续下载" if resumable else "下载扩展包",
+            "download": "取消下载" if downloading else "继续下载" if resumable else "下载翻译包",
             "canDownload": not busy or downloading and not self._session.active.cancel.is_set(),
             "canUninstall": installed and not busy,
         })
@@ -382,7 +383,7 @@ class SettingsDialog(BaseDialog):
                 problem = f"{_HOTKEY_LABELS[name]}：{error}"
                 break
             if combination in used:
-                problem = "不同功能不能用同一个组合"
+                problem = "不同功能不能使用相同的快捷键"
                 break
             used.add(combination)
         self._root.setProperty("hotkeyError", problem)
@@ -416,7 +417,7 @@ class SettingsDialog(BaseDialog):
         if self._apply_hotkeys is not None:
             if not self._check_hotkeys():
                 self._root.navigate(4)
-                show_message(self, "热键无效", self._root.property("hotkeyError"), blocking=False)
+                show_message(self, "快捷键无效", self._root.property("hotkeyError"), blocking=False)
                 return
             snapshot = getattr(self._apply_hotkeys, "snapshot", None)
             restore_hotkeys = snapshot() if snapshot else partial(self._apply_hotkeys, stored_hotkeys(self._s))
@@ -430,9 +431,10 @@ class SettingsDialog(BaseDialog):
         if autostart:
             try:
                 _write_autostart(self._autostart.isChecked())
-            except OSError as exc:
+            except OSError:
+                logging.exception("无法更改开机自启设置")
                 show_message(self, "无法保存设置",
-                             f"开机自启设置失败：{exc}" + self._restore_hotkeys(restore_hotkeys), blocking=False)
+                             "无法更改开机自启设置，请检查系统权限后重试。" + self._restore_hotkeys(restore_hotkeys), blocking=False)
                 return
         values = {f"hotkey/{name}": text for name, text in texts.items()}
         values.update({
@@ -482,8 +484,9 @@ class SettingsDialog(BaseDialog):
             if autostart:
                 try:
                     _restore_autostart(self._original_autostart)
-                except OSError as exc:
-                    message += f"\n开机自启未能恢复：{exc}，请重新设置。"
+                except OSError:
+                    logging.exception("未能恢复开机自启设置")
+                    message += "\n未能恢复原来的开机自启设置，请重新设置。"
             show_message(self, "无法保存设置", message, blocking=False)
             return
         if self._language.currentData() != self._original_language:

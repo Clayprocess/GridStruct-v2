@@ -158,9 +158,9 @@ class TableReference(WorkbenchReference):
         self.task = None
         message = "已完成"
         if self.hints:
-            message += f" · {len(self.hints)} 格可对照原文"
+            message += f" · {len(self.hints)} 格待核对数字、金额符号、日期或编号"
         if self.skipped:
-            message += " · " + "、".join(self.skipped) + " 无法判断方向，已保留原文"
+            message += " · " + "、".join(self.skipped) + " 无法识别语言，已保留原文"
         self._state(message)
 
     @Slot(str)

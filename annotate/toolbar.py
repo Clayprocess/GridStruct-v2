@@ -332,12 +332,12 @@ class FloatPanel(QWidget):
         tools.setSpacing(T.SPACE_2)
         self._ocr_pending = QLabel()
         self._ocr_pending.setObjectName("OCRPending")
-        self._ocr_pending.setToolTip("模型置信度较低的文字标了波浪线，仅供参考；文字正确时无需修改")
+        self._ocr_pending.setToolTip("波浪线标注了识别把握较低的文字，建议核对；无误可直接忽略。")
         # 标签默认被拉到和排版下拉框一样高，低置信度的底色块会变成一大块。
         tools.addWidget(self._ocr_pending, 0, Qt.AlignVCenter)
         # 等待时可取消、失败后可重试，都留在这张卡片里，不弹窗打断截图。
         self._ocr_buttons = {}
-        for action_id, text, tip in (("ocr_next", "下一处 F8", "跳到下一处低置信度文字"),
+        for action_id, text, tip in (("ocr_next", "下一处 (F8)", "跳到下一处待核对文字"),
                                      ("ocr_cancel", "取消识别", "停止等待这次识别，保留截图"),
                                      ("ocr", "重试", "重新识别当前截图")):
             button = QToolButton()
@@ -363,7 +363,7 @@ class FloatPanel(QWidget):
         header.addWidget(self._ocr_layout_caption)
         self._ocr_layout = QComboBox()
         self._ocr_layout.setAccessibleName("排版")
-        self._ocr_layout.setToolTip("段落：一段合成一行；原样换行：保留截图里的换行；一行：全部接成一行")
+        self._ocr_layout.setToolTip("智能分段会合并段内换行，也可保留原样或合并为一行")
         for mode, label, tip in LAYOUTS:
             self._ocr_layout.addItem(label, mode)
         self._ocr_layout.activated.connect(self._choose_ocr_layout)
@@ -384,16 +384,16 @@ class FloatPanel(QWidget):
         self._ocr_edit_hint.setObjectName("OCRStatus")
         tools.addWidget(self._ocr_edit_hint)
         self._open_workbench = open_window = QPushButton("工作台")
-        open_window.setToolTip("打开识别工作台并结束截图，继续对照原图核对全文")
+        open_window.setToolTip("打开识别工作台并结束截图，可对照原图校对与导出")
         open_window.clicked.connect(lambda: self.actionTriggered.emit("ocr_results"))
         self._copy_full = copy = QPushButton("复制全文")
-        copy.setToolTip("复制上面的全文并结束截图")
+        copy.setToolTip("复制全部文字并结束截图")
         copy.clicked.connect(lambda: self.actionTriggered.emit("ocr_copy"))
         for button in (copy, open_window):
             button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
             header.addWidget(button)
         self._collapse = QToolButton()
-        self._collapse.setToolTip("收起识别卡片，保留全文（再次点击文字识别展开）")
+        self._collapse.setToolTip("收起文字卡片（再次点击「文字识别」可重新展开）")
         self._collapse.setAccessibleName("收起识别卡片")
         self._collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
         self._collapse.clicked.connect(self._collapse_ocr)
@@ -717,14 +717,14 @@ class FloatPanel(QWidget):
             self._ocr_buttons["ocr_next"].hide()
             return
         count = len(self.ocr_editor.pending_spans())
-        self._ocr_pending.setText(f"低置信度 {count} 处")
+        self._ocr_pending.setText(f"待核对 {count} 处")
         self._ocr_pending.setVisible(count > 0)
         self._ocr_buttons["ocr_next"].setVisible(count > 0)
         self._ocr_layout.setCurrentIndex(self._ocr_layout.findData(document.layout))
-        self._ocr_hint.setText("点原图文字定位，滑选后 Ctrl+C 仅复制选区" if self._ocr_linked else "")
+        self._ocr_hint.setText("点原图定位，Ctrl+C 仅复制选区" if self._ocr_linked else "")
         edited = document.draft is not None
         self._ocr_hint.setVisible(self._ocr_linked and not edited)
-        self._ocr_edit_hint.setText("已修改，按当前全文复制 · Enter 换行" if edited else "全文仍可修改、复制")
+        self._ocr_edit_hint.setText("已修改 · 复制时将以此内容为准" if edited else "全文仍可修改、复制")
         self._ocr_edit_hint.setVisible(edited or not self._ocr_linked)
 
     @Slot(str)
@@ -768,7 +768,7 @@ class FloatPanel(QWidget):
         # 选字时 Ctrl+C 只复制文字不结束，只有按钮和 Enter 会复制文字并结束。
         label = "复制选中文字" if selected else "复制截图"
         button = self._buttons[CONFIRM_ID]
-        button.setText("复制选字" if selected else label)
+        button.setText("复制文字" if selected else label)
         button.setAccessibleName(label)
         button.setToolTip(f"{label}并结束（{'Enter' if selected else 'Ctrl+C / Enter'}）")
 

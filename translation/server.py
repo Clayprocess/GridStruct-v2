@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from .package import TranslationError
+from .package import TranslationError, _Diagnostic
 
 _LOOPBACK = "127.0.0.1"
 
@@ -114,7 +114,7 @@ class Server:
                 from .windows import check_peer
                 check_peer(conn.sock, self.process.pid)
             if self.process.poll() is not None:
-                raise TranslationError("本机翻译进程已退出。")
+                raise TranslationError("离线翻译服务连接中断，请重试。") from _Diagnostic("本机翻译进程已退出。")
             yield conn
         finally:
             conn.close()
@@ -126,7 +126,7 @@ class Server:
                 return False
             props = json.loads(response.read()) if response.status == 200 else None
             if not isinstance(props, dict) or props.get("model_alias") != self.alias:
-                raise TranslationError("本机翻译进程身份不符。")
+                raise TranslationError("离线翻译服务连接中断，请重试。") from _Diagnostic("本机翻译进程身份不符。")
             return True
 
     def ready(self, request):
@@ -141,7 +141,7 @@ class Server:
                 # 模型加载前有一段尚未 bind 的时间。
                 request.check()
             time.sleep(0.05)
-        raise TranslationError("翻译运行时启动失败，请检查本机兼容性。")
+        raise TranslationError("离线翻译服务启动失败，请重试。若反复出现，请重启程序。") from _Diagnostic("翻译运行时启动失败，请检查本机兼容性。")
 
     def stream(self, prompt, request):
         data = json.dumps({
@@ -151,12 +151,12 @@ class Server:
         }).encode()
         with self._connect(request) as conn:
             if not self._identified(conn):
-                raise TranslationError("本机翻译进程尚未就绪。")
+                raise TranslationError("离线翻译服务启动失败，请重试。若反复出现，请重启程序。") from _Diagnostic("本机翻译进程尚未就绪。")
             request.check()
             conn.request("POST", "/completion", data, self.headers)
             with conn.getresponse() as response:
                 if response.status != 200:
-                    raise TranslationError("本机翻译请求失败。")
+                    raise TranslationError("离线翻译服务连接中断，请重试。") from _Diagnostic("本机翻译请求失败。")
                 for line in _lines(response):
                     request.check()
                     if not line.strip():

@@ -1,4 +1,4 @@
-from .dialogs import BaseDialog, MessageDialog, show_message, ask_confirmation, standard_window, topmost_button
+from .dialogs import BaseDialog, MessageDialog, save_error_hint, show_message, ask_confirmation, standard_window, topmost_button
 from .icons import (
     APP_ICON_SIZES, app_icon, app_icon_pixmap, icon_image, paint_svg, painted_icon, set_taskbar_app_id,
     tinted_icon, workbench_icon,
@@ -17,7 +17,7 @@ from .translation_preview import TranslationPreview, translation_installed, Tran
 __all__ = [
     "TranslationPreview", "translation_installed", "TranslationTask",
     "install_theme_updates", "subscribe_theme", "workbench_icon",
-    "BaseDialog", "MessageDialog", "show_message", "ask_confirmation", "standard_window", "topmost_button",
+    "BaseDialog", "MessageDialog", "save_error_hint", "show_message", "ask_confirmation", "standard_window", "topmost_button",
     "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "icon_image", "set_taskbar_app_id", "tinted_icon", "paint_svg",
     "painted_icon", "floating_window_type", "show_desktop_check", "show_toast", "menu_icon", "round_corners",
     "MultilineDelegate", "FloatingTools", "PreviewZoom", "ZoomBar", "RecognitionModeBar",

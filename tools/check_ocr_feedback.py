@@ -166,7 +166,7 @@ def main():
                 controller._request.started_at = monotonic()
                 service.stage.emit(controller._request, "recognizing")
                 app.processEvents()
-                if "正在本地识别" not in _visible_text(window):
+                if "正在识别文字" not in _visible_text(window):
                     errors.append(f"{mode}/{type(window).__name__}: 无运行状态")
                 controller.cancel()
                 app.processEvents()
@@ -180,12 +180,12 @@ def main():
                 controller.start(pixmap)
                 controller._timer.timeout.emit()
                 app.processEvents()
-                if "超过 60 秒" not in _visible_text(window):
+                if "文字识别响应超时" not in _visible_text(window):
                     errors.append(f"{mode}/{type(window).__name__}: 无超时状态")
                 controller.start(pixmap)
                 service.finished.emit(controller._request, [], "")
                 app.processEvents()
-                if "未检测到文字" not in _visible_text(window):
+                if "未识别到文字" not in _visible_text(window):
                     errors.append(f"{mode}/{type(window).__name__}: 无空结果状态")
                 controller.start(pixmap)
                 results = [OCRResult(QRect(20, 20, 180, 30), "识别反馈验收", 0.99)]

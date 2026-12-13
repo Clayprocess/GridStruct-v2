@@ -97,9 +97,9 @@ def menu_action(window, label, point=QPoint(3, 3)):
         if not isinstance(menu, QMenu):
             errors.append("未显示真实 QMenu")
             return
-        if label == "文本识别" and any(action.text().startswith(("打开识别工作台", "重新识别")) for action in menu.actions()):
+        if label == "文字识别" and any(action.text().startswith(("打开识别工作台", "重新识别")) for action in menu.actions()):
             errors.append("无识别结果时不应显示复核或重新识别")
-        if label in ("结束编辑", "关闭贴图"):
+        if label in ("完成编辑", "关闭贴图"):
             groups = [[]]
             for action in menu.actions():
                 if action.isSeparator():
@@ -107,7 +107,8 @@ def menu_action(window, label, point=QPoint(3, 3)):
                 else:
                     groups[-1].append(action.text())
             if (len(groups) != 4 or "保存为文件" not in groups[0] or "锁定" not in groups[2]
-                    or groups[-1] != ["关闭贴图"] or "右键托盘 → 恢复所有贴图鼠标操作" not in "".join(groups[2])):
+                    or groups[-1] != ["关闭贴图"] or "鼠标穿透" not in groups[2]
+                    or "不透明度" not in groups[2]):
                 errors.append(f"贴图菜单分组或恢复入口错误：{groups}")
             if window.kind == "image" and window._document and "打开识别工作台" not in groups[1]:
                 errors.append("有识别结果的图片贴图缺少工作台入口")
@@ -409,7 +410,7 @@ def main():
                 key(text, Qt.Key_Escape)
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
                 text._edit_text()
-                menu_action(text, "结束编辑")
+                menu_action(text, "完成编辑")
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
                 text._allow_close = True
                 text.close()
@@ -546,7 +547,7 @@ def main():
                             menu_action(window, "重新识别")
                     else:
                         with patch("pin.window._ConfirmDialog.exec") as dialog:
-                            menu_action(window, "文本识别")
+                            menu_action(window, "文字识别")
                             dialog.assert_not_called()
                     assert window._document is None and window._text_layer is None
                     assert window._rotation == 0 and window.pin_id != old_id
@@ -616,8 +617,8 @@ def main():
                 assert window._text_layer is None
                 failed.release.set()
                 wait_for(app, lambda: window._ocr_controller.state == "failed", "失败状态未交付")
-                assert "合成识别失败" in window._hud.text()
-                menu_action(window, "文本识别")
+                assert "识别失败" in window._hud.text() and "合成识别失败" not in window._hud.text()
+                menu_action(window, "文字识别")
                 assert window._hud.text()
                 retry.release.set()
                 wait_for(app, lambda: window._document is not None, "右键重试未完成")

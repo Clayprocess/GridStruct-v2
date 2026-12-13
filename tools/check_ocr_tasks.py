@@ -108,7 +108,7 @@ def main():
         wait_for(lambda: first.state == "recognizing", "加载后未进入识别")
         first.cancel()
         first.start(pixmap)
-        assert first.state == "queued" and "仍在结束" in messages[-1]
+        assert first.state == "queued" and "等待上一次识别结束" in messages[-1]
         cold.infer.set()
         wait_for(lambda: engine.calls == 2 and first.state == "recognizing", "取消后的重试未启动")
         assert first.document is None

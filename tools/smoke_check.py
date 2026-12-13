@@ -705,10 +705,12 @@ def pin_missing_fields():
             for old in directory.glob("session-backup-*.json"):
                 old.unlink()
             session.write_text(original)
-            with patch("pin.ask_confirmation", return_value=choice) as ask:
+            with patch("pin.ask_confirmation", return_value=choice) as ask, patch("pin.logging.warning") as log:
                 assert not pin.restore_pins()
             message = ask.call_args.args[2]
-            assert "图片缺失" in message and "opacity" in message, message
+            assert "贴图记录有 2 处未能恢复" in message and "保留备份并继续" in message, message
+            assert "opacity" not in message and no_image["id"] not in message
+            assert "图片缺失" in log.call_args.args[1] and "opacity" in log.call_args.args[1]
             assert [w.pin_id for w in pin._open_pins] == [good["id"]]
             backups = list(directory.glob("session-backup-*.json"))
             assert len(backups) == 1 and backups[0].read_text() == original
@@ -1371,7 +1373,7 @@ def render_windows():
                    "settings": SettingsDialog(),
                    "ocr": OCRResultDialog([OCRResult(QRect(0, 0, 40, 20), "合成识别结果 Sample 123", 0.99)]),
                    "pin": PinWindow(sample(400, 200, 2)), "longshot": LongShotBar(),
-                   "message": MessageDialog(None, "达到长截图上限", "已达到 29000 像素的拼接上限，可使用当前结果。",
+                   "message": MessageDialog(None, "达到长截图上限", "已达到长截图上限（29000 px），请点击「完成截图」。",
                                             checkbox_text="下次不再提示")}
         for name, window in windows.items():
             window.show()

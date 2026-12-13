@@ -49,10 +49,10 @@ class SelectionController(QObject):
                 self.monitor = monitor
             else:
                 monitor.deleteLater()
-                return "Windows 无法注册划词监听，自动圆标已关闭。请稍后重试。"
+                return "未能开启划词翻译图标，请稍后重试。"
         elif self.monitor and not auto:
             if not self.monitor.stop():
-                return "Windows 无法注销划词监听，自动圆标仍开启。请重启托盘程序。"
+                return "未能关闭划词翻译图标，请重启程序后再试。"
             self.monitor = None
         self.clipboard = fallback
 
@@ -166,11 +166,11 @@ class SelectionController(QObject):
         try:
             while recovery.emptied or not self.cancel_copy.is_set():
                 if recovery.changed:
-                    show_message(None, "未恢复剪贴板", "检测到新的复制内容，已停止回写。")
+                    show_message(None, "剪贴板已有新内容", "为避免覆盖剪贴板中的新内容，已停止自动还原。")
                     return
                 if not ask_confirmation(
-                        None, "未能恢复剪贴板", "剪贴板可能被占用或部分格式写入失败。仅在内容未变化时重试。"
-                        "放弃后将释放原内容的临时备份。", confirm_text="重试恢复", cancel_text="放弃备份"):
+                        None, "剪贴板未能还原", "剪贴板可能被占用。请在剪贴板内容未变化时重试还原。"
+                        "放弃后将无法恢复之前的内容。", confirm_text="重试还原", cancel_text="放弃备份"):
                     return
                 if recovery.retry(self.cancel_copy.is_set):
                     return

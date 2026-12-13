@@ -13,7 +13,7 @@ def detect_direction(text):
         return "zh", "en"
     if re.search("[A-Za-z]", text):
         return "en", "zh"
-    raise TranslationError("无法判断中英方向，请手动选择。")
+    raise TranslationError("无法自动识别语言，请在上方手动选择翻译方向。")
 
 
 _IDENTIFIER = re.compile(r"编号|编码|账号|序号|单号|合同号|代码|\bno(?=[.:#])|\b(?:id|ref|sku|iban|bic)\b", re.I)
@@ -104,7 +104,7 @@ def _fields(text):
 
 def integrity_warning(source, result):
     if _fields(source) != _fields(result):
-        return "数字、符号、日期或编号可能有变化，可对照原文"
+        return "译文中的数字、金额符号、日期或编号可能与原文不同，建议核对。"
     return ""
 
 

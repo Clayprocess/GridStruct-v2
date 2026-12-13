@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
+import logging
 from threading import Event
 from time import monotonic
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
@@ -67,7 +68,10 @@ class _Worker(QObject):
             results = OCREngine().recognize_image(
                 request.image, on_stage=lambda stage: self._stage(request, stage))
         except Exception as exc:
-            self.finished.emit(request, [], str(exc))
+            logging.exception("文字识别失败")
+            message = ("缺少文字识别组件，请重新解压完整安装包后重试。" if isinstance(exc, FileNotFoundError)
+                       else "请重试。若反复出现，请重启程序。")
+            self.finished.emit(request, [], message)
         else:
             self.finished.emit(request, results, "")
 
@@ -119,8 +123,8 @@ def _get_service():
 
 # 冷加载、推理、排队各给 60 秒：办公电脑首次加载模型常被杀毒扫描拖慢，分开计时不误判。
 _STAGE_BUDGET_MS = 60000
-_STAGE_TEXT = {OCRState.QUEUED: "排队中：等待本地 OCR 服务", OCRState.LOADING: "首次加载本地模型",
-               OCRState.RECOGNIZING: "正在本地识别文字"}
+_STAGE_TEXT = {OCRState.QUEUED: "正在排队等待识别", OCRState.LOADING: "正在准备文字识别引擎（首次使用稍慢）",
+               OCRState.RECOGNIZING: "正在识别文字"}
 
 
 def _write_diagnostic(reason, request):
@@ -230,7 +234,7 @@ class OCRController(QObject):
         stage = self._request.stage
         text = _STAGE_TEXT[stage]
         if stage is OCRState.QUEUED and self._behind_cancelled:
-            text = "排队中：前一次已取消的推理仍在结束"
+            text = "正在排队，等待上一次识别结束"
         seconds = int(monotonic() - self._stage_started)
         self.statusChanged.emit(f"{text}…" + (f" 已等待 {seconds} 秒" if seconds >= 3 else ""), False)
 
@@ -246,8 +250,8 @@ class OCRController(QObject):
         started = bool(self._request.started_at)
         self._request.cancelled.set()
         self._end_wait()
-        message = ("已取消识别，可重新识别；运行中的推理将在后台结束"
-                   if started else "已取消排队，可重新识别")
+        message = ("已取消识别，可随时重新识别"
+                   if started else "已取消排队，可随时重新识别")
         self._set_state(OCRState.CANCELLED, message)
         self.cancelled.emit()
 
@@ -267,8 +271,8 @@ class OCRController(QObject):
         else:
             reason = "识别超过 60 秒"
         path = _write_diagnostic(reason, request)
-        note = f"，诊断信息已存到 user-data/logs/{path.name}" if path is not None else ""
-        message = f"{reason}，本次已停止等待。可点“重试”{note}；多次超时请重启程序。"
+        note = "诊断日志已保存至 logs 文件夹。" if path is not None else ""
+        message = f"文字识别响应超时，请重试。若反复出现，请重启程序。{note}"
         self._set_state(OCRState.TIMEOUT, message)
         self.failed.emit(message)
 
@@ -291,7 +295,7 @@ class OCRController(QObject):
         if self._document is None:
             return
         if not self._document:
-            self._set_state(OCRState.EMPTY, "未检测到文字，可调整选区后重新识别")
+            self._set_state(OCRState.EMPTY, "未识别到文字，可调整区域后重试")
             return
         from settings import get_settings
         message = f"已识别 {len(self._document)} 处文字"
@@ -336,7 +340,7 @@ class OCRController(QObject):
         """同图转移结果，无需重新识别。"""
         if not document.matches(pixmap):
             self.cancel()
-            self._set_state(OCRState.IDLE, "图像不匹配，未复用旧 OCR；已改的文字仍保留，请重新识别")
+            self._set_state(OCRState.IDLE, "图片内容已变化，请重新识别文字（已修改的内容暂予保留）。")
             return False
         self.cancel()
         self._document = document
@@ -346,7 +350,7 @@ class OCRController(QObject):
         if document:
             self._set_state(OCRState.COMPLETED, f"已识别 {len(document)} 处文字", True)
         else:
-            self._set_state(OCRState.EMPTY, "未检测到文字，可调整选区后重新识别")
+            self._set_state(OCRState.EMPTY, "未识别到文字，可调整区域后重试")
         return True
 
     def invalidate(self, message="图像已改变，请重新识别文字"):
