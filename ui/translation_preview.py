@@ -428,12 +428,12 @@ class TranslationPreview(QFrame):
         self._header.setSpacing(px(8))
         self._header.setContentsMargins(px(34), 0, 0, 0)
         self._actions.setSpacing(px(8))
-        self.direction.setFixedSize(px(110), px(32))
-        self.collapse.setFixedSize(px(32), px(32))
+        self.direction.setFixedSize(px(110), px(T.WORKBENCH_PILL_HEIGHT))
+        self.collapse.setFixedSize(px(T.WORKBENCH_PILL_HEIGHT), px(T.WORKBENCH_PILL_HEIGHT))
         self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
         self.copy.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
         for button in (self.copy, self.settings, self.retry, self.cancel):
-            button.setFixedSize(px(108 if button is self.copy else 90), px(32))
+            button.setFixedSize(px(108 if button is self.copy else 90), px(T.WORKBENCH_PILL_HEIGHT))
         for widget in (self.title, self.status, self.error, self.copy, self.settings, self.retry, self.cancel):
             font = widget.font()
             size = T.FONT_SM if widget in (self.status, self.error) else T.FONT_MD

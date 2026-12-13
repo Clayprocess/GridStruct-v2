@@ -119,6 +119,8 @@ def check_pills(dialog):
     assert left.y() == right.y() == 3 and left.size() == right.size() and left.height() == 26
     assert bar._buttons[dialog.mode].isChecked()
     assert dialog._sidebar.size().toTuple() == (32, 32)
+    for button in (dialog._previous_page, dialog._next_page):
+        assert button.size().toTuple() == (32, 32) and center_y(button) == center_y(track)
     if dialog.mode == "table":
         translate, export, copy = dialog._translate, dialog._export, dialog._copy_button
     else:
@@ -740,6 +742,37 @@ def check_reference_order(app, settings, mode):
         settings.clear()
 
 
+def check_copy_mark(app, mode):
+    dialog = ready_dialog(app, 2)
+    dialog.set_mode("text")
+    flush(app)
+    pane = dialog.text_pane
+    pane._text.setPlainText("A B 12 34")
+    button = pane._no_spaces
+    try:
+        for scale in (1., .45, .68, 1.5, 2.):
+            dialog.space.set_scale(scale, QPoint())
+            dialog.space.show_card("result")
+            flush(app)
+            for checked, expected in ((True, "AB1234"), (False, "A B 12 34")):
+                check_hit(dialog.space, button)
+                QTest.mouseClick(button, Qt.LeftButton)
+                assert button.isChecked() == checked
+                with patch("ocr.dialog.show_toast"):
+                    QTest.keyClick(pane._text, Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+                assert app.clipboard().text() == expected
+                image = button.grab().toImage()
+                assert image.save(str(OUTPUT / f"{mode}-spaces-{scale}-{checked}.png"))
+                # 只看右侧勾选区内的笔画，不能让整块选中底色蒙混过关。
+                unit = image.height() / 32
+                values = [image.pixelColor(image.width() - x, y).lightness()
+                          for x in range(round(4 * unit), round(16 * unit))
+                          for y in range(round(10 * unit), round(22 * unit))]
+                assert (max(values) - min(values) > 40) == checked, (mode, scale, checked, min(values), max(values))
+    finally:
+        close(app, dialog)
+
+
 def check_camera(app):
     dialog = ready_dialog(app)
     dialog.resize(920, 720)
@@ -1076,5 +1109,6 @@ if __name__ == "__main__":
                 render(app, mode, settings)
                 settings.clear()
                 check_dropdowns(app, mode)
+                check_copy_mark(app, mode)
     app.aboutToQuit.emit()
     print("PASS: spatial cards")

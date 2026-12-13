@@ -414,6 +414,45 @@ def check_second_table():
     app.processEvents()
 
 
+def check_small_tabs(dialog, output, mode):
+    space, picker, tabs = dialog.space, dialog._table_picker, dialog._tabs
+    space.set_scale(.45, QPoint())
+    space.show_card("result")
+    app.processEvents()
+    for index, arrow in ((16, picker._forward), (0, picker._back)):
+        for _ in range(17):
+            if not arrow.isEnabled():
+                break
+            point = arrow.mapTo(dialog, arrow.rect().center())
+            assert dialog.childAt(point) is arrow
+            QTest.mouseClick(dialog.windowHandle(), Qt.LeftButton, pos=point)
+            app.processEvents()
+        assert not arrow.isEnabled()
+        rect = tabs.tabRect(index)
+        point = tabs.mapTo(dialog, rect.center())
+        assert dialog.childAt(point) is tabs
+        QTest.mouseClick(dialog.windowHandle(), Qt.LeftButton, pos=point)
+        app.processEvents()
+        assert dialog._state.current == index
+        viewport = picker._scroll.viewport()
+        assert viewport.rect().contains(rect.translated(tabs.pos()))
+        assert rect.width() >= tabs.fontMetrics().horizontalAdvance(tabs.tabText(index)) + tabs.iconSize().width() + 12
+        assert rect.height() >= tabs.fontMetrics().height()
+        assert picker.grab().save(str(output / f"{mode}-45-picker-{index + 1}.png"))
+    # 同样的选中态，末位必须有完整的字形差异。
+    images = []
+    for index in (10, 16):
+        tabs.setCurrentIndex(index)
+        app.processEvents()
+        images.append(tabs.grab(tabs.tabRect(index)).toImage())
+    first, last = images
+    changed = sum(first.pixel(x, y) != last.pixel(x, y) for x in range(first.width() // 2, first.width())
+                  for y in range(first.height()))
+    assert changed >= 10, changed
+    space.reset()
+    app.processEvents()
+
+
 def check_table_picker(mode):
     apply_theme(app, mode)
     image = QImage(600, 3000, QImage.Format_RGB32)
@@ -468,6 +507,7 @@ def check_table_picker(mode):
     output = ROOT / '.scratch' / 'workbench-preview'
     output.mkdir(parents=True, exist_ok=True)
     dialog.grab().save(str(output / f'{mode}-many-tables-narrow.png'))
+    check_small_tabs(dialog, output, mode)
     dialog.resize(1800, 900)
     app.processEvents()
     assert not picker.geometry().intersects(dialog._translate.geometry())

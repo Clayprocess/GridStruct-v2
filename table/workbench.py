@@ -1,6 +1,6 @@
 """表格校对的表格切换和金额预览；不持有校对文档。"""
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QPushButton, QScrollArea, QStyle, QStyleOptionButton, QStyleOptionToolButton,
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import MultilineDelegate, round_corners, subscribe_theme, workbench_icon
+from ui import MultilineDelegate, paint_svg, round_corners, subscribe_theme, workbench_icon
 from .reference import draw_link_frame, link_color
 
 AMOUNT_ROLE = Qt.UserRole + 17
@@ -89,7 +89,8 @@ class WorkbenchDropdown(QStyledItemDelegate):
                 rect = QRect(0, 0, width, T.WORKBENCH_PILL_HEIGHT)
                 painter.setPen(QPen(QColor(g["workbenchFocus" if widget.hasFocus() else "comboBorder"]), 1))
                 painter.setBrush(QColor(g["selected" if widget.underMouse() or self.popup.isVisible() else "pill"]))
-                painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), 16, 16)
+                radius = T.WORKBENCH_PILL_HEIGHT // 2
+                painter.drawRoundedRect(rect.adjusted(0, 0, -1, -1), radius, radius)
                 painter.setPen(QColor(g["text" if widget.isEnabled() else "note"]))
                 font = widget.font()
                 font.setPixelSize(T.FONT_MD)
@@ -122,8 +123,9 @@ def draw_popup(painter, rect, colors):
 class ScaledTool(QObject):
     """Qt 的 QSS 会在绘制按钮时重新套用原字号，按原坐标绘制图文再整体变换。"""
 
-    def __init__(self, widget):
+    def __init__(self, widget, *, check=False):
         super().__init__(widget)
+        self.check = check
         widget.installEventFilter(self)
 
     def eventFilter(self, button, event):
@@ -138,7 +140,8 @@ class ScaledTool(QObject):
                 painter.setRenderHint(QPainter.Antialiasing)
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(T.GEMINI[button.window()._mode]["pill"]))
-                painter.drawRoundedRect(QRect(QPoint(), button.size() / scale), 16, 16)
+                radius = T.WORKBENCH_PILL_HEIGHT // 2
+                painter.drawRoundedRect(QRect(QPoint(), button.size() / scale), radius, radius)
                 return True
             push = isinstance(button, QPushButton)
             option = QStyleOptionButton() if push else QStyleOptionToolButton()
@@ -148,7 +151,15 @@ class ScaledTool(QObject):
             if push:
                 button.style().drawControl(QStyle.CE_PushButton, option, painter, button)
             else:
+                width = option.rect.width()
+                if self.check and button.toolButtonStyle() == Qt.ToolButtonIconOnly:
+                    option.rect.setWidth(width - T.ICON_SIZE)
                 button.style().drawComplexControl(QStyle.CC_ToolButton, option, painter, button)
+                if self.check and button.isChecked():
+                    color = T.THEMES[button.window()._mode]["table_selected_foreground"]
+                    mark = QRectF(width - T.ICON_SIZE, (option.rect.height() - T.CARET_SIZE) / 2,
+                                  T.CARET_SIZE, T.CARET_SIZE)
+                    paint_svg(painter, "check", color, mark)
         return True
 
 
@@ -272,20 +283,22 @@ class TablePicker(QFrame):
         self.show()
         available = self.available
         scale = self.window().space.scale
-        self._tabs.scale = scale
-        self._tabs.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
+        # 表号仍由原生标签按常规字号绘制，缩小时保留双位数字的空间，超宽靠滚动。
+        self._tabs.scale = max(.75, scale)
+        self._tabs.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * self._tabs.scale)
         for button in (self._back, self._forward):
             button.setFixedSize(QSize(24, 28) * scale)
             button.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
-        self._scroll.setFixedHeight(round(28 * scale))
-        tab_width = self._tabs.tabSizeHint(0).width()
+        tab_size = self._tabs.tabSizeHint(0)
+        self._scroll.setFixedHeight(tab_size.height())
+        tab_width = tab_size.width()
         content_width = tab_width * self._tabs.count()
-        self._tabs.setFixedSize(content_width, round(28 * scale))
+        self._tabs.setFixedSize(content_width, tab_size.height())
         overflow = content_width + 6 > available
         self._back.setVisible(overflow)
         self._forward.setVisible(overflow)
         width = min(available, content_width + 6 + (round(52 * scale) if overflow else 0))
-        self.resize(max(1, width), round(34 * scale))
+        self.resize(max(1, width), tab_size.height() + 2 * self._row.contentsMargins().top())
         self._row.activate()
         signature = (self._tabs.count(), available, tab_width)
         if reveal or signature != self._layout_signature:

@@ -3,7 +3,7 @@
 from math import ceil
 
 from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QRegion, QTransform
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QRegion, QTransform
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QPlainTextEdit, QPushButton, QTabBar, QTableWidget, QTextEdit, QToolButton, QWidget,
@@ -508,10 +508,10 @@ class SpatialCanvas(QWidget):
         track.setFixedSize(track.layout().sizeHint().width(), self.px(T.WORKBENCH_PILL_HEIGHT))
         bar.setFixedHeight(self.px(48))
         if len(d.pages) > 1:
+            size = self.px(T.WORKBENCH_PILL_HEIGHT)
             for b in (d._previous_page, d._next_page):
-                b.setFixedSize(self.px(28), self.px(28))
-                b.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * self.scale)
-            d._page_input.setFixedSize(self.px(10 + 8 * len(str(len(d.pages)))), self.px(28))
+                b.setFixedSize(size, size)
+            d._page_input.setFixedSize(self.px(10 + 8 * len(str(len(d.pages)))), size)
         name_font = d._source_name.font()
         name_font.setPixelSize(self.px(T.GEMINI_METRICS["bodySize"]))
         d._source_name.setFont(name_font)
@@ -534,9 +534,8 @@ class SpatialCanvas(QWidget):
                     widget.setFont(font)
                 if isinstance(widget, QToolButton):
                     widget.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * self.scale)
-                    widget.setFixedHeight(self.px(32))
-                if isinstance(widget, QComboBox):
-                    widget.setFixedHeight(self.px(32))
+                if isinstance(widget, (QToolButton, QComboBox)):
+                    widget.setFixedHeight(self.px(T.WORKBENCH_PILL_HEIGHT))
 
     def arrange(self):
         d = self.host
@@ -602,6 +601,12 @@ class SpatialCanvas(QWidget):
                 text_height = pane._text.document().size().height()
                 for b in (pane._next, pane._no_spaces):
                     b.setToolButtonStyle(Qt.ToolButtonIconOnly if widths["result"] < 480 else Qt.ToolButtonTextBesideIcon)
+                # 原生 sizeHint 里勾选区是固定像素，高倍率要给文字和勾分别留出位置。
+                button = pane._no_spaces
+                font = button.font()
+                font.setPixelSize(T.FONT_MD)
+                label = QFontMetrics(font).horizontalAdvance(button.text()) if widths["result"] >= 480 else 0
+                button.setFixedWidth(self.px(T.WORKBENCH_PILL_HEIGHT + label + T.ICON_SIZE + T.SPACE_1))
             height = max(round(90 * self.scale), ceil(text_height) + 6)
         minimum = self.px(max(T.WORKBENCH_CARD_MIN_HEIGHT, min(540, round(self.height() * .58))))
         height = max(minimum, height + self.px(header["result"]) + self.foot["result"] + pad)
