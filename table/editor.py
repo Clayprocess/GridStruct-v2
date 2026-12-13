@@ -6,6 +6,8 @@
 页内偏移和显示缩放只在绘制和鼠标换算时出现一次。
 """
 
+from bisect import bisect_left, bisect_right
+
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QWidget
@@ -140,7 +142,7 @@ class GridCanvas(QWidget):
 
     # ---- 绘制 ----
 
-    def paintEvent(self, _event):
+    def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -162,8 +164,11 @@ class GridCanvas(QWidget):
         pen = QPen(_color("line"), 1)
         pen.setCosmetic(True)
         painter.setPen(pen)
-        for orientation in ("h", "v"):
-            for index in range(1, len(self.grid.lines(orientation)) - 1):
+        # 长表只遍历脏区内的网格线，给抗锯齿边缘保留两个像素。
+        visible = painter.transform().inverted()[0].mapRect(QRectF(event.rect().adjusted(-2, -2, 2, 2)))
+        for orientation, lo, hi in (("h", visible.top(), visible.bottom()), ("v", visible.left(), visible.right())):
+            lines = self.grid.lines(orientation)
+            for index in range(max(1, bisect_left(lines, lo)), min(len(lines) - 1, bisect_right(lines, hi))):
                 self._draw_line(painter, orientation, index)
         pen = QPen(_color("frame"), 1.5)
         pen.setCosmetic(True)

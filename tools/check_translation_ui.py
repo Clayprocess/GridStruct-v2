@@ -179,7 +179,8 @@ def check_text():
     stopped = streaming(panel)
     themes(dialog, "workbench-text")
     assert panel.x() >= dialog.space.cards["result"].right()
-    assert client.calls[-1][:3] == ("hello", "en", "zh")
+    assert panel.texts == (editor.toPlainText(),)
+    assert client.calls[-1][:3] == (editor.toPlainText().splitlines()[0], "en", "zh")
     panel.direction.setCurrentIndex(2)
     assert stopped.is_set()
     wait(app, lambda: client.calls[-1][1:3] == ("zh", "en"), "未按手选方向重启")
@@ -210,6 +211,8 @@ def check_burst():
     dialog = ready_dialog(app)
     dialog.set_mode("text")
     pane = dialog.text_pane
+    pane._text.selectAll()
+    pane._text.insertPlainText("Single paragraph")
     client.chunks = ("首",) + ("段",) * 100 + ("末",)
     full = "".join(client.chunks)
     for action in ("停顿", "取消", "断流", "完成"):
@@ -267,7 +270,7 @@ def check_burst():
         client.advance.set()
         wait(app, lambda: panel.output.entries[1].text() == "译文", "第二格丢失尾段")
         panel.cancel.click()
-        copied(panel, "第一格\t译文\r\n")
+        copied(panel, "第一格\t译文\r\n\t\r\n")
     close(app, dialog)
     print("PASS 突发增量合并，停顿、取消、断流和完成不丢末段，重试与换格隔离")
 
@@ -276,6 +279,8 @@ def check_stream_selection():
     dialog = ready_dialog(app)
     dialog.set_mode("text")
     pane = dialog.text_pane
+    pane._text.selectAll()
+    pane._text.insertPlainText("Single paragraph")
     client.chunks = ("  𠀀A\r\nB\u00a0C", "\r\nD  ")
     client.result = "".join(client.chunks).strip()
     for anchor, position in ((2, 9), (9, 2)):
@@ -878,16 +883,18 @@ def check_table_snapshot():
     for column in range(2):
         table.item(0, column).setText("Item name")
     table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 1), True)
+    table.item(1, 0).setText("123")
+    table.item(1, 1).setText("456")
     client.result = '数量 "10"\t件'
     panel = preview(dialog, dialog._translate)
     client.advance.set()
     wait(app, lambda: panel.task is None, "两格差异未汇总")
     assert "2 格可对照原文" in panel.status.text()
-    copied(panel, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n')
+    copied(panel, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
     panel.output.clearSelection()
-    copy_selection(panel.output, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n')
+    copy_selection(panel.output, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
     panel.output.selectAll()
-    copy_selection(panel.output, '"数量 ""10""\t件"\r\n"数量 ""10""\t件"\r\n')
+    copy_selection(panel.output, '"数量 ""10""\t件"\r\n"数量 ""10""\t件"\r\n123\r\n456\r\n')
     panel.collapse.click()
     assert not panel.isVisible()
     client.result = "译文"
@@ -1019,7 +1026,8 @@ def check_table(base):
         table.clearSelection()
         table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 0), True)
         panel = preview(dialog, dialog._translate)
-        assert panel.texts == ("Item name",), (reason, panel.texts)
+        assert panel.texts == tuple(cell.text for row in review.document.cells for cell in row), (reason, panel.texts)
+        assert len(panel.texts) == 4
         stop = panel.task.cancel
         wait(app, lambda: panel.output.entries[0].text() == "译", reason + "前未收到选区首字")
         assert client.calls[-1][-1] is stop

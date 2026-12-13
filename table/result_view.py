@@ -290,8 +290,13 @@ class ResultTable(QTableWidget):
         def step(x, extent):
             return max(-24, min(0, x - 24)) + min(24, max(0, x - extent + 24))
 
-        dx = 0 if kind == "row" else step(point.x(), view.width())
-        dy = 0 if kind == "column" else step(point.y(), view.height())
+        # 卡片全高展开，拖选到画布的可见边缘即应滚动。
+        visible = view.visibleRegion().boundingRect()
+        dx = 0 if kind == "row" else step(point.x() - visible.x(), visible.width())
+        dy = 0 if kind == "column" else step(point.y() - visible.y(), visible.height())
+        # 最后一行或列已露出时停止，避免把整个选区拖出画布。
+        dx = max(-visible.left(), min(dx, view.width() - 1 - visible.right()))
+        dy = max(-visible.top(), min(dy, view.height() - 1 - visible.bottom()))
         if not dx and not dy:
             return
         self.scrollRequested.emit(QPoint(-dx, -dy))
