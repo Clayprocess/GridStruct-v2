@@ -307,12 +307,13 @@ class TableDialog(BaseDialog):
                                ("Ctrl+Enter", self._confirm)):
             # 窗口快捷键不随卡片裁剪失效。原图工具条上的主动点击仍能撤销画线。
             QShortcut(sequence, self._table_pane, lambda action=slot: self._review_shortcut(action))
-        QShortcut("Ctrl+S", self._table_pane, self._export.click)
+        QShortcut("Ctrl+S", self._table_pane, lambda: self._review_shortcut(self._export.click, output=True))
         QShortcut("Ctrl+Shift+T", self._table_pane, self._translate.click)
-        QShortcut("Ctrl+Shift+C", self._table_pane, self._copy)
+        QShortcut("Ctrl+Shift+C", self._table_pane, lambda: self._review_shortcut(self._copy, output=True))
         self._cancel_amount_shortcut = QShortcut(QKeySequence("Escape"), self._table_pane, self._cancel_amounts)
         self._cancel_amount_shortcut.setEnabled(False)
-        self._next_shortcut = QShortcut(QKeySequence("F8"), self._table_pane, self._next_pending)
+        self._next_shortcut = QShortcut(QKeySequence("F8"), self._table_pane,
+                                        lambda: self._review_shortcut(self._next_pending))
         # 翻页会换画布，工具快捷键挂在外层滚动区，焦点在任何一页的画布上都生效。
         for tool, _label, _icon, key in TOOLS:
             QShortcut(QKeySequence(key), self._area, lambda value=tool: self._tool_buttons[value].click(),
@@ -1207,8 +1208,14 @@ class TableDialog(BaseDialog):
         self._review.set_grid(self._canvas.grid)
         self._refresh()
 
-    def _review_shortcut(self, action):
+    def _review_shortcut(self, action, *, output=False):
         review, table = self._review, self._table
+        editor = self.focusWidget()
+        editing = isinstance(editor, QPlainTextEdit) and table.isAncestorOf(editor)
+        # 没有草稿时复制、导出只读，允许从任意卡片操作。
+        if output and not editing:
+            action()
+            return
         panel = self.space.panel
         if review is None or not self.space.result_interactive or (panel and panel.isAncestorOf(self.focusWidget())):
             return
@@ -1216,7 +1223,7 @@ class TableDialog(BaseDialog):
         if self._amount_preview:
             action()
             return
-        if action == self._confirm:
+        if output or action in (self._confirm, self._next_pending):
             target = QRegion(table.visualItemRect(table.currentItem()))
         else:
             history = review._undo if action == self._undo else review._redo
@@ -1232,14 +1239,16 @@ class TableDialog(BaseDialog):
                         if value != previous.cell(row, column):
                             target |= table.visualItemRect(table.item(row, column))
         visible = table.viewport().visibleRegion()
-        editor = self.focusWidget()
-        if isinstance(editor, QPlainTextEdit) and table.isAncestorOf(editor):
+        if editing:
             # 原生不透明编辑器会把自身占用的区域从父视口扣除。
             visible |= editor.visibleRegion().translated(editor.pos())
             viewport = editor.viewport()
             visible |= viewport.visibleRegion().translated(editor.pos() + viewport.pos())
         if not target.isEmpty() and (target - visible).isEmpty():
             action()
+        elif output:
+            self.space.reveal_cursor()
+            show_toast("请先核对正在编辑的单元格，再复制或导出")
 
     def _undo(self):
         if self._amount_preview:

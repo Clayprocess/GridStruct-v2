@@ -593,7 +593,7 @@ def check_offscreen_edits(app):
     def blocked(*codes):
         before = state()
         for code in codes:
-            key(code)
+            key(code, Qt.NoModifier if code == Qt.Key_F8 else Qt.ControlModifier)
             assert state() == before, (code, state()[0], state()[2], len(review._undo), len(review._redo))
         key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
         assert state() == before
@@ -610,7 +610,17 @@ def check_offscreen_edits(app):
         assert not space.rect().intersects(cell(0))
         blocked(Qt.Key_Return, Qt.Key_Enter, Qt.Key_F8)
         assert editor.hasFocus() and editor.toPlainText() == "Correct 8675"
-        space.pan(QPoint(800, 0))
+        # 复制与导出也会提交草稿。首次仅带回正在编辑的格，避免静默确认。
+        before = state()
+        with patch("table.dialog.QFileDialog.getSaveFileName", return_value=("", "")) as save, patch(
+                "table.dialog.show_toast"):
+            for code, mod in ((Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier), (Qt.Key_S, Qt.ControlModifier)):
+                space.pan(QPoint(-800, 0))
+                assert not space.rect().intersects(cell(0))
+                key(code, mod)
+                assert state() == before and editor.hasFocus()
+                assert space.rect().contains(cell(0))
+                save.assert_not_called()
         # 原生不透明编辑框会从父视口的可见区域扣掉正在修改的格子。
         editor.setAttribute(Qt.WA_OpaquePaintEvent)
         key(Qt.Key_Return)
