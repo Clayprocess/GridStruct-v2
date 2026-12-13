@@ -338,6 +338,45 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNone(self.service._server)
         tr.uninstall_package(self.data)
 
+    def test_release_while_closing_idle_server(self):
+        self.assertEqual(self.translate(), "译文")
+        closing, resume = Event(), Event()
+
+        def pause():
+            closing.set()
+            self.assertTrue(resume.wait(5))
+
+        self.service._resources.callback(pause)
+        with ThreadPoolExecutor(3) as pool:
+            released = pool.submit(self.service.release)
+            try:
+                self.assertTrue(closing.wait(2))
+                foreground = pool.submit(self.translate)
+                warmup = pool.submit(self.service.warmup)
+                with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                    foreground.result(timeout=2)
+                warmup.result(timeout=2)
+            finally:
+                resume.set()
+            released.result(timeout=3)
+        self.assertEqual(self.verify.call_count, 1)
+        self.assertIsNone(self.service._server)
+        tr.uninstall_package(self.data)
+
+    def test_release_between_admission_and_state_lock(self):
+        from translation.service import _Request
+
+        def cross_release(*args):
+            self.service.release()
+            return _Request(*args)
+
+        with patch("translation.service._Request", cross_release):
+            with self.assertRaisesRegex(tr.TranslationError, "忙"):
+                self.translate()
+            self.service.warmup()
+        self.verify.assert_not_called()
+        self.assertEqual(self.translate(), "译文")
+
     def test_chunked(self):
         self.assertEqual(self.translate("chunked"), "译文")
 

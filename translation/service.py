@@ -3,7 +3,7 @@
 from contextlib import ExitStack
 from http.client import HTTPException
 import re
-from threading import Condition, Event, Thread, current_thread
+from threading import Condition, Event, Lock, Thread, current_thread
 from time import monotonic
 
 from . import package
@@ -60,7 +60,9 @@ class TranslationService:
         self.first_timeout = first_timeout
         self.stall_timeout = stall_timeout
         self._state = Condition()
+        self._admission = Lock()
         self._releasing = 0
+        self._generation = 0
         self._active = None
         self._foreground = None
         self._server = None
@@ -87,10 +89,12 @@ class TranslationService:
                 self._state.wait(min(left, 0.25))
 
     def release(self):
-        with self._state:
-            # wait_for 会暂时让出锁。所有并发释放完成前，不能重新取得安装包租约。
+        # 清理子进程时会长时间占用状态锁，入场检查不能在这把锁外排队等到释放结束。
+        with self._admission:
             self._releasing += 1
-            try:
+            self._generation += 1
+        try:
+            with self._state:
                 if self._foreground:
                     self._foreground.release.set()
                 if self._active:
@@ -100,9 +104,10 @@ class TranslationService:
                     self._state.notify_all()
                     self._state.wait_for(lambda: self._active is None and self._foreground is None)
                 self._drop()
-            finally:
-                self._releasing -= 1
                 self._state.notify_all()
+        finally:
+            with self._admission:
+                self._releasing -= 1
 
     shutdown = release
 
@@ -127,10 +132,20 @@ class TranslationService:
         self._run(cancel)
 
     def _run(self, cancel, translation=None, on_delta=None, on_stage=None):
+        with self._admission:
+            generation = self._generation
+            releasing = self._releasing
         request = _Request(cancel, self.timeout)
-        with self._state:
+        if releasing:
             if translation:
-                if self._releasing or self._foreground:
+                raise TranslationError("翻译服务正忙，请稍后重试。")
+            return
+        with self._state:
+            # 请求在两次取锁之间也可能跨过整个释放过程。
+            with self._admission:
+                blocked = generation != self._generation
+            if translation:
+                if blocked or self._foreground:
                     raise TranslationError("翻译服务正忙，请稍后重试。")
                 # 等预热期间即占用唯一前台名额，取消等待不能回收预热持有的资源。
                 self._foreground = request
@@ -143,7 +158,7 @@ class TranslationService:
                     if self._active is not request:
                         self._foreground = None
                         self._state.notify_all()
-            elif self._releasing or self._active or self._foreground:
+            elif blocked or self._active or self._foreground:
                 return
             else:
                 self._active = request

@@ -19,6 +19,12 @@ from .card import SelectionCard, _anchor
 from .gesture import Monitor
 
 
+class _CopyGuard(Monitor):
+    # 圆标关闭时，只在兼容复制期间接收输入通知，不解析按键或启动自动取词。
+    def input(self, event, point, time):
+        self.controller.interrupt()
+
+
 class SelectionController(QObject):
     def __init__(self, app, available=lambda: True):
         super().__init__(app)
@@ -29,6 +35,8 @@ class SelectionController(QObject):
         self.clipboard = False
         self.copy_window = None
         self.copy_job = None
+        self.copy_guard = None
+        self.copy_input = Event()
         self._recovering = False
         self._hint_until = 0
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -47,6 +55,7 @@ class SelectionController(QObject):
             return
         self.dismiss()
         if auto and not self.monitor:
+            self._stop_guard()
             monitor = Monitor(self)
             if monitor.start():
                 self.monitor = monitor
@@ -69,7 +78,13 @@ class SelectionController(QObject):
         if self.points and self.timer.isActive():
             self._retire()
         if self.copy_job:
+            self.copy_input.set()
             self.cancel_copy.set()
+
+    def _stop_guard(self):
+        if self.copy_guard:
+            self.copy_guard.stop()
+            self.copy_guard = None
 
     def probe(self, hwnd, points):
         if self.monitor and self.available() and uia.foreground() == hwnd:
@@ -115,12 +130,16 @@ class SelectionController(QObject):
         self.timer.start()
 
     def _poll(self):
-        if monotonic() >= self.deadline or self.hwnd != uia.foreground():
+        if not self.timer.isActive():
+            return
+        if self.hwnd != uia.foreground():
             self._retire()
-            self._present(None)
             return
         try:
+            expired = monotonic() >= self.deadline
             if not self.pipe.poll():
+                if expired:
+                    self._retire()
                 return
             result = self.pipe.recv()
         except (OSError, EOFError):
@@ -128,13 +147,21 @@ class SelectionController(QObject):
             return
         self.timer.stop()
         if isinstance(result, uia.CopyTarget):
-            if self.allow_copy and self.clipboard and self.available() and result.hwnd == self.hwnd:
+            if not expired and self.allow_copy and self.clipboard and self.available() and result.hwnd == self.hwnd:
+                self.copy_input.clear()
+                if not self.monitor:
+                    guard = _CopyGuard(self)
+                    if not guard.start():
+                        guard.deleteLater()
+                        self._present(None)
+                        return
+                    self.copy_guard = guard
                 if not self.copy_window:
                     self.copy_window = QWidget()
                 self.cancel_copy = Event()
                 self.copy_job = self.executor.submit(clipboard.copy_selection, result,
                                                      int(self.copy_window.winId()), self.cancel_copy.is_set,
-                                                     self._recheck)
+                                                     self._recheck, self.copy_input.is_set)
                 self.copy_timer.start()
         else:
             self._present(result)
@@ -156,6 +183,7 @@ class SelectionController(QObject):
             self.cancel_copy.set()
         if self.copy_job.done():
             self.copy_timer.stop()
+            self._stop_guard()
             job, self.copy_job = self.copy_job, None
             try:
                 result = job.result()
@@ -170,15 +198,21 @@ class SelectionController(QObject):
     def _recover(self, recovery):
         self._recovering = True
         try:
-            while recovery.emptied or not self.cancel_copy.is_set():
+            while True:
                 if recovery.changed:
                     show_message(None, "剪贴板已有新内容", "为避免覆盖剪贴板中的新内容，已停止自动还原。")
                     return
+                if not recovery.sequence:
+                    detail = "暂时无法核对剪贴板内容。请重试检查，检查成功后将再次确认还原。"
+                elif recovery.uncertain:
+                    detail = "无法确认当前内容是否来自刚才的取词。还原会覆盖当前剪贴板，请先保存需要的内容。"
+                else:
+                    detail = "剪贴板可能被占用。请在剪贴板内容未变化时重试还原。"
                 if not ask_confirmation(
-                        None, "剪贴板未能还原", "剪贴板可能被占用。请在剪贴板内容未变化时重试还原。"
-                        "放弃后将无法恢复之前的内容。", confirm_text="重试还原", cancel_text="放弃备份"):
+                        None, "剪贴板未能还原", detail + "放弃后将无法恢复之前的内容。",
+                        confirm_text="还原原内容" if recovery.sequence else "重试检查", cancel_text="放弃备份"):
                     return
-                if recovery.retry(self.cancel_copy.is_set):
+                if recovery.retry(confirmed=True):
                     return
         finally:
             recovery.release()
@@ -257,6 +291,7 @@ class SelectionController(QObject):
             self.monitor = None
         self.copy_timer.stop()
         self.executor.shutdown(wait=True)
+        self._stop_guard()
         if self.copy_job and not self.copy_job.exception():
             result = self.copy_job.result()
             if isinstance(result, clipboard.Recovery):

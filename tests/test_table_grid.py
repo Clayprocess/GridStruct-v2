@@ -4,9 +4,11 @@ from dataclasses import replace
 from random import Random
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QRect
+from PySide6.QtGui import QImage
 
 from table import analysis, grid
 from table.model import CORRECTED, CellCorrection, CellMerge, GridSpec, Rect, Token
@@ -87,17 +89,55 @@ def test_corrections_skip_unrelated_lines():
     assert remaining[0].text == "乙" and remaining[1:] == tokens[1:]
 
 
-def test_auto_regions_share_page_masks():
+def test_only_whole_page_shares_masks():
     pixels = np.full((200, 240, 3), 255, np.uint8)
-    for y in (10, 110):
-        pixels[y:y + 71, 10:222:70] = 0
-        pixels[y:y + 71:35, 10:222] = 0
     with patch.object(analysis, "image_to_bgr", return_value=pixels), \
             patch.object(analysis.SlanetPlus, "suggest_grid", return_value=None), \
             patch.object(grid, "rule_masks", wraps=grid.rule_masks) as masks:
-        _, tables = analysis.analyze(None, tokens=())
-        assert len(tables) == 2
+        analysis.analyze(None, tokens=())
         masks.assert_called_once()
         masks.reset_mock()
-        analysis.analyze(None, tokens=(), regions=[QRect(0, 0, 60, 90)])
-        assert masks.call_args.args[0].shape == (90, 60, 3)
+        pixels[30:90, 20:120] = 0
+        _, (table,) = analysis.analyze(None, tokens=())
+        assert table.rect == QRect(18, 28, 104, 64)
+        assert [call.args[0].shape[:2] for call in masks.call_args_list] == [(200, 240), (64, 104)]
+
+
+def test_broken_rules_preserve_adjacent_digits():
+    # 整页 48 像素的检测核会滤掉短竖线，裁区 12 像素的核应当找回它们。
+    pixels = np.full((1200, 1200, 3), 255, np.uint8)
+    pixels[100:221, 100:401:300] = 0
+    pixels[100:221:40, 100:401] = 0
+    tokens = []
+    for y in range(100, 220, 40):
+        pixels[y:y + 39, 200:301:100] = 0
+        for x in (114, 314):
+            if (x, y) == (314, 140):
+                chars = (("1", 290, 298), ("5", 302, 310))
+                tokens.append(Token("15", .9, Rect(290, 155, 310, 165), chars))
+                for ch, left, _ in chars:
+                    cv2.putText(pixels, ch, (left, 165), cv2.FONT_HERSHEY_SIMPLEX, .4, (0, 0, 0), 1)
+            else:
+                tokens.append(Token("123", .9, Rect(x, y + 15, x + 24, y + 25)))
+                cv2.putText(pixels, "123", (x, y + 25), cv2.FONT_HERSHEY_SIMPLEX, .4, (0, 0, 0), 1)
+    image = QImage(pixels.data, 1200, 1200, pixels.strides[0], QImage.Format_BGR888)
+    _, (auto,) = analysis.analyze(image, tokens=tuple(tokens))
+    assert auto.rect == QRect(98, 98, 306, 126)
+    _, (manual,) = analysis.analyze(image, tokens=tuple(tokens), regions=[auto.rect])
+    assert auto == manual
+    selected = auto.suggestion.selected
+    assert selected.grid.vertical_lines == (0, 101, 202, 306)
+    assert selected.score == pytest.approx(.7267852151225664)
+    assert build_document(auto.tokens, selected.grid).rows[1] == ("123", "1", "5")
+
+
+def test_multiple_regions_match_independent_crops():
+    pixels = np.full((500, 600, 3), 255, np.uint8)
+    for y, background in ((10, 250), (310, 220)):
+        pixels[y:y + 141, 10:432] = background
+        pixels[y:y + 141, 10:432:140] = 0
+        pixels[y:y + 141:70, 10:432] = 0
+    image = QImage(pixels.data, 600, 500, pixels.strides[0], QImage.Format_BGR888)
+    _, tables = analysis.analyze(image, tokens=())
+    assert len(tables) == 2
+    assert tables == analysis.analyze(image, tokens=(), regions=[t.rect for t in tables])[1]

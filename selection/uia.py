@@ -378,7 +378,10 @@ def serve(pipe):
             with pipe:
                 while True:
                     hwnd, deadline, options = pipe.recv()
-                    pipe.send(read(hwnd, lambda: monotonic() >= deadline or pipe.poll(), **options))
+                    result = read(hwnd, lambda: monotonic() >= deadline or pipe.poll(), **options)
+                    # 以提供程序完成时间为准。过期时主进程会回收管道，不能把超时当作空选区。
+                    if monotonic() < deadline:
+                        pipe.send(result)
         except (EOFError, OSError):
             return
 

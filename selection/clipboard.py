@@ -47,6 +47,8 @@ if sys.platform == "win32":
     _user.GetClipboardOwner.restype = W.HWND
     _user.SetClipboardData.restype = W.HANDLE
     _kernel = C.WinDLL("kernel32")
+    _kernel.GetTickCount.argtypes = ()
+    _kernel.GetTickCount.restype = W.DWORD
     _kernel.GlobalSize.argtypes = (W.HANDLE,)
     _kernel.GlobalLock.argtypes = (W.HANDLE,)
     _kernel.GlobalUnlock.argtypes = (W.HANDLE,)
@@ -136,11 +138,14 @@ class RecheckFailed(RuntimeError):
 class Recovery:
     """只持有尚未交给系统的格式。部分成功后重试只补缺项，不再清空。"""
 
+    uncertain = False
+    sequence = 0
+
     def __init__(self, target, window, saved):
         self.target = target
         self.window = window
         self.saved = saved
-        self.sequence = 0
+        self.owner = None
         self.emptied = False
         self.changed = False
 
@@ -159,15 +164,16 @@ class Recovery:
         if self.emptied:
             same = owner == self.window.value
         else:
-            same = self.owns_copy(owner)
-        self.changed = not (same and self.sequence and _user.GetClipboardSequenceNumber() == self.sequence)
-        return not self.changed
+            same = owner == self.owner and self.owns_copy(owner)
+        sequence = _user.GetClipboardSequenceNumber()
+        self.changed = not same or bool(sequence and self.sequence and sequence != self.sequence)
+        return not self.changed and bool(sequence and self.sequence)
 
-    def restore(self, cancelled):
-        if not self.matches():
+    def restore(self, *, confirmed=False):
+        if (self.uncertain and not confirmed) or not self.matches():
             return False
         if not self.emptied:
-            if cancelled() or not _user.EmptyClipboard():
+            if not _user.EmptyClipboard():
                 return False
             self.emptied = True
         # 清空后已进入写事务，要尽力完成所有格式，避免仅写入部分内容。
@@ -177,11 +183,15 @@ class Recovery:
         self.sequence = _user.GetClipboardSequenceNumber()
         return not self.saved
 
-    def retry(self, cancelled=lambda: False):
+    def retry(self, *, confirmed=False):
         if not _user.OpenClipboard(self.window):
             return False
         try:
-            return self.restore(cancelled)
+            if confirmed and not self.sequence:
+                # 先重新取得序号，再请用户确认，不能用刚读到的值直接覆盖。
+                self.sequence = _user.GetClipboardSequenceNumber()
+                return False
+            return self.restore(confirmed=confirmed)
         finally:
             _user.CloseClipboard()
 
@@ -191,60 +201,74 @@ class Recovery:
         self.saved.clear()
 
 
-def _collect(recovery, before, cancelled):
+def _collect(recovery, before, cancelled, interrupted):
     start = monotonic()
-    # 读词只等 400 ms。另留时间处理迟写和短时锁定，此时只恢复，不显示译文。
+    # 发出复制后，取消只停止取词和展示。已发生的写入仍需核对并还原。
     while monotonic() - start < 2.5:
-        if cancelled():
-            return None
         sequence = _user.GetClipboardSequenceNumber()
         if sequence == before:
+            if cancelled() and monotonic() - start >= .4:
+                return None
             sleep(.01)
             continue
-        if not sequence:
-            return None
-        if not _user.OpenClipboard(recovery.window):
+        if not sequence or not _user.OpenClipboard(recovery.window):
             sleep(.01)
             continue
-        # 一次复制可能发布多个格式。首次拿到锁才固定序号，此后即使同一窗口再复制也不能覆盖。
         if not recovery.sequence:
             try:
+                recovery.owner = _user.GetClipboardOwner()
                 recovery.sequence = _user.GetClipboardSequenceNumber()
-                if not recovery.matches() or recovery.sequence == before:
+                if recovery.sequence == before:
                     return None
+                if not recovery.matches():
+                    recovery.uncertain = True
+                    return None if recovery.changed else recovery
             finally:
                 _user.CloseClipboard()
+            # 让已排队的用户输入到达。后续再复制即使来自同一窗口也必须停止。
             sleep(.02)
             continue
         try:
-            if not recovery.matches() or cancelled():
-                return None
+            if not recovery.matches():
+                return None if recovery.changed else recovery
+            if interrupted():
+                recovery.uncertain = True
+                return recovery
             result = None
-            if monotonic() - start < .4:
+            if not cancelled() and monotonic() - start < .4:
                 try:
                     result = _read_text()
                 except OSError:
                     result = None
-            if recovery.restore(cancelled):
-                return result
+                # 持锁读取可触发 OLE 窗口延迟渲染。只认同一隐藏所有者，绝不跨开锁更新序号。
+                if recovery.owner not in (recovery.target.hwnd, recovery.target.focus):
+                    recovery.sequence = _user.GetClipboardSequenceNumber()
+                if interrupted():
+                    recovery.uncertain = True
+                    return recovery
+            if recovery.restore():
+                return None if cancelled() else result
         finally:
             _user.CloseClipboard()
         for delay in (.04, .12, .32):
-            if recovery.changed or (not recovery.emptied and cancelled()):
+            if recovery.changed:
                 break
             sleep(delay)
-            if recovery.retry(cancelled):
+            if recovery.retry():
                 return None if cancelled() else result
-        # 清空后未写回的格式只剩这份备份。取消只阻止展示，新复制则由界面提示停止回写。
-        if recovery.emptied:
+        if recovery.emptied or not recovery.changed:
             return recovery
-        return None if recovery.changed or cancelled() else recovery
-    # 始终未见写入时，原内容还在。不能把以后第一次复制当成这次的迟写。
-    sequence = _user.GetClipboardSequenceNumber()
-    if not cancelled() and sequence and sequence != before:
-        if not recovery.sequence:
-            recovery.sequence = sequence
-        if recovery.matches():
+        return None
+    # 从未拿到锁时无法确认哪次写入属于本次复制，保留备份供用户选择，退出时不强写。
+    if not recovery.sequence:
+        recovery.owner = _user.GetClipboardOwner()
+        recovery.sequence = _user.GetClipboardSequenceNumber()
+        recovery.uncertain = True
+    elif interrupted():
+        recovery.uncertain = True
+    if recovery.sequence != before:
+        recovery.matches()
+        if not recovery.changed:
             return recovery
 
 
@@ -252,7 +276,7 @@ def _keys_held():
     return any(_user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 67, 91, 92))
 
 
-def copy_selection(target, hwnd, cancelled, recheck):
+def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda: False):
     saved = {}
     window = W.HWND(hwnd)
     pending = None
@@ -281,19 +305,26 @@ def copy_selection(target, hwnd, cancelled, recheck):
                 or _keys_held() or before != _user.GetClipboardSequenceNumber()
                 or cancelled() or uia.foreground() != target.hwnd):
             return None
-        if _last_input() is not None and _send_copy():
-            # 让系统写入按键时间。发送前后可能跨时钟刻度，后续只与发送后的实际输入比较。
+        prior = _last_input()
+        sent_at = _kernel.GetTickCount() if sys.platform == "win32" else prior
+        if prior is not None and not user_input() and _send_copy():
             stamp = _last_input()
             recovery = Recovery(target, window, saved)
 
             def interrupted():
-                # 即使未启用圆标监听，发送后又有用户输入，也不能把同一窗口的新复制认作本次复制。
-                return cancelled() or stamp is None or _last_input() != stamp
+                nonlocal stamp
+                current = _last_input()
+                if user_input() or stamp is None or current is None:
+                    return True
+                # 系统可能晚一拍才报告注入事件。只允许旧值过渡一次，且限于发送时的一个时钟刻度。
+                if stamp == prior:
+                    stamp = current
+                return current != stamp or (stamp != prior and ((stamp - sent_at) & 0xffffffff) > 16)
 
-            pending = _collect(recovery, before, interrupted)
+            pending = _collect(recovery, before, cancelled, interrupted)
             return pending
     except OSError:
-        if recovery and recovery.emptied:
+        if recovery and recovery.sequence:
             pending = recovery
         return pending
     finally:

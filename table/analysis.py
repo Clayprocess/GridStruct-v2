@@ -142,8 +142,6 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None):
     if rect is not None:
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
         pixels = pixels[area].copy()
-        if masks is not None:
-            masks = tuple(mask[area] for mask in masks)
         tokens = tuple(_shift(token, rect.left(), rect.top()) for token in tokens
                        if rect.contains(round(token.box.center_x), round(token.box.center_y)))
     note = ""
@@ -172,11 +170,13 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
             on_results(results)
         tokens = tokens_from_results(results, image)
     pixels = image_to_bgr(image)
-    # 自动找表复用同一批线条证据，手动改框仍按框内图像独立检测。
     masks = None
     if regions is None:
         masks = grid.rule_masks(pixels)
         regions = table_regions(pixels, masks) or [content_rect(tokens, pixels)]
+        # 二值化依赖图内亮度，形态学核长取决于宽高。只有整页原样分析才可复用。
+        if regions != [QRect(0, 0, pixels.shape[1], pixels.shape[0])]:
+            masks = None
     if on_stage is not None:
         on_stage("structure")
     return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks) for rect in regions)
