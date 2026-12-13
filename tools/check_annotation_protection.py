@@ -71,6 +71,51 @@ def check_outputs(app, flow, expected, region=np.s_[:]):
     flush(app)
 
 
+def window_pixels(window, ratio):
+    # 子控件 grab 会在新原点重画，取用户最后实际看到的顶层绘制缓冲。
+    view = window._canvas.viewport()
+    x, y = (int(n * ratio + 0.5) for n in view.mapTo(window, QPoint()).toTuple())
+    w, h = (int(n * ratio + 0.5) for n in view.size().toTuple())
+    return pixels(window.backingStore().paintDevice().copy(x, y, w, h))
+
+
+def masked(raw, effect, ratio, *boxes):
+    result = raw.copy()
+    for box in boxes:
+        x, y, right, bottom = (int(n * ratio + 0.5) for n in box)
+        result[y:bottom, x:right] = effect[y:bottom, x:right]
+    return result
+
+
+def check_drag_boundary(app, ratio, mode, raw, effect):
+    # 已画出的中段仍在最终框内。最后一次输入和绘制分开，不能用旧画面决定松手点。
+    for action in ("release", "move", "save", "undo", "far", "back"):
+        flow = start_flow(app, raw, ratio, mode)
+        canvas = flow._ann._canvas
+        view, stack = canvas.viewport(), canvas._undo
+        mouse(view, QEvent.MouseButtonPress, QPoint(60, 60), Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, QPoint(476, 62), Qt.LeftButton)
+        QTest.qWait(40)
+        last = window_pixels(flow._ann, ratio)
+        core = np.s_[int(60 * ratio):int(61 * ratio), int(80 * ratio):int(456 * ratio)]
+        assert np.array_equal(last[core], effect[core]) and np.any(last[core] != raw[core])
+        end = QPoint(492 if action == "far" else 481, 62)
+        if action in ("move", "save", "undo", "back"):
+            mouse(view, QEvent.MouseMove, end, Qt.LeftButton)
+        if action == "back":
+            end = QPoint(460, 62)
+        if action == "undo":
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
+            assert (stack.index(), stack.count()) == (0, 1)
+            mouse(view, QEvent.MouseButtonRelease, QPoint(100, 100), Qt.NoButton)
+            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        elif action != "save":
+            mouse(view, QEvent.MouseButtonRelease, end, Qt.NoButton)
+        expected = masked(raw, effect, ratio, (60, 60, 460 if action == "back" else 480, 62))
+        check_outputs(app, flow, expected)
+    print("PASS last paint, boundary release, interrupted and reversed drag", ratio, mode)
+
+
 def check_thin_masks(app, ratio, mode, raw, effect):
     for span, vertical, reverse, outside in product((3, 4, 2, 1, 0), (False, True), (False, True), (False, True)):
         flow = start_flow(app, raw, ratio, mode)
@@ -85,8 +130,8 @@ def check_thin_masks(app, ratio, mode, raw, effect):
             start, end = start.transposed(), end.transposed()
         mouse(view, QEvent.MouseButtonPress, start, Qt.LeftButton)
         mouse(view, QEvent.MouseMove, end, Qt.LeftButton)
-        # 既有的越界点按手势在末端完全离场时没有覆盖，不得留下空历史。
-        empty = outside and span <= 2
+        # 只有零跨度退化为末端点按。其余长条直接检查原图内的全部像素。
+        empty = outside and span == 0
         expected = raw.copy()
         if not empty:
             a, b = (end - QPoint(10, 10), end + QPoint(10, 10)) if span == 0 else (start, end)
@@ -417,6 +462,7 @@ def main():
                 effect = filtered(raw, mode)
                 if ratio == app.primaryScreen().devicePixelRatio():
                     check_pending_deletion(app, ratio, mode, raw, effect)
+                    check_drag_boundary(app, ratio, mode, raw, effect)
                     check_thin_masks(app, ratio, mode, raw, effect)
                     check_side_clip(app, ratio, mode, raw, effect)
                     check_brush_tail(app, ratio, mode, raw, effect)

@@ -251,10 +251,8 @@ class MosaicTool(MarkTool):
     def _mask_rect(self, pos):
         bounds = self._scene.sceneRect()
         rect = QRectF(self._start, pos).normalized()
-        # 沿拖动方向越界、偏移不超过 2 时沿用末端点按。仅擦过侧边仍要保留整条。
-        past_end = (rect.height() <= 2 and not bounds.left() <= pos.x() <= bounds.right()
-                    or rect.width() <= 2 and not bounds.top() <= pos.y() <= bounds.bottom())
-        if rect.isEmpty() or max(rect.width(), rect.height()) < 4 or past_end:
+        # 先按两轴跨度区分点按和拖框。长条越过原图边界时只裁剪，不能退回末端方块。
+        if rect.isEmpty() or max(rect.width(), rect.height()) < 4:
             radius = max(8, self._item.style.mosaic_strength)
             rect = QRectF(pos.x() - radius, pos.y() - radius, 2 * radius, 2 * radius)
         rect = rect.intersected(bounds)

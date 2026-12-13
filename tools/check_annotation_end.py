@@ -525,11 +525,18 @@ def check_empty_mosaic(app):
     view = canvas.viewport()
     original = canvas.render_to_pixmap().toImage()
     background = canvas.scene().items()
-    for via, end in ((QPoint(102, 230), QPoint(102, 280)), (QPoint(100, 10), QPoint(100, -40)),
-                     (QPoint(10, 42), QPoint(-40, 42)), (QPoint(390, 40), QPoint(440, 40))):
+    for via, end in ((QPoint(102, 230), QPoint(100, 280)), (QPoint(100, 10), QPoint(100, -40)),
+                     (QPoint(10, 42), QPoint(-40, 40)), (QPoint(390, 40), QPoint(440, 40))):
         drag(view, QPoint(100, 40), end, via)
         assert canvas.scene().items() == background and not canvas.selection_count, end
         assert canvas._undo.count() == 0 and canvas.render_to_pixmap().toImage() == original
+    for via, end, box in ((QPoint(102, 230), QPoint(102, 280), (100, 40, 2, 200)),
+                          (QPoint(10, 42), QPoint(-40, 42), (0, 40, 100, 2))):
+        drag(view, QPoint(100, 40), end, via)
+        strip, = canvas._selected_marks()
+        assert strip.sceneBoundingRect().getRect() == box and canvas._undo.index() == 1
+        canvas.undo()
+        assert canvas.scene().items() == background and canvas.render_to_pixmap().toImage() == original
     drag(view, QPoint(4, 4), QPoint(50, 60))
     mark, = canvas._selected_marks()
     assert mark.sceneBoundingRect().getRect() == (4, 4, 46, 56) and canvas._undo.count() == 1
@@ -674,6 +681,20 @@ def check_fractional_mosaic(app):
         view = canvas.viewport()
         original = canvas.render_to_pixmap().toImage()
         background = canvas.scene().items()
+        # 同一越界终点，非零宽长条要裁到原图，零宽点按则单独核对末端半像素。
+        for offset in (0, 1, -1):
+            end = edge + 10 + offset
+            if bottom:
+                drag(view, QPoint(130, 45), QPoint(132, end), QPoint(131, edge - 2))
+            else:
+                drag(view, QPoint(45, 130), QPoint(end, 132), QPoint(edge - 2, 131))
+            strip, = canvas._selected_marks()
+            box = strip.sceneBoundingRect()
+            assert (box.width() if bottom else box.height()) == 2
+            assert (box.bottom() if bottom else box.right()) == 263 / dpr
+            assert canvas.render_to_pixmap().toImage() != original
+            canvas.undo()
+            assert canvas.render_to_pixmap().toImage() == original
         drag(view, QPoint(20, 22), QPoint(90, 90))
         masked = canvas.render_to_pixmap().toImage()
         region = QRect(50, 50, 30, 30)
@@ -683,9 +704,9 @@ def check_fractional_mosaic(app):
             assert canvas.render_to_pixmap().toImage() == original and canvas._undo.canRedo()
             end = edge + 10 + offset
             if bottom:
-                drag(view, QPoint(130, 45), QPoint(132, end), QPoint(131, edge - 2))
+                drag(view, QPoint(130, 45), QPoint(130, end), QPoint(131, edge - 2))
             else:
-                drag(view, QPoint(45, 130), QPoint(end, 132), QPoint(edge - 2, 131))
+                drag(view, QPoint(45, 130), QPoint(end, 130), QPoint(edge - 2, 131))
             output = canvas.render_to_pixmap().toImage()
             if offset >= 0:
                 assert output == original and canvas.scene().items() == background, (dpr, mode, bottom, offset)
