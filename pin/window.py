@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene,
     QGraphicsTextItem, QGraphicsPixmapItem, QFrame, QSystemTrayIcon,
 )
-from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTransform
+from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
 from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, QTimer, Slot
 
 from styles import tokens as T
@@ -351,7 +351,7 @@ class _PinBase(QWidget):
             event.ignore()
             return
         if not self._allow_close:
-            dialog = _ConfirmDialog("关闭贴图", "关闭后将不再保留这张贴图，下次启动不会恢复。", self,
+            dialog = _ConfirmDialog("关闭贴图", "关闭后，下次启动不再恢复这张贴图。", self,
                                     confirm_text="关闭贴图", destructive=True)
             accepted = dialog.exec()
             dialog.deleteLater()
@@ -382,8 +382,12 @@ class _PinBase(QWidget):
         menu = QMenu(self)
         menu.setObjectName("ActionChecks")
         editing = self.kind == "text" and not self._content.isReadOnly()
+        selected = self._content.selected_text() if self.kind == "image" else ""
         menu.addAction(menu_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字",
-                       "Ctrl+C" if self.kind == "image" else "", self.copy)
+                       "Ctrl+C" if self.kind == "image" and not selected else "", self.copy)
+        if selected:
+            menu.addAction(menu_icon("copy"), "复制选中文字", "Ctrl+C",
+                           lambda: QApplication.clipboard().setText(selected))
         menu.addAction(menu_icon("save-as"), "保存为文件", "Ctrl+S", self._save)
         menu.addSeparator()
         if self.kind == "text":
@@ -499,29 +503,77 @@ class _PinImageView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.NoAnchor)
         self._moving_pin = False
         self._press_on_text = False
+        self._anchor = None
 
     def _on_text(self, pos):
         return isinstance(self.itemAt(pos), QGraphicsTextItem)
 
-    def selected_text_item(self):
-        # 右键菜单会转移场景焦点，文字层仍按各行的光标选区绘制高亮。
+    def _rows(self):
         layer = self.parentWidget()._text_layer
-        if layer is not None:
-            return next((item for item in layer.childItems() if item.textCursor().hasSelection()), None)
+        return layer.childItems() if layer is not None else []
+
+    def selected_text(self):
+        # 以原图文字层的阅读顺序复制。全文可能已被人工修改，不能拿它的字符位置切片。
+        rows = self._rows()
+        if not rows:
+            return ""
+        parts = []
+        previous = None
+        for item, result in zip(rows, self.parentWidget()._document.results):
+            cursor = item.textCursor()
+            if not cursor.hasSelection():
+                continue
+            line = result.paragraph, result.line
+            if parts:
+                parts.append(" " if previous == line else "\n")
+            parts.append(cursor.selectedText().replace("\u2029", "\n"))
+            previous = line
+        return "".join(parts)
+
+    def _clear_selection(self):
+        for item in self._rows():
+            cursor = item.textCursor()
+            if cursor.hasSelection():
+                cursor.clearSelection()
+                item.setTextCursor(cursor)
+
+    def _select_to(self, pos):
+        rows = self._rows()
+        point = self.mapToScene(pos)
+        target = self.itemAt(pos)
+        if not isinstance(target, QGraphicsTextItem):
+            # 行间留白、短行末尾也能继续滑选。先找最近的行，再找同行内最近的框。
+            def distance(item):
+                box = item.sceneBoundingRect()
+                return (max(0, box.top() - point.y(), point.y() - box.bottom()),
+                        max(0, box.left() - point.x(), point.x() - box.right()))
+            target = min(rows, key=distance)
+        local = target.mapFromScene(point)
+        local.setY(target.boundingRect().center().y())
+        offset = target.document().documentLayout().hitTest(local, Qt.FuzzyHit)
+        start, end = sorted((self._anchor, (rows.index(target), offset)))
+        for i, item in enumerate(rows):
+            cursor = item.textCursor()
+            if start[0] <= i <= end[0]:
+                cursor.setPosition(start[1] if i == start[0] else 0)
+                last = end[1] if i == end[0] else item.document().characterCount() - 1
+                cursor.setPosition(last, QTextCursor.KeepAnchor)
+            elif cursor.hasSelection():
+                cursor.clearSelection()
+            else:
+                continue
+            item.setTextCursor(cursor)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MiddleButton:
             self.parentWidget().mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
             target = self.itemAt(event.position().toPoint())
-            selected = self.selected_text_item()
-            if selected is not None and selected is not target:
-                cursor = selected.textCursor()
-                cursor.clearSelection()
-                selected.setTextCursor(cursor)
+            self._clear_selection()
             self._press_on_text = isinstance(target, QGraphicsTextItem)
             if self._press_on_text:
                 super().mousePressEvent(event)
+                self._anchor = self._rows().index(target), target.textCursor().position()
                 return
             self.scene().setFocusItem(None)
             document = self.parentWidget()._document
@@ -534,6 +586,8 @@ class _PinImageView(QGraphicsView):
 
     def mouseDoubleClickEvent(self, event):
         if self._on_text(event.position().toPoint()):
+            self._anchor = None
+            self._clear_selection()
             super().mouseDoubleClickEvent(event)
         elif event.button() == Qt.LeftButton:
             pin = self.parentWidget()
@@ -556,7 +610,9 @@ class _PinImageView(QGraphicsView):
             self.parentWidget().keyPressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._moving_pin:
+        if self._anchor is not None:
+            self._select_to(event.pos())
+        elif self._moving_pin:
             self.parentWidget().mouseMoveEvent(event)
         else:
             super().mouseMoveEvent(event)
@@ -567,21 +623,35 @@ class _PinImageView(QGraphicsView):
             self._moving_pin = False
         else:
             super().mouseReleaseEvent(event)
+            if self._anchor is not None and event.button() == Qt.LeftButton:
+                self._select_to(event.pos())
+                self._anchor = None
 
     def wheelEvent(self, event):
         self.parentWidget().wheelEvent(event)
 
     def contextMenuEvent(self, event):
-        if isinstance(self.itemAt(event.pos()), QGraphicsTextItem):
-            super().contextMenuEvent(event)
+        item = self.itemAt(event.pos())
+        if isinstance(item, QGraphicsTextItem):
+            selected = self.selected_text()
+            if selected == item.textCursor().selectedText():
+                super().contextMenuEvent(event)
+                return
+            pin = self.parentWidget()
+            menu = QMenu(self)
+            menu.addAction(menu_icon("copy"), "复制选中文字\tCtrl+C", lambda: QApplication.clipboard().setText(selected))
+            text = item.toPlainText()
+            menu.addAction(menu_icon("mode-text"), "复制这一行", lambda: QApplication.clipboard().setText(text))
+            menu.addAction(menu_icon("open-wb"), "打开识别工作台", pin._ocr_controller.show_results)
+            menu.exec(event.globalPos())
+            menu.deleteLater()
         else:
             self.parentWidget()._show_menu(event.globalPos())
 
 
 class PinWindow(_PinBase):
     kind = "image"
-    _HINT = ("逆时针旋转 90° (1) · 顺时针旋转 90° (2)\n"
-             "标注 (Space) · 复原 (Ctrl+0) · 右键更多操作")
+    _HINT = "逆时针旋转 90° (1) · 顺时针旋转 90° (2)"
     annotateRequested = Signal(object)
 
     def __init__(self, pixmap: QPixmap, document=None):
@@ -605,9 +675,9 @@ class PinWindow(_PinBase):
             if not event.isAutoRepeat():
                 self._rotate(-90 if key == Qt.Key_1 else 90)
         elif key == Qt.Key_C and modifiers == Qt.ControlModifier:
-            item = self._content.selected_text_item()
-            if item is not None:
-                QGuiApplication.clipboard().setText(item.textCursor().selectedText().replace("\u2029", "\n"))
+            selected = self._content.selected_text()
+            if selected:
+                QGuiApplication.clipboard().setText(selected)
             else:
                 self.copy()
         elif key == Qt.Key_0 and modifiers == Qt.ControlModifier:
@@ -718,9 +788,8 @@ class PinWindow(_PinBase):
     def _show_ocr_status(self, message, has_results):
         if self._closing or self._closed:
             return
-        self._ocr_status = message + ("\n可在原图上划选复制，右键打开识别工作台" if has_results else "")
-        # 提示淡出后，最近一次 OCR 状态仍可悬停查看。
-        self._content.setToolTip(f"{self._ocr_status}\n{self._HINT}")
+        self._ocr_status = message + (" · 原图可滑选" if has_results else "")
+        self._content.setToolTip("滑选文字 · Ctrl+C 复制" if has_results else message or self._HINT)
         # OCR 进行中提示常驻，结束后按较长时长淡出，方便读完结果说明。
         running = self._ocr_controller is not None and self._ocr_controller.state.waiting
         self._show_hud(self._ocr_status, 0 if running else T.PIN_HUD_MS * 3)
@@ -740,6 +809,7 @@ class PinWindow(_PinBase):
         self._set_document(document)
         scene = self._content.scene()
         if self._text_layer is not None:
+            self._content._anchor = None
             scene.removeItem(self._text_layer)
             self._text_layer.deleteLater()
             self._text_layer = None

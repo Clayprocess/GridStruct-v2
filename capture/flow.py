@@ -86,7 +86,8 @@ class ScreenshotFlow(QObject):
         if rect.width() < 4 or rect.height() < 4 or self._win.dragging():
             self._panel.hide()
             return
-        self._panel.set_position_near(rect)
+        # 标注窗口在选区外还有一像素描边，交接前后用同一个外框锚定主条。
+        self._panel.set_position_near(rect.adjusted(-1, -1, 1, 1))
         self._panel.show()
 
     def _select_tool(self, tool):
@@ -214,12 +215,8 @@ class ScreenshotFlow(QObject):
         cropped = capture.crop(rect, pixels)
         crosses_screens = sum(frame.geometry.intersects(rect) for frame in capture.frames) > 1
 
-        toolbar_pos = None
-        if self._panel is not None:
-            toolbar_pos = self._panel.manual_position()
-            self._panel.close()
-            self._panel.deleteLater()
-            self._panel = None
+        panel = self._panel
+        toolbar_pos = panel.manual_position() if panel is not None else None
         self._shot = None
 
         # 标注窗口放在选区原位置
@@ -235,6 +232,10 @@ class ScreenshotFlow(QObject):
         self._ann.show()
         self._ann.raise_()
         self._ann.activateWindow()
+        if panel is not None:
+            # 新主条已在原位显示，旧条留到本次点击分发完再销毁。
+            self._panel = None
+            panel.deleteLater()
 
     def _on_finished(self, pixmap):
         QApplication.clipboard().setPixmap(pixmap)

@@ -134,6 +134,42 @@ def menu_action(window, label, point=QPoint(3, 3)):
     assert not errors, errors
 
 
+def check_multiline(app):
+    source = sample(1.5)
+    rows = [OCRResult(QRect(10, 8 + i * 22, 96, 16), text, .99)
+            for i, text in enumerate(("第一行文字", "第二行文字", "第三行文字"))]
+    window = pin.show_pin(source, document=OCRDocument(rows[::-1], source))
+    window.zoom(1.5)
+    flush(app, 180)
+    view = window._content
+    first, middle, last = window._text_layer.childItems()
+    for reverse in (False, True):
+        a = view.mapFromScene(29, 16)
+        b = view.mapFromScene(87, 60)
+        if reverse:
+            a, b = b, a
+        origin = window.pos()
+        QTest.mousePress(view.viewport(), Qt.LeftButton, pos=a)
+        QTest.mouseMove(view.viewport(), b)
+        QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=b)
+        assert window.pos() == origin
+        expected = "一行文字\n第二行文字\n第三行文"
+        key(window, Qt.Key_C, Qt.ControlModifier)
+        assert app.clipboard().text() == expected, app.clipboard().text()
+        assert [item.textCursor().selectedText() for item in (first, middle, last)] == expected.splitlines()
+        for point in (view.mapFromScene(50, 38), view.mapFromScene(125, 65)):
+            app.clipboard().clear()
+            QTest.mouseClick(view.viewport(), Qt.RightButton, pos=point)
+            menu_action(window, "复制选中文字", point)
+            assert app.clipboard().text() == expected
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(125, 65))
+        assert all(not item.textCursor().hasSelection() for item in (first, middle, last))
+        key(window, Qt.Key_2)
+    window._allow_close = True
+    window.close()
+    flush(app, 180)
+
+
 def check_selection_after_menu(app):
     source = sample()
     rows = results() + [OCRResult(QRect(12, 65, 60, 14), "second", .99)]
@@ -263,6 +299,7 @@ def restore_probe(folder):
 
 
 def check_destructive_dialog(dialog, confirm_text=None):
+    assert dialog.windowFlags() & Qt.FramelessWindowHint
     assert dialog.focusWidget().text() == "取消" and dialog.focusWidget().isDefault()
     assert [b.text() for b in dialog.findChildren(QPushButton)
             if b.property("class") == "destructive"] == [confirm_text or dialog.windowTitle()]
@@ -320,8 +357,9 @@ def main():
                   patch("pin.window.show_message") as window_message,
                   patch("pin.show_toast") as pin_toast,
                   patch("ocr.layer.show_toast") as text_toast):
+                check_multiline(app)
                 check_selection_after_menu(app)
-                checks.append("OCR drag, Esc from blank/other row menu, Ctrl+C, change row and clear")
+                checks.append("OCR forward/reverse multiline, rotation, Esc, context menu, Ctrl+C, change row and clear")
                 for dpr in (1.0, 1.5):
                     source = sample(dpr)
                     document = OCRDocument(results(), source.toImage())

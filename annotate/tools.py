@@ -240,11 +240,11 @@ class MosaicTool(MarkTool):
     def on_press(self, scene, pos, undo):
         self._scene = scene
         self._start = QPointF(pos)
-        self._item = MosaicMarkItem(self._style)
+        self._item = MosaicMarkItem(self._style, scene.views()[0].scene_background())
         if self._item.style.mosaic_shape == "brush":
-            self._item.start_brush(scene.views()[0].scene_background(), scene.sceneRect(), pos)
+            self._item.start_brush(pos)
         else:
-            self._item.set_preview_rect(QRectF(pos, pos))
+            self._item.set_rect(QRectF(pos, pos))
         scene.addItem(self._item)
 
     def on_move(self, pos):
@@ -252,10 +252,7 @@ class MosaicTool(MarkTool):
             self._item.extend_brush(pos)
             return
         rect = QRectF(self._start, QPointF(pos)).normalized()
-        if rect.width() >= 4 and rect.height() >= 4:
-            self._update_mosaic(rect)
-        else:
-            self._item.set_preview_rect(rect)
+        self._item.set_rect(rect.intersected(self._scene.sceneRect()))
 
     def on_release(self, pos, undo):
         if self._item.style.mosaic_shape != "brush":
@@ -263,20 +260,12 @@ class MosaicTool(MarkTool):
             if rect.width() < 4 or rect.height() < 4:
                 size = max(16, self._style.mosaic_strength * 2)
                 rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
-            self._update_mosaic(rect)
+            self._item.set_rect(rect.intersected(self._scene.sceneRect()))
         undo.push(AddMarkCommand(self._scene, self._item))
         if self._item.style.mosaic_shape == "brush":
             # 连续涂抹时不选中刚画的一笔：选中框挡视线，二级面板也会切到这一笔、锁住画笔/框选切换。
             self._item.setSelected(False)
         self._item = None
-
-    def _update_mosaic(self, rect):
-        bg = self._scene.views()[0].scene_background()
-        rect = rect.intersected(self._scene.sceneRect())
-        from capture import ScreenManager
-        physical = ScreenManager.image_rect_to_physical(rect, bg)
-        region = bg.copy(physical)
-        self._item.set_source(region, rect)
 
 
 class EraserTool(MarkTool):

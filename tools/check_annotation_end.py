@@ -18,8 +18,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtWidgets import QApplication, QSpinBox, QToolButton
+from PySide6.QtTest import QTest
+from styles import tokens as T
 
 
 def flush(app):
@@ -30,7 +32,7 @@ def flush(app):
 
 def sample():
     pixmap = QPixmap(400, 240)
-    pixmap.fill(QColor("#ffffff"))
+    pixmap.fill(QColor(T.PAPER_BACKGROUND))
     return pixmap
 
 
@@ -167,6 +169,120 @@ def check_switch_while_drawing(app):
         sys.excepthook = previous
 
 
+def check_resize(app):
+    for tool in ("rect", "ellipse", "line", "arrow", "pencil", "highlight", "mosaic", "brush"):
+        window = open_window(app)
+        canvas = window._canvas
+        view = canvas.viewport()
+        window.select_tool("mosaic" if tool == "brush" else tool)
+        if tool in ("brush", "mosaic"):
+            canvas.update_style("mosaic_shape", "brush" if tool == "brush" else "rect")
+        a, b = QPoint(40, 40), QPoint(140, 100)
+        mouse(view, QEvent.MouseButtonPress, a, Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, b, Qt.LeftButton)
+        mouse(view, QEvent.MouseButtonRelease, b, Qt.NoButton)
+        if not canvas.selection_count:
+            QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(90, 70))
+        mark, = canvas._selected_marks()
+        original = mark.sceneBoundingRect()
+        before = canvas.render_to_pixmap().toImage()
+        corner = original.bottomRight().toPoint() if tool in ("pencil", "highlight", "brush") else b
+        mouse(view, QEvent.MouseButtonPress, corner, Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, corner + QPoint(60, 30), Qt.LeftButton)
+        if tool == "rect":
+            window.select_tool("ellipse")
+            mouse(view, QEvent.MouseMove, corner + QPoint(90, 50), Qt.LeftButton)
+        mouse(view, QEvent.MouseButtonRelease, corner + QPoint(60, 30), Qt.NoButton)
+        resized = mark.sceneBoundingRect()
+        assert resized == original.adjusted(0, 0, 60, 30), (tool, original, resized)
+        assert resized.topLeft() == original.topLeft() and canvas._undo.count() == 2, tool
+        after = canvas.render_to_pixmap().toImage()
+        if tool not in ("mosaic", "brush"):
+            assert before != after, tool
+        canvas.scene().clearSelection()
+        assert canvas.render_to_pixmap().toImage() == after
+        canvas.undo()
+        assert mark.sceneBoundingRect() == original and canvas.render_to_pixmap().toImage() == before
+        canvas.redo()
+        assert mark.sceneBoundingRect() == resized and canvas.render_to_pixmap().toImage() == after
+        canvas.clear_tool()
+        start = QPoint(120, 40) if tool in ("rect", "ellipse") else QPoint(120, 85)
+        mouse(view, QEvent.MouseButtonPress, start, Qt.LeftButton)
+        mouse(view, QEvent.MouseMove, start + QPoint(10, 10), Qt.LeftButton)
+        mouse(view, QEvent.MouseButtonRelease, start + QPoint(10, 10), Qt.NoButton)
+        assert canvas._undo.count() == 3 and mark.pos() == QPointF(10, 10), tool
+        canvas.undo()
+        assert mark.pos().isNull()
+        canvas.redo()
+        assert mark.pos() == QPointF(10, 10)
+        window.close()
+        flush(app)
+
+
+def check_mosaic_sampling(app):
+    from annotate import AnnotationCanvas
+    image = sample()
+    with QPainter(image) as painter:
+        painter.fillRect(200, 0, 200, 240, T.GEMINI["light"]["text"])
+        painter.fillRect(290, 0, 1, 240, T.PAPER_BACKGROUND)
+    image.setDevicePixelRatio(1.5)
+    for shape in ("brush", "rect"):
+        canvas = AnnotationCanvas(image)
+        canvas.resize(image.deviceIndependentSize().toSize())
+        canvas.show()
+        canvas.set_tool_by_id("mosaic")
+        canvas.update_style("mosaic_shape", shape)
+        view = canvas.viewport()
+        original = canvas.render_to_pixmap().toImage()
+        # 从白区移到深色区，拖动后只能遮住深色区的细白线，不能把原来的白块搬过来。
+        for a, b in ((QPoint(20, 40), QPoint(80, 80)), (QPoint(50, 60), QPoint(190, 60))):
+            mouse(view, QEvent.MouseButtonPress, a, Qt.LeftButton)
+            mouse(view, QEvent.MouseMove, b, Qt.LeftButton)
+            mouse(view, QEvent.MouseButtonRelease, b, Qt.NoButton)
+            if not canvas.selection_count:
+                QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(50, 60))
+        result = canvas.render_to_pixmap().toImage()
+        assert result.pixelColor(290, 90) == QColor(T.GEMINI["light"]["text"])
+        assert result.pixelColor(75, 90) == QColor(T.PAPER_BACKGROUND)
+        canvas.undo()
+        assert canvas.render_to_pixmap().toImage() == original, shape
+        canvas.close()
+        flush(app)
+
+
+def check_compact_options(app):
+    window = open_window(app)
+    canvas, options = window._canvas, window._options
+    for tool in ("rect", "ellipse", "line", "polyline", "arrow", "pencil", "highlight"):
+        window.select_tool(tool)
+        flush(app)
+        buttons = [b for b in options.findChildren(QToolButton) if b.isVisible()]
+        assert len([b for b in buttons if b.objectName() == "Swatch"]) == 7
+        width = next(s for s in options.findChildren(QSpinBox) if s.toolTip() == "粗细")
+        before = width.value()
+        wheel = QWheelEvent(QPointF(10, 10), QPointF(), QPoint(), QPoint(0, 120), Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, False)
+        app.sendEvent(canvas.viewport(), wheel)
+        assert width.value() == canvas.style.width == before + 1
+        assert all(b.height() == width.height() == 32 for b in buttons)
+        assert all(b.width() == 32 for b in buttons if b.objectName() in ("Segment", "MoreOptions", "Swatch"))
+        if tool in ("rect", "ellipse"):
+            fill = next(b for b in buttons if b.accessibleName() == "描边")
+            for value in ("fill", "both", "outline"):
+                QTest.mouseClick(fill, Qt.LeftButton)
+                assert canvas.style.fill_mode == value
+    window.select_tool("serial")
+    flush(app)
+    start = next(b for b in options.findChildren(QToolButton) if b.accessibleName() == "起始编号")
+    for value in (0, 1):
+        QTest.mouseClick(start, Qt.LeftButton)
+        assert canvas.style.serial_start == value and start.text() == f"从 {value}"
+        QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(50 + value * 120, 60))
+        assert canvas._selected_marks()[0].index == value
+    window.close()
+    flush(app)
+
+
 class _FakeLongshot(QObject):
     """只记录状态的长截图：不抓屏、不装钩子。"""
     controlsShown = Signal()
@@ -268,6 +384,9 @@ def main():
             check_pin_annotation(app)
             check_exit_confirm(app)
             check_switch_while_drawing(app)
+            check_resize(app)
+            check_mosaic_sampling(app)
+            check_compact_options(app)
             check_flow_phases(app)
         finally:
             app.aboutToQuit.emit()
@@ -275,6 +394,7 @@ def main():
     print("PASS: Esc while the first stroke is still held counts that stroke as unsaved")
     print("PASS: pin annotation hides the longshot button")
     print("PASS: switching tools mid-stroke commits the stroke, no stray item, no error")
+    print("PASS: resize / move / interrupt / undo / redo / export, mosaic sampling, compact options")
     print("PASS: session phases: select -> longshot -> annotate -> longshot again -> idle; failed start never sticks")
 
 

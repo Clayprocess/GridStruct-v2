@@ -33,6 +33,8 @@ def first_hover(editor, panel, group):
     assert hit is button, f"按钮在 {location} 被遮挡：{hit}"
     # Windows runner 可能不投递 SetCursorPos 产生的消息；向窗口投递移动，再由 Qt 命中按钮并计时。
     QCursor.setPos(location)
+    # 离屏高 DPI 下 setPos 另投递一次物理坐标移动。先派发它，再由 QTest 发送目标窗口的逻辑坐标。
+    QApplication.processEvents()
     QTest.mouseMove(panel.windowHandle(), panel.mapFromGlobal(location))
     deadline = monotonic() + 4
     while not QToolTip.isVisible() and monotonic() < deadline:
@@ -40,6 +42,41 @@ def first_hover(editor, panel, group):
     assert QToolTip.isVisible() and QToolTip.text() == button.toolTip(), (
         button.toolTip(), QToolTip.text(), button.underMouse(), QCursor.pos(), location)
     assert QApplication.activeWindow() is editor, "工具提示抢走了画布焦点"
+
+
+def check_fast_handoff(app, screen):
+    area = screen.availableGeometry()
+    pixels = QPixmap(area.size())
+    pixels.fill()
+    capture = DesktopCapture([ScreenFrame(screen, area, pixels, area.topLeft())])
+    region = QRect(area.center().x() - 160, area.bottom() - 160, 320, 150)
+    for animate in (True, False):
+        with patch("capture.flow.capture_virtual_desktop", return_value=capture), \
+                patch("ui.motion.motion_enabled", return_value=animate):
+            flow = ScreenshotFlow(app)
+            try:
+                flow.start()
+                flow._win._set_selection(region)
+                panel = flow._panel
+                if not animate:
+                    panel.set_manual_position(area.topLeft() + QPoint(20, 90))
+                    panel.set_position_near(panel._near)
+                origin = panel._button_row.mapToGlobal(QPoint())
+                panel._buttons["geo"].click()
+                toolbar = flow._ann._toolbar
+                assert toolbar.windowOpacity() == 1 and toolbar._button_row.mapToGlobal(QPoint()) == origin
+                flow._ann._position_toolbar()
+                if animate:
+                    mask = toolbar._options.mask()
+                    assert not mask.isEmpty() and not mask.intersects(toolbar._options.rect())
+                    toolbar._slide.setCurrentTime(toolbar._slide.duration() // 2)
+                    assert toolbar._options.mask().intersects(toolbar._options.rect())
+                    toolbar._slide.setCurrentTime(toolbar._slide.duration())
+                assert toolbar._options.mask().isEmpty()
+                assert toolbar._button_row.mapToGlobal(QPoint()) == origin
+            finally:
+                flow.cancel()
+                app.processEvents()
 
 
 def main():
@@ -55,6 +92,7 @@ def main():
         with patch("capture.flow.capture_virtual_desktop", return_value=capture):
             flow = ScreenshotFlow(app)
             try:
+                check_fast_handoff(app, screen)
                 flow.start()
                 overlay = flow._win
                 overlay._set_selection(QRect(frame.topLeft() + QPoint(90, 55), QSize(320, 150)))
@@ -64,7 +102,16 @@ def main():
                 first_hover(overlay._windows[0], flow._panel, "geo")
                 print(f"PASS first hover during selection ({app.platformName()})", flush=True)
                 QToolTip.hideText()
-                assert overlay.confirm()
+                origin = flow._panel._button_row.mapToGlobal(QPoint())
+                flow._panel._buttons["geo"].click()
+                toolbar = flow._ann._toolbar
+                for delay in (0, 20, 60, T.MOTION_BASE):
+                    if delay:
+                        QTest.qWait(delay)
+                    assert toolbar.isVisible() and toolbar.windowOpacity() == 1
+                    assert toolbar._button_row.mapToGlobal(QPoint()) == origin
+                    assert toolbar._options.isVisible()
+                assert toolbar._options.mask().isEmpty()
                 first_hover(flow._ann, flow._ann._toolbar, "lines")
                 assert "Ctrl+Alt+L" not in flow._ann._toolbar._buttons["longshot"].toolTip()
                 print(f"PASS first hover during annotation ({app.platformName()})", flush=True)

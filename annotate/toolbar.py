@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from settings import get_settings
 from ui import TranslationPreview, floating_window_type, menu_icon, round_corners, subscribe_theme, tinted_icon
-from ui.motion import SelectionPill, Spinner, animation, fade_in, tween
+from ui.motion import SelectionPill, Spinner, fade_in, tween
 
 # 主区按 PixPin 3.5.5.1 默认工具条排列：同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
 # 马赛克的像素化/模糊是样式不是工具，留在二级面板里切换。
@@ -203,8 +203,6 @@ class FloatPanel(QWidget):
         self.setAttribute(Qt.WA_AlwaysShowToolTips)
 
         self._mode = "light"
-        self._fade = animation(self, b"windowOpacity")
-        self._slide = animation(self, b"pos")
         self._buttons: dict[str, QToolButton] = {}
         # 按钮 id -> 当前图标名；组按钮的图标会随所选工具变化。
         self._icon_names: dict[str, str] = {}
@@ -220,9 +218,10 @@ class FloatPanel(QWidget):
         # 二级面板卡片的展开/变宽过渡：_card 是动画中的卡片矩形，_card_end 是上次展开到的位置。
         self._card = None
         self._card_end = None
-        self._card_anim = tween(self)
-        self._card_anim.valueChanged.connect(self._set_card)
-        self._card_anim.finished.connect(lambda: self._set_card(None))
+        # 主条从框选到标注始终原位不透明，只有二级卡片滑出。
+        self._slide = tween(self)
+        self._slide.valueChanged.connect(self._set_card)
+        self._slide.finished.connect(lambda: self._set_card(None))
         self._button_container = QWidget(self)
         # 主条比二级面板窄时容器左侧留白，全局 QWidget 背景会把这段留白涂成方块。
         self._button_container.setObjectName("FloatPanelRow")
@@ -418,8 +417,8 @@ class FloatPanel(QWidget):
 
     def eventFilter(self, watched, event):
         if watched is self._options and event.type() == QEvent.Show and self._card_end is None:
-            # 面板刚显示时布局要等下一轮事件循环才排好，先整块藏起来，交给展开动画露出。
-            self._options.setMask(QRegion(0, 0, 1, 1))
+            # 向上展开时布局会立刻挤动主条。首帧前同步补偿窗口位置，不能等下一轮事件。
+            self.set_position_near(self._near)
         return super().eventFilter(watched, event)
 
     def _pick(self, tool_id):
@@ -497,6 +496,9 @@ class FloatPanel(QWidget):
         self._card = rect
         if rect is None:
             self._options.clearMask()
+        elif rect.isEmpty():
+            # Qt 把空 QRegion 解释为取消裁切，首帧会提前露出整行按钮。
+            self._options.setMask(QRegion(-1, -1, 1, 1))
         else:
             # 内容按卡片当前大小裁切，看起来是从主条里抽出来的。
             self._options.setMask(QRegion(rect.translated(-self._options.pos())))
@@ -505,14 +507,14 @@ class FloatPanel(QWidget):
     def _reveal_options(self):
         """二级面板首次出现时从主条边缘展开，换工具时卡片宽高平滑过渡到新尺寸。"""
         if self._options is None or self._options.isHidden():
-            self._card_anim.stop()
+            self._slide.stop()
             if self._card is not None:
                 self._set_card(None)
             self._card_end = None
             return
         end = self._row_rect(self._options)
         if end == self._card_end:
-            if self._card_anim.state() != QVariantAnimation.Running:
+            if self._slide.state() != QVariantAnimation.Running:
                 self._options.clearMask()
             return
         start = self._card if self._card is not None else self._card_end
@@ -520,23 +522,9 @@ class FloatPanel(QWidget):
             edge = end.bottom() + 1 if self._options_above else end.top()
             start = QRect(end.left(), edge, end.width(), 0)
         self._card_end = end
-        self._card_anim.stop()
-        self._card_anim.setStartValue(start)
-        self._card_anim.setEndValue(end)
-        self._card_anim.start()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        target = self.pos()
-        self._fade.stop()
         self._slide.stop()
-        self.setWindowOpacity(0)
-        self.move(target + QPoint(0, 6))
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._slide.setStartValue(self.pos())
-        self._slide.setEndValue(target)
-        self._fade.start()
+        self._slide.setStartValue(start)
+        self._slide.setEndValue(end)
         self._slide.start()
 
     # ---- 内部构造 ----
@@ -863,7 +851,8 @@ class FloatPanel(QWidget):
 
     def set_position_near(self, rect: QRect) -> None:
         """主条只按自身尺寸锚定选区，二级面板靠屏幕边缘时独立换侧或横移。"""
-        self._slide.stop()
+        # 先让主题确定分隔线和按钮的实际宽度，否则第一次显示前后主条中心会偏移。
+        self.ensurePolished()
         self._near = QRect(rect)
         anchor = self._manual if self._manual is not None else rect.center()
         screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
