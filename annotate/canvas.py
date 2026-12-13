@@ -100,6 +100,16 @@ class _ResizeMark(QUndoCommand):
         item.setTransform(self.transform * scale)
 
 
+class _DeleteMenu(QMenu):
+    # 弹出菜单会接管鼠标。取消后只有确实在菜单里松开的手势才需要补收笔。
+    left_released = False
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.left_released = True
+        super().mouseReleaseEvent(event)
+
+
 class AnnotationCanvas(QGraphicsView):
     toolChanged = Signal(str)
     optionsChanged = Signal(str)
@@ -565,15 +575,17 @@ class AnnotationCanvas(QGraphicsView):
             targets = self._scene.selectedItems()
             if selectable:
                 targets = [hit]
-                if not continuous:
-                    self._scene.clearSelection()
-                    hit.setSelected(True)
             if targets:
-                menu = QMenu(self)
+                menu = _DeleteMenu(self)
                 label = "删除此标注" if selectable else "删除选中标注\tDelete / Backspace"
                 delete = menu.addAction(menu_icon("trash"), label)
                 if menu.exec(e.globalPosition().toPoint()) is delete:
                     self._delete_marks(targets)
+                elif menu.left_released:
+                    if self._drawing:
+                        self._end_stroke()
+                    self._finish_drag()
+                menu.deleteLater()
         else:
             super().mousePressEvent(e)
 

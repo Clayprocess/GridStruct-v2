@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import numpy as np
 from check_annotation_end import drag, flush, mouse
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMenu
 
 from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
 from styles import apply_theme
@@ -51,8 +51,7 @@ def start_flow(app, raw, ratio, mode):
     return flow
 
 
-def check_outputs(app, flow, expected, region=np.s_[:]):
-    canvas = flow._ann._canvas
+def save_png(app, canvas):
     app.clipboard().setText("before save")
     with TemporaryDirectory() as folder:
         path = Path(folder) / "masked.png"
@@ -62,6 +61,12 @@ def check_outputs(app, flow, expected, region=np.s_[:]):
         saved = pixels(QImage(str(path)))
     assert app.clipboard().text() == "before save"
     assert canvas._undo.isClean() and not canvas._drawing
+    return saved
+
+
+def check_outputs(app, flow, expected, region=np.s_[:]):
+    canvas = flow._ann._canvas
+    saved = save_png(app, canvas)
     QTest.keyClick(canvas, Qt.Key_C, Qt.ControlModifier)
     copied = pixels(app.clipboard().image())
     assert flow._ann is None
@@ -375,6 +380,90 @@ def check_held_strokes(app, ratio, mode, raw, effect):
     print("PASS held gestures, invalid strokes, undo, redo and cancel", ratio, mode)
 
 
+def check_menu_release(app, ratio, mode, raw, effect):
+    class MouseTrace(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                releases.append(watched)
+            if watched is view and event.type() == QEvent.MouseMove and not event.buttons():
+                hovering.append(event.pos())
+            return False
+
+    for tool, held in product(("mosaic", "serial", "pencil"), (False, True)):
+        flow = start_flow(app, raw, ratio, mode)
+        window = flow._ann
+        canvas = window._canvas
+        view, stack = canvas.viewport(), canvas._undo
+        handle = window.windowHandle()
+
+        def point(x, y):
+            return view.mapTo(window, QPoint(x, y))
+
+        def marks():
+            return [m for m in canvas.scene().items(Qt.AscendingOrder) if hasattr(m, "style_keys")]
+
+        drag(view, QPoint(54, 54), QPoint(160, 150))
+        first, = marks()
+        saved = masked(raw, effect, ratio, (54, 54, 160, 150))
+        assert np.array_equal(save_png(app, canvas), saved)
+        window.select_tool(tool)
+        releases, hovering, menus = [], [], []
+        trace = MouseTrace()
+        view.installEventFilter(trace)
+
+        def cancel():
+            menu = app.activePopupWidget()
+            menus.append(menu)
+            menu.installEventFilter(trace)
+            if not held:
+                # 由 Qt 决定左键松手的收件方，不能把事件直接送回画布。
+                pos = handle.mapFromGlobal(menu.mapToGlobal(QPoint(1, 1)))
+                QTest.mouseRelease(handle, Qt.LeftButton, pos=pos)
+            QTest.keyClick(menu, Qt.Key_Escape)
+
+        QTest.mousePress(handle, Qt.LeftButton, pos=point(305, 180))
+        second = marks()[-1]
+        QTest.mouseMove(handle, point(90, 80))
+        QTimer.singleShot(20, cancel)
+        QTest.mousePress(handle, Qt.RightButton, pos=point(90, 80))
+        QTest.mouseRelease(handle, Qt.RightButton, pos=point(90, 80))
+        assert len(menus) == 1 and isinstance(menus[0], QMenu)
+        assert marks() == [first, second] and first not in canvas._selected_marks()
+        if held:
+            assert not releases and stack.isClean() and canvas._drawing
+            QTest.mouseMove(handle, point(100, 85))
+            QTest.mouseRelease(handle, Qt.LeftButton, pos=point(100, 85))
+            assert releases == [view]
+        else:
+            assert releases == menus
+        assert (stack.index(), stack.count(), stack.isClean()) == (2, 2, False) and not canvas._drawing
+        hovering.clear()
+        QTest.mouseMove(handle, point(350, 235))
+        assert hovering == [QPoint(350, 235)]
+        if tool == "mosaic":
+            a = (100, 85) if held else (90, 80)
+            expected = masked(saved, effect, ratio, (*a, 305, 180))
+            assert np.array_equal(pixels(canvas.render_to_pixmap().toImage()), expected)
+        QTest.mousePress(handle, Qt.LeftButton, pos=point(350, 235))
+        QTest.mouseMove(handle, point(398, 262))
+        QTest.mouseRelease(handle, Qt.LeftButton, pos=point(398, 262))
+        view.removeEventFilter(trace)
+        order = [first, second, marks()[-1]]
+        images = {0: raw, 1: saved}
+        if tool == "mosaic":
+            images.update({2: expected, 3: masked(expected, effect, ratio, (350, 235, 398, 262))})
+        for index in (3, 2, 1, 0, 1, 2, 3):
+            if stack.index() != index:
+                mods = Qt.ControlModifier if index < stack.index() else Qt.ControlModifier | Qt.ShiftModifier
+                QTest.keyClick(canvas, Qt.Key_Z, mods)
+            assert (stack.index(), stack.count(), stack.isClean()) == (index, 3, index == 1)
+            assert marks() == order[:index]
+            image = pixels(canvas.render_to_pixmap().toImage())
+            assert np.array_equal(image, images.setdefault(index, image))
+        check_outputs(app, flow, images[3])
+    print("PASS popup release, held cancel, hover, next stroke and replay", ratio, mode)
+
+
 def check_pending_deletion(app, ratio, mode, raw, effect):
     for tool, target in (("text", "old"), ("text", "cancel"), ("empty", "old"),
                          ("serial", "old"), ("serial", "new"), ("serial", "cancel")):
@@ -461,6 +550,7 @@ def main():
                 raw[:, :, 3] = 255
                 effect = filtered(raw, mode)
                 if ratio == app.primaryScreen().devicePixelRatio():
+                    check_menu_release(app, ratio, mode, raw, effect)
                     check_pending_deletion(app, ratio, mode, raw, effect)
                     check_drag_boundary(app, ratio, mode, raw, effect)
                     check_thin_masks(app, ratio, mode, raw, effect)
