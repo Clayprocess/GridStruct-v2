@@ -1238,7 +1238,8 @@ class TableDialog(BaseDialog):
                 show_toast("请先核对正在编辑的单元格，再复制或导出")
             return
         if action not in (self._undo, self._redo):
-            if action == self._preview_amounts or self.space.prepare_write(table, defer=True):
+            # 没有草稿时「下一处」只导航到待核格，不能先把视口带回旧格。
+            if action in (self._preview_amounts, self._next_pending) or self.space.prepare_write(table, defer=True):
                 action()
             return
         history = review._undo if action == self._undo else review._redo

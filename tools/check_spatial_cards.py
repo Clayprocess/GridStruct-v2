@@ -591,6 +591,14 @@ def check_jump_input(app):
     space, table, review = dialog.space, dialog._table, dialog._review
     try:
         top_click(table.viewport(), table.visualItemRect(table.item(0, 1)).center())
+        before = space.offset
+        space.pan(QPoint(-space.width(), 0))
+        assert table.hasFocus() and not table.viewport().visibleRegion().contains(table.visualItemRect(table.currentItem()).center())
+        QTest.keyClick(table, Qt.Key_9)
+        flush(app)
+        assert table.hasFocus() and not dialog.cell_editor()
+        assert space.rect().contains(table.visualItemRect(table.currentItem()).translated(table.viewport().mapTo(space, QPoint())))
+        space.pan((before - space.offset).toPoint())
         with patch("translation.is_installed", return_value=True), patch(
                 "translation.TranslationClient.translate", return_value="核对测试"):
             QTest.keyClick(table, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
@@ -659,7 +667,7 @@ def check_native_writes(app):
             app.sendEvent(editor, QKeyEvent(QEvent.KeyPress, code, mod, "", True))
             QTest.keyRelease(editor, code, mod)
             assert snapshot() == saved and space.rect().contains(cursor_rect())
-        space.pan(QPoint(0, 555 - table.viewport().mapTo(space, QPoint()).y() + 121))
+        space.pan(QPoint(0, space.rect().bottom() - table.viewport().mapTo(space, QPoint()).y() - 3))
         assert not space.rect().intersects(cursor_rect())
         top_click(dialog._confirm_button)
         flush(app)
@@ -682,6 +690,21 @@ def check_text_writes(app):
         top_click(editor.viewport(), QPoint(14, 12))
         before = pane._document.text()
         assert editor.textCursor().position() == 1
+        with patch("translation.is_installed", return_value=True), patch(
+                "translation.TranslationClient.translate", return_value="核对测试"):
+            QTest.keyClick(editor, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+            wait(app, lambda: space.panel.task is None and not space.link.refresh.isActive()
+                 and not space.follow.state().value, "原文联动未完成")
+            top_click(space.jump)
+            flush(app)
+            assert not space.rect().intersects(editor.cursorRect().translated(editor.viewport().mapTo(space, QPoint())))
+            QTest.keyClick(app.focusWidget(), Qt.Key_Backspace)
+            flush(app)
+            assert editor.toPlainText() == pane._document.text() == before and space.panel
+            top_click(space.jump)
+            QTest.keyClick(app.focusWidget(), Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+            flush(app)
+        top_click(editor.viewport(), QPoint(14, 12))
         pan_window(dialog, QPoint(505, 460), QPoint(0, -380))
         QTest.keyClick(editor, Qt.Key_Backspace)
         flush(app)
