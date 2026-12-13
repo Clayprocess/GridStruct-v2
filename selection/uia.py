@@ -74,7 +74,7 @@ _TEXT_PATTERN = UUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a").bytes_le
 @dataclass(frozen=True)
 class Selection:
     text: str
-    rect: tuple[int, int, int, int] | None = None
+    rect: tuple[float, float, float, float] | None = None
     truncated: bool = False
 
 
@@ -165,7 +165,7 @@ def _bounds(text_range, stopped, match=None):
                     _arrays.SafeArrayGetElement(array, byref(C.c_long(index)), byref(number))
                     values.append(number.value)
                 if all(math.isfinite(v) and abs(v) < 2**30 for v in values) and min(values[2:]) > 0:
-                    rect = tuple(round(v) for v in values)
+                    rect = tuple(values)
                     hit = match(rect) if match else rect
                     if hit:
                         return hit
@@ -203,10 +203,13 @@ def _selected(stack, element, stopped, fallback=None, points=None):
 
     def match(row):
         nonlocal candidate, crossed
+        pixels = _pixel_rect(row)
+        if not pixels[2] or not pixels[3]:
+            return None
         # 滚屏后起点可能已不可见，经过的文字行和松手靠近的行也可能分属不同范围。
         if _near_selection(row, points):
             candidate = row
-        crossed = crossed or _crosses_line(row, points)
+        crossed = crossed or _crosses_line(pixels, points)
         return candidate if crossed else None
 
     truncated = count > _MAX_RANGES
@@ -350,13 +353,18 @@ def is_drag(start, end):
     return math.dist(start, end) >= 8
 
 
+def _pixel_rect(row):
+    # 整数鼠标坐标落在 [x, x + width) 内，等价于落在两端分别向上取整的半开区间内。
+    x, y, width, height = row
+    left, top = math.ceil(x), math.ceil(y)
+    return left, top, math.ceil(x + width) - left, math.ceil(y + height) - top
+
+
 def _crosses_line(rect, points):
     # 只有按下和松手坐标。将两点连线分别裁到行内的横、纵像素区间，
     # 两段重叠才算经过文字，避免斜拖只擦过行角外的空白。
     first, last = 0, 1
     for start, end, origin, size in zip(*points, rect[:2], rect[2:]):
-        if size <= 0:
-            return False
         if start == end:
             if not origin <= start < origin + size:
                 return False
@@ -422,6 +430,9 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
             result = _selected(stack, element, stopped, fallback if focus else None, points)
             if points and result and not _near_selection(result.rect, points):
                 return None
+            # 松手容差从 UIA 原始边界计算，复核通过后才转换成 Qt 的整数锚点。
+            if isinstance(result, Selection) and result.rect:
+                result = Selection(result.text, _pixel_rect(result.rect), result.truncated)
             return result if foreground() == hwnd else None
     except OSError:
         return None

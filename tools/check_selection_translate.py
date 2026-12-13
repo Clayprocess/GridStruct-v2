@@ -808,6 +808,38 @@ def check_paragraphs(app):
             assert not uia.read(10, lambda: False, points=points), points
         assert uia.read(10, lambda: False, points=((150, 200), (150, 239)))
 
+        # 起点和尺寸的拆法不同，右界 303、下界 237 内外的同一像素应得到相同结果。
+        for y, height in ((208.5, 28.5), (211.5, 25.5), (210, 27)):
+            lines = [(105, y, 198, height)]
+            assert uia.read(10, lambda: False, points=((106, 236), (302, 236))), lines
+            assert not uia.read(10, lambda: False, points=((302, 237), (106, 237))), lines
+
+        parts = [ctypes.create_unicode_buffer(f"old{i}") for i in range(3)]
+        for x, width in ((100.5, 202.5), (103.5, 199.5), (102, 201)):
+            lines = [(x, 118 + i * 90, width, 27) for i in range(3)]
+            for ys in ((130, 310), (310, 130), (213, 213)):
+                for px in (302, 303):
+                    points = ((px, ys[0]), (px, ys[1]))
+                    assert bool(uia.read(10, lambda: False, points=points)) == (px == 302), (lines, points)
+        lines = [(103.5, 118 + i * 90, 199.5, 27) for i in range(3)]
+        check_drag_badge(app, "\n".join(part.value for part in parts))
+
+        # 负屏幕坐标，末行右界 -296.8、下界 -362.8。容差从实际边界算起。
+        lines = [(-500, -450, 60, 20, -499.8, -387.2, 203, 24.4)]
+        parts = parts[:1]
+        for end, hit in (((-297, -363), True), ((-296, -363), False), ((-297, -362), False)):
+            assert bool(uia.read(10, lambda: False, points=(end, end))) == hit, end
+        for end, hit in (((-285, -375), True), ((-284, -375), False),
+                         ((-310, -355), True), ((-310, -354), False)):
+            assert bool(uia.read(10, lambda: False, points=((-400, -375), end))) == hit, end
+
+        # 不足一像素的行可能包含一个整数点，也可能一个都没有。
+        lines = [(100.8, 212.8, 0.4, 0.4)]
+        result = uia.read(10, lambda: False, points=((101, 213), (101, 213)))
+        assert result.rect == (101, 213, 1, 1) and all(isinstance(v, int) for v in result.rect)
+        lines = [(100.2, 212.2, 0.4, 0.4)]
+        assert not uia.read(10, lambda: False, points=((100, 212), (108, 212)))
+
 
 def check_uia_ranges():
     def selected(parts, stopped=lambda: False):
