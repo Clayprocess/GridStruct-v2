@@ -52,21 +52,24 @@ class _ResizeMark(QUndoCommand):
         if isinstance(item, ArrowMarkItem):
             self.control = item.control_point
 
+    @staticmethod
+    def _axis_delta(span, delta):
+        # 裁边后可能已不足 4，允许向外拉，但不能反向扩张或翻过固定点。
+        shrink = max(0, abs(span) - 4)
+        return min(delta, shrink) if span < 0 else max(delta, -shrink)
+
     def preview(self, pos):
         delta = pos - self.start
         if not delta.isNull():
             self.toggle_on_click = False
-        point = self.points[self.index] + delta
+        corner = self.points[self.index]
         if len(self.points) == 2:
-            gap = point - self.points[1 - self.index]
+            gap = corner + delta - self.points[1 - self.index]
             if gap.x() ** 2 + gap.y() ** 2 < 16:
                 return
         else:
-            fixed = self.points[(self.index + 2) % 4]
-            # 越过对角时保持最小尺寸，避免文字和序号翻成镜像。
-            x = min(point.x(), fixed.x() - 4) if self.index in (0, 3) else max(point.x(), fixed.x() + 4)
-            y = min(point.y(), fixed.y() - 4) if self.index < 2 else max(point.y(), fixed.y() + 4)
-            delta = QPointF(x, y) - self.points[self.index]
+            span = corner - self.points[(self.index + 2) % 4]
+            delta = QPointF(self._axis_delta(span.x(), delta.x()), self._axis_delta(span.y(), delta.y()))
         self.delta = delta
         self.redo()
 
@@ -460,7 +463,7 @@ class AnnotationCanvas(QGraphicsView):
             if not command.delta.isNull():
                 self._undo.push(command)
         elif self._curve_drag is not None:
-            arrow, before = self._curve_drag
+            arrow, before, _ = self._curve_drag
             self._curve_drag = None
             after = arrow.control_point
             if before != after:
@@ -502,10 +505,11 @@ class AnnotationCanvas(QGraphicsView):
         if e.button() == Qt.LeftButton and select_existing and not e.modifiers() & Qt.AltModifier:
             for arrow in self._scene.selectedItems():
                 if isinstance(arrow, ArrowMarkItem) and arrow.control_point is not None:
-                    distance = arrow.mapFromScene(self.mapToScene(e.pos())) - arrow.control_point
+                    start = arrow.mapFromScene(self.mapToScene(e.pos()))
+                    distance = start - arrow.control_point
                     if distance.x() ** 2 + distance.y() ** 2 <= 49:
                         self._finish_tool()
-                        self._curve_drag = (arrow, arrow.control_point)
+                        self._curve_drag = (arrow, arrow.control_point, start)
                         return
         if (e.button() == Qt.RightButton and isinstance(hit, QGraphicsTextItem)
                 and hit.textInteractionFlags() != Qt.NoTextInteraction):
@@ -604,8 +608,9 @@ class AnnotationCanvas(QGraphicsView):
             self.viewport().update()
             return
         if self._curve_drag is not None:
-            arrow, _ = self._curve_drag
-            arrow.set_control_point(arrow.mapFromScene(self.mapToScene(e.pos())))
+            arrow, before, start = self._curve_drag
+            delta = arrow.mapFromScene(self.mapToScene(e.pos())) - start
+            arrow.set_control_point(before + delta)
             return
         if self._brush_radius() is not None:
             old_rect = self._brush_preview_rect()

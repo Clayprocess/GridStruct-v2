@@ -537,6 +537,84 @@ def check_empty_mosaic(app):
     flush(app)
 
 
+def check_stationary_drag(canvas, start):
+    view, stack = canvas.viewport(), canvas._undo
+    original = canvas.render_to_pixmap().toImage()
+    assert stack.isClean() and stack.canRedo() and stack.redoText() == "修改标注属性"
+    for via in (None, start - QPoint(18, 12)):
+        QTest.mousePress(view, Qt.LeftButton, pos=start)
+        if via is not None:
+            QTest.mouseMove(view, via)
+        # 最后一段只有释放事件，预览仍要回到按下时的几何。
+        QTest.mouseRelease(view, Qt.LeftButton, pos=start)
+        assert (stack.index(), stack.count(), stack.cleanIndex()) == (1, 2, 1)
+        assert stack.isClean() and stack.canRedo() and stack.redoText() == "修改标注属性"
+        assert canvas.render_to_pixmap().toImage() == original
+
+
+def check_strip_drag(canvas, bottom):
+    mark, = canvas._selected_marks()
+    before, transform = mark.sceneBoundingRect(), mark.transform()
+    start = canvas.mapFromScene(before.topLeft())
+    canvas._undo.setClean()
+    canvas.update_style("mosaic_strength", 11)
+    canvas.undo()
+    check_stationary_drag(canvas, start)
+    assert mark.sceneBoundingRect() == before and mark.transform() == transform
+    canvas.redo()
+    assert mark.style.mosaic_strength == 11
+    canvas.undo()
+    view = canvas.viewport()
+    inward = QPoint(0, 1) if bottom else QPoint(1, 0)
+    for distance in (1, 9):
+        drag(view, start, start + inward * distance)
+        assert mark.transform() == transform and canvas._undo.isClean()
+        assert canvas._undo.redoText() == "修改标注属性"
+    delta = QPoint(-15, 0) if bottom else QPoint(0, -15)
+    for via in (None, start - QPoint(13, 14)):
+        QTest.mousePress(view, Qt.LeftButton, pos=start)
+        if via is not None:
+            QTest.mouseMove(view, via)
+        QTest.mouseRelease(view, Qt.LeftButton, pos=start + delta)
+        assert mark.sceneBoundingRect() == before.adjusted(delta.x(), delta.y(), 0, 0)
+        assert canvas._undo.undoText() == "缩放标注"
+        canvas.undo()
+        assert mark.transform() == transform and mark.sceneBoundingRect() == before
+        canvas.redo()
+        assert mark.sceneBoundingRect() == before.adjusted(delta.x(), delta.y(), 0, 0)
+        canvas.undo()
+    drag(view, start, start - inward)
+    assert mark.sceneBoundingRect() == before.adjusted(-inward.x(), -inward.y(), 0, 0)
+    canvas.undo()
+
+
+def check_curve_drag(app):
+    canvas = striped_canvas(app, "arrow")
+    canvas.update_style("arrow_type", "curve")
+    view = canvas.viewport()
+    drag(view, QPoint(30, 35), QPoint(161, 89))
+    mark, = canvas._selected_marks()
+    before = mark.control_point
+    center = canvas.mapFromScene(mark.mapToScene(before))
+    canvas._undo.setClean()
+    canvas.update_style("width", mark.style.width + 1)
+    canvas.undo()
+    for start in (center, center + QPoint(2, 1)):
+        check_stationary_drag(canvas, start)
+        assert mark.control_point == before
+    delta = QPoint(12, -7)
+    QTest.mousePress(view, Qt.LeftButton, pos=start)
+    QTest.mouseMove(view, start + QPoint(5, 9))
+    QTest.mouseRelease(view, Qt.LeftButton, pos=start + delta)
+    assert mark.control_point == before + delta
+    canvas.undo()
+    assert mark.control_point == before
+    canvas.redo()
+    assert mark.control_point == before + delta
+    canvas.close()
+    print("PASS curve handle offset, return, release and history")
+
+
 def check_fractional_mosaic(app):
     from annotate import AnnotationCanvas
 
@@ -584,6 +662,7 @@ def check_fractional_mosaic(app):
                 strip = QRect(0, 262, 263, 1) if bottom else QRect(262, 0, 1, 263)
                 assert output.copy(strip) != original.copy(strip)
                 assert canvas.selection_count == 1 and not canvas._undo.canRedo()
+        check_strip_drag(canvas, bottom)
         # 纯色区有实际覆盖，即使导出外观不变也要能选中、撤销和重做。
         canvas.undo()
         if bottom:
@@ -596,6 +675,7 @@ def check_fractional_mosaic(app):
         assert canvas.scene().items() == background
         canvas.redo()
         assert canvas.selection_count == 1 and canvas.render_to_pixmap().toImage() == original
+        check_strip_drag(canvas, bottom)
         canvas.close()
         flush(app)
         print("PASS fractional edge and undo", dpr, mode, "bottom" if bottom else "right")
@@ -820,6 +900,7 @@ def main():
                 (Path(strokes) / "settings.ini").touch()
                 check_redone_strokes(app)
                 check_fractional_mosaic(app)
+                check_curve_drag(app)
                 check_restored_masks(app, Path(strokes))
                 check_active_selection(app)
                 check_restored_text_and_serial(app)
