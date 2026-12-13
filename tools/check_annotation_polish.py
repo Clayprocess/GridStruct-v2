@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QWidget
 
 from annotate.canvas import AnnotationCanvas
 from annotate.pipette import PipettePopup
@@ -60,6 +60,10 @@ def check_popups(mode):
     assert editor._h.value() == 1200
     assert editor._w.height() == editor._h.height() == editor._lock.height() == editor._lock.width() == 32
     toast = show_toast("已保存截图", ("打开文件夹", lambda: sizes.append("打开")))
+    assert not toast.findChild(QLabel).wordWrap() and not toast.findChild(QScrollArea)
+    notice = show_toast("已复制截图")
+    assert notice.windowFlags() & Qt.WindowTransparentForInput and not notice.findChild(QScrollArea)
+    notice.close()
     message = MessageDialog(None, "保存截图", "文件已存在，是否覆盖？", cancel_text="取消")
     message.show()
     QTest.qWait(30)
@@ -81,6 +85,32 @@ def check_narrow_popups(mode):
     for width in (533, 400):
         area = QRect(0, 0, width, 400)
         screen = SimpleNamespace(availableGeometry=lambda: area)
+        path = "D:\\" + "年度审计\\" * (18 if width == 533 else 16) + "银行函证截图.png"
+        failure = "无法写入图片：" + path
+        # 中等长度路径仍应完整显示为普通消息。逐行追加直到首次切换到能复制全文的详情。
+        for lines in range(8):
+            content = failure + "\n写入失败" * lines
+            with patch.object(QGuiApplication, "screenAt", return_value=screen):
+                dialog = MessageDialog(parent, "保存失败", content)
+            dialog.show()
+            QApplication.processEvents()
+            label = dialog.findChild(QLabel)
+            details = dialog.findChild(QPlainTextEdit)
+            button = dialog.findChild(QPushButton)
+            assert dialog.rect().contains(button.geometry()) and dialog.width() <= width
+            if details:
+                assert lines > 0 and details.isReadOnly() and details.toPlainText() == content
+                assert dialog.rect().contains(details.geometry()) and details.geometry().bottom() < button.y()
+            else:
+                assert label.text() == content and label.height() >= label.heightForWidth(label.width()) > 0
+                assert dialog.rect().contains(label.geometry()) and label.geometry().bottom() < button.y()
+                if not lines:
+                    assert dialog.grab().save(str(OUTPUT / f"{mode}-save-failure-{width}.png"))
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert dialog.result() == QDialog.Accepted
+            if details:
+                break
+        assert details
         with patch.object(QGuiApplication, "screenAt", return_value=screen):
             dialog = MessageDialog(parent, "警告", text, cancel_text="取消", confirm_text="卸载扩展包", destructive=True)
         dialog.show()
@@ -111,6 +141,26 @@ def check_narrow_popups(mode):
         assert toast.grab().save(str(OUTPUT / f"{mode}-export-{width}.png"))
         QTest.mouseClick(button, Qt.LeftButton)
         assert clicked == [True] and not toast.isVisible()
+
+        pages = "、".join(str(n) for n in range(5, 605, 2))
+        long_report = report.replace("第 3 页", f"第 {pages} 页")
+        with patch.object(QGuiApplication, "screenAt", return_value=screen):
+            toast = show_toast(long_report, ("复制路径", lambda: clicked.append(True)))
+        QTest.qWait(30)
+        scroll = toast.findChild(QScrollArea)
+        button = toast.findChild(QPushButton)
+        fixed = QRect(button.mapToGlobal(QPoint()), button.size())
+        assert area.contains(toast.geometry()) and area.contains(fixed)
+        assert scroll.widget().text() == long_report and scroll.horizontalScrollBar().maximum() == 0
+        bar = scroll.verticalScrollBar()
+        assert bar.isVisible() and bar.maximum() > 0
+        bar.setValue(bar.maximum())
+        QApplication.processEvents()
+        assert scroll.widget().geometry().bottom() == scroll.viewport().rect().bottom()
+        assert QRect(button.mapToGlobal(QPoint()), button.size()) == fixed
+        assert toast.grab().save(str(OUTPUT / f"{mode}-export-long-{width}.png"))
+        QTest.mouseClick(button, Qt.LeftButton)
+        assert clicked == [True, True] and not toast.isVisible()
 
 
 def check_cursors(canvas, mode):

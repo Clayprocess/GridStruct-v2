@@ -12,7 +12,8 @@ Item {
         : parent.activeGroup
     visible: matches
     width: parent.width
-    readonly property real available: width - 2 * g.inset
+    readonly property real inset: width < 2 * g.comboMin ? g.medium : g.inset
+    readonly property real available: width - 2 * inset
     readonly property bool vertical: stacked || actions.implicitWidth + label.implicitWidth + g.large > available
     implicitHeight: Math.max(g.rowHeight, (vertical
         ? copy.height + (actions.height ? g.medium + actions.height : 0)
@@ -20,14 +21,14 @@ Item {
 
     Rectangle {
         visible: row.y > 0
-        x: g.inset
+        x: row.inset
         width: row.available
         height: 1
         color: g.line
     }
     Column {
         id: copy
-        x: g.inset
+        x: row.inset
         y: row.vertical ? g.rowPadding : Math.round((parent.height - height) / 2)
         width: row.vertical ? row.available : row.available - actions.implicitWidth - g.large
         spacing: g.tiny
@@ -44,7 +45,7 @@ Item {
         // 换行后 implicitWidth 是最宽一行，用它反推自身宽度会让窗口拉宽后仍保持换行。
         width: row.available
         spacing: g.small
-        x: row.vertical ? g.inset : parent.width - implicitWidth - g.inset
+        x: row.vertical ? row.inset : parent.width - implicitWidth - row.inset
         // 双行说明向下展开，开关和点击热区仍与首行标题对齐。
         y: row.vertical ? copy.y + copy.height + g.medium
             : height === g.switchHeight && copy.height > height ? g.rowPadding - g.ring

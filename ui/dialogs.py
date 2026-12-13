@@ -4,7 +4,7 @@
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor, QGuiApplication
 from styles import tokens as T
 from .motion import animation
@@ -42,16 +42,21 @@ class MessageDialog(BaseDialog):
         center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
         area = (QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()).availableGeometry()
         available = area.width() - 2 * T.SPACE_4
-        self.setMinimumWidth(min(360, available))
         layout = QVBoxLayout(self)
         margin = T.GEMINI_METRICS["margin"]
         layout.setContentsMargins(margin, margin, margin, margin)
         layout.setSpacing(T.SPACE_4)
         width = min(480, available - 2 * margin)
-        self.ensurePolished()
-        metrics = self.fontMetrics()
-        bounds = metrics.boundingRect(QRect(0, 0, width, 0), Qt.TextWordWrap, text)
-        if bounds.height() > metrics.lineSpacing() * 6 or bounds.width() > width:
+        message = QLabel(text, self)
+        message.setTextFormat(Qt.PlainText)
+        message.setWordWrap(True)
+        message.ensurePolished()
+        metrics = message.fontMetrics()
+        # Qt 自动定宽会限制到屏宽的 2/3。用实际分配给标签的宽度量行高，避免首尾行被裁。
+        label_width = min(width, max(360 - 2 * margin, message.sizeHint().width()))
+        height = message.heightForWidth(label_width)
+        if height > min(metrics.lineSpacing() * 6, area.height() // 2) or message.minimumSizeHint().width() > width:
+            message.setParent(None)
             # 多文件错误与无空格的长路径允许逐字折行、滚动和复制，操作始终留在底部。
             details = QPlainTextEdit(self)
             details.setAccessibleName(title)
@@ -68,14 +73,10 @@ class MessageDialog(BaseDialog):
             height = int(min(measure.size().height(), limit))
             details.setFixedSize(width, height + margins.top() + margins.bottom() + T.SPACE_1)
             layout.addWidget(details)
-            # Qt 自动定宽会限制到屏宽的 2/3，不能让详情框的滚动条落在客户区外。
-            self.setMinimumWidth(width + 2 * margin)
         else:
-            message = QLabel(text)
-            message.setTextFormat(Qt.PlainText)
-            message.setWordWrap(True)
-            message.setMaximumWidth(width)
+            message.setFixedSize(label_width, height)
             layout.addWidget(message)
+        self.setMinimumWidth(layout.minimumSize().width())
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)

@@ -21,6 +21,10 @@ Rectangle {
     property int page: 0
     readonly property string query: search.text.trim().toLowerCase()
     readonly property int topInset: expanded ? g.caption : 0
+    // Flow 只能把按钮移到下一行，单个最长按钮仍要留足空间。
+    readonly property bool compact: width < g.navWidth + 2 * (g.margin + g.inset) + release.implicitWidth
+    readonly property int sidebarWidth: compact ? g.comboMin + 2 * g.medium : g.navWidth
+    readonly property int pageMargin: compact ? g.medium : g.margin
     signal save()
     signal cancel()
     signal moveWindow()
@@ -45,7 +49,7 @@ Rectangle {
     Shortcut { sequences: [StandardKey.Find]; onActivated: { search.forceActiveFocus(); search.selectAll() } }
 
     Rectangle {
-        width: g.navWidth
+        width: root.sidebarWidth
         height: parent.height
         color: g.sidebar
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }
@@ -62,7 +66,8 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             onHeightChanged: if (navigation.count) reveal(search.activeFocus ? search : navigation.itemAt(root.page))
             function reveal(item) {
-                contentY = Math.max(0, Math.min(contentHeight - height, item.y, Math.max(contentY, item.y + item.height - height)))
+                const top = item === navigation.itemAt(0) && item.y + item.height <= height ? 0 : item.y
+                contentY = Math.max(0, Math.min(contentHeight - height, top, Math.max(contentY, item.y + item.height - height)))
             }
             ScrollBar.vertical: ScrollBar {
                 width: g.tiny
@@ -136,6 +141,16 @@ Rectangle {
         selected: root.page === category
         keywords: root.pages[category][0]
     }
+    component Hotkey: ShortcutInput {
+        width: Math.min(implicitWidth, parent.width)
+        ToolTip.visible: hovered && width < implicitWidth
+        ToolTip.text: text
+        Component.onCompleted: {
+            // 多个修饰键加“未启用”可能超过整行，保留开头与状态，完整组合仍可悬停查看。
+            contentItem.wrapMode = Text.NoWrap
+            contentItem.elide = Text.ElideMiddle
+        }
+    }
     component Toggle: GeminiSwitch {
         id: toggle
         required property string label
@@ -173,7 +188,7 @@ Rectangle {
         }
     }
     Item {
-        x: g.navWidth
+        x: root.sidebarWidth
         width: parent.width - x
         height: parent.height
         Flickable {
@@ -196,7 +211,7 @@ Rectangle {
                 id: feedback
                 parent: scroll
                 anchors.bottom: parent.bottom
-                width: parent.width - g.margin
+                width: parent.width - root.pageMargin
                 height: visible ? notice.height + g.medium : 0
                 z: 1
                 color: g.canvas
@@ -208,7 +223,7 @@ Rectangle {
                 MouseArea { anchors.fill: parent }
                 Column {
                     id: notice
-                    x: g.margin
+                    x: root.pageMargin
                     y: g.medium
                     bottomPadding: g.tiny
                     width: parent.width - x
@@ -261,7 +276,7 @@ Rectangle {
             Column {
                 id: cards
                 y: g.header
-                x: g.margin
+                x: root.pageMargin
                 width: parent.width - 2 * x
                 spacing: g.large
                 Section {
@@ -333,7 +348,8 @@ Rectangle {
                             padding: g.tiny
                             leftPadding: g.medium
                             rightPadding: g.medium
-                            width: folder.available - browse.width - g.small
+                            width: folder.available < g.comboMin + browse.width + g.small
+                                   ? folder.available : folder.available - browse.width - g.small
                             height: g.control
                             verticalAlignment: Text.AlignVCenter
                             background: Rectangle { color: g.pill; radius: height / 2 }
@@ -379,7 +395,7 @@ Rectangle {
                     keywords: "全局快捷键 热键"
                     GeminiRow {
                         title: "截图"
-                        ShortcutInput {
+                        Hotkey {
                             objectName: "screenshot"
                             Accessible.name: "截图快捷键"
                             onCancelled: shortcuts.exitRecording()
@@ -388,7 +404,7 @@ Rectangle {
                     GeminiRow {
                         title: "识别文档"
                         keywords: "清除"
-                        ShortcutInput {
+                        Hotkey {
                             id: document
                             objectName: "document"
                             Accessible.name: "识别文档快捷键"
@@ -399,7 +415,7 @@ Rectangle {
                     GeminiRow {
                         title: "划词翻译"
                         keywords: "清除 选中 翻译"
-                        ShortcutInput {
+                        Hotkey {
                             id: selectionKey
                             objectName: "selection"
                             Accessible.name: "划词翻译快捷键"
@@ -493,7 +509,7 @@ Rectangle {
                         hint: "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。"
                         keywords: "卸载"
                         stacked: true
-                        GeminiPillButton { objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
+                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
                         GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
                     }
                     GeminiRow {
@@ -545,7 +561,7 @@ Rectangle {
             MouseArea { width: parent.width; height: g.caption }
             GeminiText {
                 objectName: "pageTitle"
-                x: g.margin
+                x: root.pageMargin
                 height: g.caption + g.medium
                 text: root.query ? "搜索结果" : root.pages[root.page][0]
                 font.pixelSize: g.titleSize
@@ -561,14 +577,26 @@ Rectangle {
         }
     }
     // 保留正文之后的键盘访问顺序，按钮在左栏底部，不占右栏滚动空间。
-    Row {
+    Grid {
         id: actions
-        x: Math.round((g.navWidth - width) / 2)
+        columns: root.compact ? 1 : 2
+        x: Math.round((root.sidebarWidth - width) / 2)
         anchors.bottom: parent.bottom
         anchors.bottomMargin: g.large
         spacing: g.small
-        GeminiPillButton { objectName: "cancel"; text: "取消"; onClicked: root.cancel() }
-        GeminiPillButton { objectName: "save"; text: "保存设置"; primary: true; onClicked: root.save() }
+        GeminiPillButton {
+            objectName: "cancel"
+            width: root.compact ? sidebar.width : implicitWidth
+            text: "取消"
+            onClicked: root.cancel()
+        }
+        GeminiPillButton {
+            objectName: "save"
+            width: root.compact ? sidebar.width : implicitWidth
+            text: "保存设置"
+            primary: true
+            onClicked: root.save()
+        }
     }
     MouseArea {
         objectName: "dragArea"

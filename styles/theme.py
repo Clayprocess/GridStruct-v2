@@ -540,6 +540,8 @@ QFrame#SizeEditor, QFrame#Toast {{
 QFrame#SizeEditor QLabel, QFrame#Toast QLabel {{
     color: {g['text']}; font-size: {m['buttonSize']}px;
 }}
+QFrame#Toast QScrollArea, QFrame#Toast QScrollArea > QWidget {{ background: transparent; border: none; }}
+QFrame#Toast QScrollBar::handle:vertical {{ background: {g['note']}; }}
 QFrame#SizeEditor QSpinBox, QFrame#SizeEditor QToolButton, QPushButton#ToastAction {{
     color: {g['text']}; background: {g['pill']}; border: 1px solid transparent;
     border-radius: {m['control']//2}px; padding: 0;

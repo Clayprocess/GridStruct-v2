@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -49,6 +49,8 @@ def check_short_navigation():
         area = bounds(dialog, sidebar)
         actions = [bounds(dialog, dialog._item(name)) for name in ("save", "cancel")]
         assert sidebar.clip() and all(area.bottom() < button.top() for button in actions)
+        assert not actions[0].intersects(actions[1]) and all(dialog._root.boundingRect().contains(b) for b in actions)
+        assert sidebar.property("contentY") == 0
         nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
         assert len(nav) == 7
         for index in (*range(7), *range(5, -1, -1)):
@@ -70,6 +72,59 @@ def check_short_navigation():
             assert dialog.isVisible() and not dialog.result() and dialog._root.property("page") == index
         dialog.reject()
         dialog.deleteLater()
+
+
+def check_narrow_pages(app, output):
+    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 400, 400))
+    with patch.object(QApplication, "screenAt", return_value=screen):
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    root = dialog._root
+    for flag in ("expanded", "windows", "feedback"):
+        root.setProperty(flag, True)
+    root.setProperty("packageInfo", dict(root.property("packageInfo"), canUninstall=True,
+                                         canDownload=True, clearable=True))
+    longest = "Meta+Ctrl+Alt+Shift+Print"
+    dialog._hotkeys["document"].setKeySequence(longest)
+    dialog._hotkeys["document"].setProperty("unavailable", longest)
+    dialog._hotkeys["selection"].setKeySequence("Ctrl+Shift+D")
+    dialog.show()
+    assert dialog.size() == QSize(352, 352)
+    scroll = dialog._item("scroll")
+    pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
+             "ocrCopy ocrPin", "screenshot document selection reset",
+             "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
+             "help teams copy update")
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for index, names in enumerate(pages):
+            root.navigate(index)
+            QTest.qWait(40)
+            controls = [dialog._item(name) for name in names.split()]
+            if index == 4:
+                clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
+                         and c.property("glyph") == "trash"]
+                assert len(clear) == 2
+                controls.extend(clear)
+            for control in controls:
+                control.forceActiveFocus(Qt.TabFocusReason)
+                QTest.qWait(20)
+                # TextField 的 boundingRect 可能只含插入光标，验收整个输入热区。
+                rect = control.mapRectToItem(scroll, QRectF(0, 0, control.width(), control.height()))
+                assert control.isVisible() and control.hasActiveFocus(), control.objectName()
+                assert rect.width() > 0 and 0 <= rect.left() < rect.right() <= scroll.width(), (index, rect)
+                assert T.GEMINI_METRICS["header"] <= rect.top() < rect.bottom() <= scroll.property("availableHeight"), rect
+                if control.objectName() in ("directory", "release"):
+                    assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-narrow-{control.objectName()}.png"))
+            if index == 2:
+                directory, browse, _ = controls
+                assert directory.width() >= T.GEMINI_METRICS["comboMin"]
+                assert browse.y() >= directory.y() + directory.height()
+                with patch("settings.dialog.QFileDialog.getExistingDirectory", return_value="D:/audit") as select:
+                    click(dialog, browse)
+                    select.assert_called_once()
+                    assert directory.property("text") == "D:/audit"
+    dialog.reject()
+    dialog.deleteLater()
 
 
 def check_fade_input(dialog):
@@ -101,6 +156,7 @@ def check_fade_input(dialog):
 def check_surfaces(app):
     output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
     output.mkdir(parents=True, exist_ok=True)
+    check_narrow_pages(app, output)
     with patch.object(QApplication, "platformName", return_value="windows"), \
             patch("settings.dialog.sys", SimpleNamespace(platform="win32",
                   getwindowsversion=lambda: SimpleNamespace(build=22000))), \
