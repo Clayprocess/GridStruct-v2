@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QScreen, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QKeyEvent, QPainter, QScreen, QWheelEvent
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
@@ -25,7 +25,7 @@ from table.editor import SELECT
 from table.analysis import TableResult
 from table.grid import Candidate, Suggestion
 from table.model import GridSpec, Rect, Token
-from table.pages import ImagePage
+from table.pages import ImagePage, collect_pages
 from tools.check_recognition_workbench import analyzed, ready_dialog, close, flush, sample, wait
 from tools.check_table_clipboard import merged_dialog
 
@@ -493,14 +493,171 @@ def exported_sheet(app, name):
     path = OUTPUT / f"{name}.xlsx"
     with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "xlsx")), patch("table.dialog.show_toast"):
         QTest.keyClick(app.focusWidget(), Qt.Key_S, Qt.ControlModifier)
+    return read_sheet(path, 1)
+
+
+def read_sheet(path, page):
     with ZipFile(path) as archive:
         assert not archive.testzip()
         strings = ["".join(node.itertext()) for node in ET.fromstring(archive.read("xl/sharedStrings.xml"))]
-        cells = ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).findall(".//{*}c")
+        sheet = f"sheet{page}.xml"
+        cells = ET.fromstring(archive.read("xl/worksheets/" + sheet)).findall(".//{*}c")
         values = {cell.get("r"): strings[int(cell.findtext("{*}v"))] if cell.get("t") == "s"
                   else cell.findtext("{*}v") for cell in cells}
-        comments = ET.fromstring(archive.read("xl/comments1.xml"))
+        # comments1 可能属于第二页，按各表自己的关系文件寻址。
+        links = ET.fromstring(archive.read(f"xl/worksheets/_rels/{sheet}.rels"))
+        target = next(link.get("Target") for link in links if link.get("Type").endswith("/comments"))
+        comments = ET.fromstring(archive.read("xl/" + target.removeprefix("../")))
         return values, {item.get("ref"): "".join(item.itertext()) for item in comments.findall(".//{*}comment")}
+
+
+def top_click(widget, point=None, *, double=False):
+    window = widget.window()
+    pos = widget.mapTo(window, point or widget.rect().center())
+    assert window.childAt(pos) is widget, (widget, window.childAt(pos))
+    if double:
+        QTest.mouseDClick(window.windowHandle(), Qt.LeftButton, pos=pos)
+        QTest.mouseRelease(window.windowHandle(), Qt.LeftButton, pos=pos)
+    else:
+        QTest.mouseClick(window.windowHandle(), Qt.LeftButton, pos=pos)
+
+
+def pan_window(dialog, start, delta):
+    window = dialog.windowHandle()
+    QTest.mousePress(window, Qt.MiddleButton, pos=start)
+    QTest.mouseMove(window, start + delta)
+    QTest.mouseRelease(window, Qt.MiddleButton, pos=start + delta)
+
+
+def check_jump_input(app):
+    paths = []
+    for page in (1, 2):
+        path = OUTPUT / f"input{page}.png"
+        assert sample(f"Page{page}")[0].save(str(path))
+        paths.append(str(path))
+    pages, errors = collect_pages(paths, app)
+    assert not errors
+    dialog = TableDialog(pages)
+    for index, page in enumerate(pages):
+        page.results = sample(f"Page{index + 1}")[1]
+        dialog.apply_analysis(*analyzed(page.render(), page.results), page=index)
+    dialog.resize(740, 520)
+    dialog.show()
+    dialog.activateWindow()
+    flush(app)
+    space, table, review = dialog.space, dialog._table, dialog._review
+    try:
+        top_click(table.viewport(), table.visualItemRect(table.item(0, 1)).center())
+        with patch("translation.is_installed", return_value=True), patch(
+                "translation.TranslationClient.translate", return_value="核对测试"):
+            QTest.keyClick(table, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+            wait(app, lambda: space.panel.task is None and not space.link.refresh.isActive()
+                 and not space.follow.state().value, "译表未完成联动")
+            top_click(space.jump)
+            flush(app)
+            assert not space.rect().intersects(table.visualItemRect(table.currentItem()).translated(
+                table.viewport().mapTo(space, QPoint())))
+            QTest.keyClick(app.focusWidget(), Qt.Key_9)
+            flush(app)
+            assert not isinstance(app.focusWidget(), QPlainTextEdit)
+            for code, index in ((Qt.Key_Right, 1), (Qt.Key_Left, 0)):
+                QTest.keyClick(app.focusWidget(), code, Qt.AltModifier)
+                flush(app)
+                assert dialog._index == index
+        assert review.document.cell(0, 1).text == "12O" and review.document.pending_count == 1
+        assert not review.can_undo and not review.can_redo
+        with patch("table.dialog.show_toast"):
+            QTest.keyClick(app.focusWidget(), Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+        assert app.clipboard().text().startswith("Page1\t12O")
+        first = exported_sheet(app, "jump")
+        for n, (values, notes) in enumerate((first, read_sheet(OUTPUT / "jump.xlsx", 2)), 1):
+            assert values["A1"] == f"Page{n}" and values["B1"] == "12O" and "请人工核对" in notes["B1"]
+    finally:
+        close(app, dialog)
+
+
+def check_native_writes(app):
+    dialog = ready_dialog(app)
+    dialog.resize(920, 720)
+    flush(app)
+    space, table, review = dialog.space, dialog._table, dialog._review
+
+    def snapshot():
+        cursor, doc = editor.textCursor(), editor.document()
+        return (editor.toPlainText(), cursor.position(), cursor.anchor(), doc.availableUndoSteps(),
+                doc.availableRedoSteps(), review.document, tuple(review._undo), tuple(review._redo))
+
+    def cursor_rect():
+        return editor.cursorRect().translated(editor.viewport().mapTo(space, QPoint()))
+
+    try:
+        top_click(table.viewport(), table.visualItemRect(table.item(0, 0)).center(), double=True)
+        editor = app.focusWidget()
+        assert isinstance(editor, QPlainTextEdit)
+        editor.selectAll()
+        QTest.keyClicks(editor, "Invoice")
+        for line in ("No. 107", "-123.01"):
+            QTest.keyClick(editor, Qt.Key_Return, Qt.AltModifier)
+            QTest.keyClicks(editor, line)
+        flush(app)
+        cell = table.visualItemRect(table.currentItem()).translated(table.viewport().mapTo(space, QPoint()))
+        delta = QPoint(0, space.rect().bottom() - cell.bottom() - 1)
+        pan_window(dialog, QPoint(90, 110), delta)
+        assert space.rect().contains(cell.translated(delta)) and not space.rect().intersects(cursor_rect())
+        saved = snapshot()
+        QTest.keyClick(editor, Qt.Key_Tab)
+        flush(app)
+        assert editor.hasFocus() and snapshot() == saved and space.rect().contains(cursor_rect())
+        for code, mod in ((Qt.Key_Z, Qt.ControlModifier), (Qt.Key_Backspace, Qt.NoModifier)):
+            space.pan(QPoint(0, -800))
+            assert not space.rect().intersects(cursor_rect())
+            QTest.keyPress(editor, code, mod)
+            flush(app)
+            app.sendEvent(editor, QKeyEvent(QEvent.KeyPress, code, mod, "", True))
+            QTest.keyRelease(editor, code, mod)
+            assert snapshot() == saved and space.rect().contains(cursor_rect())
+        space.pan(QPoint(0, 555 - table.viewport().mapTo(space, QPoint()).y() + 121))
+        assert not space.rect().intersects(cursor_rect())
+        top_click(dialog._confirm_button)
+        flush(app)
+        assert editor.hasFocus() and snapshot() == saved and space.rect().contains(cursor_rect())
+        QTest.keyClick(editor, Qt.Key_Return)
+        flush(app)
+        assert review.document.cell(0, 0).text == saved[0] and len(review._undo) == 1
+    finally:
+        close(app, dialog)
+
+
+def check_text_writes(app):
+    dialog = ready_dialog(app)
+    dialog.resize(740, 520)
+    dialog.set_mode("text")
+    flush(app)
+    pane, space = dialog.text_pane, dialog.space
+    editor = pane._text
+    try:
+        top_click(editor.viewport(), QPoint(14, 12))
+        before = pane._document.text()
+        assert editor.textCursor().position() == 1
+        pan_window(dialog, QPoint(505, 460), QPoint(0, -380))
+        QTest.keyClick(editor, Qt.Key_Backspace)
+        flush(app)
+        assert editor.toPlainText() == pane._document.text() == before
+        editor.selectAll()
+        flush(app)
+        space.pan(QPoint(0, -700))
+        for preedit in ("han", "hanzi", ""):
+            app.sendEvent(editor, QInputMethodEvent(preedit, []))
+            flush(app)
+        assert editor.textCursor().hasSelection() and not editor.document().isUndoAvailable()
+        path = OUTPUT / "original.txt"
+        with patch("ocr.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "txt")), patch(
+                "ocr.dialog.show_toast"):
+            QTest.keyClick(editor, Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
+            QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+        assert path.read_text() == app.clipboard().text() == pane._document.text() == before
+    finally:
+        close(app, dialog)
 
 
 def check_amount_pixels(app, mode):
@@ -1549,6 +1706,9 @@ def run_checks():
             check_extension(app)
             check_folded_edits(app)
             check_offscreen_edits(app)
+            check_jump_input(app)
+            check_native_writes(app)
+            check_text_writes(app)
             check_folding(app)
             check_zoom(app)
             check_reference_text(app)

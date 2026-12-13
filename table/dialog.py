@@ -305,15 +305,16 @@ class TableDialog(BaseDialog):
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
                                ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm),
                                ("Ctrl+Enter", self._confirm)):
-            # 窗口快捷键不随卡片裁剪失效。原图工具条上的主动点击仍能撤销画线。
-            QShortcut(sequence, self._table_pane, lambda action=slot: self._review_shortcut(action))
-        QShortcut("Ctrl+S", self._table_pane, lambda: self._review_shortcut(self._export.click, output=True))
-        QShortcut("Ctrl+Shift+T", self._table_pane, self._translate.click)
-        QShortcut("Ctrl+Shift+C", self._table_pane, lambda: self._review_shortcut(self._copy, output=True))
+            shortcut = QShortcut(sequence, self._table_pane, lambda action=slot: self._review_command(action))
+            shortcut.setAutoRepeat(False)
+        for sequence, button in (("Ctrl+S", self._export), ("Ctrl+Shift+C", self._copy_button),
+                                 ("Ctrl+Shift+T", self._translate)):
+            QShortcut(sequence, self._table_pane, button.click).setAutoRepeat(False)
         self._cancel_amount_shortcut = QShortcut(QKeySequence("Escape"), self._table_pane, self._cancel_amounts)
         self._cancel_amount_shortcut.setEnabled(False)
         self._next_shortcut = QShortcut(QKeySequence("F8"), self._table_pane,
-                                        lambda: self._review_shortcut(self._next_pending))
+                                        lambda: self._review_command(self._next_pending))
+        self._next_shortcut.setAutoRepeat(False)
         # 翻页会换画布，工具快捷键挂在外层滚动区，焦点在任何一页的画布上都生效。
         for tool, _label, _icon, key in TOOLS:
             QShortcut(QKeySequence(key), self._area, lambda value=tool: self._tool_buttons[value].click(),
@@ -539,6 +540,12 @@ class TableDialog(BaseDialog):
                                        tip="接在上一页最后一张表后导出，自动去掉相同的重复表头")
         self._join.toggled.connect(self._join_toggled)
 
+    def _review_button(self, label, icon, action, tip):
+        button = self._label_button(label, icon, lambda: self._review_command(action, clicked=True), tip=tip)
+        # 鼠标按下时不能先让原生编辑框失焦提交；保留键盘遍历。
+        button.setFocusPolicy(Qt.TabFocus)
+        return button
+
     def _build_review_tools(self):
         self._review_tools = ToolRow(self._table_pane)
         self._pending = QLabel()
@@ -546,13 +553,12 @@ class TableDialog(BaseDialog):
         self._pending.setToolTip("识别把握较低或跨列拆分的单元格，核对后标记消失")
         self._position = QLabel()
         self._position.setProperty("optional", True)
-        self._next = self._label_button("下一处", "arrow-right", self._next_pending, tip="跳到下一处待核对 (F8)")
-        self._confirm_button = self._label_button("确认并下一处", "circle-check", self._confirm, tip="确认当前单元格并跳到下一处 (Ctrl+Enter)")
+        self._next = self._review_button("下一处", "arrow-right", self._next_pending, "跳到下一处待核对 (F8)")
+        self._confirm_button = self._review_button("确认并下一处", "circle-check", self._confirm, "确认当前单元格并跳到下一处 (Ctrl+Enter)")
         self._review_group = self._review_tools.group(self._position, self._pending, self._next, self._confirm_button)
         self._selected_count = QLabel()
         self._selected_count.setProperty("optional", True)
-        self._amount_button = self._label_button("统一金额", "list-ordered", self._preview_amounts,
-                                               tip="预览选中金额的统一格式")
+        self._amount_button = self._review_button("统一金额", "list-ordered", self._preview_amounts, "预览选中金额的统一格式")
         self._translate = self._label_button("翻译", "languages", self._translate_table)
         self._translate.setParent(self._table_pane)
         self._translate.setCheckable(True)
@@ -594,8 +600,8 @@ class TableDialog(BaseDialog):
             self._progress.setRange(0, len(self.pages))
             info.addWidget(self._progress)
             self._sync_page_progress()
-        self._export = self._label_button("导出", "export", self._export_file, tip="导出表格 (Ctrl+S)")
-        self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制整表及续表 (Ctrl+Shift+C)")
+        self._export = self._review_button("导出", "export", self._export_file, "导出表格 (Ctrl+S)")
+        self._copy_button = self._review_button("复制表格", "copy", self._copy, "复制整表及续表 (Ctrl+Shift+C)")
         self._export.setProperty("class", "outline")
         self._copy_button.setProperty("class", "primary")
         self._copy_button.setIcon(self._copy_icon())
@@ -1208,47 +1214,46 @@ class TableDialog(BaseDialog):
         self._review.set_grid(self._canvas.grid)
         self._refresh()
 
-    def _review_shortcut(self, action, *, output=False):
+    def cell_editor(self):
+        editor = self._table.focusWidget()
+        if isinstance(editor, QPlainTextEdit) and self._table.isAncestorOf(editor):
+            return editor
+
+    def _review_command(self, action, *, clicked=False):
         review, table = self._review, self._table
-        editor = self.focusWidget()
-        editing = isinstance(editor, QPlainTextEdit) and table.isAncestorOf(editor)
-        # 没有草稿时复制、导出只读，允许从任意卡片操作。
-        if output and not editing:
+        editor = self.cell_editor()
+        output = action in (self._copy, self._export_file)
+        # 无草稿时整表输出只读。原图工具条主动撤销画线仍走原来的入口。
+        if (output and not editor) or self._amount_preview:
             action()
             return
         panel = self.space.panel
-        if review is None or not self.space.result_interactive or (panel and panel.isAncestorOf(self.focusWidget())):
+        if review is None or (not clicked and panel and panel.isAncestorOf(self.focusWidget())):
             return
-        # 当前格、历史操作的目标格可能相距很远；卡片露边也不代表能核对该格。
-        if self._amount_preview:
-            action()
+        if editor:
+            if self.space.prepare_write(editor, whole=True, defer=not output):
+                action()
+            elif output:
+                show_toast("请先核对正在编辑的单元格，再复制或导出")
             return
-        if output or action in (self._confirm, self._next_pending):
-            target = QRegion(table.visualItemRect(table.currentItem()))
+        if action not in (self._undo, self._redo):
+            if action == self._preview_amounts or self.space.prepare_write(table, defer=True):
+                action()
+            return
+        history = review._undo if action == self._undo else review._redo
+        if not history:
+            return
+        previous, _, origin = history[-1]
+        if previous.grid != review.document.grid or origin != review.origin:
+            target = QRegion(table.viewport().rect())
         else:
-            history = review._undo if action == self._undo else review._redo
-            if not history:
-                return
-            previous, _, origin = history[-1]
-            if previous.grid != review.document.grid or origin != review.origin:
-                target = QRegion(table.viewport().rect())
-            else:
-                target = QRegion()
-                for row, values in enumerate(review.document.cells):
-                    for column, value in enumerate(values):
-                        if value != previous.cell(row, column):
-                            target |= table.visualItemRect(table.item(row, column))
-        visible = table.viewport().visibleRegion()
-        if editing:
-            # 原生不透明编辑器会把自身占用的区域从父视口扣除。
-            visible |= editor.visibleRegion().translated(editor.pos())
-            viewport = editor.viewport()
-            visible |= viewport.visibleRegion().translated(editor.pos() + viewport.pos())
-        if not target.isEmpty() and (target - visible).isEmpty():
+            target = QRegion()
+            for row, values in enumerate(review.document.cells):
+                for column, value in enumerate(values):
+                    if value != previous.cell(row, column):
+                        target |= table.visualItemRect(table.item(row, column))
+        if self.space.prepare_write(table, target=target, defer=True):
             action()
-        elif output:
-            self.space.reveal_cursor()
-            show_toast("请先核对正在编辑的单元格，再复制或导出")
 
     def _undo(self):
         if self._amount_preview:
@@ -1298,8 +1303,7 @@ class TableDialog(BaseDialog):
 
     def _commit_editor(self):
         # 快捷键会先于编辑器收键，输出和确认前先保存仍在输入框里的改字。
-        editor = self._table.focusWidget()
-        if isinstance(editor, QPlainTextEdit) and self._table.isAncestorOf(editor):
+        if editor := self.cell_editor():
             delegate = self._table.itemDelegate()
             delegate.commitData.emit(editor)
             delegate.closeEditor.emit(editor, QStyledItemDelegate.NoHint)

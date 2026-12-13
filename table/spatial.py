@@ -4,7 +4,7 @@ from math import ceil
 
 from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, QSignalBlocker, Qt, QTextBoundaryFinder, QTimer
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QPainter, QPen, QPixmap, QRegion,
+    QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QKeySequence, QPainter, QPen, QPixmap, QRegion,
     QTextBlockUserData, QTextLayout, QTransform,
 )
 from PySide6.QtWidgets import (
@@ -259,6 +259,8 @@ class SpatialCanvas(QWidget):
         self.scale = 1.
         self.offset = QPointF()
         self._ime_editor = None
+        self._blocked_ime = None
+        self._blocked_key = None
         self._press = None
         self.space_down = False
         self.candidate = None
@@ -304,7 +306,7 @@ class SpatialCanvas(QWidget):
         self.jump.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         self.jump.setFocusPolicy(Qt.NoFocus)
         self.jump.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.jump.clicked.connect(lambda: self.show_card(self.jump.property("card")))
+        self.jump.clicked.connect(self._jump)
         self.jump.hide()
 
     @property
@@ -917,6 +919,7 @@ class SpatialCanvas(QWidget):
     def pan(self, delta):
         if self._locked() or not self.isVisible():
             return
+        self._cursor.stop()
         if not self._keys:
             self.arrange()
         self._stop_follow()
@@ -958,8 +961,100 @@ class SpatialCanvas(QWidget):
             dy = 12 - rect.top()
         return QPoint(dx, dy)
 
+    def _jump(self):
+        key = self.jump.property("card")
+        if key == "reference" and not self.composing and (self.host.mode == "text" or not self.host.cell_editor()):
+            self.panel.output.setFocus()
+            self._stop_follow()
+            self._cursor.stop()
+        self.show_card(key)
+
     def show_card(self, key):
         self.pan(self._show_delta(self.cards[key]))
+
+    def _writing_view(self, obj):
+        d = self.host
+        if not obj.hasFocus():
+            return False
+        if d.mode == "text":
+            return d.text_pane and obj is d.text_pane._text
+        return d._table_pane and (obj is d._table or obj is d.cell_editor())
+
+    def _edit_area(self, view, whole):
+        viewport = view.viewport()
+        cursor = view.textCursor()
+        rect = view.cursorRect()
+        if cursor.hasSelection():
+            cursor.setPosition(cursor.anchor())
+            rect |= view.cursorRect(cursor)
+        # 长文全选允许明确替换，不要求一屏放下整篇。提交草稿还须看见展开的正文。
+        if whole and isinstance(view, QPlainTextEdit):
+            rect |= viewport.rect()
+        if rect.height() > min(self.height() - 16, viewport.height()) or rect.width() > self.width() - 16:
+            selection = view.textCursor()
+            if selection.hasSelection() and selection.selectionStart() == 0 and selection.atEnd():
+                part = viewport.rect().intersected(self.rect().translated(-viewport.mapTo(self, QPoint())))
+                if part.height() >= view.cursorRect().height() and part.width() >= view.fontMetrics().height():
+                    return part
+            return view.cursorRect()
+        return rect
+
+    def prepare_write(self, view, *, whole=False, target=None, defer=False):
+        """只定位首次不可见的目标，不重放写入事件。"""
+        if not self.result_interactive or self.composing or not view.isVisible() or not self.host.isActiveWindow():
+            return False
+        viewport = view.viewport()
+        if target is None:
+            if isinstance(view, QTableWidget):
+                target = QRegion(view.visualItemRect(view.currentItem()))
+            else:
+                target = QRegion(self._edit_area(view, whole))
+        if target.isEmpty():
+            return False
+        origin = viewport.mapTo(self, QPoint())
+        visible = viewport.visibleRegion().translated(origin)
+        for button in (*self.toggles.values(), self.jump):
+            if button.isVisible():
+                visible -= button.geometry()
+        if self.overlay.hud:
+            visible -= self.overlay.hud_rect()
+        area = target.translated(origin)
+        if (area - visible).isEmpty():
+            return True
+        self.zoom.stop()
+        self._stop_follow()
+        self._cursor.stop()
+        if isinstance(view, _EDITORS):
+            view.ensureCursorVisible()
+            area = QRegion(self._edit_area(view, whole).translated(viewport.mapTo(self, QPoint())))
+        if defer and not isinstance(view, QTableWidget):
+            # 同一轮事件中的连按发生在定位画面绘制之前。
+            self.queue_cursor()
+        else:
+            rect = area.boundingRect()
+            if self.rect().contains(rect):
+                self.pan(self.rect().center() - rect.center())
+            else:
+                self.reveal_rect(rect, smooth=defer)
+        return False
+
+    def _input_key(self, view, event):
+        key = event.key()
+        if event.isAutoRepeat() and self._blocked_key == key:
+            return True
+        history = (event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)
+                   or key == Qt.Key_Y and event.modifiers() == Qt.ControlModifier)
+        commit = key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab)
+        writes = (history or commit or key in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_F2)
+                  or event.matches(QKeySequence.Cut) or event.matches(QKeySequence.Paste)
+                  or event.text().isprintable() and bool(event.text()))
+        if not writes or event.matches(QKeySequence.Copy) or event.matches(QKeySequence.SelectAll):
+            return False
+        if self.prepare_write(view, whole=history or commit and not event.modifiers() & Qt.AltModifier):
+            return False
+        self._blocked_key = key
+        event.accept()
+        return True
 
     def reveal_cursor(self):
         if self._locked() or self._press or "result" not in self.cards or not self.isVisible():
@@ -968,6 +1063,9 @@ class SpatialCanvas(QWidget):
             self.arrange()
         d = self.host
         if d.mode == "table":
+            if editor := d.cell_editor():
+                self.reveal_rect(self._edit_area(editor, True).translated(editor.viewport().mapTo(self, QPoint())))
+                return
             view = d._table
             if view.currentItem() is None:
                 return
@@ -1294,6 +1392,20 @@ class SpatialCanvas(QWidget):
             self.stop()
             return False
         if kind == QEvent.InputMethod:
+            if obj is self._blocked_ime:
+                if not event.preeditString():
+                    self._blocked_ime = None
+                event.accept()
+                return True
+            if self._writing_view(obj) and not self.composing:
+                writing = event.commitString() or event.replacementLength()
+                if (writing or event.preeditString()) and not self.prepare_write(obj):
+                    # Qt 预编辑第一帧就会删选区；整次被拒的组词都不能交给它。
+                    if writing or isinstance(obj, QTableWidget) or obj.textCursor().hasSelection():
+                        if event.preeditString():
+                            self._blocked_ime = obj
+                        event.accept()
+                        return True
             # 切走焦点后输入法仍可能向原编辑器提交文字。交给原控件同步草稿，不改新焦点的锁。
             if isinstance(obj, _EDITORS) and obj.hasFocus():
                 self._ime_editor = obj if event.preeditString() else None
@@ -1303,6 +1415,7 @@ class SpatialCanvas(QWidget):
                     self.schedule()
             return False
         if kind == QEvent.FocusOut:
+            self._blocked_key = None
             self.space_down = False
             if obj is self._ime_editor:
                 self._ime_editor = None
@@ -1327,6 +1440,10 @@ class SpatialCanvas(QWidget):
                 return True
             if kind == QEvent.ShortcutOverride:
                 return False
+            if kind == QEvent.KeyRelease and not event.isAutoRepeat() and event.key() == self._blocked_key:
+                self._blocked_key = None
+            if kind == QEvent.KeyPress and self._writing_view(obj) and self._input_key(obj, event):
+                return True
             if self.host._amount_preview:
                 return obj is self.host._table and event.key() != Qt.Key_Escape
             if not isinstance(obj, _EDITORS) and not isinstance(self.host.focusWidget(), _EDITORS):
