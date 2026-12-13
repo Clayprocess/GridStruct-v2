@@ -4,8 +4,8 @@ from math import ceil
 
 from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, QSignalBlocker, Qt, QTextBoundaryFinder, QTimer
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QKeySequence, QPainter, QPen, QPixmap, QRegion,
-    QTextBlockUserData, QTextLayout, QTransform,
+    QBrush, QColor, QFont, QFontMetrics, QFontMetricsF, QInputMethodEvent, QKeyEvent, QKeySequence, QPainter,
+    QPen, QPixmap, QRegion, QTextBlockUserData, QTextCursor, QTextLayout, QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -1136,12 +1136,27 @@ class SpatialCanvas(QWidget):
             return d.text_pane and obj is d.text_pane._text
         return d._table_pane and (obj is d._table or obj is d.cell_editor())
 
-    def _edit_area(self, view, whole):
+    def _edit_area(self, view, whole, event=None):
         viewport = view.viewport()
         cursor = view.textCursor()
         rect = view.cursorRect()
         if cursor.hasSelection():
             cursor.setPosition(cursor.anchor())
+            rect |= view.cursorRect(cursor)
+        # 光标贴边仍可见，待删的字可能已经在屏外。只移动副本，保留原生选区和撤销记录。
+        elif isinstance(event, QInputMethodEvent) and event.replacementLength():
+            start = cursor.position() + event.replacementStart()
+            for pos in (start, start + event.replacementLength()):
+                cursor.setPosition(max(0, min(pos, view.document().characterCount() - 1)))
+                rect |= view.cursorRect(cursor)
+        elif isinstance(event, QKeyEvent) and not whole and event.key() in (Qt.Key_Backspace, Qt.Key_Delete):
+            if event.key() == Qt.Key_Backspace:
+                word, char = QTextCursor.PreviousWord, QTextCursor.PreviousCharacter
+                by_word = event.matches(QKeySequence.DeleteStartOfWord)
+            else:
+                word, char = QTextCursor.NextWord, QTextCursor.NextCharacter
+                by_word = event.matches(QKeySequence.DeleteEndOfWord)
+            cursor.movePosition(word if by_word else char)
             rect |= view.cursorRect(cursor)
         # 长文全选允许明确替换，不要求一屏放下整篇。提交草稿还须看见展开的正文。
         if whole and isinstance(view, QPlainTextEdit):
@@ -1155,16 +1170,18 @@ class SpatialCanvas(QWidget):
             return view.cursorRect()
         return rect
 
-    def prepare_write(self, view, *, whole=False, target=None, defer=False):
+    def prepare_write(self, view, *, whole=False, target=None, defer=False, event=None):
         """只定位首次不可见的目标，不重放写入事件。"""
-        if not self.result_interactive or self.composing or not view.isVisible() or not self.host.isActiveWindow():
+        if not self.result_interactive or not view.isVisible() or not self.host.isActiveWindow():
+            return False
+        if self.composing and not isinstance(event, QInputMethodEvent):
             return False
         viewport = view.viewport()
         if target is None:
             if isinstance(view, QTableWidget):
                 target = QRegion(view.visualItemRect(view.currentItem()))
             else:
-                target = QRegion(self._edit_area(view, whole))
+                target = QRegion(self._edit_area(view, whole, event))
         if target.isEmpty():
             return False
         origin = viewport.mapTo(self, QPoint())
@@ -1177,12 +1194,15 @@ class SpatialCanvas(QWidget):
         area = target.translated(origin)
         if (area - visible).isEmpty():
             return True
+        if self.composing:
+            # 拒绝组词末帧的屏外替换时，仍须让原生编辑器结束预编辑。
+            QApplication.sendEvent(view, QInputMethodEvent())
         self.zoom.stop()
         self._stop_follow()
         self._cursor.stop()
         if isinstance(view, _EDITORS):
             view.ensureCursorVisible()
-            area = QRegion(self._edit_area(view, whole).translated(viewport.mapTo(self, QPoint())))
+            area = QRegion(self._edit_area(view, whole, event).translated(viewport.mapTo(self, QPoint())))
         if defer and not isinstance(view, QTableWidget):
             # 同一轮事件中的连按发生在定位画面绘制之前。
             self.queue_cursor()
@@ -1206,7 +1226,7 @@ class SpatialCanvas(QWidget):
                   or event.text().isprintable() and bool(event.text()))
         if not writes or event.matches(QKeySequence.Copy) or event.matches(QKeySequence.SelectAll):
             return False
-        if self.prepare_write(view, whole=history or commit and not event.modifiers() & Qt.AltModifier):
+        if self.prepare_write(view, whole=history or commit and not event.modifiers() & Qt.AltModifier, event=event):
             return False
         self._blocked_key = key
         event.accept()
@@ -1560,9 +1580,9 @@ class SpatialCanvas(QWidget):
                     self._blocked_ime = None
                 event.accept()
                 return True
-            if self._writing_view(obj) and not self.composing:
+            if self._writing_view(obj) and (not self.composing or event.replacementLength()):
                 writing = event.commitString() or event.replacementLength()
-                if (writing or event.preeditString()) and not self.prepare_write(obj):
+                if (writing or event.preeditString()) and not self.prepare_write(obj, event=event):
                     # Qt 预编辑第一帧就会删选区；整次被拒的组词都不能交给它。
                     if writing or isinstance(obj, QTableWidget) or obj.textCursor().hasSelection():
                         if event.preeditString():

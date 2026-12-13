@@ -572,7 +572,7 @@ def check_short_window(app, mode):
             close(app, dialog)
 
 
-def check_jump_input(app):
+def two_page_dialog(app, width, height):
     paths = []
     for page in (1, 2):
         path = OUTPUT / f"input{page}.png"
@@ -584,10 +584,21 @@ def check_jump_input(app):
     for index, page in enumerate(pages):
         page.results = sample(f"Page{index + 1}")[1]
         dialog.apply_analysis(*analyzed(page.render(), page.results), page=index)
-    dialog.resize(740, 520)
+    dialog.resize(width, height)
     dialog.show()
     dialog.activateWindow()
     flush(app)
+    return dialog
+
+
+def check_two_page_export(app, name):
+    first = exported_sheet(app, name)
+    for page, (values, notes) in enumerate((first, read_sheet(OUTPUT / f"{name}.xlsx", 2)), 1):
+        assert values["A1"] == f"Page{page}" and values["B1"] == "12O" and "请人工核对" in notes["B1"]
+
+
+def check_jump_input(app):
+    dialog = two_page_dialog(app, 740, 520)
     space, table, review = dialog.space, dialog._table, dialog._review
     try:
         top_click(table.viewport(), table.visualItemRect(table.item(0, 1)).center())
@@ -620,9 +631,7 @@ def check_jump_input(app):
         with patch("table.dialog.show_toast"):
             QTest.keyClick(app.focusWidget(), Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
         assert app.clipboard().text().startswith("Page1\t12O")
-        first = exported_sheet(app, "jump")
-        for n, (values, notes) in enumerate((first, read_sheet(OUTPUT / "jump.xlsx", 2)), 1):
-            assert values["A1"] == f"Page{n}" and values["B1"] == "12O" and "请人工核对" in notes["B1"]
+        check_two_page_export(app, "jump")
     finally:
         close(app, dialog)
 
@@ -675,6 +684,49 @@ def check_native_writes(app):
         QTest.keyClick(editor, Qt.Key_Return)
         flush(app)
         assert review.document.cell(0, 0).text == saved[0] and len(review._undo) == 1
+    finally:
+        close(app, dialog)
+
+
+def check_edge_deletion(app):
+    dialog = two_page_dialog(app, 920, 720)
+    space, table = dialog.space, dialog._table
+    try:
+        top_click(table.viewport(), table.visualItemRect(table.item(0, 1)).center(), double=True)
+        editor = app.focusWidget()
+        assert isinstance(editor, QPlainTextEdit)
+
+        def caret(position):
+            cursor = editor.textCursor()
+            cursor.setPosition(position)
+            return editor.cursorRect(cursor).translated(editor.viewport().mapTo(space, QPoint()))
+
+        for key, pos, edge, target, mod in (
+                (Qt.Key_Backspace, 3, 3, 2, Qt.NoModifier),
+                (Qt.Key_Delete, 0, 0, 1, Qt.NoModifier),
+                (Qt.Key_Delete, 0, 1, 3, Qt.ControlModifier),
+                (Qt.Key_Backspace, 3, 2, 0, Qt.ControlModifier)):
+            QTest.keyClick(editor, Qt.Key_Home if pos == 0 else Qt.Key_End)
+            flush(app)
+            x = space.rect().right() if pos == 0 else 0
+            space.pan(QPoint(x - caret(edge).x(), 0))
+            assert space.rect().contains(caret(pos)) and not space.rect().contains(caret(target))
+            QTest.keyClick(editor, key, mod)
+            flush(app)
+            assert editor.toPlainText() == "12O" and editor.textCursor().position() == pos
+            assert not editor.document().isUndoAvailable() and space.rect().contains(caret(target))
+        space.pan(QPoint(-caret(3).x(), 0))
+        app.sendEvent(editor, QInputMethodEvent("jiu", []))
+        event = QInputMethodEvent()
+        event.setCommitString("9", -1, 1)
+        app.sendEvent(editor, event)
+        assert not space.composing and editor.toPlainText() == "12O" and space.rect().contains(caret(2))
+        for key, index in ((Qt.Key_Right, 1), (Qt.Key_Left, 0)):
+            QTest.keyClick(app.focusWidget(), key, Qt.AltModifier)
+            flush(app)
+            assert dialog._index == index
+        assert dialog._review.document.pending_count == 1 and not dialog._review.can_undo
+        check_two_page_export(app, "edge")
     finally:
         close(app, dialog)
 
@@ -1897,6 +1949,7 @@ def run_checks():
             check_offscreen_edits(app)
             check_jump_input(app)
             check_native_writes(app)
+            check_edge_deletion(app)
             check_text_writes(app)
             check_folding(app)
             check_zoom(app)
