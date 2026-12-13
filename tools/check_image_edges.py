@@ -238,7 +238,7 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
         window.set_click_through(False)
         window.set_locked(False)
         window.zoom(1.5)
-        QTest.keyClick(window._content, Qt.Key_1)
+        QTest.keyClick(window._content, Qt.Key_2)
         image = render_pin(window, dpr, theme)
         box = physical(window._content.geometry(), dpr)
         assert image.pixelColor(box.left() - 1, box.center().y()) == QColor(T.PIN_STATE_COLORS[window._edge_state()])

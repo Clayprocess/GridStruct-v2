@@ -187,10 +187,14 @@ class TableDialog(BaseDialog):
         self._wait_label.setAlignment(Qt.AlignCenter)
         self._stack.addWidget(self._waiting)
         QShortcut(QKeySequence("Ctrl+0"), self, self.space.reset)
+        if self.pages:
+            QShortcut("Ctrl+Tab", self, lambda: self._mode_bar._buttons[
+                "text" if self.mode == "table" else "table"].click())
+            QShortcut("Ctrl+\\", self, self._sidebar.click)
         if len(self.pages) > 1:
             self._page_tools = ToolRow(self.space)
-            self._previous_page = self._tool_button("上一页 (Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
-            self._next_page = self._tool_button("下一页 (Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
+            self._previous_page = self._tool_button("上一页 (Alt+← / Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
+            self._next_page = self._tool_button("下一页 (Alt+→ / Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
             self._page_input = QLineEdit()
             self._page_input.setObjectName("TablePageInput")
             self._page_input.setAlignment(Qt.AlignCenter)
@@ -203,6 +207,8 @@ class TableDialog(BaseDialog):
             self._page_total = QLabel(f"/ {len(self.pages)}")
             self._page_total.setObjectName("TablePageTotal")
             self._page_tools.group(self._previous_page, self._page_input, self._page_total, self._next_page)
+            QShortcut("Alt+Left", self, self._previous_page.click)
+            QShortcut("Alt+Right", self, self._next_page.click)
             QShortcut(QKeySequence("Ctrl+PgUp"), self, self._previous_page.click)
             QShortcut(QKeySequence("Ctrl+PgDown"), self, self._next_page.click)
         if self.pages:
@@ -278,7 +284,9 @@ class TableDialog(BaseDialog):
         for button in (self._translate, self._export, self._copy_button):
             PillLabel(button)
 
-        for sequence, slot in ((QKeySequence.Undo, self._undo), (QKeySequence.Redo, self._redo),
+        for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
+                               ("Ctrl+Shift+Z", self._redo), ("Ctrl+S", self._export.click),
+                               ("Ctrl+Shift+T", self._translate.click),
                                (QKeySequence("Ctrl+Shift+C"), self._copy), (QKeySequence("Ctrl+Return"), self._confirm)):
             QShortcut(sequence, self._table_pane, slot)
         self._cancel_amount_shortcut = QShortcut(QKeySequence("Escape"), self._table_pane, self._cancel_amounts)
@@ -371,7 +379,6 @@ class TableDialog(BaseDialog):
             pane = OCRReviewPane(document, pixmap, page_prefix=prefix)
             pane._translate.clicked.disconnect(pane._translate_text)
             pane._translate.clicked.connect(self._translate_text)
-            pane._translate.setToolTip("离线翻译全文")
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
             for button in (pane._translate, pane._export, pane._copy):
@@ -474,11 +481,11 @@ class TableDialog(BaseDialog):
         self._tool_buttons[SELECT].setParent(self)
         self._tool_buttons[SELECT].hide()
         self._source_tools.group(*(self._tool_buttons[t] for t in (ADD_HORIZONTAL, ADD_VERTICAL, DELETE)))
-        self._merge = self._label_button("合并单元格", "table-cells-merge", lambda: self._canvas.merge_selected())
-        self._split = self._label_button("取消合并", "table-cells-split", lambda: self._canvas.split_selected())
+        self._merge = self._label_button("合并单元格", "table-cells-merge", lambda: self._canvas.merge_selected(), tip="合并单元格 (M)")
+        self._split = self._label_button("取消合并", "table-cells-split", lambda: self._canvas.split_selected(), tip="取消合并 (U)")
         self._source_tools.group(self._merge, self._split)
         self._undo_button = self._label_button("撤销", "undo-2", self._undo, tip="撤销 (Ctrl+Z)")
-        self._redo_button = self._label_button("重做", "redo-2", self._redo, tip="重做 (Ctrl+Y)")
+        self._redo_button = self._label_button("重做", "redo-2", self._redo, tip="重做 (Ctrl+Y / Ctrl+Shift+Z)")
         self._source_tools.group(self._undo_button, self._redo_button)
         self._source_tools.place()
 
@@ -524,7 +531,7 @@ class TableDialog(BaseDialog):
         self._amount_group = self._review_tools.group(self._selected_count, self._amount_button)
         self._amount_summary = QLabel()
         self._amount_apply = self._label_button("应用", "check", self._apply_amounts)
-        self._amount_cancel = self._label_button("取消", "x", self._cancel_amounts)
+        self._amount_cancel = self._label_button("取消", "x", self._cancel_amounts, tip="取消 (Esc)")
         self._amount_preview_group = self._review_tools.group(self._amount_summary, self._amount_apply, self._amount_cancel)
         self._amount_preview_group.hide()
         self._join_group = self._review_tools.group(self._join)
@@ -557,7 +564,7 @@ class TableDialog(BaseDialog):
             self._progress.setRange(0, len(self.pages))
             info.addWidget(self._progress)
             self._sync_page_progress()
-        self._export = self._label_button("导出", "export", self._export_file)
+        self._export = self._label_button("导出", "export", self._export_file, tip="导出表格 (Ctrl+S)")
         self._copy_button = self._label_button("复制表格", "copy", self._copy, tip="复制当前整表及已接续表，保留合并 (Ctrl+Shift+C)")
         self._export.setProperty("class", "outline")
         self._copy_button.setProperty("class", "primary")
@@ -585,7 +592,7 @@ class TableDialog(BaseDialog):
             TranslationPreview.dismiss(self._table_pane)
         self.space.schedule()
         self._translate.setEnabled(not editing)
-        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译当前整张表格")
+        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译 (Ctrl+Shift+T)")
 
     def _translate_text(self):
         pane = self.text_pane
@@ -646,6 +653,7 @@ class TableDialog(BaseDialog):
         self._canvas.setEnabled(not locked)
         self._table.stop_interaction()
         self._translate.setVisible(not locked)
+        self._translate.setEnabled(not locked)
         self._sidebar.setEnabled(not locked)
         if len(self.pages) > 1:
             self._page_tools.setEnabled(not locked)

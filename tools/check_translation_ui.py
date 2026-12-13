@@ -967,7 +967,7 @@ def check_table_snapshot():
     assert panel.copy.text() == "复制译表" and "Excel / WPS" in panel.copy.toolTip()
     copied(panel, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
     panel.output.clearSelection()
-    copy_selection(panel.output, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
+    copy_selection(panel.output, "原剪贴板")
     panel.output.selectAll()
     copy_selection(panel.output, '"数量 ""10""\t件"\r\n"数量 ""10""\t件"\r\n123\r\n456\r\n')
     panel.collapse.click()
@@ -988,7 +988,9 @@ def check_table_snapshot():
         assert len(client.calls) == before + 1 and len(panel.output.entries) == 1
         assert panel.output.rowSpan(0, 0) == panel.output.columnSpan(0, 0) == 2
         panel.output.clearSelection()
-        copy_selection(panel.output, "译文\t\r\n\t\r\n")
+        app.clipboard().setText("原剪贴板")
+        copy_selection(panel.output, "原剪贴板")
+        copied(panel, "译文\t\r\n\t\r\n")
         panel.copy.click()
         assert app.clipboard().text().splitlines() == ["译文\t", "\t"]
         app.clipboard().setText("原剪贴板")
@@ -1044,7 +1046,7 @@ def check_table(base):
     assert "1/4" in panel.status.text() and "未完成" in panel.status.text()
     copied(panel, "译文\t\r\n\t\r\n")
     panel.output.clearSelection()
-    copy_selection(panel.output, "译文\t\r\n\t\r\n")
+    copy_selection(panel.output, "原剪贴板")
     client.finish.set()
     wait(app, lambda: panel.task is None, "未完成表格")
     assert len(client.calls) == before + 1
@@ -1054,7 +1056,8 @@ def check_table(base):
     assert app.clipboard().text().splitlines() == ["译文\tAB-CD", "=SUM(A1)\t1,234.56"]
     app.clipboard().setText("原剪贴板")
     panel.output.clearSelection()
-    copy_selection(panel.output, "译文\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
+    copy_selection(panel.output, "原剪贴板")
+    copied(panel, "译文\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
     table.setCurrentCell(0, 0)
     copy_selection(table, "Item name")
     table.clearSelection()

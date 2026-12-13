@@ -14,7 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from settings import SettingsDialog
 from ui import MessageDialog
-from tray import create_tray
+from tray import create_tray, HOTKEY_DEFAULTS
 from styles import apply_theme, tokens as T
 from main import build_demo
 
@@ -118,7 +118,8 @@ def render_settings():
             tray = create_tray(app, dict.fromkeys(
                 ("screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
                 lambda: None))
-            tray.set_hotkey("screenshot", "Ctrl+1")
+            for name, key in HOTKEY_DEFAULTS.items():
+                tray.set_hotkey(name, key)
             menu = tray.contextMenu()
             menu.popup(QPoint())
             menu.setActiveAction(menu.actions()[4])

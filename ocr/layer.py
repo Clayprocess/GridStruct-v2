@@ -125,7 +125,7 @@ class _SelectableTextItem(QGraphicsTextItem):
             self._layer.document.focus(self._ids)
             menu = QMenu(event.widget())
             selected = self.textCursor().selectedText().replace("\u2029", "\n")
-            copy = menu.addAction(menu_icon("copy"), "复制选中文字", lambda: QApplication.clipboard().setText(selected))
+            copy = menu.addAction(menu_icon("copy"), "复制选中文字\tCtrl+C", lambda: QApplication.clipboard().setText(selected))
             copy.setEnabled(bool(selected))
             menu.addAction(menu_icon("mode-text"), "复制这一行", lambda: QApplication.clipboard().setText(self.toPlainText()))
             menu.addAction(menu_icon("open-wb"),

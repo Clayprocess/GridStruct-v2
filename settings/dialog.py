@@ -84,7 +84,7 @@ def _autostart_command() -> str:
     return list2cmdline([str(pythonw), "-X", "utf8", str(Path(__file__).resolve().parents[1] / "main.py")])
 
 
-_HOTKEY_LABELS = {"screenshot": "截图", "document": "识别文档", "selection": "划词翻译"}
+_HOTKEY_LABELS = {"screenshot": "截图", "pin": "剪贴板贴图", "document": "识别文档", "selection": "划词翻译"}
 
 
 class _PackageTask(TranslationTask):

@@ -100,6 +100,7 @@ class MessageDialog(BaseDialog):
         layout.addLayout(actions)
         # 按钮加入对话框后再指定焦点，否则勾选项或详情框会先拿到焦点。
         default = cancel if cancel_text else confirm
+        default.setToolTip(default.text() + (" (Enter / Esc)" if cancel_text else " (Enter)"))
         default.setDefault(True)
         default.setFocus()
 

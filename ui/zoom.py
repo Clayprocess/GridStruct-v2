@@ -20,6 +20,17 @@ MIN_SCALE, MAX_SCALE = 0.1, 8.0
 FIT_MAX = 2.0
 
 
+def zoom_step(event):
+    """主键盘的 + 可能带 Shift，小键盘的加减号还带 KeypadModifier。"""
+    modifiers = event.modifiers() & ~Qt.KeypadModifier
+    if event.key() in (Qt.Key_Plus, Qt.Key_Equal) and modifiers in (
+            Qt.ControlModifier, Qt.ControlModifier | Qt.ShiftModifier):
+        return 1
+    if event.key() == Qt.Key_Minus and modifiers == Qt.ControlModifier:
+        return -1
+    return 0
+
+
 class PreviewZoom(QObject):
     def __init__(self, area, target, window, *, shortcut=True):
         super().__init__(area)

@@ -36,7 +36,7 @@ if __name__ != "__mp_main__":
     from styles import tokens as T
     from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
     from ui.motion import enable_menu_effects
-    from tray import create_tray, GlobalHotkey
+    from tray import create_tray, GlobalHotkey, parse_hotkey
     from annotate import confirm_discard_all
     from capture import ScreenshotFlow, ScreenManager
 
@@ -64,7 +64,7 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
     unavailable = {}
 
     def register(name, text, warn):
-        return hotkey.register(text, callbacks[name], warn=warn, no_repeat=name == "selection")
+        return hotkey.register(text, callbacks[name], warn=warn, no_repeat=True)
 
     def set_binding(name, hid, text):
         bound[name] = (hid, text)
@@ -77,53 +77,52 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
     for name, text in stored_hotkeys(config).items():
         set_binding(name, register(name, text, True) if text else None, text)
 
-    def replace_binding(name, hid, text):
-        current, _ = bound[name]
-        if current is not None:
-            hotkey.release(current)
-        set_binding(name, hid, text)
+    def replace(targets, *, rollback=False):
+        # 恢复默认时 Alt+2 可能正分配给截图。直接转交本进程持有的键，避免与自己冲突。
+        owned = {parse_hotkey(text): hid for hid, text in bound.values() if hid is not None}
+        updated = bound.copy()
+        added = []
+        failed = []
+        for name, (enabled, text) in targets.items():
+            if not enabled:
+                updated[name] = (None, text)
+                continue
+            hid = owned.get(parse_hotkey(text))
+            if hid is None:
+                hid = register(name, text, False)
+                if hid is None:
+                    if rollback:
+                        failed.append(name)
+                        continue
+                    for done in added:
+                        hotkey.release(done)
+                    return f"快捷键 {text} 无法启用，可能已被其他程序占用，请更换快捷键。"
+                added.append(hid)
+            updated[name] = (hid, text)
+
+        # 回滚时尽量保留仍能使用的组合，但已转还给原入口的键不能再分给失败项。
+        for name in failed:
+            current = bound[name][0]
+            if current is None or any(hid == current for other, (hid, _) in updated.items() if other != name):
+                updated[name] = (None, targets[name][1])
+        for hid in set(owned.values()) - {hid for hid, _ in updated.values()}:
+            hotkey.release(hid)
+        for name, (hid, text) in updated.items():
+            if (hid, text) != bound[name]:
+                if hid is not None and hid not in added:
+                    hotkey.set_callback(hid, callbacks[name])
+                set_binding(name, hid, text)
+        if failed:
+            return "、".join(targets[name][1] for name in failed) + " 未能重新启用。"
 
     def snapshot():
-        # 配置只记录组合文本。回滚还需要区分已注册、空白及启动时被占用的键。
-        previous = bound.copy()
-
-        def restore():
-            failed = []
-            for name, (old_id, text) in previous.items():
-                if bound[name] == previous[name]:
-                    continue
-                hid = register(name, text, False) if old_id is not None else None
-                if old_id is not None and hid is None:
-                    failed.append(text)
-                    continue
-                replace_binding(name, hid, text)
-            if failed:
-                return "、".join(failed) + " 未能重新启用。"
-
-        return restore
+        previous = {name: (hid is not None, text) for name, (hid, text) in bound.items()}
+        return lambda: replace(previous, rollback=True)
 
     def _apply_hotkeys(texts):
-        """设置确认前调用：新组合全部注册成功才替换旧的，任何一个失败都保留旧热键并返回原因。"""
-        added = {}
-        for name, text in texts.items():
-            hid, current = bound[name]
-            # 未改动的可选键可能在启动时已被其他应用占用，不能阻止保存主题等设置。
-            if text == current and (name != "screenshot" or hid is not None):
-                continue
-            if not text:
-                # 清空可选热键：只释放旧的，不注册新的。
-                added[name] = None
-                continue
-            new = register(name, text, False)
-            if new is None:
-                for done in added.values():
-                    if done is not None:
-                        hotkey.release(done)
-                return f"快捷键 {text} 无法启用，可能已被其他程序占用，请更换快捷键。"
-            added[name] = new
-        for name, new in added.items():
-            replace_binding(name, new, texts[name])
-        return None
+        # 启动时冲突的可选键不能阻止保存其他设置。
+        return replace({name: (bool(text), text) for name, text in texts.items()
+                        if text != bound[name][1] or (name == "screenshot" and bound[name][0] is None)})
 
     _apply_hotkeys.unavailable = unavailable
     _apply_hotkeys.snapshot = snapshot
@@ -230,8 +229,9 @@ def main() -> int:
     }
 
     tray_icon = create_tray(app, callbacks)
+    tray_icon.hotkeyChanged.connect(selection.update_hotkey)
     if app.property("desktop_check"):
-        app._desktop_check_window = show_desktop_check(callbacks)
+        app._desktop_check_window = show_desktop_check(callbacks, tray_icon.hotkeyChanged)
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("[GridStruct-V2] 警告：系统托盘不可用")
     tray_icon.show()

@@ -147,8 +147,17 @@ def main():
             app.processEvents()
             menu = window._build_menu()
             check_menu(menu, mode)
-            opacity, = [a.menu() for a in menu.actions() if a.menu()]
-            check_menu(opacity, mode)
+            submenus = {a.text(): a.menu() for a in menu.actions() if a.menu()}
+            assert "不透明度" in submenus
+            if window.kind == "image":
+                assert "缩放" in submenus
+                keys = {a.text(): a.shortcut().toString() for a in menu.actions()}
+                assert keys["逆时针旋转 90°"] == "1" and keys["顺时针旋转 90°"] == "2"
+                assert keys["保存为文件"] == "Ctrl+S" and keys["复制图片"] == "Ctrl+C"
+                assert "逆时针旋转 90° (1)" in window._content.toolTip()
+                assert "顺时针旋转 90° (2)" in window._content.toolTip()
+            for submenu in submenus.values():
+                check_menu(submenu, mode)
             window._allow_close = True
             window.close()
     app.aboutToQuit.emit()

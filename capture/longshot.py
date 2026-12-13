@@ -191,15 +191,20 @@ class LongShotBar(QWidget):
             painter.drawRoundedRect(rect.translated(0, -T.SHADOW_OFFSET), radius, radius)
 
     def eventFilter(self, watched, event):
-        if (event.type() == QEvent.KeyPress and isinstance(watched, QWidget) and watched.window() is self
-                and QApplication.activePopupWidget() is None and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)):
-            button = {Qt.Key_Escape: self._cancel, Qt.Key_Space: self._toggle,
-                      Qt.Key_Return: self._finish_button, Qt.Key_Enter: self._finish_button}.get(event.key())
-            if button is not None:
-                if not event.isAutoRepeat():
-                    button.click()
-                return True
-        return False
+        if (event.type() != QEvent.KeyPress or not isinstance(watched, QWidget)
+                or watched.window() is not self or QApplication.activePopupWidget() is not None):
+            return False
+        if event.key() == Qt.Key_Escape:
+            self.cancelled.emit()
+        elif event.modifiers() & ~Qt.KeypadModifier:
+            return False
+        elif event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            if not event.isAutoRepeat():
+                button = self._toggle if event.key() == Qt.Key_Space else self._finish_button
+                button.click()
+        else:
+            return False
+        return True
 
     def place_near(self, region, available):
         """优先放在采集区外；空间不足时选遮挡面积最小的位置。"""
@@ -247,13 +252,13 @@ class LongShotBar(QWidget):
     def set_status(self, text: str):
         self._status.setText(text)
 
-    def set_running(self, running):
-        text = "暂停" if running else "继续"
+    def set_running(self, running, started=True):
+        text = "暂停" if running else ("继续" if started else "开始")
         self._toggle.setText(text)
         self._toggle.setToolTip(f"{text} (Space)")
         self._toggle_icon = "stop" if running else "arrow-right"
         self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
-        self._finish_button.setEnabled(True)
+        self._finish_button.setEnabled(started)
 
     def lock_capture(self):
         for button in (self._toggle, self.mode, self.direction):

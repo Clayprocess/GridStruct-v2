@@ -81,6 +81,8 @@ Rectangle {
                 GeminiSearchInput {
                     id: search
                     objectName: "search"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "搜索设置 (Ctrl+F)"
                     onActiveFocusChanged: if (activeFocus) sidebar.contentY = 0
                     x: g.tiny
                     width: parent.width - 2 * x
@@ -108,6 +110,8 @@ Rectangle {
                         padding: 0
                         Accessible.name: modelData[0]
                         Accessible.selected: chosen
+                        ToolTip.visible: hovered
+                        ToolTip.text: modelData[0] + " (↑ / ↓)"
                         background: Rectangle {
                             radius: g.navRadius
                             color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.clear
@@ -404,7 +408,19 @@ Rectangle {
                         }
                     }
                     GeminiRow {
+                        title: "剪贴板贴图"
+                        keywords: "清除 贴出剪贴板内容"
+                        Hotkey {
+                            id: pinKey
+                            objectName: "pin"
+                            Accessible.name: "剪贴板贴图快捷键"
+                            onCancelled: shortcuts.exitRecording()
+                        }
+                        GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!pinKey.sequence; onClicked: pinKey.clear() }
+                    }
+                    GeminiRow {
                         title: "识别文档"
+                        hint: "推荐 Ctrl+Alt+D"
                         keywords: "清除"
                         Hotkey {
                             id: document
@@ -589,12 +605,16 @@ Rectangle {
         spacing: g.small
         GeminiPillButton {
             objectName: "cancel"
+            ToolTip.visible: hovered
+            ToolTip.text: "取消 (Esc)"
             width: root.compact ? sidebar.width : implicitWidth
             text: "取消"
             onClicked: root.cancel()
         }
         GeminiPillButton {
             objectName: "save"
+            ToolTip.visible: hovered
+            ToolTip.text: "保存设置 (Enter)"
             width: root.compact ? sidebar.width : implicitWidth
             text: "保存设置"
             primary: true

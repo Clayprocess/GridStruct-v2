@@ -97,6 +97,9 @@ def menu_action(window, label, point=QPoint(3, 3)):
         if not isinstance(menu, QMenu):
             errors.append("未显示真实 QMenu")
             return
+        if label is None:
+            QTest.keyClick(menu, Qt.Key_Escape)
+            return
         if label == "文字识别" and any(action.text().startswith(("打开识别工作台", "重新识别")) for action in menu.actions()):
             errors.append("无识别结果时不应显示复核或重新识别")
         if label in ("完成编辑", "关闭贴图"):
@@ -106,8 +109,9 @@ def menu_action(window, label, point=QPoint(3, 3)):
                     groups.append([])
                 else:
                     groups[-1].append(action.text())
+            close_keys = "Ctrl+W" if label == "完成编辑" else "Esc / Ctrl+W"
             if (len(groups) != 4 or "保存为文件" not in groups[0] or "锁定" not in groups[2]
-                    or groups[-1] != ["关闭贴图"] or "鼠标穿透" not in groups[2]
+                    or groups[-1] != [f"关闭贴图\t{close_keys}"] or "鼠标穿透" not in groups[2]
                     or "不透明度" not in groups[2]):
                 errors.append(f"贴图菜单分组或恢复入口错误：{groups}")
             if window.kind == "image" and window._document and "打开识别工作台" not in groups[1]:
@@ -128,6 +132,55 @@ def menu_action(window, label, point=QPoint(3, 3)):
     event = QContextMenuEvent(QContextMenuEvent.Mouse, point, view.viewport().mapToGlobal(point))
     QApplication.sendEvent(view.viewport(), event)
     assert not errors, errors
+
+
+def check_selection_after_menu(app):
+    source = sample()
+    rows = results() + [OCRResult(QRect(12, 65, 60, 14), "second", .99)]
+    window = pin.show_pin(source, document=OCRDocument(rows, source.toImage()))
+    flush(app, 180)
+    view = window._content.viewport()
+    first, second = window._text_layer.childItems()
+    blank = QPoint(115, 80)
+    clipboard = app.clipboard()
+
+    def drag(item):
+        center = window._content.mapFromScene(item.sceneBoundingRect().center())
+        start, end = center - QPoint(26, 0), center + QPoint(12, 0)
+        QTest.mousePress(view, Qt.LeftButton, pos=start)
+        QTest.mouseMove(view, end)
+        QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+        selected = item.textCursor().selectedText()
+        assert selected and selected != item.toPlainText()
+        return selected
+
+    def cancel_menu(point):
+        QTest.mouseClick(view, Qt.RightButton, pos=point)
+        menu_action(window, None, point)
+        flush(app)
+        assert app.activePopupWidget() is None
+
+    selected = drag(first)
+    for point in (blank, QPoint(32, 72)):
+        clipboard.setText("sentinel")
+        cancel_menu(point)
+        assert first.textCursor().selectedText() == selected
+        key(window, Qt.Key_C, Qt.ControlModifier)
+        assert clipboard.text() == selected and not clipboard.mimeData().hasImage()
+    menu_action(window, "复制图片", blank)
+    assert pixels(clipboard.image()) == pixels(source.toImage())
+    selected = drag(second)
+    assert not first.textCursor().hasSelection()
+    cancel_menu(blank)
+    key(window, Qt.Key_C, Qt.ControlModifier)
+    assert clipboard.text() == selected and not clipboard.mimeData().hasImage()
+    QTest.mouseClick(view, Qt.LeftButton, pos=blank)
+    assert not second.textCursor().hasSelection()
+    key(window, Qt.Key_C, Qt.ControlModifier)
+    assert pixels(clipboard.image()) == pixels(source.toImage())
+    window._allow_close = True
+    window.close()
+    flush(app, 180)
 
 
 def check_alignment(window):
@@ -267,6 +320,8 @@ def main():
                   patch("pin.window.show_message") as window_message,
                   patch("pin.show_toast") as pin_toast,
                   patch("ocr.layer.show_toast") as text_toast):
+                check_selection_after_menu(app)
+                checks.append("OCR drag, Esc from blank/other row menu, Ctrl+C, change row and clear")
                 for dpr in (1.0, 1.5):
                     source = sample(dpr)
                     document = OCRDocument(results(), source.toImage())
@@ -275,22 +330,37 @@ def main():
                     window.set_opacity(.6)
                     flush(app, 180)
                     original_pos, original_size = window.pos(), window.size()
-                    for digit, clockwise in ((Qt.Key_1, True), (Qt.Key_2, False)):
+                    for digit, clockwise in ((Qt.Key_1, False), (Qt.Key_2, True)):
                         key(window, digit)
                         assert pixels(window.image().toImage()) == pixels(rotated(source, clockwise))
                         assert window._scale == 1.25 and window._opacity == .6
                         assert window._content.size().width() == round(126 / dpr * 1.25)
                         assert window._content.size().height() == round(216 / dpr * 1.25)
+                        key(window, Qt.Key_C, Qt.ControlModifier)
+                        assert pixels(app.clipboard().image()) == pixels(rotated(source, clockwise))
+                        app.clipboard().clear()
                         menu_action(window, "复制图片")
                         assert pixels(app.clipboard().image()) == pixels(rotated(source, clockwise))
                         saved = directory / f"export-{dpr}-{digit}.png"
                         with patch("pin.window.QFileDialog.getSaveFileName", return_value=(str(saved), "PNG (*.png)")):
+                            key(window, Qt.Key_S, Qt.ControlModifier)
+                            assert pixels(QImage(str(saved))) == pixels(rotated(source, clockwise))
+                            saved.unlink()
                             menu_action(window, "保存为文件")
                         assert pixels(QImage(str(saved))) == pixels(rotated(source, clockwise))
                         for _ in range(3):
                             key(window, digit)
                         assert window._rotation == 0 and window.pos() == original_pos and window.size() == original_size
                         assert pixels(window.image().toImage()) == pixels(source.toImage())
+                    for zoom_key in (Qt.Key_Equal, Qt.Key_Plus):
+                        key(window, zoom_key, Qt.ControlModifier)
+                        assert window._scale > 1.25
+                        key(window, Qt.Key_Minus, Qt.ControlModifier)
+                        assert abs(window._scale - 1.25) < .001
+                    key(window, Qt.Key_1)
+                    key(window, Qt.Key_0, Qt.ControlModifier)
+                    assert window._scale == 1 and window._rotation == 0 and window._opacity == .6
+                    window.zoom(1.25)
                     key(window, Qt.Key_1, Qt.KeypadModifier)
                     assert window._rotation == 0
                     key(window, Qt.Key_L)
@@ -337,10 +407,18 @@ def main():
                         QTest.mouseDClick(view, Qt.LeftButton, pos=point)
                         QTest.mouseRelease(view, Qt.LeftButton, pos=point)
                         assert not window._closing and app.clipboard().text() == "GridStruct"
+                        item = window._content.scene().focusItem()
+                        cursor = item.textCursor()
+                        cursor.setPosition(0)
+                        cursor.setPosition(4, cursor.MoveMode.KeepAnchor)
+                        item.setTextCursor(cursor)
+                        app.clipboard().clear()
+                        key(window, Qt.Key_C, Qt.ControlModifier)
+                        assert app.clipboard().text() == "Grid"
                         assert text_toast.called
                         text_toast.reset_mock()
-                        key(window, Qt.Key_1)
-                    key(window, Qt.Key_1)
+                        key(window, Qt.Key_2)
+                    key(window, Qt.Key_2)
                     for mode in ("light", "dark"):
                         apply_theme(app, mode)
                         menu_action(window, "逆时针旋转")
@@ -355,7 +433,7 @@ def main():
                             window = pin.show_pin(source, document=document)
                             window.zoom(1.25)
                             for _ in range(angle // 90):
-                                key(window, Qt.Key_1)
+                                key(window, Qt.Key_2)
                         check_alignment(window)
                         closed = []
                         window.closed.connect(closed.append)
@@ -385,7 +463,7 @@ def main():
                     QTest.mouseDClick(view, Qt.LeftButton, pos=point)
                     QTest.mouseRelease(view, Qt.LeftButton, pos=point)
                     assert app.clipboard().text() == "GridStruct" and not window._closing
-                    key(window, Qt.Key_1)
+                    key(window, Qt.Key_2)
                 text_toast.reset_mock()
                 blank = view.rect().center()
                 QTest.mouseClick(view, Qt.LeftButton, pos=blank)
@@ -449,7 +527,7 @@ def main():
                 original_hash = sha256(stored_image.read_bytes()).hexdigest()
                 window.zoom(1.25)
                 window.set_opacity(.6)
-                key(window, Qt.Key_2)
+                key(window, Qt.Key_1)
                 expected = window.state()
                 expected_pixels = pixels(window.image().toImage())
                 close_session(app)
@@ -491,7 +569,7 @@ def main():
                 window = pin.show_pin(source, QPoint(180, 150))
                 window.zoom(1.25)
                 window.set_opacity(.6)
-                key(window, Qt.Key_1)
+                key(window, Qt.Key_2)
                 before = window.state()
                 expected_image = pixels(rotated(source))
                 # Space 与 Return 都走窗口快捷键，让真实标注画布和 finished 信号完成替换。
@@ -523,7 +601,7 @@ def main():
                     window = pin.show_pin(source, QPoint(150, 120), document)
                     assert pin.save_pins()
                     window.zoom(1.25)
-                    key(window, Qt.Key_1)
+                    key(window, Qt.Key_2)
                     expected_image = pixels(rotated(source))
                     before = window.geometry()
                     old_id = window.pin_id
@@ -578,7 +656,7 @@ def main():
                 window.recognize_in_background()
                 wait_for(app, lambda: window._ocr_controller.state == "recognizing", "后台识别未开始")
                 assert window._hud.text() and not window._hud_timer.isActive()
-                key(window, Qt.Key_1)
+                key(window, Qt.Key_2)
                 assert not window._hud_timer.isActive()
                 rotating.release.set()
                 wait_for(app, lambda: window._document is not None, "旋转后 OCR 结果未交付")

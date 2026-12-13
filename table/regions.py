@@ -276,7 +276,7 @@ class RegionCanvas(QWidget):
         self.selected = index
         self.update()
         menu = QMenu(self)
-        menu.addAction(menu_icon("trash"), "删除这个框", self.remove_selected)
+        menu.addAction(menu_icon("trash"), "删除这个框\tDelete / Backspace", self.remove_selected)
         menu.exec(event.globalPos())
         menu.deleteLater()
 

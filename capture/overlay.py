@@ -7,7 +7,7 @@ from styles import tokens as T
 from ui import floating_window_type, show_toast
 from ui.motion import tween
 from settings import get_settings
-from annotate import shortcut_tool
+from annotate import shortcut_action, shortcut_tool
 from .screen import ScreenManager, capture_virtual_desktop
 from .snap import RegionDetector
 from .size_editor import SizeEditor
@@ -455,8 +455,8 @@ class ScreenShotWindow(QObject):
             self.close()
         elif key in (Qt.Key_Return, Qt.Key_Enter) and not self._sel.isNull():
             self._accept_selection()
-        elif self._keep_open and not self._sel.isNull() and modifiers & Qt.ControlModifier and key in (Qt.Key_C, Qt.Key_S):
-            self.actionRequested.emit("copy" if key == Qt.Key_C else "save")
+        elif self._keep_open and not self._sel.isNull() and modifiers == Qt.ControlModifier and key == Qt.Key_C:
+            self.actionRequested.emit("copy")
         elif key == Qt.Key_C and not modifiers:
             self._copy_color()
         elif key == Qt.Key_R and not modifiers:
@@ -470,8 +470,9 @@ class ScreenShotWindow(QObject):
             # 同 PixPin：Ctrl+A 选中鼠标所在屏幕，再按一次选中全部屏幕。
             screen = next(w.frame.geometry for w in self._windows if w.frame.geometry.contains(self._pointer_pos))
             self._set_selection(self._vg if self._sel == screen else screen)
-        elif self._keep_open and not self._sel.isNull() and modifiers & Qt.ShiftModifier and key == Qt.Key_O:
-            self.actionRequested.emit("ocr")
+        elif self._keep_open and not self._sel.isNull() and (action := shortcut_action(event)):
+            if not event.isAutoRepeat():
+                self.actionRequested.emit(action)
         elif self._keep_open and not self._sel.isNull() and (tool := shortcut_tool(event)):
             if not event.isAutoRepeat():
                 self.actionRequested.emit(f"tool:{tool}")
