@@ -298,9 +298,12 @@ def _positions(order, below, sizes, gap):
         if key == "result":
             for lower in below:
                 width, height = sizes[lower]
-                cards[lower] = QRect(x, h + gap, width, height)
+                # 原图在右时下置译文向左扩宽，不能推走原图。
+                left = min(x, x + w - width) if lower == "reference" and x == 0 else x
+                cards[lower] = QRect(left, h + gap, width, height)
                 h += gap + height
-                w = max(w, width)
+                if lower != "reference":
+                    w = max(w, width)
         x += w + gap
     return cards
 
@@ -608,6 +611,9 @@ class SpatialCanvas(QWidget):
                         if saved[-1] == "reference":
                             slot = self.order.index("result") + 1
                             self.below, self._manual = "reference", True
+                        elif 0 < slot < len(self.order):
+                            self.order.append("reference")
+                            return True
                         self.order.insert(slot, "reference")
                     else:
                         self.order = saved[:-1]
@@ -729,7 +735,7 @@ class SpatialCanvas(QWidget):
         d = self.host
         if self.composing or not self.isVisible():
             return
-        self._layout_order()
+        middle = self._layout_order()
         self.bottom = self.below if self._manual else None
         if "source" in self.order and self.narrow and self.bottom != "reference":
             self.bottom = "source"
@@ -749,6 +755,15 @@ class SpatialCanvas(QWidget):
         elif pane:
             pane.preview.setVisible(source)
         self.header, self.sizes = self._measure(self.order, self.bottom)
+        if middle:
+            # 两卡已吸附，不再有中间空位。只在重开时选外侧，流式增长不换边。
+            left = ["reference", *self.order[:-1]]
+
+            def visible_width(order):
+                return self._rects(order, self.bottom, self.sizes)["reference"].intersected(self.rect()).width()
+
+            if visible_width(left) > visible_width(self.order):
+                self.order = left
         # 缩放测量已读取新文档高度，消费同一轮 documentSizeChanged，避免再排一次。
         self._layout.stop()
         self._place()

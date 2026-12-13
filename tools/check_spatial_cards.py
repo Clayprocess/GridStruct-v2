@@ -1111,7 +1111,7 @@ def check_newer_pair(app, settings, mode):
         QTest.mouseRelease(window, Qt.LeftButton, pos=space.mapTo(dialog, dest))
         flush(app)
 
-    for side in ("below", "left"):
+    for side in ("below", "left", "middle"):
         settings.clear()
         for reopened in (False, True):
             dialog = ready_dialog(app, 2)
@@ -1126,7 +1126,7 @@ def check_newer_pair(app, settings, mode):
                     shortcut()
                     flush(app)
                     dest = (space.cards["result"].bottomLeft() + QPoint(20, -12) if side == "below"
-                            else space.cards["source"].topLeft() + QPoint(10, 15))
+                            else space.cards["source" if side == "left" else "result"].topLeft() + QPoint(10, 15))
                     drag("reference", dest)
                     check_hit(space, space.panel.collapse)
                     QTest.mouseClick(space.panel.collapse, Qt.LeftButton)
@@ -1147,11 +1147,26 @@ def check_newer_pair(app, settings, mode):
                     assert not any(rect.intersects(space.cards[k]) for k in ("source", "result"))
                     if side == "below":
                         assert rect.left() == space.cards["result"].left() and rect.top() > space.cards["result"].bottom()
+                        space.reference_width = 940
+                        space.arrange()
+                        assert positions() == before and not space.cards["reference"].intersects(space.cards["source"])
+                    elif side == "middle":
+                        assert rect.left() > space.cards["source"].right()
+                        assert settings.value("workbench/order_source_result_reference") == "source,reference,result,row"
                     else:
                         assert rect.right() < space.cards["result"].left()
                     shortcut()
                     flush(app)
                     assert space.panel is None and positions() == before
+                if side == "middle":
+                    space.pan(QPoint(650, 0))
+                    before = positions()
+                    shortcut()
+                    flush(app)
+                    assert positions() == before and space.cards["reference"].right() < space.cards["result"].left()
+                    space.pan(QPoint(-650, 0))
+                    space.arrange()
+                    assert space.cards["reference"].right() < space.cards["result"].left()
                 if reopened and side == "below":
                     drag("source", space.cards["result"].bottomLeft() + QPoint(20, -12))
                     stacked = positions()
