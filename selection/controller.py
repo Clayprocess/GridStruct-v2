@@ -7,7 +7,7 @@ import sys
 from threading import Event
 from time import monotonic
 
-from PySide6.QtCore import QObject, QTimer, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Slot
 from PySide6.QtWidgets import QWidget
 
 from styles import tokens as T
@@ -19,10 +19,14 @@ from .card import SelectionCard, _anchor
 from .gesture import Monitor
 
 
-class _CopyGuard(Monitor):
-    # 圆标关闭时，只在兼容复制期间接收输入通知，不解析按键或启动自动取词。
+class _SelectionMonitor(Monitor):
     def input(self, event, point, time):
-        self.controller.interrupt()
+        if self.controller.copy_job:
+            # 鼠标点击可能是退出操作。保留首个点击的消息时间，按键始终算打断。
+            click = event in ("down", "up")
+            self.controller.interrupt((time or clipboard._last_input()) if click else None)
+        elif self is self.controller.monitor:
+            super().input(event, point, time)
 
 
 class SelectionController(QObject):
@@ -37,6 +41,8 @@ class SelectionController(QObject):
         self.copy_job = None
         self.copy_guard = None
         self.copy_input = Event()
+        self._pending_ack = None
+        self._quit_after_copy = False
         self._recovering = False
         self._hint_until = 0
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -56,7 +62,7 @@ class SelectionController(QObject):
         self.dismiss()
         if auto and not self.monitor:
             self._stop_guard()
-            monitor = Monitor(self)
+            monitor = _SelectionMonitor(self)
             if monitor.start():
                 self.monitor = monitor
             else:
@@ -72,12 +78,14 @@ class SelectionController(QObject):
         _, rect = _anchor((*point, 1, 1))
         return self.badge.geometry().contains(rect.center())
 
-    def interrupt(self):
+    def interrupt(self, click_time=None):
         if self.badge and self.badge.selection:
             self.badge.dismiss()
         if self.points and self.timer.isActive():
             self._retire()
         if self.copy_job:
+            if not self.copy_input.is_set() or click_time is None:
+                self._click_time = click_time
             self.copy_input.set()
             self.cancel_copy.set()
 
@@ -149,8 +157,9 @@ class SelectionController(QObject):
         if isinstance(result, uia.CopyTarget):
             if not expired and self.allow_copy and self.clipboard and self.available() and result.hwnd == self.hwnd:
                 self.copy_input.clear()
+                self._pending_ack = None
                 if not self.monitor:
-                    guard = _CopyGuard(self)
+                    guard = _SelectionMonitor(self)
                     if not guard.start():
                         guard.deleteLater()
                         self._present(None)
@@ -159,12 +168,50 @@ class SelectionController(QObject):
                 if not self.copy_window:
                     self.copy_window = QWidget()
                 self.cancel_copy = Event()
+                self.parent().installEventFilter(self)
                 self.copy_job = self.executor.submit(clipboard.copy_selection, result,
                                                      int(self.copy_window.winId()), self.cancel_copy.is_set,
-                                                     self._recheck, self.copy_input.is_set)
+                                                     self._recheck, self._input_pending)
                 self.copy_timer.start()
         else:
             self._present(result)
+
+    def eventFilter(self, obj, event):
+        # 退出前让 GUI 继续消费输入和处理备份。aboutToQuit 已无法再交互。
+        if event.type() == QEvent.Quit and obj is self.parent():
+            self._quit_after_copy = True
+            self.cancel_copy.set()
+            return True
+        return False
+
+    def _input_pending(self, locked_at=None):
+        if locked_at is None:
+            return self.copy_input.is_set()
+        settled = Event()
+        deadline = monotonic() + .35
+
+        def check_queue():
+            if sys.platform == "win32":
+                import ctypes
+                # Qt 的排队调用可能先于原生 WM_INPUT。高位 QS_RAWINPUT 表示仍有未处理输入。
+                if ctypes.windll.user32.GetQueueStatus(0x0400) & (0x0400 << 16):
+                    if monotonic() < deadline:
+                        QTimer.singleShot(1, self, check_queue)
+                    return
+            settled.set()
+
+        QTimer.singleShot(0, self, check_queue)
+        # 退出时 GUI 也在等待工作线程。超时不能充当输入已处理的证明。
+        if not settled.wait(.35):
+            self._pending_ack = settled
+            return True
+        if not self.copy_input.is_set():
+            return False
+        # DWORD 毫秒计数会回绕，只有明确晚于首锁的点击才可忽略。
+        if self._click_time is None:
+            return True
+        elapsed = (self._click_time - locked_at) & 0xffffffff
+        return not 0 < elapsed < 0x80000000
 
     def _recheck(self, target):
         # 复制期间只有后台线程使用此管道。超时后整条管道作废，迟到结果不能串到下次取词。
@@ -187,13 +234,16 @@ class SelectionController(QObject):
             job, self.copy_job = self.copy_job, None
             try:
                 result = job.result()
+                if isinstance(result, clipboard.Recovery):
+                    self._recover(result)
+                elif not self.cancel_copy.is_set():
+                    self._present(result)
             except clipboard.RecheckFailed:
                 self._retire()
-                return
-            if isinstance(result, clipboard.Recovery):
-                self._recover(result)
-            elif not self.cancel_copy.is_set():
-                self._present(result)
+            finally:
+                self.parent().removeEventFilter(self)
+                if self._quit_after_copy:
+                    self.parent().quit()
 
     def _recover(self, recovery):
         self._recovering = True
@@ -284,6 +334,7 @@ class SelectionController(QObject):
 
     @Slot()
     def shutdown(self):
+        self.parent().removeEventFilter(self)
         self.timer.stop()
         self.dismiss()
         if self.monitor:
@@ -291,15 +342,19 @@ class SelectionController(QObject):
             self.monitor = None
         self.copy_timer.stop()
         self.executor.shutdown(wait=True)
-        self._stop_guard()
         if self.copy_job and not self.copy_job.exception():
             result = self.copy_job.result()
             if isinstance(result, clipboard.Recovery):
                 # aboutToQuit 不能再开模态事件循环，最后一次写回仍需核对所有者和序号。
                 try:
+                    if self._pending_ack:
+                        # 只派发本控制器积压的输入及回执。未收到回执或有新输入均禁止写回。
+                        QCoreApplication.sendPostedEvents(self, QEvent.MetaCall)
+                        result.uncertain = not self._pending_ack.is_set() or self.copy_input.is_set()
                     result.retry()
                 finally:
                     result.release()
+        self._stop_guard()
         self.copy_job = None
         if self.copy_window:
             self.copy_window.deleteLater()

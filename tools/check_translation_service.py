@@ -377,6 +377,51 @@ class ServiceTest(unittest.TestCase):
         self.verify.assert_not_called()
         self.assertEqual(self.translate(), "译文")
 
+    def test_release_after_warmup_before_foreground_resumes(self):
+        service = self.service
+        state = service._state
+        start, wait = service._start, state.wait
+        warming, waiting, resume = Event(), Event(), Event()
+
+        def warm(*args):
+            warming.set()
+            self.assertTrue(waiting.wait(3))
+            return start(*args)
+
+        def delay_foreground(timeout=None):
+            if service._foreground and not waiting.is_set():
+                # 预热先完成，前台仍在条件锁外，释放线程先拿到锁。
+                state.release()
+                try:
+                    waiting.set()
+                    self.assertTrue(resume.wait(8))
+                finally:
+                    state.acquire()
+                return True
+            return wait(timeout)
+
+        with ThreadPoolExecutor(3) as pool, patch.object(service, "_start", warm), \
+                patch.object(state, "wait", delay_foreground):
+            warmup = pool.submit(service.warmup)
+            self.assertTrue(warming.wait(2))
+            pending = pool.submit(self.translate)
+            warmup.result(timeout=5)
+            self.assertIsNone(service._active)
+            self.assertIsNotNone(service._foreground)
+            released = pool.submit(service.release)
+            try:
+                self.assertTrue(service._foreground.release.wait(2))
+                with state:
+                    self.assertFalse(released.done())
+            finally:
+                resume.set()
+            released.result(timeout=3)
+            self.assertIsNone(service._foreground)
+            self.assertIsNone(service._server)
+            self.assertEqual(self.translate(), "译文")
+            with self.assertRaises(tr.TranslationCancelled):
+                pending.result(timeout=1)
+
     def test_chunked(self):
         self.assertEqual(self.translate("chunked"), "译文")
 

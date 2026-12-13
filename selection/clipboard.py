@@ -201,14 +201,12 @@ class Recovery:
         self.saved.clear()
 
 
-def _collect(recovery, before, cancelled, interrupted):
+def _collect(recovery, before, cancelled, interrupted, input_pending):
     start = monotonic()
     # 发出复制后，取消只停止取词和展示。已发生的写入仍需核对并还原。
     while monotonic() - start < 2.5:
         sequence = _user.GetClipboardSequenceNumber()
         if sequence == before:
-            if cancelled() and monotonic() - start >= .4:
-                return None
             sleep(.01)
             continue
         if not sequence or not _user.OpenClipboard(recovery.window):
@@ -223,15 +221,21 @@ def _collect(recovery, before, cancelled, interrupted):
                 if not recovery.matches():
                     recovery.uncertain = True
                     return None if recovery.changed else recovery
+                recovery.uncertain = interrupted()
+                locked_at = _kernel.GetTickCount() if sys.platform == "win32" else _last_input()
             finally:
                 _user.CloseClipboard()
-            # 让已排队的用户输入到达。后续再复制即使来自同一窗口也必须停止。
+            # 目标程序可能忽略模拟复制，此时唯一一次写入也可能来自用户。
+            if not recovery.uncertain:
+                recovery.uncertain = input_pending(locked_at)
+            # 再开锁核对同一所有者和序号，不能跨过后续写入认领内容。
             sleep(.02)
             continue
         try:
             if not recovery.matches():
                 return None if recovery.changed else recovery
-            if interrupted():
+            # 首锁后普通点击只取消展示。真正的新复制由锁内序号核验拦截。
+            if recovery.uncertain or (not cancelled() and interrupted()):
                 recovery.uncertain = True
                 return recovery
             result = None
@@ -243,7 +247,7 @@ def _collect(recovery, before, cancelled, interrupted):
                 # 持锁读取可触发 OLE 窗口延迟渲染。只认同一隐藏所有者，绝不跨开锁更新序号。
                 if recovery.owner not in (recovery.target.hwnd, recovery.target.focus):
                     recovery.sequence = _user.GetClipboardSequenceNumber()
-                if interrupted():
+                if not cancelled() and interrupted():
                     recovery.uncertain = True
                     return recovery
             if recovery.restore():
@@ -264,8 +268,6 @@ def _collect(recovery, before, cancelled, interrupted):
         recovery.owner = _user.GetClipboardOwner()
         recovery.sequence = _user.GetClipboardSequenceNumber()
         recovery.uncertain = True
-    elif interrupted():
-        recovery.uncertain = True
     if recovery.sequence != before:
         recovery.matches()
         if not recovery.changed:
@@ -276,7 +278,7 @@ def _keys_held():
     return any(_user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 67, 91, 92))
 
 
-def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda: False):
+def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda locked_at=None: False):
     saved = {}
     window = W.HWND(hwnd)
     pending = None
@@ -321,7 +323,7 @@ def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda: False):
                     stamp = current
                 return current != stamp or (stamp != prior and ((stamp - sent_at) & 0xffffffff) > 16)
 
-            pending = _collect(recovery, before, cancelled, interrupted)
+            pending = _collect(recovery, before, cancelled, interrupted, user_input)
             return pending
     except OSError:
         if recovery and recovery.sequence:

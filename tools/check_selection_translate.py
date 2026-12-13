@@ -9,8 +9,9 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Timer
 from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -313,7 +314,7 @@ def check_clipboard(app):
             def cancelled():
                 return case == "cancel" or case == "after" and sequence > 1
 
-            result = clipboard.copy_selection(target, 100, cancelled, recheck, user_input.is_set)
+            result = clipboard.copy_selection(target, 100, cancelled, recheck, lambda locked_at=None: user_input.is_set())
             if case in ("changed", "focus", "unknown", "cancel", "timeout"):
                 user.SendInput.assert_not_called()
                 assert result is None
@@ -409,6 +410,115 @@ def check_clipboard(app):
                 assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == original, case
 
 
+def check_copy_queue(app, case):
+    from selection import clipboard
+
+    ctrl = SelectionController(app)
+    ctrl.clipboard = True
+    ctrl.worker = Mock()
+    ctrl.worker.is_alive.return_value = False
+    ctrl.pipe, child = Pipe()
+    ctrl._recheck = lambda target: True
+    ctrl._show = Mock()
+    sent, locked = Event(), Event()
+    sequence, tick, content = 101, 4000, "原文"
+    delayed_input = case in ("sameTick", "nextTick", "onlyUser", "queuedQuit", "blockedUI", "blockedQuit")
+
+    def snapshot(saved):
+        saved[13] = 987
+        return True
+
+    def write(text):
+        nonlocal content, sequence
+        sequence += 4 if case in ("multiClickQuit", "multiSlowQuit") else 1
+        content = text
+
+    def send(*args):
+        nonlocal tick, sequence
+        tick = 4016
+        if case in ("slowQuit", "multiSlowQuit"):
+            Timer(.55, write, ("选区",)).start()
+        elif case != "onlyUser":
+            write("选区")
+        if delayed_input:
+            write("用户新复制")
+            if case == "nextTick":
+                tick += 16
+            if case != "blockedUI":
+                QTimer.singleShot(0, ctrl, lambda: ctrl.copy_guard.input("key", None, 0))
+        if case == "multi":
+            sequence += 3
+        sent.set()
+        return 4
+
+    def unlock():
+        if sequence != 101:
+            locked.set()
+        return True
+
+    def restore(fmt, handle):
+        assert handle.value == 987
+        write("原文")
+        return handle.value
+
+    with child, patch.object(clipboard, "sys", SimpleNamespace(platform="win32")), \
+            patch.object(clipboard, "_user", create=True) as user, \
+            patch.object(clipboard, "_kernel", create=True) as kernel, \
+            patch.object(clipboard, "_last_input", lambda: tick), patch.object(clipboard, "_snapshot", snapshot), \
+            patch.object(clipboard, "_read_text", side_effect=lambda: uia.Selection(content)) as read, \
+            patch.object(uia, "_allowed", return_value=True), patch.object(uia, "window_pid", return_value=19), \
+            patch.object(uia, "foreground", return_value=10), patch.object(uia, "focused_window", return_value=11), \
+            patch("selection.gesture.register", return_value=True), \
+            patch("selection.controller.ask_confirmation", return_value=False) as ask:
+        kernel.GetTickCount.return_value = 4016
+        user.GetClipboardOwner.return_value = 11
+        user.GetClipboardSequenceNumber.side_effect = lambda: sequence
+        user.GetAsyncKeyState.return_value = 0
+        user.SendInput.side_effect = send
+        user.CloseClipboard.side_effect = unlock
+        user.SetClipboardData.side_effect = restore
+        ctrl.trigger(hotkey=True)
+        child.recv()
+        child.send(uia.CopyTarget(10, 11, frozenset({19}), (19, 1)))
+        ctrl._poll()
+        assert sent.wait(1)
+        if case not in ("slowQuit", "multiSlowQuit"):
+            assert locked.wait(1)
+        if case in ("blockedUI", "blockedQuit", "blockedClean"):
+            result = ctrl.copy_job.result(timeout=2)
+            assert isinstance(result, clipboard.Recovery) and result.saved
+            assert not result.retry()
+            kernel.GlobalFree.assert_not_called()
+            if case == "blockedUI":
+                ctrl._check_copy()
+            ctrl.shutdown()
+        elif case in ("sameTick", "nextTick", "onlyUser", "multi"):
+            # 输入通知已投递，但主线程尚未消费。后台不能根据经过的时间认领第二次复制。
+            Event().wait(.08)
+            read.assert_not_called()
+            user.EmptyClipboard.assert_not_called()
+            wait(app, lambda: not ctrl.copy_job, "等待剪贴板事务超时")
+            ctrl.shutdown()
+        else:
+            if case == "newQuit":
+                write("用户新复制")
+            if case not in ("slowQuit", "multiSlowQuit", "queuedQuit"):
+                tick += 16
+                ctrl.copy_guard.input("down", (1, 2), 0)
+            QTimer.singleShot(0, app.quit)
+            app.exec()
+        if delayed_input or case == "newQuit":
+            assert content == "用户新复制"
+            user.EmptyClipboard.assert_not_called()
+            kernel.GlobalFree.assert_called_once()
+        else:
+            assert content == "原文"
+            user.SetClipboardData.assert_called_once()
+            kernel.GlobalFree.assert_not_called()
+        assert read.call_count == ctrl._show.call_count == int(case == "multi")
+        assert ask.call_count == int(delayed_input and case != "blockedQuit")
+
+
 def check_quit_during_copy(app):
     from selection import clipboard
 
@@ -441,7 +551,7 @@ def check_quit_during_copy(app):
         user.SendInput.return_value = 4
         job = ctrl.copy_job = ctrl.executor.submit(
             clipboard.copy_selection, target, int(ctrl.copy_window.winId()), ctrl.cancel_copy.is_set,
-            lambda target: True, ctrl.copy_input.is_set)
+            lambda target: True, lambda locked_at=None: ctrl.copy_input.is_set())
         assert locked.wait(2)
         QTimer.singleShot(0, app.quit)
         app.exec()
@@ -1088,6 +1198,9 @@ def main():
         check_gestures()
         check_copy_guard()
         check_copy_focus()
+        for case in ("sameTick", "nextTick", "onlyUser", "multi", "clickQuit", "slowQuit", "newQuit",
+                     "multiClickQuit", "multiSlowQuit", "queuedQuit", "blockedUI", "blockedQuit", "blockedClean"):
+            check_copy_queue(app, case)
         check_quit_during_copy(app)
         check_clipboard(app)
         check_badge(app)

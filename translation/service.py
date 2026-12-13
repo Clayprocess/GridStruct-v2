@@ -101,6 +101,8 @@ class TranslationService:
                     self._active.release.set()
                     if self._active.owner is current_thread():
                         raise TranslationCancelled("已取消翻译。")
+                # 预热可能已经退出，等待中的前台还没重新取得锁、归还名额。
+                if self._active or self._foreground:
                     self._state.notify_all()
                     self._state.wait_for(lambda: self._active is None and self._foreground is None)
                 self._drop()
