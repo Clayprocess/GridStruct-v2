@@ -395,7 +395,7 @@ class MosaicMarkItem(QGraphicsItem):
         self._rect = QRectF()
         # 画笔轨迹（图元坐标）；None 表示矩形马赛克。
         self._path = None
-        self._stroke = QPainterPath()
+        self._stroke = None
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable)
 
     def set_source(self, pixmap, rect):
@@ -405,35 +405,28 @@ class MosaicMarkItem(QGraphicsItem):
         self._rect = rect
         self.set_style(self.style)
 
-    def start_brush(self, source, rect, path: QPainterPath):
-        """画笔只初始化轨迹，像素留给绘制时按块处理，避免按下时处理整图。"""
-        self.prepareGeometryChange()
+    def start_brush(self, source, rect, pos):
         self._source = source
         self._rect = rect
-        self._path = QPainterPath(path)
-        self._update_stroke()
+        self._path = QPainterPath(pos)
+        # 起点补一小段，单击也能点出一个圆形马赛克。
+        self._path.lineTo(pos + QPointF(0.01, 0))
 
-    def set_path(self, path: QPainterPath):
-        """画笔模式：source 是整张截图，rect 是它在场景里的范围。"""
+    def extend_brush(self, pos):
         self.prepareGeometryChange()
-        self._path = QPainterPath(path)
-        self._update_stroke()
-
-    def _update_stroke(self):
-        stroker = QPainterPathStroker()
-        stroker.setWidth(self.style.mosaic_size)
-        stroker.setCapStyle(Qt.RoundCap)
-        stroker.setJoinStyle(Qt.RoundJoin)
-        self._stroke = stroker.createStroke(self._path).simplified()
+        self._path.lineTo(pos)
+        self._stroke = None
+        self.update()
 
     def set_style(self, style):
         changed = (style.mosaic_mode, style.mosaic_strength) != (self.style.mosaic_mode, self.style.mosaic_strength)
-        self.style = copy(style)
         if self._path is not None:
             self.prepareGeometryChange()
-            self._update_stroke()
+            self.style = copy(style)
+            self._stroke = None
             self.update()
             return
+        self.style = copy(style)
         # 保留未处理的采样，二次调节强度时不会反复损失图像信息。
         if self._source.isNull() or not (changed or self._pixmap.isNull()):
             return
@@ -445,11 +438,22 @@ class MosaicMarkItem(QGraphicsItem):
         self._rect = rect
 
     def boundingRect(self):
-        return self._rect if self._path is None else self._stroke.boundingRect()
+        if self._path is None:
+            return self._rect
+        r = self.style.mosaic_size / 2
+        return self._path.boundingRect().adjusted(-r, -r, r, r)
 
     def shape(self):
         if self._path is None:
             return super().shape()
+        # 鼠标移动只追加点，绘制和命中共用一次描边。非零环绕填充保留来回重叠的涂抹区域。
+        if self._stroke is None:
+            stroker = QPainterPathStroker()
+            stroker.setWidth(self.style.mosaic_size)
+            stroker.setCapStyle(Qt.RoundCap)
+            stroker.setJoinStyle(Qt.RoundJoin)
+            self._stroke = stroker.createStroke(self._path)
+            self._stroke.setFillRule(Qt.WindingFill)
         return self._stroke
 
     def paint(self, p: QPainter, _opt, _w):
@@ -466,12 +470,12 @@ class MosaicMarkItem(QGraphicsItem):
 
     def _paint_brush(self, p):
         dpr = self._source.devicePixelRatio()
-        area = self._stroke.boundingRect().intersected(self._rect)
+        area = self.boundingRect().intersected(self._rect)
         if area.isEmpty():
             return
-        p.setClipPath(self._stroke)
+        p.setClipPath(self.shape())
         first_col, first_row = int(area.left() * dpr) // _TILE, int(area.top() * dpr) // _TILE
-        last_col, last_row = int(area.right() * dpr) // _TILE, int(area.bottom() * dpr) // _TILE
+        last_col, last_row = (math.ceil(area.right() * dpr) - 1) // _TILE, (math.ceil(area.bottom() * dpr) - 1) // _TILE
         for row in range(first_row, last_row + 1):
             for col in range(first_col, last_col + 1):
                 tile = _mosaic_tile(self._source, self.style.mosaic_mode, self.style.mosaic_strength, col, row)

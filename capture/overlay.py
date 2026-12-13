@@ -520,8 +520,7 @@ class ScreenShotWindow(QObject):
     def _edit_size(self):
         tip = self.size_tip()[0]
         self._size_editor = SizeEditor(self._shot.pixel_size(self._sel, self.selection_pixels), self._resize_to)
-        self._size_editor.move(tip.topLeft())
-        self._size_editor.show()
+        self._size_editor.show_at(tip.topLeft())
 
     def _resize_to(self, pixels):
         frame = next(w.frame for w in self._windows if w.frame.geometry.contains(self._sel.topLeft()))

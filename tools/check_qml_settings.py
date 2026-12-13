@@ -5,14 +5,15 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSettings, QSize, Qt
+from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -21,13 +22,232 @@ import translation as tr
 from settings import SettingsDialog
 from tools.check_translation_package import OfflineInstall
 from tools.check_translation_ui import wait
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 
 
 def click(dialog, item):
     center = item.mapToScene(item.boundingRect().center()).toPoint()
     QTest.mouseClick(dialog._view, Qt.LeftButton, Qt.NoModifier, center)
     QTest.qWait(30)
+
+
+def bounds(dialog, item):
+    return item.mapRectToItem(dialog._root, item.boundingRect())
+
+
+def check_short_navigation():
+    for width, height in ((533, 400), (480, 360), (400, 400)):
+        screen = SimpleNamespace(availableGeometry=lambda: QRect(-width, 0, width, height))
+        with patch.object(QApplication, "screenAt", return_value=screen):
+            dialog = SettingsDialog()
+        dialog._root.setProperty("expanded", True)
+        dialog.show()
+        QTest.qWait(50)
+        assert dialog.size() == QSize(width - 48, height - 48)
+        view = dialog._view
+        sidebar = dialog._item("sidebar")
+        area = bounds(dialog, sidebar)
+        actions = [bounds(dialog, dialog._item(name)) for name in ("save", "cancel")]
+        assert sidebar.clip() and all(area.bottom() < button.top() for button in actions)
+        assert not actions[0].intersects(actions[1]) and all(dialog._root.boundingRect().contains(b) for b in actions)
+        assert sidebar.property("contentY") == 0
+        nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
+        assert len(nav) == 7
+        for index in (*range(7), *range(5, -1, -1)):
+            if index != dialog._root.property("page"):
+                QTest.keyClick(view, Qt.Key_Down if index > dialog._root.property("page") else Qt.Key_Up)
+            QTest.qWait(20)
+            item = nav[index]
+            rect = bounds(dialog, item)
+            assert item.hasActiveFocus() and area.contains(rect), (index, rect, area)
+            for child in nav:
+                visible = bounds(dialog, child).intersected(area)
+                assert not any(visible.intersects(button) for button in actions)
+            # 在保存按钮所在的横坐标点击实际导航项，保存或关闭都属于回归。
+            neighbor = next(c for c in nav if c is not item and area.contains(bounds(dialog, c)))
+            click(dialog, neighbor)
+            assert dialog._root.property("page") != index
+            point = QPoint(round(actions[0].center().x()), round(rect.center().y()))
+            QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, point)
+            assert dialog.isVisible() and not dialog.result() and dialog._root.property("page") == index
+        dialog.reject()
+        dialog.deleteLater()
+
+
+def check_narrow_pages(app, output):
+    screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 400, 400))
+    with patch.object(QApplication, "screenAt", return_value=screen):
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    root = dialog._root
+    for flag in ("expanded", "windows", "feedback"):
+        root.setProperty(flag, True)
+    root.setProperty("packageInfo", dict(root.property("packageInfo"), canUninstall=True,
+                                         canDownload=True, clearable=True))
+    longest = "Meta+Ctrl+Alt+Shift+Print"
+    dialog._hotkeys["document"].setKeySequence(longest)
+    dialog._hotkeys["document"].setProperty("unavailable", longest)
+    dialog._hotkeys["selection"].setKeySequence("Ctrl+Shift+D")
+    dialog.show()
+    assert dialog.size() == QSize(352, 352)
+    scroll = dialog._item("scroll")
+    pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
+             "ocrCopy ocrPin", "screenshot document selection reset",
+             "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
+             "help teams copy update")
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for index, names in enumerate(pages):
+            root.navigate(index)
+            QTest.qWait(40)
+            controls = [dialog._item(name) for name in names.split()]
+            if index == 4:
+                clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
+                         and c.property("glyph") == "trash"]
+                assert len(clear) == 2
+                controls.extend(clear)
+            for control in controls:
+                control.forceActiveFocus(Qt.TabFocusReason)
+                QTest.qWait(20)
+                # TextField 的 boundingRect 可能只含插入光标，验收整个输入热区。
+                rect = control.mapRectToItem(scroll, QRectF(0, 0, control.width(), control.height()))
+                assert control.isVisible() and control.hasActiveFocus(), control.objectName()
+                assert rect.width() > 0 and 0 <= rect.left() < rect.right() <= scroll.width(), (index, rect)
+                assert T.GEMINI_METRICS["header"] <= rect.top() < rect.bottom() <= scroll.property("availableHeight"), rect
+                if control.objectName() in ("directory", "release"):
+                    assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-narrow-{control.objectName()}.png"))
+            if index == 2:
+                directory, browse, _ = controls
+                assert directory.width() >= T.GEMINI_METRICS["comboMin"]
+                assert browse.y() >= directory.y() + directory.height()
+                with patch("settings.dialog.QFileDialog.getExistingDirectory", return_value="D:/audit") as select:
+                    click(dialog, browse)
+                    select.assert_called_once()
+                    assert directory.property("text") == "D:/audit"
+    dialog.reject()
+    dialog.deleteLater()
+
+
+def check_fade_input(dialog):
+    scroll = dialog._item("scroll")
+    toggle = dialog._selection_clipboard
+    assert toggle.isEnabled()
+    initial = toggle.isChecked()
+    for target in (54, 18):
+        offset = bounds(dialog, toggle).center().y() - target
+        scroll.setProperty("contentY", scroll.property("contentY") + offset)
+        QTest.qWait(30)
+        rect = bounds(dialog, toggle)
+        assert rect.center().y() == target
+        if target == 18:
+            assert rect.bottom() <= T.GEMINI_METRICS["caption"]
+        click(dialog, toggle)
+        assert toggle.isChecked() != initial, (target, rect)
+    start = scroll.property("contentY")
+    pos = QPoint(420, 51)
+    wheel = QWheelEvent(pos, dialog._view.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    # Qt Quick 会丢弃与上次点击同为零时间戳的合成滚轮事件。
+    wheel.setTimestamp(int(monotonic() * 1000))
+    QCoreApplication.sendEvent(dialog._view, wheel)
+    QTest.qWait(250)
+    assert wheel.isAccepted() and scroll.property("contentY") < start
+
+
+def check_surfaces(app):
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
+    output.mkdir(parents=True, exist_ok=True)
+    check_narrow_pages(app, output)
+    with patch.object(QApplication, "platformName", return_value="windows"), \
+            patch("settings.dialog.sys", SimpleNamespace(platform="win32",
+                  getwindowsversion=lambda: SimpleNamespace(build=22000))), \
+            patch("settings.dialog._read_autostart", return_value=None):
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    if hasattr(Qt, "ExpandedClientAreaHint"):
+        flags = dialog.windowFlags()
+        required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
+                    | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        assert flags & required == required and not flags & Qt.WindowTitleHint
+    area = QApplication.primaryScreen().availableGeometry()
+    assert area.contains(dialog.geometry()) and dialog.geometry().center() == area.center()
+    assert dialog.width() == min(920, area.width() - 48) and dialog.height() == min(660, area.height() - 48)
+    dialog.show()
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        dialog.resize(920, 660)
+        dialog._root.navigate(0)
+        QTest.qWait(40)
+        click(dialog, dialog._theme)
+        assert dialog._theme.property("down")
+        picture = dialog._view.grabFramebuffer()
+        assert picture.save(str(output / f"{mode}-dropdown.png"))
+        corner = dialog._theme.mapToScene(dialog._theme.boundingRect().bottomLeft())
+        scale = picture.width() / dialog.width()
+        assert picture.pixelColor(round((corner.x() + 8) * scale), round((corner.y() + 24) * scale)) == QColor(
+            T.GEMINI[mode]["popup"])
+        point = corner.toPoint() + QPoint(44, 56)
+        # 920 宽的测试窗口可能超出离屏设备范围，直接投递控件坐标，避免系统钳制鼠标。
+        move = QMouseEvent(QEvent.MouseMove, point, dialog._view.mapToGlobal(point),
+                           Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        QCoreApplication.sendEvent(dialog._view, move)
+        QTest.qWait(40)
+        assert dialog._theme.property("highlightedIndex") == 1
+        hover = dialog._view.grabFramebuffer()
+        assert hover.save(str(output / f"{mode}-hover.png"))
+        expected = T.GEMINI[mode]["selected" if mode == "dark" else "hover"]
+        assert hover.pixelColor(round((corner.x() + 8) * scale), round(point.y() * scale)) == QColor(expected)
+        QTest.keyClick(dialog._view, Qt.Key_Up)
+        assert dialog._theme.property("highlightedIndex") == 0
+        QTest.keyClick(dialog._view, Qt.Key_Down)
+        assert dialog._theme.property("highlightedIndex") == 1
+        QTest.keyClick(dialog._view, Qt.Key_Escape)
+        assert not dialog._theme.property("down") and dialog.isVisible()
+        dialog.resize(920, 440)
+        dialog._root.navigate(5)
+        QTest.qWait(40)
+        scroll = dialog._item("scroll")
+        scroll.setProperty("contentY", 60)
+        QTest.qWait(40)
+        image = dialog._view.grabFramebuffer()
+        assert image.save(str(output / f"{mode}-fade.png"))
+        scale = image.width() / dialog.width()
+        # 页名在不同平台的字形高度不一致，改取开关右边的卡片内边距。
+        title = bounds(dialog, dialog._item("pageTitle"))
+        section = dialog._selection_auto.parentItem()
+        while section.objectName() != "selectionSection":
+            section = section.parentItem()
+        card = bounds(dialog, section)
+        right = max(title.right(), bounds(dialog, dialog._selection_auto).right(),
+                    bounds(dialog, dialog._selection_clipboard).right())
+        x = (right + card.right()) / 2
+        assert card.left() < right < x < card.right()
+        assert card.top() + T.GEMINI_METRICS["cardRadius"] < 32 < 68 < card.bottom()
+        colors = [image.pixelColor(round(x * scale), round(y * scale)) for y in (32, 48, 68)]
+        assert colors[0] == QColor(T.GEMINI[mode]["canvas"]), colors
+        assert colors[2] == QColor(T.GEMINI[mode]["card"]), colors
+        assert min(colors[0].red(), colors[2].red()) < colors[1].red() < max(colors[0].red(), colors[2].red()), colors
+        check_fade_input(dialog)
+        for button in (dialog._theme, dialog._uninstall, dialog._discard, dialog._release, dialog._item("save")):
+            assert button.height() == 32
+        assert dialog._uninstall.property("glyph") == dialog._discard.property("glyph") == "trash"
+    dialog.setMinimumWidth(485)
+    dialog.resize(485, 440)
+    QTest.qWait(50)
+    for button in (dialog._download, dialog._import_zip, dialog._release, dialog._uninstall):
+        assert button.mapToScene(button.boundingRect().topRight()).x() < dialog.width()
+    assert dialog._uninstall.y() >= dialog._release.y() + dialog._release.height()
+    assert dialog._warmup.y() == 0
+    dialog.resize(920, 660)
+    QTest.qWait(40)
+    assert dialog._uninstall.y() == dialog._release.y()
+    assert dialog._uninstall.x() >= dialog._release.x() + dialog._release.width()
+    with patch("settings.dialog.check_updates") as update:
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog._root.navigate(6)
+        dialog._item("update").click()
+        dialog.reject()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+        update.assert_not_called()
 
 
 def check_package_results(app):
@@ -88,7 +308,9 @@ def check_long_package_error():
         QTest.qWait(40)
 
     query("卸载")
-    assert dialog._root.property("topInset") == 36 and scroll.height() == 340
+    assert dialog._root.property("topInset") == 36 and scroll.height() == 440
+    assert dialog._item("fade").height() == 64
+    assert dialog._item("dragArea").width() == 480
     area = scroll.mapRectToItem(dialog._root, scroll.boundingRect())
     assert area.bottom() == dialog._root.height()
     for name in ("cancel", "save"):
@@ -262,11 +484,16 @@ def check_selection_settings(app, config):
 
 def main():
     app = QApplication([])
+    if sys.platform == "win32" and app.platformName() == "offscreen":
+        for filename in ("arial.ttf", "msyh.ttc"):
+            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / filename))
     apply_theme(app, "light")
     with TemporaryDirectory() as folder, patch("settings.dialog._write_autostart") as write, \
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_short_navigation()
+        check_surfaces(app)
         check_keypad(config, write)
         check_recording_escape(app, config)
         check_package_results(app)

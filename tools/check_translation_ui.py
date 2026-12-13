@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 import traceback
+import warnings
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -536,7 +537,6 @@ def interrupt_confirmation(settings, title, interrupt):
 
     def interrupt_modal():
         message = app.activeModalWidget()
-        timeout.timeout.connect(message.reject)
         events.append((isinstance(message, MessageDialog), message.windowTitle()))
         message.rejected.connect(lambda: events.append("取消确认"))
         interrupt()
@@ -544,12 +544,79 @@ def interrupt_confirmation(settings, title, interrupt):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
     timeout.start()
-    QTimer.singleShot(0, interrupt_modal)
+    # 若 click() 内就进入模态循环，超时会关闭弹窗并令本例失败。
+    timeout.timeout.connect(lambda: app.activeModalWidget().reject())
     button.click()
+    assert app.activeModalWidget() is settings and timeout.isActive()
+    button.click()
+    QTimer.singleShot(0, interrupt_modal)
+    flush(app)
     assert timeout.isActive(), (title, events)
     timeout.stop()
     expected = "卸载离线翻译扩展包" if title == "卸载扩展包" else title
     assert events == [(True, expected), "取消确认", "取消设置"], events
+
+
+def check_tray_interrupts():
+    # 托盘独立设置使用 exec，没有翻译预览替它关闭子弹窗。
+    for action in ("关闭", "拒绝", "最小化", "切页"):
+        for queued in (True, False):
+            settings = SettingsDialog(apply_hotkeys=lambda _: None)
+            settings._root.navigate(5)
+            settings._item("search").setProperty("text", "卸载")
+            settings._root.setProperty("packageInfo", dict(settings._root.property("packageInfo"), canUninstall=True))
+            interrupt = {"关闭": settings.close, "拒绝": settings.reject, "最小化": settings.showMinimized,
+                         "切页": lambda: settings._root.navigate(0)}[action]
+            events = []
+
+            def stop():
+                message = app.activeModalWidget()
+                if not queued:
+                    events.append(isinstance(message, MessageDialog))
+                    message.rejected.connect(lambda: events.append("拒绝"))
+                interrupt()
+                if not queued:
+                    events.append(not message.isVisible() and app.activeModalWidget() is not message)
+                # 排程中立刻恢复以检查旧请求失效，确认中则保持最小化直到关闭，覆盖两次隐藏。
+                if queued and action == "最小化":
+                    settings.showNormal()
+                if action == "切页":
+                    settings._root.navigate(5)
+                timer.start(50)
+
+            def start():
+                button = settings._uninstall
+                center = button.mapToScene(button.boundingRect().center()).toPoint()
+                QTest.mouseClick(settings._view, Qt.LeftButton, Qt.NoModifier, center)
+                events.append(app.activeModalWidget() is settings)
+                if queued:
+                    stop()
+                else:
+                    QTimer.singleShot(0, stop)
+
+            def finish():
+                # 旧实现会留下可继续接受的确认框。任务入口已替换，不会真的卸载。
+                for message in settings.findChildren(MessageDialog):
+                    if message.isVisible():
+                        events.append("残留")
+                        message.accept()
+                if settings.isVisible():
+                    settings.reject()
+
+            with patch.object(settings, "_package_action") as task:
+                QTimer.singleShot(40, settings, start)
+                timer = QTimer(singleShot=True)
+                timer.timeout.connect(finish)
+                timer.start(5000)
+                settings.exec()
+                timer.stop()
+                flush(app)
+                task.assert_not_called()
+            assert events == ([True] if queued else [True, True, "拒绝", True]), (action, queued, events)
+            assert app.activeModalWidget() is None
+            settings.deleteLater()
+            flush(app)
+    print("PASS 托盘设置排程前后中断、最小化还原、切页返回均不残留卸载确认")
 
 
 def check_settings_interrupts(fixture=None, title=None):
@@ -580,7 +647,9 @@ def check_settings_interrupts(fixture=None, title=None):
         settings._theme.setCurrentIndex(settings._theme.findData("dark"))
         assert app.property("theme_mode") == "dark"
         if title:
-            interrupt_confirmation(settings, title, interrupt)
+            with patch.object(SettingsDialog, "_package_action") as task:
+                interrupt_confirmation(settings, title, interrupt)
+                task.assert_not_called()
         else:
             interrupt()
         flush(app)
@@ -609,6 +678,7 @@ def check_failed_reimport(path):
         settings.show()
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
             settings._import_zip.click()
+            flush(app)
             wait(app, settings._import_zip.isEnabled, "坏 ZIP 未返回")
         error = settings._package_result.property("text")
         settings.reject()
@@ -725,6 +795,7 @@ def check_package(base):
             original = source.read_bytes()
             with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
                 settings._import_zip.click()
+                flush(app)
                 wait(app, settings._import_zip.isEnabled, f"{source.name} 导入未结束")
             assert source.read_bytes() == original
             assert tr.is_installed() == (source == fixture.source), settings._package_result.property("text")
@@ -748,6 +819,7 @@ def check_package(base):
 
             QTimer.singleShot(80, confirm)
             settings._uninstall.click()
+            flush(app)
             assert confirmation == [(True, "取消", "destructive")]
             wait(app, settings._release.isEnabled, "卸载未结束")
 
@@ -1149,8 +1221,11 @@ def main():
         shutdown = stack.enter_context(patch.object(tr.TranslationClient, "shutdown",
                                                    autospec=True, side_effect=tr.TranslationClient.shutdown))
         try:
-            run_case(check_package, base)
-            run_case(check_settings_interrupts)
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", category=RuntimeWarning, message=".*Failed to disconnect.*")
+                run_case(check_tray_interrupts)
+                run_case(check_package, base)
+                run_case(check_settings_interrupts)
             run_case(check_install_reopen)
             if os.name == "nt":
                 run_case(check_windows_release, base)

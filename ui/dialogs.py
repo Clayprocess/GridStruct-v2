@@ -4,7 +4,8 @@
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QCursor, QGuiApplication
 from styles import tokens as T
 from .motion import animation
 
@@ -15,7 +16,7 @@ class BaseDialog(QDialog):
         self.setWindowTitle("GridStruct-V2")
         # 截图遮罩和贴图始终置顶，提示必须在它们上方才能完成当前操作。
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self._fade = animation(self, b"windowOpacity", T.MOTION_FAST)
+        self._fade = animation(self, b"windowOpacity", T.MOTION_BASE)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -38,15 +39,24 @@ class MessageDialog(BaseDialog):
         super().__init__(parent)
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
-        self.setMinimumWidth(360)
+        center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
+        area = (QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()).availableGeometry()
+        available = area.width() - 2 * T.SPACE_4
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_4, T.SPACE_4, T.SPACE_4, T.SPACE_4)
-        layout.setSpacing(T.SPACE_3)
-        width = 480
-        self.ensurePolished()
-        metrics = self.fontMetrics()
-        bounds = metrics.boundingRect(QRect(0, 0, width, 0), Qt.TextWordWrap, text)
-        if bounds.height() > metrics.lineSpacing() * 6 or bounds.width() > width:
+        margin = T.GEMINI_METRICS["margin"]
+        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setSpacing(T.SPACE_4)
+        width = min(480, available - 2 * margin)
+        message = QLabel(text, self)
+        message.setTextFormat(Qt.PlainText)
+        message.setWordWrap(True)
+        message.ensurePolished()
+        metrics = message.fontMetrics()
+        # Qt 自动定宽会限制到屏宽的 2/3。用实际分配给标签的宽度量行高，避免首尾行被裁。
+        label_width = min(width, max(360 - 2 * margin, message.sizeHint().width()))
+        height = message.heightForWidth(label_width)
+        if height > min(metrics.lineSpacing() * 6, area.height() // 2) or message.minimumSizeHint().width() > width:
+            message.setParent(None)
             # 多文件错误与无空格的长路径允许逐字折行、滚动和复制，操作始终留在底部。
             details = QPlainTextEdit(self)
             details.setAccessibleName(title)
@@ -59,29 +69,31 @@ class MessageDialog(BaseDialog):
             measure = details.document().clone()
             measure.setTextWidth(width - margins.left() - margins.right() - details.verticalScrollBar().sizeHint().width())
             limit = metrics.lineSpacing() * 10 + 2 * measure.documentMargin()
+            limit = min(limit, area.height() // 2)
             height = int(min(measure.size().height(), limit))
             details.setFixedSize(width, height + margins.top() + margins.bottom() + T.SPACE_1)
             layout.addWidget(details)
         else:
-            message = QLabel(text)
-            message.setTextFormat(Qt.PlainText)
-            message.setWordWrap(True)
-            message.setMaximumWidth(width)
+            message.setFixedSize(label_width, height)
             layout.addWidget(message)
+        self.setMinimumWidth(layout.minimumSize().width())
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)
         actions = QHBoxLayout()
+        actions.setSpacing(T.SPACE_2)
         actions.addStretch()
         if destructive and not cancel_text:
             cancel_text = "取消"
         if cancel_text:
             cancel = QPushButton(cancel_text)
             cancel.setProperty("class", "outline")
+            cancel.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
             cancel.clicked.connect(self.reject)
             actions.addWidget(cancel)
         confirm = QPushButton(confirm_text)
         confirm.setProperty("class", "destructive" if destructive else "primary")
+        confirm.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         confirm.clicked.connect(self.accept)
         actions.addWidget(confirm)
         layout.addLayout(actions)
@@ -91,10 +103,13 @@ class MessageDialog(BaseDialog):
         default.setFocus()
 
 
-def show_message(parent, title, text):
+def show_message(parent, title, text, *, blocking=True):
     dialog = MessageDialog(parent, title, text)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
-    return dialog.exec()
+    if blocking:
+        return dialog.exec()
+    # QML 发起的保存失败要立即反馈，但不能在点击栈中启动嵌套事件循环。
+    dialog.open()
 
 
 def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消", destructive=False):

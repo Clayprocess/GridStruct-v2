@@ -1,7 +1,7 @@
 """点击选区尺寸提示弹出的宽高输入框。"""
 
 from PySide6.QtCore import QSize, Qt, Slot
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QWidget
 from styles import tokens as T
 from ui import subscribe_theme, tinted_icon
 
@@ -22,8 +22,8 @@ class SizeEditor(QWidget):
         panel.setObjectName("SizeEditor")
         outer.addWidget(panel)
         layout = QHBoxLayout(panel)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(T.SPACE_3, T.SPACE_2, T.SPACE_3, T.SPACE_2)
+        layout.setSpacing(T.SPACE_2)
         self._w = self._spin(size.width(), "宽")
         self._h = self._spin(size.height(), "高")
         layout.addWidget(self._w)
@@ -31,6 +31,7 @@ class SizeEditor(QWidget):
         layout.addWidget(self._h)
         self._lock = QToolButton()
         self._lock.setProperty("class", "ghost")
+        self._lock.setFixedSize(T.WORKBENCH_PILL_HEIGHT, T.WORKBENCH_PILL_HEIGHT)
         self._lock.setCheckable(True)
         self._lock.setToolTip("锁定宽高比")
         self._lock.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
@@ -41,15 +42,23 @@ class SizeEditor(QWidget):
         self._w.selectAll()
         self._w.setFocus()
 
+    def show_at(self, point):
+        area = (QApplication.screenAt(point) or QApplication.primaryScreen()).availableGeometry()
+        self.adjustSize()
+        self.move(max(area.left(), min(point.x(), area.right() + 1 - self.width())),
+                  max(area.top(), min(point.y(), area.bottom() + 1 - self.height())))
+        self.show()
+
     @Slot(str)
     def _refresh_icon(self, mode):
-        self._lock.setIcon(tinted_icon("lock", T.THEMES[mode]["foreground"], T.ICON_SIZE))
+        self._lock.setIcon(tinted_icon("lock", T.GEMINI[mode]["text"], T.ICON_SIZE))
 
     def _spin(self, value, name):
         spin = QSpinBox()
         spin.setRange(1, 99999)
         spin.setValue(value)
-        spin.setFixedWidth(72)
+        spin.setFixedSize(76, T.WORKBENCH_PILL_HEIGHT)
+        spin.setAlignment(Qt.AlignCenter)
         spin.setAccessibleName(name)
         return spin
 

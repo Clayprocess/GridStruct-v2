@@ -26,22 +26,27 @@ ComboBox {
     }
     contentItem: GeminiText {
         id: label
+        font.pixelSize: g.buttonSize
         text: control.displayText
         horizontalAlignment: Text.AlignHCenter
     }
     delegate: ItemDelegate {
         required property int index
         width: ListView.view.width
-        height: g.navHeight
+        height: g.control
+        padding: 0
+        leftPadding: g.medium
+        hoverEnabled: true
         highlighted: control.highlightedIndex === index
         contentItem: GeminiText {
             text: control.textAt(index)
-            horizontalAlignment: Text.AlignHCenter
-            font.weight: control.currentIndex === index ? Font.DemiBold : Font.Normal
+            font.pixelSize: g.buttonSize
+            horizontalAlignment: Text.AlignLeft
         }
         background: Rectangle {
             radius: g.navRadius
-            color: parent.highlighted ? g.selected : g.card
+            color: parent.highlighted ? (g.mode === "dark" ? g.selected : g.hover) : g.clear
+            Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
         }
     }
     popup: Popup {
@@ -49,7 +54,23 @@ ComboBox {
         width: control.width
         padding: g.tiny
         margins: g.small
-        background: Rectangle { color: g.card; radius: g.cardRadius; border.color: g.line }
+        background: Item {
+            // 软件渲染也能用的分层投影，无需额外的 Qt 特效模块。
+            Repeater {
+                model: g.small
+                Rectangle {
+                    required property int index
+                    anchors.fill: parent
+                    anchors.margins: -index
+                    anchors.topMargin: -index + g.tiny
+                    anchors.bottomMargin: -index - g.tiny
+                    radius: g.cardRadius + index
+                    color: g.shadow
+                    opacity: (g.small - index) / (g.small * 4)
+                }
+            }
+            Rectangle { anchors.fill: parent; color: g.popup; radius: g.cardRadius }
+        }
         contentItem: ListView {
             implicitHeight: contentHeight
             model: control.delegateModel

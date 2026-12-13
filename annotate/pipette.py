@@ -19,8 +19,8 @@ def format_color(color, color_format):
     return values[color_format]
 
 
-_PAD = 6
-_SWATCH = 12
+_PAD = T.SPACE_2
+_SWATCH = T.SPACE_3
 # 同 PixPin 默认放大镜：横向 15 × 纵向 7 个像素，每个像素放大 11 倍，预览铺满卡片顶部。
 _COLUMNS, _ROWS, _ZOOM = 15, 7, 11
 # 卡片在鼠标右下方的偏移（PixPin 实测 100%/150% 均为 +10, +20 逻辑像素）。
@@ -40,7 +40,6 @@ class PipettePopup(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self._pm = pixmap
-        self._image = pixmap.toImage()
         self._hints = [part for part in hint.split(" · ") if part]
         self._origin = QPoint(origin)
         self._crop = None
@@ -64,26 +63,28 @@ class PipettePopup(QWidget):
         """scene_pos 为逻辑坐标。返回 QColor。"""
         from capture import ScreenManager
         pixel = ScreenManager.image_point_to_physical(scene_pos, self._pm)
-        img = self._image
+        img = self._pm
         px = max(0, min(img.width() - 1, pixel.x()))
         py = max(0, min(img.height() - 1, pixel.y()))
-        self._color = QColor(img.pixel(px, py))
         self._pixel = self._origin + QPoint(px, py)
         x0 = max(0, min(img.width() - _COLUMNS, px - _COLUMNS // 2))
         y0 = max(0, min(img.height() - _ROWS, py - _ROWS // 2))
-        self._crop = img.copy(x0, y0, _COLUMNS, _ROWS)
+        self._crop = img.copy(x0, y0, _COLUMNS, _ROWS).toImage()
         self._center = QPoint(px - x0, py - y0)
+        self._color = QColor(self._crop.pixel(self._center))
         self.update()
 
         # 默认在鼠标右下，靠屏幕边缘时翻到另一侧，不盖住鼠标。
-        geo = QGuiApplication.screenAt(cursor_global).availableGeometry()
+        screen = QGuiApplication.screenAt(cursor_global) or QGuiApplication.screenAt(self.geometry().center())
+        geo = (screen or QGuiApplication.primaryScreen()).availableGeometry()
         x = cursor_global.x() + _OFFSET.x()
         if x + self.width() > geo.right():
             x = cursor_global.x() - _OFFSET.x() - self.width()
         y = cursor_global.y() + _OFFSET.y()
         if y + self.height() > geo.bottom():
             y = cursor_global.y() - _OFFSET.y() - self.height()
-        self.move(x, y)
+        self.move(max(geo.left(), min(x, geo.right() + 1 - self.width())),
+                  max(geo.top(), min(y, geo.bottom() + 1 - self.height())))
         if not self.isVisible():
             self.show()
         return QColor(self._color)
@@ -91,14 +92,16 @@ class PipettePopup(QWidget):
     def paintEvent(self, event):
         if self._crop is None:
             return
+        g = T.GEMINI[QGuiApplication.instance().property("theme_mode") or "light"]
         card = QRectF(self.rect())
         target = QRect(QPoint((self.width() - self._preview.width()) // 2, 0), self._preview)
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             outline = QPainterPath()
-            outline.addRoundedRect(card, T.RADIUS_LG, T.RADIUS_LG)
+            radius = T.GEMINI_METRICS["cardRadius"]
+            outline.addRoundedRect(card, radius, radius)
             p.setClipPath(outline)
-            p.fillRect(card, QColor(*T.CAPTURE_TIP))
+            p.fillRect(card, QColor(g["popup"]))
             # 关掉平滑缩放，放大后每个像素是清晰的方块（高 DPI 下也按设备像素取最近邻）。
             p.setRenderHint(QPainter.Antialiasing, False)
             p.setRenderHint(QPainter.SmoothPixmapTransform, False)
@@ -121,7 +124,7 @@ class PipettePopup(QWidget):
             p.setRenderHint(QPainter.Antialiasing)
             p.setFont(self._font)
             row = QRect(0, target.bottom() + 1 + _PAD // 2, self.width(), self._line)
-            p.setPen(QColor(T.DARK["foreground"]))
+            p.setPen(QColor(g["text"]))
             p.drawText(row, Qt.AlignCenter, f"({self._pixel.x()} , {self._pixel.y()})")
             row.translate(0, self._line)
             text = format_color(self._color, self._format)
@@ -129,14 +132,17 @@ class PipettePopup(QWidget):
             left = (self.width() - _SWATCH - _PAD - text_width) // 2
             swatch = QRect(left, row.center().y() - _SWATCH // 2 + 1, _SWATCH, _SWATCH)
             p.setBrush(self._color)
-            p.setPen(QPen(QColor(*T.CAPTURE_GUIDE), 1))
-            p.drawRoundedRect(swatch, 2, 2)
-            p.setPen(QColor(T.DARK["foreground"]))
+            p.setPen(QPen(QColor(g["edge"]), 1))
+            p.drawRoundedRect(swatch, T.RADIUS_SM, T.RADIUS_SM)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QColor(g["text"]))
             p.drawText(row.adjusted(left + _SWATCH + _PAD, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
-            p.setPen(QColor(T.DARK["muted_foreground"]))
+            p.setPen(QColor(g["note"]))
             for hint in self._hints:
                 row.translate(0, self._line)
                 p.drawText(row, Qt.AlignCenter, hint)
+            p.setPen(QPen(QColor(g["edge"]), 1))
+            p.drawPath(outline)
 
     @property
     def color(self) -> QColor:

@@ -21,6 +21,10 @@ Rectangle {
     property int page: 0
     readonly property string query: search.text.trim().toLowerCase()
     readonly property int topInset: expanded ? g.caption : 0
+    // Flow 只能把按钮移到下一行，单个最长按钮仍要留足空间。
+    readonly property bool compact: width < g.navWidth + 2 * (g.margin + g.inset) + release.implicitWidth
+    readonly property int sidebarWidth: compact ? g.comboMin + 2 * g.medium : g.navWidth
+    readonly property int pageMargin: compact ? g.medium : g.margin
     signal save()
     signal cancel()
     signal moveWindow()
@@ -35,8 +39,8 @@ Rectangle {
         let y = item.mapToItem(cards, 0, 0).y
         if (y < scroll.contentY + g.small)
             scroll.contentY = Math.max(0, y - g.small)
-        else if (y + item.height + g.small > scroll.contentY + scroll.availableHeight)
-            scroll.contentY = y + item.height + g.small - scroll.availableHeight
+        else if (g.header + y + item.height + g.small > scroll.contentY + scroll.availableHeight)
+            scroll.contentY = g.header + y + item.height + g.small - scroll.availableHeight
     }
     onQueryChanged: scroll.contentY = 0
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) cancel() }
@@ -45,64 +49,87 @@ Rectangle {
     Shortcut { sequences: [StandardKey.Find]; onActivated: { search.forceActiveFocus(); search.selectAll() } }
 
     Rectangle {
-        width: g.navWidth
+        width: root.sidebarWidth
         height: parent.height
         color: g.sidebar
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }
-        Column {
+        Flickable {
+            id: sidebar
+            objectName: "sidebar"
             x: g.medium
-            y: root.topInset + g.margin
+            y: Math.min(g.header, Math.max(root.topInset, actions.y - navItems.height - g.large))
             width: parent.width - 2 * x
-            spacing: g.tiny
-            GeminiSearchInput {
-                id: search
-                objectName: "search"
-                x: g.tiny
-                width: parent.width - 2 * x
-                Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
-                Keys.onReturnPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
-                Keys.onEnterPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+            height: actions.y - g.small - y
+            clip: true
+            contentWidth: width
+            contentHeight: navItems.height
+            boundsBehavior: Flickable.StopAtBounds
+            onHeightChanged: if (navigation.count) reveal(search.activeFocus ? search : navigation.itemAt(root.page))
+            function reveal(item) {
+                const top = item === navigation.itemAt(0) && item.y + item.height <= height ? 0 : item.y
+                contentY = Math.max(0, Math.min(contentHeight - height, top, Math.max(contentY, item.y + item.height - height)))
             }
-            Item { width: 1; height: g.tiny }
-            Repeater {
-                id: navigation
-                model: root.pages
-                delegate: Button {
-                    id: nav
-                    required property int index
-                    required property var modelData
-                    objectName: "nav" + index
-                    readonly property bool current: root.page === index
-                    readonly property bool chosen: current && !root.query
-                    focus: current
-                    activeFocusOnTab: activeFocus || (current && !root.query)
-                    hoverEnabled: true
-                    width: parent.width
-                    height: g.navHeight
-                    padding: 0
-                    Accessible.name: modelData[0]
-                    Accessible.selected: chosen
-                    background: Rectangle {
-                        radius: g.navRadius
-                        color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.clear
-                        Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
-                    }
-                    contentItem: Row {
-                        leftPadding: g.medium
-                        spacing: g.medium
-                        GeminiIcon {
-                            objectName: "icon" + nav.index
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: nav.modelData[1]
+            ScrollBar.vertical: ScrollBar {
+                width: g.tiny
+                background: null
+                contentItem: Rectangle { color: g.off; radius: width / 2 }
+            }
+            Column {
+                id: navItems
+                width: parent.width
+                spacing: g.tiny
+                GeminiSearchInput {
+                    id: search
+                    objectName: "search"
+                    onActiveFocusChanged: if (activeFocus) sidebar.contentY = 0
+                    x: g.tiny
+                    width: parent.width - 2 * x
+                    Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onReturnPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onEnterPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                }
+                Item { width: 1; height: g.tiny }
+                Repeater {
+                    id: navigation
+                    model: root.pages
+                    delegate: Button {
+                        id: nav
+                        required property int index
+                        required property var modelData
+                        objectName: "nav" + index
+                        readonly property bool current: root.page === index
+                        readonly property bool chosen: current && !root.query
+                        focus: current
+                        onActiveFocusChanged: if (activeFocus) sidebar.reveal(nav)
+                        activeFocusOnTab: activeFocus || (current && !root.query)
+                        hoverEnabled: true
+                        width: parent.width
+                        height: g.navHeight
+                        padding: 0
+                        Accessible.name: modelData[0]
+                        Accessible.selected: chosen
+                        background: Rectangle {
+                            radius: g.navRadius
+                            color: nav.chosen ? g.selected : nav.hovered ? g.hover : g.clear
+                            Behavior on color { ColorAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
                         }
-                        GeminiText { text: nav.modelData[0]; height: parent.height }
+                        contentItem: Row {
+                            leftPadding: g.medium
+                            spacing: g.medium
+                            GeminiIcon {
+                                objectName: "icon" + nav.index
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: nav.modelData[1]
+                            }
+                            GeminiText { text: nav.modelData[0]; height: parent.height }
+                        }
+                        onClicked: root.navigate(index)
+                        Keys.onUpPressed: root.navigate(Math.max(0, index - 1))
+                        Keys.onDownPressed: root.navigate(Math.min(root.pages.length - 1, index + 1))
+                        Keys.onReturnPressed: root.save()
+                        Keys.onEnterPressed: root.save()
+                        GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
                     }
-                    onClicked: root.navigate(index)
-                    Keys.onUpPressed: root.navigate(Math.max(0, index - 1))
-                    Keys.onDownPressed: root.navigate(Math.min(root.pages.length - 1, index + 1))
-                    Keys.onReturnPressed: root.save()
-                    Keys.onEnterPressed: root.save()
-                    GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
                 }
             }
         }
@@ -114,12 +141,20 @@ Rectangle {
         selected: root.page === category
         keywords: root.pages[category][0]
     }
+    component Hotkey: ShortcutInput {
+        width: Math.min(implicitWidth, parent.width)
+        ToolTip.visible: hovered && width < implicitWidth
+        ToolTip.text: text
+        Component.onCompleted: {
+            // 多个修饰键加“未启用”可能超过整行，保留开头与状态，完整组合仍可悬停查看。
+            contentItem.wrapMode = Text.NoWrap
+            contentItem.elide = Text.ElideMiddle
+        }
+    }
     component Toggle: GeminiSwitch {
         id: toggle
         required property string label
         Accessible.name: label
-        // 多行说明向下展开，开关仍与首行标题对齐。
-        y: parent.y > g.rowPadding ? g.rowPadding - g.ring - parent.y : 0
         // 保留原来的点击热区，按桌面参考图绘制扁轨道和短胶囊滑块。
         indicator: Rectangle {
             anchors.verticalCenter: parent.verticalCenter
@@ -153,26 +188,17 @@ Rectangle {
         }
     }
     Item {
-        x: g.navWidth
+        x: root.sidebarWidth
         width: parent.width - x
         height: parent.height
-        GeminiText {
-            x: g.margin
-            y: root.topInset
-            height: g.header
-            text: root.query ? "搜索结果" : root.pages[root.page][0]
-            font.pixelSize: g.titleSize
-            font.weight: Font.DemiBold
-        }
         Flickable {
             id: scroll
             objectName: "scroll"
             width: parent.width
-            y: g.header + root.topInset
-            height: parent.height - y
+            height: parent.height
             contentWidth: width
             readonly property real availableHeight: height - feedback.height
-            contentHeight: cards.height + g.small + feedback.height
+            contentHeight: g.header + cards.height + g.small + feedback.height
             boundsBehavior: Flickable.StopAtBounds
             clip: true
             ScrollBar.vertical: ScrollBar {
@@ -185,7 +211,7 @@ Rectangle {
                 id: feedback
                 parent: scroll
                 anchors.bottom: parent.bottom
-                width: parent.width - g.margin
+                width: parent.width - root.pageMargin
                 height: visible ? notice.height + g.medium : 0
                 z: 1
                 color: g.canvas
@@ -197,7 +223,7 @@ Rectangle {
                 MouseArea { anchors.fill: parent }
                 Column {
                     id: notice
-                    x: g.margin
+                    x: root.pageMargin
                     y: g.medium
                     bottomPadding: g.tiny
                     width: parent.width - x
@@ -249,7 +275,8 @@ Rectangle {
             }
             Column {
                 id: cards
-                x: g.margin
+                y: g.header
+                x: root.pageMargin
                 width: parent.width - 2 * x
                 spacing: g.large
                 Section {
@@ -321,7 +348,8 @@ Rectangle {
                             padding: g.tiny
                             leftPadding: g.medium
                             rightPadding: g.medium
-                            width: folder.available - browse.width - g.small
+                            width: folder.available < g.comboMin + browse.width + g.small
+                                   ? folder.available : folder.available - browse.width - g.small
                             height: g.control
                             verticalAlignment: Text.AlignVCenter
                             background: Rectangle { color: g.pill; radius: height / 2 }
@@ -367,7 +395,7 @@ Rectangle {
                     keywords: "全局快捷键 热键"
                     GeminiRow {
                         title: "截图"
-                        ShortcutInput {
+                        Hotkey {
                             objectName: "screenshot"
                             Accessible.name: "截图快捷键"
                             onCancelled: shortcuts.exitRecording()
@@ -376,24 +404,24 @@ Rectangle {
                     GeminiRow {
                         title: "识别文档"
                         keywords: "清除"
-                        ShortcutInput {
+                        Hotkey {
                             id: document
                             objectName: "document"
                             Accessible.name: "识别文档快捷键"
                             onCancelled: shortcuts.exitRecording()
                         }
-                        GeminiPillButton { text: "清除"; enabled: !!document.sequence; onClicked: document.clear() }
+                        GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!document.sequence; onClicked: document.clear() }
                     }
                     GeminiRow {
                         title: "划词翻译"
                         keywords: "清除 选中 翻译"
-                        ShortcutInput {
+                        Hotkey {
                             id: selectionKey
                             objectName: "selection"
                             Accessible.name: "划词翻译快捷键"
                             onCancelled: shortcuts.exitRecording()
                         }
-                        GeminiPillButton { text: "清除"; enabled: !!selectionKey.sequence; onClicked: selectionKey.clear() }
+                        GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!selectionKey.sequence; onClicked: selectionKey.clear() }
                     }
                     GeminiRow {
                         title: "全局快捷键"
@@ -414,6 +442,7 @@ Rectangle {
                     readonly property string unavailable: !root.tray ? root.trayHint
                         : !root.windows ? "仅 Windows 支持桌面划词翻译。" : ""
                     id: selectionSection
+                    objectName: "selectionSection"
                     GeminiRow {
                         title: "划词后显示翻译圆标"
                         keywords: "自动悬浮 双击 拖选"
@@ -447,7 +476,8 @@ Rectangle {
                         Column {
                             width: offline.available
                             spacing: g.medium
-                            Row {
+                            Flow {
+                                width: parent.width
                                 spacing: g.small
                                 GeminiPillButton {
                                     objectName: "download"
@@ -463,6 +493,7 @@ Rectangle {
                             }
                             GeminiPillButton {
                                 objectName: "discard"
+                                glyph: "trash"
                                 text: "清除未完成的下载"
                                 visible: !!root.packageInfo.clearable
                             }
@@ -478,8 +509,8 @@ Rectangle {
                         hint: "操作立即生效，取消设置不会撤销。释放内存会停止两个入口正在进行的翻译。"
                         keywords: "卸载"
                         stacked: true
-                        GeminiPillButton { objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
-                        GeminiPillButton { objectName: "uninstall"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
+                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "立即释放翻译内存"; enabled: !root.packageInfo.busy }
+                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载扩展包"; enabled: !!root.packageInfo.canUninstall }
                     }
                     GeminiRow {
                         title: "存储与许可"
@@ -517,6 +548,26 @@ Rectangle {
                 }
             }
         }
+        // 让内容滚到标题背后。上方保持不透明，原生窗口按钮与页名下方都不透字。
+        Rectangle {
+            objectName: "fade"
+            width: parent.width - g.small
+            height: g.header
+            gradient: Gradient {
+                GradientStop { position: 0; color: g.canvas }
+                GradientStop { position: g.caption / g.header; color: g.canvas }
+                GradientStop { position: 1; color: Qt.alpha(g.canvas, 0) }
+            }
+            MouseArea { width: parent.width; height: g.caption }
+            GeminiText {
+                objectName: "pageTitle"
+                x: root.pageMargin
+                height: g.caption + g.medium
+                text: root.query ? "搜索结果" : root.pages[root.page][0]
+                font.pixelSize: g.titleSize
+                font.weight: Font.DemiBold
+            }
+        }
         GeminiText {
             objectName: "empty"
             anchors.centerIn: parent
@@ -526,16 +577,30 @@ Rectangle {
         }
     }
     // 保留正文之后的键盘访问顺序，按钮在左栏底部，不占右栏滚动空间。
-    Row {
-        x: Math.round((g.navWidth - width) / 2)
+    Grid {
+        id: actions
+        columns: root.compact ? 1 : 2
+        x: Math.round((root.sidebarWidth - width) / 2)
         anchors.bottom: parent.bottom
         anchors.bottomMargin: g.large
         spacing: g.small
-        GeminiPillButton { objectName: "cancel"; text: "取消"; onClicked: root.cancel() }
-        GeminiPillButton { objectName: "save"; text: "保存设置"; primary: true; onClicked: root.save() }
+        GeminiPillButton {
+            objectName: "cancel"
+            width: root.compact ? sidebar.width : implicitWidth
+            text: "取消"
+            onClicked: root.cancel()
+        }
+        GeminiPillButton {
+            objectName: "save"
+            width: root.compact ? sidebar.width : implicitWidth
+            text: "保存设置"
+            primary: true
+            onClicked: root.save()
+        }
     }
     MouseArea {
-        width: root.width
+        objectName: "dragArea"
+        width: root.width - g.captionButtons
         height: root.topInset
         onPressed: root.moveWindow()
     }

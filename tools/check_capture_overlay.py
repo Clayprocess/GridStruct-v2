@@ -9,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
 from styles import tokens as T
@@ -77,6 +78,25 @@ def rotate_point(point, turns):
     for _ in range(turns):
         point = QPoint(-point.y() - 1, point.x())
     return point
+
+
+def check_size_editor():
+    area = QApplication.primaryScreen().availableGeometry()
+    c = controller([area], [1])
+    for x in (area.left(), area.right() - 79, area.right() - 219):
+        for y in (area.top(), area.bottom() - 39):
+            c._sel = QRect(x, y, 80, 40)
+            c._edit_size()
+            QApplication.processEvents()
+            editor = c._size_editor
+            assert area.contains(editor.geometry()), editor.geometry()
+            for control in (editor._w, editor._h, editor._lock):
+                assert control.isVisible() and area.contains(QRect(control.mapToGlobal(QPoint()), control.size()))
+            QTest.mouseClick(editor._lock, Qt.LeftButton)
+            editor._w.setValue(160)
+            assert editor._h.value() == 80
+            editor.close()
+    c.close()
 
 
 def check_edges():
@@ -317,6 +337,7 @@ def check_cells(dpr):
 if __name__ == "__main__":
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
+    check_size_editor()
     check_edges()
     check_repaint()
     check_handles()
