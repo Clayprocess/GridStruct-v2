@@ -632,6 +632,60 @@ def main():
             other.close()
             activate(page)
 
+            # 乙与甲有相同的重叠区，只有新增的 96 行不同。乙必须实际盖在选区上。
+            cover = ShortPage(app, horizontal)
+            active.append(cover)
+            cover.setGeometry(page.geometry())
+            cover.reset("cover", 60, 216)
+            cover.data[432:528] = cover.source[1200:1296]
+            cover.set_offset(96)
+            for automatic in (False, True):
+                injections.clear()
+                attempts.clear()
+                states = []
+                page.reset("resume-covered", 60, 216)
+                settled()
+                page.next_offset = 600
+                flow, delivered = start(page, automatic=automatic, short=True)
+                if not automatic:
+                    send(page, 600, multiplier, flow)
+                confirm(0, 216, True)
+                old = flow._reference
+                block_send = True
+                cover.show()
+                activate(cover)
+                wait(lambda: not flow._running, "切到遮挡窗口后未暂停")
+                assert "窗口已变化" in flow._bar._status.text()
+                page.set_offset(96)
+                toggle = flow._bar._toggle
+                for visible in (cover, page):
+                    if visible is page:
+                        cover.hide()
+                        activate(page)
+                    activate(flow._bar)
+                    position_cursor(page)
+                    settled()
+                    _check_scroll_target(int(visible.winId()), flow._mask_hwnd(), int(flow._bar.winId()))
+                    actual = manager.capture_region(flow._region, flow.region_pixels)
+                    assert equal_pixels(actual.toImage(), visible.image(visible.data[312:528]))
+                    QCursor.setPos(toggle.mapToGlobal(toggle.rect().center()))
+                    activate(flow._bar)
+                    QTest.mouseClick(toggle, Qt.LeftButton)
+                    if visible is cover:
+                        wait(lambda: not flow._running, "控制条前台时误收遮挡窗口")
+                        assert "窗口已变化" in flow._bar._status.text()
+                        assert flow._recovering and flow._reference is old and flow._candidate is None
+                        check_result(page, flow, 216)
+                    else:
+                        confirm(96, 312, False)
+                        assert flow._running == (not automatic)
+                assert not cover.wheels and len(page.wheels) == 1
+                assert len(attempts) == len(injections) == len(flow._receipts) == (1 + int(multiplier < 0) if automatic else 0)
+                finish_short()
+                block_send = False
+                activate(page)
+            cover.close()
+
             for interruption in ("pointer", "foreground", "layout"):
                 injections.clear()
                 attempts.clear()

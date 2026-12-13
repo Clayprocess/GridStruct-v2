@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -361,7 +361,7 @@ def check_sample_target():
         area = QRect(216, 0, 216, 64) if horizontal else QRect(0, 216, 64, 216)
         shot = DesktopCapture([ScreenFrame(app.primaryScreen(), first.rect(), first, QPoint())])
         for automatic in (False, True):
-            for target in ("other", "same", "controls"):
+            for target in ("other", "same", "controls", "covered", "resume"):
                 delivered = []
                 flow = LongShotFlow(app, delivered.append)
                 flow._manager = test_screen()
@@ -372,48 +372,80 @@ def check_sample_target():
                 if horizontal:
                     flow._bar.direction.click()
                 flow._bar.move(1000, 0)
-                flow._scroll_target = active = 101
+                if target == "controls":
+                    flow._bar.move(area.center())
+                    flow._manager.screen_at = lambda point: app.primaryScreen()
+                    flow._manager.logical_to_physical = lambda point, screen: point
+                flow._scroll_target = active = owner = 101
+                controls = int(flow._bar.winId())
                 flow._bar.mode.setChecked(automatic)
                 flow._begin_sampling(False)
                 old = flow._reference
+                user32 = Mock()
+                user32.GetForegroundWindow.side_effect = lambda: active
 
-                def check(expected, controls):
-                    assert expected == 101 and controls == int(flow._bar.winId())
-                    if active not in (expected, controls):
-                        raise OSError("模拟切窗")
+                def window_at(api, x, y, ignored):
+                    assert api is user32 and area.contains(x, y)
+                    assert not flow._bar.geometry().contains(x, y)
+                    return owner, False
 
                 def grab(*args):
-                    nonlocal active
+                    nonlocal active, owner
                     pm = page.copy(0, 96, 64, 648)
-                    if target == "other":
-                        active = 202
+                    if target in ("other", "covered"):
+                        owner = 202
+                        active = 202 if target == "other" else controls
+                    elif target == "controls":
+                        active = controls
+                    if owner != 101:
                         with QPainter(pm) as painter:
                             painter.fillRect(0, 336, 64, 96, QColor(T.LIGHT["foreground"]))
-                    elif target == "controls":
-                        active = int(flow._bar.winId())
                     return pm.transformed(rotate)
 
-                flow._manager.capture_region = grab
+                flow._manager.capture_region = Mock(side_effect=grab)
                 with patch("capture.longshot._IS_WIN", True), patch("capture.longshot.QApplication") as platform, \
-                        patch("capture.longshot._check_capture_target", side_effect=check), \
+                        patch("ctypes.WinDLL", create=True, return_value=user32), \
+                        patch("capture.snap._window_at", side_effect=window_at), \
                         patch.object(flow._bar, "set_preview", wraps=flow._bar.set_preview) as preview:
                     platform.platformName.return_value = "windows"
+                    if target == "resume":
+                        flow._enter_recovery()
+                        active = owner = 202
+                        flow._sample_frame()
+                        assert not flow._running and flow._recovering
+                        active = controls
+                        toggle = flow._bar._toggle
+                        flow._manager.cursor_position = lambda: toggle.mapToGlobal(toggle.rect().center())
+                        for owner in (202, None):
+                            QTest.mouseClick(toggle, Qt.LeftButton)
+                            flow._sample_frame()
+                            assert not flow._running and "请返回原窗口" in flow._bar._status.text()
+                            assert flow._stitcher.height == 216 and flow._reference is old
+                            assert flow._candidate is flow._attempted_frame is None
+                            flow._manager.capture_region.assert_not_called()
+                            preview.assert_not_called()
+                        owner = 101
+                        QTest.mouseClick(toggle, Qt.LeftButton)
+                        if automatic:
+                            flow._sample_frame()
                     flow._sample_frame()
-                    if target == "other":
+                    user32.GetCursorPos.assert_not_called()
+                    if target in ("other", "covered"):
                         assert not flow._running and "窗口已变化" in flow._bar._status.text()
                         assert flow._candidate is flow._attempted_frame is flow._witness is None
                         assert flow._reference is old and flow._samples == 0
                         preview.assert_not_called()
                     else:
-                        assert flow._running and flow._stitcher.viewport_start == 96
+                        assert flow._running == (target != "resume" or not automatic)
+                        assert not flow._recovering and flow._stitcher.viewport_start == 96
                         preview.assert_called_once()
                 flow._finish()
                 flush()
-                expected = page.copy(0, 216, 64, 216 if target == "other" else 312)
+                expected = page.copy(0, 216, 64, 216 if target in ("other", "covered") else 312)
                 assert len(delivered) == 1 and pixels(delivered[0]) == pixels(expected.transformed(rotate))
                 flow.deleteLater()
                 flush()
-    print("PASS: ordinary capture rejects foreground changes before sampling or preview, controls allowed")
+    print("PASS: ordinary capture and resume reject foreign windows behind controls, original target resumes")
 
 
 def check_auto_grab_interruption():

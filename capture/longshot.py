@@ -888,9 +888,26 @@ class LongShotFlow(QObject):
             self._auto_timer.start()
         return True
 
-    def _mask_hwnd(self):
-        point = self._manager.cursor_position()
+    def _mask_hwnd(self, point=None):
+        if point is None:
+            point = self._manager.cursor_position()
         return next((int(mask.winId()) for mask in self._masks if mask.geometry().contains(point)), 0)
+
+    def _selection_probe(self):
+        # 点“继续”时鼠标在按钮上，必须从未被控制条挡住的选区内找原窗口。
+        point = self._screen_region.center()
+        if self._bar.geometry().contains(point):
+            visible = QRegion(self._screen_region) - QRegion(self._bar.geometry())
+            if visible.isEmpty():
+                raise OSError("控制条遮住了选区")
+            point = max(visible, key=lambda rect: rect.width() * rect.height()).center()
+        elif self.region_pixels is not None:
+            return _WindowProbe(self._mask_hwnd(point), self.region_pixels.center())
+        screen = self._manager.screen_at(point)
+        if screen is None or not screen.geometry().contains(point):
+            raise OSError("无法确认选区所在屏幕")
+        pixel = self._manager.logical_to_physical(point, screen)
+        return _WindowProbe(self._mask_hwnd(point), pixel)
 
     def _screens_changed(self):
         if self._bar is None or self._hook is None:
@@ -931,7 +948,7 @@ class LongShotFlow(QObject):
                     controls = int(self._bar.winId()) if not self._bar.mode.isChecked() else 0
                     _check_scroll_target(self._scroll_target, self._mask_hwnd(), controls)
                 else:
-                    _, self._scroll_target = _scroll_window(self._mask_hwnd())
+                    _, self._scroll_target = _scroll_window(_WindowProbe(self._mask_hwnd()))
             except OSError:
                 self._pause("窗口已变化，请返回原窗口")
                 return
@@ -1023,7 +1040,7 @@ class LongShotFlow(QObject):
     def _capture_target_valid(self):
         if self._scroll_target and _IS_WIN and QApplication.platformName() == "windows":
             try:
-                _check_capture_target(self._scroll_target, int(self._bar.winId()))
+                _check_capture_target(self._scroll_target, int(self._bar.winId()), self._selection_probe)
             except OSError:
                 self._pause("窗口已变化，请返回原窗口")
                 return False
@@ -1219,7 +1236,12 @@ class LongShotFlow(QObject):
             self.closed.emit()
 
 
-def _scroll_window(ignored_hwnd):
+class _WindowProbe(NamedTuple):
+    ignored_hwnd: int
+    pixel: QPoint | None = None
+
+
+def _scroll_window(probe):
     """复用吸附过滤，穿过 layered + transparent 辅助光标窗口。"""
     import ctypes
     from ctypes import wintypes
@@ -1231,17 +1253,21 @@ def _scroll_window(ignored_hwnd):
     user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.GetForegroundWindow.argtypes = []
     user32.GetForegroundWindow.restype = wintypes.HWND
-    point = wintypes.POINT()
-    if not user32.GetCursorPos(ctypes.byref(point)):
-        raise OSError(ctypes.get_last_error(), "无法取得滚动目标位置")
-    target, _ = _window_at(user32, point.x, point.y, ignored_hwnd)
+    if probe.pixel is None:
+        point = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            raise OSError(ctypes.get_last_error(), "无法取得滚动目标位置")
+        x, y = point.x, point.y
+    else:
+        x, y = probe.pixel.toTuple()
+    target, _ = _window_at(user32, x, y, probe.ignored_hwnd)
     if not target:
         raise OSError("选区内没有可响应的滚动窗口")
     return user32, target
 
 
 def _focus_scroll_target(ignored_hwnd, expected=0):
-    user32, target = _scroll_window(ignored_hwnd)
+    user32, target = _scroll_window(_WindowProbe(ignored_hwnd))
     if expected and target != expected:
         raise OSError("选区中的窗口已经改变，请重新选择长截图区域")
     user32.SetForegroundWindow(target)
@@ -1251,19 +1277,22 @@ def _focus_scroll_target(ignored_hwnd, expected=0):
     return target
 
 
-def _check_capture_target(expected, controls_hwnd=0):
-    """采样时检查前台，不依赖已离开选区的鼠标位置。"""
+def _check_capture_target(expected, controls_hwnd, selection_probe):
+    """控制条在前台时，只有选区下方仍是原窗口才允许采样。"""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.GetForegroundWindow.argtypes = []
     user32.GetForegroundWindow.restype = wintypes.HWND
-    if user32.GetForegroundWindow() not in (expected, controls_hwnd):
+    target = user32.GetForegroundWindow()
+    if target == controls_hwnd:
+        _, target = _scroll_window(selection_probe())
+    if target != expected:
         raise OSError("滚动目标窗口已变化")
 
 
 def _check_scroll_target(expected, ignored_hwnd, controls_hwnd=0):
-    user32, target = _scroll_window(ignored_hwnd)
+    user32, target = _scroll_window(_WindowProbe(ignored_hwnd))
     foreground = user32.GetForegroundWindow()
     if target != expected or foreground not in (expected, controls_hwnd):
         raise OSError("滚动目标或前台窗口已改变，自动滚动已停止；请返回原窗口后继续")
