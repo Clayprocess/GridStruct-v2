@@ -58,7 +58,9 @@ class TablePicker(QFrame):
         self._forward = self._arrow("向右滚动工作表标签", 1)
         self._scroll.horizontalScrollBar().valueChanged.connect(self._sync_arrows)
         self._scroll.horizontalScrollBar().rangeChanged.connect(self._sync_arrows)
-        tabs.currentChanged.connect(lambda _index: QTimer.singleShot(0, self.reveal_current))
+        self._reveal_timer = QTimer(self, singleShot=True)
+        self._reveal_timer.timeout.connect(self.reveal_current)
+        tabs.currentChanged.connect(lambda _index: self._reveal_timer.start(0))
         self.hide()
 
     def _arrow(self, label, direction):
@@ -96,7 +98,7 @@ class TablePicker(QFrame):
         self._row.activate()
         signature = (self._tabs.count(), available, tab_width)
         if reveal or signature != self._layout_signature:
-            QTimer.singleShot(0, self.reveal_current)
+            self._reveal_timer.start(0)
         self._layout_signature = signature
         self._sync_arrows()
 

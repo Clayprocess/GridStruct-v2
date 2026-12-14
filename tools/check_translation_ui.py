@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange, QToolButton,
 )
@@ -1226,7 +1226,14 @@ def check_small_windows():
         assert not panel.copy.isEnabled()
         panel.output.clearSelection()
         copy_selection(panel.output, "原剪贴板")
-        close(app, dialog)
+        # 切表和刷新都请求延迟定位。先销毁窗口再处理回调，异常由脚本的 excepthook 捕获。
+        destroyed = QSignalSpy(dialog._tabs.destroyed)
+        dialog._tabs.setCurrentIndex(16)
+        dialog._table_picker.refresh(reveal=True)
+        dialog.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert destroyed.count() == 1
+        flush(app)
     print("PASS 窄文字窗和多表矮窗明暗布局、按钮命中、空表复制")
 
 
