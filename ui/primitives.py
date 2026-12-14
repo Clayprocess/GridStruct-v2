@@ -32,6 +32,10 @@ class _Pill(QAbstractButton):
         self._hover = tween(self)
         self._hover.setStartValue(0.)
         self._hover.setEndValue(1.)
+        # Qt 的零时长动画初值是终点，关闭系统动画时要先回到未悬停的起点。
+        if not self._hover.duration():
+            self._hover.setDirection(self._hover.Direction.Backward)
+            self._hover.start()
         self._hover.valueChanged.connect(self.update)
 
     def enterEvent(self, event):
@@ -169,14 +173,29 @@ class _Popup(QWidget):
         self.view.setModel(QStringListModel(self.view))
         self.view.clicked.connect(self._choose)
         self.view.installEventFilter(self)
+        trigger.installEventFilter(self)
 
     def _choose(self, index):
+        if not self.isVisible():
+            return
         self.hide()
         trigger = self.parentWidget()
         trigger.set_current_value(trigger.values[index.row()])
 
+    def hideEvent(self, event):
+        self.view.selectionModel().clear()
+        super().hideEvent(event)
+
     def eventFilter(self, watched, event):
+        if watched is self.parentWidget():
+            # Qt.Popup 是独立窗口，切页、关窗或禁用触发器时不会自动跟随。
+            if (event.type() == QEvent.Hide
+                    or (event.type() == QEvent.EnabledChange and not watched.isEnabled())):
+                self.hide()
+            return False
         if event.type() == QEvent.KeyPress:
+            if not self.isVisible():
+                return True
             if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
                 self._choose(self.view.currentIndex())
                 return True
@@ -192,6 +211,8 @@ class _Popup(QWidget):
 
     def open_at(self, row):
         trigger = self.parentWidget()
+        if not trigger.isVisible() or not trigger.isEnabled():
+            return
         anchor = QRect(trigger.mapToGlobal(trigger.rect().topLeft()), trigger.size())
         screen = QGuiApplication.screenAt(anchor.center()) or trigger.screen()
         area = screen.availableGeometry()

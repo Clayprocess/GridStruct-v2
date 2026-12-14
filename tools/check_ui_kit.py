@@ -16,8 +16,10 @@ LEGACY = {
     "main.py": ("cb = QComboBox()",),
     "ocr/dialog.py": ("self._layouts = QComboBox()",),
     "table/dialog.py": ("self._schemes = QComboBox()",),
+    "ui/translation_preview.py": ("self.direction = QComboBox()",),
 }
-SKIP = {"tests", "tools", "ui", "build", "dist", "user-data", "__pycache__", "venv"}
+KIT_FILES = {"ui/primitives.py", "ui/chrome.py"}
+SKIP = {"tests", "tools", "build", "dist", "user-data", "__pycache__", "venv"}
 
 
 def _python(path, source, remaining):
@@ -44,6 +46,10 @@ def _python(path, source, remaining):
             yield f"{where} 样式表仅允许在 styles/theme.py 设置"
         if name not in aliases:
             continue
+        # findChild 的首参是查找类型，只放过类型本身，仍检查参数里的构造调用。
+        if (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute)
+                and parent.func.attr == "findChild" and parent.args and parent.args[0] is node):
+            continue
         call = parents[parent] if isinstance(parent, ast.Tuple) else parent
         if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                 and call.func.id in ("isinstance", "issubclass") and len(call.args) == 2
@@ -66,6 +72,8 @@ def check(root=ROOT, legacy=LEGACY):
             if file.suffix not in (".py", ".qml", ".js"):
                 continue
             path = file.relative_to(root).as_posix()
+            if path in KIT_FILES:
+                continue
             source = file.read_text(encoding="utf-8-sig")
             if file.suffix == ".py":
                 errors.extend(_python(path, source, pending.get(path, [])))

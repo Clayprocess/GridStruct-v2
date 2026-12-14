@@ -2,7 +2,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QFont, QHelpEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QListView, QScrollBar, QWidget
+from PySide6.QtWidgets import QListView, QScrollBar, QStackedWidget, QWidget
 
 from styles import apply_theme, tokens as T
 from ui import AppButton, AppDropdown, FramelessChrome
@@ -26,6 +26,7 @@ def test_button(window, qapp):
     shortcut = ["Ctrl+C"]
     for kind in ("primary", "secondary", "icon"):
         button = AppButton("复制", host, kind=kind, icon="copy", shortcut=lambda: shortcut[0])
+        button.move(96, 96)
         button.resize(button.sizeHint())
         button.show()
         assert button.height() == button.minimumHeight() == button.maximumHeight() == 32
@@ -50,6 +51,25 @@ def test_button(window, qapp):
         brightness = sum(weight * ((c + 0.055) / 1.055) ** 2.4
                          for weight, c in zip((0.2126, 0.7152, 0.0722), channels))
         assert 1.05 / (brightness + 0.05) >= 4.5
+
+
+def test_button_without_motion(window, qapp, monkeypatch):
+    host, colors = window
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    button = AppButton("复制", host, kind="primary")
+    button.move(96, 96)
+    button.show()
+
+    def color():
+        image = button.grab().toImage()
+        return image.pixelColor(QPoint(10, 16) * image.devicePixelRatio())
+
+    assert color() == QColor(colors["copy"])
+    pos = button.rect().center()
+    qapp.sendEvent(button, QEnterEvent(pos, button.mapTo(host, pos), button.mapToGlobal(pos)))
+    assert color() == QColor(colors["copyHover"])
+    qapp.sendEvent(button, QEvent(QEvent.Leave))
+    assert color() == QColor(colors["copy"])
 
 
 @pytest.mark.parametrize("direction", [Qt.Vertical, Qt.Horizontal])
@@ -115,6 +135,59 @@ def test_dropdown(window, qapp):
     dropdown.set_items([])
     dropdown.click()
     assert dropdown.current_value is None and not popup.isVisible()
+
+
+@pytest.mark.parametrize("action", ["hide", "switch", "close", "disable"])
+def test_dropdown_cancel_on_interruption(window, qapp, action):
+    host, _ = window
+    stack = QStackedWidget(host)
+    stack.resize(host.size())
+    page = QWidget()
+    stack.addWidget(page)
+    stack.addWidget(QWidget())
+    dropdown = AppDropdown(page)
+    dropdown.set_items([("自动", 1), ("分段", 2)])
+    changes = []
+    dropdown.value_changed.connect(changes.append)
+    stack.show()
+    qapp.processEvents()
+    QTest.mouseClick(dropdown, Qt.LeftButton)
+    qapp.processEvents()
+    popup = qapp.activePopupWidget()
+    view = popup.findChild(QListView)
+    QTest.keyClick(qapp.focusWindow(), Qt.Key_Down)
+    assert view.currentIndex().row() == 1 and changes == []
+
+    if action == "hide":
+        dropdown.hide()
+    elif action == "switch":
+        stack.setCurrentIndex(1)
+    elif action == "close":
+        host.close()
+    else:
+        dropdown.setEnabled(False)
+    qapp.processEvents()
+    assert not popup.isVisible() and qapp.activePopupWidget() is None
+    assert not view.currentIndex().isValid()
+    if qapp.focusWindow() is not None:
+        QTest.keyClick(qapp.focusWindow(), Qt.Key_Return)
+    # 弹层收起前已经排队的按键仍可能送到旧列表。
+    QTest.keyClick(view, Qt.Key_Enter)
+    QTest.keyClick(dropdown, Qt.Key_Down)
+    assert changes == [] and dropdown.current_value == 1
+    assert not popup.isVisible() and qapp.activePopupWidget() is None
+
+    host.show()
+    stack.setCurrentIndex(0)
+    dropdown.setEnabled(True)
+    dropdown.show()
+    qapp.processEvents()
+    QTest.mouseClick(dropdown, Qt.LeftButton)
+    qapp.processEvents()
+    assert qapp.activePopupWidget() is popup and view.currentIndex().row() == 0
+    QTest.keyClick(qapp.focusWindow(), Qt.Key_Down)
+    QTest.keyClick(qapp.focusWindow(), Qt.Key_Return)
+    assert changes == [2] and dropdown.current_value == 2
 
 
 def test_dropdown_bounds(window, qapp):

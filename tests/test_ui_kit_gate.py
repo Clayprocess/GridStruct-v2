@@ -33,6 +33,7 @@ def test_scan_scope_and_rules(tmp_path):
     errors = check(tmp_path, {})
     assert sorted(e.split(" ", 1)[0] for e in errors) == [
         "entry.py:2", "entry.py:3", "entry.py:4", "new/a.py:1", "new/card.qml:1", "styles/a.py:1",
+        "ui/a.py:1",
     ]
 
 
@@ -43,3 +44,31 @@ def test_nested_business_code_and_qml(tmp_path):
     (page / "actions.qml").write_text("Item { Component.onCompleted: host.setStyleSheet(qss) }")
     errors = check(tmp_path, {})
     assert len(errors) == 2 and all(e.startswith("feature/ui/") for e in errors)
+
+
+def test_ui_only_exempts_kit_implementation(tmp_path):
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    for name in ("primitives.py", "chrome.py"):
+        (ui / name).write_text("box = QComboBox()\n")
+    (ui / "floating_tools.py").write_text('scheme = self.findChild(QComboBox, "TableScheme")\n')
+    assert check(tmp_path, {}) == []
+    (ui / "new.py").write_text('box = QComboBox()\ncolor = "#abc"\n')
+    assert [e.split()[0] for e in check(tmp_path, {})] == ["ui/new.py:1", "ui/new.py:2"]
+
+
+def test_ui_legacy_site_does_not_exempt_file(tmp_path):
+    (tmp_path / "ui").mkdir()
+    page = tmp_path / "ui/translation_preview.py"
+    legacy = {"ui/translation_preview.py": ("self.direction = QComboBox()",)}
+    statement = "self.direction = QComboBox()\n"
+    page.write_text(statement)
+    assert check(tmp_path, legacy) == []
+    for addition in (statement, "def new_selector(): return QComboBox()\n",
+                     "self.findChild(QComboBox(), 'other')\n"):
+        page.write_text(statement + addition)
+        errors = check(tmp_path, legacy)
+        assert len(errors) == 1 and "ui/translation_preview.py:2" in errors[0]
+    page.write_text("self.direction = AppDropdown()\n")
+    assert "白名单" in check(tmp_path, legacy)[0]
+    assert check(tmp_path, {}) == []
