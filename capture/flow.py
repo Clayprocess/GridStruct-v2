@@ -72,7 +72,7 @@ class ScreenshotFlow(QObject):
         QTimer.singleShot(100, self._prepare_panel)
 
     def _prepare_panel(self):
-        if self._win is None or self._panel is not None:
+        if self._phase is not Phase.SELECTING or self._panel is not None:
             return
         self._panel = FloatPanel(self._app.property("theme_mode") or self._mode)
         self._win.route_keyboard(self._panel)
@@ -215,8 +215,12 @@ class ScreenshotFlow(QObject):
         cropped = capture.crop(rect, pixels)
         crosses_screens = sum(frame.geometry.intersects(rect) for frame in capture.frames) > 1
 
-        panel = self._panel
+        panel, self._panel = self._panel, None
         toolbar_pos = panel.manual_position() if panel is not None else None
+        if panel is not None:
+            # 保存对话框会进入嵌套事件循环，deleteLater 要等外层点击返回；框选条还多一个录制按钮。
+            panel.hide()
+            panel.deleteLater()
         self._shot = None
 
         # 标注窗口放在选区原位置
@@ -232,10 +236,6 @@ class ScreenshotFlow(QObject):
         self._ann.show()
         self._ann.raise_()
         self._ann.activateWindow()
-        if panel is not None:
-            # 新主条已在原位显示，旧条留到本次点击分发完再销毁。
-            self._panel = None
-            panel.deleteLater()
 
     def _on_finished(self, pixmap):
         QApplication.clipboard().setPixmap(pixmap)

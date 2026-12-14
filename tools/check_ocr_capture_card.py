@@ -15,11 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QApplication, QListView
 from PySide6.QtTest import QTest
 from styles import apply_theme, tokens as T
+from ui import AppButton, AppDropdown
 
-OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "ocr-capture-card"
+OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "capture_ocr_polish"
 
 
 def flush(app):
@@ -59,7 +60,7 @@ def open_window(app, pixmap, at=QPoint(200, 120), mode="light"):
 
 
 # OCR 状态契约：改 OCRState 或界面判断前先改这张表，改完这里仍要通过。
-# 值是旧版就在用的字符串（stateChanged、诊断日志、旧比较都依赖它）；waiting 显示转圈和“取消”，retryable 显示“重试”。
+# 值是旧版就在用的字符串（stateChanged、诊断日志、旧比较都依赖它）；waiting 显示进度条和“取消”，retryable 显示“重试”。
 STATE_CONTRACT = {
     "idle": (False, False),
     "queued": (True, False),
@@ -100,15 +101,53 @@ def check_state_contract(app):
         flush(app)
         signal = received[-1]
         assert type(signal) is str and signal == value, f"stateChanged(str) 收到的不是原来的文本：{signal!r}"
-        shown = (not toolbar._ocr_spinner.isHidden(), not toolbar._ocr_buttons["ocr_cancel"].isHidden(),
+        shown = (not toolbar._ocr_progress.isHidden(), not toolbar._ocr_buttons["ocr_cancel"].isHidden(),
                  not toolbar._ocr_buttons["ocr"].isHidden())
-        assert shown == (waiting, waiting, retryable), f"{value}：工具条（转圈, 取消, 重试）显示为 {shown}"
+        assert shown == (waiting, waiting, retryable), f"{value}：工具条（进度条, 取消, 重试）显示为 {shown}"
         assert (durations[-1] == 0) == waiting, f"{value}：贴图提示应在等待时常驻、结束后淡出"
     window._ocr._set_state(OCRState.IDLE, "")
     window.close()
     pinned._allow_close = True
     pinned.close()
     flush(app)
+
+
+def check_loading(app):
+    from annotate import AnnotationWindow
+    from ocr import OCRState
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        window = AnnotationWindow(sample(), QPoint(80, 60), mode)
+        window.show()
+        panel, controller = window._toolbar, window._ocr
+        with patch.object(controller._service, "requested"):
+            for animate in (True, False):
+                with patch("ui.motion.motion_enabled", return_value=animate):
+                    QTest.mouseClick(panel._buttons["ocr"], Qt.LeftButton)
+                    controller._enter_stage(OCRState.RECOGNIZING)
+                    flush(app)
+                    assert not panel._ocr_status.isVisible()
+                    progress = panel._ocr_progress
+                    cancel = panel._ocr_buttons["ocr_cancel"]
+                    assert progress.isVisible() and "正在识别文字" in progress.accessibleName()
+                    assert progress.height() <= 4 and progress.width() > cancel.width()
+                    assert isinstance(cancel, AppButton) and cancel.kind == "secondary"
+                    assert cancel.isVisible() and cancel.height() == 32
+                    assert panel._ocr_feedback.width() <= T.OCR_CARD_WIDTH // 2
+                    before = progress.grab().toImage()
+                    QTest.qWait(180)
+                    assert (before != progress.grab().toImage()) == animate
+                    if animate:
+                        assert panel.grab().save(str(OUTPUT / f"{mode}-loading.png"))
+                    QTest.mouseClick(cancel, Qt.LeftButton)
+                    flush(app)
+                    assert controller.state is OCRState.CANCELLED and not progress.isVisible()
+                    assert panel._ocr_status.isVisible() and "已取消" in panel._ocr_status.text()
+                    assert panel._ocr_buttons["ocr"].isVisible() and window.isVisible()
+        window.close()
+        flush(app)
+    apply_theme(app, "light")
 
 
 def check_direct_copy(app):
@@ -145,13 +184,19 @@ def check_card(app):
     editor = panel.ocr_editor
     # 识别出文字：卡片展开成全文，排版默认“段落”，待核对 1 处，可点截图定位。
     assert panel.ocr_document is document and editor.isVisible()
-    assert editor.toPlainText() == document.text() and panel._ocr_layout.currentData() == "paragraph"
+    assert editor.toPlainText() == document.text() and panel._ocr_layout.current_value == "paragraph"
     assert panel._ocr_status.text() == "已识别 3 处文字", panel._ocr_status.text()
     assert panel._ocr_pending.text() == "待核对 1 处" and panel._ocr_pending.isVisible()
     assert "定位" in panel._ocr_hint.text()
     assert panel._ocr_hint.text() == "点原图定位，Ctrl+C 仅复制选区"
-    assert [b.text() for b in panel._ocr_feedback.findChildren(QPushButton)] == [
-        "复制全文", "工作台"]
+    assert isinstance(panel._ocr_layout, AppDropdown)
+    buttons = [b for b in panel._ocr_feedback.findChildren(QAbstractButton)
+               if b.isVisible() and b is not panel._ocr_layout]
+    assert all(isinstance(b, AppButton) and b.height() == 32 for b in buttons)
+    assert {b.text() for b in buttons} == {"翻译", "工作台", "复制全文", "收起识别卡片", "下一处 (F8)"}
+    assert [b for b in buttons if b.kind == "primary"] == [panel._copy_full]
+    assert panel._open_workbench.kind == panel._translate.kind == "secondary"
+    assert panel._collapse.kind == "icon" and panel._collapse.width() == 32
     assert "结束截图" in panel._copy_full.toolTip() and "结束截图" in panel._open_workbench.toolTip()
     # 卡片在主条下方，整条不压住选区。
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() > panel._button_row.mapTo(panel, QPoint()).y()
@@ -189,9 +234,12 @@ def check_card(app):
 
     # 改过再换排版要确认：取消则不变。
     with patch("ocr.editor.ask_confirmation", return_value=False) as asked:
-        panel._ocr_layout.setCurrentIndex(panel._ocr_layout.findData("lines"))
-        panel._choose_ocr_layout(panel._ocr_layout.currentIndex())
-        assert asked.called and document.layout == "paragraph" and panel._ocr_layout.currentData() == "paragraph"
+        QTest.keyClick(panel._ocr_layout, Qt.Key_Return)
+        view = app.activePopupWidget().findChild(QListView)
+        QTest.keyClick(view, Qt.Key_Down)
+        QTest.keyClick(view, Qt.Key_Return)
+        asked.assert_called_once()
+        assert document.layout == "paragraph" and panel._ocr_layout.current_value == "paragraph"
         assert asked.call_args.kwargs["destructive"] is True
         assert document.draft.endswith("ok")
 
@@ -313,7 +361,7 @@ def check_tall_card(app):
     with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
         limit = QRect(screen.left(), before.y() - 260, screen.width(), 560)
         screen_at.return_value.availableGeometry.return_value = limit
-        panel._choose_ocr_layout(panel._ocr_layout.findData("lines"))
+        panel._ocr_layout.set_current_value("lines")
         flush(app)
         assert limit.contains(panel.geometry())
     assert document.layout == "lines" and panel.ocr_editor.height() > short_height
@@ -339,7 +387,7 @@ def check_tall_card(app):
     panel.set_position_near(window.geometry())
     flush(app)
     assert panel.ocr_editor.height() == panel._ocr_preferred_height
-    panel._choose_ocr_layout(panel._ocr_layout.findData("paragraph"))
+    panel._ocr_layout.set_current_value("paragraph")
     window.close()
     flush(app)
 
@@ -382,6 +430,66 @@ def check_corners(app):
         flush(app)
 
 
+def check_layout_popup(app, panel, mode, *, screenshot=False):
+    QTest.mouseClick(panel._ocr_layout, Qt.LeftButton)
+    popup = app.activePopupWidget()
+    view = popup.findChild(QListView)
+    view.setCurrentIndex(view.model().index(1, 0))
+    flush(app)
+    assert view.model().stringList() == ["智能分段", "原样换行", "合并为一行"]
+    image = view.viewport().grab().toImage()
+    y = round(view.visualRect(view.currentIndex()).center().y() * image.devicePixelRatio())
+    expected = QColor(T.GEMINI[mode]["optionHighlight"])
+    assert sum(image.pixelColor(x, y) == expected for x in range(image.width())) > image.width() // 3
+    assert popup.grab().toImage().pixelColor(0, 0).alpha() == 0
+    if screenshot:
+        area = panel.geometry().united(popup.geometry())
+        canvas = QPixmap(area.size())
+        canvas.fill(QColor(T.GEMINI[mode]["sidebar"]))
+        with QPainter(canvas) as painter:
+            for window in (panel, popup):
+                painter.drawPixmap(window.pos() - area.topLeft(), window.grab())
+        assert canvas.save(str(OUTPUT / f"{mode}-dropdown.png"))
+    QTest.keyClick(view, Qt.Key_Escape)
+    assert not popup.isVisible() and panel.isVisible()
+
+
+def check_switches(app, window, mode):
+    from ocr import OCRDocument, OCRResult
+    panel = window._toolbar
+    lines = [OCRResult(QRect(12, i * 10, 500, 9), f"Invoice {i + 1}    Amount 120.00    Tax 6.00", .99)
+             for i in range(20)]
+    document = OCRDocument(lines, window._render())
+    assert window._ocr.adopt_document(document, window._render())
+    panel._ocr_layout.set_current_value("lines")
+    flush(app)
+    bar = panel.ocr_editor.verticalScrollBar()
+    assert bar.isVisible() and bar.width() == 6 and bar.maximum() > 0
+    bar.setValue(bar.maximum() // 2)
+    shot = panel.grab().toImage()
+    assert shot.save(str(OUTPUT / f"{mode}-expanded.png"))
+    # 直接在整张卡片取样，排除透明轨道下面露出系统点阵的情况。
+    for y in (*range(10), *range(bar.height() - 10, bar.height())):
+        for x in range(bar.width()):
+            point = bar.mapTo(panel, QPoint(x, y)) * shot.devicePixelRatio()
+            assert shot.pixelColor(point) == QColor(T.GEMINI[mode]["sheet"]), (mode, point, shot.pixelColor(point).name())
+    center = bar.mapTo(panel, bar.rect().center()) * shot.devicePixelRatio()
+    assert shot.pixelColor(center) == QColor(T.GEMINI[mode]["scrollThumb"])
+    QTest.mouseClick(panel._collapse, Qt.LeftButton)
+    flush(app)
+    assert panel._ocr_feedback.isHidden()
+    assert panel.grab().save(str(OUTPUT / f"{mode}-collapsed.png"))
+    QTest.mouseClick(panel._buttons["ocr"], Qt.LeftButton)
+    flush(app)
+    assert panel.ocr_document is document and panel.ocr_editor.isVisible()
+    check_layout_popup(app, panel, mode, screenshot=True)
+    for row, value in ((2, "single"), (0, "paragraph")):
+        QTest.mouseClick(panel._ocr_layout, Qt.LeftButton)
+        view = app.activePopupWidget().findChild(QListView)
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(view.model().index(row, 0)).center())
+        assert document.layout == value and panel._ocr_layout.current_value == value
+
+
 def screenshots(app):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     for mode in ("light", "dark"):
@@ -410,6 +518,16 @@ def screenshots(app):
                     assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
                     assert area.contains(QRect(widget.mapToGlobal(QPoint()), widget.size()))
                 assert hint.fontMetrics().horizontalAdvance(hint.text()) <= hint.contentsRect().width()
+            area = QRect(0, 0, 360, 800)
+            screen_at.return_value.availableGeometry.return_value = area
+            panel.set_position_near(window.geometry())
+            flush(app)
+            assert hint.wordWrap() and hint.heightForWidth(hint.width()) <= hint.height()
+            for button in (panel._copy_full, panel._open_workbench, panel._collapse, panel._translate):
+                assert area.contains(QRect(button.mapToGlobal(QPoint()), button.size()))
+                assert panel.childAt(button.mapTo(panel, button.rect().center())) is button
+        panel.set_position_near(window.geometry())
+        check_switches(app, window, mode)
         window.close()
         flush(app)
 
@@ -423,6 +541,7 @@ def main():
     apply_theme(app, "light")
     with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
         try:
+            check_loading(app)
             check_state_contract(app)
             check_direct_copy(app)
             check_card(app)

@@ -12,7 +12,6 @@ from tools.icon_checks import HEX_COLOR
 
 # 只放行既有赋值语句各一次。isinstance 识别原生控件不创建控件。
 LEGACY = {
-    "annotate/toolbar.py": ("self._ocr_layout = QComboBox()",),
     "main.py": ("cb = QComboBox()",),
     "ocr/dialog.py": ("self._layouts = QComboBox()",),
     "table/dialog.py": ("self._schemes = QComboBox()",),
