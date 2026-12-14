@@ -1,8 +1,6 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-import ctypes
-from ctypes import wintypes
 from functools import partial
 from http.client import HTTPException
 import logging
@@ -16,13 +14,13 @@ from urllib.error import URLError
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter
+from PySide6.QtGui import QCursor, QDesktopServices
 from PySide6.QtQuick import QQuickItem
 
 import update
 from qml import GeminiView
 from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, show_message,
-                show_toast, subscribe_theme, translation_installed)
+                show_toast, translation_installed)
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
@@ -36,7 +34,6 @@ _FEEDBACK_TEMPLATE = (
 # 保留旧版内部标识，避免升级后自启项失联或重复。
 _AUTOSTART_VALUE = "PixShot"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 
 
 def check_updates(parent=None):
@@ -191,28 +188,12 @@ class _PackageTask(TranslationTask):
         return "已释放翻译占用的内存。"
 
 
-class _AboutDialog(MessageDialog):
-    def __init__(self, version):
-        super().__init__(None, "关于 GridStruct-V2", f"GridStruct-V2 {version}\n"
-                         "离线截图、标注、贴图、文字与表格识别。\n"
-                         "设置和贴图记录位于程序目录下的 user-data。")
-        self.setWindowFlag(Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-
-    def paintEvent(self, event):
-        colors = T.GEMINI[QApplication.instance().property("theme_mode")]
-        radius = T.GEMINI_METRICS["cardRadius"]
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setBrush(QColor(colors["canvas"]))
-            painter.setPen(QColor(colors["line"]))
-            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), radius, radius)
-
-
 class SettingsDialog(BaseDialog):
     @staticmethod
     def about_dialog(version):
-        return _AboutDialog(version)
+        return MessageDialog(None, "关于 GridStruct-V2", f"GridStruct-V2 {version}\n"
+                             "离线截图、标注、贴图、文字与表格识别。\n"
+                             "设置和贴图记录位于程序目录下的 user-data。")
 
     def __init__(self, parent=None, apply_hotkeys=None):
         """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
@@ -233,21 +214,12 @@ class SettingsDialog(BaseDialog):
         self._original_theme = QApplication.instance().property("theme_preference") or self._s.value("theme", "system")
         self._original_language = self._s.value("language", "system")
         windows = sys.platform == "win32"
-        self._win11 = QApplication.platformName() == "windows" and sys.getwindowsversion().build >= 22000
-        self._expanded = self._win11 and hasattr(Qt, "ExpandedClientAreaHint")
-        if self._expanded:
-            # 保留原生三键与贴边布局，去掉系统标题，避免与页名叠绘。
-            flags = (self.windowFlags() | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
-                     | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint | Qt.CustomizeWindowHint)
-            self.overrideWindowFlags(Qt.WindowType(int(flags) & ~int(Qt.WindowTitleHint)))
-            self.setAttribute(Qt.WA_ContentsMarginsRespectsSafeArea, False)
         self._view = GeminiView("settings/Settings.qml", self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._view)
         self._fade.setDuration(self._view.rootContext().contextProperty("g")["duration"])
         self._root = self._view.rootObject()
-        self._root.setProperty("expanded", self._expanded)
         self._root.setProperty("windows", windows)
         self._root.setProperty("tray", apply_hotkeys is not None)
         self._root.setProperty("version", _VERSION)
@@ -327,27 +299,10 @@ class SettingsDialog(BaseDialog):
         self._root.queryChanged.connect(self._reset_update)
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
-        if self._win11:
-            subscribe_theme(self._sync_caption, initial=False)
-            # 应用固定浅色时，系统换肤仍可能重绘窗口边框。等 Qt 处理完再重申当前配色。
-            QApplication.styleHints().colorSchemeChanged.connect(self._sync_caption, Qt.QueuedConnection)
-
-    @Slot()
-    def _sync_caption(self):
-        if not self.isVisible() or QApplication.platformName() != "windows":
-            return
-        # 扩展客户区仍由 DWM 绘制三键，必须显式写入浅色，不能继承系统深色。
-        dark = ctypes.c_int(QApplication.instance().property("theme_mode") == "dark")
-        status = ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            ctypes.c_void_p(int(self.winId())), _DWMWA_USE_IMMERSIVE_DARK_MODE,
-            ctypes.byref(dark), ctypes.sizeof(dark))
-        if status:
-            logging.warning("设置窗口同步 DWM 明暗模式失败：%s", status)
+        self._install_chrome()
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self._win11:
-            self._sync_caption()
         if self._focus_connection is None:
             focus = self._view.quickWindow().activeFocusItemChanged
             self._focus_connection = focus.connect(self._scroll_to_focus)
@@ -407,32 +362,6 @@ class SettingsDialog(BaseDialog):
         item = self._item(name)
         item.setChecked(self._s.value(key, default, type=bool))
         return item
-
-    def nativeEvent(self, kind, message):
-        if self._expanded:
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message == 0x84 and self._caption_hit(msg):  # WM_NCHITTEST
-                return True, 2  # HTCAPTION，由系统处理拖动、贴边和双击最大化。
-        return super().nativeEvent(kind, message)
-
-    def _caption_hit(self, msg):
-        user = ctypes.windll.user32
-        hwnd = wintypes.HWND(msg.hWnd)
-        # lParam 是有符号屏幕物理坐标，QML 标题区则以窗口逻辑像素计。
-        pt = wintypes.POINT(ctypes.c_short(msg.lParam).value, ctypes.c_short(msg.lParam >> 16).value)
-        if not user.ScreenToClient(hwnd, ctypes.byref(pt)):
-            return False
-        scale = self.devicePixelRatioF()
-        if not (0 <= pt.x < (self.width() - T.GEMINI_METRICS["captionButtons"]) * scale
-                and 0 <= pt.y < T.GEMINI_METRICS["caption"] * scale):
-            return False
-        if self.isMaximized():
-            return True
-        # 缩放边缘含不可见补齐区，不能把左上角的调整大小手势变成拖窗。
-        dpi = user.GetDpiForWindow(hwnd)
-        padding = user.GetSystemMetricsForDpi(92, dpi)  # SM_CXPADDEDBORDER
-        return (pt.x >= user.GetSystemMetricsForDpi(32, dpi) + padding
-                and pt.y >= user.GetSystemMetricsForDpi(33, dpi) + padding)
 
     @Slot()
     def _scroll_to_focus(self):

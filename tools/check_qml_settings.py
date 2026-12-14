@@ -2,7 +2,6 @@
 
 from contextlib import ExitStack
 import ctypes
-from ctypes import wintypes
 import os
 from pathlib import Path
 import sys
@@ -18,13 +17,14 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSet
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 import translation as tr
 from settings import SettingsDialog
 from tools.check_translation_package import OfflineInstall
 from tools.check_translation_ui import wait
 from styles import apply_theme, tokens as T
+from ui import AppButton, FramelessChrome, MessageDialog
 
 
 def click(dialog, item):
@@ -126,7 +126,6 @@ def check_short_navigation():
         screen = SimpleNamespace(availableGeometry=lambda: QRect(-width, 0, width, height))
         with patch.object(QApplication, "screenAt", return_value=screen):
             dialog = SettingsDialog()
-        dialog._root.setProperty("expanded", True)
         dialog.show()
         QTest.qWait(50)
         assert dialog.size() == QSize(width - 48, height - 48)
@@ -137,6 +136,9 @@ def check_short_navigation():
         assert sidebar.clip() and all(area.bottom() < button.top() for button in actions)
         assert not actions[0].intersects(actions[1]) and all(dialog._root.boundingRect().contains(b) for b in actions)
         assert sidebar.property("contentY") == 0
+        search = bounds(dialog, dialog._item("search"))
+        assert dialog.childAt(search.topLeft().toPoint()) is view
+        assert isinstance(dialog.childAt(QPoint(48, 24)), FramelessChrome)
         nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
         assert len(nav) == 7
         for index in (*range(7), *range(5, -1, -1)):
@@ -150,10 +152,15 @@ def check_short_navigation():
                 visible = bounds(dialog, child).intersected(area)
                 assert not any(visible.intersects(button) for button in actions)
             # 在保存按钮所在的横坐标点击实际导航项，保存或关闭都属于回归。
-            neighbor = next(c for c in nav if c is not item and area.contains(bounds(dialog, c)))
+            # 点回第一项会自动滚到搜索框，选择最近的可见邻项，避免沿用滚动前的坐标。
+            neighbor = min((c for c in nav if c is not item and area.contains(bounds(dialog, c))),
+                           key=lambda c: abs(c.y() - item.y()))
             click(dialog, neighbor)
             assert dialog._root.property("page") != index
+            rect = bounds(dialog, item)
+            assert area.contains(rect)
             point = QPoint(round(actions[0].center().x()), round(rect.center().y()))
+            assert dialog.childAt(point) is view
             QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, point)
             assert dialog.isVisible() and not dialog.result() and dialog._root.property("page") == index
         dialog.reject()
@@ -165,7 +172,7 @@ def check_narrow_pages(app, output):
     with patch.object(QApplication, "screenAt", return_value=screen):
         dialog = SettingsDialog(apply_hotkeys=lambda _: None)
     root = dialog._root
-    for flag in ("expanded", "windows", "feedback"):
+    for flag in ("windows", "feedback"):
         root.setProperty(flag, True)
     root.setProperty("packageInfo", dict(root.property("packageInfo"), canUninstall=True,
                                          canDownload=True, clearable=True))
@@ -239,112 +246,124 @@ def check_fade_input(dialog):
     assert wheel.isAccepted() and scroll.property("contentY") < start
 
 
+def window_buttons(dialog):
+    flags = dialog.windowFlags()
+    assert flags & Qt.FramelessWindowHint and flags & Qt.WindowStaysOnTopHint
+    assert not flags & Qt.WindowTitleHint
+    if hasattr(Qt, "ExpandedClientAreaHint"):
+        assert not flags & (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
+    chrome, = dialog.findChildren(FramelessChrome, options=Qt.FindDirectChildrenOnly)
+    assert chrome.geometry() == dialog.rect()
+    buttons = {b.text(): b for b in chrome.findChildren(AppButton)}
+    assert set(buttons) == {"最小化", "还原" if dialog.isMaximized() else "最大化", "关闭"}
+    for button in buttons.values():
+        assert button.isVisible() and chrome.rect().contains(button.geometry())
+        assert dialog.childAt(button.geometry().center()) is button
+    return buttons
+
+
 def check_caption(app):
-    values = []
-    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22000))
-
-    def record(hwnd, attribute, pointer, size):
-        values.append((hwnd.value, attribute, pointer._obj.value, size))
-        return 0
-
+    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
     with patch.object(QApplication, "platformName", return_value="windows"), \
-            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11, create=True), \
+            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11), \
             patch.object(app.styleHints(), "setColorScheme", create=True) as scheme, \
             patch("styles.theme._system_is_dark", return_value=True), \
             patch("settings.dialog._read_autostart", return_value=None), \
             patch.object(ctypes, "windll", create=True) as dll:
-        dll.dwmapi.DwmSetWindowAttribute.side_effect = record
-        redraw = dll.user32.RedrawWindow
-        expanded = hasattr(Qt, "ExpandedClientAreaHint")
-        if expanded:
-            apply_theme(app, "system")
+        apply_theme(app, "system")
+        assert app.property("theme_mode") == "dark"
+        if hasattr(Qt, "ExpandedClientAreaHint"):
             scheme.assert_called_once_with(Qt.ColorScheme.Unknown)
-            assert app.property("theme_mode") == "dark"
-            apply_theme(app, "light")
-            scheme.assert_called_with(Qt.ColorScheme.Light)
-            redraw.assert_not_called()
+        apply_theme(app, "light")
         dialog = SettingsDialog()
         dialog.show()
-        hwnd = int(dialog.winId())
-        assert values[-1] == (hwnd, 20, 0, 4)
-        assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
-        dialog.showMaximized()
+        app.processEvents()
+        chrome = dialog.findChild(FramelessChrome)
+        buttons = window_buttons(dialog)
+        for start in (QPoint(48, 20), QPoint(320, 20)):
+            assert dialog.childAt(start) is chrome
+            before = dialog.pos()
+            delta = QPoint(30, 20)
+            QTest.mousePress(chrome, Qt.LeftButton, pos=start)
+            QTest.mouseMove(chrome, start + delta)
+            QTest.mouseRelease(chrome, Qt.LeftButton, pos=start)
+            assert dialog.pos() == before + delta
+        QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
+        app.processEvents()
         assert dialog.isMaximized()
-        other = QPushButton()
-        other.show()
-        other.activateWindow()
-        values.clear()
+        QTest.mouseClick(window_buttons(dialog)["还原"], Qt.LeftButton)
+        app.processEvents()
+        assert not dialog.isMaximized()
         app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
         app.processEvents()
-        assert values[-1] == (hwnd, 20, 0, 4)
+        assert app.property("theme_mode") == "light"
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-        assert values[-1] == (hwnd, 20, 1, 4)
-        if expanded:
+        assert app.property("theme_mode") == "dark"
+        if hasattr(Qt, "ExpandedClientAreaHint"):
             scheme.assert_called_with(Qt.ColorScheme.Dark)
-            redraw.assert_called_once()
-            handle, update, region, flags = redraw.call_args.args
-            assert (handle.value, update, region, flags) == (hwnd, None, None, 0x81)
-            apply_theme(app, "dark")
-            redraw.assert_called_once()
-        dialog.reject()
-        assert values[-1] == (hwnd, 20, 0, 4)
-        if expanded:
+        QTest.mouseClick(buttons["关闭"], Qt.LeftButton)
+        assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
+        assert app.property("theme_mode") == "light"
+        if hasattr(Qt, "ExpandedClientAreaHint"):
             scheme.assert_called_with(Qt.ColorScheme.Light)
-            assert redraw.call_count == 2
-        else:
-            scheme.assert_not_called()
-            redraw.assert_not_called()
-        other.close()
-        other.deleteLater()
+        dll.dwmapi.DwmSetWindowAttribute.assert_not_called()
+        dll.user32.RedrawWindow.assert_not_called()
         dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-        assert app.property("theme_mode") == "light"
 
 
-def check_caption_hit():
-    if not hasattr(Qt, "ExpandedClientAreaHint"):
-        return
-    win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
-    with patch.object(QApplication, "platformName", return_value="windows"), \
-            patch("settings.dialog.sys", win11), patch("settings.dialog._read_autostart", return_value=None):
-        dialog = SettingsDialog()
+def check_windows(app):
+    from settings import VERSION
+
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "settings_frameless"
+    output.mkdir(parents=True, exist_ok=True)
+    with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None):
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
     dialog.resize(920, 660)
     dialog.show()
-    QTest.qWait(30)
-    drag = bounds(dialog, dialog._item("dragArea"))
-    assert drag.bottom() <= bounds(dialog, dialog._item("search")).top()
-    msg = wintypes.MSG(hWnd=2**33 + 7, message=0x84)
-
-    def to_client(hwnd, pos):
-        assert hwnd.value == msg.hWnd
-        pos._obj.x += 2600
-        pos._obj.y += 900
-        return 1
-
-    def hit(x, y):
-        msg.lParam = ((y - 900) & 0xffff) << 16 | ((x - 2600) & 0xffff)
-        return dialog.nativeEvent(b"windows_generic_MSG", ctypes.addressof(msg))
-
-    with patch("settings.dialog.BaseDialog.nativeEvent", return_value=(False, 0)), \
-            patch.object(ctypes, "windll", create=True) as dll, \
-            patch.object(dialog, "devicePixelRatioF") as ratio, patch.object(dialog, "isMaximized") as maximized:
-        user = dll.user32
-        user.ScreenToClient.side_effect = to_client
-        for scale in (1, 1.25, 1.5, 1.75, 2, 2.25, 2.5):
-            ratio.return_value = scale
-            user.GetDpiForWindow.return_value = round(96 * scale)
-            user.GetSystemMetricsForDpi.side_effect = lambda key, dpi: round({32: 6, 33: 4, 92: 2}[key] * dpi / 96)
-            right, bottom = round(drag.width() * scale), round(drag.height() * scale)
-            maximized.return_value = False
-            assert hit(right - 1, bottom - 1) == (True, 2)
-            for x, y in ((right, 20), (right + 40, 20), (50, bottom), (50, bottom + 10),
-                         (0, 20), (40, 0), (round(6 * scale), 30), (40, round(4 * scale))):
-                assert hit(x, y) == (False, 0), (scale, x, y)
-            maximized.return_value = True
-            assert hit(0, 0) == (True, 2)
-            assert hit(-1, 10) == hit(10, -1) == hit(right, 10) == (False, 0)
-        for msg.message in (0x20a, 0xa3):  # 滚轮与非客户区双击仍由系统处理。
-            assert hit(50, 20) == (False, 0)
+    for mode in ("light", "dark"):
+        dialog._theme.setCurrentIndex(dialog._theme.findData(mode))
+        colors = T.GEMINI[mode]
+        for index, name in ((0, "general"), (1, "capture"), (6, "about")):
+            dialog._root.navigate(index)
+            QTest.qWait(40)
+            window_buttons(dialog)
+            assert dialog._view.geometry() == dialog.rect()
+            shot = dialog.grab().toImage()
+            assert shot.save(str(output / f"{mode}-{name}.png"))
+            for x, role in ((12, "sidebar"), (460, "canvas")):
+                column = round(x * shot.devicePixelRatio())
+                assert shot.pixelColor(column, 0) == QColor(colors["edge"])
+                assert shot.pixelColor(column, round(2 * shot.devicePixelRatio())) == QColor(colors[role])
+        for name, message in (
+            ("tray-about", SettingsDialog.about_dialog(VERSION)),
+            ("confirm", MessageDialog(None, "退出截图", "未保存的标注将丢失。",
+                                      confirm_text="丢弃标注", destructive=True, checkbox_text="不再提醒")),
+            ("notice", MessageDialog(None, "无法保存设置", "请检查文件夹权限。")),
+        ):
+            message.show()
+            QTest.qWait(40)
+            buttons = window_buttons(message)
+            heading = next(w for w in message.findChildren(QLabel) if w.property("class") == "title")
+            assert heading.geometry().right() < buttons["最小化"].x()
+            assert message.grab().save(str(output / f"{mode}-{name}.png"))
+            if name == "tray-about":
+                QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
+                app.processEvents()
+                assert message.isMaximized() and heading.y() == 0
+                QTest.mouseClick(window_buttons(message)["还原"], Qt.LeftButton)
+                app.processEvents()
+                confirm = next(b for b in message.findChildren(AppButton) if b.text() == "确定")
+                assert confirm.height() == 32 and confirm.isVisible()
+                assert message.childAt(confirm.mapTo(message, confirm.rect().center())) is confirm
+                QTest.mouseClick(confirm, Qt.LeftButton)
+                assert message.result() == QDialog.Accepted
+            else:
+                QTest.mouseClick(buttons["关闭"], Qt.LeftButton)
+                assert message.result() == QDialog.Rejected
+            assert not message.isVisible()
+            message.deleteLater()
     dialog.reject()
     dialog.deleteLater()
 
@@ -358,27 +377,12 @@ def check_surfaces(app):
                   getwindowsversion=lambda: SimpleNamespace(build=22000))), \
             patch("settings.dialog._read_autostart", return_value=None):
         dialog = SettingsDialog(apply_hotkeys=lambda _: None)
-    if hasattr(Qt, "ExpandedClientAreaHint"):
-        flags = dialog.windowFlags()
-        required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
-                    | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
-        assert flags & required == required and not flags & Qt.WindowTitleHint
     area = QApplication.primaryScreen().availableGeometry()
     assert area.contains(dialog.geometry()) and dialog.geometry().center() == area.center()
     assert dialog.width() == min(920, area.width() - 48) and dialog.height() == min(660, area.height() - 48)
     dialog.show()
     for mode in ("light", "dark"):
         apply_theme(app, mode)
-        about = SettingsDialog.about_dialog("0.2.4")
-        assert about.windowFlags() & Qt.FramelessWindowHint
-        about.show()
-        QTest.qWait(40)
-        assert about.grab().save(str(output / f"{mode}-about.png"))
-        confirm = about.findChild(QPushButton)
-        assert confirm.height() == 32
-        QTest.mouseClick(confirm, Qt.LeftButton)
-        assert not about.isVisible() and about.result()
-        about.deleteLater()
         dialog.resize(920, 660)
         dialog._root.navigate(0)
         QTest.qWait(40)
@@ -459,12 +463,11 @@ def check_surfaces(app):
 def check_workbench_restart(app, output, entry):
     """两条真实入口共用安装包，只有最后的交接和退出由测试截住。"""
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QLabel, QToolButton
+    from PySide6.QtWidgets import QToolButton
     from settings import check_updates
     from table import TableDialog
     from tools.check_table_interrupt import blank, result
     from tray import create_tray
-    from ui import MessageDialog
 
     original = app.property("theme_preference")
     apply_theme(app, "light" if entry == "gear" else "dark")
@@ -652,7 +655,7 @@ def check_app_updates(app, config):
         address.setProperty("text", "")
         stack.enter_context(patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=url))
 
-        for stop in ("cancel", "navigate", "late", "minimize", "ready", "close"):
+        for stop in ("cancel", "navigate", "late", "minimize", "chrome", "ready", "close"):
             click_setting(dialog, action)
             until("2.1.0")
             paused.clear()
@@ -681,18 +684,24 @@ def check_app_updates(app, config):
                 assert stage.directory.exists()
                 dialog._root.navigate(0)
                 dialog._root.navigate(6)
-            if stop == "minimize":
+            if stop in ("minimize", "chrome"):
                 until("更新已就绪，重启后生效")
                 ready = dialog._stage
-                dialog.showMinimized()
-                QTest.qWait(40)
-                dialog.showNormal()
-                QTest.qWait(40)
-                assert dialog._stage is ready and ready.directory.is_dir()
-                assert action.property("text") == "立即重启更新"
-                dialog.showMinimized()
-                QTest.qWait(40)
-                dialog.close()
+                if stop == "minimize":
+                    QTest.mouseClick(window_buttons(dialog)["最小化"], Qt.LeftButton)
+                    assert dialog.isMinimized()
+                    QTest.qWait(40)
+                    dialog.showNormal()
+                    QTest.qWait(40)
+                    assert dialog._stage is ready and ready.directory.is_dir()
+                    assert action.property("text") == "立即重启更新"
+                    dialog.showMinimized()
+                    QTest.qWait(40)
+                    dialog.close()
+                else:
+                    QTest.mouseClick(window_buttons(dialog)["关闭"], Qt.LeftButton)
+                assert not dialog.isVisible() and dialog._stage is None
+                wait(app, lambda: not ready.directory.exists(), "关窗后未清理已就绪的暂存包")
                 dialog.showNormal()
                 QTest.qWait(40)
                 assert dialog._stage is None and action.property("text") == "检查更新"
@@ -812,7 +821,6 @@ def check_package_results(app):
 def check_long_package_error():
     dialog = SettingsDialog(apply_hotkeys=lambda _: None)
     dialog.resize(640, 440)
-    dialog._root.setProperty("expanded", True)
     dialog._guides.setChecked(True)
     dialog.show_translation()
     dialog.show()
@@ -830,9 +838,9 @@ def check_long_package_error():
         query(alias)
         assert control.isVisible() and not dialog._theme.isVisible(), alias
     query("卸载")
-    assert dialog._root.property("topInset") == 36 and scroll.height() == 440
+    assert scroll.height() == 440
     assert dialog._item("fade").height() == 64
-    assert dialog._item("dragArea").width() == 480
+    assert isinstance(dialog.childAt(QPoint(480, 24)), FramelessChrome)
     area = scroll.mapRectToItem(dialog._root, scroll.boundingRect())
     assert area.bottom() == dialog._root.height()
     for name in ("cancel", "save"):
@@ -1040,7 +1048,7 @@ def main():
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
         check_caption(app)
-        check_caption_hit()
+        check_windows(app)
         check_short_navigation()
         check_navigation_hover(app)
         check_surfaces(app)
