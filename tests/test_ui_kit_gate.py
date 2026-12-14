@@ -78,11 +78,14 @@ def test_new_control_sites(tmp_path):
     page = tmp_path / "new.py"
     for source, required in (
         ("from PySide6.QtWidgets import QButtonGroup as Group\ngroup = Group(self)", "AppSegmented"),
+        ("class Modes(QButtonGroup): pass", "AppSegmented"),
+        ("from PySide6.QtWidgets import QButtonGroup as Group\nclass Modes(Group): pass", "AppSegmented"),
         ("class LocalSegmented(QWidget): pass", "AppSegmented"),
         ("pill = motion.SelectionPill(self)", "AppSegmented"),
         ("button.setAutoExclusive(True)", "AppSegmented"),
         ("box.setObjectName('TextSegment')", "AppSegmented"),
         ("class MyToast(QFrame): pass", "AppToast"),
+        ("class ZoomToast: pass", "AppToast"),
         ("tip.setObjectName('ZoomHud')", "AppToast"),
         ("tip = QLabel(self, Qt.ToolTip | Qt.FramelessWindowHint)", "AppToast"),
         ("QToolTip.showText(pos, text)", "AppToast"),
@@ -94,10 +97,44 @@ def test_new_control_sites(tmp_path):
         page.write_text(source)
         error, = check(tmp_path, {})
         assert required in error
-    page.write_text("bar = AppSegmented(items)\nshow_toast(msg)\nbutton.setToolTip(key)\n")
+    page.write_text("bar = AppSegmented(items)\nAppToast(msg)\nshow_toast(msg)\nbutton.setToolTip(key)\n")
     assert check(tmp_path, {}) == []
     (tmp_path / "card.qml").write_text("ButtonGroup {}\nToast {}")
     assert len(check(tmp_path, {})) == 2
+
+
+def test_tooltip_window_flags(tmp_path):
+    page = tmp_path / "feedback.py"
+    page.write_text(
+        "def zoom_tip(parent):\n"
+        "    flags = Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput\n"
+        "    label = QLabel('150%', parent, flags)\n"
+        "    QTimer.singleShot(1000, label.hide)\n"
+        "def caption(parent):\n"
+        "    flags = Qt.Widget\n"
+        "    label = QLabel('100%', parent, flags)\n"
+        "    label.setToolTip('zoom')\n"
+    )
+    error, = check(tmp_path, {})
+    assert error.startswith("feedback.py:3 ") and "AppToast" in error
+
+
+def test_multiline_qml_controls(tmp_path):
+    page = tmp_path / "Card.qml"
+    page.write_text(
+        "Item {\n"
+        "    ButtonGroup\n    { id: modes }\n"
+        "    component ZoomToast: Label { Timer {} }\n"
+        "    ZoomToast { text: '150%' }\n"
+        "}\n"
+    )
+    assert check(tmp_path, {}) == [
+        "Card.qml:2 请用 AppSegmented",
+        "Card.qml:4 请用 AppToast / show_toast",
+        "Card.qml:5 请用 AppToast / show_toast",
+    ]
+    page.write_text("// ZoomToast {}\nItem { ToolTip { text: 'ButtonGroup {}' } AppToast {} AppSegmented {} }")
+    assert check(tmp_path, {}) == []
 
 
 def test_new_control_ratchet(tmp_path):

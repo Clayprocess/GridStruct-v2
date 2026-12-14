@@ -49,7 +49,12 @@ def _kind(name):
         return "AppSegmented"
 
 
-def _custom_control(node, aliases):
+def _has_tooltip(expr, flags=()):
+    return any((isinstance(arg, ast.Attribute) and arg.attr == "ToolTip")
+               or (isinstance(arg, ast.Name) and arg.id in flags) for arg in ast.walk(expr))
+
+
+def _custom_control(node, aliases, tooltip_flags):
     def name_of(expr):
         name = ast.unparse(expr).rsplit(".", 1)[-1]
         return aliases.get(name, name)
@@ -58,9 +63,9 @@ def _custom_control(node, aliases):
         bases = [name_of(base) for base in node.bases]
         if set(bases) & {"QDialog", "QMessageBox"}:
             return "BaseDialog"
-        if bases:
-            return _kind(node.name) or _kind(" ".join(bases))
-        return
+        if "QButtonGroup" in bases:
+            return "AppSegmented"
+        return _kind(node.name) or _kind(" ".join(bases))
     name = name_of(node.func)
     owner = name_of(node.func.value) if isinstance(node.func, ast.Attribute) else ""
     if name in ("QButtonGroup", "SelectionPill", "setAutoExclusive"):
@@ -72,7 +77,7 @@ def _custom_control(node, aliases):
     if owner == "QToolTip" and name == "showText":
         return "AppToast / show_toast"
     if name in ("QLabel", "QWidget", "QFrame", "setWindowFlags", "setWindowFlag", "__init__"):
-        if any(isinstance(arg, ast.Attribute) and arg.attr == "ToolTip" for arg in ast.walk(node)):
+        if _has_tooltip(node, tooltip_flags):
             return "AppToast / show_toast"
 
 
@@ -92,15 +97,24 @@ def _python(path, source, remaining):
     tree = ast.parse(source, filename=path)
     aliases = {}
     parents = {}
+    # 只追踪同一函数内直接赋值的窗口标志，避免别处同名的 flags 被误判。
+    tooltip_flags = {tree: set()}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             aliases.update((a.asname, a.name) for a in node.names if a.asname)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            tooltip_flags[node] = set()
+        if (isinstance(node, (ast.Assign, ast.AnnAssign))
+                and isinstance(node.value, (ast.Attribute, ast.BinOp)) and _has_tooltip(node.value)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            tooltip_flags[node].update(t.id for t in targets if isinstance(t, ast.Name))
         for child in ast.iter_child_nodes(node):
             parents[child] = node
+            tooltip_flags[child] = tooltip_flags[node]
 
     for node, parent in parents.items():
         if isinstance(node, (ast.Call, ast.ClassDef)) and path != "ui/toast.py":
-            control = _custom_control(node, aliases)
+            control = _custom_control(node, aliases, tooltip_flags[node])
             if not control or (path == "ui/dialogs.py" and isinstance(node, ast.ClassDef)
                                and node.name == "BaseDialog"):
                 continue
@@ -142,6 +156,20 @@ def _python(path, source, remaining):
             yield f"{where} 请用 AppDropdown 替代 QComboBox"
 
 
+def _qml_controls(path, source):
+    # 注释和文案只保留换行，保证报错仍指向原行号。
+    source = re.sub(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                    lambda m: " " + "\n" * m[0].count("\n"), source, flags=re.S)
+    # 类型与左花括号可以分行，内联组件的声明则以冒号分隔名称和基类。
+    for match in re.finditer(r"\b(?:ButtonGroup|SegmentedButton|TabBar)\s*[{(]", source):
+        line = source.count("\n", 0, match.start()) + 1
+        yield f"{path}:{line} 请用 AppSegmented"
+    toast = r"(?:[A-Z]\w*)?(?i:Toast|SnackBar|Hud)"
+    for match in re.finditer(rf"\b(?:component\s+{toast}\s*:|(?!AppToast\b){toast}\s*[{{(])", source):
+        line = source.count("\n", 0, match.start()) + 1
+        yield f"{path}:{line} 请用 AppToast / show_toast"
+
+
 def check(root=ROOT, legacy=LEGACY):
     errors = []
     pending = {path: list(sites) for path, sites in legacy.items()}
@@ -158,15 +186,12 @@ def check(root=ROOT, legacy=LEGACY):
             if file.suffix == ".py":
                 errors.extend(_python(path, source, pending.get(path, [])))
             else:
+                errors.extend(_qml_controls(path, source))
                 for line, text in enumerate(source.splitlines(), 1):
                     if re.search(r"\bsetStyleSheet\s*\(", text):
                         errors.append(f"{path}:{line} 样式表仅允许在 styles/theme.py 设置")
                     if re.search(r"\bQComboBox\s*\(", text):
                         errors.append(f"{path}:{line} 请用 AppDropdown 替代 QComboBox")
-                    if re.search(r"\b(?:ButtonGroup|SegmentedButton|TabBar)\s*[{(]", text):
-                        errors.append(f"{path}:{line} 请用 AppSegmented")
-                    if re.search(r"\b(?:Toast|SnackBar|Hud)\s*[{(]", text, re.I):
-                        errors.append(f"{path}:{line} 请用 AppToast / show_toast")
                     if HEX_COLOR.search(text):
                         errors.append(f"{path}:{line} 颜色请引用 styles/tokens.py")
     for path, sites in pending.items():

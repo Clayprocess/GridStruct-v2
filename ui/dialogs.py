@@ -70,7 +70,9 @@ class MessageDialog(BaseDialog):
         self.setWindowTitle(title)
         center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
         area = (QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()).availableGeometry()
-        available = area.width() - 2 * T.SPACE_4
+        # 先预留圆角阴影，正文测宽和布局自动计算的窗口最小宽度才会使用同一块内框。
+        self._install_chrome(rounded=True)
+        available = area.marginsRemoved(self.contentsMargins()).width() - 2 * T.SPACE_4
         layout = QVBoxLayout(self)
         margin = T.GEMINI_METRICS["margin"]
         layout.setContentsMargins(margin, 0, margin, margin)
@@ -115,7 +117,6 @@ class MessageDialog(BaseDialog):
         header.addWidget(heading)
         header.addSpacing(3 * T.GEMINI_METRICS["control"])
         layout.insertLayout(0, header)
-        self.setMinimumWidth(layout.minimumSize().width())
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)
@@ -139,7 +140,6 @@ class MessageDialog(BaseDialog):
         confirm.clicked.connect(self.accept)
         actions.addWidget(confirm)
         layout.addLayout(actions)
-        self._install_chrome(rounded=True)
         # 按钮加入对话框后再指定焦点，否则勾选项或详情框会先拿到焦点。
         default = cancel if cancel_text else confirm
         default.setToolTip(default.text() + (" (Enter / Esc)" if cancel_text else " (Enter)"))

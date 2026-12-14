@@ -2,7 +2,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QFont, QHelpEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QListView, QPushButton, QScrollBar, QStackedWidget, QWidget
+from PySide6.QtWidgets import QDialog, QListView, QPlainTextEdit, QPushButton, QScrollBar, QStackedWidget, QWidget
 
 from styles import apply_theme, tokens as T
 from ui import AppButton, AppDropdown, AppSegmented, AppToast, FramelessChrome, MessageDialog, show_toast
@@ -424,6 +424,18 @@ def test_rounded_chrome(window, qapp):
     check_panel()
     QTest.keyClick(dialog, Qt.Key_Return)
     assert dialog.result() == QDialog.Rejected and not dialog.isVisible()
+
+
+def test_long_message_margins(window, qapp):
+    host, _ = window
+    dialog = MessageDialog(host, "警告", "项目归档/" * 100, cancel_text="取消")
+    dialog.show()
+    qapp.processEvents()
+    body = dialog.findChild(QPlainTextEdit).geometry()
+    panel = dialog.contentsRect()
+    assert body.left() - panel.left() == panel.right() - body.right() == T.GEMINI_METRICS["margin"]
+    assert dialog.width() <= dialog.screen().availableGeometry().width() - 2 * T.SPACE_4
+    dialog.close()
 
 
 def test_toast(window, qapp):
