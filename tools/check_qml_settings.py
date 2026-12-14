@@ -456,6 +456,91 @@ def check_surfaces(app):
         notice.assert_not_called()
 
 
+def check_workbench_restart(app, output, entry):
+    """两条真实入口共用安装包，只有最后的交接和退出由测试截住。"""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLabel, QToolButton
+    from settings import check_updates
+    from table import TableDialog
+    from tools.check_table_interrupt import blank, result
+    from tray import create_tray
+    from ui import MessageDialog
+
+    original = app.property("theme_preference")
+    apply_theme(app, "light" if entry == "gear" else "dark")
+    workbench = TableDialog(blank())
+    workbench.apply_analysis((), (result(QRect(0, 0, 100, 40), "1000"),))
+    workbench.show()
+    QTest.qWait(40)
+    workbench._table.item(0, 0).setText("1024.55")
+    review = workbench._review
+    assert review.can_undo and review.document.rows == (("1024.55",),)
+    completed = []
+
+    def restart(dialog, action):
+        click_setting(dialog, action)
+        message = app.activeModalWidget()
+        assert isinstance(message, MessageDialog)
+        text = "".join(w.text() for w in message.findChildren(QLabel))
+        assert "复制或导出" in text and "丢失" in text
+        assert message.focusWidget().text() == "返回"
+        assert all(b.height() == 32 for b in message.findChildren(QPushButton))
+        return message
+
+    def exercise():
+        dialog = app.activeModalWidget()
+        try:
+            assert isinstance(dialog, SettingsDialog)
+            action = dialog._item("update")
+            if entry == "gear":
+                dialog._root.navigate(6)
+                QTest.qWait(40)
+                click_setting(dialog, action)
+            wait(app, lambda: action.property("text") == "下载并更新", "未发现更新")
+            click_setting(dialog, action)
+            wait(app, lambda: action.property("text") == "立即重启更新", "未完成暂存")
+            stage = dialog._stage
+            prompt = restart(dialog, action)
+            assert prompt.grab().save(str(output / f"restart-{entry}.png"))
+            QTest.keyClick(prompt, Qt.Key_Return)
+            handoff.assert_not_called()
+            exit_app.assert_not_called()
+            assert dialog._stage is stage and stage.directory.is_dir()
+            assert workbench.isVisible() and workbench._review is review
+            assert review.can_undo and review.document.rows == (("1024.55",),)
+            workbench._undo()
+            assert review.document.rows == (("1000",),) and not review.can_undo
+            workbench._redo()
+            assert review.document.rows == (("1024.55",),) and review.can_undo
+            prompt = restart(dialog, action)
+            confirm = next(b for b in prompt.findChildren(QPushButton) if b.text() == "继续重启")
+            QTest.mouseClick(confirm, Qt.LeftButton)
+            assert dialog._stage is None
+            completed.append(stage)
+        finally:
+            dialog.reject()
+
+    with patch("update.handoff") as handoff, patch.object(QApplication, "exit") as exit_app:
+        if entry == "gear":
+            gear = next(b for b in workbench.findChildren(QToolButton) if b.toolTip().startswith("设置"))
+            QTest.mouseClick(gear, Qt.LeftButton)
+            exercise()
+        else:
+            workbench.showMinimized()
+            tray = create_tray(app, {"update": check_updates})
+            QTimer.singleShot(0, exercise)
+            tray.contextMenu().actions()[0].trigger()
+            tray.deleteLater()
+        # Qt 定时器内抛出的断言不会传给调用方，回到托盘事件循环外再核对结果。
+        assert len(completed) == 1, (entry, handoff.call_count, exit_app.call_count)
+        handoff.assert_called_once_with(completed[0])
+        exit_app.assert_called_once_with(0)
+        completed[0].discard()
+    workbench.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    apply_theme(app, original)
+
+
 def check_app_updates(app, config):
     """从按钮开始，网络只用内存响应；挂起读操作后切页或销毁窗口。"""
     from io import BytesIO
@@ -567,7 +652,7 @@ def check_app_updates(app, config):
         address.setProperty("text", "")
         stack.enter_context(patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=url))
 
-        for stop in ("cancel", "navigate", "late", "ready", "close"):
+        for stop in ("cancel", "navigate", "late", "minimize", "ready", "close"):
             click_setting(dialog, action)
             until("2.1.0")
             paused.clear()
@@ -596,6 +681,21 @@ def check_app_updates(app, config):
                 assert stage.directory.exists()
                 dialog._root.navigate(0)
                 dialog._root.navigate(6)
+            if stop == "minimize":
+                until("更新已就绪，重启后生效")
+                ready = dialog._stage
+                dialog.showMinimized()
+                QTest.qWait(40)
+                dialog.showNormal()
+                QTest.qWait(40)
+                assert dialog._stage is ready and ready.directory.is_dir()
+                assert action.property("text") == "立即重启更新"
+                dialog.showMinimized()
+                QTest.qWait(40)
+                dialog.close()
+                dialog.showNormal()
+                QTest.qWait(40)
+                assert dialog._stage is None and action.property("text") == "检查更新"
             if stop == "ready":
                 until("更新已就绪，重启后生效")
                 assert action.property("text") == "立即重启更新"
@@ -627,6 +727,9 @@ def check_app_updates(app, config):
             wait(app, lambda: not list(root.parent.glob(".gridstruct-update-*")), "取消或关闭后暂存未清理")
             assert exe.read_bytes() == b"old"
         assert not config.contains("update/url")
+        with patch("settings.get_settings", return_value=config):
+            for entry in ("gear", "tray"):
+                check_workbench_restart(app, output, entry)
         paused.clear()
         resume.clear()
 
@@ -662,6 +765,7 @@ def check_app_updates(app, config):
         opened.deleteLater()
         config.clear()
     print("PASS 手动检查、仅应用层、断网与证书、取消下载、切页及关窗清理、更新源保存")
+    print("PASS 最小化保留暂存、最小化后关闭清理、齿轮及托盘重启确认、返回后撤销重做、确认后单次交接")
 
 
 def check_package_results(app):

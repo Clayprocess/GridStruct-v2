@@ -14,7 +14,7 @@ import sys
 from threading import Event
 from urllib.error import URLError
 
-from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter
 from PySide6.QtQuick import QQuickItem
@@ -358,7 +358,9 @@ class SettingsDialog(BaseDialog):
             self.disconnect(self._focus_connection)
             self._focus_connection = None
         self._interrupt_modal()
-        self._reset_update()
+        # 最小化也会收到隐藏事件，但 Qt 仍把窗口视为可见；从最小化直接关闭时才清理。
+        if not self.isVisible():
+            self._reset_update()
         super().hideEvent(event)
 
     def changeEvent(self, event):
@@ -607,11 +609,31 @@ class SettingsDialog(BaseDialog):
 
     def _restart_update(self):
         from annotate import confirm_discard_all
-        from pin import save_pins
+        from table import TableDialog
 
         stage = self._stage
         if not confirm_discard_all() or self._stage is not stage:
             return
+        # 托盘打开的设置没有工作台父窗，且最小化的工作台也可能保留未导出的校对。
+        if any(isinstance(w, TableDialog) and w.isVisible() for w in QApplication.topLevelWidgets()):
+            prompt = MessageDialog(self, "重启会关闭识别工作台",
+                                   "请先复制或导出校对结果。继续重启会关闭所有识别工作台，未保存的校对将丢失。",
+                                   confirm_text="继续重启", cancel_text="返回", destructive=True)
+            prompt.setAttribute(Qt.WA_DeleteOnClose)
+            prompt.setModal(True)
+            prompt.accepted.connect(self._handoff_update)
+            prompt.show()
+            # 齿轮入口会继承工作台的按钮最小高度，等 Qt 应用样式后再恢复确认框的胶囊高度。
+            for button in prompt.findChildren(QPushButton):
+                button.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+            return
+        self._handoff_update()
+
+    @Slot()
+    def _handoff_update(self):
+        from pin import save_pins
+
+        stage = self._stage
         # 独立的识别文档进程没有托盘贴图，不能用空会话覆盖它们。
         if self._apply_hotkeys is not None and not save_pins():
             self._root.setProperty("updateInfo", {
