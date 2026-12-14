@@ -373,8 +373,8 @@ def check_capture_heights():
     assert panel.copy.text() == "复制已有译文"
     for mode in ("dark", "light"):
         apply_theme(app, mode)
-        for combo in (bar._ocr_layout, panel.direction):
-            check_combo_selection(combo, mode)
+        capture.check_layout_popup(app, bar, mode)
+        check_combo_selection(panel.direction, mode)
     window.select_tool("rect")
     with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
         for bounds in (QRect(0, 0, 1024, 800), QRect(-640, 0, 640, 480), QRect(0, 0, 800, 360),

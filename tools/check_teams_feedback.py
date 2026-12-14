@@ -68,8 +68,9 @@ def main():
                     app.processEvents()
                     assert not dialog.grab().isNull()
                     dialog._root.navigate(6)
-                    QTest.keyClick(dialog._view, Qt.Key_Tab)
-                    assert buttons["使用说明"].hasActiveFocus()
+                    for control in (dialog._item("update"), dialog._item("updateSource"), buttons["使用说明"]):
+                        QTest.keyClick(dialog._view, Qt.Key_Tab)
+                        assert control.hasActiveFocus(), control.objectName()
                     launch.reset_mock()
                     launch.return_value = True
                     QTest.keyClick(app.focusWidget(), Qt.Key_Return)
@@ -77,6 +78,11 @@ def main():
                     launch.assert_called_once_with(QUrl("https://github.com/Clayprocess/GridStruct-v2#readme"))
                     assert dialog.isVisible() and not dialog.result()
                     launch.reset_mock()
+                    if teams.isEnabled():
+                        QTest.keyClick(dialog._view, Qt.Key_Tab)
+                        assert teams.hasActiveFocus()
+                    QTest.keyClick(dialog._view, Qt.Key_Tab)
+                    assert buttons["复制反馈模板"].hasActiveFocus()
                     assert buttons["复制反馈模板"].x() - teams.x() - teams.width() == T.SPACE_2
                 dialog.close()
     print("PASS: Teams 中国区聊天、特殊字符、预填版本、无收件人和打开失败时的复制入口")

@@ -13,6 +13,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QAbstractButton, QWidget, QPushButton, QVBoxLayout
 from PySide6.QtTest import QTest
 
+from ui import AppButton
 from annotate import AnnotationWindow
 from pin import PinWindow
 from ocr import OCRResult, OCRState
@@ -108,7 +109,12 @@ def _visible_text(window):
 def _workbench_button(window):
     button = window._toolbar._open_workbench
     assert button.isVisible() and button.isEnabled(), "识别完成后工作台入口不可见或不可用"
-    assert button.text() == "工作台" and not button.icon().isNull(), "工作台入口文案或图标异常"
+    assert isinstance(button, AppButton) and button.kind == "secondary" and button.text() == "工作台"
+    image = button.grab().toImage()
+    left, size = T.GEMINI_METRICS["buttonPadding"], T.ICON_SIZE
+    icon = QRect(left, (button.height() - size) // 2, size, size)
+    assert len({image.pixelColor(QPoint(x, y) * image.devicePixelRatio()).rgba()
+                for x in range(icon.left(), icon.right()) for y in range(icon.top(), icon.bottom())}) > 2, "工作台图标未绘制"
     assert "打开识别工作台并结束截图" in button.toolTip(), button.toolTip()
     return button
 
@@ -166,7 +172,11 @@ def main():
                 controller._request.started_at = monotonic()
                 service.stage.emit(controller._request, "recognizing")
                 app.processEvents()
-                if "正在识别文字" not in _visible_text(window):
+                if isinstance(window, AnnotationWindow):
+                    progress = window._toolbar._ocr_progress
+                    assert progress.isVisible() and "正在识别文字" in progress.accessibleName()
+                    assert "取消识别" in _visible_text(window) and "正在识别文字" not in _visible_text(window)
+                elif "正在识别文字" not in _visible_text(window):
                     errors.append(f"{mode}/{type(window).__name__}: 无运行状态")
                 controller.cancel()
                 app.processEvents()

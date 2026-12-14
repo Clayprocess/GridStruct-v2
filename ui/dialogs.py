@@ -5,10 +5,12 @@ import errno
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
-from PySide6.QtCore import Qt, QRectF
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QCursor, QGuiApplication
 from styles import tokens as T
+from .chrome import FramelessChrome
 from .motion import animation
+from .primitives import AppButton
 
 
 class BaseDialog(QDialog):
@@ -18,6 +20,13 @@ class BaseDialog(QDialog):
         # 截图遮罩和贴图始终置顶，提示必须在它们上方才能完成当前操作。
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
         self._fade = animation(self, b"windowOpacity", T.MOTION_BASE)
+
+    def _install_chrome(self):
+        # QDialog 默认附带系统标题和菜单标志。只保留对话框身份与置顶，让内容铺到最上沿。
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self._chrome = FramelessChrome(self)
+        for button in self._chrome.findChildren(AppButton):
+            button.setFocusPolicy(Qt.NoFocus)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -34,13 +43,29 @@ class BaseDialog(QDialog):
         self._fade.start()
 
 
+class _DialogButton(QPushButton):
+    """QDialog 只识别 QPushButton 的默认键，外观和鼠标交互交给 AppButton。"""
+
+    def __init__(self, text, kind):
+        super().__init__(text)
+        self.face = AppButton(text, self, kind=kind)
+        self.face.setFocusPolicy(Qt.NoFocus)
+        self.face.setFocusProxy(self)
+        self.face.clicked.connect(self.click)
+        self.setFixedHeight(T.GEMINI_METRICS["control"])
+
+    def resizeEvent(self, event):
+        self.face.setGeometry(self.rect())
+
+    def paintEvent(self, event):
+        # 避免原生默认按钮的底色和文字与胶囊重复绘制。
+        pass
+
+
 class MessageDialog(BaseDialog):
     def __init__(self, parent, title, text, *, confirm_text="确定",
                  cancel_text=None, checkbox_text=None, destructive=False):
         super().__init__(parent)
-        self.setWindowFlag(Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self._drag_offset = None
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
         center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
@@ -48,7 +73,7 @@ class MessageDialog(BaseDialog):
         available = area.width() - 2 * T.SPACE_4
         layout = QVBoxLayout(self)
         margin = T.GEMINI_METRICS["margin"]
-        layout.setContentsMargins(margin, margin, margin, margin)
+        layout.setContentsMargins(margin, 0, margin, margin)
         layout.setSpacing(T.SPACE_4)
         width = min(480, available - 2 * margin)
         message = QLabel(text, self)
@@ -84,60 +109,52 @@ class MessageDialog(BaseDialog):
         heading.setTextFormat(Qt.PlainText)
         heading.setProperty("class", "title")
         heading.setAttribute(Qt.WA_TransparentForMouseEvents)
-        layout.insertWidget(0, heading)
+        heading.setWordWrap(True)
+        heading.setMinimumHeight(T.GEMINI_METRICS["control"] + 2 * T.GEMINI_METRICS["small"])
+        header = QHBoxLayout()
+        header.addWidget(heading)
+        header.addSpacing(3 * T.GEMINI_METRICS["control"])
+        layout.insertLayout(0, header)
         self.setMinimumWidth(layout.minimumSize().width())
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)
+        layout.addStretch()
         actions = QHBoxLayout()
         actions.setSpacing(T.SPACE_2)
         actions.addStretch()
         if destructive and not cancel_text:
             cancel_text = "取消"
         if cancel_text:
-            cancel = QPushButton(cancel_text)
-            cancel.setProperty("class", "outline")
-            cancel.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+            cancel = _DialogButton(cancel_text, "secondary")
             cancel.clicked.connect(self.reject)
             actions.addWidget(cancel)
-        confirm = QPushButton(confirm_text)
-        confirm.setProperty("class", "destructive" if destructive else "primary")
-        confirm.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        if destructive:
+            # 危险操作保留红色警示，不能呈现为蓝色推荐按钮。
+            confirm = QPushButton(confirm_text)
+            confirm.setProperty("class", "destructive")
+            confirm.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        else:
+            confirm = _DialogButton(confirm_text, "primary")
         confirm.clicked.connect(self.accept)
         actions.addWidget(confirm)
         layout.addLayout(actions)
+        self._install_chrome()
         # 按钮加入对话框后再指定焦点，否则勾选项或详情框会先拿到焦点。
         default = cancel if cancel_text else confirm
         default.setToolTip(default.text() + (" (Enter / Esc)" if cancel_text else " (Enter)"))
         default.setDefault(True)
         default.setFocus()
 
-    def paintEvent(self, event):
-        mode = QGuiApplication.instance().property("theme_mode") or "light"
-        colors = T.GEMINI[mode]
-        radius = T.GEMINI_METRICS["cardRadius"]
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(QColor(colors["edge"]))
-            painter.setBrush(QColor(colors["canvas"]))
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
-
+    # 标题之外的对话框留白也允许拖动，沿用相同的系统移动与离屏回退。
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag_offset = event.globalPosition().toPoint() - self.pos()
-        else:
-            super().mousePressEvent(event)
+        self._chrome.mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._drag_offset is not None:
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
-        else:
-            super().mouseMoveEvent(event)
+        self._chrome.mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag_offset = None
-        super().mouseReleaseEvent(event)
+        self._chrome.mouseReleaseEvent(event)
 
 
 def save_error_hint(error):

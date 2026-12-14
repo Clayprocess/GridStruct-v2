@@ -6,7 +6,6 @@ import "../components"
 Rectangle {
     id: root
     color: g.canvas
-    property bool expanded: false
     property bool tray: false
     property bool windows: false
     property bool feedback: false
@@ -22,7 +21,8 @@ Rectangle {
     property int page: 0
     readonly property string query: search.text.trim().toLowerCase()
     readonly property int contentTop: g.header + g.small
-    readonly property int topInset: expanded ? g.caption : 0
+    // 顶部拖动区与 FramelessChrome 的按钮和上下留白等高，窄窗也不能盖住搜索框。
+    readonly property int topInset: g.control + 2 * g.small
     // Flow 只能把按钮移到下一行，单个最长按钮仍要留足空间。
     readonly property bool compact: width < g.navWidth + 2 * (g.margin + g.inset) + release.implicitWidth
     readonly property int sidebarWidth: compact ? g.comboMin + 2 * g.medium : g.navWidth
@@ -623,7 +623,7 @@ Rectangle {
                 }
             }
         }
-        // 让内容滚到标题背后。上方保持不透明，原生窗口按钮与页名下方都不透字。
+        // 让内容滚到标题背后。上方保持不透明，窗口按钮与页名下方都不透字。
         Rectangle {
             objectName: "fade"
             width: parent.width - g.small
@@ -678,10 +678,5 @@ Rectangle {
             primary: !(updateButton.visible && updateButton.primary)
             onClicked: root.save()
         }
-    }
-    MouseArea {
-        objectName: "dragArea"
-        width: root.width - g.captionButtons
-        height: root.topInset
     }
 }

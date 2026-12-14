@@ -13,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton, QToolTip
@@ -81,6 +81,76 @@ def check_fast_handoff(app, screen):
             finally:
                 flow.cancel()
                 app.processEvents()
+
+
+def check_save_handoff(app, folder):
+    # 正式入口在框选条多放一个录制按钮。弹出文件对话框时旧条若只排队销毁，右端会露出第二枚复制图标。
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "capture_ocr_polish"
+    output.mkdir(parents=True, exist_ok=True)
+    path = Path(folder) / "capture.png"
+    flow = ScreenshotFlow(app)
+    frames = []
+
+    def snapshot():
+        panels = [w for w in app.topLevelWidgets() if isinstance(w, FloatPanel) and w.isVisible()]
+        return [(w, w.geometry(), w.grab().toImage()) for w in panels]
+
+    def choose_file(*_args):
+        frames.append(snapshot())
+        loop = QEventLoop()
+        QTimer.singleShot(120, loop.quit)
+        loop.exec()
+        frames.append(snapshot())
+        return str(path), "PNG"
+
+    with patch.object(app, "record_flow", create=True), patch("export.image.show_toast"), \
+            patch("export.image.QFileDialog.getSaveFileName", side_effect=choose_file):
+        for mode in ("light", "dark"):
+            apply_theme(app, mode)
+            try:
+                flow.start()
+                flow._win._set_selection(QRect(120, 65, 320, 150))
+                old = flow._panel
+                assert old._buttons["record"].isVisible()
+                old_width = old.width()
+                frames.clear()
+                # 和桌面一样从外层事件循环分发点击，保存对话框再进入内层循环。
+                dispatch = QEventLoop()
+
+                def click_save():
+                    QTest.mouseClick(old._buttons["save"], Qt.LeftButton)
+                    dispatch.quit()
+
+                QTimer.singleShot(0, click_save)
+                dispatch.exec()
+                frames.append(snapshot())
+                app.processEvents()
+                frames.append(snapshot())
+                panel = flow._ann._toolbar
+                assert path.is_file() and QPixmap(str(path)).size() == flow._ann._render().size()
+                path.unlink()
+                assert all([w for w, _, _ in frame] == [panel] for frame in frames), [
+                    [rect for _, rect, _ in frame] for frame in frames]
+                assert flow._panel is None and old_width > panel.width()
+                assert all(frame[0][1] == panel.geometry() for frame in frames)
+                row = panel._row_rect(panel._button_row)
+                end = panel._row_rect(panel._buttons["confirm"])
+                assert end.right() == row.right() - T.OVERLAY_PAD
+                assert panel._row_rect(panel._buttons["cancel"]).right() < end.left()
+                image = frames[-1][0][2]
+                tail = QRect(end.topLeft() * image.devicePixelRatio(), end.size() * image.devicePixelRatio())
+                assert all(frame[0][2].copy(tail) == image.copy(tail) for frame in frames)
+                assert image.pixelColor(row.topRight() * image.devicePixelRatio()).alpha() < 128
+                assert image.save(str(output / f"{mode}-saved.png"))
+                with patch("export.image.QFileDialog.getSaveFileName", return_value=("", "")) as cancel:
+                    QTest.mouseClick(panel._buttons["save"], Qt.LeftButton)
+                    cancel.assert_called_once()
+                assert [(w, rect) for w, rect, _ in snapshot()] == [(panel, frames[-1][0][1])]
+                assert not path.exists() and flow._ann.isVisible()
+            finally:
+                flow.cancel()
+                app.processEvents()
+    apply_theme(app, "light")
 
 
 def button_state(panel, group):
@@ -291,6 +361,7 @@ def main():
         with patch("capture.flow.capture_virtual_desktop", return_value=capture):
             flow = ScreenshotFlow(app)
             try:
+                check_save_handoff(app, folder)
                 check_fast_handoff(app, screen)
                 flow.start()
                 overlay = flow._win

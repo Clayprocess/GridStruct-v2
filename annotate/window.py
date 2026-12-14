@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 from .canvas import AnnotationCanvas
 from .toolbar import FloatPanel, shortcut_action, shortcut_tool
 from .options import ToolOptions
-from ui import TranslationPreview, ask_confirmation, floating_window_type, MessageDialog, show_toast
+from ui import AppButton, AppDropdown, TranslationPreview, ask_confirmation, floating_window_type, MessageDialog, show_toast
 from ui.motion import animation
 from settings import get_settings
 from styles import tokens as T
@@ -353,7 +353,7 @@ class AnnotationWindow(QWidget):
         if (isinstance(text, QGraphicsTextItem) and text.textInteractionFlags() & Qt.TextEditable
                 and (obj is self._canvas or obj is self._canvas.viewport())):
             return False
-        if event.matches(QKeySequence.Copy) and not isinstance(obj, (QLineEdit, QAbstractSpinBox, QComboBox)):
+        if event.matches(QKeySequence.Copy) and not isinstance(obj, (QLineEdit, QAbstractSpinBox, QComboBox, AppDropdown)):
             if self._ocr_selected_text:
                 # 原图选字时 Ctrl+C 只复制文字、留在截图里，可以接着选下一段。
                 QApplication.clipboard().setText(self._ocr_selected_text)
@@ -366,6 +366,8 @@ class AnnotationWindow(QWidget):
             return False
         action = shortcut_action(event)
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if isinstance(obj, (AppDropdown, AppButton)):
+                return False
             # 数值框提交后 Enter 还会冒泡到工具条，不能因此结束截图。
             if obj.window() is self._toolbar and not isinstance(obj, QAbstractButton):
                 return False
