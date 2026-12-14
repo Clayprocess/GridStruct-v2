@@ -243,7 +243,7 @@ def check_dialog(app):
         assert (table.rowCount(), table.columnCount()) == (5, 4) and table.columnSpan(0, 1) == 3
         # 拖第 2 条竖线到 C 列中间：360→450 后“1,350”仍在 C 列（中心 410 < 450）。
         # 小屏适配后多个原图像素会落在同一逻辑像素；精确落线用原大验收。
-        dialog.space.set_scale((720 + 32) / dialog.space.cards["source"].width())
+        dialog.space.set_scale(1.)
         scale = canvas.scale
         start = QPoint(round(360 * scale), round(130 * scale))
         QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
@@ -301,6 +301,8 @@ def check_screenshot_regions(app):
     assert dialog._regions_button.isEnabled() and dialog._join.isHidden()
     dialog._regions_button.click()
     canvas = dialog._canvas
+    # 缩到小窗时起点进入旧框的角点命中区；按原图像素验证补画。
+    dialog.space.set_scale(1.)
     scale = canvas.scale
     start, end = QPoint(round(30 * scale), round(350 * scale)), QPoint(round(400 * scale), round(395 * scale))
     QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, start)
@@ -430,7 +432,7 @@ def check_selection_after_grid_change(app):
     dialog.apply_analysis((), (TableResult(None, (), Suggestion(Candidate(grid, 'structure', 1.0), (), 'probe')),))
     canvas = dialog._canvas
     canvas.select_cell(1, 1)
-    dialog._scheme_chosen(1)
+    dialog._schemes.set_current_value(dialog._schemes.values[1])
     QTest.keyClick(canvas, Qt.Key_Right, Qt.ShiftModifier)
     assert canvas._selected == {(0, 0)}, ('scheme selection', canvas._selected)
     assert not canvas.can_merge

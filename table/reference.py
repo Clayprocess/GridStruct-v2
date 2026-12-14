@@ -2,7 +2,7 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QPoint, QRect, QTimer, Qt, Slot
+from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QFrame, QStyle, QStyledItemDelegate, QTextEdit
 
@@ -95,7 +95,7 @@ class TextReference(WorkbenchReference):
 
     def _translate(self):
         self.output.clear()
-        self._submit(self.texts[0], self.direction.currentData(), _parts(self.lines))
+        self._submit(self.texts[0], self.direction.current_value, _parts(self.lines))
 
     def _append_text(self, result):
         # QTextEdit 会把末尾光标推到新增文字末端。只让用户自己的光标变化请求定位。
@@ -146,7 +146,7 @@ class TableReference(WorkbenchReference):
     def _next_cell(self):
         for index, text in self.remaining:
             translatable, detected, reason = self.directions[index]
-            direction = self.direction.currentData() or detected
+            direction = self.direction.current_value or detected
             if not translatable or not direction:
                 if translatable:
                     self.skipped.append(self.cells[index][2])
@@ -183,7 +183,7 @@ class TableReference(WorkbenchReference):
 
 
 def link_color():
-    mode = QApplication.instance().property("theme_mode")
+    mode = QApplication.instance().property("theme_mode") or "light"
     if mode == "light":
         return QColor(T.LIGHT["table_selection"])
     # 联动用半透明提示灰，直接叠深色选区底会融入卡片。
@@ -193,7 +193,7 @@ def link_color():
 
 
 def draw_link_frame(painter, rect):
-    mode = QApplication.instance().property("theme_mode")
+    mode = QApplication.instance().property("theme_mode") or "light"
     colors = T.THEMES[mode]
     painter.save()
     painter.setPen(QPen(QColor(colors["table_selection_text"] if mode == "dark" else T.GEMINI[mode]["text"]), 2))
@@ -264,6 +264,7 @@ class ComparisonLink(QObject):
                 edge.setAttribute(Qt.WA_TransparentForMouseEvents)
                 edge.hide()
                 self.edges[view] = edge
+                view.verticalScrollBar().valueChanged.connect(self._updated)
                 view.cursorPositionChanged.connect(self._changed)
                 view.selectionChanged.connect(self._changed)
         selected = source.selectionModel().hasSelection() if panel.cells else source.textCursor().hasSelection()
@@ -313,11 +314,15 @@ class ComparisonLink(QObject):
             rect = self._cells(view, target)
         else:
             rect = self._text(view, target)
-        # 流式增量只更新标记，不能把用户已经拖走的画布反复拉回。
-        if rect and self.pending is view and not self.space._press and not QApplication.mouseButtons():
+        # 流式增量只刷新标记，用户主动定位才滚动另一栏。
+        if rect and self.pending is view and not QApplication.mouseButtons():
             self.pending = None
-            rect.translate(target.viewport().mapTo(self.space, QPoint()))
-            self.space.reveal_rect(rect, smooth=True)
+            for bar, pos, edge, size in (
+                (target.verticalScrollBar(), rect.top(), rect.bottom(), target.viewport().height()),
+                (target.horizontalScrollBar(), rect.left(), rect.right(), target.viewport().width()),
+            ):
+                if pos < 0 or edge >= size:
+                    bar.setValue(bar.value() + pos - max(0, (size - (edge - pos)) // 2))
 
     def _cells(self, view, target):
         view.itemDelegate().linked = ()

@@ -270,9 +270,10 @@ def check_pages_late_callback_and_view(app):
     dialog.set_mode("table")
     assert abs(dialog.space.scale - 1.2) < .01, "模式往返丢失原图比例"
     flush(app)
-    assert abs(dialog.space.cards["source"].width() - original * 1.2) <= 1
-    capsule = dialog._mode_bar._capsule
-    assert abs(capsule.geometry().center().x() - dialog._mode_bar.rect().center().x()) <= 1
+    assert dialog.space.cards["source"].width() == original
+    assert dialog._canvas.width() == round(page.image.width() * 1.2)
+    for button in dialog._mode_bar._buttons.values():
+        assert dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
     close(app, dialog)
 
 
@@ -283,11 +284,11 @@ def check_text_first_pages_and_callbacks(app):
     dialog = TableDialog(pages, initial_mode="text")
     dialog.show()
     flush(app)
-    assert dialog._page_tools.parent() is dialog.space
+    assert dialog._page_tools.parent() is dialog.space.panes["source"]
     dialog.set_stage("loading", 0)
     assert "正在准备识别引擎" in dialog._wait_label.text()
     dialog.apply_text_results(records, 0, image)
-    assert dialog._page_tools.parent() is dialog.space
+    assert dialog._page_tools.parent() is dialog.space.panes["source"]
     dialog.apply_analysis(*analyzed(image, records), page=0)
     dialog._next_page.click()
     assert dialog._page_input.text() == "2" and dialog.text_pane is None
@@ -302,7 +303,7 @@ def check_text_first_pages_and_callbacks(app):
     placeholder = dialog._table._placeholder
     assert placeholder.isVisible() and not dialog._review_tools.isVisible()
     assert placeholder.geometry() == dialog._table.rect()
-    assert dialog._page_tools.parent() is dialog.space
+    assert dialog._page_tools.parent() is dialog.space.panes["source"]
     dialog._previous_page.click()
     assert dialog._page_input.text() == "1" and dialog._review.document.cell(0, 0).text == "Item"
     assert not dialog._table._placeholder.isVisible() and dialog._review_tools.isVisible()
@@ -369,11 +370,14 @@ def check_manual_zoom(app):
         dialog.resize(880, 610)
         flush(app)
         assert dialog.space.scale == 1.5
-        assert dialog.space.heads["source"].contains(dialog._page_tools.geometry())
+        assert dialog.space.panes["source"].header.geometry().contains(dialog._page_tools.geometry())
+        view = dialog.space._view
+        old = view.verticalScrollBar().value()
         dialog.space.pan(QPoint(0, -120))
-        assert not dialog._page_tools.geometry().intersects(dialog.space.footer)
+        assert view.verticalScrollBar().value() == min(view.verticalScrollBar().maximum(), old + 120)
+        assert dialog._page_tools.geometry().bottom() < view.mapTo(dialog.space.panes["source"], QPoint()).y()
         dialog.space.reset()
-        assert dialog.space.scale == 1.
+        assert view.verticalScrollBar().maximum() == 0 and view.horizontalScrollBar().maximum() == 0
     close(app, dialog)
 
 
@@ -388,7 +392,7 @@ def check_reading(app):
     text.setFocus()
     assert text.graphicsProxyWidget() is None and text.parentWidget() is pane
     assert pane._tools.x() == text.x()
-    assert pane._copy.property("class") == "primary"
+    assert pane._copy.kind == "primary"
     dialog.resize(860, 550)
     flush(app)
     def first_line():
@@ -398,7 +402,7 @@ def check_reading(app):
     dialog.resize(1550, 850)
     flush(app)
     assert first_line().textLength() > narrow
-    assert dialog.space.heads["source"].contains(dialog._page_tools.geometry())
+    assert dialog.space.panes["source"].header.geometry().contains(dialog._page_tools.geometry())
     pane._copy.click()
     assert QApplication.clipboard().text() == original
     text.moveCursor(QTextCursor.End)
@@ -418,22 +422,21 @@ def check_reading(app):
         flush(app)
 
     wheel(120, Qt.ControlModifier)
-    larger = first_line().height()
-    assert larger > height and dialog.space.overlay.hud == "画布 108%", (height, larger)
+    assert first_line().height() == height and pane.preview.transform().m11() == source_scale
     for mode in ("dark", "light"):
         apply_theme(app, mode)
         flush(app)
-        assert first_line().height() == larger and text.document().availableUndoSteps() == depth > 0
+        assert first_line().height() == height and text.document().availableUndoSteps() == depth > 0
         assert text.textCursor().position() == pos.position() and text.textCursor().anchor() == pos.anchor()
-        assert pane._document is document and pane.preview.transform().m11() > source_scale
+        assert pane._document is document and pane.preview.transform().m11() == source_scale
         assert any(mark.format.underlineColor() == QColor(T.THEMES[mode]["pending_line"])
                    for mark in text.extraSelections())
     dialog.space.set_scale(1.5)
-    assert first_line().height() > larger
+    assert first_line().height() == height and pane.preview.transform().m11() == 1.5
     dialog.space.set_scale(1.08)
     QTest.keyClick(app.focusWidget(), Qt.Key_0, Qt.ControlModifier)
     flush(app)
-    assert first_line().height() == height and dialog.space.overlay.hud == "画布 100%"
+    assert first_line().height() == height and dialog.space.scale == source_scale
     assert text.textCursor().selectedText() == "draft"
     dialog.show_page(1)
     dialog.show_page(0)
@@ -446,9 +449,10 @@ def check_reading(app):
         flush(app)
         assert text.viewport().rect().contains(text.cursorRect().center())
         assert not pane._tools.geometry().intersects(text.geometry())
-        assert not text.verticalScrollBar().isVisible()
+        assert text.verticalScrollBar().isVisible()
+    top = text.verticalScrollBar().value()
     wheel(120, Qt.NoModifier)
-    assert text.scale == dialog.space.scale == 1.08
+    assert text.verticalScrollBar().value() < top and text.scale == 1. and dialog.space.scale == source_scale
     close(app, dialog)
 
 
@@ -462,21 +466,17 @@ def check_title_bar(app):
             dialog = ready_dialog(app)
         sidebar = dialog._sidebar
         title = dialog.findChild(QLabel, "WorkbenchTitle")
-        anchor = sidebar.mapToGlobal(QPoint())
-        initial = dialog.space.hidden
-        for index, hidden in enumerate((initial, not initial, initial)):
-            if index:
-                QTest.mouseClick(sidebar, Qt.LeftButton)
-                flush(app)
-            assert ("source" not in dialog.space.cards) == hidden
-            assert sidebar.isVisible() and sidebar.mapToGlobal(QPoint()) == anchor
+        restore = dialog.space.restore["source"]
+        for button in (sidebar, restore, sidebar, restore):
+            assert dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
             assert title.isVisible() and title.text() == dialog.windowTitle() == "GridStruct-V2"
             assert title.width() >= title.sizeHint().width()
-            assert sidebar.parentWidget() is dialog.space
-            assert title.geometry().bottom() < sidebar.mapTo(dialog, QPoint()).y()
-            assert dialog.childAt(sidebar.mapTo(dialog, sidebar.rect().center())) is sidebar
-            if not hidden:
-                assert dialog.space.heads["source"].contains(sidebar.geometry())
+            if button is sidebar:
+                assert title.geometry().bottom() < sidebar.mapTo(dialog, QPoint()).y()
+            QTest.mouseClick(button, Qt.LeftButton)
+            flush(app)
+            assert ("source" not in dialog.space.cards) == (button is sidebar)
+            assert restore.isVisible() == (button is sidebar)
         handle = dialog.windowHandle()
         assert not handle.icon().isNull()
         for index, expected in enumerate((pinned, not pinned, pinned)):
@@ -486,10 +486,10 @@ def check_title_bar(app):
             flags = handle.flags()
             assert bool(flags & Qt.WindowStaysOnTopHint) == expected
             assert handle.title() == "GridStruct-V2"
-            if hasattr(Qt, "ExpandedClientAreaHint"):
-                required = (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint | Qt.CustomizeWindowHint
-                            | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
-                assert flags & required == required and not flags & Qt.WindowTitleHint, flags
+            assert flags & Qt.FramelessWindowHint
+            for button in (dialog.chrome._min, dialog.chrome._max, dialog.chrome._close):
+                assert dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
+                assert dialog.space.y() > button.geometry().bottom()
         close(app, dialog)
     settings.remove("window/table_topmost")
 
@@ -561,17 +561,16 @@ def check_escape_and_size(app):
     QTest.mouseMove(canvas, start + QPoint(10, 0))
     assert canvas.cursor().shape() == Qt.ClosedHandCursor
     QTest.keyClick(canvas, Qt.Key_Escape)
-    assert canvas.cursor().shape() == Qt.OpenHandCursor
-    QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
+    assert not dialog._regions_mode and dialog._current.rect == QRect(120, 130, 400, 160)
+    dialog._regions_button.click()
+    canvas = dialog._canvas
     start = QPoint(round(700 * canvas.scale), round(400 * canvas.scale))
     QTest.mousePress(canvas, Qt.LeftButton, pos=start)
     QTest.mouseMove(canvas, start + QPoint(40, 40))
     assert canvas._drag
     QTest.keyClick(canvas, Qt.Key_Escape)
-    QTest.mouseRelease(canvas, Qt.LeftButton, pos=start)
-    assert not canvas._drag and len(canvas.regions) == 1
-    QTest.keyClick(canvas, Qt.Key_Escape)
     assert not dialog._regions_mode and dialog.isVisible()
+    assert len(dialog._state.tables) == 1 and dialog._state.regions is None
     dialog.set_mode("text")
     text = dialog.text_pane._text
     text.selectAll()
@@ -609,12 +608,13 @@ def check_live_theme(app):
     dialog._refresh()
     dialog._table.setCurrentCell(1, 1)
     dialog._preview_amounts()
+    previous_scale = dialog.space.scale
     dialog.space.set_scale(1.6)
     dialog._area.horizontalScrollBar().setValue(190)
     flush(app)
     assert dialog._amount_preview and review.can_undo and dialog._tabs.currentIndex() == 1
     assert not dialog._copy_button.isEnabled() and dialog._amount_preview_group.isVisible()
-    assert dialog.space.scale == 1. and text.textCursor().hasSelection()
+    assert dialog.space.scale == previous_scale and text.textCursor().hasSelection()
     assert (0, 1) in review.pending_cells()
     with patch("settings.dialog._read_autostart", return_value=None):
         preferences = SettingsDialog()
@@ -624,7 +624,7 @@ def check_live_theme(app):
     def snapshot():
         cursor = text.textCursor()
         return (dialog.winId(), dialog.mode, dialog._index, dialog._tabs.currentIndex(),
-                dialog._table, dialog._canvas, dialog.space, (dialog.space.scale, dialog.space.offset.toPoint()),
+                dialog._table, dialog._canvas, dialog.space, (dialog.space.scale, dialog._area.horizontalScrollBar().value()),
                 dialog._selected_cells(), dialog._review.document, len(review._undo),
                 dialog._amount_preview.copy(), dialog._amount_preview_group.isVisible(),
                 pane._text, text.toPlainText(), pane._document.draft, cursor.position(),
@@ -642,17 +642,17 @@ def check_live_theme(app):
             expected = tinted_icon(name, colors[role], size).pixmap(QSize(size, size), 1.0).toImage()
             assert actual == expected, (mode, name, role, kind, state)
 
-        icon_matches(dialog._mode_bar._buttons["table"].icon(), "table", "table_foreground", state=QIcon.On)
-        icon_matches(dialog._mode_bar._buttons["text"].icon(), "mode-text", "table_muted")
-        icon_matches(dialog._export.icon(), "export", "table_foreground")
-        icon_matches(dialog._mode_bar._pin.icon(), "pin", "table_muted")
-        icon_matches(dialog._table_picker._back.icon(), "chevron-left", "table_foreground")
-        icon_matches(dialog._copy_button.icon(), "copy", "muted_foreground", QIcon.Disabled)
         icon_matches(dialog._tabs.tabIcon(1), "table", "table_foreground")
-        icon_matches(dialog._schemes.itemIcon(0), "table", "table_foreground")
-        colors = {**colors, "white": T.GEMINI_METRICS["white"]}
-        icon_matches(pane._copy.icon(), "copy", "white")
-        icon_matches(dialog._sidebar.icon(), "sidebar" if dialog.space.hidden else "chevron-left", "table_foreground")
+        for button, icon in ((dialog._mode_bar._buttons["table"], "table"),
+                             (dialog._mode_bar._buttons["text"], "mode-text"),
+                             (dialog._export, "export"), (dialog._copy_button, "copy"),
+                             (dialog._table_picker._back, "chevron-left"), (dialog._sidebar, "chevron-left")):
+            assert button._symbol == icon
+            assert button.height() == T.WORKBENCH_PILL_HEIGHT
+        image = dialog._sidebar.grab().toImage()
+        ink = QColor(T.GEMINI[mode]["text"])
+        assert any(abs(image.pixelColor(x, y).lightness() - ink.lightness()) < 30
+                   for x in range(image.width()) for y in range(image.height()))
         items = preferences._item("search").parentItem().childItems()
         nav = next(item for item in items if item.objectName() == "nav0")
         assert nav.property("chosen")
@@ -703,7 +703,7 @@ def check_legacy_and_render(app):
     assert legacy.mode == "text" and legacy.text_pane._preview.isHidden()
     legacy.show()
     flush(app)
-    assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * legacy.space.inset
+    assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * T.SPACE_3
     assert "不含原图" in legacy._mode_bar._buttons["table"].toolTip()
     assert not legacy._mode_bar._buttons["table"].isEnabled(), "纯文字历史开放了无原图表格模式"
     legacy.text_pane._copy_all()

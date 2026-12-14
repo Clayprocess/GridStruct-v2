@@ -6,16 +6,16 @@ import logging
 from os.path import commonprefix
 from threading import Event
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QThread, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
-    QPlainTextEdit, QTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout,
+    QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
+    QPlainTextEdit, QTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from styles import tokens as T
 from .menu import menu_icon
-from .icons import tinted_icon
+from .primitives import AppButton, AppDropdown
 from .theme import subscribe_theme
 
 
@@ -312,7 +312,8 @@ class TranslationPreview(QFrame):
         self.spatial = owner.objectName() in ("OCRReview", "TableReviewPane")
         if self.spatial:
             self.setObjectName("ReferenceCard")
-        owner.installEventFilter(self)
+        if not self.spatial:
+            owner.installEventFilter(self)
         self.cells = cells
         self.extent = extent
         self._settings_dialog = None
@@ -331,15 +332,12 @@ class TranslationPreview(QFrame):
         self.title = title = QLabel("参考译文")
         title.setProperty("class", "grouptitle")
         header.addWidget(title)
-        self.direction = QComboBox()
+        self.direction = AppDropdown()
         self.direction.setAccessibleName("翻译方向")
-        self.direction.addItem("自动检测")
-        self.direction.addItem("英 → 中", ("en", "zh"))
-        self.direction.addItem("中 → 英", ("zh", "en"))
+        self.direction.set_items([("自动检测", None), ("英 → 中", ("en", "zh")), ("中 → 英", ("zh", "en"))])
         header.addWidget(self.direction)
         header.addStretch()
-        self.collapse = QToolButton()
-        self.collapse.setProperty("class", "ghost")
+        self.collapse = AppButton("收起译文", kind="icon", icon="x")
         self.collapse.setAccessibleName("收起译文")
         self.collapse.setToolTip("收起译文 (Esc)")
         self.collapse.clicked.connect(self.close)
@@ -364,52 +362,39 @@ class TranslationPreview(QFrame):
             label.setWordWrap(True)
             layout.addWidget(label)
         self._actions = actions = QHBoxLayout()
-        self.settings = QPushButton("打开设置")
+        self.settings = AppButton("打开设置")
         self.settings.clicked.connect(self._settings)
         actions.addWidget(self.settings)
         actions.addStretch()
-        self.retry = QPushButton("重新翻译")
+        self.retry = AppButton("重新翻译")
         self.retry.clicked.connect(self._start)
-        self.cancel = QPushButton("取消翻译")
+        self.cancel = AppButton("取消翻译")
         self.cancel.clicked.connect(self._cancel)
-        self.copy = QPushButton("复制译表" if cells else "复制译文")
+        self.copy = AppButton("复制译表" if cells else "复制译文", icon="copy",
+                              kind="secondary" if self.spatial or compact else "primary")
         if cells:
             self.copy.setToolTip("复制译文表格，可直接粘贴到 Excel / WPS")
-        self.copy.setProperty("class", "primary")
         self.copy.clicked.connect(self._copy)
         actions.addWidget(self.retry)
         actions.addWidget(self.cancel)
-        if not self.spatial:
-            actions.addWidget(self.copy)
+        actions.addWidget(self.copy)
         if self.spatial:
-            self.output.setObjectName('ReferenceOutput')
-            self.output.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            self.output.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            self.copy.setText("复制译表" if cells else "复制译文")
-            self.copy.setProperty("class", "outline")
-            header.insertWidget(header.count() - 1, self.copy)
-            layout.setContentsMargins(16, 10, 16, 10)
+            self.output.setObjectName("ReferenceOutput")
+            layout.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
             layout.addLayout(actions)
-            for label in (self.status, self.error):
-                actions.insertWidget(0, label, 1)
-            self._header.setSpacing(8)
-            layout.insertSpacing(1, 2)
-            self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
-            self.collapse.setMinimumSize(0, 0)
+            if cells:
+                self.output.horizontalHeader().setMinimumSectionSize(84)
+                self.output.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         elif compact:
             layout.setContentsMargins(0, T.SPACE_2, 0, 0)
-            self.copy.setProperty("class", "outline")
             self.copy.setToolTip("复制译文 (Ctrl+C)")
-            self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
             header.insertLayout(header.count() - 1, actions)
         else:
             layout.addLayout(actions)
-        for button in self.findChildren(QPushButton):
-            button.setAutoDefault(False)
         subscribe_theme(self._theme)
         self._session = TranslationTask.session()
         self._session.packageChanged.connect(self._package_changed)
-        self.direction.currentIndexChanged.connect(self._start)
+        self.direction.value_changed.connect(self._start)
         self._start()
 
     def set_body_visible(self, visible):
@@ -417,53 +402,6 @@ class TranslationPreview(QFrame):
         self.output.setVisible(visible)
         for label in (self.status, self.error):
             label.setVisible(visible and bool(label.text()))
-
-    def _scale_header(self, scale):
-        def px(n):
-            return round(n * scale)
-
-        layout = self.layout()
-        layout.setContentsMargins(px(16), px(10), px(16), px(10))
-        layout.setSpacing(px(8))
-        self._header.setSpacing(px(8))
-        self._header.setContentsMargins(px(34), 0, 0, 0)
-        self._actions.setSpacing(px(8))
-        self.direction.setFixedSize(px(110), px(T.WORKBENCH_PILL_HEIGHT))
-        self.collapse.setFixedSize(px(T.WORKBENCH_PILL_HEIGHT), px(T.WORKBENCH_PILL_HEIGHT))
-        self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
-        self.copy.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
-        for button in (self.copy, self.settings, self.retry, self.cancel):
-            button.setFixedSize(px(108 if button is self.copy else 90), px(T.WORKBENCH_PILL_HEIGHT))
-        for widget in (self.title, self.status, self.error, self.copy, self.settings, self.retry, self.cancel):
-            font = widget.font()
-            size = T.FONT_SM if widget in (self.status, self.error) else T.FONT_MD
-            font.setPixelSize(px(size))
-            widget.setFont(font)
-
-    def measure(self, width, scale, *, preview=False):
-        # 不隐藏离屏的宿主，hideEvent 只用于真正撤销本次翻译。
-        view = self.output
-        if not preview:
-            self._scale_header(scale)
-        if self.cells:
-            height = view.itemDelegate().fit(width - 32, scale)
-        else:
-            actual = round(width * scale) - 2 * round(16 * scale)
-            if preview:
-                document = view.document().clone(self)
-                document.setTextWidth(actual)
-                document.deleteLater()
-            else:
-                view.resize(actual, view.height())
-                document = view.document()
-            height = round(document.size().height()) + 6
-        actions = any(not widget.isHidden() for widget in (self.retry, self.cancel, self.settings, self.status, self.error))
-        return max(round(80 * scale), height) + round((132 if actions else 88) * scale)
-
-    def place_card(self, card, top, end):
-        self.setGeometry(card.x(), top, card.width(), max(0, end - top))
-        self.layout().activate()
-        self.output.verticalScrollBar().setValue(top - card.y())
 
     def eventFilter(self, obj, event):
         if obj is self.parentWidget():
@@ -493,6 +431,9 @@ class TranslationPreview(QFrame):
             self._copy()
 
     def hideEvent(self, event):
+        # 分栏折叠只隐藏父容器；真正关闭或离开页面才结束翻译。
+        if self.spatial and not self.isHidden():
+            return super().hideEvent(event)
         if self._settings_dialog is not None:
             for child in self._settings_dialog.findChildren(QDialog):
                 if child.isVisible():
@@ -505,12 +446,6 @@ class TranslationPreview(QFrame):
     @Slot(str)
     def _theme(self, mode):
         colors = T.THEMES[mode]
-        role = "table_foreground" if self.spatial else "primary_foreground"
-        color = T.GEMINI[mode]["text"] if self.compact else colors[role]
-        icon = tinted_icon("copy", color, icon=QIcon())
-        self.copy.setIcon(tinted_icon("copy", colors["muted_foreground"], icon=icon, mode=QIcon.Disabled))
-        self.copy.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
-        self.collapse.setIcon(tinted_icon("x", colors["muted_foreground"], T.ICON_SIZE))
         for index in self.hints:
             self.output.entries[index].setForeground(QColor(colors["muted_foreground"]))
 
@@ -594,7 +529,7 @@ class TranslationPreview(QFrame):
         if not installed:
             self._state(error or "尚未安装离线翻译包，请前往设置下载或导入本地 ZIP。", bool(error))
             return
-        self.task = _Translate(self.texts, self.direction.currentData(), bool(self.cells))
+        self.task = _Translate(self.texts, self.direction.current_value, bool(self.cells))
         self.task.streamed.connect(self._delta)
         self.task.updated.connect(self._update)
         self.task.progress.connect(self._progress)

@@ -17,9 +17,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange, QToolButton,
 )
@@ -117,6 +117,8 @@ def preview(owner, button):
     client.advance.clear()
     button.click()
     flush(app)
+    if owner.objectName() == "OCRReview":
+        owner = owner.window()
     panel = next(p for p in owner.findChildren(TranslationPreview) if p.isVisible())
     assert not panel.isWindow() and panel.window() in (owner.window(), getattr(owner, "_toolbar", None))
     assert app.activeModalWidget() is None
@@ -181,10 +183,10 @@ def check_text():
     panel = preview(pane, pane._translate)
     stopped = streaming(panel)
     themes(dialog, "workbench-text")
-    assert panel.x() >= dialog.space.cards["result"].right()
+    assert panel.mapTo(dialog.space, QPoint()).x() > dialog.space.cards["result"].right()
     assert panel.texts == (editor.toPlainText(),)
     assert client.calls[-1][:3] == (editor.toPlainText().splitlines()[0], "en", "zh")
-    panel.direction.setCurrentIndex(2)
+    panel.direction.set_current_value(("zh", "en"))
     assert stopped.is_set()
     wait(app, lambda: client.calls[-1][1:3] == ("zh", "en"), "未按手选方向重启")
     stop = client.calls[-1][-1]
@@ -326,7 +328,7 @@ def check_manual_direction():
     client.result = "123"
     client.finish.set()
     client.advance.set()
-    panel.direction.setCurrentIndex(1)
+    panel.direction.set_current_value(("en", "zh"))
     wait(app, lambda: panel.task is None, "手选方向未完成")
     assert client.calls[-1][:3] == ("123", "en", "zh")
     assert app.clipboard().text() == "原剪贴板"
@@ -339,16 +341,24 @@ def check_manual_direction():
 
 
 def check_combo_selection(combo, mode):
-    combo.showPopup()
-    view = combo.view()
+    from ui import AppDropdown
+    if isinstance(combo, AppDropdown):
+        combo.click()
+        view = combo._popup.view
+    else:
+        combo.showPopup()
+        view = combo.view()
     view.setCurrentIndex(view.model().index(1, 0))
     flush(app)
     # Qt 代理可能沿用本体的强反色，即便列表调色板已经正确。检查实际行底。
     image = view.viewport().grab().toImage()
     y = round(view.visualRect(view.currentIndex()).center().y() * image.devicePixelRatio())
-    expected = QColor(T.GEMINI[mode]["selected"])
+    expected = QColor(T.GEMINI[mode]["optionHighlight" if isinstance(combo, AppDropdown) else "selected"])
     assert sum(image.pixelColor(x, y) == expected for x in range(image.width())) > image.width() // 3
-    combo.hidePopup()
+    if isinstance(combo, AppDropdown):
+        QTest.keyClick(view, Qt.Key_Escape)
+    else:
+        combo.hidePopup()
 
 
 def check_capture_heights():
@@ -881,7 +891,7 @@ def check_copy_reference():
         panel = preview(pane, pane._translate)
         if source == "$12.00":
             wait(app, panel.error.isVisible, "需手选方向")
-            panel.direction.setCurrentIndex(1)
+            panel.direction.set_current_value(("en", "zh"))
         client.advance.set()
         wait(app, lambda: panel.task is None, source)
         assert not panel.error.isVisible() and panel.output.toPlainText() == result, (source, result)
@@ -1138,9 +1148,9 @@ def check_small_windows():
             dialog.resize(width, height)
             QTest.qWait(T.MOTION_BASE + 30)
             flush(app)
-            assert (dialog.width(), dialog.height()) == (width, height)
+            assert (dialog.width(), dialog.height()) == (max(dialog.minimumWidth(), width), height)
             assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
-            assert panel.width() == dialog.space.cards["result"].width()
+            assert panel.width() == dialog.space.cards["reference"].width() - 2 * T.SPACE_3
             dialog.space.show_card("reference")
             assert not pane.preview.verticalScrollBar().isVisible()
             for button in (panel.copy, panel.cancel, panel.collapse):
@@ -1154,14 +1164,20 @@ def check_small_windows():
         dialog.apply_analysis(tokens, tables * 17)
         dialog.resize(860, 450)
         flush(app)
+        two_card_minimum = dialog.minimumSize()
+        assert two_card_minimum.width() <= 860 and two_card_minimum.height() <= 400, two_card_minimum
 
         def unobstructed(height):
-            assert dialog.width() == 860 and dialog.height() == height
+            assert dialog.minimumHeight() <= height
+            expected = QSize(860, height).expandedTo(dialog.minimumSize())
+            assert dialog.size() == expected, (dialog.size(), expected, dialog.minimumSize(), dialog.space.cards)
             for top, bottom in ((dialog._source_tools, dialog._page_tools),
                                 (dialog._review_tools, dialog._table_picker)):
                 assert top.isVisible() and bottom.isVisible()
-                assert not top.geometry().intersects(bottom.geometry())
-            assert not dialog._table.verticalScrollBar().isVisible()
+                assert not QRect(top.mapTo(dialog, QPoint()), top.size()).intersects(
+                    QRect(bottom.mapTo(dialog, QPoint()), bottom.size()))
+            table = dialog._table
+            assert table.verticalScrollBar().isVisible() == (table.verticalHeader().length() > table.viewport().height())
         assert dialog._tabs.count() == 17
         unobstructed(450)
         # 混合行高，让不同平台的字体度量下都需要滚动，末行保留单行。
@@ -1196,6 +1212,9 @@ def check_small_windows():
                 assert table.viewport().rect().contains(table.visualItemRect(table.entries[3]))
                 assert dialog.grab().save(str(OUTPUT / f"{mode}-table-short-{height}.png"))
         panel.close()
+        # 关闭译文后立即调宽。若最小宽度仍按三栏计算，Qt 会把这次缩窗钳在原宽。
+        assert dialog.minimumSize() == two_card_minimum, (dialog.minimumSize(), two_card_minimum)
+        dialog.resize(860, 450)
         flush(app)
         unobstructed(450)
         for row in range(dialog._table.rowCount()):
@@ -1207,7 +1226,14 @@ def check_small_windows():
         assert not panel.copy.isEnabled()
         panel.output.clearSelection()
         copy_selection(panel.output, "原剪贴板")
-        close(app, dialog)
+        # 切表和刷新都请求延迟定位。先销毁窗口再处理回调，异常由脚本的 excepthook 捕获。
+        destroyed = QSignalSpy(dialog._tabs.destroyed)
+        dialog._tabs.setCurrentIndex(16)
+        dialog._table_picker.refresh(reveal=True)
+        dialog.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        assert destroyed.count() == 1
+        flush(app)
     print("PASS 窄文字窗和多表矮窗明暗布局、按钮命中、空表复制")
 
 

@@ -81,7 +81,7 @@ def main():
             second.show()
             flush(app)
             # 默认“段落”：一段的几行合成一行，英文之间补空格；没写满的一行（Amount 那行）后面分段。
-            assert document.layout == "paragraph" and first.text_pane._layouts.currentData() == "paragraph"
+            assert document.layout == "paragraph" and first.text_pane._layouts.current_value == "paragraph"
             assert first.text_pane._text.toPlainText() == document.text()
             assert document.text().startswith("Invoice 2026 Amount: 12O.OO\nTax: 6.00"), document.text()
             assert len(first.text_pane._text.spans) == 4
@@ -123,20 +123,20 @@ def main():
             first.text_pane._no_spaces.setChecked(False)
             # 改过再换排版要确认：取消则什么都不变，确认则按识别结果重排、记住选择。
             with patch("ocr.editor.ask_confirmation", return_value=False) as asked:
-                first.text_pane._layouts.setCurrentIndex(first.text_pane._layouts.findData("lines"))
-                assert asked.called and first.text_pane._layouts.currentData() == "paragraph"
+                first.text_pane._layouts.set_current_value("lines")
+                assert asked.called and first.text_pane._layouts.current_value == "paragraph"
                 assert document.layout == "paragraph" and "Amount: 120.00" in document.text()
             with patch("ocr.editor.ask_confirmation", return_value=True):
-                first.text_pane._layouts.setCurrentIndex(first.text_pane._layouts.findData("lines"))
+                first.text_pane._layouts.set_current_value("lines")
             assert document.layout == "lines" and document.draft is None
-            assert second.text_pane._layouts.currentData() == "lines" and second.text_pane._text.toPlainText() == document.text()
+            assert second.text_pane._layouts.current_value == "lines" and second.text_pane._text.toPlainText() == document.text()
             assert "Invoice 2026\nAmount: 12O.OO\nTax: 6.00" in document.text()
             assert settings.value("ocr/layout") == "lines"
             # 没改过时换排版不用确认。
             with patch("ocr.editor.ask_confirmation", side_effect=AssertionError("asked without edits")):
-                first.text_pane._layouts.setCurrentIndex(first.text_pane._layouts.findData("single"))
+                first.text_pane._layouts.set_current_value("single")
                 assert "\n" not in document.text()
-                first.text_pane._layouts.setCurrentIndex(first.text_pane._layouts.findData("paragraph"))
+                first.text_pane._layouts.set_current_value("paragraph")
             # 同一窗口切表格仍复用逐框识别结果，全文草稿不会反写 OCR 证据。
             with patch("table.controller._submit_next"):
                 first.set_mode("table")
@@ -163,7 +163,7 @@ def main():
             document.set_draft(document.text().replace("12O.OO", "120.00"))
             settings.setValue("ocr/layout", "single")
             reopened = OCRResultDialog(document)
-            assert reopened.text_pane._layouts.currentData() == "lines" and "120.00" in reopened.text_pane._text.toPlainText()
+            assert reopened.text_pane._layouts.current_value == "lines" and "120.00" in reopened.text_pane._text.toPlainText()
             reopened.deleteLater()
             OUTPUT.mkdir(parents=True, exist_ok=True)
             for mode in ("light", "dark"):

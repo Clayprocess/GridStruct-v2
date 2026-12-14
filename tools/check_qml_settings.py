@@ -463,7 +463,6 @@ def check_surfaces(app):
 def check_workbench_restart(app, output, entry):
     """两条真实入口共用安装包，只有最后的交接和退出由测试截住。"""
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QToolButton
     from settings import check_updates
     from table import TableDialog
     from tools.check_table_interrupt import blank, result
@@ -525,7 +524,7 @@ def check_workbench_restart(app, output, entry):
 
     with patch("update.handoff") as handoff, patch.object(QApplication, "exit") as exit_app:
         if entry == "gear":
-            gear = next(b for b in workbench.findChildren(QToolButton) if b.toolTip().startswith("设置"))
+            gear = next(b for b in workbench.findChildren(AppButton) if b.toolTip().startswith("设置"))
             QTest.mouseClick(gear, Qt.LeftButton)
             exercise()
         else:

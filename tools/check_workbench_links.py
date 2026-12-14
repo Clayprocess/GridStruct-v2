@@ -38,7 +38,7 @@ def check_size():
         with patch.object(dialog.screen(), "availableGeometry", return_value=bounds):
             dialog.show()
             flush(app)
-        assert dialog.size() == bounds.size() * .8, dialog.size()
+        assert dialog.size() == (bounds.size() * .8).expandedTo(dialog.minimumSize()), dialog.size()
         assert bounds.contains(dialog.frameGeometry())
         assert (dialog.frameGeometry().center() - bounds.center()).manhattanLength() <= 2, dialog.frameGeometry()
         close(app, dialog)
@@ -139,13 +139,17 @@ def check_table():
     dialog.resize(840, 410)
     flush(app)
     for view, peer, key in ((output, table, "reference"), (table, output, "result")):
-        space.show_card(key)
-        rect = peer.visualRect(peer.model().index(1, 0))
-        assert not space.rect().contains(peer.viewport().mapTo(space, rect.center()))
-        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(view.model().index(1, 0)).center())
+        view.scrollToTop()
+        peer.scrollToBottom()
+        flush(app)
+        index = peer.model().index(0, 0)
+        assert not peer.viewport().rect().contains(peer.visualRect(index).center())
+        point = view.visualRect(view.model().index(0, 0)).center()
+        assert dialog.childAt(view.viewport().mapTo(dialog, point)) is view.viewport()
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=point)
         flush(app)
         QTest.qWait(180)
-        assert space.rect().contains(peer.viewport().mapTo(space, rect.center()))
+        assert peer.viewport().rect().contains(peer.visualRect(index).center())
     table.editItem(table.currentItem())
     flush(app)
     assert not space.panel and not table.itemDelegate().linked
@@ -316,7 +320,7 @@ def check_late(zoom, output_focus):
             pos = output.cursorRect(cursor).center()
             assert space.childAt(output.viewport().mapTo(space, pos)) is output.viewport()
             QTest.mouseClick(output.viewport(), Qt.LeftButton, pos=pos)
-            assert output.hasFocus() and output.textCursor().position() == 5
+            assert output.hasFocus() and output.textCursor().position() == 5, (str(app.focusWidget()), output.textCursor().position())
         else:
             editor.setFocus()
             cursor = QTextCursor(editor.document().findBlockByNumber(140))
@@ -324,26 +328,31 @@ def check_late(zoom, output_focus):
             editor.setTextCursor(cursor)
         flush(app)
         QTest.qWait(160)
-        before = space.offset
-        point = QPoint(10, 100)
+        view = dialog.text_pane.preview.viewport()
+        space.set_scale(1.5)
+        flush(app)
+        def position():
+            return space.scale, dialog.text_pane.preview.mapToScene(view.rect().center())
+        before = position()
+        point = view.rect().center()
         if zoom:
-            wheel = QWheelEvent(point, space.mapToGlobal(point), QPoint(), QPoint(0, 120),
+            wheel = QWheelEvent(point, view.mapToGlobal(point), QPoint(), QPoint(0, 120),
                                 Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
-            app.sendEvent(space, wheel)
-            wait(app, lambda: space.scale == 1.08, "缩放未停止")
+            app.sendEvent(view, wheel)
+            assert space.scale == 1.5 * 1.08
         else:
-            QTest.mousePress(space, Qt.MiddleButton, pos=point)
-            QTest.mouseMove(space, point + QPoint(0, 540))
-            QTest.mouseRelease(space, Qt.MiddleButton, pos=point + QPoint(0, 540))
+            QTest.mousePress(view, Qt.MiddleButton, pos=point)
+            QTest.mouseMove(view, point + QPoint(0, 120))
+            QTest.mouseRelease(view, Qt.MiddleButton, pos=point + QPoint(0, 120))
         QTest.qWait(170)
-        moved = space.offset
+        moved = position()
         assert moved != before
         gate.set()
         wait(app, lambda: panel.task is None, "延迟译文")
         QTest.qWait(220)
-        assert space.offset == moved, (moved, space.offset)
+        assert position() == moved, (moved, position())
         if output_focus:
-            assert output.hasFocus() and output.textCursor().position() == 5
+            assert output.hasFocus() and output.textCursor().position() == 5, (str(app.focusWidget()), output.textCursor().position())
             assert marked_text(editor) == "Line 0"
             target = "Line 150"
         else:
@@ -352,7 +361,8 @@ def check_late(zoom, output_focus):
         panel.output.setFocus()
         panel.output.setTextCursor(panel.output.document().find("译" + target))
         QTest.qWait(220)
-        assert space.offset != moved and marked_text(editor) == target
+        assert position() == moved and marked_text(editor) == target
+        assert editor.viewport().rect().contains(editor.cursorRect(editor.document().find(target)).center())
     close(app, dialog)
 
 

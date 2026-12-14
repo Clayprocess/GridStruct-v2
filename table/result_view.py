@@ -1,18 +1,17 @@
-"""结果表的可缩放画布；保留原生表格编辑、选区与委托。"""
+"""结果表的独立滚动视口；保留原生表格编辑、选区与委托。"""
 
 from PySide6.QtCore import (
-    QEvent, QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, Signal,
-    QPoint, QPointF, QRect, Qt, QTimer, Slot,
+    QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, Signal,
+    QPoint, QPointF, Qt, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QTableWidget, QTableWidgetSelectionRange,
+    QAbstractItemView, QApplication, QFrame, QLabel, QTableWidget,
 )
 
 from styles import tokens as T
 from ui import subscribe_theme
 from . import export
-from .reference import ReferenceDelegate
 from .model import CellMerge, GridSpec, TableCell, TableDocument
 
 
@@ -33,71 +32,12 @@ def _header_cursor(horizontal, mode):
     return QCursor(image, 8 if horizontal else 12, 12 if horizontal else 8)
 
 
-class ScaledHeader(QHeaderView):
-    scale = 1.
-
-    def paintSection(self, painter, rect, index):
-        painter.save()
-        painter.translate(rect.topLeft())
-        painter.scale(self.scale, self.scale)
-        super().paintSection(painter, QRect(QPoint(), rect.size() / self.scale), index)
-        painter.restore()
-
-
-def _resize_sections(header, sizes, scale):
-    # 连续边界取整，避免长表的误差逐行积累。
+def _resize_sections(header, sizes):
     edge = 0.
     for index, size in enumerate(sizes):
-        end = edge + size * scale
+        end = edge + size
         header.resizeSection(index, round(end) - round(edge))
         edge = end
-
-
-class ReferenceGrid(ReferenceDelegate):
-    """译文更新时按原尺寸量行高，拉近拉远时复用同一份排版。"""
-
-    def __init__(self, view):
-        super().__init__(view)
-        view.setHorizontalHeader(ScaledHeader(Qt.Horizontal, view))
-        view.setVerticalHeader(ScaledHeader(Qt.Vertical, view))
-        for header in (view.verticalHeader(), view.horizontalHeader()):
-            header.setMinimumSectionSize(1)
-            header.setSectionResizeMode(QHeaderView.Fixed)
-        self.width = 0
-        view.model().dataChanged.connect(self.invalidate)
-
-    def invalidate(self):
-        self.width = 0
-
-    def fit(self, width, scale):
-        view = self.parent()
-        horizontal, vertical = view.horizontalHeader(), view.verticalHeader()
-        label = vertical.sizeHint().width()
-        if self.width != width:
-            self.width = width
-            available = width - label - 2
-            self.columns = [available / view.columnCount()] * view.columnCount()
-            _resize_sections(horizontal, self.columns, 1.)
-            view.resizeRowsToContents()
-            self.rows = [max(32, view.rowHeight(i)) for i in range(view.rowCount())]
-        self.scale = horizontal.scale = vertical.scale = scale
-        vertical.setFixedWidth(round(label * scale))
-        horizontal.setFixedHeight(round(horizontal.sizeHint().height() * scale))
-        _resize_sections(horizontal, self.columns, scale)
-        _resize_sections(vertical, self.rows, scale)
-        view.updateGeometries()
-        view.viewport().update()
-        return horizontal.height() + vertical.length() + 4
-
-    def paint(self, painter, option, index):
-        painter.save()
-        painter.setClipRect(option.rect)
-        painter.translate(option.rect.topLeft())
-        painter.scale(self.scale, self.scale)
-        option.rect = QRect(0, 0, round(self.columns[0] * self.parent().columnSpan(index.row(), index.column())) - 1,
-                            round(option.rect.height() / self.scale))
-        super().paint(painter, option, index)
-        painter.restore()
 
 
 class ResultTable(QTableWidget):
@@ -105,19 +45,13 @@ class ResultTable(QTableWidget):
 
     geometryChanged = Signal()
     reveal = Signal()
-    scrollRequested = Signal(QPoint)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("ReviewTable")
-        self.setHorizontalHeader(ScaledHeader(Qt.Horizontal, self))
-        self.setVerticalHeader(ScaledHeader(Qt.Vertical, self))
         self.setFrameShape(QFrame.NoFrame)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setSelectionBehavior(QAbstractItemView.SelectItems)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setAutoScroll(False)
         self.horizontalHeader().setSectionsClickable(True)
         self.verticalHeader().setSectionsClickable(True)
         self.horizontalHeader().setHighlightSections(True)
@@ -125,21 +59,14 @@ class ResultTable(QTableWidget):
         self.verticalHeader().setDefaultSectionSize(32)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.scale = 1.
         self._widths = []
-        self._columns = []
         self._heights = []
         self._manual = False
         self._fit_width = 0
         self._resizing = False
-        self._selection = None
-        self._scroll_timer = QTimer(self, interval=30)
-        self._scroll_timer.timeout.connect(self._drag_scroll)
         for header in (self.horizontalHeader(), self.verticalHeader()):
             header.setMinimumSectionSize(1)
-            header.viewport().installEventFilter(self)
             header.sectionResized.connect(self._section_changed)
-        self.viewport().installEventFilter(self)
         self._placeholder = QLabel(self)
         self._placeholder.setAlignment(Qt.AlignCenter)
         self._placeholder.setWordWrap(True)
@@ -252,6 +179,7 @@ class ResultTable(QTableWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._placeholder.setGeometry(self.rect())
+        self.geometryChanged.emit()
 
     def focus_table(self):
         self.setFocus(Qt.OtherFocusReason)
@@ -273,20 +201,20 @@ class ResultTable(QTableWidget):
     def _section_changed(self, section, old, size):
         if self._resizing:
             return
+        # 手动改行高或列宽后，下一次鼠标命中和滚动范围必须同步到编辑格。
+        if self.state() == self.State.EditingState:
+            self.updateGeometries()
         sizes = self._widths if self.sender() is self.horizontalHeader() else self._heights
         if section < len(sizes):
             if sizes is self._widths and old:
                 self._manual = True
-                self._widths = [self.columnWidth(i) / self.scale for i in range(self.columnCount())]
-                self._columns = self._widths
+                self._widths = [self.columnWidth(i) for i in range(self.columnCount())]
             else:
-                sizes[section] = size / self.scale
+                sizes[section] = size
             self.geometryChanged.emit()
 
     def measure(self, grid, reshaped):
-        # 改数据才测整表。缩放始终从未舍入的基准尺寸出发，保留用户拖过的列宽。
         self._resizing = True
-        # 识别可能在缩放中途完成；内容度量统一回到 100% 的坐标系。
         if reshaped:
             self._manual = False
             self.resizeColumnsToContents()
@@ -296,98 +224,34 @@ class ResultTable(QTableWidget):
                 proportional = 240 * width / grid.vertical_lines[-1]
                 measured = self.columnWidth(column) + T.SPACE_3
                 self._widths.append(max(64, min(240, max(proportional, measured))))
-        _resize_sections(self.horizontalHeader(), self._widths, 1.)
+        _resize_sections(self.horizontalHeader(), self._widths)
         self.resizeRowsToContents()
         self._heights = [max(32, self.rowHeight(i)) for i in range(self.rowCount())]
-        _resize_sections(self.verticalHeader(), self._heights, self.scale)
+        _resize_sections(self.verticalHeader(), self._heights)
         self._resizing = False
         self._fit_width = 0
         self.geometryChanged.emit()
 
-    def content_width(self):
-        return round(sum(self._columns)) + self.verticalHeader().sizeHint().width() + 2
-
-    def cell_width(self, index):
-        first = index.column()
-        return sum(self._columns[first:first + self.columnSpan(index.row(), first)]) - 1
-
-    def fit_columns(self, scale, available, amounts):
+    def fit_columns(self, available, amounts):
         vertical, horizontal = self.verticalHeader(), self.horizontalHeader()
         label = vertical.sizeHint().width()
-        available = max(0, available - label - 2)
-        if self._fit_width == available and self.scale == scale and not amounts:
+        available = max(0, available - label - 2 - self.verticalScrollBar().sizeHint().width() * self.verticalScrollBar().isVisible())
+        if self._fit_width == available and not amounts:
             return
-        self.scale = scale
         self._fit_width = available
         self._resizing = True
         # 表头和正文使用同一个逻辑宽度。只把最终边界取整，不把像素误差分摊回每一列。
         extra = 0 if self._manual or not self._widths else max(0, available - sum(self._widths)) / len(self._widths)
-        self._columns = [width + extra for width in self._widths]
+        columns = [width + extra for width in self._widths]
         heights = list(self._heights)
         # 预览临时扩格，不改用户列宽和行高。多留一个网格线及边界取整的空间。
         for (row, column), preview in amounts.items():
             if preview.status in ("changed", "ambiguous"):
                 size = self.itemDelegate().amount_size(preview)
-                self._columns[column] = max(self._columns[column], (size.width() + 2) / scale)
-                heights[row] = max(heights[row], (size.height() + 2) / scale)
-        vertical.setFixedWidth(round(label * scale))
-        horizontal.setFixedHeight(round(horizontal.sizeHint().height() * scale))
-        horizontal.scale = vertical.scale = scale
-        _resize_sections(horizontal, self._columns, scale)
-        _resize_sections(vertical, heights, scale)
+                columns[column] = max(columns[column], size.width() + 2)
+                heights[row] = max(heights[row], size.height() + 2)
+        _resize_sections(horizontal, columns)
+        _resize_sections(vertical, heights)
         self._resizing = False
         self.updateGeometries()
         self.viewport().update()
-
-    def eventFilter(self, watched, event):
-        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
-            pos = event.position().toPoint()
-            if watched is self.viewport():
-                index = self.indexAt(pos)
-                if index.isValid():
-                    self._selection = ("cell", index.row(), index.column())
-            else:
-                header = watched.parentWidget()
-                i = header.logicalIndexAt(pos)
-                if i >= 0:
-                    self._selection = ("column", 0, i) if header is self.horizontalHeader() else ("row", i, 0)
-        elif event.type() == QEvent.MouseMove and self._selection and event.buttons() & Qt.LeftButton:
-            self._pointer = event.globalPosition().toPoint()
-            self._scroll_timer.start()
-        elif event.type() in (QEvent.MouseButtonRelease, QEvent.UngrabMouse, QEvent.Hide):
-            self.stop_interaction()
-        return super().eventFilter(watched, event)
-
-    def stop_interaction(self):
-        self._selection = None
-        self._scroll_timer.stop()
-
-    def _drag_scroll(self):
-        kind, row, column = self._selection
-        view = self.viewport()
-        point = view.mapFromGlobal(self._pointer)
-
-        def step(x, extent):
-            return max(-24, min(0, x - 24)) + min(24, max(0, x - extent + 24))
-
-        # 卡片全高展开，拖选到画布的可见边缘即应滚动。
-        visible = view.visibleRegion().boundingRect()
-        dx = 0 if kind == "row" else step(point.x() - visible.x(), visible.width())
-        dy = 0 if kind == "column" else step(point.y() - visible.y(), visible.height())
-        # 最后一行或列已露出时停止，避免把整个选区拖出画布。
-        dx = max(-visible.left(), min(dx, view.width() - 1 - visible.right()))
-        dy = max(-visible.top(), min(dy, view.height() - 1 - visible.bottom()))
-        if not dx and not dy:
-            return
-        self.scrollRequested.emit(QPoint(-dx, -dy))
-        point = view.mapFromGlobal(self._pointer)
-        r = self.rowAt(max(0, min(view.height() - 1, point.y())))
-        c = self.columnAt(max(0, min(view.width() - 1, point.x())))
-        top, bottom = sorted((row, r if r >= 0 else self.rowCount() - 1))
-        left, right = sorted((column, c if c >= 0 else self.columnCount() - 1))
-        if kind == "row":
-            left, right = 0, self.columnCount() - 1
-        elif kind == "column":
-            top, bottom = 0, self.rowCount() - 1
-        self.clearSelection()
-        self.setRangeSelected(QTableWidgetSelectionRange(top, left, bottom, right), True)
