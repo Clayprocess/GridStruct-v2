@@ -192,6 +192,11 @@ GEMINI = {
         "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
     },
 }
+# 分段开关的选中块浮在同色浅底上，暗色则用较亮的中性灰。
+GEMINI["light"].update(segmentTrack=GEMINI["light"]["canvas"], segmentActive=GEMINI["light"]["popup"],
+                       segmentHover=LIGHT["secondary"])
+GEMINI["dark"].update(segmentTrack=GEMINI["dark"]["sheet"], segmentActive=GEMINI["dark"]["selected"],
+                      segmentHover=GEMINI["dark"]["popup"])
 GEMINI["light"]["optionHighlight"] = GEMINI["light"]["hover"]
 GEMINI["dark"]["optionHighlight"] = GEMINI["dark"]["selected"]
 DARK.update(table_selection=GEMINI["dark"]["selected"], table_selection_text=GEMINI["dark"]["text"])

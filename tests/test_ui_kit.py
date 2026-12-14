@@ -310,7 +310,7 @@ def test_caption_hover(window, qapp):
 
 
 def test_segmented_single(window, qapp):
-    host, colors = window
+    host, _ = window
     shortcut = ["Ctrl+Tab"]
     bar = AppSegmented([("文字", "text"), ("表格", "table")], host,
                        shortcuts={"text": lambda: shortcut[0]}, icons={"table": "table"})
@@ -324,15 +324,6 @@ def test_segmented_single(window, qapp):
     pos = text.rect().center()
     qapp.sendEvent(text, QHelpEvent(QEvent.ToolTip, pos, text.mapToGlobal(pos)))
     assert text.toolTip() == "文字 (F8)"
-    shot = bar.grab().toImage()
-
-    def pixel(x):
-        return shot.pixelColor(QPoint(x, bar.height() // 2) * shot.devicePixelRatio())
-
-    assert text.geometry().right() + 1 == table.x()
-    assert pixel(9) == QColor(colors["selected"])
-    assert pixel(table.x()) == QColor(colors["scrollThumb"])
-    assert pixel(table.x() + 6) == QColor(colors["canvas"])
     events = []
     bar.activated.connect(lambda *args: events.append(args))
     QTest.keyClick(text, Qt.Key_Right)
@@ -346,6 +337,40 @@ def test_segmented_single(window, qapp):
     QTest.mouseClick(table, Qt.LeftButton)
     assert text.isChecked() and not table.isChecked()
     assert events == [("table", True), ("table", True)]
+
+
+def test_segmented_surface(window, qapp, monkeypatch):
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    host, colors = window
+    bar = AppSegmented([("文字", "text"), ("表格", "table")], host)
+    bar.move(64, 64)
+    bar.show()
+    qapp.processEvents()
+    text, table = bar.button("text"), bar.button("table")
+
+    def pixel(x, y=16):
+        shot = bar.grab().toImage()
+        return shot.pixelColor(QPoint(x, y) * shot.devicePixelRatio())
+
+    assert text.geometry().right() + 1 == table.x()
+    assert bar.height() == 32
+    track = QColor(colors["segmentTrack"])
+    assert pixel(9) == QColor(colors["segmentActive"])
+    assert pixel(text.width() // 2, 1) != QColor(colors["segmentActive"])
+    assert pixel(text.width() - 3, 3) == track
+    assert all(pixel(table.x(), y) == track for y in (4, 12, 16, 24))
+    assert pixel(table.x() + 8) == track
+    pos = table.rect().center()
+    qapp.sendEvent(table, QEnterEvent(pos, table.mapTo(host, pos), table.mapToGlobal(pos)))
+    assert pixel(table.x() + 8) == QColor(colors["segmentHover"])
+    assert pixel(table.x() + 5, 5) == track
+    assert pixel(9) == QColor(colors["segmentActive"])
+    qapp.sendEvent(table, QEvent(QEvent.Leave))
+    assert pixel(table.x() + 8) == track
+    table.setChecked(True)
+    assert pixel(9) == track
+    assert pixel(table.x() + 8) == QColor(colors["segmentActive"])
+    assert pixel(table.x() + 1) != QColor(colors["segmentActive"])
 
 
 def test_segmented_multiple(window, qapp):

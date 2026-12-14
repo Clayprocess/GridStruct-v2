@@ -78,6 +78,8 @@ class _Pill(QAbstractButton):
 class AppButton(_Pill):
     """icon 使用资产名。shortcut 可传文字或每次悬停时读取当前快捷键的函数。"""
 
+    _padding = M["buttonPadding"]
+
     def __init__(self, text, parent=None, *, kind="secondary", icon="", shortcut=""):
         if kind not in ("primary", "secondary", "icon") or (kind == "icon" and not icon):
             raise ValueError("按钮只支持 primary、secondary 或带图标的 icon")
@@ -110,7 +112,7 @@ class AppButton(_Pill):
     def sizeHint(self):
         if self.kind == "icon":
             return QSize(HEIGHT, HEIGHT)
-        width = self.fontMetrics().horizontalAdvance(self.text()) + 2 * M["buttonPadding"]
+        width = self.fontMetrics().horizontalAdvance(self.text()) + 2 * self._padding
         if self._symbol:
             width += M["iconSize"] + M["iconGap"]
         return QSize(width, HEIGHT)
@@ -132,7 +134,7 @@ class AppButton(_Pill):
 
     def _draw_label(self, p, color):
         size = M["iconSize"]
-        x = (self.width() - self.sizeHint().width()) / 2 + M["buttonPadding"]
+        x = (self.width() - self.sizeHint().width()) / 2 + self._padding
         if self.kind == "icon":
             x = (self.width() - size) / 2
         if self._symbol:
@@ -144,6 +146,8 @@ class AppButton(_Pill):
 
 
 class _Segment(AppButton):
+    _padding = M["large"]
+
     def keyPressEvent(self, event):
         if event.key() not in (Qt.Key_Left, Qt.Key_Right):
             super().keyPressEvent(event)
@@ -162,32 +166,33 @@ class _Segment(AppButton):
 
     def paintEvent(self, event):
         g = _colors()
-        radius = HEIGHT / 2
-        # 以整组为坐标画胶囊，子按钮只显示自己这一段，两端圆角、中间平接。
-        capsule = QRectF(self.parentWidget().rect()).translated(-self.x(), 0).adjusted(.5, .5, -.5, -.5)
+        inset = T.WORKBENCH_TRACK_INSET
+        radius = T.WORKBENCH_SEGMENT_HEIGHT / 2
+        pill = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(QPen(QColor(g["edge"]), T.HAIRLINE))
-            p.setBrush(QColor(g["selected" if self.isChecked() else "canvas"]))
-            p.drawRoundedRect(capsule, radius, radius)
-            if self.isEnabled() and not self.isChecked():
-                p.save()
+            p.setPen(Qt.NoPen)
+            if self.isChecked():
+                # 浅色选中块和底槽同色，用逐层变淡的阴影区分，不压缩实际点击范围。
+                p.setBrush(QColor(M["shadow"]))
+                for spread in range(inset, 0, -1):
+                    p.setOpacity((inset + 1 - spread) / (inset * 4))
+                    p.drawRoundedRect(pill.adjusted(-spread, -spread, spread, spread),
+                                      radius + spread, radius + spread)
+                p.setOpacity(1)
+                p.setBrush(QColor(g["segmentActive"]))
+                p.drawRoundedRect(pill, radius, radius)
+            elif self.isEnabled():
                 p.setOpacity(1 if self.isDown() else self._hover.currentValue())
-                p.setBrush(QColor(g["hover"]))
-                p.drawRoundedRect(capsule, radius, radius)
-                p.restore()
-            if self.x():
-                p.fillRect(0, M["small"], T.HAIRLINE, HEIGHT - 2 * M["small"], QColor(g["scrollThumb"]))
+                p.setBrush(QColor(g["segmentHover"]))
+                p.drawRoundedRect(pill, radius, radius)
+                p.setOpacity(1)
             if self.hasFocus() and self.window().testAttribute(Qt.WA_KeyboardFocusChange):
                 p.setPen(QPen(QColor(g["workbenchFocus"]), T.HAIRLINE))
                 p.setBrush(Qt.NoBrush)
-                inset = M["ring"]
-                p.drawRoundedRect(self.rect().adjusted(inset, inset, -inset, -inset), radius, radius)
+                p.drawRoundedRect(pill, radius, radius)
             if not self.isEnabled():
                 p.setOpacity(.48)
-            font = self.font()
-            font.setWeight(QFont.DemiBold if self.isChecked() else QFont.Normal)
-            p.setFont(font)
             self._draw_label(p, g["text" if self.isChecked() else "note"])
 
 
@@ -223,6 +228,13 @@ class AppSegmented(QWidget):
             raise ValueError("至少需要一个分段")
         if not multiple:
             group.buttons()[0].setChecked(True)
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(_colors()["segmentTrack"]))
+            p.drawRoundedRect(self.rect(), HEIGHT / 2, HEIGHT / 2)
 
     def button(self, value):
         return self._buttons[value]
