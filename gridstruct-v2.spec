@@ -27,9 +27,11 @@ optional_engines = (
 
 datas = [
     (str(root / "assets" / "icons"), "assets/icons"),
-    (str(root / "assets" / "app"), "assets/app"),
+    # 词库归入现有 app 更新层，只带压缩成品。
+    (str(root / "assets" / "app" / "dictionary" / "core.zdict"), "assets/app/dictionary"),
     (str(root / "assets" / "models"), "assets/models"),
 ]
+datas += [(str(path), "assets/app") for path in (root / "assets/app").iterdir() if path.is_file()]
 datas += [(str(path), str(path.parent.relative_to(root))) for path in (root / "qml").rglob("*.qml")]
 # RapidOCR 懒加载入口和 YAML 配置不在静态 import 链中；模型只打包仓库版本。
 datas += collect_data_files("rapidocr", excludes=["models/**"])

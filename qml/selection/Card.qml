@@ -15,9 +15,13 @@ Rectangle {
     property bool missing
     property bool truncated
     property string status
-    readonly property string result: output.text
+    property var entry: null
+    property bool sentenceMode
+    readonly property bool defining: !!entry && !sentenceMode
+    readonly property string result: defining ? entry.result : output.text
     readonly property string selected: output.selectedText
     signal changeDirection(int index)
+    signal restoreDefinition()
     signal stopRequested()
     signal copyRequested()
     signal dismissRequested()
@@ -32,8 +36,9 @@ Rectangle {
     readonly property int textInset: g.inset + g.small + g.medium
     readonly property int preferredWidth: Math.min(widthLimit, Math.max(404,
         Math.ceil(output.implicitWidth / (2 * g.control)) * g.control + textInset))
-    readonly property int preferredHeight: Math.ceil(scroll.y + measure.contentHeight
-        + g.small + footer.height + g.inset)
+    readonly property int preferredHeight: defining
+        ? Math.ceil(scroll.y + definitions.height + g.large + actions.height + g.large)
+        : Math.ceil(scroll.y + measure.contentHeight + g.small + footer.height + g.inset)
     Text {
         id: measure
         visible: false
@@ -45,7 +50,13 @@ Rectangle {
     }
 
     function resetCard() {
+        entry = null
         pointerHeld = false
+        showDefinition()
+    }
+    function showDefinition() {
+        sentenceMode = false
+        missing = false
         direction.popup.close()
         direction.currentIndex = 0
         clearOutput()
@@ -104,13 +115,42 @@ Rectangle {
     }
     Grip {
         width: parent.width
-        height: g.control + 2 * g.medium
+        height: root.defining ? heading.y + heading.height : g.control + 2 * g.medium
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+    }
+    Column {
+        id: heading
+        visible: root.defining
+        x: g.inset
+        y: g.large
+        width: root.width - x - g.control - g.inset
+        spacing: g.tiny
+        GeminiText {
+            objectName: "headword"
+            width: parent.width
+            font.pixelSize: g.titleSize + g.tiny
+            font.weight: Font.DemiBold
+            text: root.defining ? root.entry.word : ""
+        }
+        GeminiText {
+            objectName: "phonetic"
+            width: parent.width
+            note: true
+            font.pixelSize: g.bodySize
+            visible: !!text
+            text: {
+                if (!root.defining) return ""
+                const entry = root.entry
+                const base = entry.word.toLowerCase() === entry.headword ? "" : "原形 " + entry.headword
+                return [base, entry.phonetic ? "/" + entry.phonetic + "/" : ""].filter(Boolean).join("   ")
+            }
+        }
     }
     GeminiPillCombo {
         id: direction
         objectName: "direction"
         Accessible.name: "翻译方向"
+        visible: !root.defining
         x: g.large
         y: g.medium
         model: ["自动检测", "英 → 中", "中 → 英"]
@@ -123,6 +163,13 @@ Rectangle {
         y: direction.y
         spacing: g.tiny
         IconButton {
+            objectName: "backToDictionary"
+            glyph: "chevron-left"
+            text: "返回词典"
+            visible: !!root.entry && root.sentenceMode
+            onClicked: root.restoreDefinition()
+        }
+        IconButton {
             objectName: "stop"
             glyph: "stop"
             text: "停止翻译"
@@ -131,6 +178,7 @@ Rectangle {
         }
         IconButton {
             objectName: "copy"
+            visible: !root.defining
             ToolTip.text: "复制译文 (Ctrl+C)"
             text: copied.running ? "已复制" : "复制译文"
             glyph: copied.running ? "check" : "copy"
@@ -139,8 +187,8 @@ Rectangle {
         }
         IconButton {
             objectName: "close"
-            text: "关闭译文"
-            ToolTip.text: "关闭译文 (Esc)"
+            text: root.defining ? "关闭词典" : "关闭译文"
+            ToolTip.text: text + " (Esc)"
             glyph: "x"
             onClicked: root.dismissRequested()
         }
@@ -151,11 +199,13 @@ Rectangle {
         anchors {
             left: parent.left; right: parent.right
             leftMargin: g.inset; rightMargin: g.small
-            top: direction.bottom; topMargin: g.large
-            bottom: footer.top; bottomMargin: g.small
+            top: root.defining ? heading.bottom : direction.bottom
+            topMargin: g.large
+            bottom: root.defining ? actions.top : footer.top
+            bottomMargin: root.defining ? g.large : g.small
         }
         clip: true
-        contentHeight: output.height
+        contentHeight: root.defining ? definitions.height : output.height
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
         ScrollBar.vertical: ScrollBar {
@@ -165,6 +215,7 @@ Rectangle {
         }
         TextEdit {
             id: output
+            visible: !root.defining
             objectName: "output"
             width: scroll.width - g.medium
             height: contentHeight
@@ -178,13 +229,90 @@ Rectangle {
             selectedTextColor: g.white
             font.pixelSize: g.titleSize
         }
+        Column {
+            id: definitions
+            width: scroll.width - g.medium
+            spacing: g.medium
+            visible: root.defining
+            Repeater {
+                model: root.defining ? root.entry.senses : []
+                delegate: Item {
+                    id: sense
+                    required property var modelData
+                    width: definitions.width
+                    height: Math.max(tag.height, meaning.height)
+                    Rectangle {
+                        id: tag
+                        width: g.switchWidth
+                        height: g.iconSize + g.tiny
+                        radius: g.iconGap
+                        color: g.pill
+                        visible: !!sense.modelData[0]
+                        GeminiText {
+                            anchors.centerIn: parent
+                            font.pixelSize: g.noteSize
+                            text: sense.modelData[0]
+                        }
+                    }
+                    GeminiText {
+                        id: meaning
+                        x: tag.visible ? tag.width + g.medium : 0
+                        width: parent.width - x
+                        lineHeightMode: Text.FixedHeight
+                        lineHeight: tag.height
+                        text: sense.modelData[1]
+                    }
+                }
+            }
+            Rectangle {
+                width: parent.width
+                height: 1
+                visible: forms.visible
+                color: g.line
+            }
+            Flow {
+                id: forms
+                objectName: "forms"
+                width: parent.width
+                visible: root.defining && root.entry.forms.length > 0
+                spacing: g.medium
+                Repeater {
+                    model: root.defining ? root.entry.forms : []
+                    delegate: GeminiText {
+                        required property string modelData
+                        note: true
+                        text: modelData
+                        width: Math.min(implicitWidth, forms.width)
+                    }
+                }
+            }
+        }
+    }
+    Row {
+        id: actions
+        visible: root.defining
+        anchors { right: parent.right; bottom: parent.bottom; margins: g.large }
+        spacing: g.small
+        GeminiPillButton {
+            objectName: "sentence"
+            text: "整句翻译"
+            glyph: "languages"
+            onClicked: root.changeDirection(0)
+        }
+        GeminiPillButton {
+            objectName: "copyDefinition"
+            primary: true
+            width: Math.max(implicitWidth, g.buttonMin + g.tiny)
+            text: copied.running ? "已复制" : "复制释义"
+            onClicked: { root.copyRequested(); copied.restart() }
+        }
     }
     GeminiText {
         anchors.centerIn: scroll
         width: scroll.width - g.medium
         horizontalAlignment: Text.AlignHCenter
         color: g.note
-        visible: !root.missing && !root.result
+        visible: !root.defining && !root.missing && !root.result
         text: root.status
     }
     Column {
