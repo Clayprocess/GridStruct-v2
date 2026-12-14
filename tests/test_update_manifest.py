@@ -853,3 +853,37 @@ def test_external_file_in_new_directory_blocks_cleanup(bundle, site, tmp_path):
     with pytest.raises(ValueError, match="冲突"):
         recover_update(root)
     assert fingerprints(root, stage.directory) == before
+
+
+@pytest.mark.parametrize("stop", ["checking", "downloading", "verifying", None])
+def test_update_progress_and_cancel(bundle, site, stop):
+    from concurrent.futures import CancelledError
+    from update import check_update, stage_update
+
+    for path in (APP, MODELS[0], DLL):
+        write(bundle, path, b"old")
+    before = snapshot(bundle)
+    events = []
+
+    def progress(phase, count):
+        events.append((phase, count))
+        if phase == stop and (phase == "checking" or count):
+            raise CancelledError
+
+    def run():
+        plan = check_update(bundle, current_version="1", progress=progress)
+        stage = stage_update(plan, progress=progress)
+        assert sum(size for phase, size in events if phase == "downloading") == plan.size
+        assert sum(size for phase, size in events if phase == "verifying") == sum(
+            file["size"] for layer in site[1]["layers"].values() for file in layer["files"].values()
+        )
+        stage.discard()
+
+    if stop:
+        with pytest.raises(CancelledError):
+            run()
+        assert len(site[2]) == (0 if stop == "checking" else 3)
+    else:
+        run()
+    assert snapshot(bundle) == before
+    assert not list(bundle.parent.glob(".gridstruct-update-*"))

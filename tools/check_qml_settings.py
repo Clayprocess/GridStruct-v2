@@ -18,7 +18,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSet
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 import translation as tr
 from settings import SettingsDialog
@@ -179,7 +179,7 @@ def check_narrow_pages(app, output):
     pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
              "ocrCopy ocrPin", "screenshot pin document selection reset",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
-             "help teams copy update")
+             "help teams copy update updateSource")
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         for index, names in enumerate(pages):
@@ -446,14 +446,222 @@ def check_surfaces(app):
     QTest.qWait(40)
     assert dialog._uninstall.y() == dialog._release.y()
     assert dialog._uninstall.x() >= dialog._release.x() + dialog._release.width()
-    with patch("settings.dialog.check_updates") as update:
+    with patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=""), patch("settings.dialog.show_message") as notice:
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog._root.navigate(6)
         dialog._item("update").click()
         dialog.reject()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
-        update.assert_not_called()
+        notice.assert_not_called()
+
+
+def check_app_updates(app, config):
+    """从按钮开始，网络只用内存响应；挂起读操作后切页或销毁窗口。"""
+    from io import BytesIO
+    from threading import Event
+    from urllib.error import URLError
+    from urllib.request import OpenerDirector
+    from ssl import SSLCertVerificationError
+
+    from settings import VERSION
+    from tools.build_release_manifest import build_release
+    from tools.build_portable import EXECUTABLES, MODELS
+
+    output = Path(__file__).resolve().parents[1] / ".scratch" / "settings_update"
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as temp, ExitStack() as stack:
+        base = "https://dl.example.com"
+        url = base + "/manifest.json"
+        root = Path(temp) / "installed"
+        site = Path(temp) / "site"
+        for name in [*EXECUTABLES, "_internal/python312.dll", *("_internal/assets/models/" + n for n in MODELS)]:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"new")
+        exe = root / EXECUTABLES[0]
+        exe.write_bytes(os.urandom(3_200_000))
+        notes = "改善长截图拼接，修复快捷键冲突。"
+        data = build_release(root, site, "2.1.0", notes, base)
+        layer = data["layers"]["app"]
+        requests = []
+        paused = Event()
+        resume = Event()
+        resume.set()
+
+        class Response(BytesIO):
+            status = 200
+
+            def read(self, size):
+                if self.tell() and not resume.is_set():
+                    paused.set()
+                    assert resume.wait(5)
+                return super().read(size)
+
+        def fetch(opener, address, **kwargs):
+            requests.append(address)
+            return Response((site / address.removeprefix(base + "/")).read_bytes())
+
+        stack.enter_context(patch.object(OpenerDirector, "open", fetch))
+        stack.enter_context(patch("settings.dialog.data_directory", return_value=root / "user-data"))
+        stack.enter_context(patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=""))
+        pins = stack.enter_context(patch("pin.save_pins", return_value=True))
+        diagnostic = stack.enter_context(patch("settings.dialog.logging.exception"))
+        stack.callback(resume.set)
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+        dialog.resize(920, 660)
+        dialog.show()
+        dialog._root.navigate(6)
+        QTest.qWait(60)
+        action = dialog._item("update")
+        address = dialog._item("updateSource")
+        row = dialog._item("updateRow")
+        assert address.isVisible() and address.height() == action.height() == 32
+        assert VERSION in row.property("hint") and not requests
+
+        def capture(state):
+            for mode in ("light", "dark"):
+                apply_theme(app, mode)
+                QTest.qWait(60)
+                assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-{state}.png"))
+                assert action.height() == 32 and dialog._item("save").property("primary") != action.property("primary")
+
+        def until(text):
+            wait(app, lambda: text in row.property("hint"), text)
+            QTest.qWait(40)
+
+        capture("idle")
+        click_setting(dialog, action)
+        assert not requests
+        assert "更新源地址" in row.property("hint")
+        for message in dialog.findChildren(QDialog):
+            message.reject()
+        address.setProperty("text", "http://dl.example.com/manifest.json")
+        click_setting(dialog, action)
+        assert "https://" in row.property("hint") and not requests
+        dialog._save()
+        assert dialog.isVisible() and not config.contains("update/url")
+        address.setProperty("text", url)
+        assert not requests
+        click_setting(dialog, action)
+        until("当前已是最新版本")
+        assert requests == [url]
+        for error, text in ((URLError("offline"), "网络"),
+                            (URLError(SSLCertVerificationError("certificate")), "安全连接")):
+            diagnostic.reset_mock()
+            with patch.object(OpenerDirector, "open", side_effect=error):
+                click_setting(dialog, action)
+                until(text)
+                assert str(error) not in row.property("hint")
+                diagnostic.assert_called_once()
+
+        exe.write_bytes(b"old")
+        click_setting(dialog, action)
+        until("2.1.0")
+        hint = row.property("hint")
+        assert notes in hint and "仅更新应用层" in hint and "3.2 MB" in hint and "OCR" in hint, hint
+        assert action.property("text") == "下载并更新" and action.property("primary")
+        capture("available")
+        address.setProperty("text", url + "?new")
+        assert action.property("text") == "检查更新"
+        address.setProperty("text", "")
+        stack.enter_context(patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=url))
+
+        for stop in ("cancel", "navigate", "late", "ready", "close"):
+            click_setting(dialog, action)
+            until("2.1.0")
+            paused.clear()
+            resume.clear()
+            click_setting(dialog, action)
+            wait(app, paused.is_set, "下载未开始")
+            assert requests[-2:] == [url, layer["url"]]
+            assert action.property("text") == "取消" and not action.property("primary")
+            progress = dialog._item("updateProgress")
+            wait(app, lambda: progress.isVisible() and 0 < progress.property("value") < 1, "下载进度未显示")
+            if stop == "cancel":
+                capture("downloading")
+                click_setting(dialog, action)
+                assert action.property("text") == "检查更新"
+            elif stop == "navigate":
+                dialog._root.navigate(0)
+                dialog._root.navigate(6)
+            elif stop == "close":
+                dialog.setAttribute(Qt.WA_DeleteOnClose)
+                dialog.close()
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            resume.set()
+            if stop == "late":
+                # 让后台完成暂存，但不派发 Qt 定时器，模拟在完成通知前切页。
+                stage = dialog._job.future.result(timeout=5)
+                assert stage.directory.exists()
+                dialog._root.navigate(0)
+                dialog._root.navigate(6)
+            if stop == "ready":
+                until("更新已就绪，重启后生效")
+                assert action.property("text") == "立即重启更新"
+                capture("ready")
+                ready = dialog._stage
+                pins.return_value = False
+                with patch("update.handoff") as handoff:
+                    click_setting(dialog, action)
+                    handoff.assert_not_called()
+                    assert "贴图" in row.property("hint")
+                pins.return_value = True
+                with patch("update.handoff", side_effect=OSError("locked")) as handoff:
+                    click_setting(dialog, action)
+                    handoff.assert_called_once()
+                    assert dialog.isVisible() and "重试" in row.property("hint")
+                with patch("annotate.confirm_discard_all", return_value=False), patch("update.handoff") as handoff:
+                    click_setting(dialog, action)
+                    handoff.assert_not_called()
+                with patch.object(sys, "frozen", True, create=True), patch("subprocess.Popen") as launch, \
+                        patch.object(QApplication, "exit") as exit_app:
+                    click_setting(dialog, action)
+                    exit_app.assert_called_once_with(0)
+                    args = launch.call_args.args[0]
+                    assert args[:3] == [root / "GridStruct-Updater.exe", str(os.getpid()), root]
+                    assert args[4] == url and args[-1] == "app"
+                    assert args[3].exists() and dialog._stage is None
+                    assert args[3] == ready.directory
+                    ready.discard()
+            wait(app, lambda: not list(root.parent.glob(".gridstruct-update-*")), "取消或关闭后暂存未清理")
+            assert exe.read_bytes() == b"old"
+        assert not config.contains("update/url")
+        paused.clear()
+        resume.clear()
+
+        def stalled(*args, **kwargs):
+            paused.set()
+            assert resume.wait(5)
+            return fetch(*args, **kwargs)
+
+        with patch.object(OpenerDirector, "open", stalled):
+            closing = SettingsDialog()
+            closing.setAttribute(Qt.WA_DeleteOnClose)
+            closing.show()
+            closing._root.navigate(6)
+            QTest.qWait(40)
+            click_setting(closing, closing._item("update"))
+            wait(app, paused.is_set, "检查未开始")
+            job = closing._job
+            closing.close()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            assert job.cancelled.is_set()
+            resume.set()
+            assert job.future.result(timeout=5) is None
+        dialog = SettingsDialog()
+        dialog._item("updateSource").setProperty("text", url)
+        with patch.object(config, "status", return_value=QSettings.AccessError), patch("settings.dialog.show_message"):
+            dialog._save()
+            assert not config.contains("update/url")
+        dialog._save()
+        assert config.value("update/url") == url
+        dialog.deleteLater()
+        opened = SettingsDialog()
+        assert opened._item("updateSource").property("text") == url
+        opened.deleteLater()
+        config.clear()
+    print("PASS 手动检查、仅应用层、断网与证书、取消下载、切页及关窗清理、更新源保存")
 
 
 def check_package_results(app):
@@ -734,6 +942,7 @@ def main():
         check_surfaces(app)
         check_keypad(config, write)
         check_recording_escape(app, config)
+        check_app_updates(app, config)
         check_package_results(app)
         check_long_package_error()
         for close in ("cancel", "escape", "close"):

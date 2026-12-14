@@ -1,6 +1,7 @@
 """只在显式调用时访问分发站。暂存区位于安装目录旁，保证替换不跨卷。"""
 
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import json
 import os
@@ -44,7 +45,7 @@ def _manifest(url):
     return raw, parse_manifest(raw, url)
 
 
-def inspect_install(root, data, current_version):
+def inspect_install(root, data, current_version, progress=None):
     """一次读取收据和新旧清单涉及的实际文件，覆盖没有收据的首次升级。"""
     receipt = checked_path(root, RECEIPT)
     raw = receipt.read_bytes() if receipt.exists() else b""
@@ -60,6 +61,8 @@ def inspect_install(root, data, current_version):
     files = {path for layer in data["layers"].values() for path in layer["files"]}
     installed = {}
     for path in files.union(previous):
+        if progress:
+            progress("checking", 0)
         layer_for(path)
         file = checked_path(root, path)
         if file.exists():
@@ -95,8 +98,8 @@ class UpdatePlan:
     baseline: str
 
 
-def _plan(root, url, current_version, raw, data):
-    layers, baseline, _ = inspect_install(root, data, current_version)
+def _plan(root, url, current_version, raw, data, progress):
+    layers, baseline, _ = inspect_install(root, data, current_version, progress)
     if not layers:
         return None
     size = sum(data["layers"][name]["size"] for name in layers)
@@ -104,25 +107,31 @@ def _plan(root, url, current_version, raw, data):
                       hashlib.sha256(raw).hexdigest(), baseline)
 
 
-def check_update(root, url=None, *, current_version):
+def check_update(root, url=None, *, current_version, progress=None):
     """以当前运行版本为最低版本。向用户展示返回计划的版本、说明、分层及总字节数。"""
     root = Path(root).absolute()
     url = url or manifest_url()
+    if progress:
+        progress("checking", 0)
     with locked_install(root):
-        return _plan(root, url, current_version, *_manifest(url))
+        return _plan(root, url, current_version, *_manifest(url), progress)
 
 
-def verify(stream, expected, dest=None):
-    if describe(stream, dest, limit=expected["size"]) != {
+def verify(stream, expected, dest=None, on_chunk=None):
+    if describe(stream, dest, limit=expected["size"], on_chunk=on_chunk) != {
         "size": expected["size"], "sha256": expected["sha256"]
     }:
         raise ValueError("更新文件大小或 SHA-256 不符")
 
 
-def _download(layer, directory):
+def _download(layer, directory, progress):
     archive = directory / "layer.zip"
+    if progress:
+        progress("downloading", 0)
     with _get(layer["url"]) as response, archive.open("xb") as dest:
-        verify(response, layer, dest)
+        verify(response, layer, dest, partial(progress, "downloading") if progress else None)
+    if progress:
+        progress("verifying", 0)
     files = layer["files"]
     with ZipFile(archive) as zipped:
         if len(zipped.filelist) != len(files) or set(zipped.namelist()) != files.keys():
@@ -136,7 +145,7 @@ def _download(layer, directory):
             path = checked_path(directory, "files/" + info.filename)
             path.parent.mkdir(parents=True, exist_ok=True)
             with zipped.open(info) as source, path.open("xb") as dest:
-                verify(source, entry, dest)
+                verify(source, entry, dest, partial(progress, "verifying") if progress else None)
     archive.unlink()
 
 
@@ -159,16 +168,18 @@ class StagedUpdate:
         shutil.rmtree(self.directory)
 
 
-def stage_update(plan: UpdatePlan):
+def stage_update(plan: UpdatePlan, *, progress=None):
     """只接受用户确认过的计划。复核失败时不下载任何 ZIP，必须重新确认。"""
+    if progress:
+        progress("checking", 0)
     with locked_install(plan.root):
         raw, data = _manifest(plan.url)
-        if _plan(plan.root, plan.url, plan.current_version, raw, data) != plan:
+        if _plan(plan.root, plan.url, plan.current_version, raw, data, progress) != plan:
             raise ValueError("发布清单或本机安装已变化，请重新确认")
     directory = Path(tempfile.mkdtemp(prefix=".gridstruct-update-", dir=plan.root.parent))
     try:
         for name in plan.layers:
-            _download(data["layers"][name], directory)
+            _download(data["layers"][name], directory, progress)
         (directory / "manifest.json").write_bytes(raw)
         return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
                             plan.baseline, plan.current_version)
