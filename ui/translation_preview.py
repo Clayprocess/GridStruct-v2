@@ -395,7 +395,7 @@ class TranslationPreview(QFrame):
             self._header.setSpacing(8)
             layout.insertSpacing(1, 2)
             self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
-            self.collapse.setMinimumSize(30, 30)
+            self.collapse.setMinimumSize(0, 0)
         elif compact:
             layout.setContentsMargins(0, T.SPACE_2, 0, 0)
             self.copy.setProperty("class", "outline")
@@ -418,28 +418,47 @@ class TranslationPreview(QFrame):
         for label in (self.status, self.error):
             label.setVisible(visible and bool(label.text()))
 
+    def _scale_header(self, scale):
+        def px(n):
+            return round(n * scale)
+
+        layout = self.layout()
+        layout.setContentsMargins(px(16), px(10), px(16), px(10))
+        layout.setSpacing(px(8))
+        self._header.setSpacing(px(8))
+        self._header.setContentsMargins(px(34), 0, 0, 0)
+        self._actions.setSpacing(px(8))
+        self.direction.setFixedSize(px(110), px(T.WORKBENCH_PILL_HEIGHT))
+        self.collapse.setFixedSize(px(T.WORKBENCH_PILL_HEIGHT), px(T.WORKBENCH_PILL_HEIGHT))
+        self.collapse.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
+        self.copy.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE) * scale)
+        for button in (self.copy, self.settings, self.retry, self.cancel):
+            button.setFixedSize(px(108 if button is self.copy else 90), px(T.WORKBENCH_PILL_HEIGHT))
+        for widget in (self.title, self.status, self.error, self.copy, self.settings, self.retry, self.cancel):
+            font = widget.font()
+            size = T.FONT_SM if widget in (self.status, self.error) else T.FONT_MD
+            font.setPixelSize(px(size))
+            widget.setFont(font)
+
     def measure(self, width, scale, *, preview=False):
         # 不隐藏离屏的宿主，hideEvent 只用于真正撤销本次翻译。
         view = self.output
-        if preview:
-            old_width = view.width()
-            scroll = view.verticalScrollBar().value()
-        view.resize(width - 32, view.height())
-        font = view.font()
-        font.setPointSizeF(14 * scale * 72 / view.logicalDpiY())
+        if not preview:
+            self._scale_header(scale)
         if self.cells:
-            view.setFont(font)
-            view.horizontalHeader().resizeSections()
-            view.verticalHeader().resizeSections()
-            height = view.horizontalHeader().height() + view.verticalHeader().length() + 4
+            height = view.itemDelegate().fit(width - 32, scale)
         else:
-            view.document().setDefaultFont(font)
-            height = round(view.document().size().height()) + 6
-        if preview:
-            view.resize(old_width, view.height())
-            view.verticalScrollBar().setValue(scroll)
-        actions = 0 if self.retry.isHidden() and self.cancel.isHidden() and self.settings.isHidden() and self.status.isHidden() and self.error.isHidden() else 44
-        return max(80, height) + 88 + actions
+            actual = round(width * scale) - 2 * round(16 * scale)
+            if preview:
+                document = view.document().clone(self)
+                document.setTextWidth(actual)
+                document.deleteLater()
+            else:
+                view.resize(actual, view.height())
+                document = view.document()
+            height = round(document.size().height()) + 6
+        actions = any(not widget.isHidden() for widget in (self.retry, self.cancel, self.settings, self.status, self.error))
+        return max(round(80 * scale), height) + round((132 if actions else 88) * scale)
 
     def place_card(self, card, top, end):
         self.setGeometry(card.x(), top, card.width(), max(0, end - top))

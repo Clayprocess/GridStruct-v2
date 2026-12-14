@@ -184,9 +184,11 @@ class TableReference(WorkbenchReference):
 
 def link_color():
     mode = QApplication.instance().property("theme_mode")
-    color = QColor(T.THEMES[mode]["table_selection"])
-    if mode == "dark":
-        color.setAlphaF(.32)
+    if mode == "light":
+        return QColor(T.LIGHT["table_selection"])
+    # 联动用半透明提示灰，直接叠深色选区底会融入卡片。
+    color = QColor(T.GEMINI[mode]["note"])
+    color.setAlphaF(.32)
     return color
 
 

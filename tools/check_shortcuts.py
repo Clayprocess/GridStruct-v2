@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolTip
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
 from capture.longshot import LongShotBar
@@ -18,7 +18,7 @@ from ocr import OCRDocument
 from styles import apply_theme
 from table import TableDialog
 from tools.check_annotation_end import draw_rect, open_window, sample
-from tools.check_recognition_workbench import close, flush, ready_dialog
+from tools.check_recognition_workbench import close, flush, ready_dialog, wait
 from ui import install_theme_updates
 
 CTRL, SHIFT, ALT = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier
@@ -101,6 +101,34 @@ def check_capture(app):
     flush(app)
 
 
+def check_reference_hint(app, dialog):
+    space = dialog.space
+    panel = space.panel
+    assert panel is not None and panel.isVisible(), dialog.mode
+    # 译表首次获焦会联动定位原表，先处理焦点事件，再把译文卡移回可见区取坐标。
+    panel.output.setFocus()
+    flush(app)
+    space.show_card("reference")
+    flush(app)
+    # 译文卡左侧只折叠，右侧关闭按钮才对应两种关闭快捷键。
+    assert space.toggles["reference"].toolTip() == "收起译文"
+    hints = [(panel.collapse, "关闭译文 (Ctrl+Shift+T / Esc)")]
+    if dialog.mode == "table":
+        hints.append((panel.copy, "复制译文表格，可直接粘贴到 Excel / WPS"))
+    for button, expected in hints:
+        QTest.mouseMove(dialog.windowHandle(), QPoint(3, 3))
+        QToolTip.hideText()
+        wait(app, lambda: not QToolTip.isVisible(), "上一个悬停提示未消失")
+        point = button.mapTo(dialog, button.rect().center())
+        assert dialog.childAt(point) is button
+        QTest.mouseMove(dialog.windowHandle(), point)
+        wait(app, QToolTip.isVisible, f"悬停未显示提示：{expected}")
+        assert dialog.childAt(point) is button, (dialog.mode, expected, point)
+        assert QToolTip.text() == button.toolTip() == expected, (dialog.mode, expected, QToolTip.text())
+        assert panel.output.hasFocus()
+    QToolTip.hideText()
+
+
 def check_workbench(app):
     dialog = ready_dialog(app, pages=2)
     assert "Alt+←" in dialog._previous_page.toolTip() and "Alt+→" in dialog._next_page.toolTip()
@@ -148,9 +176,8 @@ def check_workbench(app):
         with patch("table.reference.WorkbenchReference._start"):
             QTest.keyClick(editor, Qt.Key_T, CTRL | SHIFT)
             flush(app)
-            assert dialog.space.panel and "Ctrl+Shift+T" in dialog.space.panel.collapse.toolTip()
+            check_reference_hint(app, dialog)
             output = dialog.space.panel.output
-            output.setFocus()
             if mode == "table":
                 output.setCurrentCell(0, 0)
                 output.item(0, 0).setText("译文")
@@ -163,6 +190,15 @@ def check_workbench(app):
             QTest.keyClick(output, Qt.Key_T, CTRL | SHIFT)
             flush(app)
             assert dialog.space.panel is None
+            editor.setFocus()
+            QTest.keyClick(editor, Qt.Key_T, CTRL | SHIFT)
+            flush(app)
+            assert dialog.space.panel is not None
+            output = dialog.space.panel.output
+            output.setFocus()
+            QTest.keyClick(output, Qt.Key_Escape)
+            flush(app)
+            assert dialog.space.panel is None and dialog.isVisible() and dialog.mode == mode
         for key, mod, index in ((Qt.Key_Right, ALT, 1), (Qt.Key_Left, ALT, 0),
                                 (Qt.Key_PageDown, CTRL, 1), (Qt.Key_PageUp, CTRL, 0)):
             editor = dialog._table if mode == "table" else dialog.text_pane._text

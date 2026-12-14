@@ -80,7 +80,8 @@ def check_dark_table():
             return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
         return .05 + sum(w * linear(v) for w, v in zip((.2126, .7152, .0722), color.getRgbF()))
 
-    assert luminance(bg) / luminance(fg) >= 7
+    assert bg == QColor(T.GEMINI["dark"]["selected"]) and fg == QColor(T.GEMINI["dark"]["text"])
+    assert luminance(fg) / luminance(bg) >= 7
     close(app, table)
 
 
@@ -107,6 +108,24 @@ def check_table():
     assert "Hardcover book" in app.clipboard().text() and "Copy paper" in app.clipboard().text()
     screenshot(dialog, "table-selection")
     selected_pixels(table, table.visualRect(table.model().index(1, 0)))
+    if dialog._mode == "dark":
+        bg = QColor(T.GEMINI["dark"]["selected"])
+        for header, section in ((table.horizontalHeader(), 0), (table.verticalHeader(), 1)):
+            rect = header.viewport().rect()
+            if header.orientation() == Qt.Horizontal:
+                rect.setWidth(header.sectionSize(section))
+            else:
+                rect.setTop(header.sectionViewportPosition(section))
+                rect.setHeight(header.sectionSize(section))
+            image = header.viewport().grab(rect).toImage()
+            assert sum(image.pixel(x, y) == bg.rgb() for x in range(image.width())
+                       for y in range(image.height())) > image.width() * image.height() / 2
+        image = output.viewport().grab().toImage()
+
+        def fill(row):
+            point = output.visualRect(output.model().index(row, 0)).topRight() + QPoint(-5, 4)
+            return image.pixelColor(point * image.devicePixelRatio()).lightness()
+        assert fill(1) > fill(4) + 15
     for view, peer, row in ((output, table, 4), (table, output, 6)):
         pos = view.visualRect(view.model().index(row, 0)).center()
         QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=pos)
@@ -135,12 +154,22 @@ def check_table():
 
 
 def marked_text(view):
+    # 翻译结束与联动重绘分两次投递。等本轮刷新落到实际选区，避免读到上一轮高亮。
+    link = view.window().space.link
+    wait(app, lambda: not link.refresh.isActive() and view.extraSelections(), "双向定位高亮未到达")
     selections = view.extraSelections()
     return selections[-1].cursor.selectedText()
 
 
 def check_text(mode):
     dialog = ready_dialog(app)
+    try:
+        check_text_links(dialog, mode)
+    finally:
+        close(app, dialog)
+
+
+def check_text_links(dialog, mode):
     dialog.set_mode("text")
     pane = dialog.text_pane
     editor = pane._text
@@ -188,7 +217,6 @@ def check_text(mode):
     panel = dialog.space.panel
     wait(app, lambda: panel.task is None, "长文分段未完成")
     assert panel.output.toPlainText() == "超长段落。" * 1000 + "\n办公用品"
-    close(app, dialog)
 
 
 def check_positions():
@@ -282,6 +310,7 @@ def check_late(zoom, output_focus):
         wait(app, panel.copy.isEnabled, "第一段未到")
         if output_focus:
             output = panel.output
+            space.show_card("reference")
             cursor = QTextCursor(output.document())
             cursor.movePosition(QTextCursor.End)
             pos = output.cursorRect(cursor).center()
@@ -411,6 +440,7 @@ def check_text_overlap():
                 cursor.setPosition(cursor.selectionStart() + 2)
                 point = view.cursorRect(cursor).center()
                 viewport = view.viewport()
+                dialog.space.show_card("reference" if view is panel.output else "result")
                 assert dialog.space.childAt(viewport.mapTo(dialog.space, point)) is viewport
                 QTest.mouseClick(viewport, Qt.LeftButton, pos=point)
                 flush(app)
@@ -465,10 +495,7 @@ def check_overlap():
     close(app, dialog)
 
 
-if __name__ == "__main__":
-    app = QApplication([])
-    app.setQuitOnLastWindowClosed(False)
-    OUTPUT.mkdir(parents=True, exist_ok=True)
+def run_checks():
     with TemporaryDirectory() as folder:
         settings = QSettings(str(Path(folder) / "test.ini"), QSettings.IniFormat)
         with (patch("settings.get_settings", return_value=settings),
@@ -488,6 +515,18 @@ if __name__ == "__main__":
                 check_table()
                 check_text(mode)
             check_dark_table()
-    app.clipboard().clear()
-    app.aboutToQuit.emit()
+
+
+if __name__ == "__main__":
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    try:
+        run_checks()
+    finally:
+        app.closeAllWindows()
+        flush(app)
+        # 断言失败时也要在 Qt 退出前释放离屏剪贴板持有的 MIME 数据。
+        app.clipboard().clear()
+        app.aboutToQuit.emit()
     print("PASS: 软换行与空段、长格、重叠选区实绘、迟到译文、复制、撤销与通用表格对比度")
