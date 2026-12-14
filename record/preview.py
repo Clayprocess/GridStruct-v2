@@ -1,0 +1,192 @@
+"""循环回放原始 MP4，按需生成 GIF。"""
+import logging
+from pathlib import Path
+from struct import pack
+from time import monotonic
+
+from PySide6.QtCore import QIODevice, QMimeData, QSaveFile, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+)
+
+from styles import tokens as T
+from ui import show_message
+from .bar import Card, M, Pill, clock_text
+from .mf_writer import SECOND, frames
+
+
+def file_mime(path):
+    # Windows 虚拟文件携带内容，关闭预览即可删除临时目录，不留下失效路径。
+    data = path.read_bytes()
+    descriptor = pack("<II32xI24xII520s", 1, 0x80000044, 0x80, len(data) >> 32,
+                      len(data) & 0xFFFFFFFF, path.name.encode("utf-16-le"))
+    mime = QMimeData()
+    mime.setData('application/x-qt-windows-mime;value="FileGroupDescriptorW"', descriptor)
+    mime.setData('application/x-qt-windows-mime;value="FileContents"', data)
+    return mime
+
+
+def save_file(source, target):
+    output = QSaveFile(str(target))
+    if not output.open(QIODevice.WriteOnly):
+        raise OSError(output.errorString())
+    with source.open("rb") as video:
+        while chunk := video.read(1024 * 1024):
+            if output.write(chunk) != len(chunk):
+                raise OSError(output.errorString())
+    if not output.commit():
+        raise OSError(output.errorString())
+
+
+class _GifJob(QThread):
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.error = ""
+
+    def run(self):
+        from .gif_writer import export_gif
+        try:
+            export_gif(self.source, self.source.with_suffix(".gif"), self.isInterruptionRequested)
+        except (ValueError, OSError) as exc:
+            logging.exception("GIF 导出失败")
+            self.error = str(exc)
+
+
+class Preview(Card):
+    closed = Signal()
+
+    def __init__(self, path, size, duration):
+        super().__init__("录制预览")
+        self.path = path
+        self.job = None
+        self.video = frames(path)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._next)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(*([M["large"]] * 4))
+        root.setSpacing(M["medium"])
+        self.picture = QLabel()
+        self.picture.setAlignment(Qt.AlignCenter)
+        self.picture.setFixedSize(T.RECORD_PREVIEW_WIDTH, T.RECORD_PREVIEW_HEIGHT)
+        root.addWidget(self.picture)
+        row = QHBoxLayout()
+        root.addLayout(row)
+        row.setSpacing(M["small"])
+        self.details = f"{size.width()} × {size.height()}  ·  {clock_text(duration)}"
+        self.info = QLabel(self.details)
+        self.info.setObjectName("RecordInfo")
+        row.addWidget(self.info, 1)
+        formats = QFrame()
+        formats.setObjectName("RecordFormats")
+        formats.setFixedHeight(M["control"])
+        track = QHBoxLayout(formats)
+        track.setContentsMargins(*([T.WORKBENCH_TRACK_INSET] * 4))
+        track.setSpacing(0)
+        for name in ("MP4", "GIF"):
+            button = QPushButton(name)
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setFixedSize(M["rowHeight"], T.WORKBENCH_SEGMENT_HEIGHT)
+            track.addWidget(button)
+            button.setChecked(name == "MP4")
+        self.gif = button
+        self.copy = Pill(self, "复制文件", "复制文件 (Ctrl+C)", "copy")
+        self.save = Pill(self, "保存", "保存 (Ctrl+S)", "save", primary=True)
+        self.dismiss = Pill(self, "", "关闭 (Esc)", "x")
+        for item in (formats, self.copy, self.save, self.dismiss):
+            row.addWidget(item)
+        self.copy.clicked.connect(lambda: self.export(copy=True))
+        self.save.clicked.connect(lambda: self.export(copy=False))
+        self.dismiss.clicked.connect(self.close)
+        self.timer.start(0)
+
+    def _next(self):
+        try:
+            frame = next(self.video, None)
+            if frame is None:
+                self.video = frames(self.path)
+                frame = next(self.video)
+            timestamp, duration, (w, h), data = frame
+        except (OSError, StopIteration):
+            logging.exception("录制回放失败")
+            self.picture.setText("无法播放预览，仍可保存 MP4 文件")
+            return
+        if timestamp == 0:
+            self.started = monotonic()
+        image = QImage(data, w, h, w * 4, QImage.Format_RGB32)
+        scale = self.devicePixelRatioF()
+        pixmap = QPixmap.fromImage(image.scaled(self.picture.size() * scale,
+                                               Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        pixmap.setDevicePixelRatio(scale)
+        self.picture.setPixmap(pixmap)
+        due = self.started + (timestamp + duration) / SECOND
+        self.timer.start(max(1, round((due - monotonic()) * 1000)))
+
+    def export(self, *, copy):
+        source = self.path.with_suffix(".gif") if self.gif.isChecked() else self.path
+        target = None
+        if not copy:
+            ext = source.suffix
+            name, _ = QFileDialog.getSaveFileName(self, "保存录制", source.name,
+                                                  f"{ext[1:].upper()} (*{ext})")
+            if not name:
+                return
+            target = Path(name)
+        if source != self.path and not source.exists():
+            self.target = target
+            self.info.setText("正在生成 GIF…")
+            self.copy.setEnabled(False)
+            self.save.setEnabled(False)
+            self.gif.parent().setEnabled(False)
+            self.job = _GifJob(self.path)
+            self.job.finished.connect(self._converted)
+            self.job.start()
+        else:
+            self._deliver(source, target)
+
+    def _converted(self):
+        if not self.job:
+            return
+        self.info.setText(self.details)
+        self.copy.setEnabled(True)
+        self.save.setEnabled(True)
+        self.gif.parent().setEnabled(True)
+        source = self.path.with_suffix(".gif")
+        job, self.job = self.job, None
+        if job.error:
+            source.unlink(missing_ok=True)
+            show_message(self, "无法导出 GIF", job.error)
+        else:
+            self._deliver(source, self.target)
+
+    def _deliver(self, source, target):
+        try:
+            if target is None:
+                QApplication.clipboard().setMimeData(file_mime(source))
+            else:
+                save_file(source, target)
+        except OSError as exc:
+            show_message(self, "无法导出录制", str(exc))
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+        elif event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_C:
+            self.copy.click()
+        elif event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_S:
+            self.save.click()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.video.close()
+        if self.job:
+            self.job.requestInterruption()
+            self.job.wait()
+            self.job = None
+        self.closed.emit()

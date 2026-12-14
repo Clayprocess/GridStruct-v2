@@ -35,7 +35,7 @@ WM_HOTKEY = 0x0312
 
 # 默认快捷键，存于设置 hotkey/<名称>，格式为 QKeySequence 的 PortableText。
 # 默认为空的是可选快捷键：不设就不注册，只走托盘。
-# 预留 Alt+3 长截图、Alt+4 录制区域，本版不注册。
+# 设置页管理这四项。录制区域单独认领 Alt+4，始终让位给设置页已有绑定。
 HOTKEY_DEFAULTS = {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2"}
 
 _QT_MODIFIERS = (
@@ -121,7 +121,7 @@ class GlobalHotkey(QObject):
         return hid
 
     def register_escape(self, callback) -> int | None:
-        """仅供长截图会话临时注册；常驻用户快捷键仍不接受 Escape。"""
+        """仅供长截图和录制会话临时注册；常驻用户快捷键仍不接受 Escape。"""
         # 按住 Esc 只触发一次，收起菜单后不会因键盘自动重复而马上退出会话。
         return self._register(MOD_NOREPEAT, 0x1B, callback)
 
