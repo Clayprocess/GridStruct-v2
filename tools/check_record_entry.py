@@ -60,11 +60,20 @@ def check(app):
             assert shot.idle and flow.bar and flow.rect.size().toTuple() == (450, 300)
             flow.bar.close()
             assert flow.idle and list(keys._callbacks) == [hid]
+        shot.start()
+        drag(shot._win)
+        row = shot._panel._button_row
+        origin = row.mapToGlobal(QPoint())
+        shot._panel._buttons["geo"].click()
+        current = shot._ann._toolbar._button_row.mapToGlobal(QPoint())
+        assert current == origin, (origin, current)
     finally:
         shot.cancel()
         flow.cancel()
         keys.unregister()
-    print("PASS Alt+4 WM_HOTKEY, tray, Shift+R, toolbar, 150% physical crop, close")
+        # 进入标注会启动 OCR 线程，此脚本没有运行 app.exec()，需要显式触发应用退出清理。
+        app.aboutToQuit.emit()
+    print("PASS Alt+4 WM_HOTKEY, tray, Shift+R, toolbar, 150% physical crop, close, handoff", origin, current)
 
 
 if __name__ == "__main__":

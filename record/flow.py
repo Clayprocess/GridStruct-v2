@@ -3,14 +3,14 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtGui import QShortcut
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
+from PySide6.QtGui import QKeyEvent, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from capture import ScreenManager, ScreenShotWindow, capture_virtual_desktop
 from ui import show_message, show_toast
 from .bar import Boundary, RecordBar, clock_text
-from .capture import Recorder, aligned_region, exclude
+from .capture import Recorder, capture_regions, exclude
 from .preview import Preview
 
 
@@ -60,11 +60,11 @@ class RecordFlow(QObject):
         if not self.idle:
             return
         manager = ScreenManager.instance()
-        self.rect = aligned_region(pixels or manager.logical_rect_to_physical(region))
+        self.rect, self.parts = capture_regions(manager, region, pixels)
         if min(self.rect.width(), self.rect.height()) < 48:
             show_toast("录制区域的宽和高至少需要 48 像素")
             return
-        self.region = manager.physical_rect_to_logical(self.rect)
+        self.region = region
         self.screen = manager.screen_at(self.region.center()).availableGeometry()
         self.border = Boundary(self.region)
         self.bar = RecordBar()
@@ -87,12 +87,21 @@ class RecordFlow(QObject):
         for key, action in ((Qt.Key_Space, self.toggle), (Qt.Key_Return, self._enter),
                             (Qt.Key_Enter, self._enter)):
             QShortcut(key, self.bar, action).setAutoRepeat(False)
-        self.escape = self.keys.register_escape(self.cancel)
+        self.escape = self.keys.register_escape(self._escape)
         if self.escape is None:
-            QShortcut(Qt.Key_Escape, self.bar, self.cancel)
+            QShortcut(Qt.Key_Escape, self.bar, self._escape)
         self.bar.activateWindow()
         self.remaining = 3
         self.timer.start(1000)
+
+    def _escape(self):
+        # WM_HOTKEY 先于 Qt 收到 Esc。交回焦点控件，让快捷键录入先撤销，再由设置窗口处理。
+        transient = QApplication.activePopupWidget() or QApplication.activeModalWidget()
+        if transient is not None:
+            QApplication.sendEvent(transient.focusWidget() or transient,
+                                   QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        else:
+            self.cancel()
 
     def _enter(self):
         if self.recorder:
@@ -127,7 +136,7 @@ class RecordFlow(QObject):
         self.bar.pause.show()
         self.bar.stop.show()
         self.bar.place(self.region, self.screen)
-        self.recorder = Recorder(self.rect, self.path)
+        self.recorder = Recorder(self.rect, self.parts, self.path)
         self.recorder.finished.connect(self._finished)
         self.recorder.start()
         self.timer.start(150)

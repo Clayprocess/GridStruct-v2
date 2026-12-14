@@ -451,6 +451,10 @@ class ScreenShotWindow(QObject):
         settings = get_settings()
         settings.setValue("capture/last_region", QRect(self._sel))
         settings.setValue("capture/last_region_pixels", self.selection_pixels or QRect())
+        # 标注主条少一个录制按钮。沿用拖动后的交接方式，避免重新居中让按钮从指针下移走。
+        for panel in self._keyboard_windows:
+            if panel.isVisible() and "record" in panel._buttons:
+                panel.keep_position()
         self.regionSelected.emit(QRect(self._sel))
         if not self._keep_open:
             self.close()
