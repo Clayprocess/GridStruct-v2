@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QShortcut
 from PySide6.QtWidgets import QApplication
 
 from capture import ScreenManager
+from dictionary import lookup
 from qml import GeminiView
 from settings import SettingsDialog
 from styles import tokens as T
@@ -96,6 +97,7 @@ class SelectionCard(GeminiView):
         self.timeout.timeout.connect(self._expired)
         self.root = self.rootObject()
         self.root.changeDirection.connect(self._start)
+        self.root.restoreDefinition.connect(self._restore_definition)
         self.root.stopRequested.connect(self._stop)
         self.root.copyRequested.connect(self._copy)
         self.root.openSettings.connect(self._settings)
@@ -118,6 +120,10 @@ class SelectionCard(GeminiView):
         self.source = selection.text
         self.root.setProperty("truncated", selection.truncated)
         self.root.resetCard()
+        entry = None if selection.truncated else lookup(self.source)
+        if entry:
+            self._cancel()
+            self.root.setProperty("entry", entry)
         screen, anchor = _anchor(selection.rect)
         self.winId()
         self.windowHandle().setScreen(screen)
@@ -130,7 +136,10 @@ class SelectionCard(GeminiView):
         self.raise_()
         self.activateWindow()
         self.setFocus()
-        self._start(0)
+        if entry:
+            self._fit()
+        else:
+            self._start(0)
 
     @Slot()
     def _fit(self):
@@ -243,10 +252,17 @@ class SelectionCard(GeminiView):
         self._cancel()
         self.root.setProperty("status", "翻译超时，请重试")
 
+    @Slot()
+    def _restore_definition(self):
+        self._cancel()
+        self.root.showDefinition()
+        self._fit()
+
     @Slot(int)
     def _start(self, index):
         self._cancel()
         self.root.clearOutput()
+        self.root.setProperty("sentenceMode", True)
         installed, error = translation_installed()
         self.root.setProperty("missing", not installed)
         if not installed:

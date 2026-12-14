@@ -9,7 +9,7 @@ from tools.icon_checks import MANIFEST, check_icon_files, check_icon_references
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {
-    "translation", "qml", "selection",
+    "translation", "qml", "selection", "dictionary",
     "capture", "annotate", "pin", "ocr", "table", "export", "settings", "tray", "styles", "ui",
 }
 

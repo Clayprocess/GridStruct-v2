@@ -25,6 +25,8 @@ from tools.icon_checks import check_icon_files, check_icon_references
 
 BOOTLOADER = Path("PyInstaller/bootloader/Windows-64bit-intel/runw.exe")
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onnx")
+DICTIONARY = "assets/app/dictionary/core.zdict"
+DICTIONARY_LICENSE = "licenses/ECDICT.txt"
 EXECUTABLES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe")
 RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter")
 
@@ -43,6 +45,11 @@ def check_requirements():
             raise RuntimeError(f"缺少本地 OCR 模型：{path}")
     check_icon_files(ROOT)
     check_icon_references(ROOT)
+    path = ROOT / DICTIONARY
+    if not path.is_file() or not 0 < path.stat().st_size <= 6_000_000:
+        raise RuntimeError(f"便携词库缺失、为空或超过 6 MB：{path}")
+    if not (ROOT / DICTIONARY_LICENSE).is_file():
+        raise RuntimeError(f"缺少词库许可：{DICTIONARY_LICENSE}")
     for name in ("Material-Symbols.txt", "Apache-2.0.txt"):
         if not (ROOT / "licenses" / name).is_file():
             raise RuntimeError(f"缺少图标许可或声明：{name}")
@@ -114,6 +121,7 @@ def verify_bundle(bundle):
     check_icon_files(runtime)
     resources = list((ROOT / "assets" / "icons").iterdir()) + list((ROOT / "assets" / "app").glob("*.svg"))
     resources += [ROOT / "assets" / "models" / name for name in MODELS]
+    resources.append(ROOT / DICTIONARY)
     resources += list((ROOT / "qml").rglob("*.qml"))
     hashes = {}
     for source in resources:
@@ -154,20 +162,24 @@ def verify_archive(archive, bundle, resource_hashes):
         relative = f"assets/models/{model}"
         expected[f"_internal/{relative}"] = resource_hashes[relative]
     for relative, digest in resource_hashes.items():
+        if relative == DICTIONARY:
+            expected[f"_internal/{relative}"] = digest
+            expected[DICTIONARY_LICENSE] = sha256(ROOT / DICTIONARY_LICENSE)
         if relative.startswith(("qml/", "assets/icons/")):
             expected[f"_internal/{relative}"] = digest
 
     with ZipFile(archive) as zipped:
-        seen_icons = set()
+        seen_assets = set()
         for name in zipped.namelist():
             path = name.rstrip("/\\").replace("\\", "/")
             parts = [part.rstrip(" .").casefold() for part in path.split("/")]
             filename = parts[-1]
-            if parts[1:4] == ["_internal", "assets", "icons"]:
+            if (parts[1:4] == ["_internal", "assets", "icons"]
+                    or parts[1:5] == ["_internal", "assets", "app", "dictionary"]):
                 relative = path.partition("/")[2]
-                if relative not in expected or relative in seen_icons:
-                    raise RuntimeError(f"ZIP 图标重复或超出清单：{name}")
-                seen_icons.add(relative)
+                if relative not in expected or relative in seen_assets:
+                    raise RuntimeError(f"ZIP 资源重复或超出清单：{name}")
+                seen_assets.add(relative)
             if ("translation" in parts or filename.endswith(".gguf")
                     or (filename.startswith("llama-") and filename.endswith(".exe"))
                     or (filename.startswith(("llama", "ggml")) and filename.endswith(".dll"))

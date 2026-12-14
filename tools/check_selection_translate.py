@@ -1381,7 +1381,7 @@ def check_pointer_selection(app):
             patch.object(TranslationTask, "start"), patch("selection.card._anchor") as anchor:
         for x, length, extra in ((area.right() - 4, 44, 1), (area.left() + 10, 42, 10)):
             anchor.return_value = screen, QRect(x, area.top() + 20, 3, 4)
-            card.present(uia.Selection("Hello"))
+            card.present(uia.Selection("Hello world"))
             text = ("甲乙丙丁戊己庚辛壬癸零一二三四五六七八九十" * 3)[:length]
             card.task.streamed.emit(0, text)
             QTest.qWait(230)
@@ -1407,7 +1407,7 @@ def check_pointer_selection(app):
             assert held == before and card.width() == root.property("preferredWidth")
             card.close()
         # 已开始扩宽时反向拖选，输出结束前后仍可主动改变选区终点。
-        card.present(uia.Selection("Hello"))
+        card.present(uia.Selection("Hello world"))
         task = card.task
         task.streamed.emit(0, text * 3)
         QTest.qWait(40)
@@ -1431,7 +1431,7 @@ def check_pointer_selection(app):
         assert not card.isVisible()
         other = QWidget()
         QTest.mouseRelease(other, Qt.LeftButton)
-        card.present(uia.Selection("Next"))
+        card.present(uia.Selection("Next phrase"))
         card.task.streamed.emit(0, text)
         QTest.qWait(230)
         before = card.geometry()
@@ -1446,7 +1446,7 @@ def check_pointer_selection(app):
         card.close()
 
         # 在还没拖出选区时收到最终译文，按下点仍是选区起点。
-        card.present(uia.Selection("Hello"))
+        card.present(uia.Selection("Hello world"))
         card.task.streamed.emit(0, text)
         QTest.qWait(230)
         QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, cursor(2))
@@ -1481,7 +1481,7 @@ def check_direction_menu(app):
         for x, manual in ((area.left() + 10, False), (area.right() - 4, False), (area.right() - 4, True)):
             launch.reset_mock()
             anchor.return_value = screen, QRect(x, area.bottom() - 1, 2, 2)
-            card.present(uia.Selection("Hello"))
+            card.present(uia.Selection("Hello world"))
             old = card.task
             text = "abc\n行\n行\n" + "行" * 22
             old.streamed.emit(0, text)
@@ -1522,7 +1522,7 @@ def check_direction_menu(app):
                 assert card.size() == QSize(640, 540)
             card.close()
 
-        card.present(uia.Selection("Hello"))
+        card.present(uia.Selection("Hello world"))
         task = card.task
         task.streamed.emit(0, "行" * 100)
         QTest.qWait(40)
@@ -1546,7 +1546,7 @@ def check_direction_menu(app):
         click(card, combo)
         QTest.keyClick(card, Qt.Key_Escape)
         assert not card.isVisible() and task.cancel.is_set() and not popup.property("visible")
-        card.present(uia.Selection("Next"))
+        card.present(uia.Selection("Next phrase"))
         assert card.size() == QSize(404, 180) and combo.property("currentIndex") == 0
         card.close()
     card.deleteLater()
@@ -1577,7 +1577,7 @@ def check_stream_buttons(app):
             patch.object(TranslationTask, "start"), \
             patch("selection.card._anchor", return_value=(screen, QRect(20, 10, 4, 5))):
         for name in ("stop", "copy", "close"):
-            card.present(uia.Selection("Hello"))
+            card.present(uia.Selection("Hello world"))
             task = card.task
             task.streamed.emit(0, "字" * 42)
             QTest.qWait(220)
@@ -1592,7 +1592,7 @@ def check_stream_buttons(app):
                 assert card.size() == QSize(640, 540).boundedTo(screen.availableGeometry().size())
             card.close()
         # 动画已开始时按下，再移出按钮取消，不能误复制或卡在中间尺寸。
-        card.present(uia.Selection("Hello"))
+        card.present(uia.Selection("Hello world"))
         card.task.streamed.emit(0, "字" * 100)
         QTest.qWait(40)
         app.clipboard().setText("保留")
@@ -1619,7 +1619,7 @@ def check_card_geometry(app):
 
     with patch("selection.card.translation_installed", return_value=(True, "")), \
             patch.object(TranslationTask, "start"):
-        card.present(uia.Selection("Hello"))
+        card.present(uia.Selection("Hello world"))
         root.appendChunk("短译文")
         QTest.qWait(220)
         small = card.size()
@@ -1666,7 +1666,7 @@ def check_card_geometry(app):
         press_stream_button(card, "copy")
         assert app.clipboard().text() == root.property("result")
         assert card.geometry() == manual
-        card.present(uia.Selection("Next"))
+        card.present(uia.Selection("Next phrase"))
         QTest.qWait(220)
         assert card.size() == small
         root.appendChunk("译文" * 600)
@@ -1793,13 +1793,95 @@ def check_card(app, config):
     with patch("selection.card.translation_installed", return_value=(False, "")), \
             patch("settings.dialog.get_settings", return_value=config), \
             patch.object(SettingsDialog, "exec", lambda d: pages.append(d._root.property("page"))):
-        card.present(uia.Selection("Hello"))
+        card.present(uia.Selection("Hello world"))
         QTest.qWait(50)
         assert item("settings").isVisible()
         assert card.grabFramebuffer().save(str(OUTPUT / "install.png"))
         click(card, item("settings"))
         assert not card.isVisible()
         assert pages == [5]
+    card.deleteLater()
+
+
+def check_dictionary(app):
+    from selection.card import SelectionCard
+
+    card = SelectionCard()
+    root = card.root
+    folder = ROOT / ".scratch" / "dict_card"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def item(name):
+        return root.findChild(QQuickItem, name)
+
+    with patch("selection.card.translation_installed", return_value=(False, "")) as installed, \
+            patch.object(TranslationTask, "start") as launch:
+        for word in ("invoices", "fair", "well-known", "running"):
+            card.present(uia.Selection(word))
+            QTest.qWait(250)
+            assert not card.task and not card.timeout.isActive()
+            assert not item("direction").isVisible() and not item("settings").isVisible()
+            assert item("headword").property("text") == word
+            assert item("sentence").isVisible() and item("copyDefinition").isVisible()
+            assert item("sentence").height() == item("copyDefinition").height() == 32
+            assert item("sentence").y() == item("copyDefinition").y()
+            assert root.property("result") and not root.property("status")
+            if word == "invoices":
+                assert "原形 invoice" in item("phonetic").property("text")
+                assert "发票" in root.property("result")
+                assert any("invoiced" in (child.property("text") or "")
+                           for child in item("forms").childItems())
+            for mode in ("light", "dark"):
+                apply_theme(app, mode)
+                QTest.qWait(180)
+                scale = round(card.devicePixelRatioF() * 100)
+                assert card.grabFramebuffer().save(str(folder / f"{word}-{mode}-{scale}.png"))
+            click(card, item("copyDefinition"))
+            assert app.clipboard().text() == root.property("result")
+            app.clipboard().clear()
+            QTest.keyClick(card, Qt.Key_C, Qt.ControlModifier)
+            assert app.clipboard().text() == root.property("result")
+        installed.assert_not_called()
+        launch.assert_not_called()
+        card.move(12, 12)
+        start = QPoint(100, 24)
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(card, start + QPoint(16, 12))
+        QTest.mouseRelease(card, Qt.LeftButton, Qt.NoModifier, start)
+        assert card.pos() == QPoint(28, 24)
+        start = card.rect().bottomRight() - QPoint(4, 4)
+        QTest.mousePress(card, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(card, QPoint(290, 150))
+        QTest.mouseRelease(card, Qt.LeftButton, Qt.NoModifier, QPoint(290, 150))
+        QTest.qWait(200)
+        assert card.size() == QSize(320, 180)
+        scroll = item("scroll")
+        assert scroll.property("contentHeight") > scroll.height() > 20
+        assert item("sentence").mapToScene(QPoint()).y() > scroll.y() + scroll.height()
+        assert card.grabFramebuffer().save(str(folder / f"narrow-dark-{scale}.png"))
+        click(card, item("sentence"))
+        assert item("settings").isVisible() and not root.property("result")
+        click(card, item("backToDictionary"))
+        assert "跑" in root.property("result") and not item("settings").isVisible()
+        installed.return_value = (True, "")
+        click(card, item("sentence"))
+        old = card.task
+        assert old.texts == ("running",)
+        assert card.size() == QSize(320, 180)
+        launch.assert_called_once()
+        old.streamed.emit(0, "进行中")
+        click(card, item("backToDictionary"))
+        old.streamed.emit(0, "迟到")
+        assert old.cancel.is_set() and "迟到" not in root.property("result")
+        assert "跑" in root.property("result") and not card.timeout.isActive()
+        for text in ("zzqxxxyyy", "two words", "你好"):
+            card.present(uia.Selection(text))
+            assert card.task.texts == (text,) and not item("backToDictionary").isVisible()
+        pending = card.task
+        card.present(uia.Selection("invoice"))
+        assert pending.cancel.is_set() and "发票" in root.property("result")
+        card.close()
+        assert not root.property("result")
     card.deleteLater()
 
 
@@ -1830,6 +1912,7 @@ def main():
         check_direction_menu(app)
         check_stream_buttons(app)
         check_card_geometry(app)
+        check_dictionary(app)
         check_parts()
         check_conflict(app, config)
         check_position()
@@ -1839,7 +1922,7 @@ def main():
                 check_card(app, config)
         finally:
             TranslationTask.session().shutdown()
-    print("PASS 手势与非激活翻译图标、剪贴板保护与恢复、限长、密码拦截、挂起回收、快捷键、分段、断流复制、跨屏与截图")
+    print("PASS 手势与非激活翻译图标、剪贴板保护与恢复、限长、密码拦截、挂起回收、快捷键、词典与整句切换、分段、断流复制、跨屏与截图")
 
 
 if __name__ == "__main__":
