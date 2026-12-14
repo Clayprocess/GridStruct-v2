@@ -119,6 +119,30 @@ QPushButton[class="destructive"]:disabled {{
     border-color: transparent;
 }}
 
+/* ===== 区域录制和预览 ===== */
+QWidget#RecordCard {{ background: transparent; }}
+QWidget#RecordCard QLabel {{ color: {g['text']}; }}
+QWidget#RecordCard QLabel#RecordPrimary {{ color: {m['white']}; }}
+QWidget#RecordCard QLabel#RecordInfo {{ color: {g['note']}; }}
+QWidget#RecordCard QLabel#RecordClock {{ font-size: {m['titleSize']}px; font-weight: 500; }}
+QWidget#RecordCard QPushButton, QWidget#RecordFormats {{
+    background: {g['pill']}; color: {g['text']}; border: none;
+    border-radius: {m['control']//2}px; padding: 0; font-size: {m['buttonSize']}px; font-weight: 500;
+}}
+QWidget#RecordCard QPushButton:hover {{ background: {g['hover']}; }}
+QWidget#RecordCard QPushButton:pressed {{ background: {g['selected']}; }}
+QWidget#RecordCard QPushButton[class="primary"] {{
+    background: {g['copy']}; color: {m['white']};
+}}
+QWidget#RecordCard QPushButton[class="primary"]:hover,
+QWidget#RecordCard QPushButton[class="primary"]:pressed {{ background: {g['copyHover']}; }}
+QWidget#RecordCard QPushButton:disabled {{ background: {g['card']}; color: {g['note']}; }}
+QWidget#RecordCard QWidget#RecordFormats QPushButton {{
+    background: transparent; border-radius: {T.WORKBENCH_SEGMENT_HEIGHT//2}px;
+}}
+QWidget#RecordCard QWidget#RecordFormats QPushButton:hover {{ background: {g['hover']}; }}
+QWidget#RecordCard QWidget#RecordFormats QPushButton:checked {{ background: {g['selected']}; }}
+
 /* ===== 长截图悬浮卡 ===== */
 QWidget#LongShotBar {{ background: transparent; }}
 QWidget#LongShotBar QLabel {{ color: {g['text']}; }}

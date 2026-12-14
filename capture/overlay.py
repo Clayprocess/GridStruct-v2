@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion
 from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QSize, Signal, QObject, QTimer, QEvent
 from styles import tokens as T
-from ui import floating_window_type, show_toast
+from ui import floating_window_type, show_toast, tinted_icon
 from ui.motion import tween
 from settings import get_settings
 from annotate import shortcut_action, shortcut_tool
@@ -165,6 +165,21 @@ class ScreenShotWindow(QObject):
 
     def route_keyboard(self, window):
         self._keyboard_windows.append(window)
+        # 只给框选期主条加入口。进入标注后不能绕过未保存内容确认。
+        if getattr(QApplication.instance(), "record_flow", None):
+            button = window._make_button("record", "录制区域", "circle")
+            button.setIcon(tinted_icon("circle", T.GEMINI[window._mode]["text"], T.TOOLBAR_ICON_SIZE))
+            button.setToolTip("录制区域 (Shift+R)")
+            button.clicked.connect(self._record)
+            actions = window._button_row.layout().itemAt(1).layout()
+            actions.insertWidget(actions.indexOf(window._buttons["longshot"]) + 1, button)
+
+    def _record(self):
+        if self._sel.isEmpty() or self.dragging() or self._closed or self._frozen:
+            return
+        region, pixels = QRect(self._sel), self.selection_pixels
+        self.close()
+        QApplication.instance().record_flow.start_region(region, pixels)
 
     def eventFilter(self, watched, event):
         if (not self._frozen and not self._closed and isinstance(watched, QWidget)
@@ -436,6 +451,10 @@ class ScreenShotWindow(QObject):
         settings = get_settings()
         settings.setValue("capture/last_region", QRect(self._sel))
         settings.setValue("capture/last_region_pixels", self.selection_pixels or QRect())
+        # 标注主条少一个录制按钮。沿用拖动后的交接方式，避免重新居中让按钮从指针下移走。
+        for panel in self._keyboard_windows:
+            if panel.isVisible() and "record" in panel._buttons:
+                panel.keep_position()
         self.regionSelected.emit(QRect(self._sel))
         if not self._keep_open:
             self.close()
@@ -459,6 +478,9 @@ class ScreenShotWindow(QObject):
             self.actionRequested.emit("copy")
         elif key == Qt.Key_C and not modifiers:
             self._copy_color()
+        elif (key == Qt.Key_R and modifiers == Qt.ShiftModifier and self._keep_open
+              and getattr(QApplication.instance(), "record_flow", None)):
+            self._record()
         elif key == Qt.Key_R and not modifiers:
             # 同 PixPin：R 复用上一次截图的选区。
             settings = get_settings()

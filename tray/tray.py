@@ -8,7 +8,7 @@ from ui import app_icon, menu_icon, round_corners, subscribe_theme
 TRAY_TOOLTIP = "GridStruct-V2"
 
 _MENU_GROUPS = (
-    (("screenshot", "截图"), ("document", "识别文档…"), ("selection", "划词翻译")),
+    (("screenshot", "截图"), ("record", "录制区域"), ("document", "识别文档…"), ("selection", "划词翻译")),
     (("pin", "贴出剪贴板内容"), ("restore_pin_input", "取消所有贴图鼠标穿透")),
     (("settings", "设置"), ("update", "检查更新"), ("about", "关于")),
     (("exit", "退出"),),
@@ -16,7 +16,7 @@ _MENU_GROUPS = (
 
 
 _ICONS = {
-    "screenshot": "screenshot", "document": "scan-text", "selection": "languages",
+    "screenshot": "screenshot", "record": "circle", "document": "scan-text", "selection": "languages",
     "pin": "pin", "restore_pin_input": "mouse", "settings": "settings", "update": "download",
     "about": "info", "exit": "x",
 }

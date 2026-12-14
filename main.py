@@ -39,6 +39,7 @@ if __name__ != "__mp_main__":
     from tray import create_tray, GlobalHotkey, parse_hotkey
     from annotate import confirm_discard_all
     from capture import ScreenshotFlow, ScreenManager
+    from record import RecordFlow
 
     from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
     from selection import SelectionController
@@ -74,8 +75,17 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
             unavailable.pop(name, None)
         tray_icon.set_hotkey(name, text if hid is not None else "")
 
-    for name, text in stored_hotkeys(config).items():
-        set_binding(name, register(name, text, True) if text else None, text)
+    record_key = stored_hotkeys(config, {"record": "Alt+4"})["record"] if "record" in callbacks else ""
+
+    def with_record(texts):
+        if "record" not in callbacks:
+            return texts
+        # 设置页不编辑录制键。启动和保存时都先让用户自定义的键认领，包含小键盘等价键。
+        used = {parse_hotkey(text) for text in texts.values() if text}
+        return texts | {"record": record_key if record_key and parse_hotkey(record_key) not in used else ""}
+
+    for name, text in with_record(stored_hotkeys(config)).items():
+        set_binding(name, register(name, text, name != "record") if text else None, text)
 
     def replace(targets, *, rollback=False):
         # 恢复默认时 Alt+2 可能正分配给截图。直接转交本进程持有的键，避免与自己冲突。
@@ -91,6 +101,9 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
             if hid is None:
                 hid = register(name, text, False)
                 if hid is None:
+                    if name == "record" and not rollback:
+                        updated[name] = (None, text)
+                        continue
                     if rollback:
                         failed.append(name)
                         continue
@@ -121,7 +134,7 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
 
     def _apply_hotkeys(texts):
         # 启动时冲突的可选键不能阻止保存其他设置。
-        return replace({name: (bool(text), text) for name, text in texts.items()
+        return replace({name: (bool(text), text) for name, text in with_record(texts).items()
                         if text != bound[name][1] or (name == "screenshot" and bound[name][0] is None)})
 
     _apply_hotkeys.unavailable = unavailable
@@ -175,9 +188,12 @@ def main() -> int:
 
     hotkey = GlobalHotkey(app)
     flow = ScreenshotFlow(app, theme_mode=mode, hotkeys=hotkey)
+    recording = RecordFlow(app, hotkey)
+    app.record_flow = recording
 
-    selection = SelectionController(app, lambda: flow.idle and not app.activeModalWidget())
+    selection = SelectionController(app, lambda: flow.idle and recording.idle and not app.activeModalWidget())
     flow.beforeCapture.connect(selection.dismiss)
+    recording.beforeCapture.connect(selection.dismiss)
     app.apply_selection = selection.configure
     if sys.platform == "win32":
         auto, fallback = SettingsDialog.selection_options(config)
@@ -190,7 +206,7 @@ def main() -> int:
         QTimer.singleShot(0, selection.prepare)
 
     def _select_text(*, hotkey=False):
-        if flow.idle and not app.activeModalWidget():
+        if flow.idle and recording.idle and not app.activeModalWidget():
             selection.trigger(hotkey=hotkey)
 
     def _open_pin():
@@ -216,9 +232,10 @@ def main() -> int:
         SettingsDialog.about_dialog(VERSION).exec()
 
     callbacks = {
-        "screenshot": flow.start,
+        "screenshot": lambda: recording.idle and flow.start(),
+        "record": lambda: flow.idle and recording.start(),
         "pin": _open_pin,
-        "longshot": flow.start_longshot,
+        "longshot": lambda: recording.idle and flow.start_longshot(),
         "document": _open_document,
         "selection": _select_text,
         "settings": _open_settings,
@@ -255,6 +272,7 @@ def main() -> int:
     _schedule_translation_warmup(config)
     app.aboutToQuit.connect(save_pins)
     app.aboutToQuit.connect(flow.cancel)
+    app.aboutToQuit.connect(recording.cancel)
 
     ret = app.exec()
     hotkey.unregister()
