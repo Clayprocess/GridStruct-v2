@@ -158,6 +158,8 @@ MENU_INSET = 12
 MENU_ROW_PADDING = 6
 MENU_TRAILING = 24
 HAIRLINE = 1
+SCROLL_EXTENT = 6
+SCROLL_MIN = 30
 
 # 动效时长（ms）：小控件的状态切换用 FAST，滑块、面板这类位移用 BASE。超过 200ms 就会显得拖沓。
 MOTION_FAST = 120
@@ -170,6 +172,7 @@ GEMINI = {
     "light": {
         "popup": "#FFFFFF", "edge": "#DCDCE0", "secondarySheet": "#F5F5F7",
         "dot": "#14000000", "sheet": "#FFFFFF", "copy": "#296BDD", "copyHover": "#215FCD",
+        "scrollThumb": "#BDBEC4", "closeHover": "#FCE3E3",
         "workbenchFocus": "#626262",
         "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
         "selected": "#DFDFE3", "hover": "#E6E6EA", "card": "#F5F5F7",
@@ -180,6 +183,7 @@ GEMINI = {
     "dark": {
         "popup": "#25262B", "edge": "#393A40", "secondarySheet": "#1F2023",
         "dot": "#12FFFFFF", "sheet": "#191A1D", "copy": "#4468E0", "copyHover": "#385CCB",
+        "scrollThumb": "#55565D", "closeHover": "#572F36",
         "workbenchFocus": "#B7B7B7",
         "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
         "selected": "#303136", "hover": "#29292C", "card": "#191A1D",
@@ -188,6 +192,8 @@ GEMINI = {
         "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
     },
 }
+GEMINI["light"]["optionHighlight"] = GEMINI["light"]["hover"]
+GEMINI["dark"]["optionHighlight"] = GEMINI["dark"]["selected"]
 DARK.update(table_selection=GEMINI["dark"]["selected"], table_selection_text=GEMINI["dark"]["text"])
 GEMINI_METRICS = {
     "white": "#FFFFFF", "shadow": "#24000000", "clear": "#00000000",

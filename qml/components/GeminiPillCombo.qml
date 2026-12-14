@@ -45,8 +45,8 @@ ComboBox {
             horizontalAlignment: Text.AlignLeft
         }
         background: Rectangle {
-            radius: g.navRadius
-            color: g.mode === "dark" ? g.selected : g.hover
+            radius: height / 2
+            color: g.optionHighlight
             opacity: parent.highlighted ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
         }
@@ -71,7 +71,7 @@ ComboBox {
                     opacity: (g.small - index) / (g.small * 4)
                 }
             }
-            Rectangle { anchors.fill: parent; color: g.popup; radius: g.cardRadius }
+            Rectangle { anchors.fill: parent; color: g.popup; radius: g.cardRadius; border.color: g.line }
         }
         contentItem: ListView {
             implicitHeight: contentHeight

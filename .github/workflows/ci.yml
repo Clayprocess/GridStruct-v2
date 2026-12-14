@@ -40,6 +40,8 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m ruff check .
+      - name: UI 基础控件与样式门禁
+        run: python tools/check_ui_kit.py
       - name: pytest（含跨列重划与导出）
         run: python -m pytest -v -m "not windows_integration"
       - name: 冒烟（含离线模型识别与明暗渲染）
