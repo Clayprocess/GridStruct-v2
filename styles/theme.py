@@ -327,37 +327,23 @@ QSlider::handle:horizontal {{
     background: {t['primary']};
 }}
 
-/* ===== 滚动条 ===== */
-QScrollBar:vertical {{
-    background: transparent;
-    width: 10px;
-    margin: 0;
+/* AppScrollBar：视图内部创建的滚动条也共用，显式清空两段翻页轨道。 */
+QScrollBar:vertical, QScrollBar:horizontal {{
+    background: transparent; border: none; margin: 0; padding: 0;
 }}
-QScrollBar::handle:vertical {{
-    background: {t['border']};
-    border-radius: 5px;
-    min-height: 30px;
-    margin: 2px;
+QScrollBar:vertical {{ width: {T.SCROLL_EXTENT}px; }}
+QScrollBar:horizontal {{ height: {T.SCROLL_EXTENT}px; }}
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
+    background: {g['scrollThumb']}; border-radius: {T.SCROLL_EXTENT // 2}px;
 }}
-QScrollBar::handle:vertical:hover {{
-    background: {t['muted_foreground']};
+QScrollBar::handle:vertical {{ min-height: {T.SCROLL_MIN}px; }}
+QScrollBar::handle:horizontal {{ min-width: {T.SCROLL_MIN}px; }}
+QScrollBar::handle:hover {{ background: {g['note']}; }}
+QScrollBar::add-page, QScrollBar::sub-page {{
+    background: transparent; border: none;
 }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    height: 0;
-}}
-QScrollBar:horizontal {{
-    background: transparent;
-    height: 10px;
-    margin: 0;
-}}
-QScrollBar::handle:horizontal {{
-    background: {t['border']};
-    border-radius: 5px;
-    min-width: 30px;
-    margin: 2px;
-}}
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
-    width: 0;
+QScrollBar::add-line, QScrollBar::sub-line {{
+    background: transparent; border: none; width: 0; height: 0;
 }}
 
 /* ===== Tab ===== */
@@ -379,6 +365,9 @@ QTabBar::tab:selected {{
 }}
 
 /* ===== 列表 ===== */
+QListView#AppOptions, QListView#AppOptions > QWidget {{
+    background: transparent; border: none; outline: none; padding: 0;
+}}
 QListWidget {{
     background: {t['card']};
     border: 1px solid {t['border']};
@@ -591,7 +580,6 @@ QFrame#SizeEditor QLabel, QFrame#Toast QLabel {{
     color: {g['text']}; font-size: {m['buttonSize']}px;
 }}
 QFrame#Toast QScrollArea, QFrame#Toast QScrollArea > QWidget {{ background: transparent; border: none; }}
-QFrame#Toast QScrollBar::handle:vertical {{ background: {g['note']}; }}
 QFrame#SizeEditor QSpinBox, QFrame#SizeEditor QToolButton, QPushButton#ToastAction {{
     color: {g['text']}; background: {g['pill']}; border: 1px solid transparent;
     border-radius: {m['control']//2}px; padding: 0;
@@ -713,15 +701,6 @@ QWidget#TableWorkbench QWidget#OCRReview QToolButton[class="ghost"] {{
     min-height: 0; min-width: 0; padding: 0; border: none;
 }}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
-QWidget#TableWorkbench QScrollBar:vertical {{
-    width: 8px; background: transparent;
-}}
-QWidget#TableWorkbench QScrollBar::handle:vertical {{
-    background: {g['selected']}; border-radius: 3px; margin: 1px;
-}}
-QWidget#TableWorkbench QScrollBar::handle:vertical:hover {{ background: {g['note']}; }}
-QWidget#TableWorkbench QScrollBar::add-page:vertical,
-QWidget#TableWorkbench QScrollBar::sub-page:vertical {{ background: transparent; }}
 QWidget#TableWorkbench QProgressBar[class="slim"] {{ background: {g['pill']}; }}
 QWidget#TableWorkbench QProgressBar[class="slim"]::chunk {{ background: {g['note']}; }}
 QWidget#TableWorkbench QFrame#ReferenceEdge {{ background: {g['workbenchFocus']}; border: none; }}
