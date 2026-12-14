@@ -3,7 +3,7 @@
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, QStringListModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QListView, QSizePolicy, QStyle, QStyledItemDelegate, QWidget,
+    QAbstractButton, QApplication, QButtonGroup, QHBoxLayout, QListView, QSizePolicy, QStyle, QStyledItemDelegate, QWidget,
 )
 
 from styles import tokens as T
@@ -117,7 +117,6 @@ class AppButton(_Pill):
 
     def paintEvent(self, event):
         g = _colors()
-        size = M["iconSize"]
         with QPainter(self) as p:
             if self.kind == "primary":
                 self._background(p, g["copy"], g["copyHover"])
@@ -129,15 +128,104 @@ class AppButton(_Pill):
                 else:
                     self._background(p, g["pill"], g["selected"])
                 color = g["text"]
-            x = (self.width() - self.sizeHint().width()) / 2 + M["buttonPadding"]
-            if self.kind == "icon":
-                x = (self.width() - size) / 2
-            if self._symbol:
-                paint_svg(p, self._symbol, color, QRectF(x, (HEIGHT - size) / 2, size, size))
-                x += size + M["iconGap"]
-            if self.kind != "icon":
-                p.setPen(QColor(color))
-                p.drawText(QRectF(x, 0, self.width() - x, HEIGHT), Qt.AlignVCenter, self.text())
+            self._draw_label(p, color)
+
+    def _draw_label(self, p, color):
+        size = M["iconSize"]
+        x = (self.width() - self.sizeHint().width()) / 2 + M["buttonPadding"]
+        if self.kind == "icon":
+            x = (self.width() - size) / 2
+        if self._symbol:
+            paint_svg(p, self._symbol, color, QRectF(x, (HEIGHT - size) / 2, size, size))
+            x += size + M["iconGap"]
+        if self.kind != "icon":
+            p.setPen(QColor(color))
+            p.drawText(QRectF(x, 0, self.width() - x, HEIGHT), Qt.AlignVCenter, self.text())
+
+
+class _Segment(AppButton):
+    def keyPressEvent(self, event):
+        if event.key() not in (Qt.Key_Left, Qt.Key_Right):
+            super().keyPressEvent(event)
+            return
+        buttons = self.group().buttons()
+        step = 1 if event.key() == Qt.Key_Right else -1
+        index = buttons.index(self) + step
+        while 0 <= index < len(buttons):
+            target = buttons[index]
+            if target.isEnabled():
+                target.setFocus(Qt.TabFocusReason)
+                if self.group().exclusive():
+                    target.click()
+                break
+            index += step
+
+    def paintEvent(self, event):
+        g = _colors()
+        radius = HEIGHT / 2
+        # 以整组为坐标画胶囊，子按钮只显示自己这一段，两端圆角、中间平接。
+        capsule = QRectF(self.parentWidget().rect()).translated(-self.x(), 0).adjusted(.5, .5, -.5, -.5)
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor(g["edge"]), T.HAIRLINE))
+            p.setBrush(QColor(g["selected" if self.isChecked() else "canvas"]))
+            p.drawRoundedRect(capsule, radius, radius)
+            if self.isEnabled() and not self.isChecked():
+                p.save()
+                p.setOpacity(1 if self.isDown() else self._hover.currentValue())
+                p.setBrush(QColor(g["hover"]))
+                p.drawRoundedRect(capsule, radius, radius)
+                p.restore()
+            if self.x():
+                p.fillRect(0, M["small"], T.HAIRLINE, HEIGHT - 2 * M["small"], QColor(g["scrollThumb"]))
+            if self.hasFocus() and self.window().testAttribute(Qt.WA_KeyboardFocusChange):
+                p.setPen(QPen(QColor(g["workbenchFocus"]), T.HAIRLINE))
+                p.setBrush(Qt.NoBrush)
+                inset = M["ring"]
+                p.drawRoundedRect(self.rect().adjusted(inset, inset, -inset, -inset), radius, radius)
+            if not self.isEnabled():
+                p.setOpacity(.48)
+            font = self.font()
+            font.setWeight(QFont.DemiBold if self.isChecked() else QFont.Normal)
+            p.setFont(font)
+            self._draw_label(p, g["text" if self.isChecked() else "note"])
+
+
+class AppSegmented(QWidget):
+    """items 为 (文字, 唯一值) 序列。单选默认首项，多选默认全关。
+
+    button(value) 可读写选中状态、设置禁用提示。activated 仅在用户触发时报告值和开关状态。
+    """
+
+    activated = Signal(object, bool)
+
+    def __init__(self, items, parent=None, *, multiple=False, shortcuts=None, icons=None):
+        super().__init__(parent)
+        self.setFixedHeight(HEIGHT)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        group = QButtonGroup(self)
+        group.setExclusive(not multiple)
+        self._buttons = {}
+        for text, value in items:
+            if value in self._buttons:
+                raise ValueError("分段值不能重复")
+            button = _Segment(text, self, shortcut=(shortcuts or {}).get(value, ""),
+                              icon=(icons or {}).get(value, ""))
+            button.setCheckable(True)
+            button.clicked.connect(lambda checked, key=value: self.activated.emit(key, checked))
+            group.addButton(button)
+            row.addWidget(button)
+            self._buttons[value] = button
+        if not self._buttons:
+            raise ValueError("至少需要一个分段")
+        if not multiple:
+            group.buttons()[0].setChecked(True)
+
+    def button(self, value):
+        return self._buttons[value]
 
 
 class _Option(QStyledItemDelegate):
@@ -240,21 +328,25 @@ class _Popup(QWidget):
         self.view.scrollTo(index)
 
     def paintEvent(self, event):
-        g = _colors()
-        shadow, radius = M["small"], M["cardRadius"]
-        panel = QRectF(self.rect()).adjusted(SHADOW_SPACE, SHADOW_SPACE, -SHADOW_SPACE, -SHADOW_SPACE)
-        with QPainter(self) as p:
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(M["shadow"]))
-            for i in range(shadow):
-                p.setOpacity((shadow - i) / (shadow * 4))
-                p.drawRoundedRect(panel.adjusted(-i, -i, i, i).translated(0, M["tiny"]),
-                                  radius + i, radius + i)
-            p.setOpacity(1)
-            p.setPen(QColor(g["line"]))
-            p.setBrush(QColor(g["popup"]))
-            p.drawRoundedRect(panel, radius, radius)
+        _draw_panel(self, "popup", "line")
+
+
+def _draw_panel(widget, fill, edge):
+    g = _colors()
+    shadow, radius = M["small"], M["cardRadius"]
+    panel = QRectF(widget.rect()).adjusted(SHADOW_SPACE, SHADOW_SPACE, -SHADOW_SPACE, -SHADOW_SPACE)
+    with QPainter(widget) as p:
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(M["shadow"]))
+        for i in range(shadow):
+            p.setOpacity((shadow - i) / (shadow * 4))
+            p.drawRoundedRect(panel.adjusted(-i, -i, i, i).translated(0, M["tiny"]),
+                              radius + i, radius + i)
+        p.setOpacity(1)
+        p.setPen(QPen(QColor(g[edge]), T.HAIRLINE))
+        p.setBrush(QColor(g[fill]))
+        p.drawRoundedRect(panel, radius, radius)
 
 
 class AppDropdown(_Pill):

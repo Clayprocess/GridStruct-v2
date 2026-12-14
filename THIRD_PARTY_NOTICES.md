@@ -4,7 +4,7 @@ GridStruct-V2 自有代码使用 [MIT 许可证](LICENSE)。下列组件、图�
 
 ## 图标
 
-Google Material Symbols Rounded，Copyright 2026 Google LLC. All Rights Reserved. 采用 [Apache License 2.0](licenses/Apache-2.0.txt)。从固定轴字体提取 73 枚轮廓，翻转 Y 轴并转换为使用 currentColor 的静态 SVG。另有 GridStruct 专用长截图图形。[上游](https://github.com/google/material-design-icons) · [字体来源、摘要及修改说明](licenses/Material-Symbols.txt)
+Google Material Symbols Rounded，Copyright 2026 Google LLC. All Rights Reserved. 采用 [Apache License 2.0](licenses/Apache-2.0.txt)。从固定轴字体提取 75 枚轮廓，翻转 Y 轴并转换为使用 currentColor 的静态 SVG。另有 GridStruct 专用长截图图形。[上游](https://github.com/google/material-design-icons) · [字体来源、摘要及修改说明](licenses/Material-Symbols.txt)
 
 ## 本地模型
 

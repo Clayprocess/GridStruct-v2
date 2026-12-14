@@ -257,5 +257,6 @@ OCR_HOVER = (59, 130, 246, 28)
 APP_EXE_ICON_COLOR = "#71717a"
 # 复制、保存等结果提示的停留时长。
 TOAST_MS = 1600
+TOAST_BOTTOM = 48
 # 带操作按钮的提示要留出移动鼠标去点的时间。
 TOAST_ACTION_MS = 4000

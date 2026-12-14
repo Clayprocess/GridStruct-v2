@@ -72,3 +72,55 @@ def test_ui_legacy_site_does_not_exempt_file(tmp_path):
     page.write_text("self.direction = AppDropdown()\n")
     assert "白名单" in check(tmp_path, legacy)[0]
     assert check(tmp_path, {}) == []
+
+
+def test_new_control_sites(tmp_path):
+    page = tmp_path / "new.py"
+    for source, required in (
+        ("from PySide6.QtWidgets import QButtonGroup as Group\ngroup = Group(self)", "AppSegmented"),
+        ("class LocalSegmented(QWidget): pass", "AppSegmented"),
+        ("pill = motion.SelectionPill(self)", "AppSegmented"),
+        ("button.setAutoExclusive(True)", "AppSegmented"),
+        ("box.setObjectName('TextSegment')", "AppSegmented"),
+        ("class MyToast(QFrame): pass", "AppToast"),
+        ("tip.setObjectName('ZoomHud')", "AppToast"),
+        ("tip = QLabel(self, Qt.ToolTip | Qt.FramelessWindowHint)", "AppToast"),
+        ("QToolTip.showText(pos, text)", "AppToast"),
+        ("class Prompt(QDialog): pass", "BaseDialog"),
+        ("box = QMessageBox()", "BaseDialog"),
+        ("QtWidgets.QMessageBox.warning(self, title, message)", "BaseDialog"),
+        ("class Prompt(QtWidgets.QDialog): pass", "BaseDialog"),
+    ):
+        page.write_text(source)
+        error, = check(tmp_path, {})
+        assert required in error
+    page.write_text("bar = AppSegmented(items)\nshow_toast(msg)\nbutton.setToolTip(key)\n")
+    assert check(tmp_path, {}) == []
+    (tmp_path / "card.qml").write_text("ButtonGroup {}\nToast {}")
+    assert len(check(tmp_path, {})) == 2
+
+
+def test_new_control_ratchet(tmp_path):
+    page = tmp_path / "old.py"
+    for statement in ("group = QButtonGroup(self)", "tip.setObjectName('PinHud')"):
+        legacy = {"old.py": (statement,)}
+        page.write_text(statement)
+        assert check(tmp_path, legacy) == []
+        page.write_text((statement + "\n") * 2)
+        error, = check(tmp_path, legacy)
+        assert "old.py:2" in error
+        page.write_text("")
+        error, = check(tmp_path, legacy)
+        assert "白名单" in error
+
+
+def test_custom_style_ratchet(tmp_path):
+    (tmp_path / "styles").mkdir()
+    theme = tmp_path / "styles/theme.py"
+    legacy = {"styles/theme.py": ("#PinHud",)}
+    theme.write_text('qss = "QLabel#PinHud {} QFrame#Toast {} QPushButton#ToastAction {}"')
+    assert check(tmp_path, legacy) == []
+    theme.write_text('qss = "QLabel#PinHud {} QLabel#PinHud {} QFrame#ZoomToast {} QFrame#NewSegment {}"')
+    assert len(check(tmp_path, legacy)) == 3
+    theme.write_text('qss = "QFrame#Toast {}"')
+    assert "白名单" in check(tmp_path, legacy)[0]

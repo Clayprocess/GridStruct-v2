@@ -170,3 +170,24 @@ def _check_quick_scale():
         logical = QSize(width, width)
         assert quick.size() == logical * scale
         assert quick == _pixels(tinted_icon(key, T.GEMINI["light"]["text"]), logical, scale)
+
+
+@pytest.mark.parametrize("size", [12, 16, 18, 24, 27])
+def test_record_and_collapse_shapes(qapp, size):
+    from ui import icon_image
+
+    def symbol(key):
+        return icon_image(key, T.GEMINI["light"]["text"], QSize(size, size))
+
+    center = size // 2
+    record = symbol("record")
+    assert record.pixelColor(center, center).alpha() == 255
+    assert symbol("circle").pixelColor(center, center).alpha() == 0
+    # 外圈和中心点之间仍有可见的间隙。
+    profile = [record.pixelColor(x, center).alpha() for x in range(center)]
+    peak = profile.index(max(profile[:size // 5]))
+    assert profile[peak] > 128 and min(profile[peak:center]) < 64
+    line = symbol("collapse")
+    assert all(line.pixelColor(x, center).alpha() >= 120 for x in range(size // 3, 2 * size // 3))
+    assert all(line.pixelColor(x, y).alpha() == 0 for x in range(size)
+               for y in range(size) if abs(y - center) > 2)

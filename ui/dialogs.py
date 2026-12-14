@@ -21,10 +21,10 @@ class BaseDialog(QDialog):
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
         self._fade = animation(self, b"windowOpacity", T.MOTION_BASE)
 
-    def _install_chrome(self):
+    def _install_chrome(self, *, rounded=False):
         # QDialog 默认附带系统标题和菜单标志。只保留对话框身份与置顶，让内容铺到最上沿。
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self._chrome = FramelessChrome(self)
+        self._chrome = FramelessChrome(self, rounded=rounded)
         for button in self._chrome.findChildren(AppButton):
             button.setFocusPolicy(Qt.NoFocus)
 
@@ -139,7 +139,7 @@ class MessageDialog(BaseDialog):
         confirm.clicked.connect(self.accept)
         actions.addWidget(confirm)
         layout.addLayout(actions)
-        self._install_chrome()
+        self._install_chrome(rounded=True)
         # 按钮加入对话框后再指定焦点，否则勾选项或详情框会先拿到焦点。
         default = cancel if cancel_text else confirm
         default.setToolTip(default.text() + (" (Enter / Esc)" if cancel_text else " (Enter)"))

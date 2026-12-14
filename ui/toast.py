@@ -1,70 +1,118 @@
-"""全局短提示：截图会话结束后已没有窗口可承载反馈，复制、保存的结果由它告知。"""
+"""共用轻提示，默认在当前屏幕底部居中，贴图等有锚点的提示避让原图。"""
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QWidget
 from styles import tokens as T
 
 
-def show_toast(text, action=None):
-    """action 为 (按钮文字, 回调)：带按钮的提示要能点击，停留也更久。"""
-    flags = Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
-    toast = QWidget(None, flags | Qt.Tool)
-    # 顶层窗口透明，圆角底色交给子控件 QFrame#Toast 的 QSS 画：顶层自己的 QSS 底色在透明窗口上不绘制。
-    toast.setAttribute(Qt.WA_TranslucentBackground)
-    toast.setAttribute(Qt.WA_ShowWithoutActivating)
-    toast.setAttribute(Qt.WA_DeleteOnClose)
-    outer = QHBoxLayout(toast)
-    outer.setContentsMargins(0, 0, 0, 0)
-    body = QFrame()
-    body.setObjectName("Toast")
-    outer.addWidget(body)
-    layout = QHBoxLayout(body)
-    layout.setContentsMargins(T.SPACE_4, T.SPACE_2, T.SPACE_2 if action else T.SPACE_4, T.SPACE_2)
-    layout.setSpacing(T.SPACE_2)
-    message = QLabel(text)
-    message.setTextFormat(Qt.PlainText)
-    layout.addWidget(message)
-    if action is not None:
-        label, callback = action
-        button = QPushButton(label)
-        button.setObjectName("ToastAction")
-        button.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
-        button.setFocusPolicy(Qt.NoFocus)
-        button.setCursor(Qt.PointingHandCursor)
-        button.clicked.connect(callback)
-        button.clicked.connect(toast.close)
-        layout.addWidget(button)
-    # 放在鼠标所在屏幕底部居中：不挡住刚操作的位置，也不会落到别的屏幕上。
-    area = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
-    toast.ensurePolished()
-    margins = layout.contentsMargins()
-    width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * body.frameWidth()
-    if action is not None:
-        width -= button.sizeHint().width() + layout.spacing()
-    height = message.sizeHint().height()
-    if message.sizeHint().width() > width:
-        message.setWordWrap(True)
-        height = message.heightForWidth(width)
-        message.setFixedSize(width, height)
-    limit = area.height() - 2 * T.SPACE_4 - margins.top() - margins.bottom() - 2 * body.frameWidth()
-    if height > limit:
-        # 极长的导出异常页码只滚动正文，右侧操作按钮始终留在屏内。
-        scroll = QScrollArea(body)
-        scroll.setFixedSize(width, limit)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        message.setWordWrap(True)
-        message.setFixedWidth(width - scroll.verticalScrollBar().sizeHint().width())
-        message.setFixedHeight(message.heightForWidth(message.width()))
-        scroll.setWidget(message)
-        message.setAutoFillBackground(False)
-        layout.insertWidget(0, scroll)
-    elif action is None:
-        # Windows 上 ToolTip 点击即收起，只让不需要操作或滚动的短提示穿透鼠标。
-        toast.setWindowFlags(flags | Qt.ToolTip | Qt.WindowTransparentForInput)
-    toast.resize(toast.sizeHint())
-    toast.move(area.center().x() - toast.width() // 2, max(area.top(), area.bottom() - toast.height() - 48))
-    toast.show()
-    # 无父窗口，闭包持有提示直到超时；点击提前销毁时，Qt 按上下文取消回调。
-    QTimer.singleShot(T.TOAST_MS if action is None else T.TOAST_ACTION_MS, toast, lambda: toast.close())
+class AppToast(QWidget):
+    def __init__(self, text, action=None, *, anchor=None):
+        flags = (Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+                 | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint)
+        super().__init__(anchor, flags | Qt.Tool)
+        # 顶层窗口透明，圆角底色交给子控件 QFrame#Toast 的 QSS 画：顶层自己的 QSS 底色在透明窗口上不绘制。
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        body = QFrame()
+        body.setObjectName("Toast")
+        outer.addWidget(body)
+        layout = QHBoxLayout(body)
+        layout.setContentsMargins(T.SPACE_4, T.SPACE_2, T.SPACE_2 if action else T.SPACE_4, T.SPACE_2)
+        layout.setSpacing(T.SPACE_2)
+        message = QLabel(text)
+        message.setTextFormat(Qt.PlainText)
+        layout.addWidget(message)
+        if action is not None:
+            label, callback = action
+            button = QPushButton(label)
+            button.setObjectName("ToastAction")
+            button.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(callback)
+            button.clicked.connect(self.close)
+            layout.addWidget(button)
+        screen = anchor.screen() if anchor else QGuiApplication.screenAt(QCursor.pos())
+        area = (screen or QGuiApplication.primaryScreen()).availableGeometry()
+        self.ensurePolished()
+        margins = layout.contentsMargins()
+        width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * body.frameWidth()
+        if action is not None:
+            width -= button.sizeHint().width() + layout.spacing()
+        height = message.sizeHint().height()
+        if message.sizeHint().width() > width:
+            message.setWordWrap(True)
+            height = message.heightForWidth(width)
+            message.setFixedSize(width, height)
+        limit = area.height() - 2 * T.SPACE_4 - margins.top() - margins.bottom() - 2 * body.frameWidth()
+        if height > limit:
+            # 极长的导出异常页码只滚动正文，右侧操作按钮始终留在屏内。
+            scroll = QScrollArea(body)
+            scroll.setFixedSize(width, limit)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+            message.setWordWrap(True)
+            message.setFixedWidth(width - scroll.verticalScrollBar().sizeHint().width())
+            message.setFixedHeight(message.heightForWidth(message.width()))
+            scroll.setWidget(message)
+            message.setAutoFillBackground(False)
+            layout.insertWidget(0, scroll)
+        elif action is None:
+            # Windows 上 ToolTip 点击即收起，只让不需要操作或滚动的短提示穿透鼠标。
+            self.setWindowFlags(flags | Qt.ToolTip | Qt.WindowTransparentForInput)
+        self.resize(self.sizeHint())
+        if anchor is None:
+            self.move(area.center().x() - self.width() // 2,
+                      max(area.top(), area.bottom() - self.height() - T.TOAST_BOTTOM))
+        else:
+            anchor.installEventFilter(self)
+
+    def display(self):
+        anchor = self.parentWidget()
+        if anchor is None:
+            self.show()
+            return
+        # 贴图可能只有几十像素，提示仍要完整可读，不能挡住需要核对的图像。
+        area = anchor.screen().availableGeometry()
+        rect = QRect(anchor.mapToGlobal(QPoint()), anchor.size())
+        x = max(area.left(), min(rect.center().x() - self.width() // 2, area.right() + 1 - self.width()))
+        y = max(area.top(), min(rect.center().y() - self.height() // 2, area.bottom() + 1 - self.height()))
+        gap = T.SPACE_2
+        for pos in (QPoint(x, rect.bottom() + 1 + gap), QPoint(x, rect.top() - self.height() - gap),
+                    QPoint(rect.right() + 1 + gap, y), QPoint(rect.left() - self.width() - gap, y)):
+            if area.contains(QRect(pos, self.size())):
+                self.move(pos)
+                self.setVisible(anchor.isVisible())
+                return
+        self.hide()
+
+    def closeEvent(self, event):
+        # Qt 延迟销毁窗口。在此期间移动锚点，不应让已替换的提示再次出现。
+        if anchor := self.parentWidget():
+            anchor.removeEventFilter(self)
+        super().closeEvent(event)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Move, QEvent.Resize, QEvent.Show):
+            self.display()
+        elif event.type() == QEvent.Hide:
+            self.hide()
+        return False
+
+
+def show_toast(text, action=None, *, anchor=None, duration=None):
+    """action 为 (按钮文字, 回调)。同一锚点刷新短提示，持续任务可传 duration=0 并在结束时关闭。"""
+    if anchor is not None:
+        for previous in anchor.findChildren(AppToast, options=Qt.FindDirectChildrenOnly):
+            previous.close()
+    toast = AppToast(text, action, anchor=anchor)
+    toast.display()
+    if duration is None:
+        duration = T.TOAST_MS if action is None else T.TOAST_ACTION_MS
+    if duration:
+        # 无父窗口时闭包持有提示直到超时，提前关闭则由 Qt 取消回调。
+        QTimer.singleShot(duration, toast, lambda: toast.close())
     return toast
