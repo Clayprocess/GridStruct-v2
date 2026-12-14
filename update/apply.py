@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -22,6 +23,7 @@ def handoff(stage: StagedUpdate, *, helper=None):
     return subprocess.Popen(
         [*command, str(os.getpid()), stage.root, stage.directory, stage.url,
          stage.digest, stage.baseline, stage.current_version, *stage.layers],
+        cwd=Path(__file__).resolve().parents[1] if helper is None else stage.root,
         env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
     )
 

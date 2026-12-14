@@ -13,6 +13,7 @@ Rectangle {
     property string version
     property string hotkeyError
     property var packageInfo: ({})
+    property var updateInfo: ({})
     readonly property string trayHint: "请从桌面右下角托盘图标打开「设置」修改。"
     readonly property var pages: [
         ["常规", "settings"], ["截图", "scan"], ["保存", "save"], ["文字识别", "scan-text"],
@@ -541,11 +542,69 @@ Rectangle {
                 }
                 Section {
                     category: 6
+                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 更新源地址"
                     GeminiRow {
-                        title: "GridStruct-V2"
-                        hint: root.version + " · Windows 便携版"
-                        keywords: "当前版本"
+                        id: updateRow
+                        objectName: "updateRow"
+                        title: "应用更新"
+                        height: implicitHeight + (updateProgress.visible ? g.large : 0)
+                        hint: "GridStruct-V2  " + root.version + " · Windows 便携版"
+                              + (root.updateInfo.message ? "\n" + root.updateInfo.message : "")
+                        keywords: "当前版本 下载并更新 立即重启更新"
+                        GeminiPillButton {
+                            id: updateButton
+                            objectName: "update"
+                            text: root.updateInfo.action || "检查更新"
+                            primary: !!root.updateInfo.primary
+                            ToolTip.visible: hovered && !!root.updateInfo.size
+                            ToolTip.text: root.updateInfo.size || ""
+                        }
+                        Rectangle {
+                            id: updateProgress
+                            parent: updateRow
+                            objectName: "updateProgress"
+                            readonly property real value: root.updateInfo.progress || 0
+                            visible: root.updateInfo.progress !== undefined
+                            x: updateRow.inset
+                            y: updateRow.height - height - g.medium
+                            width: updateRow.available
+                            height: g.tiny
+                            radius: height / 2
+                            color: g.off
+                            Rectangle {
+                                width: parent.width * parent.value
+                                height: parent.height
+                                radius: height / 2
+                                color: g.note
+                                Behavior on width { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                            }
+                        }
                     }
+                    GeminiRow {
+                        id: sourceRow
+                        title: "更新源地址"
+                        keywords: "HTTPS manifest.json Cloudflare"
+                        stacked: true
+                        TextField {
+                            objectName: "updateSource"
+                            Accessible.name: sourceRow.title
+                            placeholderText: "留空使用默认更新源"
+                            color: g.text
+                            placeholderTextColor: g.note
+                            font.pixelSize: g.bodySize
+                            padding: g.tiny
+                            leftPadding: g.medium
+                            rightPadding: g.medium
+                            width: sourceRow.available
+                            height: g.control
+                            verticalAlignment: Text.AlignVCenter
+                            background: Rectangle { color: g.pill; radius: height / 2 }
+                            GeminiFocus { visible: parent.activeFocus }
+                        }
+                    }
+                }
+                Section {
+                    category: 6
                     GeminiRow {
                         title: "帮助"
                         hint: "截图、贴图、文字与表格识别均在本机离线处理，不上传数据。"
@@ -560,12 +619,6 @@ Rectangle {
                         stacked: true
                         GeminiPillButton { objectName: "teams"; text: "打开 Teams"; enabled: root.feedback }
                         GeminiPillButton { objectName: "copy"; text: "复制反馈模板" }
-                    }
-                    GeminiRow {
-                        title: "版本更新"
-                        hint: "确认后在浏览器中打开发布页。"
-                        keywords: "检查更新"
-                        GeminiPillButton { objectName: "update"; text: "检查更新" }
                     }
                 }
             }
@@ -622,7 +675,7 @@ Rectangle {
             ToolTip.text: "保存设置 (Enter)"
             width: root.compact ? sidebar.width : implicitWidth
             text: "保存设置"
-            primary: true
+            primary: !(updateButton.visible && updateButton.primary)
             onClicked: root.save()
         }
     }

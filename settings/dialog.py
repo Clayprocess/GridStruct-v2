@@ -1,25 +1,31 @@
 """设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
 
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 import ctypes
 from ctypes import wintypes
 from functools import partial
+from http.client import HTTPException
 import logging
-import re
-import sys
 from pathlib import Path
+import re
+import ssl
 from subprocess import list2cmdline
+import sys
+from threading import Event
+from urllib.error import URLError
 
-from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter
 from PySide6.QtQuick import QQuickItem
 
+import update
 from qml import GeminiView
 from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, show_message,
                 show_toast, subscribe_theme, translation_installed)
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
-from .storage import stored_hotkeys, get_settings, translation_warmup_enabled
+from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
 
 _VERSION = "0.2.4"
 _FEEDBACK_TEMPLATE = (
@@ -34,12 +40,77 @@ _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 
 
 def check_updates(parent=None):
-    """便携版由用户选择是否访问发布页，不在后台联网。"""
-    if ask_confirmation(parent, "检查更新",
-                        f"当前版本 {_VERSION}。是否打开项目发布页查看可用版本？",
-                        confirm_text="打开发布页"):
-        if not QDesktopServices.openUrl(QUrl("https://github.com/Clayprocess/GridStruct-v2/releases")):
-            show_message(parent, "无法打开发布页", "系统未能打开浏览器，请检查默认浏览器设置后重试。")
+    """托盘的手动检查与设置页共用同一入口。"""
+    dialog = SettingsDialog(parent, getattr(QApplication.instance(), "apply_hotkeys", None))
+    dialog._root.navigate(6)
+    QTimer.singleShot(0, dialog, dialog._update_action)
+    dialog.exec()
+    dialog.deleteLater()
+
+
+_UPDATE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="app-update")
+_LAYER_NAMES = {"app": "应用层", "models": "OCR 模型", "runtime": "运行时"}
+
+
+def _plan_summary(plan):
+    layers = "、".join(_LAYER_NAMES[name] for name in plan.layers)
+    size = f"{plan.size / 1_000_000:.1f} MB" if plan.size >= 100_000 else f"{plan.size:,} 字节"
+    change = "仅更新" if len(plan.layers) == 1 else "更新"
+    kept = "离线翻译包和个人配置" if "models" in plan.layers else "OCR 模型、离线翻译包和个人配置"
+    notes = " ".join(plan.notes.split())
+    summary = notes if len(notes) <= 160 else notes[:159] + "…"
+    return (f"发现新版本 {plan.version}　{summary}\n"
+            f"{change}{layers} {size}，不改动{kept}。")
+
+
+def _discard_stage(stage):
+    try:
+        stage.discard()
+    except OSError:
+        logging.exception("无法清除更新暂存目录")
+
+
+class _UpdateJob:
+    """线程只读安装目录与计划，界面定时取进度，关窗后没有指向 Qt 对象的回调。"""
+
+    def __init__(self, root, url, plan):
+        self.cancelled = Event()
+        self.status = ("checking", 0)
+        self.future = _UPDATE_POOL.submit(self.run, root, url, plan)
+
+    def progress(self, phase, count):
+        if self.cancelled.is_set():
+            raise CancelledError
+        downloaded = self.status[1] + (count if phase == "downloading" else 0)
+        self.status = (phase, downloaded)
+
+    def run(self, root, url, plan):
+        try:
+            if plan is None:
+                return update.check_update(root, url, current_version=_VERSION, progress=self.progress)
+            return update.stage_update(plan, progress=self.progress)
+        except CancelledError:
+            return None
+        except Exception as error:
+            logging.exception("检查或下载应用更新失败")
+            if isinstance(getattr(error, "reason", error), ssl.SSLError):
+                return "无法建立安全连接，请核对更新源地址和电脑时间后重试。"
+            if isinstance(error, (URLError, TimeoutError, ConnectionError, HTTPException)):
+                return "无法连接更新源，请检查网络和更新源地址后重试。"
+            if isinstance(error, OSError):
+                return "无法读写更新文件，请检查磁盘空间和文件夹权限后重试。"
+            return "更新内容已变化或不完整，请重新检查更新。"
+
+    def cancel(self):
+        self.cancelled.set()
+        # 可能刚好完成最后一次校验，界面还没取走暂存目录。
+        self.future.add_done_callback(self._discard_result)
+
+    @staticmethod
+    def _discard_result(future):
+        result = future.result()
+        if isinstance(result, update.StagedUpdate):
+            _discard_stage(result)
 
 
 def _read_autostart():
@@ -244,7 +315,17 @@ class SettingsDialog(BaseDialog):
         self._item("help").clicked.connect(partial(self._defer_modal, self._open_help))
         self._item("teams").clicked.connect(partial(self._defer_modal, lambda: self._open_feedback(recipient)))
         self._item("copy").clicked.connect(self._copy_template)
-        self._item("update").clicked.connect(partial(self._defer_modal, lambda: check_updates(self)))
+        self._job = self._plan = self._stage = None
+        self._update_timer = QTimer(self, interval=50)
+        self._update_timer.timeout.connect(self._poll_update)
+        self._source = self._item("updateSource")
+        self._source.setProperty("text", self._s.value("update/url", "", type=str))
+        self._source.textChanged.connect(self._interrupt_modal)
+        self._source.textChanged.connect(self._reset_update)
+        self._item("update").clicked.connect(self._update_action)
+        self._root.pageChanged.connect(self._reset_update)
+        self._root.queryChanged.connect(self._reset_update)
+        QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
         if self._win11:
             subscribe_theme(self._sync_caption, initial=False)
@@ -277,6 +358,9 @@ class SettingsDialog(BaseDialog):
             self.disconnect(self._focus_connection)
             self._focus_connection = None
         self._interrupt_modal()
+        # 最小化也会收到隐藏事件，但 Qt 仍把窗口视为可见；从最小化直接关闭时才清理。
+        if not self.isVisible():
+            self._reset_update()
         super().hideEvent(event)
 
     def changeEvent(self, event):
@@ -454,6 +538,124 @@ class SettingsDialog(BaseDialog):
         self._root.setProperty("hotkeyError", problem)
         return not problem
 
+    @Slot()
+    def _reset_update(self):
+        self._update_timer.stop()
+        if self._job:
+            self._job.cancel()
+            self._job = None
+        if self._stage:
+            _UPDATE_POOL.submit(_discard_stage, self._stage)
+            self._stage = None
+        self._plan = None
+        self._root.setProperty("updateInfo", {})
+
+    def _valid_source(self, url):
+        try:
+            update.origin(url)
+        except ValueError:
+            self._root.navigate(6)
+            self._root.setProperty("updateInfo", {"message": "请输入以 https:// 开头的有效更新源地址。"})
+            self._source.forceActiveFocus()
+            return False
+        return True
+
+    @Slot()
+    def _update_action(self):
+        if self._job:
+            self._reset_update()
+            return
+        if self._stage:
+            self._defer_modal(self._restart_update)
+            return
+        url = self._plan.url if self._plan else self._source.property("text").strip() or update.manifest_url()
+        if not url:
+            message = "请在「更新源地址」中填写维护人提供的链接，再检查更新。"
+            self._root.setProperty("updateInfo", {"message": "尚未填写更新源地址"})
+            self._source.forceActiveFocus()
+            self._defer_modal(partial(show_message, self, "检查更新", message, blocking=False))
+            return
+        if not self._valid_source(url):
+            return
+        self._item("update").forceActiveFocus(Qt.MouseFocusReason)
+        self._job = _UpdateJob(data_directory(create=False).parent, url, self._plan)
+        self._update_timer.start()
+        self._poll_update()
+
+    @Slot()
+    def _poll_update(self):
+        job = self._job
+        if not job.future.done():
+            phase, count = job.status
+            info = {"message": "正在检查更新…", "action": "取消"}
+            if self._plan:
+                info["message"] = "正在校验完整性…" if phase == "verifying" else "正在下载更新…"
+                info["progress"] = count / max(1, self._plan.size)
+            self._root.setProperty("updateInfo", info)
+            return
+        self._update_timer.stop()
+        self._job = self._plan = None
+        result = job.future.result()
+        if isinstance(result, update.UpdatePlan):
+            self._plan = result
+            info = {"message": _plan_summary(result), "action": "下载并更新", "primary": True,
+                    "size": f"下载大小 {result.size:,} 字节"}
+        elif isinstance(result, update.StagedUpdate):
+            self._stage = result
+            info = {"message": "更新已就绪，重启后生效", "action": "立即重启更新", "primary": True}
+        else:
+            info = {"message": result or "当前已是最新版本"}
+        self._root.setProperty("updateInfo", info)
+
+    def _restart_update(self):
+        from annotate import confirm_discard_all
+        from table import TableDialog
+
+        stage = self._stage
+        if not confirm_discard_all() or self._stage is not stage:
+            return
+        # 托盘打开的设置没有工作台父窗，且最小化的工作台也可能保留未导出的校对。
+        if any(isinstance(w, TableDialog) and w.isVisible() for w in QApplication.topLevelWidgets()):
+            prompt = MessageDialog(self, "重启会关闭识别工作台",
+                                   "请先复制或导出校对结果。继续重启会关闭所有识别工作台，未保存的校对将丢失。",
+                                   confirm_text="继续重启", cancel_text="返回", destructive=True)
+            prompt.setAttribute(Qt.WA_DeleteOnClose)
+            prompt.setModal(True)
+            prompt.accepted.connect(self._handoff_update)
+            prompt.show()
+            # 齿轮入口会继承工作台的按钮最小高度，等 Qt 应用样式后再恢复确认框的胶囊高度。
+            for button in prompt.findChildren(QPushButton):
+                button.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+            return
+        self._handoff_update()
+
+    @Slot()
+    def _handoff_update(self):
+        from pin import save_pins
+
+        stage = self._stage
+        # 独立的识别文档进程没有托盘贴图，不能用空会话覆盖它们。
+        if self._apply_hotkeys is not None and not save_pins():
+            self._root.setProperty("updateInfo", {
+                "message": "贴图未能保存，请先保存贴图再重试。", "action": "立即重启更新", "primary": True,
+            })
+            return
+        try:
+            if getattr(sys, "frozen", False):
+                helper = update.checked_path(stage.root, "GridStruct-Updater.exe")
+                update.handoff(stage, helper=helper)
+            else:
+                update.handoff(stage)
+        except (OSError, ValueError):
+            logging.exception("无法启动独立更新程序")
+            self._root.setProperty("updateInfo", {
+                "message": "无法启动更新程序，请向维护人获取含更新工具的完整便携版后重试。",
+                "action": "立即重启更新", "primary": True,
+            })
+            return
+        self._stage = None
+        QApplication.exit(0)
+
     def _copy_template(self):
         QApplication.clipboard().setText(_FEEDBACK_TEMPLATE)
         show_toast("已复制反馈模板")
@@ -477,6 +679,9 @@ class SettingsDialog(BaseDialog):
 
     def _save(self):
         """快捷键、开机自启先生效再写配置；任何一步失败，已生效的部分都恢复原样，不留“提示失败却改了一半”。"""
+        source = self._source.property("text").strip()
+        if source and not self._valid_source(source):
+            return
         restore_hotkeys = None
         texts = {}
         if self._apply_hotkeys is not None:
@@ -503,6 +708,7 @@ class SettingsDialog(BaseDialog):
                 return
         values = {f"hotkey/{name}": text for name, text in texts.items()}
         values.update({
+            "update/url": source,
             "theme": self._theme.currentData(),
             "language": self._language.currentData(),
             "screenshot_dir": self._shot_dir.property("text"),

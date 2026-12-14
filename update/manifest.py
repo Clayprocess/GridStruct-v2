@@ -74,7 +74,7 @@ def checked_path(root: Path, name: str) -> Path:
     return path
 
 
-def describe(stream, dest=None, *, limit=None):
+def describe(stream, dest=None, *, limit=None, on_chunk=None):
     digest = hashlib.sha256()
     size = 0
     while block := stream.read(CHUNK):
@@ -84,6 +84,8 @@ def describe(stream, dest=None, *, limit=None):
         digest.update(block)
         if dest is not None:
             dest.write(block)
+        if on_chunk:
+            on_chunk(len(block))
     return {"size": size, "sha256": digest.hexdigest()}
 
 
