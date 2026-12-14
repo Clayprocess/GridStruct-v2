@@ -232,7 +232,12 @@ class RegionCanvas(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.LeftButton or self._drag is None:
             return
-        self.finish_drag()
+        # Qt 可能合并最后一次移动。单击边缘时仍保留原框，不吸附到命中区内的落点。
+        if self._point(event) == self._drag[1]:
+            self.cancel_drag()
+        else:
+            self.mouseMoveEvent(event)
+            self.finish_drag()
         self.mouseMoveEvent(event)
 
     def cancel_drag(self):

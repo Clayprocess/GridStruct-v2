@@ -15,8 +15,6 @@ LEGACY = {
     "annotate/toolbar.py": ("self._ocr_layout = QComboBox()",),
     "main.py": ("cb = QComboBox()",),
     "ocr/dialog.py": ("self._layouts = QComboBox()",),
-    "table/dialog.py": ("self._schemes = QComboBox()",),
-    "ui/translation_preview.py": ("self.direction = QComboBox()",),
 }
 KIT_FILES = {"ui/primitives.py", "ui/chrome.py"}
 SKIP = {"tests", "tools", "build", "dist", "user-data", "__pycache__", "venv"}

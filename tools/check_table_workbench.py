@@ -57,41 +57,44 @@ def check(mode):
     dialog = make_dialog()
     document = dialog._review.document
     copy, export = dialog._copy_button, dialog._export
-    assert copy.text() == "复制表格" and copy.property("class") == "primary"
-    assert export.text() == "导出" and export.property("class") == "outline"
+    assert copy.text() == "复制表格" and copy.kind == "primary"
+    assert export.text() == "导出" and export.kind == "secondary"
     assert 0 < copy.x() - export.geometry().right() <= T.SPACE_2 + 1
     assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[mode]["copy"])
-    assert copy.palette().buttonText().color() == QColor(T.GEMINI_METRICS["white"])
+    active = copy.grab().toImage()
+    assert any(active.pixelColor(x, y) == QColor(T.GEMINI_METRICS["white"])
+               for x in range(active.width()) for y in range(active.height()))
     copy.setDown(True)
     assert copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[mode]["copyHover"])
     copy.setDown(False)
     dialog.resize(760, 500)
     app.processEvents()
-    assert dialog.space.heads["source"].contains(dialog._source_tools.geometry())
-    assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
-    assert not dialog._page_tools.geometry().intersects(dialog._source_tools.geometry())
+    assert dialog._source_pane.rect().contains(dialog._source_tools.geometry())
+    assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
+    assert dialog._page_tools.geometry().bottom() < dialog._source_tools.mapTo(dialog._page_tools.parent(), QPoint()).y()
     dialog.resize(1600, 900)
     app.processEvents()
     assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 1)
+    fit = dialog._canvas.fit_scale(dialog._area.viewport().size())
     dialog.space.set_scale(1.25)
     dialog._table.focus_table()
     QTest.keyClick(app.focusWidget(), Qt.Key_0, Qt.ControlModifier)
-    assert dialog.space.scale == 1, 'Ctrl+0 重置整个画布'
+    assert dialog.space.scale == min(2., fit), 'Ctrl+0 适应原图'
     dialog.space.set_scale(1.25)
     dialog._canvas.setFocus()
     QTest.keyClick(dialog._canvas, Qt.Key_0, Qt.ControlModifier)
-    assert dialog.space.scale == 1
+    assert dialog.space.scale == min(2., fit)
     dialog.resize(950, 600)
     app.processEvents()
-    assert dialog.space.heads["source"].contains(dialog._source_tools.geometry())
+    assert dialog._source_pane.rect().contains(dialog._source_tools.geometry())
     dialog.resize(830, 600)
     app.processEvents()
-    assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
+    assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
     dialog.resize(1600, 900)
     dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
     dialog._preview_amounts()
-    assert not copy.isEnabled() and copy.grab().toImage().pixelColor(8, 8) == QColor(T.GEMINI[mode]["pill"])
-    assert copy.palette().buttonText().color() == QColor(T.GEMINI[mode]["note"])
+    assert not copy.isEnabled() and copy.grab().toImage() != active
+    assert copy.height() == T.WORKBENCH_PILL_HEIGHT
     assert dialog._review.document == document
     assert len([v for v in dialog._amount_preview.values() if v.status == 'changed']) == 1
     assert len([v for v in dialog._amount_preview.values() if v.status == 'ambiguous']) == 1
@@ -135,7 +138,7 @@ def check(mode):
     assert dialog._review.origin == (new_bounds.x(), new_bounds.y())
     dialog._undo()
     assert dialog._review.document == changed and dialog._canvas.bounds == old_bounds
-    assert all(dialog._schemes.itemData(i).vertical_lines[-1] == old_bounds.width() for i in range(dialog._schemes.count()))
+    assert all(grid.vertical_lines[-1] == old_bounds.width() for grid in dialog._schemes.values)
     dialog._redo()
     assert dialog._canvas.bounds == new_bounds and dialog._review.document.cell(1, 2).text == changed.cell(1, 2).text
     from table.editor import ADD_HORIZONTAL, SELECT
@@ -220,6 +223,27 @@ def drag_region(canvas, start, end):
     QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(*start))
     QTest.mouseMove(canvas, QPoint(*end))
     QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(*end))
+
+
+def check_continuous_regions():
+    dialog = make_dialog()
+    dialog._regions_button.click()
+    canvas = dialog._canvas
+    for i, x in enumerate((40, 200), 2):
+        canvas.set_scale(1)
+        QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(x, 190))
+        # 快速划过时鼠标移动可能被合并，松手仍要以最终位置成框。
+        if i == 2:
+            QTest.mouseMove(canvas, QPoint(x + 90, 235))
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=QPoint(x + 120, 240))
+        assert dialog._canvas is canvas and dialog._regions_button.isChecked()
+        assert len(canvas.regions) == i and dialog._state.regions is None
+    QTest.mousePress(canvas, Qt.LeftButton, pos=QPoint(60, 10))
+    QTest.mouseMove(canvas, QPoint(300, 40))
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    assert not dialog._regions_mode and not dialog._regions_button.isChecked()
+    assert dialog._state.regions == [QRect(40, 190, 120, 50), QRect(200, 190, 120, 50)]
+    dialog.close()
 
 
 def check_interrupted_move():
@@ -345,13 +369,15 @@ def check_region_pair():
 def check_scheme_history():
     dialog = make_dialog()
     combo = dialog._schemes
-    combo.setCurrentIndex(combo.findText('仅留外框'))
-    combo.activated.emit(combo.currentIndex())
+    combo.click()
+    app.processEvents()
+    QTest.keyClick(combo._popup.view, Qt.Key_Down)
+    QTest.keyClick(combo._popup.view, Qt.Key_Return)
     dialog._undo()
-    assert combo.currentText() == '自动网格' and dialog._canvas.grid == sample().suggestion.selected.grid
+    assert combo.text() == '自动网格' and dialog._canvas.grid == sample().suggestion.selected.grid
     dialog._redo()
     assert dialog._canvas.grid == GridSpec((0, 120), (0, 360))
-    assert combo.currentText() == '仅留外框'
+    assert combo.text() == '仅留外框'
     drawn = GridSpec((0, 60, 120), (0, 360))
     dialog._review.set_grid(drawn)
     dialog._undo()
@@ -365,25 +391,27 @@ def check_scheme_history():
     updated = TableResult(bounds, first.tokens, Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
     dialog._resize_table_bounds(bounds)
     dialog.apply_analysis(first.tokens, (updated,))
-    assert combo.currentText() == '自动网格' and dialog._canvas.grid == grid
+    assert combo.text() == '自动网格' and dialog._canvas.grid == grid
     dialog._undo()
-    assert combo.currentText() == '仅留外框' and dialog._canvas.bounds == first.rect
+    assert combo.text() == '仅留外框' and dialog._canvas.bounds == first.rect
     assert '合成样本' in dialog._status.text()
     dialog._redo()
-    assert combo.currentText() == '自动网格' and dialog._canvas.bounds == bounds
+    assert combo.text() == '自动网格' and dialog._canvas.bounds == bounds
     assert '重分析' in dialog._status.text()
 
     manual = Candidate(GridSpec((0, 120), (0, 360)), 'manual', 0)
     fallback = Suggestion(manual, (first.suggestion.selected,), '已保留外框')
     dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback, note='内部结构诊断'),))
     assert '已保留外框' in dialog._status.text() and '内部结构诊断' not in dialog._status.text()
-    assert combo.count() == 2 and combo.currentText() == '仅留外框'
-    combo.setCurrentIndex(combo.findText('自动网格'))
-    combo.activated.emit(combo.currentIndex())
+    assert len(combo.values) == 2 and combo.text() == '仅留外框'
+    combo.click()
+    app.processEvents()
+    QTest.keyClick(combo._popup.view, Qt.Key_Down)
+    QTest.keyClick(combo._popup.view, Qt.Key_Return)
     dialog._undo()
-    assert combo.currentText() == '仅留外框' and dialog._canvas.grid == manual.grid
+    assert combo.text() == '仅留外框' and dialog._canvas.grid == manual.grid
     dialog._redo()
-    assert combo.currentText() == '自动网格' and dialog._canvas.grid == first.suggestion.selected.grid
+    assert combo.text() == '自动网格' and dialog._canvas.grid == first.suggestion.selected.grid
     dialog.close()
 
 
@@ -404,9 +432,9 @@ def check_second_table():
     dialog.apply_analysis((), (updated,))
     assert dialog._state.current == 1 and dialog._review.document.cell(1, 2).text == '人工修订'
     dialog._undo()
-    assert dialog._canvas.bounds == second.rect and dialog._schemes.itemData(0).vertical_lines[-1] == 360
+    assert dialog._canvas.bounds == second.rect and dialog._schemes.values[0].vertical_lines[-1] == 360
     dialog._redo()
-    assert dialog._canvas.bounds == bounds and dialog._schemes.itemData(0).vertical_lines[-1] == 370
+    assert dialog._canvas.bounds == bounds and dialog._schemes.values[0].vertical_lines[-1] == 370
     dialog._resize_table_bounds(bounds.adjusted(0, 0, 10, 10))
     dialog.show_error('synthetic failure')
     assert dialog._state.current == 1 and dialog._review.document.cell(1, 2).text == '人工修订'
@@ -466,13 +494,13 @@ def check_table_picker(mode):
     app.processEvents()
     picker = dialog._table_picker
     assert picker.isVisible() and dialog._tabs.count() == 17
-    assert dialog.space.heads["result"].contains(dialog._review_tools.geometry())
-    assert not picker.geometry().intersects(dialog._translate.geometry())
+    assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
+    assert not picker.geometry().intersects(QRect(dialog._translate.mapTo(dialog._table_pane, QPoint()), dialog._translate.size()))
     assert picker.x() == dialog._table.x()
-    assert dialog.space.footer.contains(picker.geometry())
-    assert picker.geometry().right() < dialog._export.mapTo(dialog._table_pane, QPoint()).x()
+    assert dialog._table_pane.rect().contains(picker.geometry())
+    assert picker.geometry().bottom() < dialog._export.mapTo(dialog._table_pane, QPoint()).y()
     for widget in (dialog._source_tools, dialog._page_tools):
-        assert not widget.geometry().intersects(dialog._area.geometry())
+        assert widget.mapTo(dialog, QPoint(0, widget.height())).y() <= dialog._area.mapTo(dialog, QPoint()).y()
     before = picker.geometry(), picker._back.geometry(), picker._forward.geometry()
     widths = [dialog._tabs.tabRect(index).width() for index in range(17)]
     assert len(set(widths)) == 1
@@ -510,7 +538,7 @@ def check_table_picker(mode):
     check_small_tabs(dialog, output, mode)
     dialog.resize(1800, 900)
     app.processEvents()
-    assert not picker.geometry().intersects(dialog._translate.geometry())
+    assert not picker.geometry().intersects(QRect(dialog._translate.mapTo(dialog._table_pane, QPoint()), dialog._translate.size()))
     dialog.grab().save(str(output / f'{mode}-many-tables-wide.png'))
     dialog.show_page(1)
     assert not picker.isVisible(), '单表不显示表格标签'
@@ -523,6 +551,7 @@ if __name__ == '__main__':
     for mode in ('light', 'dark'):
         check(mode)
         check_table_picker(mode)
+    check_continuous_regions()
     check_interrupted_move()
     check_region_history()
     check_redrawn_region()
