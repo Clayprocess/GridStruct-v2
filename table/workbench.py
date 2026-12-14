@@ -135,15 +135,15 @@ class AmountDelegate(MultilineDelegate):
         font = option.font
         font.setPointSizeF(T.GEMINI_METRICS["bodySize"] * 72 / editor.logicalDpiY())
         editor.document().setDefaultFont(font)
-        super().updateEditorGeometry(editor, option, index)
-        # 末行没有下方空间时向上展开，仍在原生视口内。
-        height = min(editor.parentWidget().height(), max(option.rect.height(), 60))
-        editor.resize(editor.width(), height)
-        editor.move(editor.x(), min(editor.y(), editor.parentWidget().height() - height))
+        # 编辑框跟随真实单元格一起滚出视口。多行草稿在格内滚动，不能覆盖相邻行的点击区。
+        editor.setGeometry(option.rect)
 
     def createEditor(self, parent, option, index):
         self.editing.emit(True)
-        return super().createEditor(parent, option, index)
+        editor = super().createEditor(parent, option, index)
+        # Alt+Enter 由委托插入换行，下一次按键到来前要把新行滚到格内。
+        editor.cursorPositionChanged.connect(editor.ensureCursorVisible)
+        return editor
 
     def destroyEditor(self, editor, index):
         super().destroyEditor(editor, index)

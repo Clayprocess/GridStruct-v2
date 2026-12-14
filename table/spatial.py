@@ -172,6 +172,10 @@ class WorkbenchSplit(QWidget):
             present = key == "result" or (self.host.pages if key == "source" else self.panel is not None)
             card.setVisible(bool(present) and key not in self.folded)
             self.restore[key].setVisible(key in self.folded)
+        # Qt 会分轮传递最小尺寸。恢复或关闭一栏后，下一次缩窗必须立即按可见栏数计算。
+        self.splitter.refresh()
+        self.layout().activate()
+        self.host.layout().activate()
         self.schedule()
 
     def toggle(self, key):
@@ -427,7 +431,13 @@ class WorkbenchSplit(QWidget):
         if target.isEmpty():
             return False
         area = target.boundingRect()
-        if (target - viewport.visibleRegion()).isEmpty():
+        visible = viewport.visibleRegion()
+        if isinstance(view, QPlainTextEdit):
+            # 重排时编辑器与表格可能分步更新。只允许写入真实单元格与编辑器重合的可见部分。
+            table = self.host._table
+            cell = table.visualItemRect(table.currentItem())
+            visible &= cell.translated(-viewport.mapTo(table.viewport(), QPoint()))
+        if (target - visible).isEmpty():
             return True
         if self.composing:
             QApplication.sendEvent(view, QInputMethodEvent())
@@ -443,7 +453,6 @@ class WorkbenchSplit(QWidget):
                 bar.setValue(bar.value() + pos)
         else:
             if isinstance(view, QPlainTextEdit):
-                table = self.host._table
                 table.scrollToItem(table.currentItem(), table.ScrollHint.PositionAtCenter)
                 view.ensureCursorVisible()
             else:

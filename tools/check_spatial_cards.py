@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QKeyEvent, QPainter, QScreen
+from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QKeyEvent, QPainter, QScreen, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
@@ -167,14 +167,18 @@ def exported_sheet(app, name):
     return read_sheet(path, 1)
 
 
+def sheet_values(archive, page):
+    strings = ["".join(node.itertext()) for node in ET.fromstring(archive.read("xl/sharedStrings.xml"))]
+    cells = ET.fromstring(archive.read(f"xl/worksheets/sheet{page}.xml")).findall(".//{*}c")
+    return {cell.get("r"): strings[int(cell.findtext("{*}v"))] if cell.get("t") == "s"
+            else cell.findtext("{*}v") for cell in cells}
+
+
 def read_sheet(path, page):
     with ZipFile(path) as archive:
         assert not archive.testzip()
-        strings = ["".join(node.itertext()) for node in ET.fromstring(archive.read("xl/sharedStrings.xml"))]
+        values = sheet_values(archive, page)
         sheet = f"sheet{page}.xml"
-        cells = ET.fromstring(archive.read("xl/worksheets/" + sheet)).findall(".//{*}c")
-        values = {cell.get("r"): strings[int(cell.findtext("{*}v"))] if cell.get("t") == "s"
-                  else cell.findtext("{*}v") for cell in cells}
         # comments1 可能属于第二页，按各表自己的关系文件寻址。
         links = ET.fromstring(archive.read(f"xl/worksheets/_rels/{sheet}.rels"))
         target = next(link.get("Target") for link in links if link.get("Type").endswith("/comments"))
@@ -509,6 +513,81 @@ def sample_invoice():
     return image, result
 
 
+def check_split_edit(app, mode):
+    image, result = sample_invoice()
+    dialog = TableDialog(image)
+    dialog.apply_analysis(result.tokens, (result,))
+    dialog.resize(1120, 408)
+    dialog.show()
+    dialog.activateWindow()
+    flush(app)
+    table = dialog._table
+    viewport = table.viewport()
+    window = dialog.windowHandle()
+    total, detail = table.item(8, 3), table.item(3, 3)
+    try:
+        table.scrollToBottom()
+        flush(app)
+        top_click(viewport, table.visualItemRect(total).center(), double=True)
+        editor = dialog.cell_editor()
+        assert editor.toPlainText() == "1,856.00" and detail.text() == "260.00"
+        assert editor.geometry() == table.visualItemRect(total)
+        pos = table.visualItemRect(table.item(8, 0)).center()
+        app.sendEvent(viewport, QWheelEvent(pos, viewport.mapToGlobal(pos), QPoint(), QPoint(0, 1200),
+                                             Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        flush(app)
+        assert table.verticalScrollBar().value() == 0 and editor.visibleRegion().isEmpty()
+        handle = dialog.space.splitter.handle(1)
+        start = handle.mapTo(dialog, handle.rect().center())
+        end = start + QPoint(40, 0)
+        width = table.width()
+        QTest.mousePress(window, Qt.LeftButton, pos=start)
+        QTest.mouseMove(window, end)
+        QTest.mouseRelease(window, Qt.LeftButton, pos=end)
+        flush(app)
+        assert table.width() == width - 40 and not viewport.rect().intersects(table.visualItemRect(total))
+        assert editor.visibleRegion().isEmpty() and editor.geometry() == table.visualItemRect(total)
+        # 经由整窗命中测试双击，不直接发给表格，否则会绕过盖在明细上的错误编辑器。
+        top_click(viewport, table.visualItemRect(detail).center(), double=True)
+        flush(app)
+        editor = dialog.cell_editor()
+        assert table.currentItem() is detail and editor.toPlainText() == "260.00"
+        editor.selectAll()
+        QTest.keyClicks(editor, "999.99")
+        QTest.keyClick(editor, Qt.Key_Return)
+        flush(app)
+        path = OUTPUT / f"{mode}-split-edit.xlsx"
+        with patch("table.dialog.show_toast"), patch("table.dialog.QFileDialog.getSaveFileName",
+                                                    return_value=(str(path), "xlsx")):
+            top_click(dialog._copy_button)
+            copied = [row.split("\t") for row in app.clipboard().text().splitlines()]
+            top_click(dialog._export)
+        with ZipFile(path) as archive:
+            values = sheet_values(archive, 1)
+        actual = [(detail.text(), total.text()), (copied[3][3], copied[8][3]), (values["D4"], values["D9"])]
+        assert actual == [("999.99", "1,856.00")] * 3, actual
+
+        # Qt 默认延迟调整编辑器。改行高后若立即输入，第一键只找回合计草稿。
+        table.scrollToBottom()
+        flush(app)
+        top_click(viewport, table.visualItemRect(total).center(), double=True)
+        editor = dialog.cell_editor()
+        editor.selectAll()
+        QTest.keyClicks(editor, "1856.01")
+        table.setRowHeight(1, 240)
+        assert not viewport.rect().intersects(table.visualItemRect(total))
+        assert editor.visibleRegion().isEmpty()
+        QTest.keyClick(editor, Qt.Key_9)
+        flush(app)
+        assert editor.hasFocus() and editor.toPlainText() == "1856.01"
+        assert editor.geometry() == table.visualItemRect(total) and viewport.rect().contains(editor.geometry())
+        QTest.keyClick(editor, Qt.Key_Return)
+        flush(app)
+        assert total.text() == "1856.01" and detail.text() == "999.99"
+    finally:
+        close(app, dialog)
+
+
 def check_native_writes(app):
     dialog = merged_dialog(app, [(str(i), "核对金额") for i in range(80)], ())
     table, review = dialog._table, dialog._review
@@ -533,6 +612,7 @@ def check_native_writes(app):
         QTest.keyClicks(editor, line)
     flush(app)
     saved = editor.toPlainText(), editor.document().availableUndoSteps()
+    assert saved[0] == "Invoice\nNo. 107\n-123.01"
     for code, mod in ((Qt.Key_Tab, Qt.NoModifier), (Qt.Key_Z, Qt.ControlModifier),
                       (Qt.Key_Backspace, Qt.NoModifier), (Qt.Key_Delete, Qt.ControlModifier)):
         table.scrollToBottom()
@@ -861,6 +941,7 @@ def run_checks():
             check_text_menu(app)
             for mode in ("light", "dark"):
                 apply_theme(app, mode)
+                check_split_edit(app, mode)
                 check_amount_pixels(app, mode)
                 dialog = ready_dialog(app, 2)
                 check_focus(app, mode, dialog)

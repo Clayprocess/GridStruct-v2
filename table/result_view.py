@@ -201,6 +201,9 @@ class ResultTable(QTableWidget):
     def _section_changed(self, section, old, size):
         if self._resizing:
             return
+        # 手动改行高或列宽后，下一次鼠标命中和滚动范围必须同步到编辑格。
+        if self.state() == self.State.EditingState:
+            self.updateGeometries()
         sizes = self._widths if self.sender() is self.horizontalHeader() else self._heights
         if section < len(sizes):
             if sizes is self._widths and old:

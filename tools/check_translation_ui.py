@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -1164,9 +1164,13 @@ def check_small_windows():
         dialog.apply_analysis(tokens, tables * 17)
         dialog.resize(860, 450)
         flush(app)
+        two_card_minimum = dialog.minimumSize()
+        assert two_card_minimum.width() <= 860 and two_card_minimum.height() <= 400, two_card_minimum
 
         def unobstructed(height):
-            assert dialog.width() == max(860, dialog.minimumWidth()) and dialog.height() == height
+            assert dialog.minimumHeight() <= height
+            expected = QSize(860, height).expandedTo(dialog.minimumSize())
+            assert dialog.size() == expected, (dialog.size(), expected, dialog.minimumSize(), dialog.space.cards)
             for top, bottom in ((dialog._source_tools, dialog._page_tools),
                                 (dialog._review_tools, dialog._table_picker)):
                 assert top.isVisible() and bottom.isVisible()
@@ -1208,7 +1212,8 @@ def check_small_windows():
                 assert table.viewport().rect().contains(table.visualItemRect(table.entries[3]))
                 assert dialog.grab().save(str(OUTPUT / f"{mode}-table-short-{height}.png"))
         panel.close()
-        flush(app)
+        # 关闭译文后立即调宽。若最小宽度仍按三栏计算，Qt 会把这次缩窗钳在原宽。
+        assert dialog.minimumSize() == two_card_minimum, (dialog.minimumSize(), two_card_minimum)
         dialog.resize(860, 450)
         flush(app)
         unobstructed(450)
