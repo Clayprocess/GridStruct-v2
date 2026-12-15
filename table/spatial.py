@@ -281,6 +281,8 @@ class WorkbenchSplit(QWidget):
             if d._table.rowCount():
                 output = self.panel.output if self.panel else None
                 d._table.fit_columns(d._table.width(), d._amount_preview, output)
+                if output is not None:
+                    self.link.align_tables()
             d._table_picker.available = d._table.width()
             d._table_picker.refresh()
             for label in (d._position, d._selected_count):

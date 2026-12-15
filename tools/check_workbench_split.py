@@ -108,9 +108,32 @@ def check_wheel(dialog):
         assert size == (dialog._table.rowHeight(0), dialog._table.columnWidth(0))
 
 
+def check_open_scrolled():
+    dialog = invoice()
+    dialog.resize(1120, 410)
+    flush(app)
+    table = dialog._table
+    table.scrollToBottom()
+    offset = table.verticalScrollBar().value()
+    assert offset > 0
+    top_click(dialog.space.switches.button("reference"))
+    wait(app, lambda: dialog.space.panel.task is None, "矮窗译表未完成")
+    flush(app)
+    output = dialog.space.panel.output
+    assert output.verticalScrollBar().value() == table.verticalScrollBar().value() >= offset
+    check_alignment(dialog)
+    output.scrollToBottom()
+    flush(app)
+    assert table.verticalScrollBar().value() == table.verticalScrollBar().maximum() > 0
+    check_alignment(dialog)
+    capture(dialog, "bottom")
+    close(app, dialog)
+
+
 def check(mode, settings):
     settings.clear()
     apply_theme(app, mode)
+    check_open_scrolled()
     dialog = invoice()
     space = dialog.space
     capture(dialog, "two")
