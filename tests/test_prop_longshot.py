@@ -132,14 +132,15 @@ class LongShotStitchMachine(RuleBasedStateMachine):
             samples.append(pixmap(rows))
         motions = context_matches(*samples, 12, self.span)
         shift = find_context_shift(*samples, 12, self.span)
+        if step <= 8:
+            assert any(m.delta == y - self.cursor for m in motions)
+        if len(motions) > 1:
+            assert shift in (0, None)
+        elif step <= 8 and not self.noise:
+            assert shift == y - self.cursor
         if shift:
             assert shift == y - self.cursor
             assert any(m.delta == shift for m in motions)
-        if step <= 8:
-            assert any(m.delta == y - self.cursor for m in motions)
-            if not self.noise:
-                assert shift == y - self.cursor
-        if shift:
             assert self.feed(y, shift=shift)
 
     @invariant()
@@ -190,6 +191,23 @@ def test_recovery_cannot_append_a_repeated_tail(qapp, period, extra, noise):
     assert shift == 216 and stitcher.feed(current, shift=shift)
     assert stitcher.viewport_start == 216
     check_pixels(stitcher.result, page[216:648])
+
+
+@given(st.integers(56, 110), st.integers(1, 4), st.integers(1, 6))
+@example(87, 4, 6)
+@example(59, 3, 4)
+def test_small_step_with_reverse_competitor(qapp, span, footer, offset):
+    # 前进 8 行时，底栏外露出的重复块仍能支持反向位移，不能只看正向候选。
+    page = texture(240)
+    repeat = offset + 8 - footer
+    page[2 * span:2 * span + repeat] = page[span:span + repeat]
+    band = texture(24, 101)
+    frames = []
+    for y in (span + offset, span + offset + 8):
+        rows = np.vstack([band[:12], page[y:y + span - footer], page[-footer:], band[12:]])
+        frames.append(pixmap(rows))
+    assert {m.delta for m in context_matches(*frames, 12, span)} == {8 - span, 8}
+    assert find_context_shift(*frames, 12, span) in (0, None)
 
 
 @given(st.integers(2, 30))
