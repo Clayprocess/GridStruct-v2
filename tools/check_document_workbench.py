@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QToolButton
 from shiboken6 import isValid
 
 from ocr import OCRDocument
@@ -102,6 +102,141 @@ def drop(widget, paths, hint):
     flush(app)
 
 
+def check_editor_paste(dialog, png):
+    table = dialog._table
+    item = table.item(0, 1)
+    table.setCurrentItem(item)
+    table.focus_table()
+    table.editItem(item)
+    flush(app)
+    editor = table.focusWidget()
+    assert isinstance(editor, QPlainTextEdit)
+    editor.selectAll()
+    paste_text(editor, png)
+    QTest.keyClick(editor, Qt.Key_Escape)
+
+
+def paste_text(editor, png):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(png))])
+    mime.setText("粘贴改字")
+    app.clipboard().setMimeData(mime)
+    editor.setFocus()
+    QTest.keyClick(editor, Qt.Key_V, Qt.ControlModifier)
+    assert "粘贴改字" in editor.toPlainText() and windows() == {editor.window()}
+
+
+def recent_paths():
+    return [Path(path) for path in settings.value("document/recent", [], type=list)]
+
+
+def recent_rows(dialog):
+    flush(app)
+    rows = [b for b in dialog.findChildren(QPushButton, "RecentFile") if b.isVisible()]
+    rows.sort(key=lambda b: b.y())
+    assert [Path(b.toolTip()) for b in rows] == recent_paths()
+    assert any(w.isVisible() and w.text() == "最近打开" for w in dialog.findChildren(QLabel)) == bool(rows)
+    assert any(w.isVisible() and w.text() == "清空" for w in dialog.findChildren(QToolButton)) == bool(rows)
+    return rows
+
+
+def check_recent(folder, png, pdf):
+    observer = open_document()
+    assert not recent_rows(observer)
+    names = ("一季度对账单", "采购合同 & 附件", "营业执照", "华东分公司年度费用报销汇总表及各部门明细附件最终核对版 2026-12-15")
+    files = [folder / f"{name}.png" for name in names]
+    for path in files:
+        path.write_bytes(png.read_bytes())
+    for path in (png, *files, pdf):
+        opened = open_document(paths=[str(path)])
+        opened.close()
+        assert windows() == {observer}
+    assert recent_paths() == [pdf, *reversed(files)]
+    alias = os.path.join(folder, ".", pdf.name)
+    opened = open_document(paths=[alias, str(pdf)])
+    opened.close()
+    assert windows() == {observer} and recent_paths() == [pdf, *reversed(files)]
+    dialog = open_document()
+    dialog.resize(1120, 640)
+    rows = recent_rows(dialog)
+    assert len(rows) == 5 and all(not row.icon().isNull() for row in rows)
+    assert rows[0].text() == pdf.name and "…" in rows[1].text()
+    capture(dialog, "recent")
+    dialog.resize(dialog.minimumWidth(), dialog.minimumHeight())
+    capture(dialog, "recent-narrow")
+    for row in rows:
+        assert dialog.childAt(row.mapTo(dialog, row.rect().center())) is row
+        assert row.visibleRegion().boundingRect() == row.rect()
+    top_click(rows[-1])
+    assert windows() == {observer, dialog} and dialog in controller._active
+    assert Path(dialog.pages[0].source) == files[0]
+    assert recent_paths() == [files[0], pdf, *reversed(files[1:])]
+    assert not any(b.isVisible() for b in dialog.findChildren(QPushButton, "RecentFile"))
+    dialog.close()
+    assert windows() == {observer}
+    observer.activateWindow()
+    files[0].unlink()
+    with patch("table.controller.show_toast") as toast:
+        top_click(recent_rows(observer)[0])
+        toast.assert_called_once_with("文件已移动或删除，已从最近记录移除")
+    assert not observer.pages and not controller._active
+    assert len(recent_rows(observer)) == 4 and files[0] not in recent_paths()
+    top_click(next(b for b in observer.findChildren(QToolButton) if b.text() == "清空" and b.isVisible()))
+    assert not recent_rows(observer) and not recent_paths()
+    observer.close()
+    assert not windows()
+
+
+def check_paste(image, png, pdf, wrong, bad):
+    dialog = open_document()
+    flush(app)
+    select = button(dialog, "选择文件")
+    assert any("Ctrl+V" in label.text() for label in dialog.findChildren(QLabel) if label.isVisible())
+    for text in ("", "只有文字"):
+        app.clipboard().setText(text)
+        with patch("table.controller.show_toast") as toast:
+            QTest.keyClick(select, Qt.Key_V, Qt.ControlModifier)
+            toast.assert_called_once_with("剪贴板中没有可识别的图片或 PDF")
+        assert not dialog.pages and not controller._active and windows() == {dialog}
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(bad)), QUrl.fromLocalFile(str(wrong))])
+    app.clipboard().setMimeData(mime)
+    with patch("table.controller.show_message") as modal, patch("table.controller.show_toast") as toast:
+        QTest.keyClick(select, Qt.Key_V, Qt.ControlModifier)
+        modal.assert_not_called()
+        toast.assert_called_once_with("剪贴板中没有可识别的图片或 PDF")
+    assert not dialog.pages and not recent_paths()
+    app.clipboard().setImage(image)
+    QTest.keyClick(select, Qt.Key_V, Qt.ControlModifier)
+    assert windows() == {dialog} and dialog._source_name.text() == "剪贴板图片"
+    assert controller._active[dialog].image == image and len(dialog.pages) == 1
+    first = controller._active[dialog]
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(pdf))])
+    app.clipboard().setMimeData(mime)
+    QTest.keyClick(dialog, Qt.Key_V, Qt.ControlModifier)
+    assert windows() == {dialog} and controller._active[dialog] is first
+    assert not recent_paths()
+    dialog.close()
+    assert not windows()
+    for path in (png, pdf):
+        dialog = open_document()
+        flush(app)
+        mime = QMimeData()
+        mime.setImageData(image)
+        mime.setUrls([QUrl("https://example.org/image.png"), QUrl.fromLocalFile(str(wrong)),
+                      QUrl.fromLocalFile(str(path))])
+        app.clipboard().setMimeData(mime)
+        QTest.keyClick(dialog, Qt.Key_V, Qt.ControlModifier)
+        assert windows() == {dialog} and dialog in controller._active
+        assert dialog._source_name.text() == path.name and recent_paths()[0] == path
+        assert len(dialog.pages) == (2 if path == pdf else 1)
+        dialog.close()
+        assert not windows()
+    assert recent_paths() == [pdf, png]
+    settings.clear()
+
+
 def check(folder, mode):
     apply_theme(app, mode)
     image, result = sample_invoice()
@@ -111,6 +246,9 @@ def check(folder, mode):
     wrong.write_bytes(png.read_bytes())
     bad.write_bytes(png.read_bytes()[:64])
     _write_pdf(pdf, [image, image])
+    settings.clear()
+    check_paste(image, png, pdf, wrong, bad)
+    check_recent(folder, png, pdf)
     settings.setValue("workbench/hideSource", "yes")
     with patch("PySide6.QtWidgets.QFileDialog.getOpenFileNames", return_value=([], "")) as choose:
         dialog = open_document()
@@ -121,6 +259,8 @@ def check(folder, mode):
         upload = dialog._upload
         check_upload_corners(upload)
         assert (upload.geometry().center() - upload.parentWidget().rect().center()).manhattanLength() <= 2
+        center = upload.mapTo(dialog.space.waiting, upload.rect().center())
+        assert (center - dialog.space.waiting.rect().center()).manhattanLength() <= 2
         with patch("settings.SettingsDialog") as preferences:
             top_click(button(dialog, "设置 · 右键置顶"))
             preferences.return_value.open.assert_called_once()
@@ -148,6 +288,7 @@ def check(folder, mode):
         QTest.keyClick(dialog, Qt.Key_O, Qt.ControlModifier)
         assert windows() == {dialog} and len(dialog.pages) == 2
         assert settings.value("document/open_dir") == str(folder)
+        assert recent_paths() == [pdf]
         handle = dialog.pages[0].source
         assert handle.parent() is dialog
         request = controller._active[dialog]
@@ -163,6 +304,7 @@ def check(folder, mode):
         assert new.width() >= new.sizeHint().width()
         dialog.resize(1120, 640)
         capture(dialog, "loaded")
+        check_editor_paste(dialog, png)
         review = dialog._review
         old = review.document.rows[1][1]
         review.edit(1, 1, "人工改字")
@@ -185,6 +327,7 @@ def check(folder, mode):
             # Windows 拖放返回正斜杠路径，文件框可能返回反斜杠。同时核实路径和磁盘文件身份。
             source = Path(other.pages[0].source)
             assert source == png and source.samefile(png), (method, source, png)
+            assert recent_paths() == [png, pdf]
             assert other.parent() is None, method
             active = controller._active[other]
             assert dialog._review is review and review.document.rows[1][1] == "人工改字"
@@ -196,6 +339,8 @@ def check(folder, mode):
         dialog.set_mode("text")
         flush(app)
         editor = dialog.text_pane._text
+        paste_text(editor, png)
+        editor.undo()
         editor.insertPlainText("草稿")
         draft = editor.toPlainText()
         drop(editor.viewport(), [png], "松开以在新窗口打开")
@@ -208,6 +353,7 @@ def check(folder, mode):
         assert review.document.rows[1][1] == old
         second = open_document(paths=[])
         drop(second, [pdf], "松开以打开文件")
+        assert recent_paths() == [pdf, png]
         assert second.pages[0].source.parent() is second and second.pages[0].source is not handle
         dialog.close()
         assert windows() == {second} and not isValid(handle) and pending.cancelled
@@ -219,12 +365,14 @@ def check(folder, mode):
     with patch("table.controller.show_message") as skipped:
         direct = open_document(paths=[str(wrong), str(png)])
         assert len(direct.pages) == 1 and direct in controller._active
+        assert recent_paths() == [png]
         assert wrong.name in skipped.call_args.args[2]
         direct.close()
     shot = open_table(image)
     shot.apply_analysis(result.tokens, (result,))
     shot.resize(1120, 640)
     capture(shot, "capture")
+    check_editor_paste(shot, png)
     assert not shot.acceptDrops() and all(b.text() != "打开文件" for b in shot.findChildren(AppButton))
     shot.close()
     legacy = open_text_workbench(OCRDocument([]))
@@ -265,4 +413,4 @@ if __name__ == "__main__":
                 # 断言失败也释放 PDF，避免临时目录的清理错误掩盖首个失败。
                 app.closeAllWindows()
                 flush(app)
-    print("PASS 文档入口、跨窗口编辑与任务隔离、PDF 释放、顶栏命中和明暗渲染", output)
+    print("PASS 文档入口、剪贴板与编辑焦点、最近打开、跨窗任务隔离、PDF 释放、顶栏命中和明暗渲染", output)

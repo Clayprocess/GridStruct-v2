@@ -1,15 +1,18 @@
 """工作台专用控件。文字数据、撤销和排版确认仍由 OCR 面板负责。"""
 
-from PySide6.QtCore import Qt, QSignalBlocker, Slot
+from PySide6.QtCore import Qt, QSignalBlocker, QSize, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from ocr import OCRReviewPane, LAYOUTS
 from styles import tokens as T
-from ui import AppButton, AppDropdown
+from ui import AppButton, AppDropdown, tinted_icon
 
 
 class UploadFrame(QWidget):
+    def sizeHint(self):
+        return QSize(T.WORKBENCH_SOURCE_MIN, T.WORKBENCH_IMAGE_MIN)
+
     def paintEvent(self, event):
         # QSS 分边画虚线，在转角处会拼成长实线。镜像同一段弧线，让四角节奏相同。
         x = (self.width() - T.HAIRLINE) / 2
@@ -38,6 +41,69 @@ class UploadFrame(QWidget):
                 painter.scale(sx, sy)
                 painter.fillPath(outline, color)
                 painter.restore()
+
+
+class _RecentFile(QPushButton):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.setObjectName("RecentFile")
+        self.setProperty("class", "ghost")
+        self.setAutoDefault(False)
+        self.setAccessibleName(path.name)
+        self.setToolTip(str(path))
+        self.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = self.width() - 2 * T.SPACE_2 - T.ICON_SIZE - T.SPACE_2
+        name = self.fontMetrics().elidedText(self.path.name, Qt.ElideMiddle, width)
+        self.setText(name.replace("&", "&&"))
+
+
+class RecentFiles(QWidget):
+    opened = Signal(object)
+    cleared = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.hide()
+        self.rows = []
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        header = QHBoxLayout()
+        header.addSpacing(T.SPACE_2)
+        title = QLabel("最近打开")
+        title.setProperty("class", "muted")
+        header.addWidget(title)
+        header.addStretch()
+        clear = QToolButton()
+        clear.setObjectName("ClearRecent")
+        clear.setProperty("class", "ghost")
+        clear.setText("清空")
+        clear.clicked.connect(self.cleared)
+        header.addWidget(clear)
+        layout.addLayout(header)
+
+    def set_paths(self, paths):
+        for row in self.rows:
+            row.hide()
+            row.deleteLater()
+        self.rows.clear()
+        for path in paths:
+            row = _RecentFile(path)
+            row.clicked.connect(lambda checked=False, p=path: self.opened.emit(p))
+            self.layout().addWidget(row)
+            self.rows.append(row)
+        self.refresh_icons()
+        self.setVisible(bool(paths))
+
+    def refresh_icons(self):
+        color = T.GEMINI[self.window()._mode]["note"]
+        for row in self.rows:
+            row.setIcon(tinted_icon("description" if row.path.suffix.lower() == ".pdf" else "image", color))
 
 
 class TextPane(OCRReviewPane):

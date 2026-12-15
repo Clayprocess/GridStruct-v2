@@ -42,6 +42,7 @@ class FilePage:
     source: object  # QPdfDocument 或图片路径
     index: int
     label: str
+    path: str  # PDF 句柄不保留可查询的文件名，最近记录只收已通过校验的文件。
     results: object = None  # 仅缓存文字证据，不常驻 PDF 页面的像素
 
     def render(self):
@@ -90,7 +91,7 @@ def collect_pages(paths, owner):
                 pdf.deleteLater()
                 problems.append(f"{name}：{_PDF_ERRORS.get(error, '没有可识别的页面')}")
                 continue
-            pages += [FilePage(pdf, index, f"{name} 第 {index + 1} 页") for index in range(pdf.pageCount())]
+            pages += [FilePage(pdf, index, f"{name} 第 {index + 1} 页", path) for index in range(pdf.pageCount())]
             continue
         reader = QImageReader(path)
         # canRead 只看文件头，截断图片的解码失败必须在切换窗口内容前发现。
@@ -100,5 +101,6 @@ def collect_pages(paths, owner):
             problems.append(f"{name}：无法读取图片，请检查文件是否完整。")
             continue
         # 多页 TIFF 是扫描仪常见输出，每一帧当一页。
-        pages += [FilePage(path, index, name if count == 1 else f"{name} 第 {index + 1} 页") for index in range(count)]
+        pages += [FilePage(path, index, name if count == 1 else f"{name} 第 {index + 1} 页", path)
+                  for index in range(count)]
     return pages, problems

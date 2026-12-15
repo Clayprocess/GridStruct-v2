@@ -36,7 +36,7 @@ from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, T
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
-from .panes import TextPane, UploadFrame
+from .panes import RecentFiles, TextPane, UploadFrame
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -106,6 +106,7 @@ class TableDialog(BaseDialog):
     # 用户改了表格框，有页面要重新分析；后台服务空闲时取走（table/controller.py）。
     analysisRequested = Signal()
     filesRequested = Signal(list)
+    pasteRequested = Signal()
 
     def __init__(self, source, parent=None, *, text_document=None, initial_mode=None):
         """source 为一张 QImage（截图/贴图），或识别文档的页面列表（table/pages.py）。"""
@@ -222,24 +223,38 @@ class TableDialog(BaseDialog):
         self._mode_bar.setEnabled(False)
         self._source_name.setText("原图")
         self._upload = UploadFrame()
-        self._upload.setMaximumSize(T.WORKBENCH_SOURCE_MIN, T.WORKBENCH_IMAGE_MIN)
         body = QVBoxLayout(self._upload)
         body.setSpacing(T.SPACE_3)
         body.setAlignment(Qt.AlignCenter)
         self._upload_icon = QLabel()
         self._refresh_upload_icon()
         body.addWidget(self._upload_icon, 0, Qt.AlignHCenter)
-        hint = QLabel("拖入图片或 PDF")
+        hint = QLabel("拖入图片或 PDF，或按 Ctrl+V 粘贴")
         hint.setProperty("class", "muted")
         body.addWidget(hint, 0, Qt.AlignHCenter)
         self._select_file = AppButton("选择文件", kind="primary", shortcut="Ctrl+O")
         self._select_file.clicked.connect(self._choose_file)
         body.addWidget(self._select_file, 0, Qt.AlignHCenter)
+        self.recent = RecentFiles()
+        self._source_min_height = self.space.panes["source"].minimumHeight()
+        self._empty_source = QWidget()
+        self._empty_source.setMaximumWidth(T.WORKBENCH_SOURCE_MIN)
+        column = QVBoxLayout(self._empty_source)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(T.SPACE_4)
+        column.addWidget(self._upload, 1)
+        column.addWidget(self.recent)
         layout = QHBoxLayout(self.space.waiting)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch()
-        layout.addWidget(self._upload, 1)
+        layout.addWidget(self._empty_source, 1, Qt.AlignVCenter)
         layout.addStretch()
         self._select_file.setFocus()
+
+    def set_recent_paths(self, paths):
+        self.recent.set_paths(paths)
+        # 有记录时让 Qt 按内容计算高度，固定下限会覆盖 minimumSizeHint，挤掉最后一行。
+        self.space.panes["source"].setMinimumHeight(0 if paths else self._source_min_height)
 
     def _refresh_upload_icon(self):
         side = T.WORKBENCH_PILL_HEIGHT
@@ -280,12 +295,14 @@ class TableDialog(BaseDialog):
 
     def load_document(self, pages):
         """首次选文件才建立页面状态。已有文档的再打开由控制器交给独立窗口。"""
-        self._upload.hide()
-        self._upload.deleteLater()
+        self._empty_source.hide()
+        self._empty_source.deleteLater()
+        self.space.panes["source"].setMinimumHeight(self._source_min_height)
         self._mode_bar.setEnabled(True)
         self.pages = pages
         self._states = [_PageState() for _page in pages]
         self._setup_pages()
+        self.analysisRequested.emit()
 
     def _setup_pages(self):
         source = self.space.panes["source"].header
@@ -342,6 +359,7 @@ class TableDialog(BaseDialog):
             card.update()
         if self._file_document and not self.pages:
             self._refresh_upload_icon()
+            self.recent.refresh_icons()
         # 从文字入口打开时，表格面板要到首次切换才创建。
         if self._table_pane is None:
             return
@@ -445,6 +463,10 @@ class TableDialog(BaseDialog):
         # 弹出菜单和单元格委托先处理按键，剩下的 Esc 只取消本窗口内的操作。
         if self.space.composing:
             event.ignore()
+            return
+        if (self._file_document and not self.pages
+                and event.key() == Qt.Key_V and event.modifiers() == Qt.ControlModifier):
+            self.pasteRequested.emit()
             return
         if event.key() != Qt.Key_Escape:
             super().keyPressEvent(event)
