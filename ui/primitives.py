@@ -287,6 +287,7 @@ class _Popup(QWidget):
     def hideEvent(self, event):
         self.view.selectionModel().clear()
         super().hideEvent(event)
+        self.parentWidget().popup_closed.emit()
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget():
@@ -369,9 +370,10 @@ def _draw_panel(widget, fill, edge):
 
 
 class AppDropdown(_Pill):
-    """set_items 接收 (显示文字, 唯一值) 序列。重新装载不发信号，确认新值才通知。"""
+    """set_items 接收 (显示文字, 唯一值) 序列。重新装载不发 value_changed。"""
 
     value_changed = Signal(object)
+    popup_closed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)

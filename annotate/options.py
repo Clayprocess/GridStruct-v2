@@ -562,7 +562,8 @@ class ToolOptions(QWidget):
         families = [name for name in QFontDatabase.families() if not QFontDatabase.isPrivateFamily(name)]
         font.set_items((name, name) for name in families)
         font.value_changed.connect(lambda name: self._canvas.update_style("font_family", name))
-        font.value_changed.connect(self._canvas.restore_focus)
+        # 确认原字体也要交还快捷键，等 Qt 完成弹窗收起后再激活画布。
+        font.popup_closed.connect(self._canvas.restore_focus, Qt.QueuedConnection)
         self._layout.addWidget(font)
 
         def refresh(value):

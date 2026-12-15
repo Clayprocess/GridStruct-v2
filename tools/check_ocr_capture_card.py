@@ -187,9 +187,35 @@ def check_font_picker(app):
             assert area.contains(window._toolbar.geometry())
             assert font.visibleRegion().boundingRect() == font.rect()
         window.select_tool("arrow")
-        window.select_tool("text")
-        flush(app)
-        assert window._toolbar._options.findChild(AppDropdown).current_value == longest
+        for confirm in ("click", "enter", "escape", "change"):
+            window.select_tool("text")
+            QTest.qWait(T.MOTION_BASE + 50)
+            flush(app)
+            panel = window._toolbar
+            font = panel._options.findChild(AppDropdown)
+            assert font.current_value == longest
+            changes = []
+            font.value_changed.connect(changes.append)
+            QTest.mouseClick(panel.windowHandle(), Qt.LeftButton, pos=font.mapTo(panel, font.rect().center()))
+            flush(app)
+            popup = app.activePopupWidget()
+            view = popup.findChild(QListView)
+            assert view.hasFocus() and view.currentIndex().data() == longest
+            if confirm == "click":
+                QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(view.currentIndex()).center())
+            else:
+                if confirm == "change":
+                    QTest.keyClick(view, Qt.Key_Down)
+                QTest.keyClick(view, Qt.Key_Escape if confirm == "escape" else Qt.Key_Return)
+            flush(app)
+            assert not popup.isVisible() and window._canvas.tool_id == "text"
+            assert changes == (["Family 0"] if confirm == "change" else [])
+            assert window._canvas.style.font_family == (changes[0] if changes else longest)
+            # 必须按实际焦点投递，直接给画布送键会掩盖焦点仍留在隐藏弹窗的问题。
+            assert app.focusWidget() is window._canvas, confirm
+            QTest.keyClick(app.focusWindow(), Qt.Key_1, Qt.ShiftModifier)
+            flush(app)
+            assert window._canvas.tool_id == "rect", confirm
     window.close()
     flush(app)
 
