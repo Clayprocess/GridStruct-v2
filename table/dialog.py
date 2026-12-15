@@ -21,14 +21,14 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import (
     AppButton, AppDropdown, AppSegmented, BaseDialog, FramelessChrome, topmost_button,
-    menu_icon, save_error_hint, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
+    menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
 from . import export
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
 from .model import CORRECTED, PENDING, GridSpec
 from .analysis import reading_order
-from .pages import FilePage, ImagePage
+from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
 from .amounts import preview_amount
@@ -36,7 +36,7 @@ from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, T
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
-from .panes import TextPane
+from .panes import TextPane, UploadFrame
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -105,6 +105,7 @@ def _ready(table):
 class TableDialog(BaseDialog):
     # 用户改了表格框，有页面要重新分析；后台服务空闲时取走（table/controller.py）。
     analysisRequested = Signal()
+    filesRequested = Signal(list)
 
     def __init__(self, source, parent=None, *, text_document=None, initial_mode=None):
         """source 为一张 QImage（截图/贴图），或识别文档的页面列表（table/pages.py）。"""
@@ -113,7 +114,8 @@ class TableDialog(BaseDialog):
         self._states = [_PageState() for _page in self.pages]
         self._index = 0
         # 识别文档的工作表按“第N页-表M”命名；截图、贴图只有一张图，按“表M”。
-        self._file_document = any(isinstance(page, FilePage) for page in self.pages)
+        self._file_document = (isinstance(self.pages[0], FilePage) if self.pages else text_document is None)
+        self.has_source = self._file_document or bool(self.pages)
         self.entry_document = text_document
         self.mode = initial_mode or ("text" if text_document is not None else "table")
         self.setWindowTitle("GridStruct-V2")
@@ -137,31 +139,16 @@ class TableDialog(BaseDialog):
         layout.setSpacing(0)
         self.space = WorkbenchSplit(self)
         self._zoom = self.space
-        title = QHBoxLayout()
-        title.setContentsMargins(T.SPACE_4, T.SPACE_2, 0, T.SPACE_2)
-        title.setSpacing(T.SPACE_2)
-        brand = QLabel("GridStruct-V2")
-        brand.setObjectName("WorkbenchTitle")
-        title.addWidget(brand)
-        gear = self._tool_button("设置 · 右键置顶", "settings", self._settings)
-        gear.setFixedSize(T.WORKBENCH_PILL_HEIGHT, T.WORKBENCH_PILL_HEIGHT)
-        gear.setContextMenuPolicy(Qt.CustomContextMenu)
-        gear.customContextMenuRequested.connect(self._title_menu)
-        title.addWidget(gear)
-        caption = 3 * T.WORKBENCH_PILL_HEIGHT + 2 * T.SPACE_2
-        reserved = self.space.switches.sizeHint().width() + caption + T.SPACE_4
-        title.addSpacing(reserved)
-        title.addStretch()
-        layout.addLayout(title)
+        layout.addSpacing(T.WORKBENCH_PILL_HEIGHT + 2 * T.SPACE_2)
         layout.addWidget(self.space, 1)
         self._stack = self.space.result
         self._stack.setObjectName("CardPages")
         self._mode_bar = AppSegmented(
             [("文字", "text"), ("表格", "table")], self,
-            shortcuts={"text": "Ctrl+Tab", "table": "Ctrl+Tab"} if self.pages else None,
+            shortcuts={"text": "Ctrl+Tab", "table": "Ctrl+Tab"} if self.has_source else None,
             icons={"text": "mode-text", "table": "table"})
         self._mode_bar.button(self.mode).setChecked(True)
-        if not self.pages:
+        if not self.has_source:
             self._mode_bar.button("table").setEnabled(False)
             self._mode_bar.button("table").setToolTip("当前记录不含原图，无法切换至表格识别")
             self._mode_bar.button("text").setToolTip("文字识别")
@@ -192,10 +179,121 @@ class TableDialog(BaseDialog):
         QVBoxLayout(self._waiting).addWidget(self._wait_label)
         self._stack.addWidget(self._waiting)
         QShortcut(QKeySequence("Ctrl+0"), self, self.space.reset)
-        if self.pages:
+        if self.has_source:
             QShortcut("Ctrl+Tab", self, lambda: self._mode_bar.button(
                 "text" if self.mode == "table" else "table").click())
             QShortcut("Ctrl+\\", self, lambda: self.space.toggle("source"))
+        if self._file_document:
+            self.setAcceptDrops(True)
+            self._drop_hint = QLabel(self)
+            self._drop_hint.setObjectName("DocumentDropHint")
+            self._drop_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._drop_hint.hide()
+            QShortcut("Ctrl+O", self, self._choose_file).setAutoRepeat(False)
+        if self.pages:
+            self._setup_pages()
+        elif self._file_document:
+            self._show_upload()
+        else:
+            self._show_text_page()
+
+        subscribe_theme(self._refresh_theme, initial=False)
+        # 顶栏都在拖窗层上，只有按钮截获点击；标题和空白交给 Chrome 拖动。
+        self.chrome = FramelessChrome(self)
+        title = QHBoxLayout(self.chrome)
+        title.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        title.setContentsMargins(T.SPACE_4, T.SPACE_2, 3 * T.WORKBENCH_PILL_HEIGHT + 2 * T.SPACE_2, T.SPACE_2)
+        title.setSpacing(0)
+        brand = QLabel("GridStruct-V2")
+        brand.setObjectName("WorkbenchTitle")
+        brand.setAttribute(Qt.WA_TransparentForMouseEvents)
+        title.addWidget(brand)
+        title.addSpacing(T.SPACE_4)
+        gear = self._tool_button("设置 · 右键置顶", "settings", self._settings)
+        gear.setObjectName("WorkbenchSettings")
+        gear.setContextMenuPolicy(Qt.CustomContextMenu)
+        gear.customContextMenuRequested.connect(self._title_menu)
+        title.addWidget(gear)
+        title.addSpacing(T.SPACE_2)
+        title.addWidget(self.space.switches)
+        layout.addStrut(title.sizeHint().width())
+
+    def _show_upload(self):
+        self._mode_bar.setEnabled(False)
+        self._source_name.setText("原图")
+        self._upload = UploadFrame()
+        self._upload.setMaximumSize(T.WORKBENCH_SOURCE_MIN, T.WORKBENCH_IMAGE_MIN)
+        body = QVBoxLayout(self._upload)
+        body.setSpacing(T.SPACE_3)
+        body.setAlignment(Qt.AlignCenter)
+        self._upload_icon = QLabel()
+        self._refresh_upload_icon()
+        body.addWidget(self._upload_icon, 0, Qt.AlignHCenter)
+        hint = QLabel("拖入图片或 PDF")
+        hint.setProperty("class", "muted")
+        body.addWidget(hint, 0, Qt.AlignHCenter)
+        self._select_file = AppButton("选择文件", kind="primary", shortcut="Ctrl+O")
+        self._select_file.clicked.connect(self._choose_file)
+        body.addWidget(self._select_file, 0, Qt.AlignHCenter)
+        layout = QHBoxLayout(self.space.waiting)
+        layout.addStretch()
+        layout.addWidget(self._upload, 1)
+        layout.addStretch()
+        self._select_file.setFocus()
+
+    def _refresh_upload_icon(self):
+        side = T.WORKBENCH_PILL_HEIGHT
+        icon = tinted_icon("upload", T.GEMINI[self._mode]["note"])
+        self._upload_icon.setPixmap(icon.pixmap(QSize(side, side), self.devicePixelRatioF()))
+
+    def _choose_file(self):
+        self.filesRequested.emit([])
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if not urls or not all(url.isLocalFile() for url in urls) or not event.possibleActions() & Qt.CopyAction:
+            event.ignore()
+            return
+        if not any(Path(url.toLocalFile()).suffix.lower() in FILE_SUFFIXES for url in urls):
+            hint = "仅支持图片或 PDF 文件"
+        else:
+            hint = "松开以在新窗口打开" if self.pages else "松开以打开文件"
+        self._drop_hint.setText(hint)
+        self._drop_hint.adjustSize()
+        self._drop_hint.move((self.width() - self._drop_hint.width()) // 2, self.space.y() + T.SPACE_3)
+        self._drop_hint.raise_()
+        self._drop_hint.show()
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
+        # 仅打开文件，即使来源默认请求移动，也不能向资源管理器报告已移动。
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+
+    def dragLeaveEvent(self, event):
+        self._drop_hint.hide()
+
+    def dropEvent(self, event):
+        self._drop_hint.hide()
+        self.dragMoveEvent(event)
+        self.filesRequested.emit([url.toLocalFile() for url in event.mimeData().urls()])
+
+    def load_document(self, pages):
+        """首次选文件才建立页面状态。已有文档的再打开由控制器交给独立窗口。"""
+        self._upload.hide()
+        self._upload.deleteLater()
+        self._mode_bar.setEnabled(True)
+        self.pages = pages
+        self._states = [_PageState() for _page in pages]
+        self._setup_pages()
+
+    def _setup_pages(self):
+        source = self.space.panes["source"].header
+        if self._file_document:
+            button = AppButton("打开文件")
+            button.setToolTip("打开新文档 (Ctrl+O)")
+            button.clicked.connect(self._choose_file)
+            source.insertWidget(1, button)
         if len(self.pages) > 1:
             self._page_tools = ToolRow(self.space)
             self._previous_page = self._tool_button("上一页 (Alt+← / Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
@@ -214,17 +312,7 @@ class TableDialog(BaseDialog):
             QShortcut("Alt+Right", self, self._next_page.click)
             QShortcut(QKeySequence("Ctrl+PgUp"), self, self._previous_page.click)
             QShortcut(QKeySequence("Ctrl+PgDown"), self, self._next_page.click)
-        if self.pages:
-            self.show_page(0)
-        else:
-            self._show_text_page()
-
-        subscribe_theme(self._refresh_theme, initial=False)
-        # 顶栏拖动区会盖住普通布局里的控件，开关直接放在同一层。
-        self.chrome = FramelessChrome(self, drag_left=title.sizeHint().width() - reserved)
-        controls = QHBoxLayout(self.chrome)
-        controls.setContentsMargins(0, T.SPACE_2, caption, 0)
-        controls.addWidget(self.space.switches, 0, Qt.AlignRight | Qt.AlignTop)
+        self.show_page(0)
 
     def hideEvent(self, event):
         self.space.dismiss()
@@ -252,6 +340,8 @@ class TableDialog(BaseDialog):
         self.update()
         for card in self.space.panes.values():
             card.update()
+        if self._file_document and not self.pages:
+            self._refresh_upload_icon()
         # 从文字入口打开时，表格面板要到首次切换才创建。
         if self._table_pane is None:
             return
@@ -360,7 +450,7 @@ class TableDialog(BaseDialog):
             super().keyPressEvent(event)
             return
         event.accept()
-        if self.space.dismiss():
+        if self.space.dismiss() or (self._file_document and not self.pages):
             return
         if self.mode == "text":
             if self.text_pane is not None:
@@ -432,7 +522,7 @@ class TableDialog(BaseDialog):
             self._show_text_page(image)
 
     def set_mode(self, mode):
-        if self.space.composing or mode == self.mode or mode not in ("text", "table") or (mode == "table" and not self.pages):
+        if self.space.composing or mode == self.mode or mode not in ("text", "table") or not self.pages:
             self._mode_bar.button(self.mode).setChecked(True)
             return
         self.space.remember_center()

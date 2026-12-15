@@ -1,11 +1,43 @@
 """工作台专用控件。文字数据、撤销和排版确认仍由 OCR 面板负责。"""
 
 from PySide6.QtCore import Qt, QSignalBlocker, Slot
-from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ocr import OCRReviewPane, LAYOUTS
 from styles import tokens as T
 from ui import AppButton, AppDropdown
+
+
+class UploadFrame(QWidget):
+    def paintEvent(self, event):
+        # QSS 分边画虚线，在转角处会拼成长实线。镜像同一段弧线，让四角节奏相同。
+        x = (self.width() - T.HAIRLINE) / 2
+        y = (self.height() - T.HAIRLINE) / 2
+        radius = T.GEMINI_METRICS["cardRadius"]
+        path = QPainterPath()
+        path.moveTo(0, -y)
+        path.lineTo(x - radius, -y)
+        path.arcTo(x - 2 * radius, -y, 2 * radius, 2 * radius, 90, -90)
+        path.lineTo(x, 0)
+        # 整数个周期，两端都停在间隙中央，缩窗时边线中点不会叠笔。
+        length = path.length()
+        period = length / round(length / T.SPACE_2) / T.HAIRLINE
+        stroke = QPainterPathStroker()
+        stroke.setWidth(T.HAIRLINE)
+        stroke.setCapStyle(Qt.RoundCap)
+        stroke.setDashPattern([period / 2, period / 2])
+        stroke.setDashOffset(period * .75)
+        outline = stroke.createStroke(path)
+        color = QColor(T.GEMINI[self.window()._mode]["scrollThumb"])
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.translate(self.width() / 2, self.height() / 2)
+            for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                painter.save()
+                painter.scale(sx, sy)
+                painter.fillPath(outline, color)
+                painter.restore()
 
 
 class TextPane(OCRReviewPane):

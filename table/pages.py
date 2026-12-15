@@ -16,6 +16,7 @@ from styles import tokens as T
 # 扫描件 OCR 的常用分辨率；再高检测会先缩小，只是更慢。
 PDF_DPI = 200
 IMAGE_PATTERNS = "*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp"
+FILE_SUFFIXES = {".pdf", *(pattern[1:] for pattern in IMAGE_PATTERNS.split())}
 OPEN_FILTER = f"文档 (*.pdf {IMAGE_PATTERNS});;PDF (*.pdf);;图片 ({IMAGE_PATTERNS})"
 _PDF_ERRORS = {
     QPdfDocument.Error.IncorrectPassword: "该 PDF 已加密，暂不支持打开",
@@ -77,20 +78,27 @@ def collect_pages(paths, owner):
     paths = sorted(paths, key=_natural_key)
     for path in paths:
         name = Path(path).name
-        if path.lower().endswith(".pdf"):
+        suffix = Path(path).suffix.lower()
+        if suffix not in FILE_SUFFIXES:
+            problems.append(f"{name}：仅支持图片或 PDF 文件。")
+            continue
+        if suffix == ".pdf":
             pdf = QPdfDocument(owner)
             error = pdf.load(path)
-            if error != QPdfDocument.Error.None_:
-                problems.append(f"{name}：{_PDF_ERRORS.get(error, '无法打开')}")
+            if error != QPdfDocument.Error.None_ or not pdf.pageCount():
+                pdf.close()
+                pdf.deleteLater()
+                problems.append(f"{name}：{_PDF_ERRORS.get(error, '没有可识别的页面')}")
                 continue
             pages += [FilePage(pdf, index, f"{name} 第 {index + 1} 页") for index in range(pdf.pageCount())]
             continue
         reader = QImageReader(path)
-        if not reader.canRead():
+        # canRead 只看文件头，截断图片的解码失败必须在切换窗口内容前发现。
+        count = max(1, reader.imageCount()) if reader.canRead() else 0
+        if not count or reader.read().isNull():
             logging.warning("无法读取图片 %s：%s", name, reader.errorString())
             problems.append(f"{name}：无法读取图片，请检查文件是否完整。")
             continue
         # 多页 TIFF 是扫描仪常见输出，每一帧当一页。
-        count = max(1, reader.imageCount())
         pages += [FilePage(path, index, name if count == 1 else f"{name} 第 {index + 1} 页") for index in range(count)]
     return pages, problems

@@ -9,7 +9,7 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from ui import show_message
+from ui import show_message, show_toast
 from .analysis import analyze
 from .dialog import TableDialog
 from .pages import OPEN_FILTER, ImagePage, collect_pages
@@ -94,6 +94,7 @@ class _Service(QObject):
 
 
 _service = None
+_documents = set()  # 空窗口和已完成识别的窗口也要持有到关闭，托盘和独立入口都不保留返回值。
 _active = {}  # 窗口 -> 正在分析的请求；关窗时作废
 
 
@@ -135,10 +136,15 @@ def _connect_analysis(dialog):
 def _open(pages, *, text_document=None):
     dialog = TableDialog(pages, text_document=text_document, initial_mode="table")
     _connect_analysis(dialog)
+    if dialog._file_document:
+        _documents.add(dialog)
+        dialog.destroyed.connect(lambda: _documents.remove(dialog))
+        dialog.filesRequested.connect(lambda paths: _open_files(dialog, paths))
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()
-    _submit_next(dialog)
+    if pages:
+        _submit_next(dialog)
     return dialog
 
 
@@ -163,35 +169,37 @@ def open_table(image, results=None, *, text_document=None):
     return _open([ImagePage(image.copy(), results)], text_document=text_document)
 
 
-_choosing = False
-
-
 def open_document(parent=None, paths=None):
-    """识别文档：选图片或 PDF，每页自动框出表格，逐张改网格，导出时一张表一个工作表。
-
-    paths 给了就直接打开（独立 EXE 收到拖放或“打开方式”传入的文件），否则弹出选文件对话框。
-    """
-    global _choosing
-    from settings import get_settings
-    settings = get_settings()
+    """托盘和独立入口默认打开空工作台，拖到 EXE 或命令行传入的文件直接识别。"""
     if not paths:
-        # 托盘和快捷键都能触发；选文件对话框还开着时不再叠一个。
-        if _choosing:
-            return None
-        directory = settings.value("document/open_dir", "") or QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
-        _choosing = True
-        try:
-            paths, _ = QFileDialog.getOpenFileNames(parent, "识别文档", directory, OPEN_FILTER)
-        finally:
-            _choosing = False
+        return _open([])
+    return _load_files(parent, paths)
+
+
+def _open_files(dialog, paths):
+    if not paths:
+        from settings import get_settings
+        directory = get_settings().value("document/open_dir", "") or QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        paths, _ = QFileDialog.getOpenFileNames(dialog, "识别文档", directory, OPEN_FILTER)
         if not paths:
-            return None
-    settings.setValue("document/open_dir", str(Path(paths[0]).parent))
+            show_toast("已取消选择文件")
+            return
+    _load_files(dialog, paths, current=dialog if not dialog.pages else None)
+
+
+def _load_files(parent, paths, *, current=None):
+    from settings import get_settings
     pages, problems = collect_pages(paths, QApplication.instance())
     if not pages:
         show_message(parent, "无法识别文档", "\n".join(problems) or "所选文件里没有可识别的页面。")
         return None
-    dialog = _open(pages)
+    get_settings().setValue("document/open_dir", str(Path(paths[0]).parent))
+    if current is None:
+        dialog = _open(pages)
+    else:
+        dialog = current
+        dialog.load_document(pages)
+        _submit_next(dialog)
     for pdf in {page.source for page in pages if isinstance(page.source, QPdfDocument)}:
         # PDF 句柄跟着窗口走，关窗即释放文件。
         pdf.setParent(dialog)

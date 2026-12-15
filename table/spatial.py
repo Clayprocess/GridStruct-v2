@@ -120,7 +120,7 @@ class WorkbenchSplit(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.SPACE_3, 0, T.SPACE_3, T.SPACE_3)
         layout.addWidget(self.splitter)
-        self.empty = QLabel("从右上角选择要展开的卡片")
+        self.empty = QLabel("从左上角选择要展开的卡片")
         self.empty.setProperty("class", "muted")
         self.empty.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.empty)
@@ -130,7 +130,7 @@ class WorkbenchSplit(QWidget):
         if sorted(saved.split(",")) == sorted(self.order):
             self.order = saved.split(",")
         self.switches = AppSegmented([(label, key) for key, label in _LABELS.items()], dialog, multiple=True)
-        self.switches.button("source").setEnabled(bool(dialog.pages))
+        self.switches.button("source").setEnabled(dialog.has_source)
         self.switches.activated.connect(self.toggle)
         for key in self.order:
             card = self.panes[key]
@@ -163,7 +163,7 @@ class WorkbenchSplit(QWidget):
 
     def _sync_cards(self):
         for key, card in self.panes.items():
-            present = key == "result" or (self.host.pages if key == "source" else self.panel is not None)
+            present = key == "result" or (self.host.has_source if key == "source" else self.panel is not None)
             card.setVisible(bool(present) and key not in self.folded)
             button = self.switches.button(key)
             button.setChecked(not card.isHidden())
@@ -560,6 +560,11 @@ class WorkbenchSplit(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
+        # 文件交给文档窗口，不能由正文或单元格编辑器把路径插入草稿。
+        if (kind == QEvent.DragEnter and self.host.acceptDrops() and obj is not self.host
+                and isinstance(obj, QWidget) and obj.window() is self.host and event.mimeData().hasUrls()):
+            event.ignore()
+            return True
         if kind == QEvent.Show and isinstance(obj, QMenu) and self.host.text_pane:
             view = self.host.text_pane._text
             if obj.parentWidget() is view.viewport():

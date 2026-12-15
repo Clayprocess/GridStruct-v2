@@ -47,11 +47,16 @@ def startup(module):
             stack.enter_context(patch.object(entry, "restore_pins"))
             stack.enter_context(patch.object(entry, "save_pins"))
             stack.enter_context(patch.object(entry.QSystemTrayIcon, "show"))
-            reached = stack.enter_context(patch.object(QApplication, "exec", return_value=0))
-        else:
-            reached = stack.enter_context(patch.object(QFileDialog, "getOpenFileNames", return_value=([], "")))
+        reached = stack.enter_context(patch.object(QApplication, "exec", return_value=0))
+        chooser = stack.enter_context(patch.object(QFileDialog, "getOpenFileNames", return_value=([], "")))
         assert entry.main() == 0
         reached.assert_called_once()
+        chooser.assert_not_called()
+        if module == "document_main":
+            from table import TableDialog
+            dialog, = [w for w in QApplication.topLevelWidgets() if isinstance(w, TableDialog) and w.isVisible()]
+            assert not dialog.pages and dialog._select_file.isVisible()
+            dialog.close()
         config.sync()
     assert not violations, violations
     assert not any(name.split(".")[0] == "translation" for name in sys.modules)
