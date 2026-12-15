@@ -680,6 +680,9 @@ QWidget#TableWorkbench QLabel#DocumentDropHint {{
     background: {g['popup']}; color: {g['text']}; border: {T.HAIRLINE}px solid {g['edge']};
     border-radius: {T.GEMINI_METRICS['cardRadius']}px; padding: {T.SPACE_2}px {T.SPACE_4}px;
 }}
+QWidget#TableWorkbench QLabel#WorkbenchTitle {{
+    min-height: {T.WORKBENCH_PILL_HEIGHT}px; max-height: {T.WORKBENCH_PILL_HEIGHT}px;
+}}
 QWidget#TableWorkbench QLabel#WorkbenchTitle, QWidget#TableWorkbench QLabel#SourceName {{
     font-size: {T.GEMINI_METRICS['bodySize']}px; font-weight: 500;
 }}

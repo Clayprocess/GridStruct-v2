@@ -12,8 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontDatabase
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 from shiboken6 import isValid
@@ -44,8 +44,10 @@ def capture(dialog, state):
     switches = dialog.space.switches
     gear = button(dialog, "设置 · 右键置顶")
     title = dialog.findChild(QLabel, "WorkbenchTitle")
-    assert title.geometry().right() < gear.x()
-    assert 0 < switches.x() - gear.geometry().right() <= T.SPACE_4
+    assert title.height() == gear.height() == switches.height() == T.WORKBENCH_PILL_HEIGHT
+    assert title.y() == gear.y() == switches.y() == dialog.chrome._min.y()
+    assert gear.x() - title.geometry().right() - 1 == T.SPACE_4
+    assert switches.x() - gear.geometry().right() - 1 == T.SPACE_2
     assert switches.geometry().right() < dialog.chrome._min.x()
     for b in [gear, *(switches.button(key) for key in dialog.space.panes),
               dialog.chrome._min, dialog.chrome._max, dialog.chrome._close]:
@@ -59,6 +61,18 @@ def capture(dialog, state):
     image = dialog.grab()
     assert image.size() == dialog.size() * dialog.devicePixelRatioF()
     assert image.save(str(output / f"{dialog._mode}-{state}.png"))
+    if state == "empty":
+        colors = T.GEMINI[dialog._mode]
+        point = QPoint(T.WORKBENCH_TRACK_INSET + 2, gear.height() // 2)
+        assert gear.grab().toImage().pixelColor(point * gear.devicePixelRatioF()) == QColor(colors["segmentTrack"])
+        pos = gear.rect().center()
+        app.sendEvent(gear, QEnterEvent(pos, gear.mapTo(dialog, pos), gear.mapToGlobal(pos)))
+        QTest.qWait(T.MOTION_BASE + 30)
+        hover = gear.grab().toImage()
+        assert hover.pixelColor(point * gear.devicePixelRatioF()) == QColor(colors["segmentHover"])
+        assert hover.pixelColor(QPoint(1, pos.y()) * gear.devicePixelRatioF()) == QColor(colors["segmentTrack"])
+        assert dialog.grab().save(str(output / f"{dialog._mode}-hover.png"))
+        app.sendEvent(gear, QEvent(QEvent.Leave))
 
 
 def drop(widget, paths, hint):
