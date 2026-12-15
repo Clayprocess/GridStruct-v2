@@ -110,9 +110,9 @@ def check_reference_hint(app, dialog):
     flush(app)
     space.show_card("reference")
     flush(app)
-    # 译文卡左侧只折叠，右侧关闭按钮才对应两种关闭快捷键。
-    assert space.toggles["reference"].toolTip() == "收起译文"
-    hints = [(panel.collapse, "关闭译文 (Ctrl+Shift+T / Esc)")]
+    # 顶栏折叠保留任务，卡片右侧关闭才对应两种关闭快捷键。
+    hints = [(space.switches.button("reference"), "收起译文"),
+             (panel.collapse, "关闭译文 (Ctrl+Shift+T / Esc)")]
     if dialog.mode == "table":
         hints.append((panel.copy, "复制译文表格，可直接粘贴到 Excel / WPS"))
     for button, expected in hints:
@@ -132,7 +132,7 @@ def check_reference_hint(app, dialog):
 def check_workbench(app):
     dialog = ready_dialog(app, pages=2)
     assert "Alt+←" in dialog._previous_page.toolTip() and "Alt+→" in dialog._next_page.toolTip()
-    assert "Ctrl+Tab" in dialog._mode_bar._buttons["text"].toolTip()
+    assert "Ctrl+Tab" in dialog._mode_bar.button("text").toolTip()
     assert "(M)" in dialog._merge.toolTip() and "(U)" in dialog._split.toolTip()
     assert "Ctrl+Shift+Z" in dialog._redo_button.toolTip()
     canvas = dialog._canvas
@@ -170,14 +170,24 @@ def check_workbench(app):
             assert abs(dialog.space.scale - scale) < .001
         for _ in range(2):
             hidden = dialog.space.hidden
-            assert "Ctrl+\\" in dialog._sidebar.toolTip()
+            assert "Ctrl+\\" in dialog.space.switches.button("source").toolTip()
             QTest.keyClick(editor, Qt.Key_Backslash, CTRL)
             assert dialog.space.hidden != hidden
         with patch("table.reference.WorkbenchReference._start"):
             QTest.keyClick(editor, Qt.Key_T, CTRL | SHIFT)
             flush(app)
             check_reference_hint(app, dialog)
+            switch = dialog.space.switches.button("reference")
+            point = switch.mapTo(dialog, switch.rect().center())
+            panel = dialog.space.panel
+            for expanded in (False, True):
+                assert dialog.childAt(point) is switch
+                QTest.mouseClick(dialog.windowHandle(), Qt.LeftButton, pos=point)
+                flush(app)
+                assert dialog.space.panel is panel and panel.isVisible() == switch.isChecked() == expanded
             output = dialog.space.panel.output
+            output.setFocus()
+            assert output.hasFocus()
             if mode == "table":
                 output.setCurrentCell(0, 0)
                 output.item(0, 0).setText("译文")
@@ -210,12 +220,13 @@ def check_workbench(app):
         editor.setFocus()
         QTest.keyClick(editor, Qt.Key_Tab, CTRL)
         flush(app)
-        assert dialog.mode != mode
+        assert dialog.mode != mode and dialog._mode_bar.button(dialog.mode).isChecked()
+        assert not dialog._mode_bar.button(mode).isChecked()
     table = dialog._table
     table.setCurrentCell(0, 0)
     table.item(0, 0).setSelected(True)
     dialog._preview_amounts()
-    assert dialog._amount_preview
+    assert dialog._amount_preview and not dialog.space.switches.isEnabled()
     for key, mod in ((Qt.Key_Tab, CTRL), (Qt.Key_T, CTRL | SHIFT), (Qt.Key_Right, ALT)):
         QTest.keyClick(table, key, mod)
     assert dialog.mode == "table" and dialog.space.panel is None and dialog._index == 0
@@ -223,6 +234,7 @@ def check_workbench(app):
     table.editItem(table.currentItem())
     flush(app)
     edit = table.focusWidget()
+    assert not dialog.space.switches.button("reference").isEnabled()
     QTest.keyClicks(edit, "mu")
     assert edit.toPlainText() == "mu"
     QTest.keyClick(edit, Qt.Key_T, CTRL | SHIFT)
@@ -236,7 +248,7 @@ def check_workbench(app):
     dialog.activateWindow()
     flush(app)
     QTest.keyClick(dialog.text_pane._text, Qt.Key_Tab, CTRL)
-    assert dialog.mode == "text" and not dialog._mode_bar._buttons["table"].isEnabled()
+    assert dialog.mode == "text" and not dialog._mode_bar.button("table").isEnabled()
     close(app, dialog)
 
 

@@ -33,6 +33,7 @@ from tools import check_ocr_capture_card as capture
 from tools.check_recognition_workbench import analyzed, ready_dialog, flush, close, sample
 from tools.check_translation_package import OfflineInstall
 from tools.check_translation_service import WARNINGS, COPYABLE, SKIPPED, TRANSLATABLE
+from tools.check_workbench_links import check_table_scroll
 from ui import MessageDialog, TranslationPreview
 
 OUTPUT = ROOT / ".scratch" / "translation"
@@ -1270,6 +1271,7 @@ def main():
             run_case(check_burst)
             run_case(check_stream_selection)
             run_case(check_small_windows)
+            run_case(check_table_scroll, app)
             run_case(check_capture_heights)
             run_case(check_capture)
         finally:

@@ -62,7 +62,7 @@ class ResultTable(QTableWidget):
         self._widths = []
         self._heights = []
         self._manual = False
-        self._fit_width = 0
+        self._fit_key = None
         self._resizing = False
         for header in (self.horizontalHeader(), self.verticalHeader()):
             header.setMinimumSectionSize(1)
@@ -211,6 +211,7 @@ class ResultTable(QTableWidget):
                 self._widths = [self.columnWidth(i) for i in range(self.columnCount())]
             else:
                 sizes[section] = size
+                self._fit_key = None
             self.geometryChanged.emit()
 
     def measure(self, grid, reshaped):
@@ -229,16 +230,26 @@ class ResultTable(QTableWidget):
         self._heights = [max(32, self.rowHeight(i)) for i in range(self.rowCount())]
         _resize_sections(self.verticalHeader(), self._heights)
         self._resizing = False
-        self._fit_width = 0
+        self._fit_key = None
         self.geometryChanged.emit()
 
-    def fit_columns(self, available, amounts):
+    def align_row(self, output, row):
+        # 译文换行只临时撑高结果行，关闭对照后仍用用户调过的行高。
+        height = max(self._heights[row], output.sizeHintForRow(row))
+        self._resizing = True
+        self.setRowHeight(row, height)
+        self._resizing = False
+        output.setRowHeight(row, height)
+
+    def fit_columns(self, available, amounts, output):
         vertical, horizontal = self.verticalHeader(), self.horizontalHeader()
         label = vertical.sizeHint().width()
         available = max(0, available - label - 2 - self.verticalScrollBar().sizeHint().width() * self.verticalScrollBar().isVisible())
-        if self._fit_width == available and not amounts:
+        # 关闭后立即重开的译表可能与上一张同宽，但行高还没同步。
+        key = available, (id(output), output.viewport().width()) if output is not None else None
+        if self._fit_key == key and not amounts:
             return
-        self._fit_width = available
+        self._fit_key = key
         self._resizing = True
         # 表头和正文使用同一个逻辑宽度。只把最终边界取整，不把像素误差分摊回每一列。
         extra = 0 if self._manual or not self._widths else max(0, available - sum(self._widths)) / len(self._widths)
@@ -251,7 +262,11 @@ class ResultTable(QTableWidget):
                 columns[column] = max(columns[column], size.width() + 2)
                 heights[row] = max(heights[row], size.height() + 2)
         _resize_sections(horizontal, columns)
-        _resize_sections(vertical, heights)
+        if output is None:
+            _resize_sections(vertical, heights)
         self._resizing = False
+        if output is not None:
+            for row in range(self.rowCount()):
+                self.align_row(output, row)
         self.updateGeometries()
         self.viewport().update()

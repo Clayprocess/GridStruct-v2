@@ -23,7 +23,7 @@ from table.pages import ImagePage
 from tools.check_recognition_workbench import close, flush, wait
 from tools.check_spatial_cards import sample_invoice, top_click
 from tools.check_workbench_links import translate
-from ui import AppButton, AppDropdown, FramelessChrome
+from ui import AppButton, AppDropdown, AppSegmented, FramelessChrome
 
 OUTPUT = ROOT / ".scratch" / "workbench_split"
 
@@ -75,6 +75,17 @@ def capture(dialog, state):
     assert image.save(str(OUTPUT / f"{dialog._mode}-{state}.png"))
 
 
+def check_alignment(dialog):
+    table, output = dialog._table, dialog.space.panel.output
+    for widget in ("horizontalHeader", "viewport"):
+        tops = [getattr(view, widget)().mapTo(dialog, QPoint()).y() for view in (table, output)]
+        assert tops[0] == tops[1], (widget, tops)
+    assert table.rowCount() == output.rowCount()
+    for row in range(table.rowCount()):
+        assert table.rowHeight(row) == output.rowHeight(row), row
+        assert table.rowViewportPosition(row) == output.rowViewportPosition(row), row
+
+
 def check_wheel(dialog):
     space = dialog.space
     panel = space.panel
@@ -97,17 +108,43 @@ def check_wheel(dialog):
         assert size == (dialog._table.rowHeight(0), dialog._table.columnWidth(0))
 
 
+def check_open_scrolled():
+    dialog = invoice()
+    dialog.resize(1120, 410)
+    flush(app)
+    table = dialog._table
+    table.scrollToBottom()
+    offset = table.verticalScrollBar().value()
+    assert offset > 0
+    top_click(dialog.space.switches.button("reference"))
+    wait(app, lambda: dialog.space.panel.task is None, "矮窗译表未完成")
+    flush(app)
+    output = dialog.space.panel.output
+    assert output.verticalScrollBar().value() == table.verticalScrollBar().value() >= offset
+    check_alignment(dialog)
+    output.scrollToBottom()
+    flush(app)
+    assert table.verticalScrollBar().value() == table.verticalScrollBar().maximum() > 0
+    check_alignment(dialog)
+    capture(dialog, "bottom")
+    close(app, dialog)
+
+
 def check(mode, settings):
     settings.clear()
     apply_theme(app, mode)
+    check_open_scrolled()
     dialog = invoice()
     space = dialog.space
     capture(dialog, "two")
-    top_click(dialog._translate)
+    assert not space.switches.button("reference").isChecked()
+    top_click(space.switches.button("reference"))
     panel = space.panel
     wait(app, lambda: panel.task is None, "译表没有完成")
     assert panel.output.item(8, 0).text() == "合计"
     capture(dialog, "three")
+    check_alignment(dialog)
+    assert isinstance(dialog._mode_bar, AppSegmented) and isinstance(space.switches, AppSegmented)
     check_wheel(dialog)
 
     handle = space.splitter.handle(1)
@@ -121,27 +158,48 @@ def check(mode, settings):
     flush(app)
     assert space.cards["source"].width() == old["source"].width() + 78
     assert space.cards["result"].width() == old["result"].width() - 78
+    check_alignment(dialog)
     geometry(dialog)
 
-    anchors = {}
+    switches = space.switches
+    assert switches.parentWidget() is dialog.chrome
+    assert switches.geometry().right() < dialog.chrome._min.x()
+    anchors = {key: switches.button(key).mapTo(dialog, QPoint()) for key in space.panes}
+
+    def check_switches():
+        for key, point in anchors.items():
+            button = switches.button(key)
+            assert button.isVisible() and button.mapTo(dialog, QPoint()) == point
+            assert button.isChecked() == (key in space.cards)
+
+    check_switches()
     for key in ("source", "result", "reference"):
-        top_click(space.toggles[key])
+        top_click(space.switches.button(key))
         flush(app)
         assert key not in space.cards and len(space.cards) == 2
-        anchors[key] = space.restore[key].mapTo(dialog, QPoint())
+        check_switches()
         capture(dialog, "fold-" + key)
-        top_click(space.restore[key])
+        top_click(space.switches.button(key))
         flush(app)
         assert space.panel is panel and panel.output.item(8, 0).text() == "合计"
     for key in ("reference", "result", "source"):
-        top_click(space.toggles[key])
+        top_click(space.switches.button(key))
         flush(app)
-        assert anchors[key] == space.restore[key].mapTo(dialog, QPoint())
-    assert not space.cards
+        check_switches()
+    assert not space.cards and space.empty.isVisible()
+    capture(dialog, "empty")
+    original = dialog.size()
+    dialog.resize(dialog.minimumWidth(), 450)
+    capture(dialog, "narrow")
+    assert switches.geometry().right() < dialog.chrome._min.x()
+    dialog.resize(original)
+    flush(app)
     for key in anchors:
-        top_click(space.restore[key])
+        top_click(space.switches.button(key))
         flush(app)
-    assert len(space.cards) == 3
+    assert len(space.cards) == 3 and not space.empty.isVisible()
+    check_switches()
+    check_alignment(dialog)
 
     top_click(space.panes["source"].menu_button)
     flush(app)
@@ -153,13 +211,42 @@ def check(mode, settings):
     assert space.cards["source"].left() > space.cards["result"].right()
     assert dialog._review.document.cell(1, 0).text == "Hardcover book"
     geometry(dialog)
+    check_switches()
+    top_click(switches.button("source"))
+    flush(app)
+    assert "source" not in space.cards and len(space.cards) == 2
+    top_click(switches.button("source"))
+    flush(app)
+    check_switches()
     space.swap("source", "result")
     space.reset()
     dialog.resize(dialog.minimumSize())
     capture(dialog, "minimum")
-    top_click(dialog._mode_bar._buttons["text"])
+    check_alignment(dialog)
+    table, output = dialog._table, panel.output
+    table.setRowHeight(2, 60)
+    output.item(1, 0).setText("精装书\n办公用品\n采购明细")
+    flush(app)
+    assert table.rowHeight(1) >= output.sizeHintForRow(1) > 32
+    assert output.rowHeight(2) == 60
+    check_alignment(dialog)
+    before = table.rowHeight(1)
+    # 同一轮事件立即重开，空白译表与前一份译表同宽，行高也要按新内容计算。
+    with patch("translation.is_installed", return_value=False):
+        panel.close()
+        switches.button("reference").click()
+        flush(app)
+        assert space.panel.output.item(1, 0).text() == ""
+        check_alignment(dialog)
+        assert table.rowHeight(1) < before and table.rowHeight(2) == 60
+    top_click(dialog._mode_bar.button("text"))
     flush(app)
     assert space.panel is None
+    dialog.set_mode("table")
+    flush(app)
+    assert table.rowHeight(1) < before and table.rowHeight(2) == 60
+    dialog.set_mode("text")
+    flush(app)
     pane = dialog.text_pane
     pane._layouts.set_current_value("single")
     flush(app)
@@ -174,11 +261,15 @@ def check(mode, settings):
     space.panel._state("未完成 · 离线翻译服务已断开，已有内容仍可复制。", error=True)
     assert space.panel.error.palette().windowText().color() == QColor(T.GEMINI[mode]["error"])
     capture(dialog, "text-error")
-    top_click(space.toggles["reference"])
+    top_click(space.switches.button("reference"))
     flush(app)
     dialog.show_page(1)
     flush(app)
-    assert space.panel is None and not space.restore["reference"].isVisible()
+    assert space.panel is None and switches.button("reference").isVisible()
+    assert not switches.button("reference").isChecked()
+    top_click(switches.button("reference"))
+    wait(app, lambda: space.panel.task is None, "翻页后无法从顶栏打开译文")
+    assert space.panel.isVisible() and switches.button("reference").isChecked()
     close(app, dialog)
 
 

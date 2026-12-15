@@ -12,7 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFrame, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QStyle, QStyleOptionSlider, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange,
+)
 
 from styles import apply_theme, tokens as T
 from table import TableDialog
@@ -21,7 +23,7 @@ from tools.check_table_clipboard import merged_dialog
 from translation import TranslationError
 from translation.service import prompt_for
 from tools.check_recognition_workbench import close, flush, ready_dialog, sample, wait
-from tools.check_spatial_cards import sample_invoice
+from tools.check_spatial_cards import sample_invoice, top_click
 
 OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "workbench21"
 
@@ -85,6 +87,72 @@ def check_dark_table():
     close(app, table)
 
 
+def same_row(dialog, row):
+    table, output = dialog._table, dialog.space.panel.output
+    centers = []
+    for view in (table, output):
+        center = view.visualItemRect(view.item(row, 0)).center()
+        assert view.viewport().rect().contains(center), (row, view.objectName(), center)
+        centers.append(view.viewport().mapTo(dialog, center).y())
+    assert centers[0] == centers[1], (row + 1, centers)
+
+
+def check_table_scroll(app):
+    dialog = merged_dialog(app, [(str(i), f"{i * 1111}.00") for i in range(1, 51)], ())
+    dialog.resize(1250, 650)
+    flush(app)
+    switches = dialog.space.switches
+    top_click(switches.button("reference"))
+    wait(app, lambda: dialog.space.panel.task is None, "长表未完成")
+    flush(app)
+    table, output = dialog._table, dialog.space.panel.output
+    top_click(table.viewport(), table.visualItemRect(table.item(0, 0)).center())
+    for row in range(1, 15):
+        QTest.keyClick(dialog.windowHandle(), Qt.Key_Down)
+        # 每次都等选格联动完成，连续按键会合并多次定位。
+        QTest.qWait(110)
+        assert table.currentRow() == row and output.itemDelegate().linked == [QRect(0, row, 1, 1)]
+        same_row(dialog, row)
+    assert table.verticalScrollBar().value() > 0
+
+    bar = output.verticalScrollBar()
+    option = QStyleOptionSlider()
+    bar.initStyleOption(option)
+    handle = bar.style().subControlRect(QStyle.CC_ScrollBar, option, QStyle.SC_ScrollBarSlider, bar)
+    start = bar.mapTo(dialog, handle.center())
+    assert dialog.childAt(start) is bar
+    end = start + QPoint(0, 90)
+    old = bar.value()
+    QTest.mousePress(dialog.windowHandle(), Qt.LeftButton, pos=start)
+    QTest.mouseMove(dialog.windowHandle(), end)
+    QTest.mouseRelease(dialog.windowHandle(), Qt.LeftButton, pos=end)
+    dragged = bar.value()
+    QTest.qWait(150)
+    assert old < dragged == bar.value() == table.verticalScrollBar().value()
+    same_row(dialog, output.rowAt(output.viewport().height() // 2))
+
+    for hidden, visible in (("result", output), ("reference", table)):
+        top_click(switches.button(hidden))
+        flush(app)
+        visible.verticalScrollBar().setValue(517 if hidden == "result" else 730)
+        flush(app)
+        offset = visible.verticalScrollBar().value()
+        top_click(switches.button(hidden))
+        flush(app)
+        assert table.verticalScrollBar().value() == bar.value() == offset
+        same_row(dialog, visible.rowAt(60))
+    table.setFocus()
+    QTest.keyClick(dialog.windowHandle(), Qt.Key_End, Qt.ControlModifier)
+    QTest.qWait(110)
+    same_row(dialog, 49)
+    assert table.verticalScrollBar().value() == bar.maximum() == bar.value()
+    dialog.resize(1250, 740)
+    flush(app)
+    same_row(dialog, 49)
+    assert table.verticalScrollBar().value() == bar.maximum() == bar.value()
+    close(app, dialog)
+
+
 def check_table():
     image, result = sample_invoice()
     dialog = TableDialog(image)
@@ -138,18 +206,17 @@ def check_table():
             selected_pixels(view, view.visualRect(view.currentIndex()))
     dialog.resize(840, 410)
     flush(app)
-    for view, peer, key in ((output, table, "reference"), (table, output, "result")):
-        view.scrollToTop()
-        peer.scrollToBottom()
-        flush(app)
-        index = peer.model().index(0, 0)
-        assert not peer.viewport().rect().contains(peer.visualRect(index).center())
-        point = view.visualRect(view.model().index(0, 0)).center()
-        assert dialog.childAt(view.viewport().mapTo(dialog, point)) is view.viewport()
-        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=point)
-        flush(app)
-        QTest.qWait(180)
-        assert peer.viewport().rect().contains(peer.visualRect(index).center())
+    for view, peer in ((output, table), (table, output)):
+        for row, scroll in ((8, view.scrollToBottom), (0, view.scrollToTop)):
+            scroll()
+            flush(app)
+            assert peer.verticalScrollBar().maximum() == view.verticalScrollBar().maximum() > 0
+            assert not peer.viewport().rect().contains(peer.visualItemRect(peer.item(8 - row, 0)).center())
+            same_row(dialog, row)
+            top_click(view.viewport(), view.visualItemRect(view.item(row, 0)).center())
+            QTest.qWait(180)
+            assert peer.itemDelegate().linked == [QRect(0, row, 1, 1)]
+            same_row(dialog, row)
     table.editItem(table.currentItem())
     flush(app)
     assert not space.panel and not table.itemDelegate().linked
@@ -522,6 +589,7 @@ def run_checks():
                 apply_theme(app, mode)
                 check_text_overlap()
                 check_overlap()
+                check_table_scroll(app)
                 check_table()
                 check_text(mode)
             check_dark_table()

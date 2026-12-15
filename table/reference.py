@@ -4,7 +4,7 @@ import re
 
 from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QFrame, QStyle, QStyledItemDelegate, QTextEdit
+from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QSpacerItem, QStyle, QStyledItemDelegate, QTextEdit
 
 from styles import tokens as T
 from ui import TranslationPreview, TranslationTask, subscribe_theme, translation_installed
@@ -185,7 +185,7 @@ class TableReference(WorkbenchReference):
 def link_color():
     mode = QApplication.instance().property("theme_mode") or "light"
     if mode == "light":
-        return QColor(T.LIGHT["table_selection"])
+        return QColor(T.GEMINI[mode]["selected"])
     # 联动用半透明提示灰，直接叠深色选区底会融入卡片。
     color = QColor(T.GEMINI[mode]["note"])
     color.setAlphaF(.32)
@@ -249,6 +249,11 @@ class ComparisonLink(QObject):
             self.output.style().unpolish(self.output)
             self.output.style().polish(self.output)
             self.output.setItemDelegate(ReferenceDelegate(self.output))
+            self.output.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+            self.output.verticalHeader().setMinimumSectionSize(1)
+            self.output.cellChanged.connect(self._translated)
+            self.scroll_y = source.verticalScrollBar().value()
+            self.gaps = {}
         else:
             self.edges = {}
             panel.changed.connect(self._updated)
@@ -256,6 +261,12 @@ class ComparisonLink(QObject):
         for view in (source, self.output):
             view.viewport().installEventFilter(self)
             if panel.cells:
+                layout = view.parentWidget().layout()
+                gap = QSpacerItem(0, 0)
+                layout.insertSpacerItem(layout.indexOf(view) + 1, gap)
+                self.gaps[view] = gap
+                view.verticalScrollBar().rangeChanged.connect(space.schedule)
+                view.verticalScrollBar().valueChanged.connect(self._scrolled)
                 view.currentCellChanged.connect(self._changed)
                 view.itemSelectionChanged.connect(self._changed)
             else:
@@ -271,9 +282,43 @@ class ComparisonLink(QObject):
         if selected:
             self._request(source)
 
+    def _translated(self, row, column):
+        if self.space.panel is self.panel:
+            self.source.align_row(self.output, row)
+
+    def _scrolled(self, value):
+        bar = self.sender()
+        if not bar.isVisible() or value == self.scroll_y:
+            return
+        peer = self.output if bar is self.source.verticalScrollBar() else self.source
+        # Qt 分轮更新表头和滚动范围，不能让临时缩短的滚动条把另一栏拉回去。
+        if peer.isVisible() and peer.verticalScrollBar().maximum() != bar.maximum():
+            return
+        self.scroll_y = value
+        if peer.isVisible():
+            peer.verticalScrollBar().setValue(value)
+
+    def align_tables(self):
+        # 两栏的页签、提示行和横向滚动条各占不同高度。给正文较高的一侧留白，表底才有相同的滚动余量。
+        heights = {view: view.viewport().height() + gap.sizeHint().height()
+                   for view, gap in self.gaps.items() if view.isVisible()}
+        for view, height in heights.items():
+            gap = self.gaps[view]
+            extra = height - min(heights.values())
+            if gap.sizeHint().height() != extra:
+                gap.changeSize(0, extra)
+                layout = view.parentWidget().layout()
+                layout.invalidate()
+                layout.activate()
+            view.verticalScrollBar().setValue(self.scroll_y)
+
     def _clear(self):
         self.refresh.stop()
         if self.panel.cells:
+            for view, gap in self.gaps.items():
+                view.verticalScrollBar().rangeChanged.disconnect(self.space.schedule)
+                view.verticalScrollBar().valueChanged.disconnect(self._scrolled)
+                view.parentWidget().layout().removeItem(gap)
             self.source.itemDelegate().linked = ()
             self.source.viewport().update()
         else:
@@ -283,8 +328,11 @@ class ComparisonLink(QObject):
                 edge.deleteLater()
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Resize and not self.panel.cells:
-            self._updated()
+        if event.type() == QEvent.Resize:
+            if self.panel.cells:
+                self.space.schedule()
+            else:
+                self._updated()
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
             self._request(self.source if obj is self.source.viewport() else self.output)
         return False
@@ -321,6 +369,8 @@ class ComparisonLink(QObject):
                 (target.verticalScrollBar(), rect.top(), rect.bottom(), target.viewport().height()),
                 (target.horizontalScrollBar(), rect.left(), rect.right(), target.viewport().width()),
             ):
+                if self.panel.cells and bar.orientation() == Qt.Vertical:
+                    continue
                 if pos < 0 or edge >= size:
                     bar.setValue(bar.value() + pos - max(0, (size - (edge - pos)) // 2))
 
