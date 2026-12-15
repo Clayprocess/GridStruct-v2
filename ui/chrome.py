@@ -5,15 +5,32 @@ from PySide6.QtGui import QColor, QPainter, QRegion
 from PySide6.QtWidgets import QWidget
 
 from styles import tokens as T
-from .primitives import AppButton, HEIGHT, M, _colors
+from .primitives import AppButton, HEIGHT, M, SHADOW_SPACE, _colors, _draw_panel
+
+
+class _DialogSurface(QWidget):
+    def paintEvent(self, event):
+        if self.window().isMaximized():
+            with QPainter(self) as painter:
+                painter.fillRect(self.rect(), QColor(_colors()["canvas"]))
+        else:
+            _draw_panel(self, "canvas", "edge")
 
 
 class FramelessChrome(QWidget):
     """仅覆盖外沿、右上角和从 drag_left 开始的空白拖拽区。"""
 
-    def __init__(self, window, *, drag_left=0):
+    def __init__(self, window, *, drag_left=0, rounded=False):
         window.setWindowFlag(Qt.FramelessWindowHint)
         super().__init__(window)
+        self._rounded = rounded
+        if rounded:
+            # 两代 Windows 共用透明顶层和自绘底板，避免系统方形阴影透出圆角。
+            window.setWindowFlag(Qt.NoDropShadowWindowHint)
+            window.setAttribute(Qt.WA_TranslucentBackground)
+            self._surface = _DialogSurface(window)
+            self._surface.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._surface.lower()
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setMouseTracking(True)
         self._drag_left = drag_left
@@ -43,22 +60,29 @@ class FramelessChrome(QWidget):
 
     def _sync(self):
         window = self.window()
+        inset = SHADOW_SPACE if self._rounded and not window.isMaximized() else 0
+        if self._rounded:
+            window.setContentsMargins(inset, inset, inset, inset)
+            self._surface.setGeometry(window.rect())
+            self._surface.update()
         self.setGeometry(window.rect())
         self.raise_()
         if window.isMaximized():
             self._max.set_symbol("还原", "copy")
         else:
             self._max.set_symbol("最大化", "square")
-        self._grip = T.HAIRLINE if window.isMaximized() else M["tiny"]
+        self._grip = T.HAIRLINE if window.isMaximized() else M["tiny"] + inset
         inside = self.rect().adjusted(self._grip, self._grip, -self._grip, -self._grip)
         mask = QRegion(self.rect()) - QRegion(inside)
-        top = M["small"]
+        top = M["small"] + inset
         for i, button in enumerate((self._close, self._max, self._min), 1):
             button.move(self.width() - top - i * HEIGHT, top)
         start = min(self._drag_left, self._min.x())
-        self.setMask(mask | QRegion(QRect(start, 0, self.width() - start, HEIGHT + 2 * top)))
+        self.setMask(mask | QRegion(QRect(start, 0, self.width() - start, HEIGHT + top + M["small"])))
 
     def paintEvent(self, event):
+        if self._rounded:
+            return
         with QPainter(self) as p:
             p.setPen(QColor(_colors()["edge"]))
             p.drawRect(self.rect().adjusted(0, 0, -T.HAIRLINE, -T.HAIRLINE))

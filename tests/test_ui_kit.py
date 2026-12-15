@@ -2,10 +2,10 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QFont, QHelpEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QListView, QScrollBar, QStackedWidget, QWidget
+from PySide6.QtWidgets import QDialog, QListView, QPlainTextEdit, QPushButton, QScrollBar, QStackedWidget, QWidget
 
 from styles import apply_theme, tokens as T
-from ui import AppButton, AppDropdown, FramelessChrome
+from ui import AppButton, AppDropdown, AppSegmented, AppToast, FramelessChrome, MessageDialog, show_toast
 
 
 @pytest.fixture(params=["light", "dark"])
@@ -307,3 +307,169 @@ def test_caption_hover(window, qapp):
         image = button.grab().toImage()
         role = "closeHover" if button.text() == "关闭" else "hover"
         assert image.pixelColor(round(5 * image.devicePixelRatio()), image.height() // 2) == QColor(colors[role])
+
+
+def test_segmented_single(window, qapp):
+    host, _ = window
+    shortcut = ["Ctrl+Tab"]
+    bar = AppSegmented([("文字", "text"), ("表格", "table")], host,
+                       shortcuts={"text": lambda: shortcut[0]}, icons={"table": "table"})
+    bar.move(64, 64)
+    bar.show()
+    qapp.processEvents()
+    text, table = bar.button("text"), bar.button("table")
+    assert text.isChecked() and not table.isChecked()
+    assert text.toolTip() == "文字 (Ctrl+Tab)"
+    shortcut[0] = "F8"
+    pos = text.rect().center()
+    qapp.sendEvent(text, QHelpEvent(QEvent.ToolTip, pos, text.mapToGlobal(pos)))
+    assert text.toolTip() == "文字 (F8)"
+    events = []
+    bar.activated.connect(lambda *args: events.append(args))
+    QTest.keyClick(text, Qt.Key_Right)
+    assert table.hasFocus() and table.isChecked() and not text.isChecked()
+    assert events == [("table", True)]
+    QTest.mouseClick(table, Qt.LeftButton)
+    assert table.isChecked()
+    text.setChecked(True)
+    table.setDisabled(True)
+    QTest.keyClick(text, Qt.Key_Right)
+    QTest.mouseClick(table, Qt.LeftButton)
+    assert text.isChecked() and not table.isChecked()
+    assert events == [("table", True), ("table", True)]
+
+
+def test_segmented_surface(window, qapp, monkeypatch):
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    host, colors = window
+    bar = AppSegmented([("文字", "text"), ("表格", "table")], host)
+    bar.move(64, 64)
+    bar.show()
+    qapp.processEvents()
+    text, table = bar.button("text"), bar.button("table")
+
+    def pixel(x, y=16):
+        shot = bar.grab().toImage()
+        return shot.pixelColor(QPoint(x, y) * shot.devicePixelRatio())
+
+    assert text.geometry().right() + 1 == table.x()
+    assert bar.height() == 32
+    track = QColor(colors["segmentTrack"])
+    assert pixel(9) == QColor(colors["segmentActive"])
+    assert pixel(text.width() // 2, 1) != QColor(colors["segmentActive"])
+    assert pixel(text.width() - 3, 3) == track
+    assert all(pixel(table.x(), y) == track for y in (4, 12, 16, 24))
+    assert pixel(table.x() + 8) == track
+    pos = table.rect().center()
+    qapp.sendEvent(table, QEnterEvent(pos, table.mapTo(host, pos), table.mapToGlobal(pos)))
+    assert pixel(table.x() + 8) == QColor(colors["segmentHover"])
+    assert pixel(table.x() + 5, 5) == track
+    assert pixel(9) == QColor(colors["segmentActive"])
+    qapp.sendEvent(table, QEvent(QEvent.Leave))
+    assert pixel(table.x() + 8) == track
+    table.setChecked(True)
+    assert pixel(9) == track
+    assert pixel(table.x() + 8) == QColor(colors["segmentActive"])
+    assert pixel(table.x() + 1) != QColor(colors["segmentActive"])
+
+
+def test_segmented_multiple(window, qapp):
+    host, _ = window
+    bar = AppSegmented([("原图", 0), ("结果", 1), ("译文", 2)], host, multiple=True)
+    bar.show()
+    qapp.processEvents()
+    buttons = [bar.button(i) for i in range(3)]
+    assert not any(b.isChecked() for b in buttons)
+    events = []
+    bar.activated.connect(lambda *args: events.append(args))
+    QTest.mouseClick(buttons[0], Qt.LeftButton)
+    QTest.keyClick(buttons[0], Qt.Key_Right)
+    assert buttons[1].hasFocus() and not buttons[1].isChecked()
+    QTest.keyClick(buttons[1], Qt.Key_Space)
+    QTest.keyClick(buttons[2], Qt.Key_Return)
+    assert all(b.isChecked() for b in buttons)
+    for button in buttons:
+        QTest.mouseClick(button, Qt.LeftButton)
+    assert not any(b.isChecked() for b in buttons)
+    assert events == [(i, checked) for checked in (True, False) for i in range(3)]
+    with pytest.raises(ValueError):
+        AppSegmented([("原图", 1), ("译文", 1)], host)
+
+
+def test_rounded_chrome(window, qapp):
+    host, colors = window
+    dialog = MessageDialog(host, "退出截图", "还有未保存的标注。", cancel_text="取消")
+    dialog.show()
+    qapp.processEvents()
+    assert dialog.testAttribute(Qt.WA_TranslucentBackground)
+    assert dialog.windowFlags() & Qt.NoDropShadowWindowHint
+    inset = dialog.contentsMargins().top()
+    assert inset > 0
+
+    def check_panel():
+        img = dialog.grab().toImage()
+        mid = img.width() // 2
+        assert img.pixelColor(0, 0).alpha() == 0
+        assert img.pixelColor(QPoint(inset, inset) * img.devicePixelRatio()).alpha() < 100
+        assert img.pixelColor(mid, round((inset + 4) * img.devicePixelRatio())) == QColor(colors["canvas"])
+        assert 0 < img.pixelColor(mid, img.height() - round(inset / 2 * img.devicePixelRatio())).alpha() < 255
+
+    check_panel()
+    dialog.showMaximized()
+    qapp.processEvents()
+    assert dialog.contentsMargins().isNull()
+    assert dialog.grab().toImage().pixelColor(0, 0) == QColor(colors["canvas"])
+    dialog.showNormal()
+    qapp.processEvents()
+    check_panel()
+    QTest.keyClick(dialog, Qt.Key_Return)
+    assert dialog.result() == QDialog.Rejected and not dialog.isVisible()
+
+
+def test_long_message_margins(window, qapp):
+    host, _ = window
+    dialog = MessageDialog(host, "警告", "项目归档/" * 100, cancel_text="取消")
+    dialog.show()
+    qapp.processEvents()
+    body = dialog.findChild(QPlainTextEdit).geometry()
+    panel = dialog.contentsRect()
+    assert body.left() - panel.left() == panel.right() - body.right() == T.GEMINI_METRICS["margin"]
+    assert dialog.width() <= dialog.screen().availableGeometry().width() - 2 * T.SPACE_4
+    dialog.close()
+
+
+def test_toast(window, qapp):
+    host, colors = window
+    notice = show_toast("复制成功")
+    assert isinstance(notice, AppToast)
+    assert notice.windowFlags() & Qt.WindowTransparentForInput
+    assert notice.testAttribute(Qt.WA_ShowWithoutActivating)
+    area = notice.screen().availableGeometry()
+    assert abs(area.center().x() - notice.geometry().center().x()) <= 1
+    assert area.bottom() - notice.height() - T.TOAST_BOTTOM == notice.y()
+    shot = notice.grab().toImage()
+    assert shot.pixelColor(0, 0).alpha() == 0
+    assert shot.pixelColor(round(8 * shot.devicePixelRatio()), shot.height() // 2) == QColor(colors["popup"])
+    notice.close()
+    clicks = []
+    action = show_toast("已保存", ("复制路径", lambda: clicks.append(True)))
+    assert not action.windowFlags() & Qt.WindowTransparentForInput
+    QTest.mouseClick(action.findChild(QPushButton), Qt.LeftButton)
+    assert clicks == [True] and not action.isVisible()
+    first = show_toast("100%", anchor=host, duration=0)
+    last = show_toast("150%", anchor=host, duration=0)
+    assert not first.isVisible() and last.isVisible()
+    for corner in (area.topLeft(), area.bottomRight() - host.rect().bottomRight()):
+        host.move(corner)
+        assert not first.isVisible()
+        assert area.contains(last.geometry()) and not last.geometry().intersects(host.geometry())
+    host.hide()
+    assert not last.isVisible()
+    host.show()
+    assert last.isVisible()
+    last.close()
+    short = show_toast("已复制", duration=10)
+    closed = []
+    short.destroyed.connect(lambda: closed.append(True))
+    QTest.qWait(60)
+    assert closed

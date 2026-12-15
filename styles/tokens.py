@@ -192,6 +192,11 @@ GEMINI = {
         "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
     },
 }
+# 分段开关的选中块浮在同色浅底上，暗色则用较亮的中性灰。
+GEMINI["light"].update(segmentTrack=GEMINI["light"]["canvas"], segmentActive=GEMINI["light"]["popup"],
+                       segmentHover=LIGHT["secondary"])
+GEMINI["dark"].update(segmentTrack=GEMINI["dark"]["sheet"], segmentActive=GEMINI["dark"]["selected"],
+                      segmentHover=GEMINI["dark"]["popup"])
 GEMINI["light"]["optionHighlight"] = GEMINI["light"]["hover"]
 GEMINI["dark"]["optionHighlight"] = GEMINI["dark"]["selected"]
 DARK.update(table_selection=GEMINI["dark"]["selected"], table_selection_text=GEMINI["dark"]["text"])
@@ -257,5 +262,6 @@ OCR_HOVER = (59, 130, 246, 28)
 APP_EXE_ICON_COLOR = "#71717a"
 # 复制、保存等结果提示的停留时长。
 TOAST_MS = 1600
+TOAST_BOTTOM = 48
 # 带操作按钮的提示要留出移动鼠标去点的时间。
 TOAST_ACTION_MS = 4000

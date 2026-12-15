@@ -1,5 +1,5 @@
 from .chrome import FramelessChrome
-from .primitives import AppButton, AppDropdown
+from .primitives import AppButton, AppDropdown, AppSegmented
 from .dialogs import BaseDialog, MessageDialog, save_error_hint, show_message, ask_confirmation, standard_window, topmost_button
 from .icons import (
     APP_ICON_SIZES, app_icon, app_icon_pixmap, icon_image, paint_svg, painted_icon, set_taskbar_app_id,
@@ -7,7 +7,7 @@ from .icons import (
 )
 from .desktop_check import floating_window_type, show_desktop_check
 from .theme import install_theme_updates, subscribe_theme
-from .toast import show_toast
+from .toast import AppToast, show_toast
 from .menu import menu_icon, round_corners
 from .delegates import MultilineDelegate
 from .floating_tools import FloatingTools
@@ -17,7 +17,7 @@ from .recognition_modes import RecognitionModeBar
 from .translation_preview import TranslationPreview, translation_installed, TranslationTask
 
 __all__ = [
-    "AppButton", "AppDropdown", "FramelessChrome",
+    "AppButton", "AppDropdown", "AppSegmented", "AppToast", "FramelessChrome",
     "TranslationPreview", "translation_installed", "TranslationTask",
     "install_theme_updates", "subscribe_theme", "workbench_icon",
     "BaseDialog", "MessageDialog", "save_error_hint", "show_message", "ask_confirmation", "standard_window", "topmost_button",
