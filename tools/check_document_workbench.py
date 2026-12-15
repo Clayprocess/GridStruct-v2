@@ -413,4 +413,6 @@ if __name__ == "__main__":
                 # 断言失败也释放 PDF，避免临时目录的清理错误掩盖首个失败。
                 app.closeAllWindows()
                 flush(app)
+                # 离屏剪贴板持有 Python 创建的 QMimeData，晚于解释器销毁时会崩溃。
+                app.clipboard().clear()
     print("PASS 文档入口、剪贴板与编辑焦点、最近打开、跨窗任务隔离、PDF 释放、顶栏命中和明暗渲染", output)
