@@ -505,25 +505,21 @@ QWidget#FloatPanelCard QFrame#TranslationPreview {{
     background: transparent; border: none;
 }}
 QWidget#FloatPanelCard QToolButton, QWidget#FloatPanelCard QPushButton,
-QWidget#FloatPanelCard QComboBox, QWidget#ToolOptions QSpinBox, QWidget#ToolOptions QComboBox {{
+QWidget#FloatPanelCard QComboBox, QWidget#ToolOptions QSpinBox {{
     background: {g['pill']}; color: {g['text']};
     font-size: {m['bodySize']}px; min-height: {m['control']}px;
     border: none; border-radius: {m['control']//2}px; padding: 0 {T.SPACE_3}px;
 }}
 QWidget#FloatPanelCard QToolButton {{ background: transparent; padding: 0 {T.SPACE_1}px; }}
-QWidget#FloatPanelCard QComboBox, QWidget#ToolOptions QComboBox {{
+QWidget#FloatPanelCard QComboBox {{
     padding-right: {T.MENU_TRAILING}px;
-}}
-QWidget#ToolOptions QFontComboBox QLineEdit {{
-    background: transparent; color: {g['text']}; padding: 0; border: none;
 }}
 QWidget#ToolOptions QSpinBox {{
     min-width: {m['caption']}px; max-width: {m['caption'] + T.SPACE_3}px;
     padding: 0 {T.SPACE_1}px;
 }}
 QWidget#FloatPanelCard QToolButton:hover, QWidget#FloatPanelCard QPushButton:hover,
-QWidget#FloatPanelCard QComboBox:hover, QWidget#ToolOptions QSpinBox:hover,
-QWidget#ToolOptions QComboBox:hover {{ background: {g['hover']}; }}
+QWidget#FloatPanelCard QComboBox:hover, QWidget#ToolOptions QSpinBox:hover {{ background: {g['hover']}; }}
 QWidget#FloatPanelCard QFrame#TranslationPreview QPushButton,
 QWidget#FloatPanelCard QFrame#TranslationPreview QComboBox {{
     background: {g['search']};
@@ -559,7 +555,7 @@ QWidget#ToolOptions QToolButton#MoreOptions {{
     min-width: {T.SWATCH_SIZE}px; min-height: {T.SWATCH_SIZE}px;
 }}
 QWidget#ToolOptions QToolButton#Swatch {{ border-radius: {T.SWATCH_SIZE//2}px; }}
-QWidget#ToolOptions QComboBox::down-arrow, QWidget#FloatPanelCard QComboBox::down-arrow {{
+QWidget#FloatPanelCard QComboBox::down-arrow {{
     image: url({_icon_url("chevron-down", g["text"])});
 }}
 QToolButton#MoreOptions::menu-indicator, QToolButton#ToolCaret::menu-indicator {{
@@ -851,15 +847,6 @@ QDialog#MessageDialog QPushButton[class="outline"]:hover {{ background: {g['hove
 QDialog#MessageDialog QPushButton[class="primary"] {{ background: {g['copy']}; color: {m['white']}; }}
 QDialog#MessageDialog QPushButton[class="primary"]:hover {{ background: {g['copyHover']}; }}
 QDialog#MessageDialog QPushButton:focus {{ border-color: {g['workbenchFocus']}; }}
-/* ===== 贴图（pin/window.py）：卡片本体由 paintEvent 画，这里只管浮动提示 ===== */
-/* 提示浮在任意截图内容上，明暗主题都用深底浅字，与截图尺寸提示同源。 */
-QLabel#PinHud {{
-    background-color: rgba{T.CAPTURE_TIP};
-    color: {T.DARK['foreground']};
-    border-radius: 12px;
-    padding: 4px 12px;
-    font-size: {T.FONT_SM}px;
-}}
 QTextEdit#PinText {{
     background: transparent;
     border: none;

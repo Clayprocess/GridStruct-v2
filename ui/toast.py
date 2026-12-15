@@ -6,6 +6,11 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollA
 from styles import tokens as T
 
 
+def _available_area(point):
+    # PySide6 会把 QWidget.screen() 返回的包装对象归给窗口，关闭贴图会连带使截图缓存的 QScreen 失效。
+    return (QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()).availableGeometry()
+
+
 class AppToast(QWidget):
     def __init__(self, text, action=None, *, anchor=None):
         flags = (Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -36,8 +41,7 @@ class AppToast(QWidget):
             button.clicked.connect(callback)
             button.clicked.connect(self.close)
             layout.addWidget(button)
-        screen = anchor.screen() if anchor else QGuiApplication.screenAt(QCursor.pos())
-        area = (screen or QGuiApplication.primaryScreen()).availableGeometry()
+        area = _available_area(anchor.mapToGlobal(anchor.rect().center()) if anchor else QCursor.pos())
         self.ensurePolished()
         margins = layout.contentsMargins()
         width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * body.frameWidth()
@@ -76,8 +80,8 @@ class AppToast(QWidget):
             self.show()
             return
         # 贴图可能只有几十像素，提示仍要完整可读，不能挡住需要核对的图像。
-        area = anchor.screen().availableGeometry()
         rect = QRect(anchor.mapToGlobal(QPoint()), anchor.size())
+        area = _available_area(rect.center())
         x = max(area.left(), min(rect.center().x() - self.width() // 2, area.right() + 1 - self.width()))
         y = max(area.top(), min(rect.center().y() - self.height() // 2, area.bottom() + 1 - self.height()))
         gap = T.SPACE_2

@@ -1,7 +1,9 @@
 """与 Qt Quick 共用尺寸和调色板的 Widgets 胶囊控件。"""
 
+from math import ceil
+
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, QStringListModel, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QHBoxLayout, QListView, QSizePolicy, QStyle, QStyledItemDelegate, QWidget,
 )
@@ -285,6 +287,7 @@ class _Popup(QWidget):
     def hideEvent(self, event):
         self.view.selectionModel().clear()
         super().hideEvent(event)
+        self.parentWidget().popup_closed.emit()
 
     def eventFilter(self, watched, event):
         if watched is self.parentWidget():
@@ -314,18 +317,23 @@ class _Popup(QWidget):
         if not trigger.isVisible() or not trigger.isEnabled():
             return
         anchor = QRect(trigger.mapToGlobal(trigger.rect().topLeft()), trigger.size())
-        screen = QGuiApplication.screenAt(anchor.center()) or trigger.screen()
+        screen = QGuiApplication.screenAt(anchor.center()) or QGuiApplication.primaryScreen()
         area = screen.availableGeometry()
         padding, shadow = M["tiny"], SHADOW_SPACE
         inset = padding + shadow
-        fm = trigger.fontMetrics()
-        longest = max(fm.horizontalAdvance(text) for text in self.view.model().stringList())
-        width = min(area.width(), max(trigger.width(), longest + 2 * (M["medium"] + padding))
-                    + 2 * shadow)
         below = area.bottom() - anchor.bottom()
         above = anchor.top() - area.top()
-        height = min(len(trigger.values) * HEIGHT + 2 * inset,
-                     max(below, above), area.height())
+        full_height = len(trigger.values) * HEIGHT + 2 * inset
+        room = min(max(below, above), area.height())
+        rows = max(1, (room - 2 * inset) // HEIGHT)
+        height = min(full_height, rows * HEIGHT + 2 * inset, area.height())
+        # elidedText 按小数宽度判断，整数测量向下取整时最后几个字仍会变成省略号。
+        fm = QFontMetricsF(self.view.font())
+        longest = ceil(max(fm.horizontalAdvance(text) for text in self.view.model().stringList()))
+        if height < full_height:
+            longest += self.view.verticalScrollBar().sizeHint().width()
+        width = min(area.width(), max(trigger.width(), longest + 2 * (M["medium"] + padding))
+                    + 2 * shadow)
         x = min(max(area.left(), anchor.left() - shadow), area.right() + 1 - width)
         # 阴影留在弹窗内，面板与触发器间距和 QML 一致。
         y = (anchor.bottom() + 1 + padding - shadow if below >= height else
@@ -362,9 +370,10 @@ def _draw_panel(widget, fill, edge):
 
 
 class AppDropdown(_Pill):
-    """set_items 接收 (显示文字, 唯一值) 序列。重新装载不发信号，确认新值才通知。"""
+    """set_items 接收 (显示文字, 唯一值) 序列。重新装载不发 value_changed。"""
 
     value_changed = Signal(object)
+    popup_closed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)

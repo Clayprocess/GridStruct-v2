@@ -438,7 +438,7 @@ class FloatPanel(QWidget):
         self._copy_full = AppButton("复制全文", kind="primary", icon="copy")
         self._copy_full.setToolTip("复制全部文字并结束截图")
         self._copy_full.clicked.connect(lambda: self.actionTriggered.emit("ocr_copy"))
-        self._collapse = AppButton("收起识别卡片", kind="icon", icon="chevron-down")
+        self._collapse = AppButton("收起识别卡片", kind="icon", icon="collapse")
         self._collapse.setToolTip("收起文字卡片（再次点击「文字识别」可重新展开）")
         self._collapse.clicked.connect(self._collapse_ocr)
         actions.addWidget(self._open_workbench)
@@ -634,10 +634,8 @@ class FloatPanel(QWidget):
         if document is not self.ocr_document:
             if self.ocr_document is not None:
                 self.ocr_document.changed.disconnect(self._ocr_text_changed)
-            # 控制器先交付全文再发完成状态，量行高时要用展开宽度。
             if document is not None:
                 self._ocr_progress.hide()
-                self._ocr_feedback.setFixedWidth(T.OCR_CARD_WIDTH)
             self.ocr_editor.set_document(document)
             if document is not None:
                 document.changed.connect(self._ocr_text_changed)
@@ -905,17 +903,18 @@ class FloatPanel(QWidget):
         wrap = controls.sizeHint().width() > available
         if wrap:
             controls.setDirection(QHBoxLayout.TopToBottom)
-        self._button_row.setFixedHeight(controls.sizeHint().height() if wrap else T.OVERLAY_HEIGHT)
+        # 折行后用足可用宽度，给待核对提示留出空间；加载和出结果共用主条两侧边界。
+        width = available if wrap else controls.sizeHint().width()
+        self._button_row.setFixedSize(width, controls.sizeHint().height() if wrap else T.OVERLAY_HEIGHT)
         controls.activate()
         self._button_row.updateGeometry()
-        width = T.OCR_CARD_WIDTH if self._ocr_progress.isHidden() else T.OCR_CARD_WIDTH // 2
-        self._ocr_feedback.setFixedWidth(min(available, width))
+        self._ocr_feedback.setFixedWidth(width)
         if self._options is not None and not self._options.isHidden():
             self._options.layout().setContentsMargins(T.SPACE_2, pad, T.SPACE_2, pad)
             self._options.fit_width(available)
             self._options.layout().activate()
             self._options.updateGeometry()
-        return available, pad, gap
+        return pad, gap
 
     def expanded_height(self, geo):
         # 初次显示前也要按主题后的控件尺寸判断折行。
@@ -938,7 +937,7 @@ class FloatPanel(QWidget):
         anchor = self._manual if self._manual is not None else rect.center()
         screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
         geo = screen.availableGeometry()
-        available, pad, gap = self._fit_rows(geo)
+        pad, gap = self._fit_rows(geo)
         margins = self._root_layout.contentsMargins()
         self._button_layout.setContentsMargins(0, 0, 0, 0)
         # 改子布局边距不会让外层布局的尺寸缓存失效，不刷新就会沿用上一个工具的留白宽度。
@@ -955,7 +954,7 @@ class FloatPanel(QWidget):
             inset = T.GEMINI_METRICS["rowPadding"]
             card.layout().setContentsMargins(inset, pad, inset, gap)
             card.layout().setSpacing(gap)
-            narrow = available < T.OCR_CARD_WIDTH
+            narrow = card.width() < T.OCR_CARD_WIDTH
             self._ocr_header.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
             self._ocr_notes.show()
             if panel:
@@ -968,7 +967,7 @@ class FloatPanel(QWidget):
             self._ocr_feedback.updateGeometry()
         self._root_layout.activate()
         size = self.sizeHint()
-        bar = self._button_row.sizeHint()
+        bar = self._button_row.size()
         bar_width = bar.width() + margins.left() + margins.right()
         wanted_x = self._manual.x() if self._manual is not None else rect.center().x() - bar_width // 2
         anchor_x = max(geo.left(), min(wanted_x, geo.right() - bar_width + 1))

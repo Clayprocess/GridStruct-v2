@@ -167,8 +167,8 @@ class ScreenShotWindow(QObject):
         self._keyboard_windows.append(window)
         # 只给框选期主条加入口。进入标注后不能绕过未保存内容确认。
         if getattr(QApplication.instance(), "record_flow", None):
-            button = window._make_button("record", "录制区域", "circle")
-            button.setIcon(tinted_icon("circle", T.GEMINI[window._mode]["text"], T.TOOLBAR_ICON_SIZE))
+            button = window._make_button("record", "录制区域", "record")
+            button.setIcon(tinted_icon("record", T.GEMINI[window._mode]["text"], T.TOOLBAR_ICON_SIZE))
             button.setToolTip("录制区域 (Shift+R)")
             button.clicked.connect(self._record)
             actions = window._button_row.layout().itemAt(1).layout()

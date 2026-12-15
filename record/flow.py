@@ -76,7 +76,7 @@ class RecordFlow(QObject):
             exclude(self.bar)
         except OSError:
             self.cancel()
-            show_message(None, "无法开始录制", "系统无法隐藏录制控件，请检查 Windows 显示设置。")
+            show_message(None, "无法开始录制", "无法隐藏录制控件。\n请检查 Windows 显示设置。")
             return
         self.bar.dismissed.connect(self._dismissed)
         self.bar.cancel.clicked.connect(self.cancel)

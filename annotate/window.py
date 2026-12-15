@@ -32,7 +32,7 @@ def _confirm_exit(parent, lost, question, confirm_text):
     settings = get_settings()
     if not settings.value("capture/confirm_exit", False, type=bool):
         return True
-    dialog = MessageDialog(parent, question, f"确认{question}？{lost}将不会保留。",
+    dialog = MessageDialog(parent, question, f"确认{question}？\n{lost}将丢失。",
                            confirm_text=confirm_text, cancel_text="取消", checkbox_text="不再提醒", destructive=True)
     accepted = dialog.exec() == QDialog.Accepted
     if accepted and dialog.checkbox.isChecked():
@@ -254,7 +254,7 @@ class AnnotationWindow(QWidget):
             if self._toolbar.expand_ocr():
                 return
             if self._ocr_edited() and not ask_confirmation(
-                    self, "重新识别", "重新识别将替换当前结果，已修改的文字不会保留。",
+                    self, "重新识别", "重新识别会覆盖当前结果和修改。",
                     confirm_text="重新识别", destructive=True):
                 return
             TranslationPreview.dismiss(self)

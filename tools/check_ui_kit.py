@@ -23,7 +23,7 @@ LEGACY = {
     "record/preview.py": ("button.setAutoExclusive(True)",),
     "table/dialog.py": ("self._tools = QButtonGroup(self)",),
     "styles/theme.py": (
-        "#PinHud", "#SegmentGroup", *("#Segment",) * 3,
+        "#SegmentGroup", *("#Segment",) * 3,
         *("#RecognitionModeCapsule",) * 2, *("#RecognitionModeSegment",) * 15,
     ),
     "table/panes.py": ("group = QButtonGroup(self)",),
@@ -31,11 +31,6 @@ LEGACY = {
     "ui/recognition_modes.py": (
         "class _ModePill(SelectionPill)", "self._capsule.setObjectName('RecognitionModeCapsule')",
         "button.setObjectName('RecognitionModeSegment')",
-    ),
-    "pin/window.py": (
-        "self._hud = QLabel(self, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput "
-        "| Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)",
-        "self._hud.setObjectName('PinHud')",
     ),
 }
 KIT_FILES = {"ui/primitives.py", "ui/chrome.py"}

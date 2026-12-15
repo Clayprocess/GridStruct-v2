@@ -7,15 +7,18 @@ from uuid import uuid4
 from math import ceil
 
 from PySide6.QtWidgets import (
-    QWidget, QLabel, QTextEdit, QMenu, QFileDialog,
+    QWidget, QTextEdit, QMenu, QFileDialog,
     QApplication, QGraphicsView, QGraphicsScene,
     QGraphicsTextItem, QGraphicsPixmapItem, QFrame, QSystemTrayIcon,
 )
 from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, QTimer, Slot
+from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, Slot
 
 from styles import tokens as T
-from ui import floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message, zoom_step
+from ui import (
+    floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
+    show_toast, zoom_step,
+)
 
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
@@ -68,27 +71,11 @@ class _PinBase(QWidget):
         self._fade.finished.connect(self._fade_finished)
         self._drag_off = None
         self._ocr_status = ""
-        # 缩放、透明度、OCR 状态只在变化时浮出提示，贴图平时只有图本身。
-        self._hud = QLabel(self, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
-                           | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
-        self._hud.setAttribute(Qt.WA_ShowWithoutActivating)
-        self._hud.setAttribute(Qt.WA_TranslucentBackground)
-        # 透明顶层窗口默认跳过背景绘制，会让白色提示直接落到桌面上。
-        self._hud.setAttribute(Qt.WA_NoSystemBackground, False)
-        self._hud.setObjectName("PinHud")
-        self._hud.setWordWrap(True)
-        self._hud.setAlignment(Qt.AlignCenter)
-        self._hud.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._hud.hide()
-        self._hud_timer = QTimer(self)
-        self._hud_timer.setSingleShot(True)
-        self._hud_timer.timeout.connect(self._hud.hide)
         subscribe_theme(self._refresh_theme, initial=False)
 
     @Slot(str)
     def _refresh_theme(self, _mode):
         self.update()
-        self._hud.update()
 
     @property
     def _origin(self):
@@ -98,39 +85,10 @@ class _PinBase(QWidget):
         """让贴图内容（而不是阴影边缘）落在截图原位置。"""
         self.move(pos - self._origin)
 
-    def _show_hud(self, text, duration=T.PIN_HUD_MS):
+    def _show_hud(self, text, duration=None):
         if self._click_through and _RESTORE_MOUSE not in text:
             text += "\n" + _RESTORE_MOUSE
-        self._hud.setText(text)
-        self._place_hud()
-        if duration:
-            self._hud_timer.start(duration)
-        else:
-            self._hud_timer.stop()
-
-    def _place_hud(self):
-        pin = self.frameGeometry()
-        screen = QGuiApplication.screenAt(pin.center()) or self.screen()
-        area = screen.availableGeometry()
-        hud = self._hud
-        hud.ensurePolished()
-        hud.setWordWrap(False)
-        width = min(area.width(), hud.sizeHint().width())
-        hud.setWordWrap(True)
-        hud.resize(width, hud.heightForWidth(width))
-        x = max(area.left(), min(pin.center().x() - width // 2, area.right() + 1 - width))
-        y = max(area.top(), min(pin.center().y() - hud.height() // 2, area.bottom() + 1 - hud.height()))
-        for pos in (QPoint(x, pin.bottom() + 1), QPoint(x, pin.top() - hud.height()),
-                    QPoint(pin.right() + 1, y), QPoint(pin.left() - width, y)):
-            if area.contains(QRect(pos, hud.size())):
-                hud.move(pos)
-                hud.setVisible(self.isVisible())
-                return
-        hud.hide()
-
-    def hideEvent(self, event):
-        self._hud.hide()
-        super().hideEvent(event)
+        return show_toast(text, anchor=self, duration=duration)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -186,10 +144,6 @@ class _PinBase(QWidget):
         self._content.setGeometry(self._origin.x(), self._origin.y(), size.width(), size.height())
         margin = 2 * (_FRAME + self._padding)
         self.resize(size.width() + margin, size.height() + margin)
-        # 会话恢复时父窗口尚未显示，已准备好的提示也要按最终尺寸排版。
-        if not self._hud.isHidden():
-            duration = max(1, self._hud_timer.remainingTime()) if self._hud_timer.isActive() else 0
-            self._show_hud(self._hud.text(), duration)
 
     def zoom(self, factor: float, anchor: QPoint | None = None):
         old_scale = self._scale
@@ -285,9 +239,9 @@ class _PinBase(QWidget):
             self.show()
         self.setWindowOpacity(current)
         self._animate_opacity(self._shown_opacity())
-        self._show_hud("鼠标穿透已开启" if enabled else "鼠标穿透已关闭", T.PIN_HUD_MS * 2)
+        toast = self._show_hud("鼠标穿透已开启" if enabled else "鼠标穿透已关闭", T.PIN_HUD_MS * 2)
         # 贴图占满整屏时没有图外锚点，交给已有托盘提示恢复入口，不移动或遮挡原图。
-        if enabled and visible and not self._hud.isVisible():
+        if enabled and visible and not toast.isVisible():
             tray = QApplication.instance().findChild(QSystemTrayIcon)
             if tray:
                 tray.showMessage("鼠标穿透已开启", _RESTORE_MOUSE, QSystemTrayIcon.NoIcon, T.PIN_HUD_MS * 2)
@@ -307,8 +261,6 @@ class _PinBase(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self._hud_timer.isActive() or (not self._entered and self._hud.text()):
-            self._place_hud()
         # 改窗口 flag 会重新发送 showEvent，只在首次显示时做入场动画。
         if not self._entered:
             self._entered = True
@@ -338,8 +290,6 @@ class _PinBase(QWidget):
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        if self._hud_timer.isActive() or self._hud.isVisible():
-            self._place_hud()
         self.stateChanged.emit()
 
     def closeEvent(self, event):
@@ -734,7 +684,7 @@ class PinWindow(_PinBase):
             if self.image().save(path):
                 self._show_hud("已保存")
             else:
-                show_message(self, "保存失败", f"无法保存图片，请检查文件夹权限或更换保存位置：\n{path}")
+                show_message(self, "保存失败", f"请检查文件夹权限或更换保存位置。\n{path}")
 
     def _ensure_ocr_controller(self):
         from ocr import OCRController
@@ -778,7 +728,7 @@ class PinWindow(_PinBase):
             open_table(self.image(), None)
 
     def _rerun_ocr(self):
-        dialog = _ConfirmDialog("重新识别", "重新识别将替换当前结果，已修改的文字不会保留。", self,
+        dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,
                                 confirm_text="重新识别", destructive=True)
         accepted = dialog.exec()
         dialog.deleteLater()
@@ -816,7 +766,7 @@ class PinWindow(_PinBase):
         if document is not None and document.results:
             mode = QApplication.instance().property("theme_mode") or "light"
             self._text_layer = add_text_layer(
-                scene, document, mode, on_show_results=self._ocr_controller.show_results)
+                scene, document, mode, on_show_results=self._ocr_controller.show_results, toast_anchor=self)
         self._content.setFocus()
         self.stateChanged.emit()
 

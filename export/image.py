@@ -20,7 +20,7 @@ def save_image(pixmap, parent=None):
     if not Path(path).suffix:
         path += ".jpg" if chosen.startswith("JPG") else ".png"
     if not pixmap.save(path):
-        show_message(parent, "保存失败", f"无法保存图片，请检查文件夹权限或更换保存位置：\n{path}")
+        show_message(parent, "保存失败", f"请检查文件夹权限或更换保存位置。\n{path}")
         return None
     # 保存不动剪贴板：用户可能刚复制了别的内容，路径只在明确点“复制路径”时写入。
     show_toast("截图已保存", ("复制路径", lambda: QApplication.clipboard().setText(path)))

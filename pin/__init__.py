@@ -92,7 +92,7 @@ def _replace_pin(window, pixmap):
     _auto_recognize(replacement)
     window._allow_close = True
     window.close()
-    show_toast("标注已应用到贴图，并已复制")
+    show_toast("标注已应用到贴图，并已复制", anchor=replacement)
 
 
 def show_pin(pixmap, pos=None, document=None):
