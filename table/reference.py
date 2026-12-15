@@ -4,7 +4,7 @@ import re
 
 from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QFrame, QStyle, QStyledItemDelegate, QTextEdit
+from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QStyle, QStyledItemDelegate, QTextEdit
 
 from styles import tokens as T
 from ui import TranslationPreview, TranslationTask, subscribe_theme, translation_installed
@@ -185,7 +185,7 @@ class TableReference(WorkbenchReference):
 def link_color():
     mode = QApplication.instance().property("theme_mode") or "light"
     if mode == "light":
-        return QColor(T.LIGHT["table_selection"])
+        return QColor(T.GEMINI[mode]["selected"])
     # 联动用半透明提示灰，直接叠深色选区底会融入卡片。
     color = QColor(T.GEMINI[mode]["note"])
     color.setAlphaF(.32)
@@ -249,6 +249,9 @@ class ComparisonLink(QObject):
             self.output.style().unpolish(self.output)
             self.output.style().polish(self.output)
             self.output.setItemDelegate(ReferenceDelegate(self.output))
+            self.output.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+            self.output.verticalHeader().setMinimumSectionSize(1)
+            self.output.cellChanged.connect(self._translated)
         else:
             self.edges = {}
             panel.changed.connect(self._updated)
@@ -271,6 +274,10 @@ class ComparisonLink(QObject):
         if selected:
             self._request(source)
 
+    def _translated(self, row, column):
+        if self.space.panel is self.panel:
+            self.source.align_row(self.output, row)
+
     def _clear(self):
         self.refresh.stop()
         if self.panel.cells:
@@ -283,8 +290,11 @@ class ComparisonLink(QObject):
                 edge.deleteLater()
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Resize and not self.panel.cells:
-            self._updated()
+        if event.type() == QEvent.Resize:
+            if self.panel.cells:
+                self.space.schedule()
+            else:
+                self._updated()
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
             self._request(self.source if obj is self.source.viewport() else self.output)
         return False

@@ -1,54 +1,11 @@
 """工作台专用控件。文字数据、撤销和排版确认仍由 OCR 面板负责。"""
 
-from PySide6.QtCore import QEvent, Qt, QSignalBlocker, Signal, Slot
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QSignalBlocker, Slot
+from PySide6.QtWidgets import QVBoxLayout
 
 from ocr import OCRReviewPane, LAYOUTS
 from styles import tokens as T
-from ui import AppButton, AppDropdown, topmost_button
-
-
-class ModeBar(QWidget):
-    modeRequested = Signal(str)
-
-    def __init__(self, window, *, initial_mode, has_image):
-        super().__init__(window)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(T.SPACE_1)
-        group = QButtonGroup(self)
-        self._buttons = {}
-        for mode, label, icon in (("text", "文字", "mode-text"), ("table", "表格", "table")):
-            button = AppButton(label, icon=icon)
-            button.setCheckable(True)
-            button.setToolTip(label + "识别 (Ctrl+Tab)")
-            button.clicked.connect(lambda checked=False, key=mode: self.modeRequested.emit(key))
-            button.installEventFilter(self)
-            self._buttons[mode] = button
-            group.addButton(button)
-            row.addWidget(button)
-        if not has_image:
-            self._buttons["table"].setEnabled(False)
-            self._buttons["table"].setToolTip("当前记录不含原图，无法切换至表格识别")
-            self._buttons["text"].setToolTip("文字识别")
-        self.set_mode(initial_mode)
-        # 置顶菜单复用原来的 Win32 切换与设置持久化，不显示额外图钉。
-        key = "window/ocr_topmost" if initial_mode == "text" else "window/table_topmost"
-        self._pin = topmost_button(window, key)
-        self._pin.setParent(self)
-        self._pin.hide()
-
-    def set_mode(self, mode):
-        self._buttons[mode].setChecked(True)
-
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Left, Qt.Key_Right):
-            button = self._buttons["text" if event.key() == Qt.Key_Left else "table"]
-            if button.isEnabled():
-                button.setFocus()
-                button.click()
-            return True
-        return False
+from ui import AppButton, AppDropdown
 
 
 class TextPane(OCRReviewPane):

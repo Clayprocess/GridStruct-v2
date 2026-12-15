@@ -175,7 +175,7 @@ def check_interrupted_edit_and_shortcuts(app):
 
 def check_switch_focus_shortcuts_and_arrows(app):
     dialog = ready_dialog(app)
-    button = dialog._mode_bar._buttons["text"]
+    button = dialog._mode_bar.button("text")
     QTest.mouseClick(button, Qt.LeftButton)
     flush(app)
     assert dialog.mode == "text"
@@ -201,7 +201,7 @@ def check_switch_focus_shortcuts_and_arrows(app):
     pane._text.setTextCursor(cursor)
     QTest.keyClick(pane._text, Qt.Key_Right)
     assert dialog.mode == "text" and pane._text.textCursor().position() == 1, "正文方向键被模式开关截获"
-    QTest.mouseClick(dialog._mode_bar._buttons["table"], Qt.LeftButton)
+    QTest.mouseClick(dialog._mode_bar.button("table"), Qt.LeftButton)
     flush(app)
     dialog._table.setCurrentCell(0, 1)
     dialog._table.focus_table()
@@ -272,7 +272,7 @@ def check_pages_late_callback_and_view(app):
     flush(app)
     assert dialog.space.cards["source"].width() == original
     assert dialog._canvas.width() == round(page.image.width() * 1.2)
-    for button in dialog._mode_bar._buttons.values():
+    for button in (dialog._mode_bar.button("text"), dialog._mode_bar.button("table")):
         assert dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
     close(app, dialog)
 
@@ -287,11 +287,18 @@ def check_text_first_pages_and_callbacks(app):
     assert dialog._page_tools.parent() is dialog.space.panes["source"]
     dialog.set_stage("loading", 0)
     assert "正在准备识别引擎" in dialog._wait_label.text()
+    translate = dialog.space.switches.button("reference")
+    assert not translate.isEnabled() and not translate.isChecked()
     dialog.apply_text_results(records, 0, image)
+    flush(app)
+    assert translate.isEnabled()
     assert dialog._page_tools.parent() is dialog.space.panes["source"]
     dialog.apply_analysis(*analyzed(image, records), page=0)
     dialog._next_page.click()
     assert dialog._page_input.text() == "2" and dialog.text_pane is None
+    translate.click()
+    flush(app)
+    assert not translate.isEnabled() and not translate.isChecked() and dialog.space.panel is None
     dialog.show_error("坏页", 1)
     assert "坏页" in dialog._wait_label.text() and dialog._table_pane is None
     apply_theme(app, "dark")
@@ -464,24 +471,23 @@ def check_title_bar(app):
         settings.setValue("window/table_topmost", pinned)
         with patch.object(QApplication, "platformName", return_value="windows"):
             dialog = ready_dialog(app)
-        sidebar = dialog._sidebar
+        button = dialog.space.switches.button("source")
         title = dialog.findChild(QLabel, "WorkbenchTitle")
-        restore = dialog.space.restore["source"]
-        for button in (sidebar, restore, sidebar, restore):
-            assert dialog.childAt(button.mapTo(dialog, button.rect().center())) is button
+        point = button.mapTo(dialog, button.rect().center())
+        for hidden in (True, False, True, False):
+            assert dialog.childAt(point) is button
             assert title.isVisible() and title.text() == dialog.windowTitle() == "GridStruct-V2"
             assert title.width() >= title.sizeHint().width()
-            if button is sidebar:
-                assert title.geometry().bottom() < sidebar.mapTo(dialog, QPoint()).y()
-            QTest.mouseClick(button, Qt.LeftButton)
+            assert title.geometry().right() < point.x() < dialog.chrome._min.x()
+            QTest.mouseClick(dialog.windowHandle(), Qt.LeftButton, pos=point)
             flush(app)
-            assert ("source" not in dialog.space.cards) == (button is sidebar)
-            assert restore.isVisible() == (button is sidebar)
+            assert ("source" not in dialog.space.cards) == hidden
+            assert button.isVisible() and button.isChecked() != hidden
         handle = dialog.windowHandle()
         assert not handle.icon().isNull()
         for index, expected in enumerate((pinned, not pinned, pinned)):
             if index:
-                dialog._mode_bar._pin.click()
+                dialog._pin.click()
                 flush(app)
             flags = handle.flags()
             assert bool(flags & Qt.WindowStaysOnTopHint) == expected
@@ -643,13 +649,17 @@ def check_live_theme(app):
             assert actual == expected, (mode, name, role, kind, state)
 
         icon_matches(dialog._tabs.tabIcon(1), "table", "table_foreground")
-        for button, icon in ((dialog._mode_bar._buttons["table"], "table"),
-                             (dialog._mode_bar._buttons["text"], "mode-text"),
+        for button, icon in ((dialog._mode_bar.button("table"), "table"),
+                             (dialog._mode_bar.button("text"), "mode-text"),
                              (dialog._export, "export"), (dialog._copy_button, "copy"),
-                             (dialog._table_picker._back, "chevron-left"), (dialog._sidebar, "chevron-left")):
+                             (dialog._table_picker._back, "chevron-left")):
             assert button._symbol == icon
             assert button.height() == T.WORKBENCH_PILL_HEIGHT
-        image = dialog._sidebar.grab().toImage()
+        switch = dialog.space.switches.button("source")
+        assert switch.isChecked() and not switch.isEnabled()
+        image = switch.grab().toImage()
+        assert image.pixelColor(10, image.height() // 2) == QColor(T.GEMINI[mode]["segmentActive"])
+        image = dialog._table_picker._back.grab().toImage()
         ink = QColor(T.GEMINI[mode]["text"])
         assert any(abs(image.pixelColor(x, y).lightness() - ink.lightness()) < 30
                    for x in range(image.width()) for y in range(image.height()))
@@ -681,9 +691,9 @@ def check_live_theme(app):
     preferences.reject()
     verify("light")
     with patch("styles.theme._system_is_dark", return_value=False) as dark:
-        key = dialog._mode_bar._pin.icon().cacheKey()
+        key = dialog._pin.icon().cacheKey()
         apply_theme(app, "system")
-        assert dialog._mode_bar._pin.icon().cacheKey() == key
+        assert dialog._pin.icon().cacheKey() == key
         dark.return_value = True
         app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
         verify("dark")
@@ -701,11 +711,13 @@ def check_live_theme(app):
 def check_legacy_and_render(app):
     legacy = OCRResultDialog([OCRResult(QRect(0, 0, 100, 20), "legacy", .99)])
     assert legacy.mode == "text" and legacy.text_pane._preview.isHidden()
+    source = legacy.space.switches.button("source")
+    assert not source.isEnabled() and not source.isChecked() and "不含原图" in source.toolTip()
     legacy.show()
     flush(app)
     assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * T.SPACE_3
-    assert "不含原图" in legacy._mode_bar._buttons["table"].toolTip()
-    assert not legacy._mode_bar._buttons["table"].isEnabled(), "纯文字历史开放了无原图表格模式"
+    assert "不含原图" in legacy._mode_bar.button("table").toolTip()
+    assert not legacy._mode_bar.button("table").isEnabled(), "纯文字历史开放了无原图表格模式"
     legacy.text_pane._copy_all()
     assert QApplication.clipboard().text() == "legacy"
     close(app, legacy)

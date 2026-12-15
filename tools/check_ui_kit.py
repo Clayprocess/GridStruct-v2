@@ -26,7 +26,6 @@ LEGACY = {
         "#PinHud", "#SegmentGroup", *("#Segment",) * 3,
         *("#RecognitionModeCapsule",) * 2, *("#RecognitionModeSegment",) * 15,
     ),
-    "table/panes.py": ("group = QButtonGroup(self)",),
     "ui/motion.py": ("class SelectionPill(QWidget)",),
     "ui/recognition_modes.py": (
         "class _ModePill(SelectionPill)", "self._capsule.setObjectName('RecognitionModeCapsule')",

@@ -88,7 +88,7 @@ def check_input(app):
             editor.moveCursor(editor.textCursor().MoveOperation.Start)
             app.sendEvent(editor, QInputMethodEvent("zhong", []))
             assert space.composing
-            dialog._mode_bar._buttons["text"].setFocus()
+            dialog._mode_bar.button("text").setFocus()
             flush(app)
             assert not editor.hasFocus() and not space.composing
             event = QInputMethodEvent()
@@ -148,13 +148,21 @@ def check_focus(app, mode, dialog):
     for key in ("sheet", "selected", "pill"):
         a, b = luminance(focus), luminance(QColor(colors[key]))
         assert max(a, b) / min(a, b) >= 3
-    for widget in (dialog._page_input, dialog._mode_bar._buttons["table"]):
+    for widget in (dialog._page_input, dialog._mode_bar.button("table"), dialog.space.switches.button("result")):
         widget.setFocus()
         QTest.keyClick(widget, Qt.Key_Tab)
         QTest.keyClick(app.focusWidget(), Qt.Key_Backtab)
         flush(app)
         assert widget.hasFocus()
         image = widget.grab().toImage()
+        if widget is not dialog._page_input:
+            # 分段焦点线跨两列半像素。先核对实际边缘，再用两倍分辨率检查实心线的精确颜色。
+            edge = image.pixelColor(image.width() // 2, round(T.WORKBENCH_TRACK_INSET * image.devicePixelRatio()))
+            assert abs(edge.lightness() - QColor(colors["segmentActive"]).lightness()) >= 40
+            image = QImage(widget.size() * 2, QImage.Format_ARGB32)
+            image.setDevicePixelRatio(2)
+            image.fill(Qt.transparent)
+            widget.render(image)
         pixels = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
         assert focus.rgb() in pixels and QColor(T.THEMES[mode]["table_focus"]).rgb() not in pixels
     dialog._table.setFocus()
@@ -414,8 +422,7 @@ def check_folded_edits(app):
         QTest.keyClick(app.focusWidget(), code, modifiers)
 
     def toggle():
-        button = (space.toggles if space.result_interactive else space.restore)["result"]
-        top_click(button)
+        top_click(space.switches.button("result"))
 
     def settled():
         flush(app)
@@ -426,7 +433,7 @@ def check_folded_edits(app):
             key(code, Qt.NoModifier if code == Qt.Key_F8 else Qt.ControlModifier)
             assert state() == before, (code, state(), before)
         key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
-        assert state() == before and not table.hasFocus()
+        assert state() == before and not table.hasFocus() and not space.result_interactive
 
     try:
         table.setCurrentCell(0, 1)
@@ -671,8 +678,9 @@ def check_initial_analysis(app, settings):
                 if manual:
                     assert space.scale == 2.
                 else:
-                    for button in (dialog._sidebar, dialog._translate, dialog._amount_button,
-                                   *dialog._mode_bar._buttons.values()):
+                    check_hit(dialog, space.switches.button("source"))
+                    for button in (dialog._translate, dialog._amount_button,
+                                   dialog._mode_bar.button("text"), dialog._mode_bar.button("table")):
                         check_hit(space, button)
                     if result is pending:
                         check_hit(space, dialog._next)

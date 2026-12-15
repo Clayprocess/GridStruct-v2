@@ -781,8 +781,11 @@ def check_document(app, mode):
     expected = f"请输入 1 到 {len(dialog.pages)} 之间的页码"
     for text in ("abc", "9", "0"):
         dialog._page_input.setText(text)
-        dialog._jump_to_page()
-        assert dialog._index == 1 and expected in dialog._status.text(), dialog._status.text()
+        status = dialog._status.text()
+        with patch("table.dialog.show_toast") as toast:
+            dialog._jump_to_page()
+            toast.assert_called_once_with(expected)
+        assert dialog._index == 1 and dialog._status.text() == status
         assert dialog._page_input.text() == "2"
     dialog._page_input.setText(" 1 ")
     dialog._jump_to_page()

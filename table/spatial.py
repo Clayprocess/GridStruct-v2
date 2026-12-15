@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import AppButton, menu_icon, zoom_step
+from ui import AppSegmented, menu_icon, zoom_step
 from .reference import ComparisonLink
 
 _EDITORS = (QLineEdit, QTextEdit, QPlainTextEdit)
@@ -120,29 +120,23 @@ class WorkbenchSplit(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.SPACE_3, 0, T.SPACE_3, T.SPACE_3)
         layout.addWidget(self.splitter)
+        self.empty = QLabel("从右上角选择要展开的卡片")
+        self.empty.setProperty("class", "muted")
+        self.empty.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.empty)
         self.panes = {key: _Card(width) for key, width in zip(_LABELS, (316, 354, 306))}
         self.order = list(self.panes)
         saved = self.settings.value("workbench/splitOrder", "")
         if sorted(saved.split(",")) == sorted(self.order):
             self.order = saved.split(",")
-        self.toggles = {}
-        self.restore = {}
+        self.switches = AppSegmented([(label, key) for key, label in _LABELS.items()], dialog, multiple=True)
+        self.switches.button("source").setEnabled(bool(dialog.pages))
+        self.switches.activated.connect(self.toggle)
         for key in self.order:
             card = self.panes[key]
             self.splitter.addWidget(card)
-            button = AppButton("收起" + _LABELS[key], icon="chevron-left", kind="icon")
-            button.setFocusPolicy(Qt.NoFocus)
-            button.clicked.connect(lambda checked=False, k=key: self.toggle(k))
-            self.toggles[key] = button
-            card.header.addWidget(button)
-            restore = AppButton(_LABELS[key], dialog, icon="sidebar")
-            restore.setToolTip("展开" + _LABELS[key])
-            restore.clicked.connect(lambda checked=False, k=key: self.toggle(k))
-            self.restore[key] = restore
             card.setContextMenuPolicy(Qt.CustomContextMenu)
             card.customContextMenuRequested.connect(lambda pos, k=key: self._menu(k, pos))
-        self.toggles["source"].setToolTip("收起原图 (Ctrl+\\)")
-        self.restore["source"].setToolTip("展开原图 (Ctrl+\\)")
         self.source = self.panes["source"].stack
         self.waiting = QWidget()
         self.source.addWidget(self.waiting)
@@ -171,7 +165,15 @@ class WorkbenchSplit(QWidget):
         for key, card in self.panes.items():
             present = key == "result" or (self.host.pages if key == "source" else self.panel is not None)
             card.setVisible(bool(present) and key not in self.folded)
-            self.restore[key].setVisible(key in self.folded)
+            button = self.switches.button(key)
+            button.setChecked(not card.isHidden())
+            tip = ("收起" if button.isChecked() else "展开") + _LABELS[key]
+            if key == "source":
+                tip = tip + " (Ctrl+\\)" if present else "当前记录不含原图"
+            button.setToolTip(tip)
+        empty = all(card.isHidden() for card in self.panes.values())
+        self.empty.setVisible(empty)
+        self.splitter.setVisible(not empty)
         # Qt 会分轮传递最小尺寸。恢复或关闭一栏后，下一次缩窗必须立即按可见栏数计算。
         self.splitter.refresh()
         self.layout().activate()
@@ -180,12 +182,25 @@ class WorkbenchSplit(QWidget):
 
     def toggle(self, key):
         if self.composing or self.host._amount_preview:
+            self._sync_cards()
+            return
+        if key == "reference" and self.panel is None:
+            if self._can_translate():
+                self._translate_button().click()
+            else:
+                self._sync_cards()
             return
         self.stop()
         self.folded.symmetric_difference_update({key})
         if key == "source":
             self.settings.setValue("workbench/hideSource", "yes" if self.hidden else "no")
         self._sync_cards()
+
+    def _can_translate(self):
+        return self.result.currentWidget() is not self.host._waiting and self._translate_button().isEnabled()
+
+    def _translate_button(self):
+        return self.host._translate if self.host.mode == "table" else self.host.text_pane._translate
 
     def show_card(self, key):
         if key in self.folded:
@@ -220,8 +235,10 @@ class WorkbenchSplit(QWidget):
         card.stack.addWidget(panel)
         card.stack.setCurrentWidget(panel)
         # 标题只保留一行。关闭与折叠是独立动作，折叠时继续接收翻译。
-        card.header.insertWidget(1, panel.title, 1)
-        card.header.insertWidget(2, panel.direction)
+        card.header.insertWidget(0, panel.title, 1)
+        # 译表保留方向工具行，与结果表的校对工具行等高。
+        if not panel.cells:
+            card.header.insertWidget(1, panel.direction)
         card.header.addWidget(panel.collapse)
         panel.layout().setContentsMargins(0, 0, 0, 0)
         panel.collapse.setToolTip("关闭译文 (Ctrl+Shift+T / Esc)")
@@ -259,9 +276,11 @@ class WorkbenchSplit(QWidget):
     def arrange(self):
         self._layout.stop()
         d = self.host
+        self.switches.button("reference").setEnabled(self._can_translate())
         if d.mode == "table" and d._table_pane:
             if d._table.rowCount():
-                d._table.fit_columns(d._table.width(), d._amount_preview)
+                output = self.panel.output if self.panel else None
+                d._table.fit_columns(d._table.width(), d._amount_preview, output)
             d._table_picker.available = d._table.width()
             d._table_picker.refresh()
             for label in (d._position, d._selected_count):
@@ -610,6 +629,10 @@ class WorkbenchSplit(QWidget):
                 return False
             if kind == QEvent.KeyRelease and not event.isAutoRepeat() and event.key() == self._blocked_key:
                 self._blocked_key = None
+            # 结果折叠后校对快捷键停用，Ctrl+Enter 不能落到焦点开关上重新展开结果。
+            if (obj.parentWidget() is self.switches and event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                    and event.modifiers() & Qt.ControlModifier):
+                return True
             if self.host._amount_preview:
                 if event.key() != Qt.Key_Space:
                     return obj is self.host._table and event.key() != Qt.Key_Escape

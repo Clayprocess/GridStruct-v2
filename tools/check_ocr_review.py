@@ -253,7 +253,7 @@ def main():
             assert pair.draft is None and len(dialog.text_pane._text.spans) == 2
             dialog.deleteLater()
             legacy = OCRResultDialog([OCRResult(QRect(0, 0, 50, 20), "legacy", .9)])
-            assert legacy.text_pane._preview.isHidden() and not legacy._mode_bar._buttons["table"].isEnabled()
+            assert legacy.text_pane._preview.isHidden() and not legacy._mode_bar.button("table").isEnabled()
             legacy.text_pane._copy_all()
             assert QApplication.clipboard().text() == "legacy"
             legacy.deleteLater()

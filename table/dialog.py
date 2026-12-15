@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import (
-    AppButton, AppDropdown, BaseDialog, FramelessChrome,
+    AppButton, AppDropdown, AppSegmented, BaseDialog, FramelessChrome, topmost_button,
     menu_icon, save_error_hint, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
 from . import export
@@ -36,7 +36,7 @@ from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, T
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
-from .panes import ModeBar, TextPane
+from .panes import TextPane
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -137,9 +137,8 @@ class TableDialog(BaseDialog):
         layout.setSpacing(0)
         self.space = WorkbenchSplit(self)
         self._zoom = self.space
-        self._sidebar = self.space.toggles["source"]
         title = QHBoxLayout()
-        title.setContentsMargins(T.SPACE_4, T.SPACE_2, T.GEMINI_METRICS["captionButtons"], T.SPACE_2)
+        title.setContentsMargins(T.SPACE_4, T.SPACE_2, 0, T.SPACE_2)
         title.setSpacing(T.SPACE_2)
         brand = QLabel("GridStruct-V2")
         brand.setObjectName("WorkbenchTitle")
@@ -149,21 +148,29 @@ class TableDialog(BaseDialog):
         gear.setContextMenuPolicy(Qt.CustomContextMenu)
         gear.customContextMenuRequested.connect(self._title_menu)
         title.addWidget(gear)
-        for key in ("source", "result", "reference"):
-            slot = QWidget()
-            slot.setFixedSize(86, T.WORKBENCH_PILL_HEIGHT)
-            button = self.space.restore[key]
-            button.setParent(slot)
-            button.setFixedSize(slot.size())
-            button.setVisible(key in self.space.folded)
-            title.addWidget(slot)
+        caption = 3 * T.WORKBENCH_PILL_HEIGHT + 2 * T.SPACE_2
+        reserved = self.space.switches.sizeHint().width() + caption + T.SPACE_4
+        title.addSpacing(reserved)
         title.addStretch()
         layout.addLayout(title)
         layout.addWidget(self.space, 1)
         self._stack = self.space.result
         self._stack.setObjectName("CardPages")
-        self._mode_bar = ModeBar(self, initial_mode=self.mode, has_image=bool(self.pages))
-        self._mode_bar.modeRequested.connect(self.set_mode)
+        self._mode_bar = AppSegmented(
+            [("文字", "text"), ("表格", "table")], self,
+            shortcuts={"text": "Ctrl+Tab", "table": "Ctrl+Tab"} if self.pages else None,
+            icons={"text": "mode-text", "table": "table"})
+        self._mode_bar.button(self.mode).setChecked(True)
+        if not self.pages:
+            self._mode_bar.button("table").setEnabled(False)
+            self._mode_bar.button("table").setToolTip("当前记录不含原图，无法切换至表格识别")
+            self._mode_bar.button("text").setToolTip("文字识别")
+        # 置顶菜单复用原来的 Win32 切换与设置持久化，不显示额外图钉。
+        key = "window/ocr_topmost" if self.mode == "text" else "window/table_topmost"
+        self._pin = topmost_button(self, key)
+        self._pin.setParent(self)
+        self._pin.hide()
+        self._mode_bar.activated.connect(self.set_mode)
         result = self.space.panes["result"].header
         result.addWidget(self._mode_bar)
         result.addStretch()
@@ -186,8 +193,8 @@ class TableDialog(BaseDialog):
         self._stack.addWidget(self._waiting)
         QShortcut(QKeySequence("Ctrl+0"), self, self.space.reset)
         if self.pages:
-            QShortcut("Ctrl+Tab", self, lambda: self._mode_bar._buttons[
-                "text" if self.mode == "table" else "table"].click())
+            QShortcut("Ctrl+Tab", self, lambda: self._mode_bar.button(
+                "text" if self.mode == "table" else "table").click())
             QShortcut("Ctrl+\\", self, lambda: self.space.toggle("source"))
         if len(self.pages) > 1:
             self._page_tools = ToolRow(self.space)
@@ -195,7 +202,7 @@ class TableDialog(BaseDialog):
             self._next_page = self._tool_button("下一页 (Alt+→ / Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
             self._page_input = QLineEdit()
             self._page_input.setFixedWidth(44)
-            source.insertWidget(2, self._page_tools)
+            source.insertWidget(1, self._page_tools)
             self._page_input.setObjectName("TablePageInput")
             self._page_input.setAlignment(Qt.AlignCenter)
             self._page_input.setAccessibleName("页码")
@@ -213,7 +220,11 @@ class TableDialog(BaseDialog):
             self._show_text_page()
 
         subscribe_theme(self._refresh_theme, initial=False)
-        self.chrome = FramelessChrome(self, drag_left=title.sizeHint().width() - T.GEMINI_METRICS["captionButtons"])
+        # 顶栏拖动区会盖住普通布局里的控件，开关直接放在同一层。
+        self.chrome = FramelessChrome(self, drag_left=title.sizeHint().width() - reserved)
+        controls = QHBoxLayout(self.chrome)
+        controls.setContentsMargins(0, T.SPACE_2, caption, 0)
+        controls.addWidget(self.space.switches, 0, Qt.AlignRight | Qt.AlignTop)
 
     def hideEvent(self, event):
         self.space.dismiss()
@@ -228,7 +239,7 @@ class TableDialog(BaseDialog):
     def _title_menu(self):
         menu = QMenu(self)
         menu.setObjectName("ActionChecks")
-        pin = self._mode_bar._pin
+        pin = self._pin
         action = menu.addAction(menu_icon("pin"), "窗口置顶", pin.click)
         action.setCheckable(True)
         action.setChecked(pin.isChecked())
@@ -422,6 +433,7 @@ class TableDialog(BaseDialog):
 
     def set_mode(self, mode):
         if self.space.composing or mode == self.mode or mode not in ("text", "table") or (mode == "table" and not self.pages):
+            self._mode_bar.button(self.mode).setChecked(True)
             return
         self.space.remember_center()
         if self.mode == "table":
@@ -431,7 +443,7 @@ class TableDialog(BaseDialog):
         self.space.dismiss()
         self.space.stop()
         self.mode = mode
-        self._mode_bar.set_mode(mode)
+        self._mode_bar.button(mode).setChecked(True)
         if mode == "text":
             self._show_text_page()
         else:
@@ -667,7 +679,7 @@ class TableDialog(BaseDialog):
         self._schemes.setEnabled(not locked)
         self._translate.setVisible(not locked)
         self._translate.setEnabled(not locked)
-        self._sidebar.setEnabled(not locked)
+        self.space.switches.setEnabled(not locked)
         if len(self.pages) > 1:
             self._page_tools.setEnabled(not locked)
         self._copy_button.setEnabled(not locked)
@@ -863,16 +875,12 @@ class TableDialog(BaseDialog):
         text = self._page_input.text().strip()
         total = len(self.pages)
         self._page_input.setText(str(self._index + 1))
-        report = self._status.setText if self.mode == "table" else show_toast
         try:
             number = int(text) if text.isdecimal() else None
         except ValueError:
             number = None
-        if number is None:
-            report(f"请输入 1 到 {total} 之间的页码")
-            return
-        if not 1 <= number <= total:
-            report(f"请输入 1 到 {total} 之间的页码")
+        if number is None or not 1 <= number <= total:
+            show_toast(f"请输入 1 到 {total} 之间的页码")
             return
         self.show_page(number - 1)
         if self.mode == "table":
