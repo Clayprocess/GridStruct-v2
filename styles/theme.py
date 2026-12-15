@@ -673,9 +673,6 @@ QWidget#TableWorkbench QGraphicsView, QWidget#TableWorkbench QTextEdit#OCRFullTe
 QWidget#TableWorkbench QFrame#ReferenceCard, QWidget#TableWorkbench QTextEdit#ReferenceOutput {{
     background: transparent; border: none; padding: 0;
 }}
-QWidget#TableWorkbench QFrame#DocumentUpload {{
-    border: {T.HAIRLINE}px dashed {g['scrollThumb']}; border-radius: {T.GEMINI_METRICS['cardRadius']}px;
-}}
 QWidget#TableWorkbench QLabel#DocumentDropHint {{
     background: {g['popup']}; color: {g['text']}; border: {T.HAIRLINE}px solid {g['edge']};
     border-radius: {T.GEMINI_METRICS['cardRadius']}px; padding: {T.SPACE_2}px {T.SPACE_4}px;

@@ -75,6 +75,19 @@ def capture(dialog, state):
         app.sendEvent(gear, QEvent(QEvent.Leave))
 
 
+def check_upload_corners(upload):
+    # 单独抓取透明控件，镜像比对四角的线段和间隙，允许抗锯齿造成的细小差异。
+    image = upload.grab().toImage()
+    span = round((T.GEMINI_METRICS["cardRadius"] + T.SPACE_2) * image.devicePixelRatio())
+    points = [(x, y) for y in range(span) for x in range(span)]
+    corner = [image.pixelColor(x, y).alpha() for x, y in points]
+    assert min(corner) == 0 and max(corner) > 0
+    for right, bottom in ((True, False), (False, True), (True, True)):
+        opposite = [image.pixelColor(image.width() - 1 - x if right else x,
+                                     image.height() - 1 - y if bottom else y).alpha() for x, y in points]
+        assert sum(abs(a - b) for a, b in zip(corner, opposite)) < sum(corner) * .05
+
+
 def drop(widget, paths, hint):
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
@@ -106,6 +119,7 @@ def check(folder, mode):
         dialog.resize(1120, 640)
         capture(dialog, "empty")
         upload = dialog._upload
+        check_upload_corners(upload)
         assert (upload.geometry().center() - upload.parentWidget().rect().center()).manhattanLength() <= 2
         with patch("settings.SettingsDialog") as preferences:
             top_click(button(dialog, "设置 · 右键置顶"))

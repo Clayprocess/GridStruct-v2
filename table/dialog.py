@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout,
+    QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QStyledItemDelegate,
     QTableWidgetItem, QVBoxLayout, QWidget, QMenu,
 )
@@ -36,7 +36,7 @@ from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, T
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
-from .panes import TextPane
+from .panes import TextPane, UploadFrame
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -221,8 +221,7 @@ class TableDialog(BaseDialog):
     def _show_upload(self):
         self._mode_bar.setEnabled(False)
         self._source_name.setText("原图")
-        self._upload = QFrame()
-        self._upload.setObjectName("DocumentUpload")
+        self._upload = UploadFrame()
         self._upload.setMaximumSize(T.WORKBENCH_SOURCE_MIN, T.WORKBENCH_IMAGE_MIN)
         body = QVBoxLayout(self._upload)
         body.setSpacing(T.SPACE_3)
