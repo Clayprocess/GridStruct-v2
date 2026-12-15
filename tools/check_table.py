@@ -723,6 +723,7 @@ def check_document(app, mode):
     with patch("table.controller.QFileDialog.getOpenFileNames", return_value=(paths, "")), \
             patch("table.controller.show_message") as message:
         dialog = open_document()
+        dialog._select_file.click()
     assert "坏图.png" in message.call_args.args[2]
     assert dialog._source_name.toolTip() == "报表.pdf" and dialog.windowTitle() == "GridStruct-V2"
     # 按文件名排序，PDF 两页依次展开。
