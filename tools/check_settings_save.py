@@ -31,7 +31,7 @@ def check_sync_failure(folder, original, enable):
     """original：打开设置时注册表里的自启项；enable：用户在设置里把自启改成开还是关。"""
     from settings import SettingsDialog
     from tray import HOTKEY_DEFAULTS
-    s = _UnwritableSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
+    s = _UnwritableSettings(str(Path(folder) / f"sync-{enable}.ini"), QSettings.IniFormat)
     s.setValue("theme", "light")
     applied, registry = [], []
     with patch("settings.dialog.get_settings", return_value=s), \
@@ -45,9 +45,9 @@ def check_sync_failure(folder, original, enable):
         dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+B")
         dialog._autostart.setChecked(enable)
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-        dialog._save()
-        assert warning.called and "不可写" in warning.call_args.args[2]
-        assert dialog.result() == 0, "保存失败时设置窗口不能关"
+        assert warning.call_count == 3 and "不可写" in warning.call_args.args[2]
+        assert dialog._theme.currentData() == "light" and dialog._autostart.isChecked() != enable
+        assert dialog._hotkey_texts() == HOTKEY_DEFAULTS
         assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+T", "pin": "Alt+2"}, HOTKEY_DEFAULTS], \
             f"写配置失败后快捷键必须换回原来的：{applied}"
         assert registry == [enable, original], \
@@ -96,14 +96,21 @@ def check_frozen_entries(folder):
 
     fake = SimpleNamespace(HKEY_CURRENT_USER=0, KEY_SET_VALUE=0, REG_SZ=1,
                            OpenKey=lambda *_: nullcontext(), CreateKeyEx=lambda *_: nullcontext(),
-                           QueryValueEx=lambda key, name: registry[name], SetValueEx=write)
+                           QueryValueEx=lambda key, name: registry.get(name), SetValueEx=write,
+                           DeleteValue=lambda key, name: registry.pop(name))
     system = SimpleNamespace(platform="win32", frozen=True, executable=str(main))
     with patch.dict(sys.modules, {"winreg": fake}), patch("settings.dialog.sys", system), \
             patch("settings.dialog.Path", PureWindowsPath), patch("settings.dialog.get_settings", return_value=config):
         apply = Mock(return_value=None)
         tray = SettingsDialog(apply_hotkeys=apply)
-        tray._save()
-        assert tray.result() and tray._autostart.isEnabled()
+        assert tray._autostart.isEnabled() and tray._autostart.isChecked()
+        apply.assert_not_called()
+        assert not writes
+        tray._autostart.setChecked(False)
+        tray._autostart.setChecked(True)
+        tray._hotkeys["screenshot"].setKeySequence("F5")
+        apply.reset_mock()
+        tray._hotkeys["screenshot"].setKeySequence("F4")
         apply.assert_called_once_with({"screenshot": "F4", "document": "", "selection": "Alt+T", "pin": "Alt+2"})
         assert writes == [_autostart_command()] and writes[0].strip('"') == str(main)
         tray.deleteLater()
@@ -116,8 +123,7 @@ def check_frozen_entries(folder):
         # 即便禁用的控件被程序修改，也不能用未经托盘验证的值覆盖配置。
         document._hotkeys["screenshot"].setKeySequence("F5")
         document._autostart.setChecked(False)
-        document._save()
-        assert document.result() and config.value("hotkey/screenshot") == "F4"
+        assert config.value("hotkey/screenshot") == "F4"
         assert config.value("autostart", type=bool)
         assert len(writes) == 1 and registry["PixShot"] == (writes[0], 1)
         document.deleteLater()
@@ -182,13 +188,14 @@ def check_tray(app, folder):
         dialog = SettingsDialog(apply_hotkeys=apply)
         hotkey.register.side_effect = [4, 5]
         dialog._hotkeys["screenshot"].setKeySequence("F4")
-        dialog._save()
         assert shot.text() == "截图\tAlt+1"
         hotkey.register.side_effect = [6, None]
         dialog._hotkeys["screenshot"].setKeySequence("F5")
-        dialog._save()
         assert shot.text() == "截图\tF5"
-        assert all(word in warning.call_args.args[2] for word in ("不可写", "快捷键恢复失败", "未能恢复原来的开机自启设置"))
+        assert all(word in warning.call_args.args[2] for word in ("不可写", "快捷键恢复失败"))
+        dialog._autostart.setChecked(True)
+        assert all(word in warning.call_args.args[2] for word in ("不可写", "未能恢复原来的开机自启设置"))
+        assert not dialog._autostart.isChecked() and shot.text() == "截图\tF5"
         assert apply({"screenshot": "F5", "document": "", "selection": "Alt+T", "pin": "Alt+2"}) is None
         assert not apply({"pin": ""})
         assert actions[4].text() == "贴出剪贴板内容"
@@ -229,16 +236,13 @@ def check_restore_defaults(app, folder):
         manager = GlobalHotkey(app)
         settings = get_settings()
         apply, _ = _bind_hotkeys(manager, callbacks, settings, tray)
-        original = dict(active)
         dialog = SettingsDialog(apply_hotkeys=apply)
         assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Alt+2", "selection": "Alt+Q", "pin": ""}
-        dialog._item("reset").click()
-        assert dialog._hotkey_texts() == HOTKEY_DEFAULTS
-        assert active == original and stored_hotkeys(settings)["pin"] == ""
+        assert stored_hotkeys(settings)["pin"] == ""
         manager._on_hotkey(active[parse_hotkey("Alt+2")])
         callbacks["document"].assert_called_once_with()
-        dialog._save()
-        assert dialog.result() and stored_hotkeys(get_settings()) == HOTKEY_DEFAULTS
+        dialog._item("reset").click()
+        assert dialog._hotkey_texts() == stored_hotkeys(get_settings()) == HOTKEY_DEFAULTS
         assert set(active) == {parse_hotkey(k) for k in HOTKEY_DEFAULTS.values() if k}
         manager._on_hotkey(active[parse_hotkey("Alt+2")])
         callbacks["pin"].assert_called_once_with()
@@ -277,16 +281,16 @@ def check_unavailable_rollback(app, folder, registry_failure):
         user.UnregisterHotKey.side_effect = lambda hwnd, hid: active.pop(hid)
         apply, _ = _bind_hotkeys(manager, dict.fromkeys(HOTKEY_DEFAULTS), settings, Mock())
         dialog = SettingsDialog(apply_hotkeys=apply)
-        dialog._hotkeys["screenshot"].setKeySequence("F4")
-        dialog._hotkeys["selection"].setKeySequence("Alt+E")
         attempts.clear()
         if registry_failure:
             write.side_effect = OSError("注册表拒绝访问")
-            dialog._save()
-            write.side_effect = None
+            dialog._autostart.setChecked(True)
+            assert not dialog._autostart.isChecked() and not attempts
         else:
             with patch.object(settings, "status", return_value=QSettings.AccessError):
-                dialog._save()
+                dialog._hotkeys["screenshot"].setKeySequence("F4")
+                dialog._hotkeys["selection"].setKeySequence("Alt+E")
+            assert dialog._hotkey_texts() == HOTKEY_DEFAULTS
         assert not dialog.result() and warning.called
         assert parse_hotkey("Alt+T") not in attempts, attempts
         assert "快捷键恢复失败" not in warning.call_args.args[2]
@@ -297,11 +301,94 @@ def check_unavailable_rollback(app, folder, registry_failure):
         dialog = SettingsDialog(apply_hotkeys=apply)
         assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-        dialog._save()
-        assert dialog.result() and settings.value("theme") == "dark"
+        assert settings.value("theme") == "dark"
         warning.assert_not_called()
         dialog.deleteLater()
         manager.unregister()
+
+
+def check_immediate(app, folder):
+    """同一窗口里改多项、输入未完成时切页、失败后重开，用磁盘文件核对每项。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from settings import SettingsDialog
+
+    path = Path(folder) / "immediate.ini"
+    config = QSettings(str(path), QSettings.IniFormat)
+    registry = [None]
+    with patch("settings.dialog.get_settings", return_value=config), \
+            patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", side_effect=lambda: registry[0]), \
+            patch("settings.dialog._write_autostart", side_effect=lambda on: registry.__setitem__(0, ("cmd", 1) if on else None)), \
+            patch("settings.dialog.show_message") as warning, patch("settings.dialog.show_toast") as toast:
+        register = Mock(return_value=None)
+        dialog = SettingsDialog(apply_hotkeys=register)
+        dialog.show()
+        QTest.qWait(40)
+        assert not config.allKeys()
+        dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
+        assert config.value("theme") == app.property("theme_mode") == "dark"
+        dialog._language.setCurrentIndex(dialog._language.findData("zh_CN"))
+        toast.assert_called_once()
+        dialog._img_fmt.setCurrentIndex(dialog._img_fmt.findData("jpg"))
+        toggles = {"autostart": True, "snapOnly": True, "guides": True, "sameColor": False,
+                   "confirmExit": True, "ocrCopy": True, "ocrPin": False, "warmup": True,
+                   "selectionAuto": True, "selectionClipboard": True}
+        for name, value in toggles.items():
+            dialog._item(name).setChecked(value)
+        register.assert_not_called()
+        dialog._hotkeys["pin"].setKeySequence("F8")
+        register.assert_called_once()
+        assert config.value("hotkey/pin") == "F8"
+        with patch.object(config, "status", return_value=QSettings.AccessError):
+            dialog._theme.setCurrentIndex(dialog._theme.findData("light"))
+            assert dialog._theme.currentData() == config.value("theme") == app.property("theme_mode") == "dark"
+            dialog._guides.setChecked(False)
+            assert dialog._guides.isChecked() and config.value("capture_guides", type=bool)
+        assert warning.call_count == 2
+        dialog._root.navigate(6)
+        dialog._source.forceActiveFocus()
+        url = "https://dl.example.com/manifest.json"
+        QTest.keyClicks(dialog._view, url)
+        assert not config.contains("update/url")
+        QTest.keyClick(dialog._view, Qt.Key_Return)
+        assert dialog.isVisible() and config.value("update/url") == url
+        QTest.keyClicks(dialog._view, "?v=2")
+        assert config.value("update/url") == url
+        dialog._root.navigate(2)
+        QTest.qWait(30)
+        assert config.value("update/url") == url + "?v=2"
+        dialog._shot_dir.forceActiveFocus()
+        QTest.keyClicks(dialog._view, "D:/audit")
+        assert not config.contains("screenshot_dir")
+        dialog.close()
+        # 换路径读取，排除 QSettings 同进程共享缓存造成的假阳性。
+        copy = path.with_name("restart.ini")
+        copy.write_bytes(path.read_bytes())
+        with patch("settings.dialog.get_settings", return_value=QSettings(str(copy), QSettings.IniFormat)):
+            reopened = SettingsDialog(apply_hotkeys=register)
+        assert reopened._theme.currentData() == "dark" and reopened._language.currentData() == "zh_CN"
+        assert reopened._img_fmt.currentData() == "jpg" and reopened._shot_dir.property("text") == "D:/audit"
+        assert reopened._source.property("text") == url + "?v=2"
+        assert reopened._hotkey_texts()["pin"] == "F8"
+        assert {name: reopened._item(name).isChecked() for name in toggles} == toggles
+        reopened.show()
+        reopened._root.navigate(6)
+        QTest.qWait(30)
+        reopened._source.forceActiveFocus()
+        reopened._source.setProperty("text", "http://unsafe.invalid")
+        QTest.keyClick(reopened._view, Qt.Key_Return)
+        assert reopened.isVisible() and "https://" in reopened._root.property("sourceError")
+        assert reopened._s.value("update/url") == url + "?v=2"
+        reopened._root.navigate(2)
+        reopened._shot_dir.forceActiveFocus()
+        reopened._shot_dir.setProperty("text", "D:/other")
+        with patch.object(reopened._s, "status", return_value=QSettings.AccessError):
+            reopened.close()
+        assert not reopened.isVisible() and reopened._s.value("screenshot_dir") == "D:/audit"
+        assert "目录未保存" in toast.call_args.args[0]
+        reopened.deleteLater()
+        dialog.deleteLater()
 
 
 def main():
@@ -312,6 +399,7 @@ def main():
     with TemporaryDirectory() as upgrade:
         check_restore_defaults(app, upgrade)
     with TemporaryDirectory() as folder:
+        check_immediate(app, folder)
         check_frozen_entries(folder)
         check_tray(app, folder)
         check_unavailable_rollback(app, folder, False)

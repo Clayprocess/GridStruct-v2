@@ -56,7 +56,7 @@ def check_escape(app, flow):
         escape(flow)
         assert flow.recorder is worker and path.exists(), "快捷键录入 Esc 删除了录制"
         assert dialog.isVisible() and not edit.hasActiveFocus()
-        assert edit.property("sequence") == previous
+        assert previous != "F3" and edit.property("sequence") == dialog._s.value("hotkey/screenshot") == "F3"
         elapsed = worker.duration
         wait_until(lambda: worker.duration > elapsed)
         flow.toggle()

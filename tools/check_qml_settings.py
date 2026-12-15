@@ -1,4 +1,4 @@
-"""离屏操作真实设置页，覆盖搜索中断、快捷键录入、主题回滚与销毁。"""
+"""离屏操作真实设置页，覆盖搜索中断、快捷键录入、即时保存与销毁。"""
 
 from contextlib import ExitStack
 import ctypes
@@ -61,9 +61,9 @@ def check_navigation_hover(app):
         sample = QPoint(round((rect.left() + bounds(dialog, icon).left()) / 2), point.y())
         outside = QPoint(round(area.left() / 2), point.y())
         selected = QPoint(sample.x(), away.y())
-        cancel = dialog._item("cancel")
+        language = dialog._language
         pills = []
-        for control in (cancel, dialog._theme):
+        for control in (language, dialog._theme):
             box = bounds(dialog, control)
             pills.append((control, QPoint(round(box.left() + T.GEMINI_METRICS["small"]), round(box.center().y()))))
 
@@ -112,7 +112,7 @@ def check_navigation_hover(app):
                     rgb = pixel(frame, pos)
                     assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, active, rgb)), (
                         new, control.objectName(), rgb)
-                    if control is cancel:
+                    if control is language:
                         assert rgb == idle
                 QTest.qWait(16)
             for control, pos in pills:
@@ -132,12 +132,11 @@ def check_short_navigation():
         view = dialog._view
         sidebar = dialog._item("sidebar")
         area = bounds(dialog, sidebar)
-        actions = [bounds(dialog, dialog._item(name)) for name in ("save", "cancel")]
-        assert sidebar.clip() and all(area.bottom() < button.top() for button in actions)
-        assert not actions[0].intersects(actions[1]) and all(dialog._root.boundingRect().contains(b) for b in actions)
+        assert sidebar.clip() and area.bottom() == dialog._root.height() - T.GEMINI_METRICS["medium"]
+        assert dialog._item("save") is None and dialog._item("cancel") is None
         assert sidebar.property("contentY") == 0
         search = bounds(dialog, dialog._item("search"))
-        assert dialog.childAt(search.topLeft().toPoint()) is view
+        assert dialog.childAt(search.topLeft().toPoint() + view.pos()) is view
         assert isinstance(dialog.childAt(QPoint(48, 24)), FramelessChrome)
         nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
         assert len(nav) == 7
@@ -148,10 +147,7 @@ def check_short_navigation():
             item = nav[index]
             rect = bounds(dialog, item)
             assert item.hasActiveFocus() and area.contains(rect), (index, rect, area)
-            for child in nav:
-                visible = bounds(dialog, child).intersected(area)
-                assert not any(visible.intersects(button) for button in actions)
-            # 在保存按钮所在的横坐标点击实际导航项，保存或关闭都属于回归。
+            # 导航底部不再有动作按钮，每一行都必须可点击。
             # 点回第一项会自动滚到搜索框，选择最近的可见邻项，避免沿用滚动前的坐标。
             neighbor = min((c for c in nav if c is not item and area.contains(bounds(dialog, c))),
                            key=lambda c: abs(c.y() - item.y()))
@@ -159,8 +155,8 @@ def check_short_navigation():
             assert dialog._root.property("page") != index
             rect = bounds(dialog, item)
             assert area.contains(rect)
-            point = QPoint(round(actions[0].center().x()), round(rect.center().y()))
-            assert dialog.childAt(point) is view
+            point = rect.center().toPoint()
+            assert dialog.childAt(point + view.pos()) is view
             QTest.mouseClick(view, Qt.LeftButton, Qt.NoModifier, point)
             assert dialog.isVisible() and not dialog.result() and dialog._root.property("page") == index
         dialog.reject()
@@ -215,7 +211,7 @@ def check_narrow_pages(app, output):
                 with patch("settings.dialog.QFileDialog.getExistingDirectory", return_value="D:/audit") as select:
                     click(dialog, browse)
                     select.assert_called_once()
-                    assert directory.property("text") == "D:/audit"
+                    assert directory.property("text") == dialog._s.value("screenshot_dir") == "D:/audit"
     dialog.reject()
     dialog.deleteLater()
 
@@ -303,13 +299,24 @@ def check_caption(app):
             scheme.assert_called_with(Qt.ColorScheme.Dark)
         QTest.mouseClick(buttons["关闭"], Qt.LeftButton)
         assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
-        assert app.property("theme_mode") == "light"
+        assert app.property("theme_mode") == dialog._s.value("theme") == "dark"
         if hasattr(Qt, "ExpandedClientAreaHint"):
-            scheme.assert_called_with(Qt.ColorScheme.Light)
+            scheme.assert_called_with(Qt.ColorScheme.Dark)
         dll.dwmapi.DwmSetWindowAttribute.assert_not_called()
         dll.user32.RedrawWindow.assert_not_called()
         dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def check_corners(dialog):
+    shot = dialog.grab().toImage()
+    assert dialog.testAttribute(Qt.WA_TranslucentBackground)
+    inset = round(dialog.contentsMargins().top() * shot.devicePixelRatio())
+    assert inset > 0 and shot.pixelColor(0, 0).alpha() == 0
+    for x in (inset, shot.width() - inset - 1):
+        for y in (inset, shot.height() - inset - 1):
+            assert shot.pixelColor(x, y).alpha() < 128
+    assert shot.pixelColor(shot.width() // 2, inset + 2).alpha() == 255
 
 
 def check_windows(app):
@@ -329,13 +336,14 @@ def check_windows(app):
             dialog._root.navigate(index)
             QTest.qWait(40)
             window_buttons(dialog)
-            assert dialog._view.geometry() == dialog.rect()
+            assert dialog._view.geometry() == dialog.contentsRect()
             shot = dialog.grab().toImage()
             assert shot.save(str(output / f"{mode}-{name}.png"))
-            for x, role in ((12, "sidebar"), (460, "canvas")):
+            check_corners(dialog)
+            for x, role in ((48, "sidebar"), (460, "canvas")):
                 column = round(x * shot.devicePixelRatio())
-                assert shot.pixelColor(column, 0) == QColor(colors["edge"])
-                assert shot.pixelColor(column, round(2 * shot.devicePixelRatio())) == QColor(colors[role])
+                top = dialog.contentsMargins().top()
+                assert shot.pixelColor(column, round((top + 2) * shot.devicePixelRatio())) == QColor(colors[role])
         for name, message in (
             ("tray-about", SettingsDialog.about_dialog(VERSION)),
             ("confirm", MessageDialog(None, "退出截图", "未保存的标注将丢失。",
@@ -345,6 +353,7 @@ def check_windows(app):
             message.show()
             QTest.qWait(40)
             buttons = window_buttons(message)
+            check_corners(message)
             heading = next(w for w in message.findChildren(QLabel) if w.property("class") == "title")
             assert heading.geometry().right() < buttons["最小化"].x()
             assert message.grab().save(str(output / f"{mode}-{name}.png"))
@@ -391,7 +400,7 @@ def check_surfaces(app):
         picture = dialog._view.grabFramebuffer()
         assert picture.save(str(output / f"{mode}-dropdown.png"))
         corner = dialog._theme.mapToScene(dialog._theme.boundingRect().bottomLeft())
-        scale = picture.width() / dialog.width()
+        scale = picture.width() / dialog._view.width()
         assert picture.pixelColor(round((corner.x() + 8) * scale), round((corner.y() + 24) * scale)) == QColor(
             T.GEMINI[mode]["popup"])
         point = corner.toPoint() + QPoint(44, 56)
@@ -419,7 +428,7 @@ def check_surfaces(app):
         QTest.qWait(40)
         image = dialog._view.grabFramebuffer()
         assert image.save(str(output / f"{mode}-fade.png"))
-        scale = image.width() / dialog.width()
+        scale = image.width() / dialog._view.width()
         # 页名在不同平台的字形高度不一致，改取开关右边的卡片内边距。
         title = bounds(dialog, dialog._item("pageTitle"))
         section = dialog._selection_auto.parentItem()
@@ -436,7 +445,7 @@ def check_surfaces(app):
         assert colors[2] == QColor(T.GEMINI[mode]["card"]), colors
         assert min(colors[0].red(), colors[2].red()) < colors[1].red() < max(colors[0].red(), colors[2].red()), colors
         check_fade_input(dialog)
-        for button in (dialog._theme, dialog._uninstall, dialog._discard, dialog._release, dialog._item("save")):
+        for button in (dialog._theme, dialog._uninstall, dialog._discard, dialog._release, dialog._item("update")):
             assert button.height() == 32
         assert dialog._uninstall.property("glyph") == dialog._discard.property("glyph") == "trash"
     dialog.setMinimumWidth(485)
@@ -543,6 +552,57 @@ def check_workbench_restart(app, output, entry):
     apply_theme(app, original)
 
 
+def check_text_save_error(app, config, trigger):
+    # 回车不能顺带确认错误框，切页也不能把本次保存失败当作旧页的确认请求取消。
+    for page, name, key, old, new in (
+        (6, "updateSource", "update/url", "https://old.example.org", "https://new.example.org"),
+        (2, "directory", "screenshot_dir", "C:/old", "C:/new"),
+    ):
+        config.setValue(key, old)
+        config.sync()
+        dialog = SettingsDialog()
+        dialog.resize(760, 540)
+        dialog.open()
+        dialog._root.navigate(page)
+        QTest.qWait(40)
+        edit = dialog._item(name)
+        edit.forceActiveFocus()
+        edit.selectAll()
+        QTest.keyClicks(dialog._view, new)
+        assert edit.property("text") == new and config.value(key) == old
+        with patch("update.check_update", return_value=None) as check:
+            with patch.object(config, "status", return_value=QSettings.AccessError):
+                if trigger == "return":
+                    QTest.keyClick(dialog._view, Qt.Key_Return)
+                else:
+                    nav = next(c for c in dialog._item("search").parentItem().childItems() if c.objectName() == "nav1")
+                    pos = bounds(dialog, nav).center().toPoint()
+                    QTest.mousePress(dialog._view, Qt.LeftButton, pos=pos)
+                    QTest.qWait(80)
+                    QTest.mouseRelease(dialog._view, Qt.LeftButton, pos=pos)
+                    assert dialog._root.property("page") == 1
+                QTest.qWait(300)
+                assert edit.property("text") == config.value(key) == old
+                assert dialog._job is None
+                check.assert_not_called()
+                warning = app.activeModalWidget()
+                assert isinstance(warning, MessageDialog) and warning.isVisible(), (trigger, name)
+                assert warning.windowTitle() == "无法保存设置"
+                assert any("不可写" in label.text() for label in warning.findChildren(QLabel))
+                QTest.keyClick(warning, Qt.Key_Return)
+                assert not warning.isVisible()
+            if key == "update/url":
+                dialog._root.navigate(page)
+                QTest.qWait(40)
+                click_setting(dialog, dialog._item("update"))
+                wait(app, lambda: dialog._job is None, "未完成回填后的检查更新")
+                check.assert_called_once()
+                assert check.call_args.args[1] == old
+        dialog.close()
+        dialog.deleteLater()
+        config.remove(key)
+
+
 def check_app_updates(app, config):
     """从按钮开始，网络只用内存响应；挂起读操作后切页或销毁窗口。"""
     from io import BytesIO
@@ -611,7 +671,8 @@ def check_app_updates(app, config):
                 apply_theme(app, mode)
                 QTest.qWait(60)
                 assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-{state}.png"))
-                assert action.height() == 32 and dialog._item("save").property("primary") != action.property("primary")
+                primary = [c for c in dialog._root.findChildren(QQuickItem) if c.isVisible() and c.property("primary")]
+                assert action.height() == 32 and primary == ([action] if state in ("available", "ready") else [])
 
         def until(text):
             wait(app, lambda: text in row.property("hint"), text)
@@ -625,14 +686,26 @@ def check_app_updates(app, config):
             message.reject()
         address.setProperty("text", "http://dl.example.com/manifest.json")
         click_setting(dialog, action)
-        assert "https://" in row.property("hint") and not requests
-        dialog._save()
+        assert "https://" in dialog._root.property("sourceError") and not requests
         assert dialog.isVisible() and not config.contains("update/url")
         address.setProperty("text", url)
-        assert not requests
+        assert not requests and not config.contains("update/url") and not dialog._root.property("sourceError")
         click_setting(dialog, action)
+        assert config.value("update/url") == url
         until("当前已是最新版本")
         assert requests == [url]
+        address.forceActiveFocus()
+        address.setProperty("text", url + "?changed")
+        with patch.object(config, "status", return_value=QSettings.AccessError):
+            center = bounds(dialog, action).center().toPoint()
+            QTest.mousePress(dialog._view, Qt.LeftButton, pos=center)
+            assert address.hasActiveFocus() and address.property("text") == url + "?changed"
+            QTest.mouseRelease(dialog._view, Qt.LeftButton, pos=center)
+            QTest.qWait(30)
+            assert dialog._job is None and requests == [url] and config.value("update/url") == url
+            warning, = [w for w in dialog.findChildren(MessageDialog) if w.isVisible()]
+            assert warning.windowTitle() == "无法保存设置"
+            warning.reject()
         for error, text in ((URLError("offline"), "网络"),
                             (URLError(SSLCertVerificationError("certificate")), "安全连接")):
             diagnostic.reset_mock()
@@ -734,7 +807,7 @@ def check_app_updates(app, config):
                     ready.discard()
             wait(app, lambda: not list(root.parent.glob(".gridstruct-update-*")), "取消或关闭后暂存未清理")
             assert exe.read_bytes() == b"old"
-        assert not config.contains("update/url")
+        assert config.value("update/url") == ""
         with patch("settings.get_settings", return_value=config):
             for entry in ("gear", "tray"):
                 check_workbench_restart(app, output, entry)
@@ -761,11 +834,12 @@ def check_app_updates(app, config):
             resume.set()
             assert job.future.result(timeout=5) is None
         dialog = SettingsDialog()
-        dialog._item("updateSource").setProperty("text", url)
+        dialog._source.setProperty("text", url)
         with patch.object(config, "status", return_value=QSettings.AccessError), patch("settings.dialog.show_message"):
-            dialog._save()
-            assert not config.contains("update/url")
-        dialog._save()
+            dialog._source.editingFinished.emit()
+            assert config.value("update/url") == dialog._source.property("text") == ""
+        dialog._source.setProperty("text", url)
+        dialog._source.editingFinished.emit()
         assert config.value("update/url") == url
         dialog.deleteLater()
         opened = SettingsDialog()
@@ -817,6 +891,39 @@ def check_package_results(app):
         assert fixture.source.read_bytes() == fixture.original
 
 
+def check_package_layout(app):
+    with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+            patch("settings.dialog._read_autostart", return_value=None):
+        dialog = SettingsDialog(apply_hotkeys=lambda _: None)
+    dialog.resize(760, 540)
+    dialog.show()
+    dialog._root.navigate(5)
+    scroll = dialog._item("scroll")
+    bar = dialog._item("pageScrollBar")
+    info = dialog._root.property("packageInfo")
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for state in (dict(busy=True, downloading=True, percent=45, download="取消下载",
+                           message="正在下载：450.0 / 1000.0 MB（45%）"),
+                      dict(clearable=True, download="继续下载", message="已取消下载。"),
+                      dict(canUninstall=True, status="已安装", message="导入完成。")):
+            dialog._root.setProperty("packageInfo", dict(info, **state))
+            QTest.qWait(80)
+            assert scroll.property("contentY") == 0
+            for button in (dialog._release, dialog._uninstall):
+                rect = bounds(dialog, button)
+                assert button.isVisible() and rect.height() == T.WORKBENCH_PILL_HEIGHT
+                assert T.GEMINI_METRICS["header"] < rect.top() < rect.bottom() <= scroll.property("availableHeight"), rect
+            assert bar.isVisible() and bar.width() == T.SCROLL_EXTENT and not bar.property("active")
+            thumb = bar.property("contentItem")
+            assert thumb.height() >= T.SCROLL_MIN
+            frame = dialog._view.grabFramebuffer()
+            point = bounds(dialog, thumb).center() * frame.devicePixelRatio()
+            assert frame.pixelColor(point.toPoint()) == QColor(T.GEMINI[mode]["scrollThumb"])
+    dialog.close()
+    dialog.deleteLater()
+
+
 def check_long_package_error():
     dialog = SettingsDialog(apply_hotkeys=lambda _: None)
     dialog.resize(640, 440)
@@ -837,16 +944,12 @@ def check_long_package_error():
         query(alias)
         assert control.isVisible() and not dialog._theme.isVisible(), alias
     query("卸载")
-    assert scroll.height() == 440
+    assert scroll.height() == 440 - 2 * dialog.contentsMargins().top()
     assert dialog._item("fade").height() == 64
     assert isinstance(dialog.childAt(QPoint(480, 24)), FramelessChrome)
     area = scroll.mapRectToItem(dialog._root, scroll.boundingRect())
     assert area.bottom() == dialog._root.height()
-    for name in ("cancel", "save"):
-        item = dialog._item(name)
-        bounds = item.mapRectToItem(dialog._root, item.boundingRect())
-        assert bounds.height() == 32 and 0 <= bounds.left() < bounds.right() < area.left()
-        assert dialog._root.height() - bounds.bottom() == 16
+    assert dialog._item("save") is None and dialog._item("cancel") is None
     info = dialog._root.property("packageInfo")
     dialog._root.setProperty("packageInfo", dict(info, busy=True, message="正在卸载离线翻译包…"))
     message = "卸载失败，请检查读写权限：" + "项目归档/" * 60
@@ -923,14 +1026,13 @@ def check_keypad(config, write):
         click_setting(dialog, edit)
         assert edit.hasActiveFocus()
         QTest.keyClick(dialog._view, Qt.Key_1, Qt.AltModifier | Qt.KeypadModifier)
-        assert dialog._hotkey_texts()["document"] == "Alt+1"
-        dialog._save()
+        assert dialog._root.property("hotkeyField") == "document"
+        assert "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
-        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "Alt+1", "selection": "Alt+T", "pin": "Alt+2"}
-        # 旧版配置可能同时包含主键盘和小键盘的两种写法。
+        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2"}
         edit.setKeySequence("Alt+Num+1")
-        dialog._save()
         assert dialog.isVisible() and "相同的快捷键" in dialog._root.property("hotkeyError")
+        assert not edit.property("sequence")
         register.assert_not_called()
         write.assert_not_called()
         assert not config.allKeys()
@@ -956,10 +1058,10 @@ def check_recording_escape(app, config):
     QTest.keyClick(dialog._view, Qt.Key_Escape)
     assert dialog.isVisible() and not edit.hasActiveFocus()
     assert dialog._guides.isChecked() and app.property("theme_preference") == "dark"
-    assert dialog._hotkey_texts()["screenshot"] == "Alt+1"
+    assert dialog._hotkey_texts()["screenshot"] == config.value("hotkey/screenshot") == "F3"
     QTest.keyClick(dialog._view, Qt.Key_Escape)
-    assert not dialog.isVisible() and app.property("theme_preference") == "light"
-    assert not config.allKeys()
+    assert not dialog.isVisible() and app.property("theme_preference") == config.value("theme") == "dark"
+    assert config.value("capture_guides", type=bool)
     dialog.deleteLater()
 
 
@@ -992,24 +1094,28 @@ def check_selection_settings(app, config):
             assert selected.isVisible() and selected.isEnabled() and not other.isVisible()
             click(dialog, selected)
             assert selected.isChecked()
-        apply.assert_not_called()
+        assert [call.args for call in apply.call_args_list] == [(True, False), (True, True)]
+        assert SettingsDialog.selection_options(config) == (True, True)
         assert thumb.x() == 13
         dialog._root.navigate(5)
         for mode in ("light", "dark"):
             apply_theme(app, mode)
             QTest.qWait(80)
             assert dialog._view.grabFramebuffer().save(str(output / f"settings-{mode}.png"))
+        apply.reset_mock()
         with patch.object(config, "status", return_value=QSettings.AccessError), patch("settings.dialog.show_message"):
-            dialog._save()
-            assert not dialog.result() and SettingsDialog.selection_options(config) == (False, False)
+            copy.setChecked(False)
+            assert copy.isChecked() and SettingsDialog.selection_options(config) == (True, True)
             apply.assert_not_called()
+        auto.setChecked(False)
+        copy.setChecked(False)
+        apply.reset_mock()
         from selection import SelectionController
         controller = SelectionController(app)
         with patch("selection.gesture.register", return_value=False), \
-                patch.object(app, "apply_selection", controller.configure), \
-                patch("settings.dialog.show_message") as warning, patch("settings.dialog._restore_autostart"):
-            dialog._save()
-            assert not dialog.result() and not auto.isChecked() and not controller.monitor
+                patch.object(app, "apply_selection", controller.configure), patch("settings.dialog.show_message") as warning:
+            auto.setChecked(True)
+            assert dialog.isVisible() and not auto.isChecked() and not controller.monitor
             assert not controller.clipboard and SettingsDialog.selection_options(config) == (False, False)
             assert "未能开启划词翻译图标" in warning.call_args.args[2]
             assert dialog._root.property("page") == 5
@@ -1019,10 +1125,10 @@ def check_selection_settings(app, config):
             assert controller.monitor and not controller.clipboard
             assert not controller.configure(False, False)
         controller.shutdown()
+        copy.setChecked(True)
         auto.setChecked(True)
-        dialog._save()
-        assert dialog.result() and SettingsDialog.selection_options(config) == (True, True)
-        apply.assert_called_once_with(True, True)
+        assert dialog.isVisible() and SettingsDialog.selection_options(config) == (True, True)
+        assert [call.args for call in apply.call_args_list] == [(False, True), (True, True)]
         dialog.deleteLater()
         doc = SettingsDialog()
         doc._root.navigate(5)
@@ -1030,9 +1136,8 @@ def check_selection_settings(app, config):
             item = doc._item(name)
             assert not item.isEnabled() and item.isChecked()
             item.setChecked(False)
-        doc._save()
         assert SettingsDialog.selection_options(config) == (True, True)
-        assert apply.call_count == 1
+        assert apply.call_count == 2
         doc.deleteLater()
 
 
@@ -1050,13 +1155,21 @@ def main():
         check_windows(app)
         check_short_navigation()
         check_navigation_hover(app)
+        config.clear()
         check_surfaces(app)
+        config.clear()
         check_keypad(config, write)
         check_recording_escape(app, config)
+        config.clear()
+        check_text_save_error(app, config, "return")
+        check_text_save_error(app, config, "navigate")
         check_app_updates(app, config)
         check_package_results(app)
+        check_package_layout(app)
         check_long_package_error()
-        for close in ("cancel", "escape", "close"):
+        for close in ("reject", "escape", "close"):
+            config.clear()
+            apply_theme(app, "light")
             dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog.setAttribute(Qt.WA_DeleteOnClose)
             dialog.show()
@@ -1088,14 +1201,15 @@ def main():
             QTest.qWait(30)
             assert dialog._import_zip.isVisible() and not search.property("text")
             assert dialog._hotkey_texts()["screenshot"] == "Ctrl+Shift+B"
-            if close == "cancel":
-                dialog._item("cancel").click()
+            if close == "reject":
+                dialog.reject()
             elif close == "escape":
                 QTest.keyClick(view, Qt.Key_Escape)
             else:
                 dialog.close()
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-            assert app.property("theme_preference") == "light" and not config.allKeys()
+            assert app.property("theme_preference") == config.value("theme") == "dark"
+            assert config.value("hotkey/screenshot") == "Ctrl+Shift+B"
             write.assert_not_called()
 
         config.setValue("table/export_dir", "sample")
@@ -1110,15 +1224,14 @@ def main():
         QTest.qWait(30)
         click_setting(dialog, dialog._guides)
         assert dialog._guides.isChecked()
-        click(dialog, dialog._item("save"))
-        assert dialog.result() and config.value("capture_guides", type=bool)
+        assert dialog.isVisible() and config.value("capture_guides", type=bool)
         assert config.value("ocr/direct_copy", type=bool)
         assert config.value("table/export_dir") == "sample"
         assert not config.contains("translation/warmup")
         write.assert_not_called()
         dialog.deleteLater()
         check_selection_settings(app, config)
-    print("PASS 搜索结果反馈、小窗长错误滚动与收起、快捷键去重与录制取消、直达翻译、关闭回滚与延迟销毁")
+    print("PASS 搜索结果反馈、小窗长错误滚动与收起、快捷键去重与结束录入、直达翻译、关闭保留设置与延迟销毁")
 
 
 if __name__ == "__main__":

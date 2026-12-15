@@ -47,7 +47,7 @@ def check_checkbox_focus(dialog, mode):
         after = dialog._view.grabFramebuffer()
         assert before.size() == after.size()
         top = box.mapToScene(box.boundingRect().topLeft())
-        scale = after.width() / dialog.width()
+        scale = after.width() / dialog._view.width()
         assert sum(after.pixelColor(x, y) == color and before.pixelColor(x, y) != color
                    for x in range(int((top.x() - 6) * scale), int((top.x() + box.width() + 6) * scale))
                    for y in range(int((top.y() - 6) * scale), int((top.y() + box.height() + 6) * scale))) >= 30
@@ -85,7 +85,7 @@ def render_settings():
                     nav = next(item for item in items if item.objectName() == f"nav{row}")
                     point = nav.boundingRect().center()
                     point.setX(nav.width() - T.GEMINI_METRICS["inset"])
-                    sample = nav.mapToScene(point) * image.devicePixelRatio()
+                    sample = (nav.mapToScene(point) + dialog._view.pos()) * image.devicePixelRatio()
                     assert image.pixelColor(sample.toPoint()) == QColor(T.GEMINI[mode]["selected"])
                     assert image.save(str(output / f"{mode}-{width}-{row}.png"))
                     if row == 1:
