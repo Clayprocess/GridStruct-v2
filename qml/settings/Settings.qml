@@ -562,6 +562,9 @@ Rectangle {
                         keywords: "当前版本 下载并更新 立即重启更新"
                         GeminiPillButton {
                             objectName: "update"
+                            // Windows 按下时就会令地址框失焦，写入失败回填旧地址后，松开会误查旧源。
+                            // 保留键盘导航，由 _update_action 在保存成功后再移交焦点。
+                            focusPolicy: Qt.TabFocus
                             text: root.updateInfo.action || "检查更新"
                             primary: !!root.updateInfo.primary
                             ToolTip.visible: hovered && !!root.updateInfo.size

@@ -646,7 +646,11 @@ def check_app_updates(app, config):
         address.forceActiveFocus()
         address.setProperty("text", url + "?changed")
         with patch.object(config, "status", return_value=QSettings.AccessError):
-            click_setting(dialog, action)
+            center = bounds(dialog, action).center().toPoint()
+            QTest.mousePress(dialog._view, Qt.LeftButton, pos=center)
+            assert address.hasActiveFocus() and address.property("text") == url + "?changed"
+            QTest.mouseRelease(dialog._view, Qt.LeftButton, pos=center)
+            QTest.qWait(30)
             assert dialog._job is None and requests == [url] and config.value("update/url") == url
             warning, = [w for w in dialog.findChildren(MessageDialog) if w.isVisible()]
             assert warning.windowTitle() == "无法保存设置"
