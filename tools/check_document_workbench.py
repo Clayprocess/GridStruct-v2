@@ -168,7 +168,10 @@ def check(folder, mode):
             else:
                 drop(dialog._table.viewport(), [png], "松开以在新窗口打开")
             other, = windows() - {dialog}
-            assert other.pages[0].source == str(png) and other.parent() is None
+            # Windows 拖放返回正斜杠路径，文件框可能返回反斜杠。同时核实路径和磁盘文件身份。
+            source = Path(other.pages[0].source)
+            assert source == png and source.samefile(png), (method, source, png)
+            assert other.parent() is None, method
             active = controller._active[other]
             assert dialog._review is review and review.document.rows[1][1] == "人工改字"
             assert controller._active[dialog] is pending and not pending.cancelled
@@ -197,6 +200,7 @@ def check(folder, mode):
         assert not controller._active[second].cancelled
         second.close()
         assert not windows()
+        pdf.unlink()  # Windows 上仍有文件句柄会在这里直接失败。
     settings.clear()
     with patch("table.controller.show_message") as skipped:
         direct = open_document(paths=[str(wrong), str(png)])
@@ -239,7 +243,12 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         settings = QSettings(str(Path(tmp) / "settings.ini"), QSettings.IniFormat)
         with patch("settings.get_settings", return_value=settings), patch("table.controller._service", Mock()):
-            for theme in ("light", "dark"):
-                check(Path(tmp), theme)
-            check_last_window()
+            try:
+                for theme in ("light", "dark"):
+                    check(Path(tmp), theme)
+                check_last_window()
+            finally:
+                # 断言失败也释放 PDF，避免临时目录的清理错误掩盖首个失败。
+                app.closeAllWindows()
+                flush(app)
     print("PASS 文档入口、跨窗口编辑与任务隔离、PDF 释放、顶栏命中和明暗渲染", output)
