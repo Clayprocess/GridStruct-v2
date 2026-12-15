@@ -113,7 +113,7 @@ class RecordBar(Card):
         self.clock.setMinimumWidth(M["control"] * 2)
         self.pause = Pill(self, "暂停", "暂停 (Space)")
         self.stop = Pill(self, "停止", "停止 (Enter)", "stop", primary=True)
-        self.start = Pill(self, "立即开始", "立即开始 (Enter)", "circle", primary=True)
+        self.start = Pill(self, "立即开始", "立即开始 (Enter)", "record", primary=True)
         self.cancel = Pill(self, "", "取消 (Esc)", "x")
         for widget in (self.clock, self.start, self.pause, self.stop, self.cancel):
             row.addWidget(widget)

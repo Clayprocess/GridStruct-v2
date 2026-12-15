@@ -17,12 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QGraphicsTextItem, QMenu, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QGraphicsTextItem, QLabel, QMenu, QPushButton
 
 import pin
 from ocr import OCRDocument, OCRResult
 from ocr import controller as ocr_controller
 from styles import apply_theme, tokens as T
+from ui import AppToast
 
 
 OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "pin-interactions"
@@ -34,6 +35,11 @@ def flush(app, milliseconds=0):
     app.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     app.processEvents()
+
+
+def visible_toast(window):
+    toast, = [t for t in window.findChildren(AppToast) if t.isVisible()]
+    return toast
 
 
 def wait_for(app, predicate, description):
@@ -498,7 +504,7 @@ def main():
                         app.clipboard().clear()
                         key(window, Qt.Key_C, Qt.ControlModifier)
                         assert app.clipboard().text() == "Grid"
-                        assert text_toast.called
+                        assert text_toast.call_args.kwargs["anchor"] is window
                         text_toast.reset_mock()
                         key(window, Qt.Key_2)
                     key(window, Qt.Key_2)
@@ -508,7 +514,6 @@ def main():
                         assert window._rotation == 0
                         menu_action(window, "顺时针旋转")
                         assert window._rotation == 90
-                        window._hud.hide()
                         flush(app, 180)
                         assert window.grab().save(str(OUTPUT / f"rotation-{mode}-dpr-{dpr}.png"))
                     for angle in (90, 180, 270, 0):
@@ -628,8 +633,7 @@ def main():
                 assert sha256(stored_image.read_bytes()).hexdigest() == original_hash
                 assert pin.restore_pins()
                 restored = pin._open_pins[0]
-                assert not restored._hud.isHidden()
-                assert not restored.frameGeometry().intersects(restored._hud.frameGeometry())
+                assert not restored.frameGeometry().intersects(visible_toast(restored).frameGeometry())
                 assert restored.state() == expected
                 assert pixels(restored.image().toImage()) == expected_pixels
                 assert restored._document.draft == document.draft
@@ -670,7 +674,7 @@ def main():
                 assert pixels(app.clipboard().image()) == expected_image
                 for field in ("x", "y", "scale", "opacity", "topmost", "locked"):
                     assert replacement.state()[field] == before[field], field
-                assert pin_toast.call_count == 1
+                assert pin_toast.call_count == 1 and pin_toast.call_args.kwargs["anchor"] is replacement
                 pin_toast.reset_mock()
                 replacement._allow_close = True
                 replacement.close()
@@ -738,15 +742,19 @@ def main():
                 window = pin.show_pin(sample(1.5))
                 window.recognize_in_background()
                 wait_for(app, lambda: window._ocr_controller.state == "recognizing", "后台识别未开始")
-                assert window._hud.text() and not window._hud_timer.isActive()
+                pending = visible_toast(window)
+                assert pending.findChild(QLabel).text()
                 key(window, Qt.Key_2)
-                assert not window._hud_timer.isActive()
-                rotating.release.set()
-                wait_for(app, lambda: window._document is not None, "旋转后 OCR 结果未交付")
+                assert visible_toast(window) is pending
+                with patch.object(T, "PIN_HUD_MS", 80):
+                    rotating.release.set()
+                    wait_for(app, lambda: window._document is not None, "旋转后 OCR 结果未交付")
                 check_alignment(window)
-                with patch.object(window._hud_timer, "remainingTime", return_value=0):
-                    window._rotate(-90)
-                    assert window._hud_timer.isActive() and window._hud_timer.interval() == 1
+                result = visible_toast(window)
+                assert result is not pending
+                window._rotate(-90)
+                assert visible_toast(window) is result
+                wait_for(app, lambda: not window.findChildren(AppToast), "旋转后结果提示没有按时消失")
                 window._allow_close = True
                 window.close()
                 flush(app, 180)
@@ -762,11 +770,14 @@ def main():
                 window._ocr_controller.recognized.connect(delivered.append)
                 QTest.mouseDClick(window._content.viewport(), Qt.LeftButton, pos=QPoint(30, 20))
                 assert request.cancelled.is_set() and not window._ocr_controller.running
-                hud = window._hud.text()
+                hud = visible_toast(window)
+                before_close = hud.findChild(QLabel).text()
                 closing.release.set()
                 wait_for(app, lambda: service.active is None, "关闭后的后台任务未结束")
                 flush(app, 180)
-                assert window._closed and window._document is None and not delivered and window._hud.text() == hud
+                assert window._closed and window._document is None and not delivered
+                assert not hud.isVisible() and window.findChildren(AppToast) == [hud]
+                assert hud.findChild(QLabel).text() == before_close
                 window.deleteLater()
                 flush(app)
 
@@ -778,9 +789,10 @@ def main():
                 assert window._text_layer is None
                 failed.release.set()
                 wait_for(app, lambda: window._ocr_controller.state == "failed", "失败状态未交付")
-                assert "识别失败" in window._hud.text() and "合成识别失败" not in window._hud.text()
+                message = visible_toast(window).findChild(QLabel).text()
+                assert "识别失败" in message and "合成识别失败" not in message
                 menu_action(window, "文字识别")
-                assert window._hud.text()
+                assert visible_toast(window).findChild(QLabel).text()
                 retry.release.set()
                 wait_for(app, lambda: window._document is not None, "右键重试未完成")
                 window._allow_close = True

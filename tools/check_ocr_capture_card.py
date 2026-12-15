@@ -134,7 +134,7 @@ def check_loading(app):
                     assert progress.height() <= 4 and progress.width() > cancel.width()
                     assert isinstance(cancel, AppButton) and cancel.kind == "secondary"
                     assert cancel.isVisible() and cancel.height() == 32
-                    assert panel._ocr_feedback.width() <= T.OCR_CARD_WIDTH // 2
+                    assert panel._ocr_feedback.width() == panel._button_row.width()
                     before = progress.grab().toImage()
                     QTest.qWait(180)
                     assert (before != progress.grab().toImage()) == animate
@@ -148,6 +148,50 @@ def check_loading(app):
         window.close()
         flush(app)
     apply_theme(app, "light")
+
+
+def check_font_picker(app):
+    from annotate import AnnotationWindow
+    window = AnnotationWindow(sample(), QPoint(80, 60))
+    window.show()
+    # Windows 离屏插件没有完整字体库，用长名称和足以滚动的列表验收实际可见宽度。
+    longest = "Source Han Sans Traditional Chinese ExtraLight"
+    families = ["Microsoft YaHei UI", longest, *(f"Family {i}" for i in range(80))]
+    with patch.object(QFontDatabase, "families", return_value=families):
+        window.select_tool("text")
+        flush(app)
+        font = window._toolbar._options.findChild(AppDropdown)
+        assert font and font.accessibleName() == "字体"
+        QTest.mouseClick(font, Qt.LeftButton)
+        flush(app)
+        popup = app.activePopupWidget()
+        view = popup.findChild(QListView)
+        assert view.verticalScrollBar().isVisible()
+        assert app.primaryScreen().availableGeometry().contains(popup.frameGeometry())
+        index = view.model().index(font.values.index(longest), 0)
+        view.scrollTo(index)
+        flush(app)
+        item = view.visualRect(index)
+        assert view.viewport().height() % item.height() == 0
+        text_width = item.width() - 2 * T.GEMINI_METRICS["medium"]
+        assert view.fontMetrics().elidedText(longest, Qt.ElideRight, text_width) == longest
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=item.center())
+        flush(app)
+        assert window._canvas.style.font_family == font.current_value == longest
+        assert longest in font.toolTip() and not popup.isVisible()
+        with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
+            area = QRect(0, 0, 360, 800)
+            screen_at.return_value.availableGeometry.return_value = area
+            window._toolbar.set_position_near(window.geometry())
+            flush(app)
+            assert area.contains(window._toolbar.geometry())
+            assert font.visibleRegion().boundingRect() == font.rect()
+        window.select_tool("arrow")
+        window.select_tool("text")
+        flush(app)
+        assert window._toolbar._options.findChild(AppDropdown).current_value == longest
+    window.close()
+    flush(app)
 
 
 def check_direct_copy(app):
@@ -196,6 +240,8 @@ def check_card(app):
     assert {b.text() for b in buttons} == {"翻译", "工作台", "复制全文", "收起识别卡片", "下一处 (F8)"}
     assert [b for b in buttons if b.kind == "primary"] == [panel._copy_full]
     assert panel._open_workbench.kind == panel._translate.kind == "secondary"
+    assert panel._ocr_feedback.width() == panel._button_row.width()
+    assert panel._collapse._symbol == "collapse"
     assert panel._collapse.kind == "icon" and panel._collapse.width() == 32
     assert "结束截图" in panel._copy_full.toolTip() and "结束截图" in panel._open_workbench.toolTip()
     # 卡片在主条下方，整条不压住选区。
@@ -513,6 +559,7 @@ def screenshots(app):
                 screen_at.return_value.availableGeometry.return_value = area
                 panel.set_position_near(window.geometry())
                 flush(app)
+                assert panel._ocr_feedback.width() == panel._button_row.width()
                 hint = panel._ocr_hint
                 for widget in (panel._ocr_pending, panel._ocr_buttons["ocr_next"], hint):
                     assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
@@ -542,6 +589,7 @@ def main():
     with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
         try:
             check_loading(app)
+            check_font_picker(app)
             check_state_contract(app)
             check_direct_copy(app)
             check_card(app)

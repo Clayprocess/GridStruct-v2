@@ -4,14 +4,14 @@
 """
 
 from PySide6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, QTimer, Slot
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSpinBox, QToolButton,
-    QButtonGroup, QColorDialog, QFontComboBox, QFrame, QMenu, QSizePolicy, QWidgetAction,
+    QButtonGroup, QColorDialog, QFrame, QMenu, QSizePolicy, QWidgetAction,
 )
 
 from styles import tokens as T
-from ui import menu_icon, paint_svg, painted_icon, round_corners, subscribe_theme, tinted_icon
+from ui import AppDropdown, menu_icon, paint_svg, painted_icon, round_corners, subscribe_theme, tinted_icon
 from ui.motion import SelectionPill
 from .items import ArrowMarkItem, LineMarkItem, MarkStyle, SerialMarkItem, arrow_heads
 
@@ -221,6 +221,8 @@ class ToolOptions(QWidget):
 
     def fit_width(self, available):
         # 背景、描边会动态增加色块。每次按当前控件重新量宽，不重建正在输入的控件。
+        # 窄屏折行后允许字体按钮缩短，弹出列表仍独立按完整字体名测宽。
+        self.setMaximumWidth(available)
         frame = self.layout()
         frame.setDirection(QHBoxLayout.LeftToRight)
         self._controls.setDirection(QHBoxLayout.LeftToRight)
@@ -552,17 +554,23 @@ class ToolOptions(QWidget):
         self._bind(key, button, refresh)
 
     def _font(self):
-        font = QFontComboBox()
-        font.lineEdit().setFrame(False)
-        font.setMaximumWidth(120)
-        font.setToolTip("字体")
-        font.currentFontChanged.connect(lambda value: self._canvas.update_style("font_family", value.family()))
-        font.activated.connect(self._canvas.restore_focus)
+        font = AppDropdown()
+        font.setAccessibleName("字体")
+        font.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        font.setMinimumWidth(T.GEMINI_METRICS["comboMin"])
+        font.setMaximumWidth(200)
+        families = [name for name in QFontDatabase.families() if not QFontDatabase.isPrivateFamily(name)]
+        font.set_items((name, name) for name in families)
+        font.value_changed.connect(lambda name: self._canvas.update_style("font_family", name))
+        font.value_changed.connect(self._canvas.restore_focus)
         self._layout.addWidget(font)
 
         def refresh(value):
-            font.setCurrentFont(QFont(value, self._canvas.style.font_size))
-            font.lineEdit().setCursorPosition(0)
+            # 便携配置可能来自另一台电脑，保留原字体名，不能在打开选项时改写标注。
+            if value not in font.values:
+                font.set_items(((name, name) for name in [value, *families]), current=value)
+            font.set_current_value(value)
+            font.setToolTip(f"字体：{value}")
 
         self._bind("font_family", font, refresh)
 

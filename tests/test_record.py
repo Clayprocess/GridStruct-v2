@@ -8,7 +8,7 @@ import pytest
 from capture import ScreenManager
 from main import _bind_hotkeys
 from record import RecordFlow
-from record.capture import aligned_region, capture_regions
+from record.capture import Recorder, aligned_region, capture_regions
 from record.preview import file_mime, save_file
 from tray import HOTKEY_DEFAULTS, parse_hotkey
 
@@ -31,6 +31,34 @@ def test_mixed_dpi_never_captures_bounding_box(qapp, monkeypatch, pixels):
     bounds, parts = capture_regions(manager, QRect(-600, 600, 900, 200), pixels)
     assert bounds == QRect(-300, 600, 600, 600)
     assert parts == [QRect(-300, 900, 300, 300), QRect(0, 600, 300, 200)]
+
+
+def test_record_toolbar_start_pause_stop(qapp, monkeypatch):
+    keys = Mock()
+    flow = RecordFlow(qapp, keys)
+    monkeypatch.setattr("record.flow.exclude", lambda _: None)
+    start, stop = Mock(), Mock()
+    monkeypatch.setattr(Recorder, "start", start)
+    monkeypatch.setattr(Recorder, "stop", stop)
+    try:
+        flow.start_region(QRect(40, 40, 320, 200))
+        bar = flow.bar
+        assert bar.start.isVisible() and bar.start.icon_name == "record"
+        bar.start.click()
+        start.assert_called_once()
+        assert not bar.start.isVisible() and bar.stop.isVisible() and bar.pause.isVisible()
+        bar.pause.click()
+        assert flow.recorder.paused and bar.pause.text() == "继续"
+        bar.pause.click()
+        assert not flow.recorder.paused and bar.pause.text() == "暂停"
+        bar.stop.click()
+        stop.assert_called_once()
+        assert flow.bar is None and not flow.timer.isActive()
+        keys.release.assert_called_once_with(keys.register_escape.return_value)
+        flow.recorder.finished.emit()
+        assert flow.idle and flow.folder is None
+    finally:
+        flow.cancel()
 
 
 def test_record_esc_dismisses_popup_then_modal_then_cancels(qapp, monkeypatch):

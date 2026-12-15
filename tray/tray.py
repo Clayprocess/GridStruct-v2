@@ -16,7 +16,7 @@ _MENU_GROUPS = (
 
 
 _ICONS = {
-    "screenshot": "screenshot", "record": "circle", "document": "scan-text", "selection": "languages",
+    "screenshot": "screenshot", "record": "record", "document": "scan-text", "selection": "languages",
     "pin": "pin", "restore_pin_input": "mouse", "settings": "settings", "update": "download",
     "about": "info", "exit": "x",
 }

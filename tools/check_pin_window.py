@@ -10,15 +10,16 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPixmap
-from PySide6.QtWidgets import QApplication, QTextEdit, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QTextEdit, QToolButton
 
 from check_pin_interactions import sample
+from capture import ScreenManager
 from pin.window import PinWindow, PinTextWindow
 from styles import apply_theme, tokens as T
 from tray import create_tray
-from ui import install_theme_updates
+from ui import AppToast, install_theme_updates
 from ui.icons import _SymbolEngine
 
 
@@ -65,24 +66,38 @@ def closing_pin(window):
         window.close()
 
 
-def check_external_hud(app, tray):
+def check_zoom_then_capture(app):
+    manager = ScreenManager.instance()
+    with patch("ui.motion.motion_enabled", return_value=False), closing_pin(PinWindow(sample())) as pin:
+        pin.show()
+        pin.zoom(1.1)
+        toast = pin.findChild(AppToast)
+        assert toast.isVisible() and toast.findChild(QLabel).text() == "110%"
+        assert not pin.frameGeometry().intersects(toast.frameGeometry())
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    # 锚点销毁后，下一次截图和录制仍要能读取屏幕管理器缓存的 QScreen。
+    assert manager.screen_at(QPoint()).geometry() == app.primaryScreen().geometry()
+
+
+def check_external_toast(app, tray):
     for width, height in ((110, 38), (48, 32)):
         source = QPixmap(width, height)
         source.fill(QColor(T.PAPER_BACKGROUND))
         with closing_pin(PinWindow(source)) as pin:
             pin.show()
             pin.set_click_through(True)
-            hud = pin._hud
+            hud = pin.findChild(AppToast)
+            label = hud.findChild(QLabel)
             bounds = app.primaryScreen().availableGeometry()
             for corner in (bounds.topLeft(), bounds.bottomRight() - pin.rect().bottomRight()):
                 pin.move(corner)
                 app.processEvents()
                 assert hud.isVisible() and hud.isWindow() and hud.windowFlags() & Qt.WindowTransparentForInput
                 assert bounds.contains(hud.frameGeometry()) and not pin.frameGeometry().intersects(hud.frameGeometry())
-                assert "托盘图标 → 取消所有贴图鼠标穿透" in hud.text()
-                assert hud.height() >= hud.heightForWidth(hud.width())
+                assert "托盘图标 → 取消所有贴图鼠标穿透" in label.text()
+                assert label.height() >= label.sizeHint().height()
                 assert hud.grab().toImage().pixelColor(6, hud.height() // 2).alpha() > 128
-                assert hud.contentsRect().width() >= hud.fontMetrics().horizontalAdvance(hud.text().splitlines()[-1])
+                assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text().splitlines()[-1])
                 assert pin.grab(QRect(pin._origin, source.size())).toImage().pixelColor(0, 0) == QColor(T.PAPER_BACKGROUND)
             pin.hide()
             assert not hud.isVisible()
@@ -95,7 +110,7 @@ def check_external_hud(app, tray):
         pin.show()
         with patch.object(tray, "showMessage") as notify:
             pin.set_click_through(True)
-            assert not pin._hud.isVisible()
+            assert not pin.findChild(AppToast).isVisible()
             notify.assert_called_once()
             assert "取消所有贴图鼠标穿透" in notify.call_args.args[1]
 
@@ -149,23 +164,27 @@ def check_windows(app):
     install_theme_updates(app)
     apply_theme(app, "light")
     tray = create_tray(app, dict.fromkeys(
-        ("screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
+        ("screenshot", "record", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
         lambda: None))
-    check_external_hud(app, tray)
+    check_zoom_then_capture(app)
+    check_external_toast(app, tray)
     tray.set_hotkey("screenshot", "Ctrl+1")
     editor = QTextEdit("GridStruct")
     editor.selectAll()
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         requests = set()
+        names = set()
         draw = _SymbolEngine._pixmap
 
         def record(engine, pixels, state, on, scale):
+            names.add(engine.name)
             requests.add((pixels.width() / scale, pixels.height() / scale))
             return draw(engine, pixels, state, on, scale)
 
         with patch.object(_SymbolEngine, "_pixmap", record):
             check_menu(tray.contextMenu(), mode)
+        assert "record" in names and "circle" not in names
         assert requests == {(T.ICON_SIZE, T.ICON_SIZE)}, requests
         check_arrow_menu(app, mode)
         assert tray.contextMenu().actions()[0].text().endswith("Ctrl+1")

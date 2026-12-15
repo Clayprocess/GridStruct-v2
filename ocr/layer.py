@@ -110,7 +110,7 @@ class _SelectableTextItem(QGraphicsTextItem):
         self.setTextCursor(cursor)
         text = self.toPlainText()
         QApplication.clipboard().setText(text)
-        show_toast(f"已复制：{text if len(text) <= 24 else text[:24] + '…'}")
+        show_toast(f"已复制：{text if len(text) <= 24 else text[:24] + '…'}", anchor=self._layer.toast_anchor)
         event.accept()
         self._emit_selection()
 
@@ -139,11 +139,12 @@ class _SelectableTextItem(QGraphicsTextItem):
 class _TextLayer(QGraphicsObject):
     selectionChanged = Signal(object, str)
 
-    def __init__(self, document, mode, on_show_results, dpr):
+    def __init__(self, document, mode, on_show_results, dpr, toast_anchor):
         super().__init__()
         self.document = document
         self.mode = mode
         self.on_show_results = on_show_results
+        self.toast_anchor = toast_anchor
         self.setZValue(1000)
         # 识别结果的文字不会再变（改字只进全文），文字层建一次就够。
         # 自定义图元要留 Python 引用，否则包装对象被回收，重写的 paint 和事件随之失效。
@@ -166,11 +167,11 @@ class _TextLayer(QGraphicsObject):
             item.update()
 
 
-def add_text_layer(scene, results, mode="light", on_show_results=None, *, dpr=None):
+def add_text_layer(scene, results, mode="light", on_show_results=None, *, dpr=None, toast_anchor=None):
     """文件页只缓存文字证据，四点框按当前显示的原图 DPR 换算。"""
     document = results if isinstance(results, OCRDocument) else OCRDocument(results)
     if dpr is None:
         dpr = document.image.devicePixelRatio()
-    layer = _TextLayer(document, mode, on_show_results, dpr)
+    layer = _TextLayer(document, mode, on_show_results, dpr, toast_anchor)
     scene.addItem(layer)
     return layer

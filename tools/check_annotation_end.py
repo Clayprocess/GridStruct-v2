@@ -61,6 +61,27 @@ def draw_rect(app, window, start=QPoint(20, 20), end=QPoint(120, 90)):
     flush(app)
 
 
+def check_save_continue(app, directory):
+    window = open_window(app)
+    draw_rect(app, window)
+    path = str(directory / "shot.png")
+    app.clipboard().setText("保留")
+    with patch("export.image.QFileDialog.getSaveFileName", return_value=(path, "PNG (*.png)")):
+        window._toolbar._buttons["save"].click()
+    flush(app)
+    assert window.isVisible() and window._canvas._undo.isClean()
+    saved = QImage(path).convertToFormat(QImage.Format_ARGB32)
+    assert saved == window._render().toImage().convertToFormat(QImage.Format_ARGB32)
+    assert app.clipboard().text() == "保留"
+    draw_rect(app, window, QPoint(165, 130), QPoint(250, 190))
+    assert not window._canvas._undo.isClean() and window._canvas._undo.count() == 2
+    with patch("annotate.window._confirm_exit", return_value=False) as confirm:
+        window.trigger_action("escape")
+        assert confirm.called and window.isVisible()
+    window.close()
+    flush(app)
+
+
 def check_longshot_confirm(app):
     # 没有标注：直接改做长截图，不打断。
     window = open_window(app)
@@ -946,6 +967,7 @@ def main():
     with TemporaryDirectory() as folder, \
             patch("settings.storage.data_directory", return_value=Path(folder)):
         try:
+            check_save_continue(app, Path(folder))
             check_longshot_confirm(app)
             check_escape_while_drawing(app)
             check_pin_annotation(app)
