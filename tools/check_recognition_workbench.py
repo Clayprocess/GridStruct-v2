@@ -679,6 +679,8 @@ def check_live_theme(app):
     preferences._theme.setCurrentIndex(preferences._theme.findData("dark"))
     verify("dark")
     preferences.reject()
+    verify("dark")
+    apply_theme(app, "light")
     verify("light")
     with patch("styles.theme._system_is_dark", return_value=False) as dark:
         key = dialog._mode_bar._pin.icon().cacheKey()
@@ -690,7 +692,7 @@ def check_live_theme(app):
         dark.return_value = False
         app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
         verify("light")
-    assert get_settings().value("theme") == "light"
+    assert get_settings().value("theme") == "dark"
     preferences.deleteLater()
     close(app, dialog)
     apply_theme(app, "dark")

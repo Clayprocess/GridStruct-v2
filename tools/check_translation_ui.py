@@ -633,9 +633,9 @@ def check_tray_interrupts():
 
 def check_settings_interrupts(fixture=None, title=None):
     from capture import ScreenshotFlow
-    get_settings().setValue("theme", "light")
-    apply_theme(app, "light")
     for action in ("最小化", "切页", "改正文", "关闭", "取消截图"):
+        get_settings().setValue("theme", "light")
+        apply_theme(app, "light")
         stage(f"{title or '设置页'} / {action}")
         if action == "取消截图":
             flow = ScreenshotFlow(app)
@@ -658,6 +658,8 @@ def check_settings_interrupts(fixture=None, title=None):
         settings = open_settings(panel)
         settings._theme.setCurrentIndex(settings._theme.findData("dark"))
         assert app.property("theme_mode") == "dark"
+        saved = app.styleSheet(), app.palette()
+        assert saved != original and get_settings().value("theme") == "dark"
         if title:
             with patch.object(SettingsDialog, "_package_action") as task:
                 interrupt_confirmation(settings, title, interrupt)
@@ -666,14 +668,14 @@ def check_settings_interrupts(fixture=None, title=None):
             interrupt()
         flush(app)
         assert app.activeModalWidget() is None, action
-        assert app.property("theme_mode") == app.property("theme_preference") == "light", action
-        assert (app.styleSheet(), app.palette()) == original, action
+        assert app.property("theme_mode") == app.property("theme_preference") == "dark", action
+        assert get_settings().value("theme") == "dark" and (app.styleSheet(), app.palette()) == saved, action
         if fixture:
             assert tr.is_installed() and tr.verify_install().model == fixture.model
             tr.uninstall_package()
         if action not in ("取消截图", "关闭"):
             close(app, owner)
-    print("PASS 设置随窗口中断、主题与调色板回滚", title or "设置页")
+    print("PASS 设置随窗口中断、保留已生效主题与调色板", title or "设置页")
 
 
 def check_failed_reimport(path):
@@ -731,7 +733,7 @@ def check_install_reopen():
                 patch("translation.is_installed", side_effect=lambda: installed), \
                 patch.object(tr.TranslationClient, "translate", return_value="译文"):
             settings = open_settings(panel)
-            before = config.value("ocr/direct_copy")
+            before = config.value("ocr/direct_copy", False, type=bool)
             settings._ocr_copy.toggle()
             settings._package_action("import", "test.zip")
             wait(app, lambda: settings._package_result.property("text") == "正在校验测试包", "未进入导入")
@@ -750,7 +752,7 @@ def check_install_reopen():
                 wait(app, panel.copy.isEnabled, "安装完成后未翻译")
             settings.reject()
             flush(app)
-            assert config.value("ocr/direct_copy") == before
+            assert config.value("ocr/direct_copy", type=bool) != before
             if fail:
                 assert panel.error.text() == "测试包校验失败" and not panel.copy.isEnabled()
     close(app, dialog)

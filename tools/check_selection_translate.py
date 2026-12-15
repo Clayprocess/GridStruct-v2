@@ -1229,19 +1229,16 @@ def check_keys(config):
         assert dialog._hotkey_texts() == HOTKEY_DEFAULTS and edit.property("sequence") == "Alt+T"
         click(dialog._view, edit)
         QTest.keyClick(dialog._view, Qt.Key_1, Qt.AltModifier | Qt.KeypadModifier)
-        dialog._save()
         assert "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
         dialog._item("reset").click()
         assert dialog._hotkey_texts() == HOTKEY_DEFAULTS
         edit.setKeySequence("Alt+W")
-        dialog._save()
         assert config.value("hotkey/selection") == "Alt+W"
         dialog.deleteLater()
         doc = SettingsDialog()
         assert not doc._hotkeys["selection"].isEnabled()
         doc._hotkeys["selection"].clear()
-        doc._save()
         assert config.value("hotkey/selection") == "Alt+W"
         doc.deleteLater()
 
@@ -1267,16 +1264,16 @@ def check_conflict(app, config):
         dialog = SettingsDialog(apply_hotkeys=apply)
         assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-        dialog._save()
-        assert dialog.result() and config.value("theme") == "dark"
+        assert config.value("theme") == "dark"
         assert user.RegisterHotKey.call_count == calls
         warning.assert_not_called()
         dialog.deleteLater()
         dialog = SettingsDialog(apply_hotkeys=apply)
         dialog._hotkeys["selection"].setKeySequence("Alt+W")
-        dialog._save()
-        assert not dialog.result() and config.value("hotkey/selection") == "Alt+T"
-        assert warning.call_args.args[1] == "快捷键冲突"
+        assert not config.contains("hotkey/selection") and stored_hotkeys(config)["selection"] == "Alt+T"
+        assert dialog._root.property("hotkeyField") == "selection" and "Alt+W" in dialog._root.property("hotkeyError")
+        assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
+        warning.assert_not_called()
         dialog.deleteLater()
         user.RegisterHotKey.side_effect = [False, True]
         with patch("tray.hotkey.sys") as system, patch.object(ctypes, "get_last_error", return_value=87, create=True):

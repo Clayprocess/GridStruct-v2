@@ -5,7 +5,13 @@ import "../components"
 
 Rectangle {
     id: root
+    property bool maximized: false
+    radius: maximized ? 0 : g.cardRadius
     color: g.canvas
+    property int scrollExtent
+    property int scrollMin
+    property string hotkeyField
+    property string sourceError
     property bool tray: false
     property bool windows: false
     property bool feedback: false
@@ -27,8 +33,21 @@ Rectangle {
     readonly property bool compact: width < g.navWidth + 2 * (g.margin + g.inset) + release.implicitWidth
     readonly property int sidebarWidth: compact ? g.comboMin + 2 * g.medium : g.navWidth
     readonly property int pageMargin: compact ? g.medium : g.margin
-    signal save()
-    signal cancel()
+    signal dismiss()
+
+    component AppScrollBar: ScrollBar {
+        id: bar
+        width: root.scrollExtent
+        minimumSize: Math.min(1, root.scrollMin / Math.max(1, height))
+        policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+        padding: 0
+        hoverEnabled: true
+        background: null
+        contentItem: Rectangle {
+            color: bar.hovered || bar.pressed ? g.note : g.scrollThumb
+            radius: width / 2
+        }
+    }
 
     function navigate(index) {
         search.clear()
@@ -44,23 +63,23 @@ Rectangle {
             scroll.contentY = root.contentTop + y + item.height + g.small - scroll.availableHeight
     }
     onQueryChanged: scroll.contentY = 0
-    Keys.onEscapePressed: event => { if (!event.isAutoRepeat) cancel() }
-    Keys.onReturnPressed: save()
-    Keys.onEnterPressed: save()
+    Keys.onEscapePressed: event => { if (!event.isAutoRepeat) dismiss() }
     Shortcut { sequences: [StandardKey.Find]; onActivated: { search.forceActiveFocus(); search.selectAll() } }
 
     Rectangle {
         width: root.sidebarWidth
         height: parent.height
         color: g.sidebar
+        topLeftRadius: root.radius
+        bottomLeftRadius: root.radius
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }
         Flickable {
             id: sidebar
             objectName: "sidebar"
             x: g.medium
-            y: Math.min(g.header, Math.max(root.topInset, actions.y - navItems.height - g.large))
+            y: Math.min(g.header, Math.max(root.topInset, parent.height - navItems.height - g.large))
             width: parent.width - 2 * x
-            height: actions.y - g.small - y
+            height: parent.height - g.medium - y
             clip: true
             contentWidth: width
             contentHeight: navItems.height
@@ -70,11 +89,7 @@ Rectangle {
                 const top = item === navigation.itemAt(0) && item.y + item.height <= height ? 0 : item.y
                 contentY = Math.max(0, Math.min(contentHeight - height, top, Math.max(contentY, item.y + item.height - height)))
             }
-            ScrollBar.vertical: ScrollBar {
-                width: g.tiny
-                background: null
-                contentItem: Rectangle { color: g.off; radius: width / 2 }
-            }
+            ScrollBar.vertical: AppScrollBar {}
             Column {
                 id: navItems
                 width: parent.width
@@ -134,8 +149,8 @@ Rectangle {
                         onClicked: root.navigate(index)
                         Keys.onUpPressed: root.navigate(Math.max(0, index - 1))
                         Keys.onDownPressed: root.navigate(Math.min(root.pages.length - 1, index + 1))
-                        Keys.onReturnPressed: root.save()
-                        Keys.onEnterPressed: root.save()
+                        Keys.onReturnPressed: root.navigate(index)
+                        Keys.onEnterPressed: root.navigate(index)
                         GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
                     }
                 }
@@ -209,10 +224,15 @@ Rectangle {
             contentHeight: root.contentTop + cards.height + g.small + feedback.height
             boundsBehavior: Flickable.StopAtBounds
             clip: true
-            ScrollBar.vertical: ScrollBar {
-                width: g.small
-                background: null
-                contentItem: Rectangle { color: g.off; radius: width / 2 }
+            ScrollBar.vertical: AppScrollBar {
+                objectName: "pageScrollBar"
+                parent: scroll.parent
+                anchors.right: parent.right
+                anchors.rightMargin: g.tiny
+                anchors.top: parent.top
+                anchors.topMargin: root.topInset
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: g.large
             }
             // 固定在视口底部，搜索和滚动只影响设置行。底部留出同高空间，末行可完整滚入。
             Rectangle {
@@ -226,14 +246,14 @@ Rectangle {
                 readonly property bool busy: !!root.packageInfo.busy
                 onBusyChanged: if (!busy) recent.restart()
                 // 分组已按页码或搜索命中决定可见性，搜索时不能沿用之前的页码。
-                visible: !!root.packageInfo.message && (packageSection.visible || busy || recent.running)
+                visible: !!root.packageInfo.message && (packageSection.visible || preparation.visible || busy || recent.running)
                 Timer { id: recent; interval: 5000 }
                 MouseArea { anchors.fill: parent }
                 Column {
                     id: notice
                     x: root.pageMargin
                     y: g.medium
-                    bottomPadding: g.tiny
+                    bottomPadding: g.small
                     width: parent.width - x
                     spacing: g.small
                     Rectangle {
@@ -247,7 +267,7 @@ Rectangle {
                             width: parent.width * (root.packageInfo.percent || 0) / 100
                             height: parent.height
                             radius: height / 2
-                            color: g.accent
+                            color: g.note
                         }
                     }
                     Flickable {
@@ -260,13 +280,7 @@ Rectangle {
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
                         interactive: contentHeight > height
-                        ScrollBar.vertical: ScrollBar {
-                            width: g.small
-                            anchors.right: parent.right
-                            policy: details.interactive ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                            background: null
-                            contentItem: Rectangle { color: g.off; radius: width / 2 }
-                        }
+                        ScrollBar.vertical: AppScrollBar {}
                         GeminiText {
                             id: result
                             objectName: "packageResult"
@@ -371,7 +385,7 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "图片格式"
-                        hint: "PNG 画质无损、适合文字与表格；JPG 体积更小、适合照片。"
+                        hint: "PNG 无损，适合文字和表格。JPG 更小，适合照片。"
                         GeminiPillCombo {
                             objectName: "format"
                             Accessible.name: "图片格式"
@@ -397,6 +411,9 @@ Rectangle {
                 Section {
                     id: shortcuts
                     category: 4
+                    function hintFor(name, fallback = "") {
+                        return root.hotkeyField === name && root.hotkeyError ? root.hotkeyError : fallback
+                    }
                     function exitRecording() {
                         const target = root.query ? search : navigation.itemAt(category)
                         target.forceActiveFocus(Qt.TabFocusReason)
@@ -405,6 +422,7 @@ Rectangle {
                     keywords: "全局快捷键 全局热键"
                     GeminiRow {
                         title: "截图"
+                        hint: shortcuts.hintFor("screenshot")
                         Hotkey {
                             objectName: "screenshot"
                             Accessible.name: "截图快捷键"
@@ -413,6 +431,7 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "剪贴板贴图"
+                        hint: shortcuts.hintFor("pin")
                         keywords: "清除 贴出剪贴板内容"
                         Hotkey {
                             id: pinKey
@@ -424,7 +443,7 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "识别文档"
-                        hint: "推荐 Ctrl+Alt+D"
+                        hint: shortcuts.hintFor("document", "推荐 Ctrl+Alt+D")
                         keywords: "清除"
                         Hotkey {
                             id: document
@@ -436,6 +455,7 @@ Rectangle {
                     }
                     GeminiRow {
                         title: "划词翻译"
+                        hint: shortcuts.hintFor("selection")
                         keywords: "清除 选中 翻译"
                         Hotkey {
                             id: selectionKey
@@ -448,16 +468,10 @@ Rectangle {
                     GeminiRow {
                         title: "全局快捷键"
                         keywords: "恢复默认"
-                        hint: !root.tray ? root.trayHint : "点击按键框后按下新快捷键。保存后生效，冲突时保留原设置。"
+                        hint: !root.tray ? root.trayHint : shortcuts.hintFor("reset", "点击按键框后按下新快捷键。立即生效，冲突时保留原设置。")
                         stacked: true
                         GeminiPillButton { objectName: "reset"; text: "恢复默认" }
                     }
-                }
-                GeminiText {
-                    width: parent.width
-                    visible: root.hotkeyError.length > 0 && shortcuts.visible
-                    color: g.error
-                    text: root.hotkeyError
                 }
                 Section {
                     category: 5
@@ -478,7 +492,7 @@ Rectangle {
                     GeminiRow {
                         title: "兼容更多应用的取词模式"
                         keywords: "划词翻译 Ctrl+C 微信 复制 剪贴板兼容取词"
-                        hint: selectionSection.unavailable || "默认关闭。按快捷键无法直接取词时，临时复制并尝试还原剪贴板。内容可能留在剪贴板历史中。"
+                        hint: selectionSection.unavailable || "快捷键取词失败时临时复制并尝试还原，内容可能留在剪贴板历史中。"
                         Toggle {
                             objectName: "selectionClipboard"
                             label: "兼容更多应用的取词模式"
@@ -490,50 +504,45 @@ Rectangle {
                     id: packageSection
                     category: 5
                     GeminiRow {
-                        id: offline
                         title: "离线翻译包（中英互译） · " + (root.packageInfo.status || "")
                         hint: "约 1 GB，本机离线运行。仅点击下载时连接 GitHub。"
                         keywords: "扩展包 离线包 中英互译扩展包 下载 继续下载 取消 清除 ZIP 导入 安装"
                         stacked: true
-                        Column {
-                            width: offline.available
-                            spacing: g.medium
-                            Flow {
-                                width: parent.width
-                                spacing: g.small
-                                GeminiPillButton {
-                                    objectName: "download"
-                                    glyph: root.packageInfo.downloading ? "stop" : "download"
-                                    text: root.packageInfo.download || "下载翻译包"
-                                    enabled: !!root.packageInfo.canDownload
-                                }
-                                GeminiPillButton {
-                                    objectName: "importZip"
-                                    text: "导入本地 ZIP"
-                                    enabled: !root.packageInfo.busy
-                                }
-                            }
-                            GeminiPillButton {
-                                objectName: "discard"
-                                glyph: "trash"
-                                text: "清除未完成的下载"
-                                visible: !!root.packageInfo.clearable
-                            }
+                        GeminiPillButton {
+                            objectName: "download"
+                            glyph: root.packageInfo.downloading ? "stop" : "download"
+                            text: root.packageInfo.download || "下载翻译包"
+                            enabled: !!root.packageInfo.canDownload
+                        }
+                        GeminiPillButton {
+                            objectName: "importZip"
+                            text: "导入本地 ZIP"
+                            enabled: !root.packageInfo.busy
+                        }
+                        GeminiPillButton {
+                            objectName: "discard"
+                            glyph: "trash"
+                            text: "清除未完成的下载"
+                            visible: !!root.packageInfo.clearable
                         }
                     }
+                    GeminiRow {
+                        title: "管理离线翻译包"
+                        hint: "释放内存会中断正在进行的翻译。"
+                        keywords: "卸载 扩展包 离线包"
+                        stacked: true
+                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "释放翻译内存"; enabled: !root.packageInfo.busy }
+                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载翻译包"; enabled: !!root.packageInfo.canUninstall }
+                    }
+                }
+                Section {
+                    id: preparation
+                    category: 5
                     GeminiRow {
                         title: "启动后自动准备离线翻译"
                         keywords: "启动后延迟预热离线翻译"
                         hint: root.tray ? "默认关闭。提前加载可加快首次翻译，空闲 5 分钟后释放内存。" : root.trayHint
                         Toggle { objectName: "warmup"; label: "启动后自动准备离线翻译"; enabled: root.tray }
-                    }
-                    GeminiRow {
-                        title: "管理离线翻译包"
-                        hint: "操作立即生效，取消设置无法撤销。释放内存会中断翻译。"
-                        keywords: "卸载 扩展包 离线包"
-                        stacked: true
-                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "释放翻译内存"; enabled: !root.packageInfo.busy }
-                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载翻译包"; enabled: !!root.packageInfo.canUninstall }
                     }
                     GeminiRow {
                         title: "存储与许可"
@@ -552,7 +561,6 @@ Rectangle {
                               + (root.updateInfo.message ? "\n" + root.updateInfo.message : "")
                         keywords: "当前版本 下载并更新 立即重启更新"
                         GeminiPillButton {
-                            id: updateButton
                             objectName: "update"
                             text: root.updateInfo.action || "检查更新"
                             primary: !!root.updateInfo.primary
@@ -583,10 +591,12 @@ Rectangle {
                     GeminiRow {
                         id: sourceRow
                         title: "更新源地址"
+                        hint: root.sourceError
                         keywords: "HTTPS manifest.json Cloudflare"
                         stacked: true
                         TextField {
                             objectName: "updateSource"
+                            onTextChanged: root.sourceError = ""
                             Accessible.name: sourceRow.title
                             placeholderText: "留空使用默认更新源"
                             color: g.text
@@ -626,6 +636,7 @@ Rectangle {
         // 让内容滚到标题背后。上方保持不透明，窗口按钮与页名下方都不透字。
         Rectangle {
             objectName: "fade"
+            topRightRadius: root.radius
             width: parent.width - g.small
             height: g.header
             gradient: Gradient {
@@ -651,32 +662,6 @@ Rectangle {
             text: "未找到相关设置"
             visible: !!root.query && !cards.visibleChildren.length
             color: g.note
-        }
-    }
-    // 保留正文之后的键盘访问顺序，按钮在左栏底部，不占右栏滚动空间。
-    Grid {
-        id: actions
-        columns: root.compact ? 1 : 2
-        x: Math.round((root.sidebarWidth - width) / 2)
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: g.large
-        spacing: g.small
-        GeminiPillButton {
-            objectName: "cancel"
-            ToolTip.visible: hovered
-            ToolTip.text: "取消 (Esc)"
-            width: root.compact ? sidebar.width : implicitWidth
-            text: "取消"
-            onClicked: root.cancel()
-        }
-        GeminiPillButton {
-            objectName: "save"
-            ToolTip.visible: hovered
-            ToolTip.text: "保存设置 (Enter)"
-            width: root.compact ? sidebar.width : implicitWidth
-            text: "保存设置"
-            primary: !(updateButton.visible && updateButton.primary)
-            onClicked: root.save()
         }
     }
 }

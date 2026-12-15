@@ -1,4 +1,4 @@
-"""设置对话框保留保存事务与系统交互，Qt Quick 负责展示和暂存编辑值。"""
+"""设置逐项保存，Qt Quick 负责展示和文本编辑，系统变更失败只恢复本次操作。"""
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from functools import partial
@@ -138,7 +138,7 @@ def _write_autostart(enabled: bool):
 
 
 def _restore_autostart(entry):
-    """保存失败时把自启原样写回：entry 是打开设置时读到的（命令, 类型），空表示原来没开。"""
+    """保存失败时把自启原样写回：entry 是本次修改前读到的（命令, 类型），空表示原来没开。"""
     if not entry:
         _write_autostart(False)
         return
@@ -154,9 +154,6 @@ def _autostart_command() -> str:
         return list2cmdline([str(executable.with_name("GridStruct-V2.exe"))])
     pythonw = executable.with_name("pythonw.exe")
     return list2cmdline([str(pythonw), "-X", "utf8", str(Path(__file__).resolve().parents[1] / "main.py")])
-
-
-_HOTKEY_LABELS = {"screenshot": "截图", "pin": "剪贴板贴图", "document": "识别文档", "selection": "划词翻译"}
 
 
 class _PackageTask(TranslationTask):
@@ -196,7 +193,7 @@ class SettingsDialog(BaseDialog):
                              "设置和贴图记录位于程序目录下的 user-data。")
 
     def __init__(self, parent=None, apply_hotkeys=None):
-        """apply_hotkeys(texts) 在确认时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
+        """apply_hotkeys(texts) 在录入时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
         super().__init__(parent)
         self._apply_hotkeys = apply_hotkeys
         self.setWindowTitle("设置")
@@ -211,10 +208,10 @@ class SettingsDialog(BaseDialog):
         self._modal_pending = None
         self._focus_connection = None
         self._s = get_settings()
-        self._original_theme = QApplication.instance().property("theme_preference") or self._s.value("theme", "system")
-        self._original_language = self._s.value("language", "system")
         windows = sys.platform == "win32"
         self._view = GeminiView("settings/Settings.qml", self)
+        self._view.setClearColor(Qt.transparent)
+        self._view.setAttribute(Qt.WA_TranslucentBackground)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._view)
@@ -223,24 +220,21 @@ class SettingsDialog(BaseDialog):
         self._root.setProperty("windows", windows)
         self._root.setProperty("tray", apply_hotkeys is not None)
         self._root.setProperty("version", _VERSION)
-        self._root.save.connect(self._save)
-        self._root.cancel.connect(self.reject)
+        self._root.setProperty("scrollExtent", T.SCROLL_EXTENT)
+        self._root.setProperty("scrollMin", T.SCROLL_MIN)
+        self._root.dismiss.connect(self.reject)
         self._root.pageChanged.connect(self._interrupt_modal)
         self._root.queryChanged.connect(self._interrupt_modal)
 
-        self._theme = self._item("theme")
-        self._theme.setCurrentIndex(self._theme.findData(self._s.value("theme", "system")))
-        self._theme.currentIndexChanged.connect(self._on_theme_changed)
-        self._language = self._item("language")
-        self._language.setCurrentIndex(self._language.findData(self._original_language))
+        self._theme = self._combo("theme", "theme", "system")
+        self._language = self._combo("language", "language", "system")
         self._autostart = self._item("autostart")
-        self._original_autostart = _read_autostart() if windows else None
-        self._autostart.setChecked(bool(self._original_autostart))
+        self._autostart.setChecked(bool(_read_autostart()) if windows else False)
         self._shot_dir = self._item("directory")
         self._shot_dir.setProperty("text", self._s.value("screenshot_dir", ""))
+        self._shot_dir.editingFinished.connect(self._save_directory)
         self._item("browse").clicked.connect(partial(self._defer_modal, self._browse_dir))
-        self._img_fmt = self._item("format")
-        self._img_fmt.setCurrentIndex(self._img_fmt.findData(self._s.value("image_format", "png")))
+        self._img_fmt = self._combo("format", "image_format", "png")
         self._snap_only = self._toggle("snapOnly", "snap_only_window", False)
         self._guides = self._toggle("guides", "capture_guides", False)
         self._same_color = self._toggle("sameColor", "same_tool_color", True)
@@ -248,17 +242,14 @@ class SettingsDialog(BaseDialog):
         self._ocr_copy = self._toggle("ocrCopy", "ocr/direct_copy", False)
         self._ocr_pin = self._toggle("ocrPin", "ocr/auto_pin", True)
 
-        self._hotkeys = {name: self._item(name) for name in _HOTKEY_LABELS}
-        bindings = stored_hotkeys(self._s)
-        unavailable = getattr(apply_hotkeys, "unavailable", {})
-        for name, edit in self._hotkeys.items():
-            edit.setKeySequence(bindings[name])
-            if unavailable.get(name) == bindings[name]:
-                edit.setProperty("unavailable", bindings[name])
-            edit.recorded.connect(self._record)
-            edit.sequenceChanged.connect(self._check_hotkeys)
-        self._item("reset").clicked.connect(self._reset_hotkeys)
-        self._check_hotkeys()
+        self._hotkeys = {name: self._item(name) for name in HOTKEY_DEFAULTS}
+        self._bindings = stored_hotkeys(self._s)
+        self._display_hotkeys()
+        if apply_hotkeys is not None:
+            for name, edit in self._hotkeys.items():
+                edit.recorded.connect(self._record)
+                edit.sequenceChanged.connect(partial(self._change_hotkey, name))
+            self._item("reset").clicked.connect(self._reset_hotkeys)
 
         self._warmup = self._item("warmup")
         self._warmup.setChecked(translation_warmup_enabled(self._s))
@@ -267,6 +258,12 @@ class SettingsDialog(BaseDialog):
         auto, clipboard = self.selection_options(self._s)
         self._selection_auto.setChecked(auto)
         self._selection_clipboard.setChecked(clipboard)
+        if apply_hotkeys is not None:
+            self._bind_toggle(self._warmup, "translation/warmup")
+            if windows:
+                self._bind_toggle(self._autostart, "autostart")
+                self._bind_toggle(self._selection_auto, "selection/auto")
+                self._bind_toggle(self._selection_clipboard, "selection/clipboard")
         self._download = self._item("download")
         self._import_zip = self._item("importZip")
         self._discard = self._item("discard")
@@ -292,6 +289,7 @@ class SettingsDialog(BaseDialog):
         self._update_timer.timeout.connect(self._poll_update)
         self._source = self._item("updateSource")
         self._source.setProperty("text", self._s.value("update/url", "", type=str))
+        self._source.editingFinished.connect(self._save_source)
         self._source.textChanged.connect(self._interrupt_modal)
         self._source.textChanged.connect(self._reset_update)
         self._item("update").clicked.connect(self._update_action)
@@ -299,7 +297,7 @@ class SettingsDialog(BaseDialog):
         self._root.queryChanged.connect(self._reset_update)
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
-        self._install_chrome()
+        self._install_chrome(rounded=True)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -319,8 +317,10 @@ class SettingsDialog(BaseDialog):
         super().hideEvent(event)
 
     def changeEvent(self, event):
-        if event.type() == QEvent.WindowStateChange and self.isMinimized():
-            self._interrupt_modal()
+        if event.type() == QEvent.WindowStateChange:
+            self._root.setProperty("maximized", self.isMaximized())
+            if self.isMinimized():
+                self._interrupt_modal()
         super().changeEvent(event)
 
     @Slot()
@@ -361,6 +361,7 @@ class SettingsDialog(BaseDialog):
     def _toggle(self, name, key, default):
         item = self._item(name)
         item.setChecked(self._s.value(key, default, type=bool))
+        self._bind_toggle(item, key)
         return item
 
     @Slot()
@@ -369,17 +370,64 @@ class SettingsDialog(BaseDialog):
         if focus and self._item("scroll").isAncestorOf(focus):
             self._root.ensureVisible(focus)
 
-    def _on_theme_changed(self):
-        apply_theme(QApplication.instance(), self._theme.currentData())
+    def _bind_toggle(self, item, key):
+        saved = item.isChecked()
 
-    def reject(self):
-        apply_theme(QApplication.instance(), self._original_theme)
-        super().reject()
+        def changed():
+            nonlocal saved
+            value = item.isChecked()
+            if value == saved:
+                return
+            if self._save({key: value}):
+                saved = value
+            else:
+                item.setChecked(saved)
+
+        item.checkedChanged.connect(changed)
+
+    def _combo(self, name, key, default):
+        item = self._item(name)
+        item.setCurrentIndex(item.findData(self._s.value(key, default)))
+        saved = item.currentData()
+
+        def changed():
+            nonlocal saved
+            value = item.currentData()
+            if value == saved:
+                return
+            if not self._save({key: value}):
+                item.setCurrentIndex(item.findData(saved))
+                return
+            saved = value
+            if key == "theme":
+                apply_theme(QApplication.instance(), value)
+            elif key == "language":
+                show_toast("语言设置已保存，重启后生效")
+
+        item.currentIndexChanged.connect(changed)
+        return item
+
+    def done(self, result):
+        # 点标题栏关闭时，QQuickWidget 可能直到隐藏后才失焦。
+        if self._source.hasActiveFocus() and not self._save_source():
+            show_toast("更新源地址未保存，仍使用原设置")
+        elif self._shot_dir.hasActiveFocus() and not self._save_directory():
+            show_toast("新目录未保存，仍使用原目录")
+        super().done(result)
+
+    def _save_directory(self):
+        value = self._shot_dir.property("text")
+        before = self._s.value("screenshot_dir", "")
+        if value != before and not self._save({"screenshot_dir": value}):
+            self._shot_dir.setProperty("text", before)
+            return False
+        return True
 
     def _browse_dir(self):
         directory = QFileDialog.getExistingDirectory(self, "选择保存目录")
         if directory:
             self._shot_dir.setProperty("text", directory)
+            self._save_directory()
 
     def show_translation(self):
         self._root.navigate(5)
@@ -435,37 +483,49 @@ class SettingsDialog(BaseDialog):
     def _record(self, key, modifiers):
         self.sender().setKeySequence(hotkey_text(key, modifiers))
 
-    def _reset_hotkeys(self):
+    def _display_hotkeys(self):
+        unavailable = getattr(self._apply_hotkeys, "unavailable", {})
         for name, edit in self._hotkeys.items():
-            edit.setKeySequence(HOTKEY_DEFAULTS[name])
-
-    @staticmethod
-    def _restore_hotkeys(restore):
-        """保存失败时换回原快捷键；恢复不了就返回要补在提示里的说明。"""
-        problem = restore() if restore is not None else None
-        return f"\n原快捷键恢复失败：{problem}，请重新设置快捷键。" if problem else ""
+            edit.setKeySequence(self._bindings[name])
+            edit.setProperty("unavailable", self._bindings[name] if unavailable.get(name) == self._bindings[name] else "")
 
     def _hotkey_texts(self):
         return {name: edit.property("sequence") for name, edit in self._hotkeys.items()}
 
-    def _check_hotkeys(self) -> bool:
-        """边录边校验，确定前就把非法组合和两键重复指出来。"""
+    def _change_hotkey(self, name):
+        if self._hotkeys[name].property("sequence") != self._bindings[name]:
+            self._save_hotkeys(name, self._hotkey_texts())
+
+    def _reset_hotkeys(self):
+        # 整组一次注册，允许把已被另一项占用的默认键直接转交。
+        self._save_hotkeys("reset", HOTKEY_DEFAULTS)
+
+    def _save_hotkeys(self, name, texts):
+        problem = self._hotkey_problem(texts)
+        if not problem:
+            snapshot = getattr(self._apply_hotkeys, "snapshot", None)
+            restore = snapshot() if snapshot else partial(self._apply_hotkeys, self._bindings)
+            problem = self._apply_hotkeys(texts)
+            if not problem and self._save({f"hotkey/{k}": v for k, v in texts.items()}, restore):
+                self._bindings = texts
+        self._display_hotkeys()
+        self._root.setProperty("hotkeyField", name)
+        self._root.setProperty("hotkeyError", problem or "")
+
+    @staticmethod
+    def _hotkey_problem(texts):
         used = set()
-        problem = ""
-        for name, text in self._hotkey_texts().items():
+        for name, text in texts.items():
             if not text and name != "screenshot":
                 continue
             try:
                 combination = parse_hotkey(text)
             except ValueError as error:
-                problem = f"{_HOTKEY_LABELS[name]}：{error}"
-                break
+                return str(error)
             if combination in used:
-                problem = "不同功能不能使用相同的快捷键"
-                break
+                return "不同功能不能使用相同的快捷键"
             used.add(combination)
-        self._root.setProperty("hotkeyError", problem)
-        return not problem
+        return ""
 
     @Slot()
     def _reset_update(self):
@@ -483,11 +543,17 @@ class SettingsDialog(BaseDialog):
         try:
             update.origin(url)
         except ValueError:
-            self._root.navigate(6)
-            self._root.setProperty("updateInfo", {"message": "请输入以 https:// 开头的有效更新源地址。"})
-            self._source.forceActiveFocus()
+            self._root.setProperty("sourceError", "请输入以 https:// 开头的有效更新源地址。")
             return False
+        self._root.setProperty("sourceError", "")
         return True
+
+    def _save_source(self):
+        source = self._source.property("text").strip()
+        if source and not self._valid_source(source):
+            return False
+        before = self._s.value("update/url", "", type=str)
+        return source == before or self._save({"update/url": source})
 
     @Slot()
     def _update_action(self):
@@ -497,6 +563,9 @@ class SettingsDialog(BaseDialog):
         if self._stage:
             self._defer_modal(self._restart_update)
             return
+        if not self._save_source():
+            self._source.forceActiveFocus()
+            return
         url = self._plan.url if self._plan else self._source.property("text").strip() or update.manifest_url()
         if not url:
             message = "请在「更新源地址」中填写维护人提供的链接，再检查更新。"
@@ -505,6 +574,7 @@ class SettingsDialog(BaseDialog):
             self._defer_modal(partial(show_message, self, "检查更新", message, blocking=False))
             return
         if not self._valid_source(url):
+            self._source.forceActiveFocus()
             return
         self._item("update").forceActiveFocus(Qt.MouseFocusReason)
         self._job = _UpdateJob(data_directory(create=False).parent, url, self._plan)
@@ -606,56 +676,16 @@ class SettingsDialog(BaseDialog):
 
     # ---------- 保存 ----------
 
-    def _save(self):
-        """快捷键、开机自启先生效再写配置；任何一步失败，已生效的部分都恢复原样，不留“提示失败却改了一半”。"""
-        source = self._source.property("text").strip()
-        if source and not self._valid_source(source):
-            return
-        restore_hotkeys = None
-        texts = {}
-        if self._apply_hotkeys is not None:
-            if not self._check_hotkeys():
-                self._root.navigate(4)
-                show_message(self, "快捷键无效", self._root.property("hotkeyError"), blocking=False)
-                return
-            snapshot = getattr(self._apply_hotkeys, "snapshot", None)
-            restore_hotkeys = snapshot() if snapshot else partial(self._apply_hotkeys, stored_hotkeys(self._s))
-            texts = self._hotkey_texts()
-            problem = self._apply_hotkeys(texts)
-            if problem:
-                self._root.navigate(4)
-                show_message(self, "快捷键冲突", problem, blocking=False)
-                return
-        autostart = self._apply_hotkeys is not None and sys.platform == "win32"
-        if autostart:
+    def _save(self, values, restore_hotkeys=None):
+        """只写本次修改，避免无关开关重注册热键或覆盖其他窗口刚保存的值。"""
+        if "autostart" in values:
+            original = _read_autostart()
             try:
-                _write_autostart(self._autostart.isChecked())
+                _write_autostart(values["autostart"])
             except OSError:
                 logging.exception("无法更改开机自启设置")
-                show_message(self, "无法保存设置",
-                             "无法更改开机自启设置，请检查系统权限后重试。" + self._restore_hotkeys(restore_hotkeys), blocking=False)
-                return
-        values = {f"hotkey/{name}": text for name, text in texts.items()}
-        values.update({
-            "update/url": source,
-            "theme": self._theme.currentData(),
-            "language": self._language.currentData(),
-            "screenshot_dir": self._shot_dir.property("text"),
-            "image_format": self._img_fmt.currentData(),
-            "snap_only_window": self._snap_only.isChecked(),
-            "capture_guides": self._guides.isChecked(),
-            "same_tool_color": self._same_color.isChecked(),
-            "ocr/direct_copy": self._ocr_copy.isChecked(),
-            "ocr/auto_pin": self._ocr_pin.isChecked(),
-            "capture/confirm_exit": self._confirm_exit.isChecked(),
-        })
-        if self._apply_hotkeys is not None:
-            values["translation/warmup"] = self._warmup.isChecked()
-        if autostart:
-            values["autostart"] = self._autostart.isChecked()
-        if self._apply_hotkeys is not None and sys.platform == "win32":
-            values["selection/auto"] = self._selection_auto.isChecked()
-            values["selection/clipboard"] = self._selection_clipboard.isChecked()
+                show_message(self, "无法保存设置", "无法更改开机自启设置，请检查系统权限后重试。", blocking=False)
+                return False
         before = {key: self._s.value(key) for key in values if self._s.contains(key)}
         for key, value in values.items():
             self._s.setValue(key, value)
@@ -664,11 +694,8 @@ class SettingsDialog(BaseDialog):
         problem = None
         if self._s.status() != QSettings.NoError:
             problem = "配置目录不可写，请将应用解压到有写入权限的目录。"
-        elif "selection/auto" in values and apply_selection:
+        elif values.keys() & {"selection/auto", "selection/clipboard"} and apply_selection:
             problem = apply_selection(*self.selection_options(self._s))
-            if problem:
-                self._selection_auto.setChecked(not values["selection/auto"])
-                self._root.navigate(5)
         if problem:
             # 写入或监听失败都要回滚。监听失败时配置已写盘，恢复后还要再同步。
             for key in values:
@@ -680,17 +707,20 @@ class SettingsDialog(BaseDialog):
                 self._s.sync()
                 if self._s.status() != QSettings.NoError:
                     problem += "\n未能恢复配置文件，请检查目录写入权限。"
-            message = problem + self._restore_hotkeys(restore_hotkeys)
-            if autostart:
+            # 更新源变化会关闭旧确认框，先回填再显示本次错误。
+            if "update/url" in values:
+                self._source.setProperty("text", before.get("update/url", ""))
+            message = problem
+            if restore_hotkeys:
+                error = restore_hotkeys()
+                if error:
+                    message += f"\n原快捷键恢复失败：{error}，请重新设置快捷键。"
+            if "autostart" in values:
                 try:
-                    _restore_autostart(self._original_autostart)
+                    _restore_autostart(original)
                 except OSError:
                     logging.exception("未能恢复开机自启设置")
                     message += "\n未能恢复原来的开机自启设置，请重新设置。"
             show_message(self, "无法保存设置", message, blocking=False)
-            return
-        if self._language.currentData() != self._original_language:
-            parent = self.parentWidget()
-            QTimer.singleShot(0, parent or QApplication.instance(),
-                              partial(show_message, parent, "语言设置已保存", "重启 GridStruct-V2 后应用新的语言设置。"))
-        self.accept()
+            return False
+        return True

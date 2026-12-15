@@ -312,7 +312,7 @@ def longshot_pixels():
         assert stitch.height == 600, "unchanged frame appended again"
 
 
-def cancelled_settings():
+def immediate_settings():
     with TemporaryDirectory() as folder:
         s = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         s.setValue("theme", "light")
@@ -330,7 +330,7 @@ def cancelled_settings():
             QTest.keyClick(view, Qt.Key_Tab)
             assert dialog._theme.hasActiveFocus()
             dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
-            assert app.property("theme_mode") == "dark" and s.value("theme") == "light"
+            assert app.property("theme_mode") == "dark" and s.value("theme") == "dark"
             QTest.keyClick(view, Qt.Key_Backtab)
             assert nav.hasActiveFocus() and nav.property("visualFocus")
             for row in range(1, 7):
@@ -347,17 +347,17 @@ def cancelled_settings():
             QTest.keyClick(view, Qt.Key_Escape)
             flush()
             assert not dialog.isVisible() and dialog.result() == QDialog.Rejected
-            assert s.value("theme") == "light", "cancel persisted theme"
-            assert app.property("theme_mode") == "light" and s.allKeys() == ["theme"]
+            assert s.value("theme") == app.property("theme_mode") == "dark" and s.allKeys() == ["theme"]
             write.assert_not_called()
             dialog.deleteLater()
 
             dialog = SettingsDialog()
             dialog.show()
             flush()
-            assert dialog._item("save").property("primary")
+            assert not dialog._item("save") and not dialog._item("cancel") and dialog._theme.currentData() == "dark"
             QTest.keyClick(dialog._view, Qt.Key_Return)
-            assert dialog.result() == QDialog.Accepted and s.contains("image_format")
+            assert dialog.isVisible() and not s.contains("image_format")
+            dialog.close()
             dialog.deleteLater()
 
 
@@ -876,49 +876,32 @@ def hotkey_settings():
         s = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         with patch("settings.dialog.get_settings", return_value=s), \
              patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
+             patch("settings.dialog._read_autostart", return_value=None), \
              patch("settings.dialog._write_autostart") as autostart, patch("settings.dialog.show_message") as warning:
             # 新组合被占用：设置窗口不关，配置保持原值。
             dialog = SettingsDialog(apply_hotkeys=lambda texts: "占用")
             dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+A")
-            dialog._autostart.setChecked(True)
-            dialog._save()
-            assert warning.called and dialog.result() == 0 and s.value("hotkey/screenshot") is None
+            assert dialog._root.property("hotkeyError") == "占用" and not warning.called
+            assert s.value("hotkey/screenshot") is None and dialog._hotkey_texts() == HOTKEY_DEFAULTS
             assert not autostart.called, "热键冲突不能提前写入自启设置"
             applied = []
             dialog._apply_hotkeys = lambda texts: applied.append(dict(texts))
+            dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+A")
+            saved = HOTKEY_DEFAULTS | {"screenshot": "Ctrl+Shift+A"}
+            assert applied == [saved] and not dialog._root.property("hotkeyError")
+            assert "longshot" not in dialog._hotkeys
             autostart.side_effect = OSError("denied")
-            dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+T", "pin": "Alt+2"}, HOTKEY_DEFAULTS]
-            assert "longshot" not in dialog._hotkeys, "长截图只在截图工具条里，不该有全局热键"
-            assert s.value("hotkey/screenshot") is None
-            autostart.side_effect = None
-            applied = []
-            dialog._apply_hotkeys = lambda texts: applied.append(texts)
-            # 识别文档的热键可选：空着合法，设了也不能和截图撞。
-            assert dialog._check_hotkeys()
+            dialog._autostart.setChecked(not dialog._autostart.isChecked())
+            assert warning.called and "自启" in warning.call_args.args[2]
+            assert applied == [saved] and s.value("hotkey/screenshot") == "Ctrl+Shift+A"
             dialog._hotkeys["document"].setKeySequence("Ctrl+Shift+A")
-            assert not dialog._check_hotkeys() and dialog._root.property("hotkeyError")
+            assert "相同的快捷键" in dialog._root.property("hotkeyError") and dialog._hotkey_texts() == saved
             dialog._hotkeys["document"].setKeySequence("Ctrl+Alt+D")
-            dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "Ctrl+Alt+D", "selection": "Alt+T", "pin": "Alt+2"}]
-            assert s.value("hotkey/screenshot") == "Ctrl+Shift+A"
-            assert s.value("hotkey/document") == "Ctrl+Alt+D"
+            assert not dialog._root.property("hotkeyError") and s.value("hotkey/document") == "Ctrl+Alt+D"
             dialog._hotkeys["document"].clear()
-            assert dialog._check_hotkeys()
-            applied.clear()
-            dialog._save()
-            assert applied == [{"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+T", "pin": "Alt+2"}]
+            assert applied == [saved, saved | {"document": "Ctrl+Alt+D"}, saved]
+            assert s.value("hotkey/document") == ""
             dialog.deleteLater()
-            if sys.platform == "win32":
-                applied.clear()
-                autostart.side_effect = OSError("synthetic registry failure")
-                dialog = SettingsDialog(apply_hotkeys=lambda texts: applied.append(texts))
-                dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+B")
-                dialog._save()
-                assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+T", "pin": "Alt+2"},
-                                   {"screenshot": "Ctrl+Shift+A", "document": "", "selection": "Alt+T", "pin": "Alt+2"}]
-                assert dialog.result() == 0 and s.value("hotkey/screenshot") == "Ctrl+Shift+A"
-                dialog.deleteLater()
 
 
 def capture_settings_defaults():
@@ -940,7 +923,7 @@ def capture_settings_defaults():
             if saved:
                 dialog._reset_hotkeys()
                 assert dialog._hotkey_texts()["screenshot"] == "Alt+1"
-                assert get_settings().value("hotkey/screenshot") == "Ctrl+Alt+S"
+                assert get_settings().value("hotkey/screenshot") == "Alt+1"
             else:
                 # 模拟旧版本已保存的设置，重开时应保留每一项。
                 dialog._guides.setChecked(True)
@@ -948,7 +931,6 @@ def capture_settings_defaults():
                 dialog._snap_only.setChecked(True)
                 dialog._same_color.setChecked(False)
                 dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Alt+S")
-            dialog._save()
             dialog.deleteLater()
         assert get_settings().value("hotkey/screenshot") == "Alt+1"
 
@@ -963,11 +945,10 @@ def saved_settings():
             dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
             dialog._img_fmt.setCurrentIndex(dialog._img_fmt.findData("jpg"))
-            dialog._save()
             assert s.value("theme") == "dark" and s.value("image_format") == "jpg"
             assert app.property("theme_mode") == "dark"
             if sys.platform == "win32":
-                assert autostart.call_count == 1
+                autostart.assert_not_called()
                 cmd = settings_module._autostart_command()
                 assert "pythonw.exe" in cmd and str(Path(__file__).resolve().parents[1] / "main.py") in cmd
             dialog.deleteLater()
@@ -1398,7 +1379,7 @@ def render_windows():
 if __name__ == "__main__":
     checks = [toolbar_group_shortcuts, eraser_removes_marks, high_dpi_canvas, ocr_pixels, offline_models, empty_polyline,
               text_undo, serial_undo, remove_undo_order, fresh_mark_color, text_live_style, square_edge, pin_missing_fields,
-              pin_geometry, longshot_pixels, cancelled_settings, message_dialogs,
+              pin_geometry, longshot_pixels, immediate_settings, message_dialogs,
               real_ocr, all_tools, empty_shapes, scroll_sampling, screenshot_lifecycle, frozen_overlay_escape, pin_lifecycle, save_failure,
               longshot_lifecycle, toolbar_stability, exit_confirmation, hotkey_settings, capture_settings_defaults, saved_settings, canvas_mouse_events, capture_loupe_leave, toolbar_keyboard_redo, drawing_interaction, ocr_copy_text, ocr_selection_paint, ocr_confirm_selection, render_windows]
     failures = []

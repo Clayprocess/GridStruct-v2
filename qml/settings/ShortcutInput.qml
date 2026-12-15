@@ -3,9 +3,7 @@ import "../components"
 
 GeminiPillButton {
     signal cancelled()
-    property string original
     property string unavailable
-    onActiveFocusChanged: if (activeFocus) original = sequence
     property string sequence: ""
     function setKeySequence(value) { sequence = value }
     function clear() { sequence = "" }
@@ -17,14 +15,13 @@ GeminiPillButton {
     }
     Keys.onEscapePressed: event => {
         event.accepted = true
-        sequence = original
         cancelled()
     }
     Keys.onPressed: event => {
         if ([Qt.Key_Tab, Qt.Key_Backtab].includes(event.key))
             return
         event.accepted = true
-        if (![Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta].includes(event.key))
+        if (!event.isAutoRepeat && ![Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta].includes(event.key))
             recorded(event.key, event.modifiers)
     }
     signal recorded(int key, int modifiers)
