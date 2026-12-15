@@ -721,6 +721,15 @@ class SettingsDialog(BaseDialog):
                 except OSError:
                     logging.exception("未能恢复开机自启设置")
                     message += "\n未能恢复原来的开机自启设置，请重新设置。"
-            show_message(self, "无法保存设置", message, blocking=False)
+            if values.keys() & {"update/url", "screenshot_dir"}:
+                # editingFinished 仍在回车或切页事件中，立即弹窗会被同一事件确认或关闭。
+                QTimer.singleShot(0, self, partial(self._show_text_error, message))
+            else:
+                show_message(self, "无法保存设置", message, blocking=False)
             return False
         return True
+
+    def _show_text_error(self, message):
+        # 直接关窗由 done 给出轻提示，不能再弹出子窗口。
+        if self.isVisible() and not self.isMinimized():
+            show_message(self, "无法保存设置", message, blocking=False)

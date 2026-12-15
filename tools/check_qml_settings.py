@@ -552,6 +552,57 @@ def check_workbench_restart(app, output, entry):
     apply_theme(app, original)
 
 
+def check_text_save_error(app, config, trigger):
+    # 回车不能顺带确认错误框，切页也不能把本次保存失败当作旧页的确认请求取消。
+    for page, name, key, old, new in (
+        (6, "updateSource", "update/url", "https://old.example.org", "https://new.example.org"),
+        (2, "directory", "screenshot_dir", "C:/old", "C:/new"),
+    ):
+        config.setValue(key, old)
+        config.sync()
+        dialog = SettingsDialog()
+        dialog.resize(760, 540)
+        dialog.open()
+        dialog._root.navigate(page)
+        QTest.qWait(40)
+        edit = dialog._item(name)
+        edit.forceActiveFocus()
+        edit.selectAll()
+        QTest.keyClicks(dialog._view, new)
+        assert edit.property("text") == new and config.value(key) == old
+        with patch("update.check_update", return_value=None) as check:
+            with patch.object(config, "status", return_value=QSettings.AccessError):
+                if trigger == "return":
+                    QTest.keyClick(dialog._view, Qt.Key_Return)
+                else:
+                    nav = next(c for c in dialog._item("search").parentItem().childItems() if c.objectName() == "nav1")
+                    pos = bounds(dialog, nav).center().toPoint()
+                    QTest.mousePress(dialog._view, Qt.LeftButton, pos=pos)
+                    QTest.qWait(80)
+                    QTest.mouseRelease(dialog._view, Qt.LeftButton, pos=pos)
+                    assert dialog._root.property("page") == 1
+                QTest.qWait(300)
+                assert edit.property("text") == config.value(key) == old
+                assert dialog._job is None
+                check.assert_not_called()
+                warning = app.activeModalWidget()
+                assert isinstance(warning, MessageDialog) and warning.isVisible(), (trigger, name)
+                assert warning.windowTitle() == "无法保存设置"
+                assert any("不可写" in label.text() for label in warning.findChildren(QLabel))
+                QTest.keyClick(warning, Qt.Key_Return)
+                assert not warning.isVisible()
+            if key == "update/url":
+                dialog._root.navigate(page)
+                QTest.qWait(40)
+                click_setting(dialog, dialog._item("update"))
+                wait(app, lambda: dialog._job is None, "未完成回填后的检查更新")
+                check.assert_called_once()
+                assert check.call_args.args[1] == old
+        dialog.close()
+        dialog.deleteLater()
+        config.remove(key)
+
+
 def check_app_updates(app, config):
     """从按钮开始，网络只用内存响应；挂起读操作后切页或销毁窗口。"""
     from io import BytesIO
@@ -1110,6 +1161,8 @@ def main():
         check_keypad(config, write)
         check_recording_escape(app, config)
         config.clear()
+        check_text_save_error(app, config, "return")
+        check_text_save_error(app, config, "navigate")
         check_app_updates(app, config)
         check_package_results(app)
         check_package_layout(app)

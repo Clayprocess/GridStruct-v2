@@ -117,6 +117,8 @@ Rectangle {
                         objectName: "nav" + index
                         readonly property bool current: root.page === index
                         readonly property bool chosen: current && !root.query
+                        // 由 navigate 在松开鼠标后移交焦点，避免按下时的保存错误框打断切页。
+                        focusPolicy: Qt.TabFocus
                         focus: current
                         onActiveFocusChanged: if (activeFocus) sidebar.reveal(nav)
                         activeFocusOnTab: activeFocus || (current && !root.query)
