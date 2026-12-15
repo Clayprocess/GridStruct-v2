@@ -283,7 +283,11 @@ class TableReviewMachine(RuleBasedStateMachine):
         self.review.cancel_grid_preview()
         assert self.snapshot() == self.committed[0]
 
-    @precondition(lambda self: not self.review.document.grid.merges)
+    # Hypothesis 6.100 会在每次筛选规则时重新解析匿名函数源码。
+    def separate_cells(self):
+        return not self.review.document.grid.merges
+
+    @precondition(separate_cells)
     @rule(column=columns, text=st.sampled_from(["人工", "复核", ""]))
     def edit(self, column, text):
         self.record()
@@ -291,7 +295,7 @@ class TableReviewMachine(RuleBasedStateMachine):
         self.corrections[self.offset + column] = text, CORRECTED
         self.record()
 
-    @precondition(lambda self: not self.review.document.grid.merges)
+    @precondition(separate_cells)
     @rule()
     def amounts(self):
         self.record()
@@ -308,7 +312,7 @@ class TableReviewMachine(RuleBasedStateMachine):
         self.review.edit_many(changes)
         self.record()
 
-    @precondition(lambda self: not self.review.document.grid.merges)
+    @precondition(separate_cells)
     @rule(column=columns)
     def confirm(self, column):
         self.record()
@@ -326,7 +330,10 @@ class TableReviewMachine(RuleBasedStateMachine):
         self.corrections = {k: v for k, v in self.corrections.items() if offset <= k < offset + 3}
         self.record()
 
-    @precondition(lambda self: bool(self.past) or self.snapshot() != self.committed[0])
+    def undo_available(self):
+        return bool(self.past) or self.snapshot() != self.committed[0]
+
+    @precondition(undo_available)
     @rule()
     def undo(self):
         self.record()
