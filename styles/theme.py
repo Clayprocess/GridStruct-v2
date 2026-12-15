@@ -721,6 +721,16 @@ QWidget#TableWorkbench QWidget#CardSpace QComboBox QAbstractItemView QWidget {{
 QWidget#TableWorkbench QToolButton:hover, QWidget#TableWorkbench QPushButton:hover {{
     background: {g['hover']};
 }}
+QWidget#TableWorkbench QPushButton#RecentFile, QWidget#TableWorkbench QToolButton#ClearRecent {{
+    background: transparent; padding: 0 {T.SPACE_2}px; border-radius: {T.SPACE_2}px;
+    min-height: {T.WORKBENCH_SEGMENT_HEIGHT}px; font-size: {T.FONT_SM}px;
+}}
+QWidget#TableWorkbench QPushButton#RecentFile {{ text-align: left; }}
+QWidget#TableWorkbench QToolButton#ClearRecent {{ color: {g['note']}; }}
+QWidget#TableWorkbench QPushButton#RecentFile:hover, QWidget#TableWorkbench QToolButton#ClearRecent:hover,
+QWidget#TableWorkbench QPushButton#RecentFile:focus, QWidget#TableWorkbench QToolButton#ClearRecent:focus {{
+    background: {g['hover']}; color: {g['text']};
+}}
 QWidget#TableWorkbench QToolButton:checked, QWidget#TableWorkbench QToolButton:checked:hover {{
     background: {g['selected']};
 }}

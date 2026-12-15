@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import logging
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QStandardPaths, QThread, Signal, Slot
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from ui import show_message, show_toast
 from .analysis import analyze
 from .dialog import TableDialog
-from .pages import OPEN_FILTER, ImagePage, collect_pages
+from .pages import FILE_SUFFIXES, OPEN_FILTER, ImagePage, collect_pages
 
 
 @dataclass
@@ -140,6 +141,11 @@ def _open(pages, *, text_document=None):
         _documents.add(dialog)
         dialog.destroyed.connect(lambda: _documents.remove(dialog))
         dialog.filesRequested.connect(lambda paths: _open_files(dialog, paths))
+        if not pages:
+            dialog.pasteRequested.connect(lambda: _paste_document(dialog))
+            dialog.recent.opened.connect(lambda path: _open_recent(dialog, path))
+            dialog.recent.cleared.connect(lambda: _save_recent(dialog.space.settings, []))
+            dialog.set_recent_paths(_recent(dialog.space.settings))
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()
@@ -187,22 +193,66 @@ def _open_files(dialog, paths):
     _load_files(dialog, paths, current=dialog if not dialog.pages else None)
 
 
+def _paste_document(dialog):
+    clipboard = QApplication.clipboard()
+    mime = clipboard.mimeData()
+    if mime and mime.hasUrls():
+        paths = [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
+        files = [str(path) for path in paths if path.suffix.lower() in FILE_SUFFIXES and path.is_file()]
+        pages, problems = collect_pages(files, QApplication.instance())
+        if pages:
+            _show_files(pages, problems, dialog)
+            return
+    if mime and mime.hasImage():
+        image = clipboard.image()
+        if not image.isNull():
+            dialog.load_document([ImagePage(image, label="剪贴板图片")])
+            return
+    show_toast("剪贴板中没有可识别的图片或 PDF")
+
+
+def _recent(settings):
+    return [Path(path) for path in settings.value("document/recent", [], type=list)]
+
+
+def _save_recent(settings, paths):
+    recent = list(dict.fromkeys(paths))[:5]
+    settings.setValue("document/recent", [str(path) for path in recent])
+    for dialog in _documents:
+        if not dialog.pages:
+            dialog.set_recent_paths(recent)
+
+
+def _open_recent(dialog, path):
+    if not path.is_file():
+        settings = dialog.space.settings
+        _save_recent(settings, [item for item in _recent(settings) if item != path])
+        show_toast("文件已移动或删除，已从最近记录移除")
+        return
+    _load_files(dialog, [str(path)], current=dialog)
+
+
 def _load_files(parent, paths, *, current=None):
-    from settings import get_settings
     pages, problems = collect_pages(paths, QApplication.instance())
     if not pages:
         show_message(parent, "无法识别文档", "\n".join(problems) or "所选文件里没有可识别的页面。")
         return None
-    get_settings().setValue("document/open_dir", str(Path(paths[0]).parent))
+    return _show_files(pages, problems, current)
+
+
+def _show_files(pages, problems, current):
     if current is None:
         dialog = _open(pages)
     else:
         dialog = current
         dialog.load_document(pages)
-        _submit_next(dialog)
     for pdf in {page.source for page in pages if isinstance(page.source, QPdfDocument)}:
         # PDF 句柄跟着窗口走，关窗即释放文件。
         pdf.setParent(dialog)
+    settings = dialog.space.settings
+    opened = [Path(os.path.abspath(page.path)) for page in pages if page.index == 0]
+    settings.setValue("document/open_dir", str(opened[0].parent))
+    _save_recent(settings, opened + _recent(settings))
     if problems:
         show_message(dialog, "部分文件已跳过", "\n".join(problems))
     return dialog
