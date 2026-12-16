@@ -597,14 +597,14 @@ Item {
                     GeminiRow {
                         id: sourceRow
                         title: "更新源地址"
-                        hint: root.sourceError
+                        hint: root.sourceError || "留空从 GitHub 检查更新和下载翻译包。填写后优先使用自有源，无法连接时自动切换到 GitHub。"
                         keywords: "HTTPS manifest.json Cloudflare"
                         stacked: true
                         TextField {
                             objectName: "updateSource"
                             onTextChanged: root.sourceError = ""
                             Accessible.name: sourceRow.title
-                            placeholderText: "留空使用默认更新源"
+                            placeholderText: "留空使用 GitHub，或填写 HTTPS 清单地址"
                             color: g.text
                             placeholderTextColor: g.note
                             font.pixelSize: g.bodySize

@@ -162,6 +162,8 @@ def get(target, headers, deadline, timeout, cancel):
                 response.begin()
                 if response.status == 407:
                     raise TranslationError("代理需要身份认证，请检查系统代理设置或改用「导入本地 ZIP」。")
+                if 500 <= response.status < 600:
+                    raise ConnectionError(f"无法建立代理隧道（HTTP {response.status}）。")
                 if response.status != 200:
                     raise TranslationError("无法通过代理下载，请检查代理设置或改用「导入本地 ZIP」。") from ValueError(f"无法建立代理隧道（HTTP {response.status}）。")
         channel.sock = _tls(context, channel.sock, host)

@@ -1,45 +1,78 @@
 """只在显式调用时访问分发站。暂存区位于安装目录旁，保证替换不跨卷。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 import hashlib
+from http.client import IncompleteRead
 import json
+import logging
+import re
 import os
 from pathlib import Path
 import shutil
+import ssl
 import stat
 import tempfile
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, build_opener
 from zipfile import ZipFile
 
 from .manifest import (
-    LAYERS, MAX_MANIFEST, checked_path, content_hash, describe, layer_for, origin, parse_manifest, version_key,
+    GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, checked_path, content_hash,
+    describe, layer_for, origin, parse_manifest, version_key,
 )
 
 from .transaction import RECEIPT, locked_install
 
-MANIFEST_URL = ""  # 正式部署时填 https://自有域名/stable/manifest.json，或设置 GRIDSTRUCT_UPDATE_URL。
+MANIFEST_URL = f"{GITHUB_RELEASES}/latest/download/manifest.json"
 
 
 def manifest_url():
     return os.environ.get("GRIDSTRUCT_UPDATE_URL", MANIFEST_URL)
 
 
-class _NoRedirect(HTTPRedirectHandler):
+class _Redirect(HTTPRedirectHandler):
+    def __init__(self, url):
+        host = origin(url)
+        self.hops = 0
+        self.hosts = GITHUB_HOSTS if host == "github.com" and url.startswith(GITHUB_RELEASES + "/") else {host}
+        self.asset = url.rsplit("/", 1)[-1]
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+        self.hops += 1
+        if self.hops > 5:
+            raise ValueError("更新重定向超过 5 次")
+        host = origin(newurl)
+        if host == "github.com" and self.hosts == GITHUB_HOSTS:
+            base, _, asset = newurl.rpartition("/")
+            if asset != self.asset or not re.fullmatch(
+                re.escape(GITHUB_RELEASES) + r"/download/v[0-9]+(?:\.[0-9]+){0,2}", base
+            ):
+                raise ValueError("拒绝非本仓库的发行文件重定向")
+        if host not in self.hosts:
+            raise ValueError("拒绝跨站更新重定向")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _get(url):
-    response = build_opener(_NoRedirect).open(url, timeout=30)
+    response = build_opener(_Redirect(url)).open(url, timeout=30)
     if response.status != 200:
         response.close()
-        raise ValueError(f"更新服务返回 HTTP {response.status}")
+        raise HTTPError(url, response.status, "更新服务不可用", None, None)
     return response
 
 
+def _fallback(url, error, progress):
+    # 证书、重定向及内容校验失败必须原样报错。仅网络不可达或 HTTP 服务不可用可换源。
+    if (url == MANIFEST_URL or isinstance(getattr(error, "reason", error), ssl.SSLError)
+            or isinstance(error, HTTPError) and not 400 <= error.code < 600):
+        raise error
+    logging.info("自有更新源不可达，已切换到 GitHub")
+    if progress:
+        progress("fallback", 0)
+
+
 def _manifest(url):
-    origin(url)
     with _get(url) as response:
         raw = response.read(MAX_MANIFEST + 1)
     return raw, parse_manifest(raw, url)
@@ -96,6 +129,7 @@ class UpdatePlan:
     size: int
     digest: str
     baseline: str
+    layers_digest: str
 
 
 def _plan(root, url, current_version, raw, data, progress):
@@ -103,8 +137,11 @@ def _plan(root, url, current_version, raw, data, progress):
     if not layers:
         return None
     size = sum(data["layers"][name]["size"] for name in layers)
+    # 换站后清单地址和原文摘要会变化，但三层 ZIP 及文件明细必须与用户确认时一致。
+    payload = {name: {k: v for k, v in layer.items() if k != "url"}
+               for name, layer in data["layers"].items()}
     return UpdatePlan(root, url, current_version, data["version"], data["notes"], layers, size,
-                      hashlib.sha256(raw).hexdigest(), baseline)
+                      hashlib.sha256(raw).hexdigest(), baseline, content_hash(payload))
 
 
 def check_update(root, url=None, *, current_version, progress=None):
@@ -114,7 +151,13 @@ def check_update(root, url=None, *, current_version, progress=None):
     if progress:
         progress("checking", 0)
     with locked_install(root):
-        return _plan(root, url, current_version, *_manifest(url), progress)
+        try:
+            raw, data = _manifest(url)
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+            _fallback(url, error, progress)
+            url = MANIFEST_URL
+            raw, data = _manifest(url)
+        return _plan(root, url, current_version, raw, data, progress)
 
 
 def verify(stream, expected, dest=None, on_chunk=None):
@@ -170,11 +213,21 @@ class StagedUpdate:
 
 def stage_update(plan: UpdatePlan, *, progress=None):
     """只接受用户确认过的计划。复核失败时不下载任何 ZIP，必须重新确认。"""
+    try:
+        return _stage(plan, plan.url, progress)
+    except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+        _fallback(plan.url, error, progress)
+        return _stage(plan, MANIFEST_URL, progress)
+
+
+def _stage(plan, url, progress):
     if progress:
         progress("checking", 0)
     with locked_install(plan.root):
-        raw, data = _manifest(plan.url)
-        if _plan(plan.root, plan.url, plan.current_version, raw, data, progress) != plan:
+        raw, data = _manifest(url)
+        if url != plan.url:
+            plan = replace(plan, url=url, digest=hashlib.sha256(raw).hexdigest())
+        if _plan(plan.root, url, plan.current_version, raw, data, progress) != plan:
             raise ValueError("发布清单或本机安装已变化，请重新确认")
     directory = Path(tempfile.mkdtemp(prefix=".gridstruct-update-", dir=plan.root.parent))
     try:

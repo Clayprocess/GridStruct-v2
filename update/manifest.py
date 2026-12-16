@@ -16,13 +16,16 @@ MODELS = {
 }
 CHUNK = 1024 * 1024
 MAX_MANIFEST = 8 * CHUNK
+GITHUB_RELEASES = "https://github.com/Clayprocess/GridStruct-v2/releases"
+GITHUB_HOSTS = frozenset({"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"})
 
 
 def origin(url):
     if not isinstance(url, str) or not url.isascii() or re.search(r"[\x00-\x20\\#\x7f]", url):
         raise ValueError("更新地址无效")
     target = urlsplit(url)
-    if target.scheme != "https" or not target.hostname or target.netloc.lower() != target.hostname:
+    if (target.scheme != "https" or not target.hostname or target.netloc.lower() != target.hostname
+            or not re.fullmatch(r"[a-z0-9.-]+", target.hostname)):
         raise ValueError("更新仅支持 HTTPS 自有域名")
     return target.hostname
 
@@ -107,10 +110,15 @@ def _validate_file(entry):
         raise ValueError("文件大小或 SHA-256 无效")
 
 
-def _validate_archive(entry, host):
+def _validate_archive(entry, host, version):
     _validate_file(entry)
     if origin(entry["url"]) != host:
         raise ValueError("拒绝跨站下载")
+    if host == "github.com":
+        base, _, asset = entry["url"].rpartition("/")
+        if (base not in {f"{GITHUB_RELEASES}/latest/download", f"{GITHUB_RELEASES}/download/v{version}"}
+                or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.zip", asset)):
+            raise ValueError("拒绝非本仓库同版本的发行文件")
 
 
 def version_key(version):
@@ -128,14 +136,19 @@ def parse_manifest(raw, url):
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=_object)
         version_key(data["version"])
+        if host == "github.com" and url not in {
+            f"{GITHUB_RELEASES}/latest/download/manifest.json",
+            f"{GITHUB_RELEASES}/download/v{data['version']}/manifest.json",
+        }:
+            raise ValueError("拒绝非本仓库同版本的更新清单")
         if (type(data["schema"]) is not int or data["schema"] != 1
                 or not isinstance(data["notes"], str) or set(data["layers"]) != set(LAYERS)):
             raise ValueError("不支持的更新清单")
         if "translation" in data:
-            _validate_archive(data["translation"], host)
+            _validate_archive(data["translation"], host, data["version"])
         seen = set()
         for name, layer in data["layers"].items():
-            _validate_archive(layer, host)
+            _validate_archive(layer, host, data["version"])
             files = layer["files"]
             if not files or content_hash(files) != layer["content_sha256"]:
                 raise ValueError(f"{name} 内容清单校验失败")

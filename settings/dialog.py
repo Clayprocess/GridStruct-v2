@@ -72,12 +72,17 @@ class _UpdateJob:
 
     def __init__(self, root, url, plan):
         self.cancelled = Event()
+        self.fallback = False
         self.status = ("checking", 0)
         self.future = _UPDATE_POOL.submit(self.run, root, url, plan)
 
     def progress(self, phase, count):
         if self.cancelled.is_set():
             raise CancelledError
+        if phase == "fallback":
+            self.fallback = True
+            self.status = (phase, 0)
+            return
         downloaded = self.status[1] + (count if phase == "downloading" else 0)
         self.status = (phase, downloaded)
 
@@ -96,7 +101,7 @@ class _UpdateJob:
                 return "无法连接更新源，请检查网络和更新源地址后重试。"
             if isinstance(error, OSError):
                 return "无法读写更新文件，请检查磁盘空间和文件夹权限后重试。"
-            return "更新内容已变化或不完整，请重新检查更新。"
+            return "更新来源或内容未通过校验，请核对地址后重新检查更新。"
 
     def cancel(self):
         self.cancelled.set()
@@ -157,18 +162,20 @@ def _autostart_command() -> str:
 
 
 class _PackageTask(TranslationTask):
-    def __init__(self, action, path):
+    def __init__(self, action, path, update_url=""):
         super().__init__()
         self.action, self.path = action, path
         if action == "download":
             from translation import download_identity
             self.identity = download_identity()
+            self.update_url = update_url
 
     def run(self):
         from translation import install_package, uninstall_package
         if self.action == "download":
             from translation import download_package
-            download_package(cancel=self.cancel.is_set, on_stage=self.progress.emit, queued_identity=self.identity)
+            download_package(cancel=self.cancel.is_set, on_stage=self.progress.emit,
+                             queued_identity=self.identity, update_url=self.update_url)
             return "下载并安装完成，可立即使用离线翻译。"
         if self.action == "discard":
             from translation import discard_download
@@ -451,7 +458,11 @@ class SettingsDialog(BaseDialog):
             self._package_action("uninstall")
 
     def _package_action(self, action, path=None):
-        _PackageTask(action, path).start()
+        if action == "download" and not self._save_source():
+            self._root.navigate(6)
+            self._source.forceActiveFocus()
+            return
+        _PackageTask(action, path, self._source.property("text").strip()).start()
 
     @Slot()
     def _refresh_package(self):
@@ -603,6 +614,8 @@ class SettingsDialog(BaseDialog):
             info = {"message": "更新已就绪，重启后生效", "action": "立即重启更新", "primary": True}
         else:
             info = {"message": result or "当前已是最新版本"}
+        if job.fallback:
+            info["message"] = "已切换到 GitHub。" + info["message"]
         self._root.setProperty("updateInfo", info)
 
     def _restart_update(self):

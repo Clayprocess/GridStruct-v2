@@ -887,3 +887,200 @@ def test_update_progress_and_cancel(bundle, site, stop):
         run()
     assert snapshot(bundle) == before
     assert not list(bundle.parent.glob(".gridstruct-update-*"))
+
+
+GITHUB = "https://github.com/Clayprocess/GridStruct-v2/releases"
+LATEST = GITHUB + "/latest/download/manifest.json"
+TAG = GITHUB + "/download/v2.0"
+
+
+@pytest.mark.parametrize("failure", [None, "timeout", "http", "tls"])
+def test_default_and_fallback(bundle, site, monkeypatch, failure):
+    import ssl
+    from io import BytesIO
+    from urllib.error import HTTPError, URLError
+    from urllib.request import OpenerDirector
+    from update import check_update, stage_update
+
+    output, data, requests = site
+    monkeypatch.delenv("GRIDSTRUCT_UPDATE_URL")
+    write(bundle, APP, b"old")
+    custom = BASE + "/manifest.json" if failure else ""
+    github = json.dumps(data).replace(BASE, TAG).encode()
+
+    def fetch(self, url, **kwargs):
+        requests.append(url)
+        if url == custom:
+            if failure == "tls":
+                raise URLError(ssl.SSLCertVerificationError())
+            if failure == "http":
+                raise HTTPError(url, 503, "unavailable", {}, None)
+            raise TimeoutError
+        response = BytesIO(github if url == LATEST else (output / url.removeprefix(TAG + "/")).read_bytes())
+        response.status = 200
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    if failure == "tls":
+        with pytest.raises(URLError):
+            check_update(bundle, custom, current_version="1")
+        assert requests == [custom]
+        return
+    plan = check_update(bundle, custom, current_version="1")
+    assert plan.url == LATEST and requests == ([custom] if custom else []) + [LATEST]
+    stage_update(plan).discard()
+    assert requests[-2:] == [LATEST, data["layers"]["app"]["url"].replace(BASE, TAG)]
+
+
+@pytest.mark.parametrize("target", ["https://objects.githubusercontent.com/file",
+                                    "http://objects.githubusercontent.com/file",
+                                    "https://github.com/other/repo/releases/download/v2.0/manifest.json",
+                                    "https://github.com.evil.org/file"])
+def test_github_redirect(monkeypatch, target):
+    from io import BytesIO
+    from email.message import Message
+    from urllib.request import HTTPSHandler
+    from update.client import _get
+
+    requests = []
+
+    def serve(self, req):
+        requests.append(req.full_url)
+        response = BytesIO(b"ok")
+        response.msg = "reply"
+        response.headers = Message()
+        response.info = lambda: response.headers
+        if req.full_url == LATEST:
+            response.headers["Location"] = TAG + "/manifest.json"
+        else:
+            response.headers["Location"] = target
+        response.code = response.status = 200 if req.full_url == target else 302
+        return response
+
+    monkeypatch.setattr(HTTPSHandler, "https_open", serve)
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {})
+    if target == "https://objects.githubusercontent.com/file":
+        with _get(LATEST) as response:
+            assert response.read() == b"ok"
+        assert requests == [LATEST, TAG + "/manifest.json", target]
+    else:
+        with pytest.raises(ValueError):
+            _get(LATEST)
+        assert requests == [LATEST, TAG + "/manifest.json"]
+    requests.clear()
+    with pytest.raises(ValueError):
+        _get(BASE + "/manifest.json")
+    assert requests == [BASE + "/manifest.json"]
+
+
+@pytest.mark.parametrize("path", ["other/repo/releases/download/v2.0", "Clayprocess/GridStruct-v2/releases/download/v1.0",
+                                  "Clayprocess/GridStruct-v2/releases/download/v2.0/.."])
+def test_github_rejects_unrelated_layer(site, path):
+    from update import parse_manifest
+
+    raw = json.dumps(site[1]).replace(BASE, "https://github.com/" + path).encode()
+    with pytest.raises(ValueError):
+        parse_manifest(raw, LATEST)
+
+
+@pytest.mark.parametrize("case", ["ok", "missing", "offline", "zip503", "timeout", "partial", "redirect", "bad_zip", "bad_hash"])
+def test_translation_sources(bundle, tmp_path, monkeypatch, case):
+    from tools.build_release_manifest import build_release
+    from tools.check_translation_download import Download
+    from translation import TranslationError, is_installed
+
+    fixture = Download()
+    try:
+        fixture.setUp()
+        source = tmp_path / "offline.zip"
+        source.write_bytes(fixture.body)
+        data = build_release(bundle, tmp_path / "site", "2.0", "更新", BASE, source)
+        monkeypatch.delenv("GRIDSTRUCT_UPDATE_URL", raising=False)
+        if case == "missing":
+            del data["translation"]
+        if case == "bad_hash":
+            data["translation"]["sha256"] = "0" * 64
+        fixture.reply(503 if case == "offline" else 200, json.dumps(data).encode())
+        hosts = ["updates.example.org"]
+        if case not in {"offline", "missing", "bad_hash"}:
+            hosts.append("updates.example.org")
+        if case == "partial":
+            fixture.reply(body=fixture.body[:123], ETag='"private"')
+        if case == "zip503":
+            fixture.reply(503, b"")
+        if case == "timeout":
+            from translation import transport
+
+            get = transport.get
+
+            def interrupt(target, *args):
+                if target.path.endswith("offline.zip"):
+                    raise TimeoutError
+                return get(target, *args)
+
+            monkeypatch.setattr(transport, "get", interrupt)
+            hosts.pop()
+        if case == "redirect":
+            fixture.reply(302, b"", Location="https://objects.githubusercontent.com/file")
+        if case in {"offline", "missing", "zip503", "timeout", "partial"}:
+            hosts.append("github.com")
+        fixture.reply(body=bytes(fixture.size) if case == "bad_zip" else fixture.body)
+        if case in {"bad_hash", "bad_zip", "redirect"}:
+            with pytest.raises(TranslationError):
+                fixture.download(update_url=BASE + "/manifest.json")
+            fixture.clean()
+            assert not is_installed(fixture.data)
+        else:
+            fixture.download(update_url=BASE + "/manifest.json")
+            assert is_installed(fixture.data)
+        assert [h["Host"] for _, h in fixture.server.requests] == hosts
+        if case == "partial":
+            assert "If-Range" not in fixture.server.requests[-1][1]
+            assert "Range" not in fixture.server.requests[-1][1]
+    finally:
+        fixture.doCleanups()
+
+
+@pytest.mark.parametrize("failure", ["manifest", "zip", "changed", "tampered"])
+def test_stage_fallback_binds_confirmed_layers(bundle, site, monkeypatch, failure):
+    from io import BytesIO
+    from urllib.request import OpenerDirector
+    from update import apply_staged_update, check_update, stage_update
+
+    output, data, requests = site
+    write(bundle, APP, b"old")
+    plan = check_update(bundle, current_version="1")
+    custom_zip = data["layers"]["app"]["url"]
+    if failure == "changed":
+        data["layers"]["app"]["sha256"] = "0" * 64
+    custom_fetch = OpenerDirector.open
+
+    def fetch(self, url, **kwargs):
+        if url.startswith(BASE):
+            if failure == "manifest" or url == custom_zip and failure != "tampered":
+                raise TimeoutError
+            response = custom_fetch(self, url, **kwargs)
+            if url == custom_zip:
+                response.write(b"bad")
+                response.seek(0)
+            return response
+        requests.append(url)
+        if url == LATEST:
+            response = BytesIO(json.dumps(data).replace(BASE, TAG).encode())
+        else:
+            response = BytesIO((output / url.removeprefix(TAG + "/")).read_bytes())
+        response.status = 200
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    if failure in {"changed", "tampered"}:
+        with pytest.raises(ValueError, match="重新确认" if failure == "changed" else "SHA-256"):
+            stage_update(plan)
+        assert (bundle / APP).read_bytes() == b"old"
+        assert [url for url in requests if url.startswith(GITHUB)] == ([LATEST] if failure == "changed" else [])
+    else:
+        stage = stage_update(plan)
+        assert stage.url == LATEST
+        apply_staged_update(stage)
+        assert (bundle / APP).read_bytes() == APP.encode()
+    assert not list(bundle.parent.glob(".gridstruct-update-*"))
