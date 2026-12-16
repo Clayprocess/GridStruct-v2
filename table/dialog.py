@@ -24,7 +24,7 @@ from ui import (
     AppButton, AppDropdown, AppSegmented, BaseDialog, FramelessChrome, ask_confirmation, topmost_button,
     menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
-from . import export
+from . import docx_export, export
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
@@ -567,6 +567,7 @@ class TableDialog(BaseDialog):
             prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
             if layout:
                 pane = DocumentPane(document, pixmap, layout)
+                pane.word.clicked.connect(self._export_word)
                 pane.openTable.connect(self._open_block)
                 if document is self.entry_document:
                     pane.changed.connect(self._share_edits)
@@ -877,6 +878,7 @@ class TableDialog(BaseDialog):
             return
         if isinstance(pane, DocumentPane):
             panel = DocumentReference(pane)
+            panel.word.clicked.connect(lambda: self._export_word(translated=True))
         else:
             panel = TextReference(pane)
             pane._document.changed.connect(panel.close)
@@ -1767,6 +1769,78 @@ class TableDialog(BaseDialog):
         QApplication.clipboard().setMimeData(data)
         scope = f"「{name}」（含续表，共 {len(members)} 张）" if len(members) > 1 else f"当前表「{name}」"
         show_toast(f"已复制{scope}，可粘贴到 Excel / WPS" + self._pending_note([sheet], whole=False))
+
+    def _word_page(self, index):
+        state, page = self._states[index], self.pages[index]
+        pane = self._text_panes.get(index)
+        number = index + 1
+        if state.error or not state.analyzed or state.regions is not None or not all(map(_ready, state.tables)):
+            raise ValueError(f"第 {number} 页识别或表格分析尚未完成，请完成后再导出。")
+        reviews = [table.review for table in state.tables]
+        previous = pane.layout_page if isinstance(pane, DocumentPane) else None
+        if previous and previous.is_current(page, reviews):
+            return previous
+        # 未打开的页不创建编辑器。曾经看过的页可能在表格模式下改过，按来源迁移段落。
+        size = previous.size_px if previous else page.render().size().toTuple()
+        layout = build_page_layout(page, size, state.tokens, reviews, included=state.included)
+        if previous:
+            layout = carry_edits(layout, previous)
+        elif pane and pane._document.draft is not None:
+            layout = import_draft(layout, pane._document)
+        if layout is None:
+            raise ValueError(f"第 {number} 页的草稿与版式冲突，请返回该页核对。")
+        return layout
+
+    def _word_path(self, scope):
+        directory = self.space.settings.value("table/export_dir", "") or QStandardPaths.writableLocation(
+            QStandardPaths.DocumentsLocation)
+        dialog = QFileDialog(self, f"导出 Word · {scope}", directory, "Word 文档 (*.docx)")
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+        # 让系统按补齐后缀的最终路径确认覆盖。
+        dialog.setDefaultSuffix("docx")
+        dialog.selectFile(f"{scope}_{QDateTime.currentDateTime().toString('yyyy-MM-dd_HH-mm-ss')}.docx")
+        path = dialog.selectedFiles()[0] if dialog.exec() else None
+        dialog.deleteLater()
+        return path
+
+    def _export_word(self, *, translated=False):
+        if self.space.composing:
+            show_toast("请先完成输入法组字")
+            return
+        # 两个入口都在文字模式，离开表格时 set_mode 已通过 _settle_table 结束拖线和编辑。
+        try:
+            if translated:
+                panel = self.space.panel
+                source = self._word_page(self._index)
+                if panel.task is not None or not panel.copy.isEnabled() or panel.page != source:
+                    raise ValueError("请等当前页译文更新完成后再导出。")
+                pages = [panel.snapshot()]
+                scope = f"第 {self._index + 1} 页译文"
+            else:
+                pages = [self._word_page(i) for i in range(len(self.pages))]
+                scope = f"整份原文（共 {len(pages)} 页）"
+        except ValueError as exc:
+            show_message(self, "暂时无法导出 Word", str(exc))
+            return
+        if any(page.pending_regions for page in pages) and not ask_confirmation(
+                self, "核对导出内容", "有重叠或待确认的表格未纳入文档，是否按当前版式导出？",
+                confirm_text="按版式导出"):
+            return
+        path = self._word_path(scope)
+        if not path:
+            return
+        try:
+            if Path(path).suffix.lower() != ".docx":
+                raise ValueError("请选择 .docx 文件。")
+            docx_export.save(pages, path)
+        except ValueError as exc:
+            show_message(self, "导出失败", str(exc))
+            return
+        except OSError as exc:
+            show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
+            return
+        self.space.settings.setValue("table/export_dir", str(Path(path).parent))
+        show_toast(f"已导出{scope}", ("复制路径", lambda: QApplication.clipboard().setText(path)))
 
     def _export_file(self):
         if self._amount_preview:

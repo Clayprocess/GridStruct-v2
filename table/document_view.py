@@ -17,6 +17,18 @@ from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import link_color, markdown_button
 
 
+def word_button(row, before, scope, *others):
+    button = AppButton("导出 Word")
+    button.setToolTip(scope)
+    row.insertWidget(row.indexOf(before), button)
+    # 三卡同时展开时，优先压缩按钮内边距，避免截断 Markdown。
+    row.setSpacing(T.SPACE_1)
+    for item in (button, before, *others):
+        item.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        item.setMinimumWidth(item.sizeHint().width() - 2 * (T.WORKBENCH_PILL_PADDING - T.SPACE_1))
+    return button
+
+
 class _Paragraph(QTextEdit):
     def __init__(self, block, readonly):
         super().__init__()
@@ -219,6 +231,8 @@ class DocumentPane(QWidget):
         buttons.addStretch()
         buttons.addWidget(self.markdown)
         buttons.addWidget(self._copy)
+        self.word = word_button(buttons, self.markdown, "导出整份原文为 Word 文档（全部页）",
+                                self._translate, self._copy)
         layout.addLayout(buttons)
         QShortcut("Ctrl+Shift+C", self, self._copy.click)
         QShortcut("Ctrl+Shift+T", self, self._translate.click)

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from ui import TranslationTask
 from .document import page_text, with_blocks
-from .document_view import BlockView
+from .document_view import BlockView, word_button
 from .layout import TextBlock
 from .reference import WorkbenchReference, _chunks
 
@@ -30,16 +30,23 @@ class DocumentReference(WorkbenchReference):
         self.pane = pane
         self.debounce = QTimer(pane, singleShot=True, interval=450)
         super().__init__(pane, text=page_text(pane.layout_page), output=BlockView(pane.layout_page, readonly=True))
+        self.word = word_button(self._actions, self.markdown, "仅导出当前页译文为 Word 文档", self.copy)
+        self.changed.connect(self._sync_word)
+        self._sync_word()
         self.debounce.setParent(self)
         self.debounce.timeout.connect(self._start)
         self.dismissed.connect(self.debounce.stop)
         self.output.activated.connect(pane.locate)
         pane.changed.connect(self._edited)
 
+    def _sync_word(self):
+        self.word.setVisible(not self.markdown.isHidden())
+
     def _edited(self):
         self._cancel()
         self.copy.setEnabled(False)
         self.markdown.hide()
+        self.word.hide()
         self.debounce.start()
 
     def _start(self):
@@ -138,7 +145,7 @@ class DocumentReference(WorkbenchReference):
     def _copy_markdown(self):
         self._copy(True)
 
-    def _copy(self, markdown=False):
+    def snapshot(self):
         blocks = []
         for i, block in enumerate(self.page.reading_order()):
             if isinstance(block, TextBlock):
@@ -147,5 +154,8 @@ class DocumentReference(WorkbenchReference):
                 cells = tuple(tuple(replace(cell, text=self.results.get((i, (r, c)), ""))
                                     for c, cell in enumerate(row)) for r, row in enumerate(block.document.cells))
                 blocks.append(replace(block, document=replace(block.document, cells=cells)))
-        text = page_text(with_blocks(self.page, blocks), markdown=markdown, source=self.page)
+        return with_blocks(self.page, blocks)
+
+    def _copy(self, markdown=False):
+        text = page_text(self.snapshot(), markdown=markdown, source=self.page)
         QApplication.clipboard().setText(text)
