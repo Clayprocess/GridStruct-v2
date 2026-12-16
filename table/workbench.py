@@ -5,7 +5,7 @@ import re
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
+    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
 
 from styles import tokens as T
@@ -118,8 +118,11 @@ class TablePicker(QFrame):
         self.available = 180
         self._layout_signature = None
         self._row = QHBoxLayout(self)
-        self._row.setContentsMargins(2, 2, 2, 2)
+        self._row.setContentsMargins(0, 0, 0, 0)
         self._row.setSpacing(2)
+        self._switch = AppButton("切换工作表", kind="icon", icon="table")
+        self._switch.clicked.connect(self._choose)
+        self._row.addWidget(self._switch)
         self._back = self._arrow("向左滚动工作表标签", -1)
         self._scroll = QScrollArea(self)
         self._scroll.setObjectName("TableTabViewport")
@@ -136,6 +139,16 @@ class TablePicker(QFrame):
         self._reveal_timer.timeout.connect(self.reveal_current)
         tabs.currentChanged.connect(lambda _index: self._reveal_timer.start(0))
         self.hide()
+
+    def _choose(self):
+        menu = QMenu(self)
+        for index in range(self._tabs.count()):
+            action = menu.addAction(self._tabs.tabText(index),
+                                    lambda checked=False, i=index: self._tabs.setCurrentIndex(i))
+            action.setCheckable(True)
+            action.setChecked(index == self._tabs.currentIndex())
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.mapToGlobal(self.rect().topLeft()))
 
     def _arrow(self, label, direction):
         button = AppButton(label, self, kind="icon", icon="chevron-left" if direction < 0 else "chevron-right")
@@ -164,11 +177,15 @@ class TablePicker(QFrame):
         tab_width = tab_size.width()
         content_width = tab_width * self._tabs.count()
         self._tabs.setFixedSize(content_width, tab_size.height())
-        overflow = content_width + 6 > available
+        compact = available < tab_width + 2 * (T.WORKBENCH_PILL_HEIGHT + self._row.spacing())
+        self._switch.setVisible(compact)
+        self._switch.setToolTip("切换工作表 · " + self._tabs.tabText(self._tabs.currentIndex()))
+        self._scroll.setVisible(not compact)
+        overflow = not compact and content_width > available
         self._back.setVisible(overflow)
         self._forward.setVisible(overflow)
-        width = min(available, content_width + 6 + (68 if overflow else 0))
-        self.setFixedSize(max(1, width), T.WORKBENCH_PILL_HEIGHT + 2 * self._row.contentsMargins().top())
+        width = T.WORKBENCH_PILL_HEIGHT if compact else min(available, content_width)
+        self.setFixedSize(width, T.WORKBENCH_PILL_HEIGHT)
         self._row.activate()
         signature = (self._tabs.count(), available, tab_width)
         if reveal or signature != self._layout_signature:

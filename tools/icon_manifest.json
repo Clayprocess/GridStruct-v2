@@ -21,6 +21,7 @@
   "export": {"symbol": "file_export", "codepoint": "0xf3b2", "sha256": "9d9f0c2b6fc44d9900bf8936b45de2fc5e94ec3eb2e14f36743aaf3b5b575468"},
   "eye": {"symbol": "visibility", "codepoint": "0xe8f4", "sha256": "d7ca531f2882c85a3c6bbc8cd9d37fdc3dec71751da618a3b18246343667e772"},
   "eye-off": {"symbol": "visibility_off", "codepoint": "0xe8f5", "sha256": "adc87ab81d68685015b5bb6ea17658d161abac9c4d72945ba7a93b6d7e33bb36"},
+  "folder-open": {"symbol": "folder_open", "codepoint": "0xe2c8", "sha256": "10a2c76f6d406fbe02a6bb49bc3d039926eb00cb92322fa34b248795b9bc10e3"},
   "highlighter": {"symbol": "ink_highlighter", "codepoint": "0xe6d1", "sha256": "9f18d11a0ec1e9055e840040ed801dea501357722cc2578436e79b46508e37f5"},
   "image": {"symbol": "image", "codepoint": "0xe3f4", "sha256": "09b0c829fadc2f91f7a9d61938a7e6aaf35066c067243b6769d657ddb4df8275"},
   "info": {"symbol": "info", "codepoint": "0xe88e", "sha256": "edf63806985e093d52a2e957c1f7e53d5ae9fbb62a476c6d54f3f02d47938b5e"},

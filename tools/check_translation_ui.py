@@ -1164,7 +1164,7 @@ def check_small_windows():
             flush(app)
             assert (dialog.width(), dialog.height()) == (max(dialog.minimumWidth(), width), height)
             assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
-            assert panel.width() == dialog.space.cards["reference"].width() - 2 * T.SPACE_3
+            assert panel.width() == dialog.space.cards["reference"].width() - 2 * T.SPACE_2
             dialog.space.show_card("reference")
             assert not pane.preview.verticalScrollBar().isVisible()
             for button in (panel.copy, panel.cancel, panel.collapse):
@@ -1185,7 +1185,7 @@ def check_small_windows():
             assert dialog.minimumHeight() <= height
             expected = QSize(860, height).expandedTo(dialog.minimumSize())
             assert dialog.size() == expected, (dialog.size(), expected, dialog.minimumSize(), dialog.space.cards)
-            for top, bottom in ((dialog._source_tools, dialog._page_tools),
+            for top, bottom in ((dialog._grid_button, dialog._page_tools),
                                 (dialog._review_tools, dialog._table_picker)):
                 assert top.isVisible() and bottom.isVisible()
                 assert not QRect(top.mapTo(dialog, QPoint()), top.size()).intersects(

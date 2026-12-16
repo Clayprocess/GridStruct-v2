@@ -77,6 +77,7 @@ def main():
         with patch("settings.get_settings", return_value=settings):
             document = OCRDocument(records, image)
             first, second = OCRResultDialog(document), OCRResultDialog(document)
+            first.resize(1360, 720)
             first.show()
             second.show()
             flush(app)

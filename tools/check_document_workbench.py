@@ -45,14 +45,28 @@ def check_footers(dialog, image):
     lines = set()
     for key in dialog.space.cards:
         card = dialog.space.panes[key]
-        bottom = card.height() - T.SPACE_3 - T.WORKBENCH_PILL_HEIGHT - T.SPACE_1
+        bottom = card.height() - card.header_line
         point = card.mapTo(dialog, QPoint(card.width() // 2, bottom)) * scale
-        lines.add(point.y())
+        top = card.mapTo(dialog, QPoint(card.width() // 2, card.header_line)) * scale
+        lines.add((top.y(), point.y()))
+        assert pixels.pixelColor(top) == QColor(T.GEMINI[dialog._mode]["line"]), (key, top)
+        assert card.header.geometry().height() == T.WORKBENCH_PILL_HEIGHT
+        assert card.stack.y() == card.header_line + T.SPACE_1
+        if key == "reference":
+            panel = dialog.space.panel
+            assert card.header.geometry().contains(panel.direction.geometry())
+            assert panel.output.mapTo(card, QPoint()).y() == card.stack.y()
+        elif key == "result" and dialog.mode == "table" and dialog.pages:
+            assert dialog._table.mapTo(card, QPoint()).y() == card.stack.y()
+        elif key == "source" and dialog.mode == "table" and dialog.pages:
+            assert dialog._area.geometry() == dialog._source_pane.rect()
         assert pixels.pixelColor(point) == QColor(T.GEMINI[dialog._mode]["line"]), (key, point)
         if key == "source":
             bar = dialog.space.image_tools
             if bar.isVisible():
                 assert bar.y() == bottom + T.SPACE_1 and bar.height() == T.WORKBENCH_PILL_HEIGHT
+                assert bar.deskew.geometry().right() < bar.slider.x() < bar.level.x()
+                assert abs(bar.slider.geometry().center().x() - bar.rect().center().x()) <= T.SPACE_1
                 controls = [*bar.findChildren(AppButton), bar.level, bar.slider]
                 for i, control in enumerate(controls):
                     assert bar.rect().contains(control.geometry())
@@ -69,7 +83,7 @@ def check_footers(dialog, image):
             if widget and widget.isVisible():
                 pos = widget.mapTo(card, QPoint())
                 assert pos.y() == bottom + T.SPACE_1 and widget.height() == T.WORKBENCH_PILL_HEIGHT
-                assert right <= pos.x() and pos.x() + widget.width() <= card.width() - T.SPACE_3
+                assert right <= pos.x() and pos.x() + widget.width() <= card.width() - T.SPACE_2
                 right = pos.x() + widget.width()
                 if isinstance(widget, AppButton):
                     assert widget.text() != "翻译" and widget.width() >= widget.sizeHint().width() - 2 * (
@@ -99,8 +113,8 @@ def capture(dialog, state):
         card = dialog.space.panes[key]
         assert meter.parentWidget() is card
         if meter.isVisible():
-            assert meter.height() == 2 and meter.width() == card.width() - 2 * T.SPACE_3
-            assert meter.y() == card.header_line + T.HAIRLINE
+            assert meter.height() == 2 and meter.width() == card.width() - 2 * T.HAIRLINE
+            assert meter.x() == meter.y() == T.HAIRLINE
             assert meter.geometry().bottom() < card.stack.y()
             label = dialog._page_count if key == "result" else dialog.space.panel.status
             assert label.isVisible() and label.font().pixelSize() == 11
@@ -124,7 +138,10 @@ def capture(dialog, state):
         meter = card.progress
         if meter and meter.isVisible():
             assert meter.value() == 1
-            for x, role in ((meter.width() // (2 * meter.maximum()), "accent"), (meter.width() - T.SPACE_2, "off")):
+            for x in (0, meter.width() - 1):
+                corner = meter.mapTo(dialog, QPoint(x, 1))
+                assert pixels.pixelColor(corner * scale) not in (QColor(colors["accent"]), QColor(colors["off"]))
+            for x, role in ((meter.width() // (2 * meter.maximum()), "accent"), (meter.width() - T.SPACE_4, "off")):
                 pos = meter.mapTo(dialog, QPoint(x, 1))
                 assert pixels.pixelColor(pos * scale) == QColor(colors[role]), (key, pos, role)
     if state == "empty":
@@ -230,7 +247,7 @@ def check_recent(folder, png, pdf):
     dialog.resize(dialog.minimumWidth(), dialog.minimumHeight())
     capture(dialog, "recent-narrow")
     card = dialog.space.panes["source"]
-    line = card.height() - T.SPACE_3 - T.WORKBENCH_PILL_HEIGHT - T.SPACE_1
+    line = card.height() - card.header_line
     for row in rows:
         bottom = row.mapTo(card, row.rect().bottomLeft()).y()
         assert bottom < line, (row.text(), bottom, line)
@@ -427,6 +444,24 @@ def check_pdf_progress(pdf, result):
         wait(app, lambda: panel.task is None, "译文未完成")
         assert translation.isHidden() and panel.copy.isEnabled()
         capture(dialog, "progress-done")
+        pane = dialog.text_pane
+        card = dialog.space.panes["result"]
+        assert pane._text.mapTo(card, QPoint()).y() == card.stack.y()
+        assert card.header.geometry().contains(pane._tools.geometry())
+        dialog.resize(1500, 660)
+        flush(app)
+        assert pane._layouts.isVisible() and pane._no_spaces.isVisible()
+        assert pane._layouts.x() < pane._no_spaces.x()
+        dialog.resize(dialog.minimumWidth(), 660)
+        flush(app)
+        assert pane._layouts.isVisible() and pane._no_spaces.isHidden()
+        top_click(card.menu_button)
+        menu = app.activePopupWidget()
+        toggle, = [action for action in menu.actions() if action.text() == "去空格"]
+        QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(toggle).center())
+        assert pane._no_spaces.isChecked()
+        dialog.activateWindow()
+        flush(app)
         dialog.set_mode("table")
         dialog.resize(1500, 760)
         top_click(dialog.space.switches.button("reference"))
@@ -621,8 +656,8 @@ def check(folder, mode):
         assert pending.page == 1
         dialog.resize(dialog.minimumWidth(), 500)
         capture(dialog, "narrow")
-        new = button(dialog, "打开文件")
-        assert new.toolTip() == "打开新文档 (Ctrl+O)"
+        new = button(dialog, "打开新文件")
+        assert new.toolTip() == "打开新文件" and new.kind == "icon" and new._symbol == "folder-open"
         assert new.width() >= new.sizeHint().width()
         dialog.resize(1120, 640)
         capture(dialog, "loaded")
@@ -696,7 +731,7 @@ def check(folder, mode):
     shot.resize(1120, 640)
     capture(shot, "capture")
     check_editor_paste(shot, png)
-    assert not shot.acceptDrops() and all(b.text() != "打开文件" for b in shot.findChildren(AppButton))
+    assert not shot.acceptDrops() and all(b.text() != "打开新文件" for b in shot.findChildren(AppButton))
     shot.close()
     legacy = open_text_workbench(OCRDocument([]))
     assert "不含原图" in legacy._mode_bar.button("table").toolTip()

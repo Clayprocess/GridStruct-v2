@@ -1,6 +1,6 @@
 """工作台专用控件。文字数据、撤销和排版确认仍由 OCR 面板负责。"""
 
-from PySide6.QtCore import Qt, QSignalBlocker, QSize, Signal, Slot
+from PySide6.QtCore import QEvent, Qt, QSignalBlocker, QSize, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
@@ -117,8 +117,13 @@ class TextPane(OCRReviewPane):
         self._layouts = AppDropdown()
         self._layouts.setAccessibleName(old.accessibleName())
         self._layouts.set_items([(label, mode) for mode, label, _ in LAYOUTS], current=document.layout)
-        self._tools.layout().setSpacing(2)
-        self._tools.layout().replaceWidget(old, self._layouts)
+        row = self._tools.layout()
+        row.setSpacing(2)
+        row.removeWidget(old)
+        row.insertWidget(0, self._layouts)
+        row.insertWidget(1, self._no_spaces)
+        self._tools.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._tools.installEventFilter(self)
         old.hide()
         old.deleteLater()
         self._layouts.value_changed.connect(self._select_layout)
@@ -133,7 +138,6 @@ class TextPane(OCRReviewPane):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
-        layout.addWidget(self._tools)
         layout.addWidget(self._text, 1)
         self.notice = row = QHBoxLayout()
         row.setSpacing(T.SPACE_1)
@@ -143,8 +147,11 @@ class TextPane(OCRReviewPane):
         layout.addLayout(row)
 
     def _button(self, text, icon, tip, button_type=None):
-        kind = {"copy": "primary", "arrow-right": "icon"}.get(icon, "secondary")
-        button = AppButton(text, kind=kind, icon=icon)
+        if icon == "eraser":
+            button = AppButton(text)
+            button._padding = T.SPACE_2
+        else:
+            button = AppButton(text, kind="primary" if icon == "copy" else "icon", icon=icon)
         button.setToolTip(tip)
         return button
 
@@ -154,6 +161,36 @@ class TextPane(OCRReviewPane):
         count = len(self._text.pending_spans())
         if count >= 10:
             self._pending.setText(f"待核 {count}")
+        self._next.setToolTip(f"{self._pending.text()}，跳到下一处 (F8)")
+        self._fit_actions(count > 0)
+
+    def eventFilter(self, obj, event):
+        if obj is self._tools and event.type() == QEvent.Resize:
+            self._fit_actions(bool(self._text.pending_spans()))
+        return super().eventFilter(obj, event)
+
+    def _fit_actions(self, pending):
+        width = self._tools.width()
+        for button in (self._layouts, self._no_spaces, self._next, self._pending):
+            needed = button.sizeHint().width()
+            visible = needed <= width and (pending or button in (self._layouts, self._no_spaces))
+            button.setVisible(visible)
+            if visible:
+                width -= needed + self._tools.layout().spacing()
+
+    def add_hidden_actions(self, menu):
+        if self._layouts.isHidden():
+            layouts = menu.addMenu("文字排版")
+            for value, label, _ in LAYOUTS:
+                action = layouts.addAction(label, lambda checked=False, v=value: self._layouts.set_current_value(v))
+                action.setCheckable(True)
+                action.setChecked(self._layouts.current_value == value)
+        if self._no_spaces.isHidden():
+            action = menu.addAction("去空格", self._no_spaces.click)
+            action.setCheckable(True)
+            action.setChecked(self._no_spaces.isChecked())
+        if self._next.isHidden() and self._text.pending_spans():
+            menu.addAction(self._next.toolTip(), self._next.click)
 
     @Slot()
     def _sync_layout(self):

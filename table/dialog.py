@@ -16,7 +16,7 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QSpacerItem, QStyledItemDelegate,
-    QTableWidgetItem, QVBoxLayout, QWidget, QMenu,
+    QTableWidgetItem, QVBoxLayout, QWidget, QWidgetAction, QMenu,
 )
 
 from styles import tokens as T
@@ -176,7 +176,9 @@ class TableDialog(BaseDialog):
         self._mode_bar.activated.connect(self.set_mode)
         result = self.space.panes["result"].header
         result.addWidget(self._mode_bar)
-        result.addStretch()
+        self._header_tools = QHBoxLayout()
+        result.addLayout(self._header_tools, 1)
+        self._header_tools.addStretch()
         # 冲突处理与纳入表格互斥，放在模式旁，给底栏留出识别进度和提示的位置。
         self._resolve = AppButton("改用文档版式")
         self._resolve.clicked.connect(self._resolve_draft)
@@ -258,9 +260,22 @@ class TableDialog(BaseDialog):
 
     def _sync_result_actions(self):
         self.sync_translation()
+        pane = self._stack.currentWidget()
+        if self._header_tools.count() > 1:
+            self._header_tools.takeAt(0).widget().hide()
+        if isinstance(pane, TextPane):
+            self._header_tools.insertWidget(0, pane._tools, 1)
+            pane._tools.show()
+        if self._table_pane:
+            table = pane is self._table_pane
+            self._grid_button.setVisible(table)
+            self._regions_button.setVisible(table)
+            if table:
+                self._header_tools.insertWidget(0, self._review_tools, 1)
+                self._review_tools.setVisible(self._review is not None)
         self._include.hide()
         self._resolve.hide()
-        self._stack.currentWidget().notice.insertWidget(0, self._page_count)
+        pane.notice.insertWidget(0, self._page_count)
         self._page_count.setVisible(not self._progress.isHidden())
 
     def _show_upload(self):
@@ -352,17 +367,15 @@ class TableDialog(BaseDialog):
         self._multi_pdf = any(_is_multi_pdf(page) for page in self.pages)
         source = self.space.panes["source"].header
         if self._file_document:
-            button = AppButton("打开文件")
-            button.setToolTip("打开新文档 (Ctrl+O)")
-            button.clicked.connect(self._choose_file)
-            source.insertWidget(1, button)
+            button = self._tool_button("打开新文件", "folder-open", self._choose_file)
+            source.insertWidget(0, button)
         if len(self.pages) > 1:
             self._page_tools = ToolRow(self.space)
             self._previous_page = self._tool_button("上一页 (Alt+← / Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
             self._next_page = self._tool_button("下一页 (Alt+→ / Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
             self._page_input = QLineEdit()
             self._page_input.setFixedWidth(44)
-            source.insertWidget(1, self._page_tools)
+            source.insertWidget(source.indexOf(self._source_name) + 1, self._page_tools)
             self._page_input.setObjectName("TablePageInput")
             self._page_input.setAlignment(Qt.AlignCenter)
             self._page_input.setAccessibleName("页码")
@@ -449,16 +462,8 @@ class TableDialog(BaseDialog):
         for layout in (source, body):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(T.SPACE_2)
-        source.addWidget(self._source_tools, 0, Qt.AlignLeft)
         source.addWidget(self._area, 1)
-        footer = QHBoxLayout()
-        footer.addWidget(self._regions_button)
-        footer.addWidget(self._schemes)
-        footer.addStretch()
-        source.addLayout(footer)
-        body.addWidget(self._review_tools, 0, Qt.AlignLeft)
         body.addWidget(self._table, 1)
-        body.addWidget(self._table_picker, 0, Qt.AlignLeft)
         body.addLayout(self._build_footer())
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
@@ -664,6 +669,8 @@ class TableDialog(BaseDialog):
         self.space.dismiss()
         self._stack.removeWidget(pane)
         self.space.source.removeWidget(pane.preview)
+        if isinstance(pane, TextPane):
+            pane._tools.deleteLater()
         pane.preview.deleteLater()
         pane.deleteLater()
 
@@ -745,10 +752,18 @@ class TableDialog(BaseDialog):
         return button
 
     def _build_toolbar(self):
-        self._source_tools = ToolRow(self._source_pane)
-        self._regions_button = self._label_button(
-            "框选表格", "square-dashed", checkable=True,
-            tip="调整表格框 (R)")
+        card = self.space.panes["source"]
+        self._regions_button = self._tool_button("框选表格 (R)", "square-dashed", checkable=True)
+        self._grid_button = self._tool_button("编辑网格与切换方案", "pencil")
+        for button in (self._regions_button, self._grid_button):
+            card.header.insertWidget(card.header.indexOf(card.menu_button), button)
+        menu = QMenu(self._grid_button)
+        self._grid_button.clicked.connect(lambda: menu.popup(self._grid_button.mapToGlobal(
+            self._grid_button.rect().bottomLeft())))
+        action = QWidgetAction(menu)
+        self._source_tools = ToolRow(menu)
+        action.setDefaultWidget(self._source_tools)
+        menu.addAction(action)
         self._regions_button.toggled.connect(self._toggle_regions)
         self._schemes = AppDropdown()
         self._schemes.setAccessibleName("切换网格方案")
@@ -772,6 +787,12 @@ class TableDialog(BaseDialog):
         self._undo_button = self._tool_button("撤销 (Ctrl+Z)", "undo-2", self._undo)
         self._redo_button = self._tool_button("重做 (Ctrl+Y / Ctrl+Shift+Z)", "redo-2", self._redo)
         self._source_tools.group(self._undo_button, self._redo_button)
+        self._source_tools.group(self._schemes)
+        for button in self._source_tools.findChildren(AppButton):
+            button.clicked.connect(menu.close)
+        self._schemes.value_changed.connect(menu.close)
+        self._grid_button.hide()
+        self._regions_button.hide()
 
     def _choose_tool(self, tool):
         target = SELECT if self._canvas.tool == tool else tool
@@ -805,7 +826,9 @@ class TableDialog(BaseDialog):
         return button
 
     def _build_review_tools(self):
-        self._review_tools = ToolRow(self._table_pane)
+        self._review_tools = ToolRow(self.space.panes["result"])
+        self._review_tools.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._review_tools.hide()
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
         self._pending.setToolTip("识别把握较低或跨列拆分的单元格，核对后标记消失")
@@ -817,15 +840,39 @@ class TableDialog(BaseDialog):
         self._amount_button = self._review_button("统一金额", "list-ordered", self._preview_amounts, "预览选中金额的统一格式")
         self._amount_group = self._review_tools.group(self._selected_count, self._amount_button)
         self._amount_summary = StatusLabel()
-        self._amount_summary.setMinimumWidth(126)
         self._amount_apply = self._label_button("应用", "check", self._apply_amounts)
         self._amount_cancel = self._label_button("取消", "x", self._cancel_amounts, tip="取消 (Esc)")
         self._amount_preview_group = self._review_tools.group(self._amount_summary, self._amount_apply, self._amount_cancel)
+        self._amount_preview_group.layout().setStretch(0, 1)
+        self._review_tools.layout().setStretchFactor(self._amount_preview_group, 1)
         self._amount_preview_group.hide()
         self._join_group = self._review_tools.group(self._join)
+        self._review_tools.layout().setSpacing(2)
+        self._review_tools.layout().addStretch()
         self._join_group.setVisible(self._index > 0)
         self._join.setVisible(len(self.pages) > 1)
         self.space.schedule()
+
+    def _fit_table_tools(self):
+        # 留足选区求和与复制操作的宽度，多表时优先折叠标签。
+        reserve = self._summary.fontMetrics().horizontalAdvance("求和 18,450.00") + 6 * T.SPACE_1
+        for button in (self._copy_button, self._export, self._page_count):
+            if not button.isHidden():
+                reserve += button.sizeHint().width()
+        self._table_picker.available = self._table.width() - reserve
+        self._table_picker.refresh()
+        width = self._review_tools.width()
+        spacing = self._review_tools.layout().spacing()
+        for button in (self._next, self._confirm_button, self._amount_button, self._join):
+            if button.isVisibleTo(self._review_tools):
+                width -= button.width() + spacing
+        for label in (self._pending, self._position, self._selected_count):
+            needed = label.sizeHint().width() + spacing
+            visible = width >= needed and (label is not self._pending or not self._next.isHidden())
+            label.setVisible(visible)
+            if visible:
+                width -= needed
+        self._next.setToolTip(f"{self._pending.text()}，跳到下一处 (F8)")
 
     def _build_footer(self):
         self._table_pane.notice = row = QHBoxLayout()
@@ -833,6 +880,7 @@ class TableDialog(BaseDialog):
         self._status = StatusLabel()
         self._status.setObjectName("TableStatus")
         self._summary = SelectionSummary(self._table_pane)
+        row.addWidget(self._table_picker)
         row.addWidget(self._status, 1)
         row.addWidget(self._summary, 1)
         self._export = self._review_button("导出", "export", self._export_file, "导出表格 (Ctrl+S)")
@@ -995,10 +1043,12 @@ class TableDialog(BaseDialog):
         self._amount_group.setVisible(not locked)
         self._amount_preview_group.setVisible(locked)
         self.space.image_tools.setEnabled(not locked)
+        self._grid_button.setEnabled(not locked)
         self._source_tools.setEnabled(not locked)
+        self._mode_bar.setVisible(not locked)
         self._mode_bar.setEnabled(not locked)
         self._join_group.setVisible(not locked and self._index > 0 and self._state.current == 0)
-        self._tabs.setEnabled(not locked)
+        self._table_picker.setEnabled(not locked)
         self._join.setEnabled(not locked and self._index > 0 and self._state.current == 0)
         self._canvas.setEnabled(not locked)
         self._regions_button.setEnabled(not locked and self._state.can_edit_regions)
@@ -1163,15 +1213,16 @@ class TableDialog(BaseDialog):
         ready = any(_ready(table) for state in self._states for table in state.tables)
         self._export.setEnabled(ready and not self._regions_mode)
         self._copy_button.setEnabled(enabled)
-        self._review_tools.setVisible(enabled)
+        self._review_tools.setVisible(enabled and self.mode == "table")
         self.sync_translation(self._table.state() == QAbstractItemView.EditingState)
         self._canvas.setEnabled(enabled or self._regions_mode)
         state = self._state
         self._regions_button.setEnabled(state.can_edit_regions)
+        self._grid_button.setEnabled(enabled)
         if isinstance(self._canvas, GridCanvas):
             self._canvas.set_bounds_editable(enabled and state.can_edit_regions)
         # 框选时切表会重建画布、丢掉没应用的框，先锁住。
-        self._tabs.setEnabled(not self._regions_mode)
+        self._table_picker.setEnabled(not self._regions_mode)
         current = self._current
         # 只有本页第一张表能接上一页：它上面紧挨着的就是上一页最后一张表。
         with QSignalBlocker(self._join):
@@ -1389,8 +1440,6 @@ class TableDialog(BaseDialog):
 
     def _build_canvas(self, *, regions=False):
         state = self._state
-        self._source_tools.setVisible(state.analyzed)
-        self._schemes.setVisible(bool(state.tables))
         try:
             image = self.pages[self._index].render()
         except ValueError as exc:

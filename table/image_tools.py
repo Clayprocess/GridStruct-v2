@@ -8,8 +8,11 @@ from styles import tokens as T
 from ui import AppButton, AppDropdown
 
 
-class _DeskewButton(AppButton):
-    _padding = T.SPACE_1
+class _ZoomLevel(AppDropdown):
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(self.fontMetrics().horizontalAdvance("800%") + T.SPACE_4 + T.WORKBENCH_PILL_HEIGHT + T.SPACE_1)
+        return size
 
 
 class ImageTools(QWidget):
@@ -23,12 +26,11 @@ class ImageTools(QWidget):
         zoom = QHBoxLayout()
         actions.setSpacing(0)
         zoom.setSpacing(0)
-        layout.addLayout(actions)
-        layout.addLayout(zoom, 1)
+        layout.addLayout(actions, 1)
+        layout.addLayout(zoom)
 
         def action(label, icon, key, degrees):
-            b = (AppButton(label, kind="icon", icon=icon, shortcut=key) if degrees else
-                 _DeskewButton(label, icon=icon, shortcut=key))
+            b = AppButton(label, kind="icon", icon=icon, shortcut=key)
             b.setFocusPolicy(Qt.TabFocus)
             b.clicked.connect(lambda: space.host.transform_page(degrees))
             QShortcut(key, b, b.click).setAutoRepeat(False)
@@ -39,13 +41,14 @@ class ImageTools(QWidget):
         self.right = action("右转 90°", "rotate-cw", "Ctrl+Alt+Right", 90)
         self.deskew = action("纠偏", "scan", "Ctrl+Alt+D", 0)
         actions.addStretch()
-        zoom.addStretch()
-        self.level = AppDropdown()
+        right = QHBoxLayout()
+        layout.addLayout(right, 1)
+        right.addStretch()
+        self.level = _ZoomLevel()
         self.level.setAccessibleName("原图缩放比例")
         self.level.setToolTip("适合窗口 (Ctrl+0) 或选择缩放比例")
-        self.level.setFixedWidth(self.level.sizeHint().width())
         self.level.value_changed.connect(self._select)
-        zoom.addWidget(self.level)
+        right.addWidget(self.level)
         minus = AppButton("缩小", kind="icon", icon="minus", shortcut="Ctrl+-")
         minus.clicked.connect(lambda: space.set_scale(space.scale / 1.08))
         zoom.addWidget(minus)
@@ -54,9 +57,9 @@ class ImageTools(QWidget):
         self.slider.setAccessibleName("原图缩放")
         self.slider.setRange(1, 800)
         self.slider.setMinimumWidth(36)
-        self.slider.setMaximumWidth(88)
+        self.slider.setMaximumWidth(120)
         self.slider.valueChanged.connect(self._select)
-        zoom.addWidget(self.slider, 1)
+        zoom.addWidget(self.slider)
         plus = AppButton("放大", kind="icon", icon="plus", shortcut="Ctrl++")
         plus.clicked.connect(lambda: space.set_scale(space.scale * 1.08))
         zoom.addWidget(plus)
@@ -68,9 +71,7 @@ class ImageTools(QWidget):
         self.hide()
 
     def set_page(self, page, editing_regions):
-        self.deskew.set_symbol("还原" if page.correction else "纠偏", "undo-2" if page.correction else "scan")
-        if page.correction:
-            self.deskew.setToolTip("还原纠偏 (Ctrl+Alt+D)")
+        self.deskew.set_symbol("还原纠偏" if page.correction else "纠偏", "undo-2" if page.correction else "scan")
         for button in (self.left, self.right, self.deskew):
             button.setEnabled(not editing_regions)
 

@@ -117,7 +117,7 @@ def check_summary(mode):
             assert bar.rect().contains(widget.geometry())
         else:
             assert widget.text() in bar.total.toolTip()
-    assert table.geometry().bottom() < dialog._table_picker.y() < bar.y() == dialog._copy_button.y()
+    assert table.geometry().bottom() < dialog._table_picker.y() == bar.y() == dialog._copy_button.y()
     output = ROOT / ".scratch" / "workbench"
     output.mkdir(parents=True, exist_ok=True)
     assert dialog.grab().save(str(output / f"{mode}-summary-{dialog.devicePixelRatioF():g}.png"))
@@ -165,9 +165,10 @@ def check(mode):
     copy.setDown(False)
     dialog.resize(760, 500)
     app.processEvents()
-    assert dialog._source_pane.rect().contains(dialog._source_tools.geometry())
-    assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
-    assert dialog._page_tools.geometry().bottom() < dialog._source_tools.mapTo(dialog._page_tools.parent(), QPoint()).y()
+    assert dialog.space.panes["source"].header.geometry().contains(dialog._grid_button.geometry())
+    assert dialog.space.panes["result"].header.geometry().contains(dialog._review_tools.geometry())
+    assert dialog._page_tools.geometry().right() < dialog._regions_button.x() < dialog._grid_button.x()
+    assert dialog._area.geometry() == dialog._source_pane.rect()
     dialog.resize(1600, 900)
     app.processEvents()
     assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 1)
@@ -182,10 +183,10 @@ def check(mode):
     assert dialog.space.scale == min(2., fit)
     dialog.resize(950, 600)
     app.processEvents()
-    assert dialog._source_pane.rect().contains(dialog._source_tools.geometry())
+    assert dialog.space.panes["source"].header.geometry().contains(dialog._grid_button.geometry())
     dialog.resize(830, 600)
     app.processEvents()
-    assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
+    assert dialog.space.panes["result"].header.geometry().contains(dialog._review_tools.geometry())
     dialog.resize(1600, 900)
     dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
     dialog._preview_amounts()
@@ -465,6 +466,9 @@ def check_region_pair():
 def check_scheme_history():
     dialog = make_dialog()
     combo = dialog._schemes
+    dialog._grid_button.click()
+    app.processEvents()
+    assert dialog._source_tools.isVisible() and combo.isVisible()
     combo.click()
     app.processEvents()
     QTest.keyClick(combo._popup.view, Qt.Key_Down)
@@ -500,6 +504,9 @@ def check_scheme_history():
     dialog.apply_analysis(first.tokens, (replace(first, suggestion=fallback, note='内部结构诊断'),))
     assert '已保留外框' in dialog._status.text() and '内部结构诊断' not in dialog._status.text()
     assert len(combo.values) == 2 and combo.text() == '仅留外框'
+    dialog._grid_button.click()
+    app.processEvents()
+    assert dialog._source_tools.isVisible() and combo.isVisible()
     combo.click()
     app.processEvents()
     QTest.keyClick(combo._popup.view, Qt.Key_Down)
@@ -585,17 +592,17 @@ def check_table_picker(mode):
     tables = tuple(replace(sample(), rect=QRect(40, 40 + index * 150, 360, 120)) for index in range(17))
     dialog.apply_analysis((), tables, page=0)
     dialog.apply_analysis((), (sample(),), page=1)
-    dialog.resize(920, 900)
+    dialog.resize(1160, 900)
     dialog.show()
     app.processEvents()
     picker = dialog._table_picker
     assert picker.isVisible() and dialog._tabs.count() == 17
-    assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
+    assert dialog.space.panes["result"].header.geometry().contains(dialog._review_tools.geometry())
     assert not picker.geometry().intersects(dialog._copy_button.geometry())
     assert picker.x() == dialog._table.x()
     assert dialog._table_pane.rect().contains(picker.geometry())
-    assert picker.geometry().bottom() < dialog._export.mapTo(dialog._table_pane, QPoint()).y()
-    for widget in (dialog._source_tools, dialog._page_tools):
+    assert picker.y() == dialog._export.y()
+    for widget in (dialog._grid_button, dialog._page_tools):
         assert widget.mapTo(dialog, QPoint(0, widget.height())).y() <= dialog._area.mapTo(dialog, QPoint()).y()
     before = picker.geometry(), picker._back.geometry(), picker._forward.geometry()
     widths = [dialog._tabs.tabRect(index).width() for index in range(17)]
@@ -632,6 +639,14 @@ def check_table_picker(mode):
     output.mkdir(parents=True, exist_ok=True)
     dialog.grab().save(str(output / f'{mode}-many-tables-narrow.png'))
     check_small_tabs(dialog, output, mode)
+    dialog.resize(dialog.minimumWidth(), 500)
+    app.processEvents()
+    app.processEvents()
+    assert picker._switch.isVisible() and picker.y() == dialog._copy_button.y()
+    QTest.mouseClick(picker._switch, Qt.LeftButton)
+    menu = app.activePopupWidget()
+    QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(menu.actions()[1]).center())
+    assert dialog._state.current == 1
     dialog.resize(1800, 900)
     app.processEvents()
     assert not picker.geometry().intersects(dialog._copy_button.geometry())
