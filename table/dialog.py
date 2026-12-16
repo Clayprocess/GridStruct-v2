@@ -74,6 +74,7 @@ class _TableState:
     message: str = ""
     scheme: int = 0
     cell: tuple = ()
+    frozen: tuple = (0, 0)
     scope_suggestions: dict = field(default_factory=dict)
     resized_from: object = None  # 原框改大小时保留原表及其校对历史。
     exported: object = None
@@ -442,9 +443,8 @@ class TableDialog(BaseDialog):
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._cell_menu)
         self._table.batchEdit.connect(self._batch_edit)
-        for header in (self._table.verticalHeader(), self._table.horizontalHeader()):
-            header.setContextMenuPolicy(Qt.CustomContextMenu)
-            header.customContextMenuRequested.connect(self._header_menu)
+        self._table.freezeChanged.connect(self._remember_freeze)
+        self._table.headerMenu.connect(self._header_menu)
         delegate = AmountDelegate(self._table)
         delegate.editing.connect(self._cell_editing)
         self._table.setItemDelegate(delegate)
@@ -1054,13 +1054,15 @@ class TableDialog(BaseDialog):
         self._table.setCurrentCell(*anchor, QItemSelectionModel.ClearAndSelect)
         self._canvas.select_cell(*anchor)
 
-    def _header_menu(self, point):
+    def _remember_freeze(self, rows, columns):
+        self._current.frozen = rows, columns
+
+    def _header_menu(self, header, point):
         table = self._table
-        header = self.sender()
         section = header.logicalIndexAt(point)
         if section < 0:
             return
-        rows = header is table.verticalHeader()
+        rows = header.orientation() == Qt.Vertical
         selection = table.selectionModel()
         sections = ({i.row() for i in selection.selectedRows()} if rows else
                     {i.column() for i in selection.selectedColumns()})
@@ -1474,6 +1476,7 @@ class TableDialog(BaseDialog):
             self._next_page.setEnabled(index < len(self.pages) - 1)
 
     def _save_position(self):
+        self._table.cancel_freeze()
         self._cancel_amounts()
         if self._canvas is not None and self._review is not None:
             self._commit_editor()
@@ -1532,6 +1535,7 @@ class TableDialog(BaseDialog):
         else:
             message = state.stage
             status = "可先查看其他页" if len(self.pages) > 1 else "识别完成后可校对和复制表格"
+        self._table.apply_freeze(None, (0, 0))
         self._table.set_placeholder(message)
         self._status.setText(self._page_prefix() + status)
 
@@ -1716,6 +1720,7 @@ class TableDialog(BaseDialog):
                 if grid.is_covered(*current):
                     table.setCurrentCell(*grid.anchor(*current))
         table.measure(grid, reshaped)
+        table.apply_freeze(grid, self._current.frozen)
         self._syncing = False
         prefix = self._page_prefix() + (self._current.message + " · " if self._current.message else "")
         self._status.setText(f"{prefix}{grid.row_count} 行 × {grid.column_count} 列"
@@ -1807,6 +1812,8 @@ class TableDialog(BaseDialog):
             for row, values in enumerate(review.document.cells):
                 for column, value in enumerate(values):
                     if value != previous.cell(row, column):
+                        if target.isEmpty() and table.reveal_covered(table.model().index(row, column)):
+                            return
                         target |= table.visualItemRect(table.item(row, column))
         if self.space.prepare_write(table, target=target):
             action()
@@ -2046,13 +2053,15 @@ class TableDialog(BaseDialog):
         note = self._pending_note(sheets)
         tables = (self._states[page].tables[index] for _, _, members in sheets for page, index in members)
         snapshots = [(table, table.review.document) for table in tables]
+        # 接续表共用一个工作表，表头取第一段的设置。
+        frozen = {name: self._states[p].tables[i].frozen for name, _, members in sheets for p, i in members[:1]}
         path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
         if not path:
             return
         if not Path(path).suffix:
             path += "." + chosen.split("*.")[1].rstrip(")")
         try:
-            export.save([(name, document) for name, document, _members in sheets], path)
+            export.save([(name, document) for name, document, _members in sheets], path, frozen=frozen)
         except ValueError as exc:
             show_message(self, "导出失败", str(exc))
             return

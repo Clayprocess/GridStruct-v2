@@ -94,10 +94,11 @@ def _sheets(content):
     return [(SHEET_NAME, content)] if isinstance(content, TableDocument) else list(content)
 
 
-def save(content, path):
+def save(content, path, *, frozen=None):
     """按扩展名写文件；content 为一张表或 [(工作表名, 表), ...]。
 
     XLSX 每张表一个工作表；HTML 依次排列、各带表名标题；CSV 只能放一张表，多张时报 ValueError。
+    frozen 按工作表名记录冻结的 (行数, 列数)，只写入 XLSX。
     CSV 带 BOM，Excel 双击打开中文不乱码。
     """
     sheets = _sheets(content)
@@ -105,7 +106,7 @@ def save(content, path):
     if suffix == "xlsx":
         from xlsxwriter.exceptions import FileCreateError
         try:
-            _save_xlsx(sheets, path)
+            _save_xlsx(sheets, path, frozen)
         except FileCreateError as error:
             # XlsxWriter 包装了文件写入异常，统一为与 CSV/HTML 相同的 IO 错误交给界面提示。
             if error.args and isinstance(error.args[0], OSError):
@@ -126,7 +127,7 @@ def save(content, path):
         handle.write(content)
 
 
-def _save_xlsx(sheets, path):
+def _save_xlsx(sheets, path, frozen):
     import xlsxwriter
     options = {"strings_to_formulas": False, "strings_to_urls": False, "strings_to_numbers": False}
     with xlsxwriter.Workbook(path, options) as workbook:
@@ -135,7 +136,12 @@ def _save_xlsx(sheets, path):
         normal = workbook.add_format(base)
         pending = workbook.add_format({**base, "bg_color": T.LIGHT["pending"]})
         for name, document in sheets:
-            _write_sheet(workbook.add_worksheet(name), document, normal, pending)
+            sheet = workbook.add_worksheet(name)
+            if frozen and name in frozen:
+                rows, columns = document.grid.freeze_panes(*frozen[name])
+                if rows or columns:
+                    sheet.freeze_panes(rows, columns)
+            _write_sheet(sheet, document, normal, pending)
 
 
 def _write_sheet(sheet, document, normal, pending):

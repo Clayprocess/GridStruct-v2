@@ -800,12 +800,12 @@ QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['tab
 QTabBar#TableTabs::tab:!selected:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
 QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0; padding: 3px; border-radius: 4px; }}
 QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
-QWidget#TableWorkbench QTableWidget#ReviewTable {{
+QWidget#TableWorkbench QTableView#ReviewTable {{
     background: {t['table_card']}; color: {t['table_foreground']}; border: none; border-radius: 0;
     gridline-color: {t['table_grid']}; selection-background-color: {t['table_selection']}; selection-color: {table_text};
 }}
-QTableWidget#ReviewTable::item {{ padding: 4px 6px; border: none; }}
-QTableWidget#ReviewTable::item:selected {{ background: {t['table_selection']}; color: {table_text}; border: none; }}
+QTableView#ReviewTable::item {{ padding: 4px 6px; border: none; }}
+QTableView#ReviewTable::item:selected {{ background: {t['table_selection']}; color: {table_text}; border: none; }}
 QTableWidget#ReviewTable QHeaderView::section {{ background: {t['table_control']}; color: {t['table_muted']}; border-color: {t['table_border']}; }}
 QTableWidget#ReviewTable QHeaderView::section:checked {{ background: {t['table_selection']}; color: {table_text}; }}
 QTableWidget#ReviewTable QPlainTextEdit {{ background: {t['table_card']}; color: {t['table_foreground']}; border: 1px solid {t['table_focus']}; }}

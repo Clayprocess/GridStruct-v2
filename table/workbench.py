@@ -248,6 +248,8 @@ class AmountDelegate(MultilineDelegate):
     def createEditor(self, parent, option, index):
         self.editing.emit(True)
         editor = super().createEditor(parent, option, index)
+        if self.parent().panes:
+            self.parent().panes.stack_editor(index)
         # Alt+Enter 由委托插入换行，下一次按键到来前要把新行滚到格内。
         editor.cursorPositionChanged.connect(editor.ensureCursorVisible)
         return editor
