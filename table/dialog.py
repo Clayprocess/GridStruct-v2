@@ -39,7 +39,7 @@ from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
-from .panes import RecentFiles, TaskProgress, TextPane, UploadFrame
+from .panes import RecentFiles, TextPane, UploadFrame
 from .document import carry_edits, import_draft, page_text, same_structure
 from .document_reference import DocumentReference
 from .document_view import DocumentPane
@@ -192,7 +192,13 @@ class TableDialog(BaseDialog):
         self._wait_label = QLabel(self._waiting)
         self._wait_label.setWordWrap(True)
         self._wait_label.setAlignment(Qt.AlignCenter)
-        QVBoxLayout(self._waiting).addWidget(self._wait_label)
+        waiting = QVBoxLayout(self._waiting)
+        waiting.setContentsMargins(0, 0, 0, 0)
+        waiting.addWidget(self._wait_label, 1)
+        self._waiting.bottom = QVBoxLayout()
+        self._waiting.notice = QHBoxLayout()
+        self._waiting.bottom.addLayout(self._waiting.notice)
+        waiting.addLayout(self._waiting.bottom)
         self._stack.addWidget(self._waiting)
         QShortcut(QKeySequence("Ctrl+0"), self, self.space.reset)
         if self.has_source:
@@ -206,9 +212,14 @@ class TableDialog(BaseDialog):
             self._drop_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
             self._drop_hint.hide()
             QShortcut("Ctrl+O", self, self._choose_file).setAutoRepeat(False)
-        self._progress = TaskProgress()
-        self._translation_progress = TaskProgress()
+        self._progress = self.space.panes["result"].progress
+        self._translation_progress = self.space.panes["reference"].progress
+        self._page_count = QLabel()
+        self._page_count.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
+        self._stack.currentChanged.connect(self._place_page_count)
+        self._place_page_count()
         self.finished.connect(self._progress.hide)
+        self.finished.connect(self._page_count.hide)
         if self.pages:
             self._setup_pages()
         elif self._file_document:
@@ -235,15 +246,12 @@ class TableDialog(BaseDialog):
         title.addWidget(gear)
         title.addSpacing(T.SPACE_2)
         title.addWidget(self.space.switches)
-        title.addWidget(self._progress)
-        title.addWidget(self._translation_progress)
         # Chrome 覆盖在窗口上，主布局需要单独预留顶栏的最小宽度。
-        self._title_width = QSpacerItem(title.sizeHint().width(), 0)
-        layout.addItem(self._title_width)
+        layout.addItem(QSpacerItem(title.sizeHint().width(), 0))
 
-    def _fit_title(self):
-        self._title_width.changeSize(self.chrome.layout().sizeHint().width(), 0)
-        self.layout().invalidate()
+    def _place_page_count(self):
+        self._stack.currentWidget().notice.insertWidget(0, self._page_count)
+        self._page_count.setVisible(not self._progress.isHidden())
 
     def _show_upload(self):
         self._mode_bar.setEnabled(False)
@@ -445,8 +453,10 @@ class TableDialog(BaseDialog):
         body.addWidget(self._table_picker, 0, Qt.AlignLeft)
         self._summary = SelectionSummary(self._table_pane)
         body.addWidget(self._summary)
-        body.addWidget(self._info)
-        body.addWidget(self._footer)
+        self._table_pane.bottom = QVBoxLayout()
+        self._table_pane.bottom.addWidget(self._info)
+        self._table_pane.bottom.addWidget(self._footer)
+        body.addLayout(self._table_pane.bottom)
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
                                ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm),
@@ -826,7 +836,8 @@ class TableDialog(BaseDialog):
         row.setSpacing(T.SPACE_2)
         row.setContentsMargins(0, 0, 0, 0)
         self._info = QWidget(self._table_pane)
-        info = QHBoxLayout(self._info)
+        self._info.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
+        self._table_pane.notice = info = QHBoxLayout(self._info)
         info.setContentsMargins(0, 0, 0, 0)
         self._status = StatusLabel()
         self._status.setObjectName("TableStatus")
@@ -903,17 +914,15 @@ class TableDialog(BaseDialog):
 
     def _open_reference(self, panel, button):
         self.space.open_panel(panel, button)
-        if self.pages and _is_multi_pdf(self.pages[self._index]):
-            panel.progressChanged.connect(self._sync_translation_progress)
-            self._sync_translation_progress()
+        panel.progressChanged.connect(self._sync_translation_progress)
+        self._sync_translation_progress()
 
     def _sync_translation_progress(self):
         panel = self.space.panel
         if panel.task is None:
             self._translation_progress.hide()
         else:
-            self._translation_progress.sync("翻译", panel.completed, panel.total, "格" if panel.cells else "段", True)
-        self._fit_title()
+            self._translation_progress.sync(panel.status.text(), panel.completed, panel.total)
 
     def _cell_menu(self, point):
         table = self._table
@@ -1437,8 +1446,12 @@ class TableDialog(BaseDialog):
     def _sync_page_progress(self):
         finished = sum(state.analyzed or bool(state.error) for state in self._states)
         running = self._multi_pdf and finished < len(self.pages)
-        self._progress.sync("识别", finished, len(self.pages), "页", running)
-        self._fit_title()
+        self._page_count.setVisible(running)
+        if running:
+            self._page_count.setText(f"识别中 {finished}/{len(self.pages)} 页")
+            self._progress.sync(self._page_count.text(), finished, len(self.pages))
+        else:
+            self._progress.hide()
 
     def _update_progress(self):
         if len(self.pages) > 1:

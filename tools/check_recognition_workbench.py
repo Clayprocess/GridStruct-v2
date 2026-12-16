@@ -306,7 +306,7 @@ def check_text_first_pages_and_callbacks(app):
     assert dialog._mode == "dark" and dialog._table_pane is None
     assert "坏页" in dialog._wait_label.text()
     dialog.set_mode("table")
-    assert "坏页" in dialog._status.text() and dialog._progress.bar.value() == 2 and dialog._progress.isHidden()
+    assert "坏页" in dialog._status.text() and dialog._page_count.isHidden() and dialog._progress.isHidden()
     placeholder = dialog._table._placeholder
     assert placeholder.isVisible() and not dialog._review_tools.isVisible()
     assert placeholder.geometry() == dialog._table.rect()

@@ -452,10 +452,13 @@ class TranslationPreview(QFrame):
         self.status.setProperty("class", "muted")
         self.error = QLabel()
         self.error.setProperty("class", "error")
+        if self.spatial:
+            self.bottom = QVBoxLayout()
+            layout.addLayout(self.bottom)
         for label in (self.status, self.error):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
-            layout.addWidget(label)
+            (self.bottom if self.spatial else layout).addWidget(label)
         self._actions = actions = QHBoxLayout()
         self.settings = AppButton("打开设置")
         self.settings.clicked.connect(self._settings)
@@ -476,7 +479,7 @@ class TranslationPreview(QFrame):
         if self.spatial:
             self.output.setObjectName("ReferenceOutput")
             layout.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
-            layout.addLayout(actions)
+            self.bottom.addLayout(actions)
             if cells:
                 self.output.horizontalHeader().setMinimumSectionSize(84)
                 self.output.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -632,17 +635,20 @@ class TranslationPreview(QFrame):
         self._begin_stream()
         self.task.start()
 
+    def _progress_text(self):
+        return "未完成"
+
     @Slot(str)
     def _progress(self, message):
         if self.sender() is self.task:
             detail = message.removesuffix("正在翻译…").removesuffix(" · ")
-            self.status.setText("未完成 · " + detail if detail else "未完成")
+            self.status.setText(self._progress_text() + (f" · {detail}" if detail else ""))
 
     def _begin_stream(self):
         self._result = None
         # 逐格任务共用一个译文区，已有译文时不在首格上方重复扫光。
         self._stream.start(wait=not self.cells or not self.copy.isEnabled())
-        self._state("未完成")
+        self._state(self._progress_text())
 
     @Slot(int, str)
     def _delta(self, index, chunk):

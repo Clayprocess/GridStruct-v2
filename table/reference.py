@@ -64,6 +64,8 @@ class WorkbenchReference(TranslationPreview):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.status.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
+        self.error.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
         if not self.cells:
             self.markdown = markdown_button(self._copy_markdown)
             self._actions.insertWidget(self._actions.indexOf(self.copy), self.markdown)
@@ -72,6 +74,9 @@ class WorkbenchReference(TranslationPreview):
 
     def _sync_markdown(self):
         self.markdown.setVisible(self.task is None and self.copy.isEnabled() and self.retry.isHidden())
+
+    def _progress_text(self):
+        return f"翻译中 {self.completed}/{self.total} {'格' if self.cells else '段'}"
 
     def _state(self, message, error=False):
         super()._state(message, error)
@@ -134,6 +139,7 @@ class TextReference(WorkbenchReference):
     def _part_finished(self):
         if self.sender() is self.task:
             self.completed += 1
+            self.status.setText(self._progress_text())
             self.progressChanged.emit()
 
     def _append_text(self, result):

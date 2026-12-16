@@ -265,19 +265,6 @@ QProgressBar::chunk {{
     background: {t['primary']};
     border-radius: {r}px;
 }}
-/* 等待类细进度条：只表示“在进行”，不抢视线 */
-QProgressBar[class="slim"] {{
-    border: none;
-    border-radius: 2px;
-    background: {t['secondary']};
-    min-height: 4px;
-    max-height: 4px;
-}}
-QProgressBar[class="slim"]::chunk {{
-    background: {t['foreground']};
-    border-radius: 2px;
-}}
-
 /* ===== 对话框 ===== */
 QDialog {{
     background-color: {t['card']};
@@ -750,8 +737,10 @@ QWidget#TableWorkbench QTableWidget#DocumentGrid[linked="true"] {{
 QWidget#TableWorkbench QTableWidget#DocumentGrid,
 QWidget#TableWorkbench QTableWidget#ReferenceOutput {{ font-size: {m['bodySize']}px; }}
 QWidget#TableWorkbench QTableWidget#DocumentGrid::item {{ padding: 4px 6px; }}
-QWidget#TableWorkbench QProgressBar[class="slim"] {{ background: {g['off']}; }}
-QWidget#TableWorkbench QProgressBar[class="slim"]::chunk {{ background: {g['note']}; }}
+QWidget#TableWorkbench QProgressBar {{
+    border: none; background: transparent;
+    min-height: {T.WORKBENCH_PROGRESS_HEIGHT}px; max-height: {T.WORKBENCH_PROGRESS_HEIGHT}px;
+}}
 QWidget#TableWorkbench QFrame#ReferenceEdge {{ background: {g['workbenchFocus']}; border: none; }}
 QWidget#TableWorkbench QFrame#ReferenceCard QPushButton,
 QWidget#TableWorkbench QFrame#ReferenceCard QToolButton {{
@@ -907,11 +896,6 @@ QWidget#TableWorkbench QTableWidget#ReviewTable QTableCornerButton::section {{
 }}
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
     background: {g['sheet']}; color: {g['text']}; border: 2px solid {t['table_green']}; padding: 0;
-}}
-QWidget#TableWorkbench QTextEdit#OCRFullText, QWidget#TableWorkbench QTextEdit#ReferenceOutput,
-QWidget#TableWorkbench QScrollArea#DocumentBody, QWidget#TableWorkbench QScrollArea#ReferenceOutput,
-QWidget#TableWorkbench QTableWidget#ReviewTable, QWidget#TableWorkbench QTableWidget#ReferenceOutput {{
-    border-bottom: {T.HAIRLINE}px solid {g['line']};
 }}
 QDialog#MessageDialog {{ background: {g['canvas']}; }}
 QDialog#MessageDialog QLabel, QDialog#MessageDialog QCheckBox {{

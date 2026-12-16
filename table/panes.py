@@ -2,43 +2,13 @@
 
 from PySide6.QtCore import Qt, QSignalBlocker, QSize, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from ocr import OCRReviewPane, LAYOUTS
 from styles import tokens as T
 from ui import AppButton, AppDropdown, tinted_icon
 from .document import escape_text
 from .reference import markdown_button
-
-
-class TaskProgress(QWidget):
-    """放在可拖动的公共顶栏，切换或折叠卡片时仍能看到后台任务。"""
-
-    def __init__(self):
-        super().__init__()
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_4, 0, 0, 0)
-        layout.setSpacing(T.SPACE_1)
-        layout.setAlignment(Qt.AlignVCenter)
-        self.label = QLabel()
-        self.label.setProperty("class", "muted")
-        self.bar = QProgressBar()
-        self.bar.setProperty("class", "slim")
-        self.bar.setTextVisible(False)
-        layout.addWidget(self.label)
-        layout.addWidget(self.bar)
-        self.hide()
-
-    def sync(self, action, finished, total, unit, running):
-        text = f"{action}中 {finished}/{total} {unit}"
-        self.label.setText(text)
-        self.bar.setAccessibleName(text)
-        self.bar.setRange(0, total)
-        self.bar.setValue(finished)
-        self.setVisible(running)
 
 
 class UploadFrame(QWidget):
@@ -170,13 +140,15 @@ class TextPane(OCRReviewPane):
         layout.setSpacing(T.SPACE_2)
         layout.addWidget(self._tools)
         layout.addWidget(self._text, 1)
-        status = QHBoxLayout()
+        self.bottom = QVBoxLayout()
+        layout.addLayout(self.bottom)
+        self.notice = status = QHBoxLayout()
         self._status.setWordWrap(True)
         status.addWidget(self._status, 1)
         status.addWidget(self.resolve)
         status.addWidget(self._export)
-        layout.addLayout(status)
-        layout.addWidget(self.footer)
+        self.bottom.addLayout(status)
+        self.bottom.addWidget(self.footer)
 
     def _button(self, text, icon, tip, button_type=None):
         kind = {"copy": "primary", "arrow-right": "icon", "export": "icon"}.get(icon, "secondary")

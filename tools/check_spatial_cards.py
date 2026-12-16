@@ -540,8 +540,10 @@ def check_split_edit(app, mode):
         assert editor.toPlainText() == "1,856.00" and detail.text() == "260.00"
         assert editor.geometry() == table.visualItemRect(total)
         pos = table.visualItemRect(table.item(8, 0)).center()
-        app.sendEvent(viewport, QWheelEvent(pos, viewport.mapToGlobal(pos), QPoint(), QPoint(0, 1200),
-                                             Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        # Qt 单次滚轮最多滚动一个视口，矮窗下明细可能超过两屏。
+        for _ in range(2):
+            app.sendEvent(viewport, QWheelEvent(pos, viewport.mapToGlobal(pos), QPoint(), QPoint(0, 1200),
+                                                Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
         flush(app)
         assert table.verticalScrollBar().value() == 0 and editor.visibleRegion().isEmpty()
         handle = dialog.space.splitter.handle(1)
