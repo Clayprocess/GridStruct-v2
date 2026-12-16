@@ -191,10 +191,10 @@ def annotation_checks(app, helpers, dpr, source_mode, theme, directory):
     return outputs[:1]
 
 
-def render_pin(window, dpr, theme):
+def render_pin(window, dpr, background):
     image = QImage(round(window.width() * dpr), round(window.height() * dpr), QImage.Format_RGBA8888)
     image.setDevicePixelRatio(dpr)
-    image.fill(QColor(T.THEMES[theme]["background"]))
+    image.fill(background)
     with QPainter(image) as painter:
         window.render(painter, QPoint())
     return image
@@ -207,6 +207,7 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
     source = QPixmap.fromImage(table_image(dpr, source_mode))
     window = pin.show_pin(source, QPoint(100, 100))
     states = []
+    background = QColor(T.THEMES[theme]["background"])
     try:
         for state in ("inactive", "hover", "active", "locked", "click_through"):
             window.set_locked(state == "locked")
@@ -214,7 +215,7 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
             flush(app)
             with (patch.object(window, "isActiveWindow", return_value=state == "active"),
                   patch.object(window, "underMouse", return_value=state == "hover")):
-                image = render_pin(window, dpr, theme)
+                image = render_pin(window, dpr, background)
                 box = physical(window._content.geometry(), dpr)
                 edge = QColor(T.PIN_STATE_COLORS[state])
                 thickness = 2 if state == "active" else 1
@@ -227,9 +228,10 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
                             assert image.pixelColor(x, y) == edge, (state, dpr, x, y)
                 assert image.pixelColor(box.center().x(), box.top() - thickness - 1) != edge
                 shadow = at(image, 2, window.height() // 2)
-                background = QColor(T.THEMES[theme]["background"])
                 assert all(value <= base for value, base in zip(shadow.getRgb()[:3], background.getRgb()[:3]))
-                assert shadow.red() == shadow.green()
+                # 冷灰底本身有色差，在透明底上单独检查阴影是半透明黑。
+                layer = at(render_pin(window, dpr, Qt.transparent), 2, window.height() // 2)
+                assert 0 < layer.alpha() < 255 and layer.red() == layer.green() == layer.blue() == 0
                 assert abs(shadow.blue() - shadow.red()) <= abs(background.blue() - background.red())
                 actual = pixels(image.copy(physical(window._content.geometry(), dpr)))
                 expected = pixels(source.toImage())
@@ -239,7 +241,7 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
         window.set_locked(False)
         window.zoom(1.5)
         QTest.keyClick(window._content, Qt.Key_2)
-        image = render_pin(window, dpr, theme)
+        image = render_pin(window, dpr, background)
         box = physical(window._content.geometry(), dpr)
         assert image.pixelColor(box.left() - 1, box.center().y()) == QColor(T.PIN_STATE_COLORS[window._edge_state()])
         assert pixels(window._base.toImage()) == pixels(source.toImage())

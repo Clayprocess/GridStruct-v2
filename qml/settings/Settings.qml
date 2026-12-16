@@ -3,11 +3,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import "../components"
 
-Rectangle {
+Item {
     id: root
-    property bool maximized: false
-    radius: maximized ? 0 : g.cardRadius
-    color: g.canvas
     property int scrollExtent
     property int scrollMin
     property string hotkeyField
@@ -66,12 +63,16 @@ Rectangle {
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) dismiss() }
     Shortcut { sequences: [StandardKey.Find]; onActivated: { search.forceActiveFocus(); search.selectAll() } }
 
-    Rectangle {
+    // 外沿只由窗口底板或 DWM 绘制，避免分数缩放时两套圆角的像素覆盖不一致。
+    Item {
         width: root.sidebarWidth
         height: parent.height
-        color: g.sidebar
-        topLeftRadius: root.radius
-        bottomLeftRadius: root.radius
+        Rectangle {
+            width: parent.width
+            y: g.cardRadius
+            height: parent.height - 2 * y
+            color: g.sidebar
+        }
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }
         Flickable {
             id: sidebar
@@ -641,7 +642,7 @@ Rectangle {
         // 让内容滚到标题背后。上方保持不透明，窗口按钮与页名下方都不透字。
         Rectangle {
             objectName: "fade"
-            topRightRadius: root.radius
+            topRightRadius: g.cardRadius
             width: parent.width - g.small
             height: g.header
             gradient: Gradient {

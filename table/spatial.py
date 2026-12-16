@@ -1,6 +1,6 @@
 """固定分栏；只有原图视口改变比例，表格与正文由 Qt 原生滚动。"""
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor, QInputMethodEvent, QKeyEvent, QKeySequence, QPainter, QRegion, QTextCursor, QTransform,
 )
@@ -86,8 +86,8 @@ class _Card(QWidget):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setBrush(QColor(colors["sheet"]))
-            painter.setPen(Qt.NoPen)
-            painter.drawRoundedRect(self.rect(), _M["cardRadius"], _M["cardRadius"])
+            painter.setPen(QColor(colors["line"]))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), _M["cardRadius"], _M["cardRadius"])
             painter.fillRect(T.SPACE_3, T.SPACE_3 + _M["control"] + T.SPACE_1,
                              self.width() - 2 * T.SPACE_3, 1, QColor(colors["line"]))
 

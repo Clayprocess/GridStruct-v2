@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QRectF, QSettings, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -261,11 +261,12 @@ def window_buttons(dialog):
 def check_caption(app):
     win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
     with patch.object(QApplication, "platformName", return_value="windows"), \
-            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11), \
+            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11), patch("ui.chrome.sys", win11), \
             patch.object(app.styleHints(), "setColorScheme", create=True) as scheme, \
             patch("styles.theme._system_is_dark", return_value=True), \
             patch("settings.dialog._read_autostart", return_value=None), \
             patch.object(ctypes, "windll", create=True) as dll:
+        dll.user32.GetWindowLongW.return_value = 0
         apply_theme(app, "system")
         assert app.property("theme_mode") == "dark"
         if hasattr(Qt, "ExpandedClientAreaHint"):
@@ -274,6 +275,10 @@ def check_caption(app):
         dialog = SettingsDialog()
         dialog.show()
         app.processEvents()
+        assert not dialog.testAttribute(Qt.WA_TranslucentBackground) and dialog.contentsMargins().isNull()
+        assert dll.user32.SetWindowLongW.call_args.args[2] & 0x00040000
+        dwm = dll.dwmapi.DwmSetWindowAttribute
+        assert dwm.call_args.args[1] == 33 and dwm.call_args.args[2]._obj.value == 2
         chrome = dialog.findChild(FramelessChrome)
         buttons = window_buttons(dialog)
         for start in (QPoint(48, 20), QPoint(320, 20)):
@@ -286,7 +291,7 @@ def check_caption(app):
             assert dialog.pos() == before + delta
         QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
         app.processEvents()
-        assert dialog.isMaximized()
+        assert dialog.isMaximized() and dwm.call_args.args[2]._obj.value == 1
         QTest.mouseClick(window_buttons(dialog)["还原"], Qt.LeftButton)
         app.processEvents()
         assert not dialog.isMaximized()
@@ -302,7 +307,7 @@ def check_caption(app):
         assert app.property("theme_mode") == dialog._s.value("theme") == "dark"
         if hasattr(Qt, "ExpandedClientAreaHint"):
             scheme.assert_called_with(Qt.ColorScheme.Dark)
-        dll.dwmapi.DwmSetWindowAttribute.assert_not_called()
+        assert dwm.call_args.args[2]._obj.value == 2
         dll.user32.RedrawWindow.assert_not_called()
         dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -381,9 +386,7 @@ def check_surfaces(app):
     output = Path(__file__).resolve().parents[1] / ".scratch" / "ui21"
     output.mkdir(parents=True, exist_ok=True)
     check_narrow_pages(app, output)
-    with patch.object(QApplication, "platformName", return_value="windows"), \
-            patch("settings.dialog.sys", SimpleNamespace(platform="win32",
-                  getwindowsversion=lambda: SimpleNamespace(build=22000))), \
+    with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
             patch("settings.dialog._read_autostart", return_value=None):
         dialog = SettingsDialog(apply_hotkeys=lambda _: None)
     area = QApplication.primaryScreen().availableGeometry()
@@ -395,6 +398,10 @@ def check_surfaces(app):
         dialog.resize(920, 660)
         dialog._root.navigate(0)
         QTest.qWait(40)
+        idle = dialog._view.grabFramebuffer()
+        box = bounds(dialog, dialog._theme)
+        edge = QPointF(box.center().x(), box.top()) * idle.devicePixelRatio()
+        assert idle.pixelColor(edge.toPoint()) == QColor(T.GEMINI[mode]["pill"])
         click(dialog, dialog._theme)
         assert dialog._theme.property("down")
         picture = dialog._view.grabFramebuffer()

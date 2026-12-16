@@ -10,6 +10,7 @@ Rectangle {
     implicitHeight: body.implicitHeight
     radius: g.cardRadius
     color: g.card
+    border.color: g.line
     visible: body.children.some(row => row.matches)
 
     Column {

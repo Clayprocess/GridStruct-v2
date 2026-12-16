@@ -52,6 +52,44 @@ def make_dialog():
     return dialog
 
 
+def check_sheet(mode):
+    apply_theme(app, mode)
+    dialog = make_dialog()
+    dialog.apply_analysis(sample().tokens, (sample(), sample()), page=0)
+    table = dialog._table
+    table.setCurrentCell(1, 2)
+    table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 2, 2), True)
+    app.processEvents()
+    colors = T.THEMES[mode]
+    green = QColor(colors["table_green"])
+
+    def pixel(widget, point):
+        image = widget.grab().toImage()
+        return image.pixelColor(point * image.devicePixelRatio())
+
+    for header in (table.horizontalHeader(), table.verticalHeader()):
+        for section in range(3):
+            offset = header.sectionViewportPosition(section) + T.SPACE_1
+            point = QPoint(offset, 4) if header.orientation() == Qt.Horizontal else QPoint(4, offset)
+            assert pixel(header.viewport(), point) == QColor(colors["table_header" if section else "table_control"])
+    cell = table.visualRect(table.currentIndex())
+    for x in (0, 1):
+        assert pixel(table.viewport(), QPoint(cell.left() + x, cell.center().y())) == green
+    assert pixel(table.viewport(), cell.topLeft() + QPoint(4, 4)) == QColor(colors["table_selection"])
+    tab = dialog._tabs.tabRect(0)
+    for y in (0, 1):
+        assert pixel(dialog._tabs, QPoint(tab.center().x(), tab.bottom() - y)) == green
+    assert pixel(dialog._area, QPoint(5, 5)) == QColor(T.GEMINI[mode]["secondarySheet"])
+    for action in (dialog.showNormal, dialog.showMaximized, dialog.showNormal):
+        action()
+        app.processEvents()
+        image = dialog.grab().toImage()
+        for x in (0, image.width() - 1):
+            for y in (0, image.height() - 1):
+                assert image.pixelColor(x, y).alpha() == (255 if dialog.isMaximized() else 0)
+    dialog.close()
+
+
 def check(mode):
     apply_theme(app, mode)
     dialog = make_dialog()
@@ -550,6 +588,7 @@ if __name__ == '__main__':
     app = QApplication([])
     for mode in ('light', 'dark'):
         check(mode)
+        check_sheet(mode)
         check_table_picker(mode)
     check_continuous_regions()
     check_interrupted_move()

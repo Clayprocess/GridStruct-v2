@@ -102,6 +102,8 @@ def test_dropdown(window, qapp):
     dropdown.set_items([("自动", 0), ("分段", 1), ("原文", 2)])
     dropdown.resize(dropdown.sizeHint())
     dropdown.show()
+    idle = dropdown.grab().toImage()
+    assert idle.pixelColor(idle.width() // 2, 0) == QColor(colors["pill"])
     assert dropdown.current_value == 0 and dropdown.height() == 32
     changes = []
     dropdown.value_changed.connect(changes.append)
@@ -109,6 +111,8 @@ def test_dropdown(window, qapp):
     popup = qapp.activePopupWidget()
     view = popup.findChild(QListView)
     assert view.currentIndex().row() == 0
+    opened = dropdown.grab().toImage()
+    assert opened.pixelColor(opened.width() // 2, 0) == QColor(colors["selected"])
     shot = popup.grab().toImage()
     assert shot.pixelColor(0, 0).alpha() == 0
     assert shot.pixelColor(shot.rect().center()) == QColor(colors["popup"])

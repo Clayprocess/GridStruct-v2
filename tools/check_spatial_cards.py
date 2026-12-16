@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QKeyEvent, QPainter, QScreen, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QInputMethodEvent, QKeyEvent, QPainter, QScreen, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
@@ -375,7 +375,7 @@ def check_amount_pixels(app, mode):
             bounds = QRect(rect.topLeft() * ratio, rect.size() * ratio)
             assert actual.copy(bounds).save(str(OUTPUT / f"{mode}-amount-{raw}.png"))
             # 用不裁剪的完整字符串独立实绘，逐像素检查前后金额、箭头、负号和歧义问号。
-            font = table.font()
+            font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
             font.setPixelSize(T.FONT_SM)
             lines = (raw, "→ " + expected) if expected else (raw + " ?",)
             reference = QImage(actual.size(), QImage.Format_RGB32)
@@ -385,9 +385,9 @@ def check_amount_pixels(app, mode):
             with QPainter(reference) as painter:
                 painter.setFont(font)
                 for n, text in enumerate(lines):
-                    assert rect.width() >= painter.fontMetrics().horizontalAdvance(text) + 2 * T.SPACE_1
+                    assert rect.width() >= painter.fontMetrics().horizontalAdvance(text) + 2 * T.SPACE_2
                     height = rect.height() // len(lines)
-                    row = QRect(0, rect.y() + n * height, rect.right() + 1 - T.SPACE_1, height)
+                    row = QRect(0, rect.y() + n * height, rect.right() + 1 - T.SPACE_2, height)
                     painter.drawText(row, Qt.AlignRight | Qt.AlignVCenter, text)
             for y in range(bounds.top() + 1, bounds.bottom()):
                 for x in range(bounds.left() + 1, bounds.right()):
