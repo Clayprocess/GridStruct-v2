@@ -152,6 +152,14 @@ def test_cell_crop_and_drag(overlay, native, thickness):
     assert c.selection_pixels is None and c._sel == QRect(start, end)
     c.mouse_release(event(end))
     check_crop(cells[0].united(merged))
+    # 双击先送出一次单击，不能吃掉外扩的边线，也不能让下一次拖动脱离网格。
+    edge = event(c._sel.topLeft())
+    c.mouse_press(edge)
+    c.mouse_release(edge)
+    c.mouse_double_click(edge)
+    c.mouse_release(edge)
+    check_crop(cells[0].united(merged))
+    assert c._grid and not c._ended
     corner = c._sel.topLeft()
     c.mouse_press(event(corner))
     c.mouse_release(event(logical(cells[1]).topLeft()))
