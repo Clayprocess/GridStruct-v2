@@ -176,7 +176,10 @@ class OCRTextEdit(QTextEdit):
             return
         start = _index(old, position)
         before, after = old[start:_index(old, position + removed)], text[start:_index(text, position + added)]
-        # Qt 有时把没变的字也算进改动范围（比如第一次输入时报整篇），先去掉两头相同的部分。
+        self._apply_edit(text, start, before, after)
+
+    def _apply_edit(self, text, start, before, after):
+        # Qt 可能把没变的字也算进改动范围。只在更新原图定位时去掉两头相同的部分。
         head = 0
         while head < min(len(before), len(after)) and before[head] == after[head]:
             head += 1
