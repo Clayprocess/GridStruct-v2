@@ -6,6 +6,8 @@ import re
 import struct
 import zlib
 
+from .finance import HOVER_PATTERN as HOVER_PATTERN, finance_entry
+
 _PATH = Path(__file__).resolve().parents[1] / "assets/app/dictionary/core.zdict"
 _WORD = re.compile("[a-zA-Z]+(?:-[a-zA-Z]+)*")
 _BLOCKS = 1024
@@ -27,6 +29,12 @@ def lookup(text):
     word = text.strip().strip(""".,;:!?"'()[]{}“”‘’（）【】，。；：！？《》""")
     if word.endswith(("'s", "’s", "'S", "’S")):
         word = word[:-2]
+    if word and word[0].isdigit() and text.lstrip().startswith((".", ",")):
+        return None
+    return finance_entry(word) or _lookup_core(word)
+
+
+def _lookup_core(word):
     if not _WORD.fullmatch(word):
         return None
     key = word.lower()

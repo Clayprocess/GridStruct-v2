@@ -107,12 +107,12 @@ def test_lookup_normalization(corpus, data, pad):
     word = words[data.draw(st.integers(0, len(words) - 1))]
     mask = data.draw(st.integers(0, (1 << len(word)) - 1))
     variant = "".join(c.upper() if mask & (1 << i) else c for i, c in enumerate(word))
-    base = lookup(word)
+    base = dictionary._lookup_core(word)
     head = entries[word] if isinstance(entries[word], str) else word
     assert base["headword"] == head
     assert [base["phonetic"], base["senses"], base["forms"]] == entries[head]
     assert base["result"] and base["result"] == base["result"].rstrip()
-    assert lookup(pad + variant + pad) == dict(base, word=variant)
+    assert lookup(pad + variant + pad) == dict(lookup(word), word=variant)
 
 
 @given(st.sampled_from(["cash-flow", "year-on-year", "email", "am", "are", "traveling"]))

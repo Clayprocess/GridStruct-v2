@@ -240,7 +240,7 @@ class SelectionCard(GeminiView):
 
     @Slot()
     def _copy(self, selected=""):
-        text = selected or self.root.property("result")
+        text = selected or self.root.property("copyValue")
         if text:
             QApplication.clipboard().setText(text)
 
