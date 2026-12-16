@@ -4,9 +4,9 @@ from PySide6.QtCore import (
     QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, Signal,
     QPoint, QPointF, Qt, Slot,
 )
-from PySide6.QtGui import QColor, QCursor, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QCursor, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QLabel, QTableWidget,
+    QAbstractItemView, QApplication, QFrame, QLabel, QStyleOptionViewItem, QTableWidget,
 )
 
 from styles import tokens as T
@@ -45,6 +45,7 @@ class ResultTable(QTableWidget):
 
     geometryChanged = Signal()
     reveal = Signal()
+    batchEdit = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,6 +58,7 @@ class ResultTable(QTableWidget):
         self.horizontalHeader().setHighlightSections(True)
         self.verticalHeader().setHighlightSections(True)
         self.verticalHeader().setDefaultSectionSize(32)
+        self.horizontalHeader().sectionHandleDoubleClicked.connect(self._fit_column)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self._widths = []
@@ -186,6 +188,12 @@ class ResultTable(QTableWidget):
         self.reveal.emit()
 
     def keyPressEvent(self, event):
+        fill = event.key() == Qt.Key_D and event.modifiers() == Qt.ControlModifier
+        clear = event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and not event.modifiers()
+        if (fill or clear) and self.state() != self.State.EditingState:
+            self.batchEdit.emit(fill)
+            event.accept()
+            return
         if event.matches(QKeySequence.Copy) and self.state() != self.State.EditingState:
             self.copy_selection()
             event.accept()
@@ -197,6 +205,22 @@ class ResultTable(QTableWidget):
         # 单独按下 Ctrl、Shift 时组合键还没分发，不能先把画布拉回当前格。
         if event.isAccepted():
             self.reveal.emit()
+
+    def _fit_column(self, column):
+        # 委托按金额切换等宽字体，原生按当前换行宽度测量会低估长内容。
+        width = 64
+        for row in range(self.rowCount()):
+            index = self.model().index(row, column)
+            option = QStyleOptionViewItem()
+            self.initViewItemOption(option)
+            self.itemDelegate().initStyleOption(option, index)
+            metrics = QFontMetrics(option.font)
+            for line in option.text.splitlines():
+                width = max(width, metrics.horizontalAdvance(line) + 2 * T.SPACE_2 + 2)
+        self.setColumnWidth(column, min(640, width))
+        self.resizeRowsToContents()
+        for row in range(self.rowCount()):
+            self.setRowHeight(row, max(32, self.rowHeight(row)))
 
     def _section_changed(self, section, old, size):
         if self._resizing:

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
+from PySide6.QtCore import QDateTime, QItemSelectionModel, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
@@ -28,13 +28,13 @@ from . import docx_export, export
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
-from .model import CORRECTED, PENDING, GridSpec
+from .model import CORRECTED, PENDING, CellMerge, GridSpec
 from .analysis import reading_order
 from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
-from .amounts import clean_excel_amount, preview_amount
-from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
+from .amounts import clean_excel_amount, preview_amount, total_warnings
+from .workbench import AMOUNT_ROLE, PENDING_ROLE, TOTAL_WARNING_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
 from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
@@ -441,6 +441,10 @@ class TableDialog(BaseDialog):
         self._table = ResultTable(self._table_pane)
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._cell_menu)
+        self._table.batchEdit.connect(self._batch_edit)
+        for header in (self._table.verticalHeader(), self._table.horizontalHeader()):
+            header.setContextMenuPolicy(Qt.CustomContextMenu)
+            header.customContextMenuRequested.connect(self._header_menu)
         delegate = AmountDelegate(self._table)
         delegate.editing.connect(self._cell_editing)
         self._table.setItemDelegate(delegate)
@@ -985,21 +989,118 @@ class TableDialog(BaseDialog):
         if item is None:
             return
         if not item.isSelected():
-            table.setCurrentItem(item)
+            table.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
         menu = QMenu(table)
         action = menu.addAction("清洗选区为 Excel 可计算数值", self._clean_excel_selection)
-        action.setEnabled(self._can_clean_selection())
+        editable = self._can_edit_selection()
+        action.setEnabled(editable)
+        menu.addSeparator()
+        menu.addAction("合并单元格", self._merge_selection).setEnabled(editable and self._merge_range() is not None)
+        menu.addAction("拆分单元格", self._split_selection).setEnabled(editable and self._selected_merge() is not None)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(table.viewport().mapToGlobal(point))
 
-    def _can_clean_selection(self):
+    def _can_edit_selection(self):
         table = self._table
         return (not self._amount_preview and self.space.result_interactive and table.isEnabled()
                 and table.editTriggers() != QAbstractItemView.NoEditTriggers
                 and all(item.flags() & Qt.ItemIsEditable for item in table.selectedItems()))
 
+    def _merge_range(self):
+        cells = self._selected_cells()
+        if len(cells) < 2:
+            return None
+        grid = self._review.document.grid
+        # 行列选择可能只经过禁选的覆盖格，不能把这段选区当成不存在。
+        if grid.merges:
+            selected = set(cells)
+            if any(grid.anchor(r, c) not in selected for area in self._table.selectedRanges()
+                   for r in range(area.topRow(), area.bottomRow() + 1)
+                   for c in range(area.leftColumn(), area.rightColumn() + 1)):
+                return None
+        top, left = min(r for r, c in cells), min(c for r, c in cells)
+        bottom, right, count = 0, 0, 0
+        # 按完整合并格计面积，不能吞掉凹形或离散选区中未选中的格子。
+        for r, c in cells:
+            span = grid.merge_at(r, c)
+            end, edge = (span.bottom, span.right) if span else (r + 1, c + 1)
+            bottom, right = max(bottom, end), max(right, edge)
+            count += (end - r) * (edge - c)
+        if count == (bottom - top) * (right - left):
+            return CellMerge(top, left, bottom, right)
+
+    def _selected_merge(self):
+        cells = self._selected_cells()
+        if len(cells) == 1:
+            return self._review.document.grid.merge_at(*cells[0])
+
+    def _merge_selection(self):
+        if self._can_edit_selection() and (span := self._merge_range()):
+            self._commit_editor()
+            self._review.set_grid(self._review.document.grid.with_merge(span))
+            self._show_structure(span.top, span.left)
+
+    def _split_selection(self):
+        if self._can_edit_selection() and (span := self._selected_merge()):
+            self._commit_editor()
+            self._review.set_grid(self._review.document.grid.without_merges({(span.top, span.left)}))
+            self._show_structure(span.top, span.left)
+
+    def _show_structure(self, row, column):
+        grid = self._review.document.grid
+        self._canvas.set_grid(grid)
+        self._refresh()
+        anchor = grid.anchor(row, column)
+        self._table.setCurrentCell(*anchor, QItemSelectionModel.ClearAndSelect)
+        self._canvas.select_cell(*anchor)
+
+    def _header_menu(self, point):
+        table = self._table
+        header = self.sender()
+        section = header.logicalIndexAt(point)
+        if section < 0:
+            return
+        rows = header is table.verticalHeader()
+        selection = table.selectionModel()
+        sections = ({i.row() for i in selection.selectedRows()} if rows else
+                    {i.column() for i in selection.selectedColumns()})
+        if section not in sections:
+            (table.selectRow if rows else table.selectColumn)(section)
+            sections = {section}
+        menu = QMenu(header)
+        label = ("删除选中" if len(sections) > 1 else "删除该") + ("行" if rows else "列")
+        action = menu.addAction(label, lambda: self._delete_sections(rows, sections))
+        action.setEnabled(self._can_edit_selection() and len(sections) < header.count())
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(header.viewport().mapToGlobal(point))
+
+    def _delete_sections(self, rows, sections):
+        if not self._can_edit_selection():
+            return
+        self._commit_editor()
+        self._review.delete_sections("h" if rows else "v", sections)
+        grid = self._review.document.grid
+        self._show_structure(min(min(sections), grid.row_count - 1) if rows else 0,
+                             0 if rows else min(min(sections), grid.column_count - 1))
+
+    def _batch_edit(self, fill):
+        if not self._can_edit_selection():
+            return
+        cells = self._selected_cells()
+        document = self._review.document
+        first = {}
+        changes = []
+        for r, c in cells:
+            text = first.setdefault(c, document.cell(r, c).text) if fill else ""
+            if text != document.cell(r, c).text:
+                changes.append((r, c, text))
+        if not changes:
+            return
+        self._review.edit_many(changes, manual=True)
+        self._refresh()
+
     def _clean_excel_selection(self):
-        if not self._can_clean_selection():
+        if not self._can_edit_selection():
             return
         self._commit_editor()
         document = self._review.document
@@ -1593,6 +1694,7 @@ class TableDialog(BaseDialog):
             table.setRowCount(grid.row_count)
             table.setColumnCount(grid.column_count)
             table.setHorizontalHeaderLabels([_column_name(index) for index in range(grid.column_count)])
+            warnings = total_warnings(document.rows)
             for row, values in enumerate(document.cells):
                 for column, cell in enumerate(values):
                     item = table.item(row, column)
@@ -1604,7 +1706,9 @@ class TableDialog(BaseDialog):
                     item.setData(PENDING_ROLE, cell.status == PENDING)
                     covered = grid.is_covered(row, column)
                     item.setFlags(Qt.NoItemFlags if covered else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
-                    item.setToolTip(_cell_tip(cell))
+                    warning = warnings.get((row, column), "")
+                    item.setData(TOTAL_WARNING_ROLE, bool(warning))
+                    item.setToolTip("\n".join(filter(None, (warning, _cell_tip(cell)))))
             for merge in grid.merges:
                 table.setSpan(merge.top, merge.left, merge.bottom - merge.top, merge.right - merge.left)
             if 0 <= current[0] < grid.row_count and 0 <= current[1] < grid.column_count:

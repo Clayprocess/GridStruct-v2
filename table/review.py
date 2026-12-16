@@ -4,7 +4,7 @@
 v1 只允许同形网格重跑，这里网格随拖线实时变化，所以按人工格的中心点找回新位置。
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import replace
 from statistics import median
@@ -12,7 +12,7 @@ from math import isfinite
 from unicodedata import east_asian_width
 from uuid import uuid4
 
-from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, Rect, TableCell, TableDocument
+from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, Rect, TableCell, TableDocument
 
 
 def visual_rows(tokens):
@@ -210,12 +210,16 @@ def build_document(tokens, grid):
 
 def unreplaced_tokens(tokens, corrections):
     """排除人工区域内的原文，避免重新分格或确认时复活已替换文字。"""
-    if not corrections:
+    return _outside_boxes(tokens, tuple(part.box for part in corrections))
+
+
+def _outside_boxes(tokens, regions):
+    if not regions:
         return tokens
     remaining = []
     for token in tokens:
         y = token.box.center_y
-        boxes = [part.box for part in corrections if part.box.top <= y < part.box.bottom]
+        boxes = [box for box in regions if box.top <= y < box.bottom]
         if not boxes:
             remaining.append(token)
             continue
@@ -280,7 +284,47 @@ def carry_over(base, recognized):
             evidence = tuple(replace(token, split=True) for token in fresh.tokens) if any(token.split for token in remaining) else fresh.tokens
             updated.append(replace(fresh, text=text, tokens=evidence, status=status, corrections=corrections))
         cells.append(tuple(updated))
-    return TableDocument(recognized.grid, tuple(cells))
+    return replace(recognized, cells=tuple(cells))
+
+
+def _regrid(base, tokens, grid):
+    recognized = build_document(_outside_boxes(tokens, base.deleted), grid)
+    return carry_over(base, replace(recognized, deleted=base.deleted))
+
+
+def _change_merges(base, tokens, grid):
+    """仅合拆时按格的阅读顺序组合，避免 OCR 框高低不齐导致改字串行。"""
+    removed = set(base.grid.merges) - set(grid.merges)
+    added = set(grid.merges) - set(base.grid.merges)
+    cells = [list(row) for row in base.cells]
+    if any(not base.cell(m.top, m.left).parts for m in removed):
+        # 识别自带的合并格或整格改写后的拆分，按原图位置重新归属。
+        flat = _regrid(base, tokens, replace(base.grid, merges=()))
+    for m in removed:
+        parts = base.cell(m.top, m.left).parts
+        for r in range(m.top, m.bottom):
+            cells[r][m.left:m.right] = parts[r - m.top] if parts else flat.cells[r][m.left:m.right]
+    for m in added:
+        parts = tuple(tuple(row[m.left:m.right]) for row in cells[m.top:m.bottom])
+        values = [cell for row in parts for cell in row]
+        corrections = []
+        for r in range(m.top, m.bottom):
+            for c in range(m.left, m.right):
+                cell = cells[r][c]
+                if cell.human and not cell.corrections:
+                    box = Rect(grid.vertical_lines[c], grid.horizontal_lines[r],
+                               grid.vertical_lines[c + 1], grid.horizontal_lines[r + 1])
+                    corrections.append(CellCorrection(box, cell.text, cell.status))
+                else:
+                    corrections.extend(cell.corrections)
+                cells[r][c] = TableCell()
+        statuses = {cell.status for cell in values}
+        status = next((s for s in (PENDING, CORRECTED, CONFIRMED) if s in statuses), "")
+        cells[m.top][m.left] = TableCell(
+            " ".join(cell.text for cell in values if cell.text.strip()),
+            " ".join(cell.original_text for cell in values if cell.original_text.strip()),
+            tuple(token for cell in values for token in cell.tokens), status, tuple(corrections), parts)
+    return replace(base, grid=grid, cells=tuple(map(tuple, cells)))
 
 
 class TableReview:
@@ -341,11 +385,50 @@ class TableReview:
         # 换分格方案（包括手动画线）没有重新框表，外框来源只随 replace_source 改变。
         if grid.region_source != self._base.source:
             grid = replace(grid, region_source=self._base.source)
-        self.document = carry_over(self._base, build_document(self._tokens, grid))
+        old = self._base.grid
+        if (grid.horizontal_lines, grid.vertical_lines) == (old.horizontal_lines, old.vertical_lines):
+            self.document = _change_merges(self._base, self._tokens, grid)
+        else:
+            self.document = _regrid(self._base, self._tokens, grid)
         if final:
             if self.document != self._base:
                 self._record(self._base)
             self._base = None
+
+    def delete_sections(self, orientation, sections):
+        self._settle()
+        base = self.document
+        grid = base.grid
+        lines = grid.lines(orientation)
+        keep = [i for i in range(len(lines) - 1) if i not in sections]
+        if not keep or len(keep) == len(lines) - 1:
+            return
+        horizontal = orientation == "h"
+        # 保持原图外框和其余行列的位置，空出的区域并给相邻格。
+        edges = (0, *(lines[i] for i in keep[1:]), lines[-1])
+        deleted = tuple(Rect(0, lines[i], grid.vertical_lines[-1], lines[i + 1]) if horizontal
+                        else Rect(lines[i], 0, lines[i + 1], grid.horizontal_lines[-1]) for i in sections)
+        # 只拆开被删行列穿过的合并格。其余合并格整体平移，保留识别时的原文。
+        intact, shifted, merges = [], [], []
+        for m in grid.merges:
+            start, end = (m.top, m.bottom) if horizontal else (m.left, m.right)
+            a, b = bisect_left(keep, start), bisect_left(keep, end)
+            moved = CellMerge(a, m.left, b, m.right) if horizontal else CellMerge(m.top, a, m.bottom, b)
+            if b - a == end - start:
+                intact.append(m)
+                shifted.append(moved)
+            if (moved.bottom - moved.top) * (moved.right - moved.left) > 1:
+                merges.append(moved)
+        flat = _change_merges(base, self._tokens, replace(grid, merges=tuple(intact)))
+        rows = keep if horizontal else range(grid.row_count)
+        columns = range(grid.column_count) if horizontal else keep
+        cells = tuple(tuple(flat.cell(r, c) for c in columns) for r in rows)
+        target = replace(grid, merges=tuple(merges),
+                         horizontal_lines=edges if horizontal else grid.horizontal_lines,
+                         vertical_lines=grid.vertical_lines if horizontal else edges)
+        reduced = TableDocument(replace(target, merges=tuple(shifted)), cells, base.deleted + deleted)
+        self._record(base)
+        self.document = _change_merges(reduced, self._tokens, target)
 
     def replace_source(self, tokens, grid, origin):
         """外框重分析保留校对；校正位置随原图原点平移，整次范围变化可撤销。"""
@@ -369,33 +452,31 @@ class TableReview:
                 # 全被裁出后清掉临时基底的人工状态，避免 carry_over 再按旧格生成校正。
                 updated.append(replace(cell, corrections=moved, status=cell.status if moved else ""))
             cells.append(tuple(updated))
-        base = replace(self.document, cells=tuple(cells))
-        document = carry_over(base, build_document(tokens, grid))
+        deleted = tuple(Rect(b.left + dx, b.top + dy, b.right + dx, b.bottom + dy) for b in self.document.deleted)
+        base = replace(self.document, cells=tuple(cells), deleted=deleted)
+        document = _regrid(base, tokens, grid)
         if (document != self.document or document.source != self.document.source
                 or tokens != self._tokens or origin != self.origin):
             self._record(self.document)
             self.document, self._tokens, self.origin = document, tokens, origin
 
     def edit(self, row, column, text):
-        self._settle()
-        cell = self.document.cell(row, column)
-        if text == cell.text:
-            return
-        self._record(self.document)
-        # 改回原文等于撤销人工修改，格子回到识别时的状态。
-        status = CORRECTED if text != cell.original_text else PENDING if cell.needs_review else ""
-        self.document = self.document.with_cell(row, column, replace(cell, text=text, status=status, corrections=()))
+        self.edit_many([(row, column, text)], manual=True)
 
-    def edit_many(self, changes):
-        """金额预览应用是一次操作；取消预览不触碰 document 或历史。"""
+    def edit_many(self, changes, *, manual=False):
+        """整批只入栈一次。清空、填充与手工改字一致，格式化则保留待核对。"""
         self._settle()
         document = self.document
+        cells = [list(row) for row in document.cells]
         for row, column, text in changes:
-            cell = document.cell(row, column)
+            cell = cells[row][column]
             if text == cell.text:
                 continue
             corrections = ()
-            if cell.status == PENDING:
+            if manual:
+                # 改回原文等于撤销人工修改，格子回到识别时的状态。
+                status = CORRECTED if text != cell.original_text else PENDING if cell.needs_review else ""
+            elif cell.status == PENDING:
                 # 格式化不确认 OCR 内容；按原区域保留格式值，重新分格也不能漏掉复核。
                 status = PENDING
                 corrections = (CellCorrection(document.grid.cell_rect(row, column), text, PENDING),)
@@ -403,7 +484,8 @@ class TableReview:
                 status = CORRECTED
             else:
                 status = CONFIRMED if cell.human else ""
-            document = document.with_cell(row, column, replace(cell, text=text, status=status, corrections=corrections))
+            cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=())
+        document = replace(document, cells=tuple(map(tuple, cells)))
         if document != self.document:
             self._record(self.document)
             self.document = document
@@ -420,7 +502,7 @@ class TableReview:
         corrections = tuple(replace(part, status=CONFIRMED) if part.status == PENDING else part
                             for part in cell.corrections)
         corrections += tuple(CellCorrection(token.box, token.text.strip(), CONFIRMED) for token in remaining)
-        self.document = self.document.with_cell(row, column, replace(cell, status=CONFIRMED, corrections=corrections))
+        self.document = self.document.with_cell(row, column, replace(cell, status=CONFIRMED, corrections=corrections, parts=()))
         return True
 
     def pending_cells(self):
