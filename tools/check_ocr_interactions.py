@@ -1,5 +1,6 @@
 """真实 Qt 窗口拖动、原文停留查词、淡入与立即复制。"""
 
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -7,7 +8,8 @@ from unittest.mock import patch
 from check_ocr_capture_card import (
     QApplication, QColor, QPainter, QPixmap, QPoint, Qt, QTest, apply_theme, flush, open_window, sample, T,
 )
-from PySide6.QtCore import QPropertyAnimation
+from PySide6.QtCore import QPointF, QPropertyAnimation
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QLabel, QWidget
 from ui import AppButton, TranslationPreview
 import translation
@@ -127,11 +129,18 @@ def check_hover(app, bar):
     assert popup.isVisible() and "account" in [label.text() for label in popup.findChildren(QLabel)]
     QTest.keyClick(editor, Qt.Key_Right)
     assert not popup.isVisible()
-    for position in (27, 32):
+    # 插入点在相邻字符的边界，分数字宽取整可能命中前一个单词。
+    for text in (" 中文", "中文", "xxzzxyy"):
+        position = editor.toPlainText().index(text)
         cursor.setPosition(position)
-        move_mouse(view, editor.cursorRect(cursor).center())
+        left = editor.cursorRect(cursor).center()
+        cursor.setPosition(position + 1)
+        middle = (left + editor.cursorRect(cursor).center()) / 2
+        hit = editor.document().documentLayout().hitTest(QPointF(middle), Qt.ExactHit)
+        assert hit == position, (text, middle, hit)
+        move_mouse(view, middle)
         QTest.qWait(410)
-        assert not popup.isVisible()
+        assert not popup.isVisible(), (text, popup.word.text())
     hover()
     bar._collapse.click()
     assert not popup.isVisible()
@@ -185,6 +194,9 @@ def check_translation(app, bar, mode):
 
 def main():
     app = QApplication([])
+    if os.name == "nt" and app.platformName() == "offscreen":
+        for filename in ("arial.ttf", "msyh.ttc"):
+            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / filename))
     with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
         try:
             apply_theme(app, "light")
