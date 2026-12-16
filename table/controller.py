@@ -138,6 +138,7 @@ def _connect_analysis(dialog):
             request.cancelled = True
         _submit_next(dialog)
 
+    dialog.finished.connect(closed)
     dialog.destroyed.connect(closed)
     dialog.analysisRequested.connect(submit)
 

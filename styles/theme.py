@@ -716,7 +716,7 @@ QWidget#TableWorkbench QWidget#OCRReview QToolButton[class="ghost"] {{
     min-height: 0; min-width: 0; padding: 0; border: none;
 }}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
-QWidget#TableWorkbench QProgressBar[class="slim"] {{ background: {g['pill']}; }}
+QWidget#TableWorkbench QProgressBar[class="slim"] {{ background: {g['off']}; }}
 QWidget#TableWorkbench QProgressBar[class="slim"]::chunk {{ background: {g['note']}; }}
 QWidget#TableWorkbench QFrame#ReferenceEdge {{ background: {g['workbenchFocus']}; border: none; }}
 QWidget#TableWorkbench QFrame#ReferenceCard QPushButton,

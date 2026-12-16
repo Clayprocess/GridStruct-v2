@@ -12,9 +12,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShortcut
+from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
-    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollArea, QStyledItemDelegate,
+    QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSpacerItem, QStyledItemDelegate,
     QTableWidgetItem, QVBoxLayout, QWidget, QMenu,
 )
 
@@ -38,7 +39,7 @@ from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
-from .panes import RecentFiles, TextPane, UploadFrame
+from .panes import RecentFiles, TaskProgress, TextPane, UploadFrame
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -103,6 +104,10 @@ class _PageState:
 
 def _ready(table):
     return table is not None and table.review is not None
+
+
+def _is_multi_pdf(page):
+    return isinstance(page, FilePage) and isinstance(page.source, QPdfDocument) and page.source.pageCount() > 1
 
 
 class TableDialog(BaseDialog):
@@ -194,6 +199,9 @@ class TableDialog(BaseDialog):
             self._drop_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
             self._drop_hint.hide()
             QShortcut("Ctrl+O", self, self._choose_file).setAutoRepeat(False)
+        self._progress = TaskProgress()
+        self._translation_progress = TaskProgress()
+        self.finished.connect(self._progress.hide)
         if self.pages:
             self._setup_pages()
         elif self._file_document:
@@ -220,7 +228,15 @@ class TableDialog(BaseDialog):
         title.addWidget(gear)
         title.addSpacing(T.SPACE_2)
         title.addWidget(self.space.switches)
-        layout.addStrut(title.sizeHint().width())
+        title.addWidget(self._progress)
+        title.addWidget(self._translation_progress)
+        # Chrome 覆盖在窗口上，主布局需要单独预留顶栏的最小宽度。
+        self._title_width = QSpacerItem(title.sizeHint().width(), 0)
+        layout.addItem(self._title_width)
+
+    def _fit_title(self):
+        self._title_width.changeSize(self.chrome.layout().sizeHint().width(), 0)
+        self.layout().invalidate()
 
     def _show_upload(self):
         self._mode_bar.setEnabled(False)
@@ -308,6 +324,7 @@ class TableDialog(BaseDialog):
         self.analysisRequested.emit()
 
     def _setup_pages(self):
+        self._multi_pdf = any(_is_multi_pdf(page) for page in self.pages)
         source = self.space.panes["source"].header
         if self._file_document:
             button = AppButton("打开文件")
@@ -700,14 +717,6 @@ class TableDialog(BaseDialog):
         info.addWidget(self._status, 1)
         row.addWidget(self._translate)
         row.addStretch()
-        if len(self.pages) > 1:
-            self._progress = QProgressBar()
-            self._progress.setProperty("class", "slim")
-            self._progress.setTextVisible(False)
-            self._progress.setFixedWidth(72)
-            self._progress.setRange(0, len(self.pages))
-            info.addWidget(self._progress)
-            self._sync_page_progress()
         self._export = self._review_button("导出", "export", self._export_file, "导出表格 (Ctrl+S)")
         self._copy_button = self._review_button("复制表格", "copy", self._copy, "复制整表及续表 (Ctrl+Shift+C)")
         row.addWidget(self._export)
@@ -752,7 +761,7 @@ class TableDialog(BaseDialog):
             return
         panel = TextReference(pane)
         pane._document.changed.connect(panel.close)
-        self.space.open_panel(panel, pane._translate)
+        self._open_reference(panel, pane._translate)
 
     def _translate_table(self):
         if self.space.dismiss():
@@ -767,8 +776,23 @@ class TableDialog(BaseDialog):
         bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
         right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
         spans = [(self._table.rowSpan(r, c), self._table.columnSpan(r, c)) for r, c, *_ in cells]
-        panel = TableReference(self._table_pane, cells=cells, extent=(bottom, right), spans=spans)
-        self.space.open_panel(panel, self._translate)
+        panel = TableReference(self._table_pane, cells=cells, extent=(bottom, right), spans=spans,
+                               show_address=_is_multi_pdf(self.pages[self._index]))
+        self._open_reference(panel, self._translate)
+
+    def _open_reference(self, panel, button):
+        self.space.open_panel(panel, button)
+        if self.pages and _is_multi_pdf(self.pages[self._index]):
+            panel.progressChanged.connect(self._sync_translation_progress)
+            self._sync_translation_progress()
+
+    def _sync_translation_progress(self):
+        panel = self.space.panel
+        if panel.task is None:
+            self._translation_progress.hide()
+        else:
+            self._translation_progress.sync("翻译", panel.completed, panel.total, "格" if panel.cells else "段", True)
+        self._fit_title()
 
     def _preview_amounts(self):
         self.space.dismiss()
@@ -947,6 +971,8 @@ class TableDialog(BaseDialog):
         index = next((index for index in order if not self._states[index].queued), None)
         if index is not None:
             self._states[index].queued = True
+            if self._multi_pdf and self._progress.isHidden() and not self._states[index].analyzed:
+                self._sync_page_progress()
         return index
 
     def _set_enabled(self, enabled):
@@ -1244,15 +1270,15 @@ class TableDialog(BaseDialog):
 
     def _sync_page_progress(self):
         finished = sum(state.analyzed or bool(state.error) for state in self._states)
-        self._progress.setValue(finished)
-        self._progress.setToolTip(f"已分析 {finished} / {len(self.pages)} 页")
-        self._progress.setVisible(finished < len(self.pages))
+        running = self._multi_pdf and finished < len(self.pages)
+        self._progress.sync("识别", finished, len(self.pages), "页", running)
+        self._fit_title()
 
     def _update_progress(self):
-        if self._table_pane is None:
-            return
         if len(self.pages) > 1:
             self._sync_page_progress()
+        if self._table_pane is None:
+            return
         if not self._regions_mode:
             self._set_enabled(self._review is not None)
 

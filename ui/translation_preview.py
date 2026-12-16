@@ -180,6 +180,7 @@ class _Warmup(TranslationTask):
 
 
 class _Translate(TranslationTask):
+    partFinished = Signal()
     streamed = Signal(int, str)
     updated = Signal(int, str, str, bool)
 
@@ -229,6 +230,7 @@ class _Translate(TranslationTask):
             results.append(self.client.translate(
                 body, *direction, self.cancel, on_delta=lambda chunk: self.streamed.emit(index, chunk),
                 on_stage=lambda stage: self.progress.emit(prefix + stages[stage])))
+            self.partFinished.emit()
             if separator := part[len(body):]:
                 self.streamed.emit(index, separator)
                 results.append(separator)

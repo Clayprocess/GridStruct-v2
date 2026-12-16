@@ -33,6 +33,7 @@ def evidence():
 
 
 class ProbeDialog(QDialog):
+    _file_document = False
     analysisRequested = Signal()
 
     def __init__(self, pages, parent=None, *, text_document=None, initial_mode=None):
