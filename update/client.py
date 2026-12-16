@@ -14,7 +14,7 @@ import ssl
 import stat
 import tempfile
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
 from .manifest import (
@@ -51,11 +51,16 @@ class _Redirect(HTTPRedirectHandler):
                 raise ValueError("拒绝非本仓库的发行文件重定向")
         if host not in self.hosts:
             raise ValueError("拒绝跨站更新重定向")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # urllib 默认会把 HEAD 改成 GET，发布探测不应下载整个离线包。
+        if req.get_method() == "HEAD":
+            redirected.method = "HEAD"
+        return redirected
 
 
-def _get(url):
-    response = build_opener(_Redirect(url)).open(url, timeout=30)
+def _get(url, *, head=False):
+    request = Request(url, method="HEAD") if head else url
+    response = build_opener(_Redirect(url)).open(request, timeout=30)
     if response.status != 200:
         response.close()
         raise HTTPError(url, response.status, "更新服务不可用", None, None)

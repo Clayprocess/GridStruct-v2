@@ -90,6 +90,10 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 
 发布走 GitHub Releases：先把 `settings/dialog.py` 的 `_VERSION` 改成新版本，并在 `docs/releases/v<版本>.md` 写好发布说明，一起合入 master。然后在 Actions 页手动运行 `release` 工作流，或推送同名标签（如 `git push origin v0.1.0`）。`.github/workflows/release.yml` 在 Windows runner 上执行上面的构建，把 `GridStruct-V2-v<版本>-portable.zip` 挂到 Release。标签与 `_VERSION` 不一致、或缺少发布说明时构建直接失败。
 
+正式发布成功后，`r2` 任务从同一份便携 ZIP 生成 app、models 和 runtime 三层更新。仓库 Actions Secrets 需要 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`（仅授权目标桶对象读写），Variables 需要 `R2_ACCOUNT_ID`、`R2_BUCKET`（`gridstruct-public-downloads`）。配置不全时日志提示跳过，PR 只离线验证分包。更新源填写 `https://downloads.clayclay.cc/stable/manifest.json`，首次安装可直接下载 [完整便携包](https://downloads.clayclay.cc/stable/GridStruct-V2-portable.zip)。
+
+发布工具复用同名且大小一致的摘要 ZIP，保留桶内当前清单的翻译包入口，最后写入清单并从公开域名核验。需要同步更换翻译包时，在设置了上述四个环境变量的发布环境中运行 `python tools/publish_r2.py dist/release/GridStruct-V2 --version <版本> --notes-file docs/releases/v<版本>.md --translation-zip <翻译包路径>`。该命令会更新正式清单，只有传入 `--portable-zip` 才会同时更新完整包。若公开校验失败，清单可能已写入，请核对域名、缓存和报错对象后单独重跑失败的 `r2` 任务。
+
 发布构建从源码重新编译 PyInstaller 引导程序，并给两个 EXE 写入公司、描述和版本信息；版本号取 `_VERSION`。这是针对 v0.2.0 的 Defender `Trojan:Win32/Bearfoos.A!ml` 检测反馈所做的构建调整，尚不能据此判断检测原因，也不保证消除检测或 SmartScreen 提示。若认为检测有误，可到 [Microsoft 安全智能文件提交](https://www.microsoft.com/en-us/wdsi/filesubmission) 提交文件及检测名供复核，处理结果和时间由微软决定。本地自行打包默认使用所安装的 PyInstaller 引导程序。
 
 ## 模块边界
