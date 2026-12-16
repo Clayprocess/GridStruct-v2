@@ -116,21 +116,22 @@ class OCRTextEdit(TextEditor):
         self.status.setText(message)
         self._fit_summary()
 
-    def _apply_edit(self, text, edit):
-        # 定位要求整框文字未改，汇总只在改动跨过分界时才合并。Qt 会把连续键入合为一次撤销。
+    def _apply_edit(self, text, start, before, after):
+        # 汇总按原始替换范围移动分界。把“20”替换成“120”时，裁掉相同后缀会误把“1”接到前一笔。
         step = self.document().availableUndoSteps()
         if step < self._breaks[-1][0]:
             while self._breaks[-1][0] > step:
                 self._breaks.pop()
         elif step and self._breaks[-1][1]:
-            start, removed, added = edit
-            end = start + removed
-            cuts = tuple(cut if cut < end else cut + added - removed
+            end = start + len(before)
+            shift = len(after) - len(before)
+            cuts = tuple(cut if cut < end else cut + shift
                          for cut in self._breaks[-1][1] if not start < cut < end)
+            # Qt 会把连续键入合为一次撤销。
             if step == self._breaks[-1][0]:
                 self._breaks.pop()
             self._breaks.append((step, cuts))
-        super()._apply_edit(text, edit)
+        super()._apply_edit(text, start, before, after)
 
     def _summary_text(self):
         text = self.toPlainText()

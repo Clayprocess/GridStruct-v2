@@ -144,18 +144,49 @@ def test_joined_amount_edit_and_undo(qapp, panel, layout):
     assert displayed(editor) == "计数 3 · 求和 70 · 均值 23.33"
 
 
+@pytest.mark.parametrize("layout", ["paragraph", "single"])
+def test_paste_over_joined_amount(qapp, panel, layout):
+    doc = column("10", "20", "30")
+    panel.set_ocr_document(doc, True)
+    doc.set_layout(layout)
+    editor = panel.ocr_editor
+    cursor = editor.textCursor()
+    cursor.setPosition(2)
+    cursor.setPosition(4, QTextCursor.KeepAnchor)
+    editor.setTextCursor(cursor)
+    assert cursor.selectedText() == "20"
+
+    # 粘贴内容与原值有相同后缀，但选区左端仍是第二笔金额的起点。
+    qapp.clipboard().setText("120")
+    QTest.keyClick(editor, Qt.Key_V, Qt.ControlModifier)
+    assert editor.toPlainText() == "1012030"
+    expected = "计数 3 · 求和 160 · 均值 53.33"
+    assert displayed(editor) == expected
+    editor.undo()
+    assert editor.toPlainText() == "102030"
+    assert displayed(editor) == "计数 3 · 求和 60 · 均值 20"
+    editor.redo()
+    assert displayed(editor) == expected
+    with patch("ocr.card.show_toast") as toast:
+        QTest.mouseClick(editor._footer.total, Qt.LeftButton)
+        assert qapp.clipboard().text() == "160"
+        toast.assert_called_once_with("已复制求和：160")
+
+
 def test_card_width(qapp, panel):
     editor = panel.ocr_editor
     editor.setPlainText("123,456,789,012,345.01\n123,456,789,012,345.01")
     footer = editor._footer
     button = footer.total
-    for widget in (editor.status, footer.count, button, footer.average):
+    widgets = (editor.status, footer.count, button, footer.average)
+    for widget in widgets:
         assert widget.font().pixelSize() == T.OCR_NOTE_SIZE < editor.font().pixelSize()
-    # 宽屏默认跟随工具条宽度，只有实际拉宽卡片才保证长金额能排成一行。
+    # Windows 离屏字体可能更宽，按实测文字和按钮尺寸给宽卡留出一整行。
+    wide = max(900, sum(widget.sizeHint().width() for widget in widgets) + 120)
     panel.set_manual_position(QPoint(10, 20))
-    panel._ocr_size = QSize(860, panel._ocr_feedback.height())
+    panel._ocr_size = QSize(wide - 40, panel._ocr_feedback.height())
     with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at:
-        for width in (900, 360, 900):
+        for width in (wide, 360, wide):
             screen_at.return_value.availableGeometry.return_value = QRect(0, 0, width, 800)
             panel.set_position_near(panel._near)
             flush(qapp)
