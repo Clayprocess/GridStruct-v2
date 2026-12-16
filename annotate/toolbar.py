@@ -129,11 +129,11 @@ class _ToolCaret(QToolButton):
         option.icon = QIcon()
         with QStylePainter(self) as painter:
             painter.drawComplexControl(QStyle.CC_ToolButton, option)
-            # 原始字形左右各有约四分之一留白，裁掉外沿，12px 图标格内保留清晰的折角。
+            # 原始字形左右各有约四分之一留白，只裁去外沿，按屏幕缩放直接绘制折角。
             box = QRect(QPoint(), self.iconSize())
             box.moveCenter(self.rect().center())
             painter.setClipRect(box)
-            inset = T.SPACE_1
+            inset = (T.ICON_SIZE - _CARET_SIZE) // 2
             self.icon().paint(painter, box.adjusted(-inset, -inset, inset, inset))
 
 
@@ -881,7 +881,7 @@ class FloatPanel(QWidget):
             icon = tinted_icon(name, g["text"], _ICON_SIZE, QIcon())
             btn.setIcon(tinted_icon(name, disabled, _ICON_SIZE, icon, QIcon.Disabled))
         for caret in self._carets:
-            caret.setIcon(tinted_icon("chevron-down", g["text"], _CARET_SIZE))
+            caret.setIcon(tinted_icon("chevron-down", g["note"], _CARET_SIZE))
         for action, icon_name in self._menu_icons:
             action.setIcon(menu_icon(icon_name))
         self.update()  # 卡片背景色也在 paintEvent 里取自主题，需重绘
