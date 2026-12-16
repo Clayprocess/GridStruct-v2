@@ -213,7 +213,7 @@ class AmountDelegate(MultilineDelegate):
             rect = option.rect.adjusted(T.SPACE_2, 0, -T.SPACE_2, 0)
             rect.setHeight(rect.height() // len(lines))
             for i, line in enumerate(lines):
-                color = "table_pending_foreground" if ambiguous else ("table_foreground" if i else "table_muted")
+                color = "table_pending_foreground" if ambiguous else ("table_foreground" if i or selected else "table_muted")
                 painter.setPen(QColor(colors[color]))
                 painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, line)
                 rect.translate(0, rect.height())

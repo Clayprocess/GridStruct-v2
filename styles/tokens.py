@@ -194,7 +194,7 @@ GEMINI = {
 for mode, palette in THEMES.items():
     GEMINI[mode].update(sidebar=palette["background"], canvas=palette["background"],
                         card=palette["card"], sheet=palette["card"], line=palette["border"],
-                        text=palette["foreground"], pill=palette["table_control"])
+                        text=palette["foreground"], pill=palette["table_control"], comboBorder="transparent")
 # 分段开关的选中块浮在同色浅底上，暗色则用较亮的中性灰。
 GEMINI["light"].update(segmentTrack=GEMINI["light"]["canvas"], segmentActive=GEMINI["light"]["popup"],
                        segmentHover=LIGHT["secondary"])
