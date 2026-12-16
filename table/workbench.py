@@ -2,8 +2,8 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen, QPolygon
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
@@ -14,6 +14,7 @@ from .reference import draw_link_frame, link_color
 
 AMOUNT_ROLE = Qt.UserRole + 17
 PENDING_ROLE = Qt.UserRole + 18
+TOTAL_WARNING_ROLE = Qt.UserRole + 19
 
 
 class _SelectionTotal(AppButton):
@@ -226,6 +227,17 @@ class AmountDelegate(MultilineDelegate):
         font.setPixelSize(T.GEMINI_METRICS["bodySize"])
         option.font = font
 
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        # 连续长编号在列宽达到上限时没有空格可断行，按实际绘制宽度撑高。
+        if size.width() > option.rect.width() > 2 * T.SPACE_2:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            rect = option.rect.adjusted(T.SPACE_2, 0, -T.SPACE_2, 0)
+            bounds = QFontMetrics(opt.font).boundingRect(rect, Qt.TextWrapAnywhere, opt.text)
+            size.setHeight(max(size.height(), bounds.height() + 4))
+        return size
+
     def updateEditorGeometry(self, editor, option, index):
         font = option.font
         font.setPointSizeF(T.GEMINI_METRICS["bodySize"] * 72 / editor.logicalDpiY())
@@ -288,7 +300,7 @@ class AmountDelegate(MultilineDelegate):
                     painter.fillRect(option.rect, QColor(colors["table_tint"]))
             painter.setPen(QColor(foreground))
             painter.setFont(opt.font)
-            painter.drawText(option.rect.adjusted(T.SPACE_2, 2, -T.SPACE_2, -2), int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
+            painter.drawText(option.rect.adjusted(T.SPACE_2, 2, -T.SPACE_2, -2), int(opt.displayAlignment) | int(Qt.TextWrapAnywhere), text)
             if selected and linked:
                 draw_link_frame(painter, option.rect)
         else:
@@ -310,4 +322,11 @@ class AmountDelegate(MultilineDelegate):
             painter.setPen(QPen(QColor(colors["table_green"]), T.GEMINI_METRICS["ring"]))
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(option.rect.adjusted(1, 1, -1, -1))
+        if preview is None and index.data(TOTAL_WARNING_ROLE):
+            corner = option.rect.topRight() + QPoint(-2, 2)
+            color = QColor(colors["table_pending_foreground"])
+            color.setAlphaF(0.75)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(color)
+            painter.drawPolygon(QPolygon([corner, corner + QPoint(-T.SPACE_2, 0), corner + QPoint(0, T.SPACE_2)]))
         painter.restore()

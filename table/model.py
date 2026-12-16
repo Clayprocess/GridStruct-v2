@@ -211,6 +211,8 @@ class CellCorrection:
     box: Rect
     text: str
     status: str
+    # 拖线会改变校正框与格子的相对位置，不能再靠坐标判断改字发生在合并前还是合并后。
+    whole_merge: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +223,8 @@ class TableCell:
     tokens: tuple = ()
     status: str = ""
     corrections: tuple = ()
+    # 手工合并前各格的原值、状态和证据，整格改写后失效。
+    parts: tuple = ()
 
     @property
     def weighted_confidence(self):
@@ -256,6 +260,8 @@ class TableDocument:
     """cells 与网格同形；被合并覆盖的格子恒为空 TableCell。"""
     grid: GridSpec
     cells: tuple
+    # 删行列仍占用原图来源，避免被正文收回或拖线后复活。
+    deleted: tuple[Rect, ...] = ()
 
     @property
     def source(self):

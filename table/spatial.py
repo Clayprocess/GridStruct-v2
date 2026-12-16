@@ -552,7 +552,8 @@ class WorkbenchSplit(QWidget):
         history = (event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)
                    or key == Qt.Key_Y and event.modifiers() == Qt.ControlModifier)
         commit = key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab)
-        writes = (history or commit or key in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_F2)
+        fill = isinstance(view, QTableWidget) and key == Qt.Key_D and event.modifiers() == Qt.ControlModifier
+        writes = (history or commit or fill or key in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_F2)
                   or event.matches(QKeySequence.Cut) or event.matches(QKeySequence.Paste)
                   or event.text().isprintable() and bool(event.text()))
         if not writes or event.matches(QKeySequence.Copy) or event.matches(QKeySequence.SelectAll):
