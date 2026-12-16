@@ -50,7 +50,15 @@ class ScreenshotFlow(QObject):
         self._longshot_timer.setInterval(100)
         self._longshot_timer.timeout.connect(self.start_pending_longshot)
 
+    def _blocked_by_modal(self):
+        if self._app.activeModalWidget() is None:
+            return False
+        show_toast("请先关闭当前窗口后再截图")
+        return True
+
     def start(self):
+        if self._blocked_by_modal():
+            return
         if self._phase is not Phase.IDLE:
             return  # 已有会话在跑
         self.beforeCapture.emit()
@@ -130,6 +138,8 @@ class ScreenshotFlow(QObject):
             self._pending_longshot_region = QRect(region)
             # 等桌面合成器移除旧标注窗口后，长截图才能取得干净的首帧。
             self._longshot_timer.start()
+            return
+        if self._blocked_by_modal():
             return
         if self._phase is Phase.SELECTING:
             self._trigger_action("longshot")
