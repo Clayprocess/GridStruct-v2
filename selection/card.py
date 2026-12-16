@@ -4,6 +4,7 @@ import re
 
 from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QShortcut
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtWidgets import QApplication
 
 from capture import ScreenManager
@@ -11,7 +12,7 @@ from dictionary import lookup
 from qml import GeminiView
 from settings import SettingsDialog
 from styles import tokens as T
-from ui import TranslationTask, translation_installed
+from ui import StreamEdge, StreamMotion, TranslationTask, translation_installed
 from ui.motion import animation
 
 
@@ -96,6 +97,14 @@ class SelectionCard(GeminiView):
         self.timeout = QTimer(self, singleShot=True, interval=60_000)
         self.timeout.timeout.connect(self._expired)
         self.root = self.rootObject()
+        output = self.root.findChild(QQuickItem, "output")
+        # 保留 QQuickTextDocument 包装对象，避免 Python 回收后底层文档失效。
+        self._document = output.property("textDocument")
+        self._edge = StreamEdge(self._document.textDocument(), lambda: output.property("color"))
+        self._stream = StreamMotion(self)
+        self._stream.text.connect(self.root.showText)
+        self._stream.edge.connect(self._edge.show_edge)
+        self._stream.waiting.connect(self.root.sweep)
         self.root.changeDirection.connect(self._start)
         self.root.restoreDefinition.connect(self._restore_definition)
         self.root.stopRequested.connect(self._stop)
@@ -117,12 +126,12 @@ class SelectionCard(GeminiView):
     def present(self, selection):
         self._automatic = False
         self._resize.stop()
+        self._cancel()
         self.source = selection.text
         self.root.setProperty("truncated", selection.truncated)
         self.root.resetCard()
         entry = None if selection.truncated else lookup(self.source)
         if entry:
-            self._cancel()
             self.root.setProperty("entry", entry)
         screen, anchor = _anchor(selection.rect)
         self.winId()
@@ -235,21 +244,22 @@ class SelectionCard(GeminiView):
         if text:
             QApplication.clipboard().setText(text)
 
-    def _cancel(self):
+    def _cancel(self, *, keep=False):
         self.timeout.stop()
         if self.task:
             self.task.cancel.set()
+            self._stream.reset(keep=keep)
             self.task = None
         self.root.setProperty("running", False)
 
     @Slot()
     def _stop(self):
-        self._cancel()
+        self._cancel(keep=True)
         self.root.setProperty("status", "已停止翻译")
 
     @Slot()
     def _expired(self):
-        self._cancel()
+        self._cancel(keep=True)
         self.root.setProperty("status", "翻译超时，请重试")
 
     @Slot()
@@ -275,7 +285,7 @@ class SelectionCard(GeminiView):
         self.task.progress.connect(self._progress)
         self.task.finished.connect(self._finished)
         self.root.setProperty("running", True)
-        self.root.setProperty("status", "正在准备翻译…")
+        self._stream.start()
         self.timeout.start()
         self.task.start()
 
@@ -288,22 +298,29 @@ class SelectionCard(GeminiView):
     @Slot(int, str)
     def _delta(self, index, chunk):
         if self.sender() is self.task:
-            self.root.appendChunk(chunk)
+            self._stream.feed(chunk)
             self.timeout.start()
 
     @Slot(int, str, str, bool)
     def _update(self, index, text, note, hint):
         if self.sender() is self.task:
-            self.root.finishOutput(text)
+            self._result = text
             self.root.setProperty("status", "请核对数字、金额符号、日期或编号" if hint else "")
 
     @Slot(str, bool)
     def _finished(self, message, success):
         if self.sender() is self.task:
             self.timeout.stop()
-            self.task = None
-            self.root.setProperty("running", False)
-            if not success:
+            if success:
+                self._stream.finish(self._result, self._complete)
+                self._result = ""
+            else:
+                self._stream.reset(keep=True)
                 if self.root.property("result"):
                     message = "未完成 · " + message
                 self.root.setProperty("status", message)
+                self._complete()
+
+    def _complete(self):
+        self.task = None
+        self.root.setProperty("running", False)

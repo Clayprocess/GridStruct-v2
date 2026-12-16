@@ -67,7 +67,17 @@ Rectangle {
         scroll.contentY = 0
         status = ""
     }
+    function sweep(phase, opacity) {
+        waitLabel.phase = phase
+        waitLabel.opacity = opacity
+    }
+    function showText(text) {
+        if (text.startsWith(output.text)) appendChunk(text.slice(output.length))
+        else finishOutput(text)
+    }
     function updateOutput(text, append) {
+        const follow = scroll.atYEnd && !pointerHeld && !output.selectedText
+        const top = scroll.contentY
         // selectionStart 总是较小的下标，反向拖选时必须保留另一端作为起点。
         const cursor = output.cursorPosition
         const anchor = cursor === output.selectionStart ? output.selectionEnd : output.selectionStart
@@ -75,6 +85,8 @@ Rectangle {
         else output.text = text
         if ((pointerHeld || anchor !== cursor) && Math.max(anchor, cursor) <= output.length)
             output.select(anchor, cursor)
+        const bottom = Math.max(0, scroll.contentHeight - scroll.height)
+        scroll.contentY = follow ? bottom : Math.min(top, bottom)
     }
     function appendChunk(chunk) {
         updateOutput(chunk, true)
@@ -213,6 +225,23 @@ Rectangle {
             background: null
             contentItem: Rectangle { implicitWidth: g.tiny; radius: g.tiny; color: g.off }
         }
+        Row {
+            id: waitLabel
+            objectName: "waitLabel"
+            property real phase
+            opacity: 0
+            visible: opacity > 0
+            Repeater {
+                model: ["正", "在", "翻", "译", "…"]
+                delegate: GeminiText {
+                    required property int index
+                    required property string modelData
+                    text: modelData
+                    font: output.font
+                    opacity: 0.45 + 0.5 * Math.max(0, 1 - Math.abs(index + 2.5 - waitLabel.phase * 9) / 2)
+                }
+            }
+        }
         TextEdit {
             id: output
             visible: !root.defining
@@ -312,7 +341,7 @@ Rectangle {
         width: scroll.width - g.medium
         horizontalAlignment: Text.AlignHCenter
         color: g.note
-        visible: !root.defining && !root.missing && !root.result
+        visible: !root.running && !root.defining && !root.missing && !root.result
         text: root.status
     }
     Column {

@@ -228,7 +228,8 @@ def check_burst():
         wait(app, lambda: output.toPlainText() == "首", "首段未立即显示")
         select(output, 1)
         changes = []
-        output.textChanged.connect(lambda: changes.append(output.toPlainText()))
+        output.document().contentsChange.connect(
+            lambda pos, removed, added: changes.append(output.toPlainText()) if removed or added else None)
         client.advance.set()
         assert client.sent.wait(3)
         # 只派发已经排队的跨线程信号，不让定时器提前替取消或结束刷出末段。
@@ -243,7 +244,12 @@ def check_burst():
             client.finish.set()
             wait(app, lambda: panel.task is None, "突发增量后未收尾")
             client.finish.clear()
-        assert changes == [full] and output.textCursor().selectedText() == "首"
+        if action in ("取消", "断流"):
+            assert changes == [full], changes
+        else:
+            assert 1 < len(changes) < len(client.chunks) and changes[-1] == full, changes
+            assert all(b.startswith(a) and len(b) > len(a) for a, b in zip(changes, changes[1:]))
+        assert output.textCursor().selectedText() == "首"
         copied(panel, full)
         if action == "取消":
             client.advance.clear()
@@ -1270,7 +1276,8 @@ def main():
             run_case(check_table, base)
             run_case(check_text)
             run_case(check_manual_direction)
-            run_case(check_burst)
+            with patch("ui.motion.motion_enabled", return_value=True):
+                run_case(check_burst)
             run_case(check_stream_selection)
             run_case(check_small_windows)
             run_case(check_table_scroll, app)

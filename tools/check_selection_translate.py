@@ -1394,7 +1394,8 @@ def check_pointer_selection(app):
             dest = card.mapToGlobal(end) + QPoint(1, 0)
             card.task.streamed.emit(0, "续" * extra)
             QTest.qWait(95)
-            assert root.property("result") == text + "续" * extra
+            assert card.geometry() == before and root.property("selected") == expected
+            wait(app, lambda: root.property("result") == text + "续" * extra, "按住鼠标期间译文未排空")
             held = card.geometry()
             release_at(card, dest)
             app.clipboard().setText("原内容")
@@ -1418,7 +1419,9 @@ def check_pointer_selection(app):
         assert root.property("selected") == text[1:8]
         task.updated.emit(0, root.property("result") + "完", "", False)
         task.finished.emit("", True)
-        assert card.geometry() == before and root.property("result").endswith("完")
+        assert card.geometry() == before
+        wait(app, lambda: root.property("result").endswith("完"), "反向拖选期间未落定")
+        assert card.geometry() == before
         release_at(card, card.mapToGlobal(cursor(3)))
         assert root.property("selected") == text[3:8] and card.size() == QSize(640, 540)
 
@@ -1509,9 +1512,12 @@ def check_direction_menu(app):
             old.streamed.emit(0, "迟到")
             old.updated.emit(0, "旧译文", "", False)
             old.finished.emit("", True)
-            assert root.property("result") == "新译文" and card.task is new
+            assert card.task is new and "旧" not in root.property("result")
+            wait(app, lambda: root.property("result") == "新译文", "换方向后旧流干扰新译文")
+            assert card.task is new
             assert launch.call_count == 2 and not new.cancel.is_set()
             new.streamed.emit(0, "续" * 2000)
+            wait(app, lambda: root.property("result") == "新译文" + "续" * 2000, "长译文未排空")
             QTest.qWait(240)
             if manual:
                 assert card.geometry() == before
@@ -1559,6 +1565,9 @@ def press_stream_button(card, name, dx=1):
     assert button.property("down")
     card.task.streamed.emit(0, "字" * 2000)
     QTest.qWait(95)
+    assert card.geometry() == before
+    if name == "copy" and dx == 1:
+        wait(QApplication.instance(), lambda: card.root.property("result").endswith("字" * 2000), "按住复制未排空")
     held = card.geometry()
     release_at(card, end)
     assert held == before, (name, before, held)
@@ -1633,12 +1642,18 @@ def check_card_geometry(app):
             QTest.qWait(220)
             assert card.grabFramebuffer().save(str(OUTPUT / f"{mode}-long.png"))
         pos = card.rect().center()
-        wheel = QWheelEvent(pos, card.mapToGlobal(pos), QPoint(), QPoint(0, -120),
+        bottom = scroll.property("contentHeight") - scroll.height()
+        assert abs(scroll.property("contentY") - bottom) < 1
+        wheel = QWheelEvent(pos, card.mapToGlobal(pos), QPoint(), QPoint(0, 120),
                             Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
         wheel.setTimestamp(int(monotonic() * 1000))
         app.sendEvent(card, wheel)
         QTest.qWait(250)
-        assert wheel.isAccepted() and scroll.property("contentY") > 0
+        top = scroll.property("contentY")
+        assert wheel.isAccepted() and 0 < top < bottom
+        root.appendChunk("续" * 300)
+        QTest.qWait(100)
+        assert scroll.property("contentY") == top
         root.finishOutput("短译文")
         QTest.qWait(240)
         assert card.size() == small
