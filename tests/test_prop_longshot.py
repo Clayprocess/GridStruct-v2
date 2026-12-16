@@ -223,8 +223,6 @@ def test_competing_edge_copy(qapp, overlap):
     assert find_context_shift(a, b, 1, 98) in (0, None)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="短于 24 行且位移超出选区的竞争边缘被 find_context_shift 过滤")
 def test_short_edge_also_vetoes_shift_nomination(qapp):
     # 蓝图要求两帧提名也拒绝歧义。实际交付还会经由 context_matches 复核。
     page = texture(110)
@@ -270,6 +268,7 @@ def replay(qapp, page, horizontal, steps):
 
 @given(st.integers(163, 216), st.booleans(), st.booleans())
 @example(162, False, False)
+@example(168, True, True)
 @example(173, False, False)
 @example(200, True, True)
 def test_three_observations_cannot_authorize_a_gap(qapp, apparent, horizontal, jump):
@@ -281,18 +280,49 @@ def test_three_observations_cannot_authorize_a_gap(qapp, apparent, horizontal, j
     for a, b in ((0, 0), (162, 324), (324, 486)):
         assert np.array_equal(slow[168 + a:480 + a], fast[168 + b:480 + b])
     page, mid, end = (fast, 324, 486) if jump else (slow, 162, 324)
-    small_steps = range(81, end + 1, 81)
-    states = replay(qapp, page, horizontal, [end, mid, end, *small_steps])
+    stopped = [end, mid, end]
+    slow_steps = range(81, end + 1, 81)
+    states = replay(qapp, page, horizontal, [*stopped, *slow_steps])
     assert states[:3] == [(0, 216, True)] * 3
+    if not jump and apparent != 162:
+        assert states[3:] == [(y, y + 216, False) for y in slow_steps]
+        return
+
+    # 当前可见区的首尾是同一段正文，按半周期补采仍无法定位。
+    assert np.array_equal(page[330:480], page[492:642])
+    assert states[3:5] == [(81, 297, False), (81, 297, True)]
+    # 单步最多半个可见区，避开第二段复制本身的周期。
+    step = 156 if 324 - apparent != 156 else 155
+    small_steps = [80, 161, 161 + step]
+    if jump:
+        small_steps.append(small_steps[-1] + 156)
+    small_steps.append(end)
+    states = replay(qapp, page, horizontal, [*stopped, *small_steps])
     assert states[3:] == [(y, y + 216, False) for y in small_steps]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="312 行可见区以 162 行为周期时，0→6→324 错误接受视口 162")
-def test_whole_visible_band_copy_cannot_bridge_a_gap(qapp):
-    page = texture(972)
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("first", [6, 12, 13, 24, 81])
+def test_whole_visible_band_copy_cannot_bridge_a_gap(qapp, horizontal, first):
+    page = texture(1100)
     page[492:804] = np.tile(page[330:492], (2, 1))[:312]
-    states = replay(qapp, page, False, [6, 324])
-    if states[0] != (6, 222, False) or states[1] not in ((162, 378, False), (6, 222, True)):
-        pytest.fail(f"出现另一种定位结果 {states}")
-    assert states[1] == (6, 222, True)
+    # 0→81→162 与 0→81→324 的每一帧完全相同。
+    assert np.array_equal(page[330:642], page[492:804])
+    assert not np.array_equal(page[411:723], page[573:885])
+    steps = [first, 324, 405, 80, 160, 240, 320, 400, 100, 251, 402, 405]
+    states = replay(qapp, page, horizontal, steps)
+    assert states[:3] == [(first, first + 216, False)] + [(first, first + 216, True)] * 2
+    # 退回 80 不裁掉已保存的第 81 行。240 与 402 又有两种位置，歧义时保留前缀。
+    assert states[3:5] == [(80, max(80, first) + 216, False), (160, 376, False)]
+    assert states[5:8] == [(160, 376, True)] * 3
+    assert states[8:] == [(100, 376, False), (251, 467, False), (402, 618, False), (405, 621, False)]
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_half_period_cannot_prove_rollback(qapp, horizontal):
+    page = texture(1100)
+    page[492:804] = np.tile(page[330:492], (2, 1))[:312]
+    for steps in ([81, 162, 243, 324], [6, 324, 81, 162, 243, 324], [6, 81, 324, 405]):
+        states = replay(qapp, page, horizontal, steps)
+        i = steps.index(81)
+        assert states[i:] == [(81, 297, False)] + [(81, 297, True)] * (len(steps) - i - 1)

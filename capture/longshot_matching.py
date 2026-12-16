@@ -259,8 +259,6 @@ def find_context_shift(previous: QPixmap, new: QPixmap, start: int, rows: int) -
         if any(_matching_rows(a[i:j], b[i:j], 24) for i, j in ((start, end), (0, end), (start, len(a)))):
             return 0
         return None
-    # 此接口只报告足以提名的正向位移，短竞争位置仍保留给最终裁决。
-    matches = [m for m in matches if m.overlap >= min(24, rows) or abs(m.delta) <= rows]
     if len(matches) != 1:
         return 0
     m = matches[0]

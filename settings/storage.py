@@ -12,20 +12,25 @@ _V1_DEFAULTS = {"screenshot": "Ctrl+1", "document": "", "selection": "Alt+Q"}
 
 
 def stored_hotkeys(settings, defaults=HOTKEY_DEFAULTS):
-    """先认领已保存的组合，再给缺失项分配默认键，按 Windows 实际键码防撞。"""
+    """先保留有效配置，再给缺失或损坏项分配未占用的默认键。"""
     result = {}
     used = set()
-    for name in sorted(defaults, key=lambda name: not settings.contains(f"hotkey/{name}")):
+    for name in defaults:
         path = f"hotkey/{name}"
-        text = settings.value(path, defaults[name])
+        if not settings.contains(path):
+            continue
+        text = settings.value(path)
         try:
-            key = parse_hotkey(text) if text else None
+            if text:
+                used.add(parse_hotkey(text))
         except ValueError:
-            text = defaults[name]
-            key = parse_hotkey(text) if text else None
-        if key in used and not settings.contains(path):
-            text = ""
+            continue
         result[name] = text
+    for name, text in defaults.items():
+        if name in result:
+            continue
+        key = parse_hotkey(text) if text else None
+        result[name] = "" if key in used else text
         if key:
             used.add(key)
     return {name: result[name] for name in defaults}

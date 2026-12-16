@@ -5,7 +5,7 @@ import pytest
 from PySide6.QtGui import QImage, QPixmap
 
 from capture.longshot import ImageStitcher, LongShotFlow
-from capture.longshot_matching import find_context_shift, find_overlap
+from capture.longshot_matching import context_matches, find_context_shift, find_overlap
 
 
 def pixmap(array):
@@ -42,6 +42,12 @@ def test_repeated_rows_need_unique_position(qapp):
     assert find_context_shift(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 0
     page[:216] = texture(216)
     page[432:] = texture(len(page) - 432)
+    # 同一随机种子让两侧额外复制了 16 行，仍有跨框竞争位置。
+    a, b = pixmap(page[:648]), pixmap(page[200:848])
+    assert {m.delta for m in context_matches(a, b, 216, 216)} == {200, 632}
+    assert find_context_shift(a, b, 216, 216) == 0
+    # 只打破框外复制，框内的重复行仍需靠上下文定位。
+    page[432:] = np.roll(page[432:], 1, axis=1)
     assert find_context_shift(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 200
 
 
@@ -317,13 +323,24 @@ def test_outer_overlap_vetoes_inner_alias(qapp, jump):
     replay(qapp, page, [((jump,), 0, 216, True), ((216,), 216, 432, False), ((432,), 432, 648, False)])
 
 
+def assert_indistinguishable_jump(qapp, page, previous, near, far, top, bottom, horizontal=False):
+    # 在远处复制正文，同时证明已看过的每一行均未改变。仅凭这些帧不能接受近处接缝。
+    alternate = page.copy()
+    alternate[top + far:648 - bottom + far] = page[top + near:648 - bottom + near]
+    assert np.array_equal(page[:648 - bottom + previous[-1]], alternate[:648 - bottom + previous[-1]])
+    assert np.array_equal(page[top + near:648 - bottom + near], alternate[top + far:648 - bottom + far])
+    for data, y in ((page, near), (alternate, far)):
+        steps = confirmed(*previous) + [((y,), previous[-1], previous[-1] + 216, True)]
+        replay(qapp, data, steps, top=top, bottom=bottom, horizontal=horizontal)
+
+
 @pytest.mark.parametrize("bottom", [150, 151, 160])
 def test_short_competitor_and_intermediate_positions(qapp, bottom):
     page = texture(1200)
     page[318:653] = np.tile(page[318:474], (3, 1, 1))[:335]
     replay(qapp, page, [((324,), 0, 216, True)], top=150, bottom=bottom)
-    replay(qapp, page, [((108,), 108, 324, False), ((216,), 216, 432, False),
-                        ((324,), 324, 540, False)], top=150, bottom=bottom)
+    assert_indistinguishable_jump(qapp, page, [108], 216, 372, 150, bottom)
+    replay(qapp, page, confirmed(80, 166, 240, 324), top=150, bottom=bottom)
 
 
 @pytest.mark.parametrize("fixed", [168, 215])
@@ -334,8 +351,12 @@ def test_indistinguishable_frames_wait_for_a_real_bridge(qapp, fixed):
     assert np.array_equal(copy[324 + fixed:972 - fixed], page[173 + fixed:821 - fixed])
     for data, y in ((page, 173), (copy, 324)):
         replay(qapp, data, [((y,), 0, 216, True)], top=fixed, bottom=fixed)
-        replay(qapp, data, [((81, 162, y) if y == 173 else (81, 162, 243, y), y, 216 + y, False)],
-               top=fixed, bottom=fixed)
+        if fixed == 168 and y == 324:
+            assert_indistinguishable_jump(qapp, data, [81, 162], 243, 394, fixed, fixed)
+            steps = (80, 164, 240, y)
+        else:
+            steps = (81, 162, y) if y == 173 else (81, 162, 243, y)
+        replay(qapp, data, [(steps, y, 216 + y, False)], top=fixed, bottom=fixed)
 
 
 @pytest.mark.parametrize("fixed", [0, 60])
@@ -424,7 +445,14 @@ def test_two_weak_steps_without_end_to_end_evidence_cannot_close_gap(qapp, appar
     for data, mid, end in ((copy, 324, 486), (page, apparent, apparent + 162)):
         assert np.array_equal(data[168 + mid:480 + end], copy[492:966])
         replay(qapp, data, [((mid, end), 0, 216, True)], top=168, bottom=168)
-        replay(qapp, data, [((81, 162, 243, 324), 324, 540, False)], top=168, bottom=168)
+        steps = (81, 162, 243, 324)
+        if data is copy and apparent == 162:
+            assert_indistinguishable_jump(qapp, data, [81], 162, 324, 168, 168)
+            steps = (80, 160, 316, 324)
+        if data is copy and apparent == 173:
+            assert_indistinguishable_jump(qapp, data, [81, 162], 243, 394, 168, 168)
+            steps = (80, 164, 240, 324)
+        replay(qapp, data, [(steps, 324, 540, False)], top=168, bottom=168)
 
 
 @pytest.mark.parametrize("horizontal", [False, True])
@@ -447,7 +475,13 @@ def test_identical_three_observations_need_smaller_steps(qapp, horizontal, patte
     for data, mid, end in ((a, 162, 324), (b, 324, 486)):
         # 正序和先跳再回退看到的三帧都相同，任一步都不能把弱重叠当作授权。
         stop = [((end,), 0, 216, True), ((mid,), 0, 216, True), ((end,), 0, 216, True)]
-        slow = [((y,), y, 216 + y, False) for y in range(81, end + 1, 81)]
+        if data is b:
+            assert_indistinguishable_jump(qapp, data, [81], 162, 324, 168, 168, horizontal)
+            # 固定栏较窄时有更多不重复的参考行，原选区按 54 行小步也能完成。
+            replay(qapp, data, confirmed(*range(54, end + 1, 54)), top=50, bottom=50, horizontal=horizontal)
+            slow = confirmed(80, 161, 317, 473, end)
+        else:
+            slow = confirmed(*range(81, end + 1, 81))
         for steps in ([((mid,), 0, 216, True)], [((mid, end), 0, 216, True)], stop, stop + slow, slow):
             replay(qapp, data, steps, top=168, bottom=168, horizontal=horizontal)
 
