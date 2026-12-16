@@ -4,9 +4,10 @@
 from enum import Enum, auto
 import logging
 
-from PySide6.QtCore import QObject, QRect, QTimer, Signal
+from PySide6.QtCore import QObject, QRect, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
+from .qrcode import QRActions, QRScan
 from .screen import capture_virtual_desktop
 from .overlay import ScreenShotWindow
 from annotate import AnnotationWindow, FloatPanel
@@ -41,6 +42,8 @@ class ScreenshotFlow(QObject):
         self._last_region = None
         self._panel = None
         self._longshot = None
+        self._qr_revision = 0
+        self._qr_actions = None
         self._hotkeys = hotkeys
         self._longshot_escape = None
         self._phase = Phase.IDLE
@@ -91,6 +94,7 @@ class ScreenshotFlow(QObject):
         self._panel.winId()
 
     def _on_selection(self, rect):
+        self._clear_qr()
         self._prepare_panel()
         if rect.width() < 4 or rect.height() < 4 or self._win.dragging():
             self._panel.hide()
@@ -99,6 +103,32 @@ class ScreenshotFlow(QObject):
         # 标注窗口在选区外还有一像素描边，交接前后用同一个外框锚定主条。
         self._panel.set_position_near(rect.adjusted(-1, -1, 1, 1))
         self._panel.show()
+
+        self._qr_region = rect
+        revision = self._qr_revision
+        QTimer.singleShot(100, self, lambda: self._scan_qr(revision, rect))
+
+    def _clear_qr(self):
+        self._qr_revision += 1
+        if self._qr_actions is not None:
+            self._qr_actions.hide()
+            self._qr_actions.deleteLater()
+            self._qr_actions = None
+
+    def _scan_qr(self, revision, rect):
+        if revision != self._qr_revision:
+            return
+        image = self._win.capture.crop(rect, self._win.selection_pixels).toImage()
+        scan = QRScan(revision, image)
+        scan.result.ready.connect(self._show_qr)
+        QThreadPool.globalInstance().start(scan)
+
+    @Slot(int, str)
+    def _show_qr(self, revision, text):
+        if revision == self._qr_revision and text:
+            self._qr_actions = QRActions(self._panel, self._qr_region, text)
+            self._qr_actions.finished.connect(self._cleanup)
+            self._qr_actions.show()
 
     def _select_tool(self, tool):
         if self._win.confirm():
@@ -219,6 +249,7 @@ class ScreenshotFlow(QObject):
     # ---------- 内部 ----------
 
     def _on_region(self, rect: QRect):
+        self._clear_qr()
         capture = self._win.capture
         pixels = self._win.selection_pixels
         if self._phase is Phase.LONGSHOT_PENDING:
@@ -266,6 +297,7 @@ class ScreenshotFlow(QObject):
             self._longshot.cancel()
 
     def _cleanup(self):
+        self._clear_qr()
         # closeEvent 也会发出取消信号，先释放会话引用避免重入。
         annotation, self._ann = self._ann, None
         window, self._win = self._win, None
