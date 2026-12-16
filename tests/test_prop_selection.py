@@ -70,6 +70,67 @@ class FakeWin32Clipboard:
         self.freed.append(handle.value)
 
 
+@pytest.mark.parametrize("host, writer, event", [
+    ("ms-teams", "msedgewebview2", "ok"), ("zoom", "zoom", "ok"),
+    ("ms-teams", "msedgewebview2", "input"), ("ms-teams", "msedgewebview2", "changed"),
+    ("ms-teams", "msedgewebview2", "empty"), ("ms-teams", "unrelated", "foreign"),
+    ("zoom", "zoom", "blur"),
+    ("ms-teams", "msedgewebview2", "otherTree"),
+    ("ms-teams", "msedgewebview2", "unknownTree"),
+    ("ms-teams", "ms-teams", "otherWindow"),
+    ("zoom", "zoom", "otherTree"),
+])
+def test_renderer_copy(monkeypatch, host, writer, event):
+    target = uia.CopyTarget(10, 11, frozenset({41, 42}), (1,))
+    win = FakeWin32Clipboard(100, 15 if event == "otherWindow" else 12, {13}, 0)
+    now = 0
+    sent = []
+
+    def tick(delay):
+        nonlocal now
+        now += delay
+        if sent and win.sequence == 100 and now - sent[0] >= .7:
+            win.advance()
+        elif win.sequence == 101 and event == "changed":
+            win.advance()
+
+    def recheck(original):
+        assert original == target
+        tick(.2)
+        return True
+
+    monkeypatch.setattr(clipboard, "_user", win, raising=False)
+    monkeypatch.setattr(clipboard, "_kernel", win, raising=False)
+    monkeypatch.setattr(clipboard, "_snapshot", lambda saved: saved.update(win.backup) or True)
+    monkeypatch.setattr(clipboard, "_keys_held", lambda: now < .5)
+    monkeypatch.setattr(clipboard, "_last_input", win.GetTickCount)
+    monkeypatch.setattr(clipboard, "_send_copy", lambda: sent.append(now) or True)
+    monkeypatch.setattr(clipboard, "_read_text", lambda: None if event == "empty" else uia.Selection("选区"))
+    monkeypatch.setattr(clipboard, "sleep", tick)
+    monkeypatch.setattr(clipboard, "monotonic", lambda: now)
+    monkeypatch.setattr(uia, "foreground", lambda: 90 if sent and event == "blur" else 10)
+    monkeypatch.setattr(uia, "focused_window", lambda hwnd: 11)
+    monkeypatch.setattr(uia, "window_pid", lambda hwnd: {10: 41, 11: 42, 12: 43, 15: 41}[hwnd])
+    parents = {43: 44, 44: 91 if event == "otherTree" else 41}
+    monkeypatch.setattr(uia, "_process_parents", lambda: {} if event == "unknownTree" else parents.copy())
+    monkeypatch.setattr(uia, "_allowed", lambda *a, **kw: True)
+    monkeypatch.setattr(uia, "_allowed_image", lambda pid, **kw: host if pid == 41 else writer, raising=False)
+    result = clipboard.copy_selection(target, 30, lambda: False, recheck,
+                                      lambda tick=None: bool(sent) and event == "input")
+    assert len(sent) == 1
+    if event == "ok":
+        assert result == uia.Selection("选区") and win.data == win.backup and win.empties == 1
+    elif event in ("foreign", "otherTree", "unknownTree", "otherWindow"):
+        assert result is None and win.empties == 0 and win.data == {13: "选区"}
+    else:
+        if isinstance(result, clipboard.Recovery):
+            assert result.uncertain and not result.retry()
+            result.release()
+        else:
+            assert result is None
+        assert not win.empties and win.data == {13: "选区"}
+
+
 @given(st.sampled_from(["copy", "cancel", "pending", "owner", "sequence", "backoff", "ole"]),
        st.sets(st.sampled_from([1, 7, 8, 16, 17])), st.integers(0, 5), st.integers(2, 0xFFFFFFFF))
 @example("cancel", {1, 8}, 2, 20)

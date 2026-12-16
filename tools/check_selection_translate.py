@@ -174,6 +174,7 @@ def check_clipboard(app):
             patch.object(clipboard, "sleep") as sleep, patch.object(clipboard, "monotonic", side_effect=lambda: now), \
             patch.object(uia, "_allowed", return_value=True), patch.object(uia, "foreground", return_value=10), \
             patch.object(uia, "focused_window", return_value=11) as focus, \
+            patch.object(uia, "_allowed_image", side_effect=lambda pid, **kw: "editor" if pid == 19 else "other"), \
             patch.object(uia, "window_pid", side_effect=lambda h: 19 if h in (10, 11, 12) else 20):
         kernel.GetTickCount.return_value = 42
         kernel.GlobalSize.side_effect = lambda h: len(memory[h.value])
@@ -319,7 +320,7 @@ def check_clipboard(app):
             result = clipboard.copy_selection(target, 100, cancelled, recheck, lambda locked_at=None: user_input.is_set())
             if case in ("changed", "focus", "unknown", "cancel", "timeout"):
                 user.SendInput.assert_not_called()
-                assert result is None
+                assert result is (clipboard.UNSAFE_SNAPSHOT if case == "unknown" else None)
                 continue
             user.SendInput.assert_called_once()
             if case in ("newBeforeReturn", "newSameTick", "newBeforeSample", "newAtLock", "input"):
@@ -362,7 +363,7 @@ def check_clipboard(app):
                 assert result.retry(confirmed=True) and not result.saved
                 user.EmptyClipboard.assert_called_once()
             else:
-                empty_result = case in ("nontext", "late", "busy", "error", "after")
+                empty_result = case in ("nontext", "busy", "error", "after")
                 assert result == (None if empty_result else uia.Selection("选" * 3000, None, True)), case
             assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == ({} if case == "empty" else original)
 
@@ -688,7 +689,7 @@ def check_drag_badge(app, text):
             ctrl.monitor.input("up", end, 1070)
             wait(app, lambda: ctrl.pipe.recv.called, "未收到拖选查询结果")
             ctrl.pipe.send.assert_called_once()
-            assert not ctrl.pipe.send.call_args.args[0][2]["clipboard"]
+            assert ctrl.pipe.send.call_args.args[0][2]["clipboard"]
             assert bool(ctrl.badge and ctrl.badge.isVisible()) == visible, (start, end)
             assert app.clipboard().text() == "保留剪贴板"
             launch.assert_not_called()
@@ -985,7 +986,6 @@ def _test_worker(ready, entered, pipe):
     ready.set()
 
     def read(hwnd, stopped, **options):
-        assert not (options["points"] and options["clipboard"])
         if options["points"] == ((10, 10), (80, 460)):
             Event().wait(.55)
         if hwnd == 1:
@@ -1019,6 +1019,7 @@ def check_late_poll(app):
     with ThreadPoolExecutor(1) as pool, parent, patch.object(uia, "monotonic", return_value=2), \
             patch.object(uia, "read", side_effect=[uia.Selection("过期"), uia.Selection("及时")]):
         pool.submit(uia.serve, child)
+        assert parent.poll(2) and parent.recv() == "ready"
         parent.send((10, 1, {}))
         parent.send((10, 3, {}))
         assert parent.poll(2) and parent.recv() == uia.Selection("及时")
@@ -1045,7 +1046,8 @@ def check_late_poll(app):
                 with patch("selection.controller.monotonic", return_value=ctrl.deadline + .03):
                     ctrl._poll()
                 assert ctrl._show.call_count == int(case == "ready")
-                toast.assert_not_called()
+                assert toast.call_count == int(case == "timeout")
+                toast.reset_mock()
                 ctrl.shutdown()
 
 
@@ -1109,6 +1111,7 @@ def check_copy_interruption(app):
         return uia.Selection("兼容取词")
 
     with test_controller(app) as (ctrl, _, _), patch.object(uia, "foreground", return_value=3), \
+            patch.object(uia, "focused_window", return_value=4), \
             patch("selection.controller.show_toast") as toast, \
             patch("selection.clipboard.copy_selection", side_effect=verified) as copy, \
             patch("selection.gesture.register", return_value=True), \
@@ -1124,8 +1127,14 @@ def check_copy_interruption(app):
         ctrl.configure(True, True)
         ctrl.probe(3, ((20, 20), (50, 20)))
         wait(app, lambda: not ctrl.timer.isActive(), "自动取词未结束")
-        assert not ctrl.badge and not ctrl.card
+        assert ctrl.badge and isinstance(ctrl.badge.selection, uia.CopyTarget) and not ctrl.card
         copy.assert_not_called()
+        ctrl.badge.root.translate.emit()
+        wait(app, lambda: ctrl.card and ctrl.card.isVisible(), "点击圆标未兼容取词")
+        copy.assert_called_once()
+        assert ctrl.card.source == "兼容取词"
+        ctrl.dismiss()
+        copy.reset_mock()
         ctrl.configure(False, True)
         ctrl.trigger()
         wait(app, lambda: not ctrl.timer.isActive(), "托盘取词未结束")

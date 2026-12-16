@@ -13,6 +13,7 @@ import dictionary
 
 @pytest.mark.parametrize("word, lemma, meaning", [
     ("  Invoices ", "invoice", "发票"),
+    ("hello!", "hello", "喂"),
     ("audited", "audit", "审计"),
     ("running", "run", "跑"),
     ("studies", "study", "学习"),
@@ -46,7 +47,7 @@ def test_lookup(word, lemma, meaning):
 
 
 @pytest.mark.parametrize("text", ["", "two words", "I am.", "20", "税", "word2", "-tax",
-                                  "one--two", "未知word", "hello!", "zzqxxxyyy", "runningsss"])
+                                  "one--two", "未知word", "hel!lo", "zzqxxxyyy", "runningsss"])
 def test_fallback(text):
     assert dictionary.lookup(text) is None
 
