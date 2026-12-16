@@ -4,8 +4,10 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 
+from styles import tokens as T
 from table.model import CellMerge
 from table.summary import Summary, summarize
 from tools.check_table_clipboard import merged_dialog
@@ -96,4 +98,30 @@ def test_copy_percent_and_long_amount(qapp):
             assert qapp.clipboard().text() == "1" + "0" * 39 + "1"
     finally:
         qapp.clipboard().clear()
+        dialog.close()
+
+
+def test_summary_wide_glyphs(qapp):
+    dialog = merged_dialog(qapp, (("18,400.00", "50"),), ())
+    bar = dialog._summary
+    try:
+        dialog.resize(760, 500)
+        qapp.processEvents()
+        for widget in (bar.count, bar.total, bar.average):
+            font = widget.font()
+            font.setPixelSize(T.FONT_SM)
+            font.setLetterSpacing(QFont.AbsoluteSpacing, 4)
+            widget.setFont(font)
+        dialog._table.selectAll()
+        qapp.processEvents()
+        assert bar.total.text() == "求和 18,450.00"
+        assert bar.average.text() == "· 均值 9,225.00"
+        assert bar.average.y() >= bar.total.geometry().bottom()
+        for widget in (bar.count, bar.total, bar.average):
+            assert bar.rect().contains(widget.geometry())
+            assert widget.width() >= widget.sizeHint().width()
+        dialog.resize(1600, 900)
+        qapp.processEvents()
+        assert bar.average.y() == bar.total.y()
+    finally:
         dialog.close()
