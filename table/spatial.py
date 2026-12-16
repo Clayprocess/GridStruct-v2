@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import AppSegmented, menu_icon, zoom_step
 from .reference import ComparisonLink
+from .image_tools import ImageTools
 
 _EDITORS = (QLineEdit, QTextEdit, QPlainTextEdit)
 _LABELS = {"source": "原图", "result": "结果", "reference": "译文"}
@@ -138,6 +139,8 @@ class WorkbenchSplit(QWidget):
             card.setContextMenuPolicy(Qt.CustomContextMenu)
             card.customContextMenuRequested.connect(lambda pos, k=key: self._menu(k, pos))
         self.source = self.panes["source"].stack
+        self.image_tools = ImageTools(self)
+        self.panes["source"].layout().addWidget(self.image_tools)
         self.waiting = QWidget()
         self.source.addWidget(self.waiting)
         self.result = self.panes["result"].stack
@@ -327,6 +330,10 @@ class WorkbenchSplit(QWidget):
     def set_preview(self, page, view):
         self.stop()
         self._view = view
+        self.image_tools.setVisible(bool(self.host.pages))
+        self.image_tools.setEnabled(view is not None and not self.host._amount_preview)
+        if self.host.pages:
+            self.image_tools.set_page(self.host.pages[self.host._index], self.host._regions_mode)
         self.source.setCurrentWidget(page)
         if self._fit:
             self._fit_image()
@@ -352,6 +359,7 @@ class WorkbenchSplit(QWidget):
         self._apply_scale()
 
     def _apply_scale(self):
+        self.image_tools.sync_zoom(self.scale, self._fit)
         if self.host.mode == "table":
             self.host._canvas.set_scale(self.scale)
         elif self._view:

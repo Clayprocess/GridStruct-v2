@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QToolButton
 from shiboken6 import isValid
@@ -41,6 +41,14 @@ def button(dialog, name):
 
 def capture(dialog, state):
     flush(app)
+    bar = dialog.space.image_tools
+    if bar.isVisible():
+        card = dialog.space.panes["source"]
+        assert card.rect().contains(bar.geometry()) and bar.y() > card.stack.geometry().bottom()
+        controls = [*bar.findChildren(AppButton), bar.level, bar.slider]
+        for i, control in enumerate(controls):
+            assert bar.rect().contains(control.geometry())
+            assert all(not control.geometry().intersects(other.geometry()) for other in controls[:i])
     switches = dialog.space.switches
     gear = button(dialog, "设置 · 右键置顶")
     title = dialog.findChild(QLabel, "WorkbenchTitle")
@@ -237,6 +245,142 @@ def check_paste(image, png, pdf, wrong, bad):
     settings.clear()
 
 
+def check_page_tools(image, result):
+    dialog = open_table(image)
+    dialog.resize(1120, 640)
+    flush(app)
+    bar = dialog.space.image_tools
+    original = controller._active[dialog]
+    controller._Service._finished(None, original, (result.tokens, (result,)), "")
+    with patch("table.dialog.show_toast") as notice:
+        top_click(bar.deskew)
+        notice.assert_called_once()
+        assert dialog not in controller._active and dialog.pages[0].render() == image
+    item = dialog._table.item(1, 1)
+    dialog._table.setCurrentItem(item)
+    dialog._table.editItem(item)
+    flush(app)
+    dialog.cell_editor().setPlainText("未导出")
+    prompts = []
+
+    def cancel():
+        modal = app.activeModalWidget()
+        prompts.append([label.text() for label in modal.findChildren(QLabel)])
+        QTest.keyClick(modal, Qt.Key_Escape)
+
+    for i, action in enumerate((bar.left, bar.right, bar.deskew)):
+        QTimer.singleShot(0, cancel)
+        top_click(action)
+        assert len(prompts) == i + 1 and any("未导出的手动修改" in text for text in prompts[-1])
+        assert dialog._review.document.rows[1][1] == "未导出"
+        assert dialog.pages[0].render() == image and dialog not in controller._active
+    # 真实保存后不再警告；继续改字要重新保护。
+    with TemporaryDirectory() as folder, patch("table.dialog.show_toast"), patch(
+            "table.dialog.QFileDialog.getSaveFileName", return_value=(str(Path(folder) / "改字.xlsx"), "")):
+        dialog._export_file()
+        assert (Path(folder) / "改字.xlsx").is_file() and not dialog._has_page_edits()
+    dialog._table.item(1, 1).setText("再次改字")
+    assert dialog._has_page_edits()
+    with patch("table.dialog.ask_confirmation", return_value=True):
+        top_click(bar.right)
+    rotated = controller._active[dialog]
+    assert rotated.image == image.transformed(QTransform().rotate(90))
+    assert rotated.results is None and rotated.tokens is None and not dialog._table.rowCount()
+    capture(dialog, "rotated")
+    top_click(bar.left)
+    assert rotated.cancelled and controller._active[dialog].image == image
+    controller._Service._recognized(None, rotated, ["过期"])
+    assert dialog.pages[0].results is None
+    dialog.close()
+    flush(app)
+
+
+def check_pdf_rotation(pdf):
+    dialog = open_document(paths=[str(pdf)])
+    dialog.resize(1120, 640)
+    flush(app)
+    bar = dialog.space.image_tools
+    before = dialog.pages[0].render()
+    top_click(bar.left)
+    assert controller._active[dialog].image == before.transformed(QTransform().rotate(-90))
+    dialog.show_page(1)
+    assert dialog.pages[1].render() == before
+    dialog.show_page(0)
+    assert dialog.pages[0].render() == controller._active[dialog].image
+    dialog.close()
+    flush(app)
+
+
+def check_deskew_zoom(image):
+    tilted = image.transformed(QTransform().rotate(3), Qt.SmoothTransformation)
+    dialog = open_table(tilted)
+    dialog.resize(1120, 640)
+    flush(app)
+    bar = dialog.space.image_tools
+    with patch("table.dialog.show_toast"):
+        top_click(bar.deskew)
+        assert controller._active[dialog].image.width() > tilted.width()
+        corrected = controller._active[dialog].image
+        # 透明角在白纸上合成，不能变成黑色楔形。
+        assert all(corrected.pixelColor(x, 35) == QColor(T.PAPER_BACKGROUND) for x in range(corrected.width()))
+        assert "还原" in bar.deskew.toolTip()
+        capture(dialog, "corrected")
+        top_click(bar.deskew)
+        assert controller._active[dialog].image == tilted
+    top_click(bar.level)
+    view = bar.level._popup.view
+    index = view.model().index(bar.level.values.index(150), 0)
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(index).center())
+    flush(app)
+    assert dialog.space.scale == 1.5
+    viewport = dialog._area.viewport()
+    pos = viewport.rect().center()
+    app.sendEvent(viewport, QWheelEvent(pos, viewport.mapToGlobal(pos), QPoint(), QPoint(0, 120),
+                                       Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+    assert bar.slider.value() == 162 and bar.level.text() == "162%"
+    top_click(bar.slider, QPoint(bar.slider.width() - 8, bar.slider.height() // 2))
+    assert bar.slider.value() > 162 and bar.slider.value() == round(dialog.space.scale * 100)
+    bar.slider.setValue(75)
+    assert dialog.space.scale == .75 and bar.level.text() == "75%"
+    dialog.activateWindow()
+    bar.slider.setFocus()
+    flush(app)
+    QTest.keyClick(dialog, Qt.Key_Plus, Qt.ControlModifier)
+    assert bar.slider.value() == 81 and bar.level.text() == "81%"
+    QTest.keyClick(dialog, Qt.Key_Minus, Qt.ControlModifier)
+    assert bar.slider.value() == 75 and bar.level.text() == "75%"
+    QTest.keyClick(dialog, Qt.Key_0, Qt.ControlModifier)
+    assert dialog.space._fit and bar.slider.value() == round(dialog.space.scale * 100)
+    assert bar.level.text() == f"{bar.slider.value()}%"
+    dialog.close()
+    flush(app)
+
+
+def check_text_rotation():
+    image, records = sample()
+    document = OCRDocument(records, image)
+    document.set_draft("正文草稿")
+    dialog = open_text_workbench(document)
+    dialog.show()
+    dialog.activateWindow()
+    flush(app)
+    bar = dialog.space.image_tools
+    with patch("table.dialog.ask_confirmation", return_value=False) as confirm:
+        top_click(bar.left)
+        confirm.assert_called_once()
+        assert dialog.text_pane._document.draft == "正文草稿" and dialog not in controller._active
+    with patch("table.dialog.ask_confirmation", return_value=True):
+        QTest.keyClick(dialog, Qt.Key_Left, Qt.ControlModifier | Qt.AltModifier)
+    request = controller._active[dialog]
+    assert request.image == image.transformed(QTransform().rotate(-90))
+    controller._Service._recognized(None, request, records)
+    flush(app)
+    assert dialog.text_pane._document is not document
+    assert dialog.text_pane._pixmap.size() == image.size().transposed()
+    dialog.close()
+    flush(app)
+
+
 def check(folder, mode):
     apply_theme(app, mode)
     image, result = sample_invoice()
@@ -247,6 +391,11 @@ def check(folder, mode):
     bad.write_bytes(png.read_bytes()[:64])
     _write_pdf(pdf, [image, image])
     settings.clear()
+    check_page_tools(image, result)
+    check_pdf_rotation(pdf)
+    check_deskew_zoom(image)
+    check_text_rotation()
+    settings.clear()
     check_paste(image, png, pdf, wrong, bad)
     check_recent(folder, png, pdf)
     settings.setValue("workbench/hideSource", "yes")
@@ -256,6 +405,7 @@ def check(folder, mode):
         assert windows() == {dialog} and not dialog.pages and not controller._active
         dialog.resize(1120, 640)
         capture(dialog, "empty")
+        assert not dialog.space.image_tools.isEnabled()
         upload = dialog._upload
         check_upload_corners(upload)
         assert (upload.geometry().center() - upload.parentWidget().rect().center()).manhattanLength() <= 2
