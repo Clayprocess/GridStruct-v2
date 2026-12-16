@@ -7,7 +7,15 @@ from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QSpacerItem, QStyle, QTextEdit
 
 from styles import tokens as T
-from ui import StreamCellDelegate, TranslationPreview, TranslationTask, subscribe_theme, translation_installed
+from ui import AppButton, StreamCellDelegate, TranslationPreview, TranslationTask, subscribe_theme, translation_installed
+from .document import escape_text
+
+
+def markdown_button(slot):
+    button = AppButton("复制 Markdown")
+    button.setToolTip("复制当前页 Markdown，复杂表格需要接收端支持 HTML")
+    button.clicked.connect(slot)
+    return button
 
 
 def _chunks(line):
@@ -54,6 +62,17 @@ class _ParagraphClient:
 class WorkbenchReference(TranslationPreview):
     progressChanged = Signal()
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.cells:
+            self.markdown = markdown_button(self._copy_markdown)
+            self._actions.insertWidget(self._actions.indexOf(self.copy), self.markdown)
+            self.changed.connect(self._sync_markdown)
+            self._sync_markdown()
+
+    def _sync_markdown(self):
+        self.markdown.setVisible(self.task is None and self.copy.isEnabled() and self.retry.isHidden())
+
     def _state(self, message, error=False):
         super()._state(message, error)
         self.progressChanged.emit()
@@ -95,6 +114,9 @@ class TextReference(WorkbenchReference):
         self.lines = re.split("[\u2028\u2029\n]", raw)
         self.source_ranges = list(_ranges(self.lines))
         super().__init__(pane, text="\n".join(self.lines))
+
+    def _copy_markdown(self):
+        QApplication.clipboard().setText(escape_text(self.output.toPlainText()).replace("\n", "  \n"))
 
     def _start(self):
         self.appending = False

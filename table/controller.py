@@ -68,6 +68,8 @@ class _Service(QObject):
         self._worker.finished.connect(self._finished)
         self._thread.finished.connect(self._worker.deleteLater)
         app.aboutToQuit.connect(self.shutdown)
+        # 离屏复核只驱动 processEvents，不进 exec 也就没有 aboutToQuit。
+        app.destroyed.connect(self.shutdown)
         self._thread.start()
 
     @Slot(object, str)
@@ -170,7 +172,7 @@ def _open(pages, *, text_document=None):
 
 
 def open_text_workbench(document, pixmap=None, parent=None):
-    """复用已有文字文档构造共享窗口；由调用方显示，首次切表格才开始结构分析。"""
+    """复用已有文字文档构造共享窗口；由调用方显示，首次显示后才分析结构。"""
     image = document.image if pixmap is None else pixmap.toImage()
     pages = [] if image.isNull() else [ImagePage(image.copy(), document.raw_results)]
     dialog = TableDialog(pages, parent, text_document=document)

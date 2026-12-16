@@ -1,6 +1,6 @@
 """按页冻结文档树。所有块坐标都是渲染后物理像素的半开区间。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .model import Rect, SourceSpan, TableDocument
 from .review import partition_sources
@@ -12,6 +12,15 @@ class TextBlock:
     rect: Rect
     lines: tuple[tuple[SourceSpan, ...], ...]
     text: str
+    original: str | None = None
+
+    @property
+    def edited(self):
+        return self.original is not None
+
+    def with_text(self, text):
+        original = self.original if self.edited else self.text
+        return replace(self, text=text, original=None if text == original else original)
 
     @property
     def sources(self):
@@ -66,12 +75,12 @@ class PageLayout:
                 yield block
 
 
-def _tables(reviews, known):
+def _tables(reviews, known, included):
     tables, pending, used = [], [], set()
     # 不修改纯表格入口的独立校对结果。交叠的次选表留待核对，未占用部分仍作原文。
     for review in sorted(reviews, key=lambda r: r.document.source != "manual"):
         doc = review.document
-        if doc.source == "fallback":
+        if doc.source == "fallback" and review.region_id != included:
             if review.can_undo:
                 pending.append(review.region_id)
             continue
@@ -91,7 +100,7 @@ def _tables(reviews, known):
     return tables, tuple(pending), used
 
 
-def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None):
+def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None, included=None):
     """调用方传本页分析得到的 tokens 和当前校对对象，不重新识别或填表。"""
     from .reading import arrange
 
@@ -103,7 +112,7 @@ def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None):
         r.item_id: SourceSpan(r.item_id, 0, len(r.text)) for r in page.results if r.text.strip()
     }:
         raise ValueError("文字证据不属于当前页")
-    tables, pending, used = _tables(reviews, known)
+    tables, pending, used = _tables(reviews, known, included)
     outside, shared = partition_sources(tokens, used)
     if shared:
         raise ValueError("表格证据重复")
