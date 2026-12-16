@@ -38,6 +38,7 @@ class ScreenshotFlow(QObject):
         self._win: ScreenShotWindow | None = None
         self._ann: AnnotationWindow | None = None
         self._shot = None
+        self._last_region = None
         self._panel = None
         self._longshot = None
         self._hotkeys = hotkeys
@@ -68,7 +69,7 @@ class ScreenshotFlow(QObject):
             logging.exception("截图失败")
             show_message(None, "无法截图", "无法读取屏幕，请检查显示设置后重试。" if isinstance(exc, OSError) else str(exc))
             return
-        self._win = ScreenShotWindow(self._shot, keep_open=True)
+        self._win = ScreenShotWindow(self._shot, keep_open=True, last_region=self._last_region)
         self._win.regionSelected.connect(self._on_region)
         self._win.selectionChanged.connect(self._on_selection)
         self._win.actionRequested.connect(self._trigger_action)
@@ -94,6 +95,7 @@ class ScreenshotFlow(QObject):
         if rect.width() < 4 or rect.height() < 4 or self._win.dragging():
             self._panel.hide()
             return
+        self._panel.set_undo_enabled(self._win.can_undo_trim())
         # 标注窗口在选区外还有一像素描边，交接前后用同一个外框锚定主条。
         self._panel.set_position_near(rect.adjusted(-1, -1, 1, 1))
         self._panel.show()
@@ -103,6 +105,9 @@ class ScreenshotFlow(QObject):
             self._ann.select_tool(tool)
 
     def _trigger_action(self, action):
+        if action == "undo":
+            self._win.undo_trim()
+            return
         if action == "escape":
             if self._ann is not None:
                 self._ann.trigger_action(action)
@@ -223,6 +228,8 @@ class ScreenshotFlow(QObject):
             self._settle_longshot()
             return
         cropped = capture.crop(rect, pixels)
+        # 只记本次运行确认的截图坐标，取消框选、录屏和长截图不替换它。
+        self._last_region = QRect(rect), pixels
         crosses_screens = sum(frame.geometry.intersects(rect) for frame in capture.frames) > 1
 
         panel, self._panel = self._panel, None
