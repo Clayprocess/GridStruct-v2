@@ -5,7 +5,7 @@ import pytest
 from PySide6.QtGui import QImage, QPixmap
 
 from capture.longshot import ImageStitcher, LongShotFlow
-from capture.longshot_matching import find_context_shift, find_overlap
+from capture.longshot_matching import context_matches, find_context_shift, find_overlap
 
 
 def pixmap(array):
@@ -42,6 +42,12 @@ def test_repeated_rows_need_unique_position(qapp):
     assert find_context_shift(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 0
     page[:216] = texture(216)
     page[432:] = texture(len(page) - 432)
+    # 同一随机种子让两侧额外复制了 16 行，仍有跨框竞争位置。
+    a, b = pixmap(page[:648]), pixmap(page[200:848])
+    assert {m.delta for m in context_matches(a, b, 216, 216)} == {200, 632}
+    assert find_context_shift(a, b, 216, 216) == 0
+    # 只打破框外复制，框内的重复行仍需靠上下文定位。
+    page[432:] = np.roll(page[432:], 1, axis=1)
     assert find_context_shift(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 200
 
 

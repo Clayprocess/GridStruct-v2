@@ -136,8 +136,8 @@ def test_corrupt_bindings_fall_back(saved, custom):
     assert migrate(saved) == dict(HOTKEY_DEFAULTS, document=custom)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="损坏的已存键回退时未给自定义键让位")
 @pytest.mark.parametrize("name", ["pin", "screenshot", "selection"])
 def test_corrupt_binding_yields_to_custom_key(name):
     actual = migrate({"document": HOTKEY_DEFAULTS[name], name: "?"})
     assert actual[name] == ""
+    assert actual["document"] == HOTKEY_DEFAULTS[name]

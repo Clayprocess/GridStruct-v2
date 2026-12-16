@@ -223,8 +223,6 @@ def test_competing_edge_copy(qapp, overlap):
     assert find_context_shift(a, b, 1, 98) in (0, None)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="短于 24 行且位移超出选区的竞争边缘被 find_context_shift 过滤")
 def test_short_edge_also_vetoes_shift_nomination(qapp):
     # 蓝图要求两帧提名也拒绝歧义。实际交付还会经由 context_matches 复核。
     page = texture(110)
@@ -287,12 +285,11 @@ def test_three_observations_cannot_authorize_a_gap(qapp, apparent, horizontal, j
     assert states[3:] == [(y, y + 216, False) for y in small_steps]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="312 行可见区以 162 行为周期时，0→6→324 错误接受视口 162")
-def test_whole_visible_band_copy_cannot_bridge_a_gap(qapp):
-    page = texture(972)
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_whole_visible_band_copy_cannot_bridge_a_gap(qapp, horizontal):
+    page = texture(1100)
     page[492:804] = np.tile(page[330:492], (2, 1))[:312]
-    states = replay(qapp, page, False, [6, 324])
-    if states[0] != (6, 222, False) or states[1] not in ((162, 378, False), (6, 222, True)):
-        pytest.fail(f"出现另一种定位结果 {states}")
-    assert states[1] == (6, 222, True)
+    small_steps = range(80, 401, 80)
+    states = replay(qapp, page, horizontal, [6, 324, 405, *small_steps])
+    assert states[:3] == [(6, 222, False), (6, 222, True), (6, 222, True)]
+    assert states[3:] == [(y, y + 216, False) for y in small_steps]

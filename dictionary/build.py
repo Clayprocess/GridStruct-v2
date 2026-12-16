@@ -76,7 +76,7 @@ def _senses(text):
 
 
 def _entries(source):
-    entries, aliases = {}, {}
+    entries, aliases, displayed = {}, {}, {}
     for row in csv.DictReader(source):
         word = row["word"].lower()
         if not _WORD.fullmatch(word):
@@ -101,7 +101,7 @@ def _entries(source):
             if not _WORD.fullmatch(form) or (form == word and kind not in ("p", "d")):
                 continue
             if form != word:
-                aliases.setdefault(form, word)
+                displayed.setdefault(form, word)
             # 同形的过去式和分词只展示一次，复数与三单相同时优先显示复数。
             if kind == "3" and form in forms:
                 continue
@@ -116,6 +116,10 @@ def _entries(source):
     for word in ("am", "are", "traveling"):
         entries.pop(word, None)
     print(f"{len(entries)} 个词头")
+    # 原始反查可能指向未收录的词头（如 factored → factore），只补缺失项。
+    for form, word in displayed.items():
+        if aliases.get(form) not in entries:
+            aliases[form] = word
     entries.update({word: base for word, base in aliases.items()
                     if word not in entries and base in entries})
     return entries

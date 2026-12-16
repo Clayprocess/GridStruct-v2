@@ -58,14 +58,16 @@ def test_all_results_are_readable(corpus):
             assert result and result == result.rstrip(), word
 
 
-# 只隔离已核实的资产；词库一旦重新构建，所有展示词形必须完整通过。
-@pytest.mark.xfail(
-    hashlib.sha256(dictionary._PATH.read_bytes()).hexdigest()
-    == "34c469cec9fa493862f02c627d41b3762021beca48259fa20a2fd7bfc1796aa9",
-    strict=True,
-    raises=AssertionError,
-    reason="现有词库有 259 条展示词形缺少反查入口",
-)
+def test_displayed_form_survives_missing_source_lemma():
+    source = [
+        "word,exchange,bnc,frq,collins,tag,translation,phonetic",
+        "factor,p:factored,1,0,,,n. 因素,",
+        "factored,0:factore,0,0,,,,",
+    ]
+    assert build._entries(source)["factored"] == "factor"
+    assert lookup("factored")["headword"] == "factor"
+
+
 def test_all_displayed_forms_resolve(corpus):
     entries, _ = corpus
     missing = [

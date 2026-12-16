@@ -851,6 +851,13 @@ class LongShotFlow(QObject):
             return None
         if m.delta == 0 and not self._recovering:
             return None
+        if m.delta > 0 and witness and witness.position is not None:
+            # 较早样本的交叠在新帧首尾完整重复时，还可能跳过了一整个周期。
+            # 若跳远后的视口已与上一帧无交集，上一帧无法排除这个位置。
+            period = start + m.delta - witness.position
+            if period >= m.overlap and any(edge.delta == period and self._agrees(self._candidate, period, edge)
+                                           for edge in links):
+                return None
         return (start + m.delta, m.header, m.footer), m
 
     def _enter_recovery(self):
