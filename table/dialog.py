@@ -1572,7 +1572,8 @@ class TableDialog(BaseDialog):
         filters = EXPORT_FILTERS if len(sheets) == 1 else MULTI_EXPORT_FILTERS
         # 选保存位置时后台可能又分析完几页；提示必须和上面定下的导出内容同一时刻算。
         note = self._pending_note(sheets)
-        snapshots = [(table, table.review.document) for state in self._states for table in state.tables if _ready(table)]
+        tables = (self._states[page].tables[index] for _, _, members in sheets for page, index in members)
+        snapshots = [(table, table.review.document) for table in tables]
         path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
         if not path:
             return
