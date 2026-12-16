@@ -24,7 +24,9 @@ def _read(stream, word):
 
 
 def lookup(text):
-    word = text.strip()
+    word = text.strip().strip(""".,;:!?"'()[]{}“”‘’（）【】，。；：！？《》""")
+    if word.endswith(("'s", "’s", "'S", "’S")):
+        word = word[:-2]
     if not _WORD.fullmatch(word):
         return None
     key = word.lower()

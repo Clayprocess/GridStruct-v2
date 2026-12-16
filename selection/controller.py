@@ -51,6 +51,7 @@ class SelectionController(QObject):
         self.copy_timer.timeout.connect(self._check_copy)
         self.card = None
         self.worker = None
+        self.waiting_ready = False
         self.timer = QTimer(self, interval=10)
         self.timer.timeout.connect(self._poll)
         self.reaper = QTimer(self, interval=10)
@@ -90,7 +91,7 @@ class SelectionController(QObject):
         if self.badge and self.badge.selection:
             self.badge.dismiss()
         if self.points and self.timer.isActive():
-            self._retire()
+            self._cancel_request()
         if self.copy_job:
             if not self.copy_input.is_set() or click_time is None:
                 self._click_time = click_time
@@ -115,6 +116,7 @@ class SelectionController(QObject):
         self.worker = context.Process(target=uia.serve, args=(child,), daemon=True)
         try:
             self.worker.start()
+            self.waiting_ready = True
         except OSError:
             self.pipe.close()
             self.worker = None
@@ -129,62 +131,79 @@ class SelectionController(QObject):
             return
         if not points:
             self.dismiss()
-        self.prepare()
-        if not self.worker:
-            return
         self.hwnd = uia.foreground()
         self.points = points
-        self.hotkey = hotkey and points is None
-        self.allow_copy = self.hotkey and self.clipboard
+        self.manual = hotkey and points is None
+        self.allow_copy = (self.manual or points is not None) and self.clipboard
+        self.prepare()
+        if not self.worker:
+            self._hint("取词服务未能启动，请稍后重试。")
+            return
+        self.timer.start()
+        if self.waiting_ready:
+            self.deadline = monotonic() + 2.5
+        else:
+            self._request()
+
+    def _request(self):
         # 跨段可能逐个读取多个 UIA 范围，快捷键和普通双击保持原有响应时限。
-        timeout = .28 if not points else .90 if spans_lines(points) else .48
+        timeout = .28 if not self.points else .90 if spans_lines(self.points) else .48
         self.deadline = monotonic() + timeout
         try:
             self.pipe.send((self.hwnd, self.deadline, dict(
-                points=points, clipboard=self.allow_copy, app_pid=os.getpid())))
+                points=self.points, clipboard=self.allow_copy, app_pid=os.getpid())))
         except OSError:
-            self._retire()
-            return
-        self.timer.start()
+            self._reader_failed()
+
+    def _reader_failed(self):
+        self._retire()
+        self._hint("取词服务暂未响应，请稍后重试。")
 
     def _poll(self):
         if not self.timer.isActive():
             return
         if self.hwnd != uia.foreground():
-            self._retire()
+            self._cancel_request()
             return
         try:
             expired = monotonic() >= self.deadline
             if not self.pipe.poll():
                 if expired:
-                    self._retire()
+                    self._reader_failed()
                 return
             result = self.pipe.recv()
         except (OSError, EOFError):
-            self._retire()
+            self._reader_failed()
+            return
+        if result == "ready":
+            self.waiting_ready = False
+            self._request()
             return
         self.timer.stop()
         if isinstance(result, uia.CopyTarget):
-            if not expired and self.allow_copy and self.clipboard and self.available() and result.hwnd == self.hwnd:
-                self.copy_input.clear()
-                self._pending_ack = None
-                if not self.monitor:
-                    guard = _SelectionMonitor(self)
-                    if not guard.start():
-                        guard.deleteLater()
-                        self._present(None)
-                        return
-                    self.copy_guard = guard
-                if not self.copy_window:
-                    self.copy_window = QWidget()
-                self.cancel_copy = Event()
-                self.parent().installEventFilter(self)
-                self.copy_job = self.executor.submit(clipboard.copy_selection, result,
-                                                     int(self.copy_window.winId()), self.cancel_copy.is_set,
-                                                     self._recheck, self._input_pending)
-                self.copy_timer.start()
-        else:
-            self._present(result)
+            if expired or not self.allow_copy or not self.clipboard or result.hwnd != self.hwnd:
+                self._present(None)
+                return
+        self._present(result)
+
+    def _copy(self, result):
+        self.copy_input.clear()
+        self._pending_ack = None
+        if not self.monitor:
+            guard = _SelectionMonitor(self)
+            if not guard.start():
+                guard.deleteLater()
+                self._present(None)
+                return
+            self.copy_guard = guard
+        if not self.copy_window:
+            self.copy_window = QWidget()
+        self.cancel_copy = Event()
+        self.parent().installEventFilter(self)
+        self.copy_job = self.executor.submit(clipboard.copy_selection, result,
+                                             int(self.copy_window.winId()), self.cancel_copy.is_set,
+                                             self._recheck, self._input_pending)
+        self.copy_timer.start()
 
     def eventFilter(self, obj, event):
         # 退出前让 GUI 继续消费输入和处理备份。aboutToQuit 已无法再交互。
@@ -225,11 +244,11 @@ class SelectionController(QObject):
 
     def _recheck(self, target):
         # 复制期间只有后台线程使用此管道。超时后整条管道作废，迟到结果不能串到下次取词。
-        deadline = monotonic() + .25
+        deadline = monotonic() + .8
         try:
             self.pipe.send((target.hwnd, deadline, dict(
                 points=None, clipboard=True, app_pid=os.getpid())))
-            if not self.pipe.poll(.25):
+            if not self.pipe.poll(.8):
                 raise clipboard.RecheckFailed
             return self.pipe.recv() == target and monotonic() < deadline
         except (EOFError, OSError) as exc:
@@ -249,7 +268,7 @@ class SelectionController(QObject):
                 elif not self.cancel_copy.is_set():
                     self._present(result)
             except clipboard.RecheckFailed:
-                self._retire()
+                self._reader_failed()
             finally:
                 self.parent().removeEventFilter(self)
                 if self._quit_after_copy:
@@ -278,17 +297,27 @@ class SelectionController(QObject):
             recovery.release()
             self._recovering = False
 
+    def _hint(self, message):
+        if (self.manual and self.available() and self.hwnd == uia.foreground()
+                and monotonic() >= self._hint_until):
+            self._hint_until = monotonic() + T.TOAST_MS / 1000
+            show_toast(message)
+
     def _present(self, result):
         if not self.available() or self.hwnd != uia.foreground():
             return
+        if result is clipboard.UNSAFE_SNAPSHOT:
+            self._hint("剪贴板内容无法安全备份，为防覆盖已跳过兼容取词。")
+            return
         if not result:
-            if self.hotkey and monotonic() >= self._hint_until:
-                self._hint_until = monotonic() + T.TOAST_MS / 1000
-                show_toast("未读到选中文字，请重新选择后再试。" if self.clipboard else
-                           "未读到选中文字，可在设置中开启「兼容更多应用的取词模式」。")
+            self._hint("未读到选中文字，请重新选择后再试。" if self.clipboard else
+                       "未读到选中文字，可在设置中开启「兼容更多应用的取词模式」。")
             return
         if not self.points:
-            self._show(result)
+            if isinstance(result, uia.CopyTarget):
+                self._copy(result)
+            else:
+                self._show(result)
         elif self.monitor:
             if not self.badge:
                 self.badge = SelectionBadge(self._translate)
@@ -299,7 +328,17 @@ class SelectionController(QObject):
         result = self.badge.selection
         self.badge.dismiss(immediate=True)
         if result and self.available() and self.hwnd == uia.foreground():
-            self._show(result)
+            # 自动探测只保留目标，用户点击不抢焦点的圆标后才复查并发送复制。
+            self.points = None
+            self.manual = True
+            self._present(result)
+
+    def _cancel_request(self):
+        # 握手前尚未发出查询，取消时可复用正在启动的进程。
+        if self.waiting_ready:
+            self.timer.stop()
+        else:
+            self._retire()
 
     def _retire(self):
         self.timer.stop()
@@ -331,7 +370,7 @@ class SelectionController(QObject):
         if self.copy_job:
             self.cancel_copy.set()
         if self.timer.isActive():
-            self._retire()
+            self._cancel_request()
         visible = self.badge and self.badge.isVisible()
         if visible:
             self.badge.dismiss(immediate=True)

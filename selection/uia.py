@@ -287,27 +287,43 @@ def _selected(stack, element, stopped, fallback=None, points=None):
 
 
 def _allowed(pid, *, copying=False):
+    return bool(_allowed_image(pid, copying=copying))
+
+
+def _allowed_image(pid, *, copying):
     # 即使托盘自身以管理员身份运行，也不读取提升权限的目标。
     process = c_void_p(_kernel.OpenProcess(0x1000, False, pid))  # PROCESS_QUERY_LIMITED_INFORMATION
     if not process.value:
-        return False
+        return None
     with ExitStack() as stack:
         stack.callback(_kernel.CloseHandle, process)
         image = C.create_unicode_buffer(32768)
         size = W.DWORD(len(image))
         if not _kernel.QueryFullProcessImageNameW(process, 0, image, byref(size)):
-            return False
-        if PureWindowsPath(image.value).stem.casefold().startswith("gridstruct"):
-            return False
+            return None
+        name = PureWindowsPath(image.value).stem.casefold()
+        if name.startswith("gridstruct"):
+            return None
         if copying and not copy_allowed(image.value):
-            return False
+            return None
         token = c_void_p()
         if not _security.OpenProcessToken(process, 8, byref(token)):  # TOKEN_QUERY
-            return False
+            return None
         stack.callback(_kernel.CloseHandle, token)
         elevated, size = c_int(), W.DWORD()
-        return bool(_security.GetTokenInformation(token, 20, byref(elevated), C.sizeof(elevated),
-                                                 byref(size))) and not elevated.value
+        if (_security.GetTokenInformation(token, 20, byref(elevated), C.sizeof(elevated),
+                                         byref(size)) and not elevated.value):
+            return name
+
+
+def renderer_pid(target, owner):
+    # 不能只看序号变化，否则后台程序同步的剪贴板内容可能被当成选区并覆盖。
+    host = _allowed_image(window_pid(target.hwnd), copying=True)
+    pid = window_pid(owner)
+    writer = _allowed_image(pid, copying=True)
+    if (host in ("teams", "ms-teams") and writer in ("teams", "ms-teams", "msedgewebview2")
+            or host == "zoom" and writer in ("zoom", "zcefagent", "msedgewebview2")):
+        return pid
 
 
 def foreground():
@@ -458,11 +474,13 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
 
             def fallback():
                 target = _copy_target(hwnd, pid, owner, app_pid, _runtime_id(stack, element))
-                if target and target.focus == focus and not stopped() and same_focus():
+                if target and (points or target.focus == focus) and not stopped() and same_focus():
                     return target
 
-            result = _selected(stack, element, stopped, fallback if focus else None, points)
-            if points and result and (not _near_selection(result.rect, points) or not same_focus()):
+            can_copy = clipboard and (points or focus)
+            result = _selected(stack, element, stopped, fallback if can_copy else None, points)
+            if (points and isinstance(result, Selection)
+                    and (not _near_selection(result.rect, points) or not same_focus())):
                 return None
             # 松手容差从 UIA 原始边界计算，复核通过后才转换成 Qt 的整数锚点。
             if isinstance(result, Selection) and result.rect:
@@ -477,6 +495,7 @@ def serve(pipe):
     def run():
         try:
             with pipe:
+                pipe.send("ready")
                 while True:
                     hwnd, deadline, options = pipe.recv()
                     result = read(hwnd, lambda: monotonic() >= deadline or pipe.poll(), **options)

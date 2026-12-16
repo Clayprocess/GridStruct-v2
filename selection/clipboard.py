@@ -8,6 +8,8 @@ from time import monotonic, sleep
 
 from . import uia
 
+UNSAFE_SNAPSHOT = object()
+
 
 class _Keyboard(C.Structure):
     _fields_ = [("key", W.WORD), ("scan", W.WORD), ("flags", W.DWORD),
@@ -146,10 +148,13 @@ class Recovery:
         self.window = window
         self.saved = saved
         self.owner = None
+        self.renderer = None
         self.emptied = False
         self.changed = False
 
     def owns_copy(self, owner):
+        if self.renderer:
+            return uia.window_pid(owner) == self.renderer
         if not owner or uia.window_pid(owner) not in self.target.pids:
             return False
         if owner in (self.target.hwnd, self.target.focus):
@@ -218,6 +223,8 @@ def _collect(recovery, before, cancelled, interrupted, input_pending):
                 recovery.sequence = _user.GetClipboardSequenceNumber()
                 if recovery.sequence == before:
                     return None
+                if recovery.owner and not recovery.owns_copy(recovery.owner):
+                    recovery.renderer = uia.renderer_pid(recovery.target, recovery.owner)
                 if not recovery.matches():
                     recovery.uncertain = True
                     return None if recovery.changed else recovery
@@ -239,17 +246,23 @@ def _collect(recovery, before, cancelled, interrupted, input_pending):
                 recovery.uncertain = True
                 return recovery
             result = None
-            if not cancelled() and monotonic() - start < .4:
+            if not cancelled() and monotonic() - start < .85:
+                if recovery.renderer and uia.foreground() != recovery.target.hwnd:
+                    recovery.uncertain = True
+                    return recovery
                 try:
                     result = _read_text()
                 except OSError:
                     result = None
                 # 持锁读取可触发 OLE 窗口延迟渲染。只认同一隐藏所有者，绝不跨开锁更新序号。
-                if recovery.owner not in (recovery.target.hwnd, recovery.target.focus):
+                if not recovery.renderer and recovery.owner not in (recovery.target.hwnd, recovery.target.focus):
                     recovery.sequence = _user.GetClipboardSequenceNumber()
                 if not cancelled() and interrupted():
                     recovery.uncertain = True
                     return recovery
+            if recovery.renderer and not result:
+                recovery.uncertain = True
+                return recovery
             if recovery.restore():
                 return None if cancelled() else result
         finally:
@@ -284,23 +297,26 @@ def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda locked_at
     pending = None
     recovery = None
     try:
-        deadline = monotonic() + .3
+        deadline = monotonic() + .6
         # 快捷键触发时先等用户松开修饰键，不主动抬起用户按住的键。
         while _keys_held():
             if cancelled() or monotonic() >= deadline or uia.foreground() != target.hwnd:
                 return None
             sleep(.01)
+        deadline = monotonic() + .8
         if os.getpid() in target.pids or not all(uia._allowed(p, copying=True) for p in target.pids):
             return None
         if cancelled() or not _user.OpenClipboard(window):
             return None
         try:
             before = _user.GetClipboardSequenceNumber()
-            if not before or not _snapshot(saved):
+            if not before:
                 return None
+            if not _snapshot(saved):
+                return UNSAFE_SNAPSHOT
         finally:
             _user.CloseClipboard()
-        if (cancelled() or monotonic() >= deadline or not recheck(target)
+        if (cancelled() or monotonic() >= deadline or not recheck(target) or monotonic() >= deadline
                 or uia.window_pid(target.hwnd) not in target.pids
                 or uia.window_pid(target.focus) not in target.pids
                 or uia.focused_window(target.hwnd) != target.focus

@@ -89,6 +89,16 @@ def test_non_words_do_not_open_dictionary(stem, separator):
             assert lookup(word) is None
 
 
+@pytest.mark.parametrize("selected, word", [
+    ("news,", "news"), ('"location".', "location"), ("(role)", "role"),
+    ("company's", "company"), (" 【“Company’S”】。 ", "Company"),
+    ("（year-on-year）", "year-on-year"),
+])
+def test_word_with_punctuation(selected, word):
+    expected = lookup(word)
+    assert expected and lookup(selected) == expected
+
+
 @given(st.data(), st.text(" \t\n\u3000", max_size=5))
 def test_lookup_normalization(corpus, data, pad):
     entries, words = corpus
