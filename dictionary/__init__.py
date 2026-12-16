@@ -26,11 +26,13 @@ def _read(stream, word):
 
 
 def lookup(text):
-    word = text.strip().strip(""".,;:!?"'()[]{}“”‘’（）【】，。；：！？《》""")
+    # 括号按外层标点处理。前导小数点属于数值，不能与句末标点一起剥掉。
+    punctuation = """ ;:!?"'()[]{}“”‘’（）【】，。；：！？《》"""
+    word = text.strip().lstrip(punctuation).rstrip(punctuation + ".,")
+    if not re.match(r"[.,]+[0-9]", word):
+        word = word.lstrip(".,")
     if word.endswith(("'s", "’s", "'S", "’S")):
         word = word[:-2]
-    if word and word[0].isdigit() and text.lstrip().startswith((".", ",")):
-        return None
     return finance_entry(word) or _lookup_core(word)
 
 

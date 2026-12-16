@@ -112,7 +112,8 @@ def test_lookup_normalization(corpus, data, pad):
     assert base["headword"] == head
     assert [base["phonetic"], base["senses"], base["forms"]] == entries[head]
     assert base["result"] and base["result"] == base["result"].rstrip()
-    assert lookup(pad + variant + pad) == dict(lookup(word), word=variant)
+    assert dictionary._lookup_core(variant) == dict(base, word=variant)
+    assert lookup(pad + variant + pad) == lookup(variant)
 
 
 @given(st.sampled_from(["cash-flow", "year-on-year", "email", "am", "are", "traveling"]))
