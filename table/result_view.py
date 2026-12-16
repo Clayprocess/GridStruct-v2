@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import subscribe_theme
 from . import export
+from .freeze import Divider, FrozenPanes
 from .model import CellMerge, GridSpec, TableCell, TableDocument
 
 
@@ -43,12 +44,17 @@ def _resize_sections(header, sizes):
 class ResultTable(QTableWidget):
     """原生单元格编辑，连续选区不逐格绘制焦点框。"""
 
+    headerMenu = Signal(object, QPoint)
+    freezeChanged = Signal(int, int)
     geometryChanged = Signal()
     reveal = Signal()
     batchEdit = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # freeze_counts 为当前网格中合法的边界，frozen 只取当前窗口放得下的部分。
+        self.freeze_counts = self.frozen = (0, 0)
+        self.panes = None
         self.setObjectName("ReviewTable")
         self.setFrameShape(QFrame.NoFrame)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -67,6 +73,7 @@ class ResultTable(QTableWidget):
         self._fit_key = None
         self._resizing = False
         for header in (self.horizontalHeader(), self.verticalHeader()):
+            self.connect_header_menu(header)
             header.setMinimumSectionSize(1)
             header.sectionResized.connect(self._section_changed)
         self._placeholder = QLabel(self)
@@ -76,12 +83,113 @@ class ResultTable(QTableWidget):
         self._placeholder.hide()
         self._merge_origins = {}
         self.selectionModel().selectionChanged.connect(self._discard_merge_remainders)
+        self.row_divider = Divider(self, True)
+        self.column_divider = Divider(self, False)
         subscribe_theme(self._refresh_cursors)
+
+    def set_frozen(self, rows, columns):
+        self.apply_freeze(self.grid, (rows, columns))
+        self.freezeChanged.emit(*self.freeze_counts)
+
+    def apply_freeze(self, grid, counts):
+        self.cancel_freeze()
+        self.grid = grid
+        self.freeze_counts = grid.freeze_panes(*counts) if grid else (0, 0)
+        if any(self.freeze_counts):
+            if not self.panes:
+                self.panes = FrozenPanes(self)
+            self.panes.sync(grid)
+        self.layout_panes()
+
+    def connect_header_menu(self, header):
+        header.setContextMenuPolicy(Qt.CustomContextMenu)
+        header.customContextMenuRequested.connect(lambda point: self.headerMenu.emit(header, point))
+
+    def layout_panes(self):
+        rows = self.row_divider.fit(self.freeze_counts[0])
+        columns = self.column_divider.fit(self.freeze_counts[1])
+        self.frozen = rows, columns
+        w = self.horizontalHeader().sectionPosition(columns) if columns else 0
+        h = self.verticalHeader().sectionPosition(rows) if rows else 0
+        if self.panes:
+            self.panes.layout(w, h)
+            if self.state() == self.State.EditingState:
+                self.updateEditorGeometries()
+        self.row_divider.place(h)
+        self.column_divider.place(w)
+
+    def cancel_freeze(self):
+        return self.row_divider.cancel() or self.column_divider.cancel()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        if self.panes and any(self.frozen):
+            self.panes.scrolled()
+            if self.state() == self.State.EditingState:
+                self.updateEditorGeometries()
+
+    def indexAt(self, point):
+        if any(self.frozen):
+            point = QPoint(point)
+            if 0 <= point.x() < self.horizontalHeader().sectionPosition(self.frozen[1]):
+                point.setX(point.x() - self.horizontalOffset())
+            if 0 <= point.y() < self.verticalHeader().sectionPosition(self.frozen[0]):
+                point.setY(point.y() - self.verticalOffset())
+        return super().indexAt(point)
+
+    def visualRect(self, index):
+        rect = super().visualRect(index)
+        if index.isValid():
+            if index.column() < self.frozen[1]:
+                rect.translate(self.horizontalOffset(), 0)
+            if index.row() < self.frozen[0]:
+                rect.translate(0, self.verticalOffset())
+        return rect
+
+    def reveal_covered(self, index):
+        # 冻结层与下方正文共用坐标，写入前先露出被它挡住的正文格。
+        if not any(self.frozen):
+            return False
+        rect = self.visualRect(index)
+        rows, columns = self.frozen
+        if ((index.row() >= rows and rect.y() < self.verticalHeader().sectionPosition(rows))
+                or (index.column() >= columns and rect.x() < self.horizontalHeader().sectionPosition(columns))):
+            self.scrollTo(index)
+            return True
+        return False
+
+    def scrollToItem(self, item, hint=QAbstractItemView.EnsureVisible):
+        # Qt 的 scrollToItem 直接调用基类实现，会把冻结方向拉回原点。
+        self.scrollTo(self.indexFromItem(item), hint)
+
+    def scrollTo(self, index, hint=QAbstractItemView.EnsureVisible):
+        if not any(self.frozen) or not index.isValid():
+            return super().scrollTo(index, hint)
+        rect = self.visualRect(index)
+        for header, bar, item, count, start, size, extent in (
+            (self.verticalHeader(), self.verticalScrollBar(), index.row(), self.frozen[0],
+             rect.y(), rect.height(), self.viewport().height()),
+            (self.horizontalHeader(), self.horizontalScrollBar(), index.column(), self.frozen[1],
+             rect.x(), rect.width(), self.viewport().width()),
+        ):
+            if item < count:
+                continue
+            edge = header.sectionPosition(count)
+            if hint == QAbstractItemView.PositionAtCenter:
+                delta = start - edge - max(0, extent - edge - size) // 2
+            elif start < edge or size >= extent - edge:
+                delta = start - edge
+            else:
+                delta = max(0, start + size - extent)
+            bar.setValue(bar.value() + delta)
 
     @Slot(str)
     def _refresh_cursors(self, mode):
         self.horizontalHeader().setCursor(_header_cursor(True, mode))
         self.verticalHeader().setCursor(_header_cursor(False, mode))
+        if self.panes:
+            self.panes.row_header.setCursor(self.verticalHeader().cursor())
+            self.panes.column_header.setCursor(self.horizontalHeader().cursor())
 
     def clearSpans(self):
         self._merge_origins.clear()
@@ -125,7 +233,7 @@ class ResultTable(QTableWidget):
                     continue
                 # Qt 对合并区内任一点都返回左上角锚点。
                 point = QPoint(self.columnViewportPosition(column), self.rowViewportPosition(row))
-                anchor = self.indexAt(point)
+                anchor = super().indexAt(point)
                 top, left = anchor.row(), anchor.column()
                 merges.add(CellMerge(top, left, top + height, left + width))
         return merges
@@ -181,6 +289,7 @@ class ResultTable(QTableWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._placeholder.setGeometry(self.rect())
+        self.layout_panes()
         self.geometryChanged.emit()
 
     def focus_table(self):
@@ -199,6 +308,8 @@ class ResultTable(QTableWidget):
             event.accept()
             return
         if event.key() == Qt.Key_Escape:
+            if self.cancel_freeze():
+                return
             event.ignore()
             return
         super().keyPressEvent(event)
@@ -223,6 +334,10 @@ class ResultTable(QTableWidget):
             self.setRowHeight(row, max(32, self.rowHeight(row)))
 
     def _section_changed(self, section, old, size):
+        if self.panes and any(self.freeze_counts):
+            self.panes.resize_section(self.sender(), section, size)
+            if not self._resizing:
+                self.layout_panes()
         if self._resizing:
             return
         # 手动改行高或列宽后，下一次鼠标命中和滚动范围必须同步到编辑格。
@@ -264,6 +379,8 @@ class ResultTable(QTableWidget):
         self.setRowHeight(row, height)
         self._resizing = False
         output.setRowHeight(row, height)
+        if row < self.freeze_counts[0]:
+            self.layout_panes()
 
     def fit_columns(self, available, amounts, output):
         vertical, horizontal = self.verticalHeader(), self.horizontalHeader()
@@ -293,4 +410,5 @@ class ResultTable(QTableWidget):
             for row in range(self.rowCount()):
                 self.align_row(output, row)
         self.updateGeometries()
+        self.layout_panes()
         self.viewport().update()

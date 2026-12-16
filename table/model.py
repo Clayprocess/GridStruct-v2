@@ -115,6 +115,21 @@ class GridSpec:
     def column_count(self):
         return len(self.vertical_lines) - 1
 
+    def freeze_edges(self, rows):
+        # 合并区内部不能分窗，末行或末列须留给滚动区域。
+        blocked = set()
+        for merge in self.merges:
+            start, end = (merge.top, merge.bottom) if rows else (merge.left, merge.right)
+            blocked.update(range(start + 1, end))
+        return (i for i in range(self.row_count if rows else self.column_count) if i not in blocked)
+
+    def freeze_panes(self, rows, columns):
+        def snap(count, vertical):
+            if not count:
+                return 0
+            return min(self.freeze_edges(vertical), key=lambda i: (abs(i - count), -i))
+        return snap(rows, True), snap(columns, False)
+
     def merge_at(self, row, column):
         if not self.merges:
             return None

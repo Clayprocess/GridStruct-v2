@@ -488,6 +488,10 @@ class WorkbenchSplit(QWidget):
             return False
         viewport = view.viewport()
         if target is None:
+            if isinstance(view, (QTableWidget, QPlainTextEdit)):
+                table = self.host._table
+                if table.reveal_covered(table.currentIndex()):
+                    return False
             if isinstance(view, QTableWidget):
                 target = QRegion(view.visualItemRect(view.currentItem()))
             else:
@@ -496,6 +500,10 @@ class WorkbenchSplit(QWidget):
             return False
         area = target.boundingRect()
         visible = viewport.visibleRegion()
+        if isinstance(view, QTableWidget) and any(view.frozen):
+            # Qt 在不透明主题下从主视口扣除了子视图，三块冻结区仍是可见表格。
+            for pane in view.panes.views:
+                visible |= pane.viewport().visibleRegion()
         if isinstance(view, QPlainTextEdit):
             # 重排时编辑器与表格可能分步更新。只允许写入真实单元格与编辑器重合的可见部分。
             table = self.host._table

@@ -244,6 +244,8 @@ class AmountDelegate(MultilineDelegate):
         editor.document().setDefaultFont(font)
         # 编辑框跟随真实单元格一起滚出视口。多行草稿在格内滚动，不能覆盖相邻行的点击区。
         editor.setGeometry(option.rect)
+        if self.parent().panes:
+            self.parent().panes.clip_editor(editor, index)
 
     def createEditor(self, parent, option, index):
         self.editing.emit(True)
