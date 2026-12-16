@@ -3,13 +3,13 @@
 from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QRegularExpression, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from dictionary import lookup
+from dictionary import HOVER_PATTERN, lookup
 from styles import tokens as T
 from ui import AppButton
 from ui.motion import animation
 
 
-_WORD = QRegularExpression(r"[A-Za-z0-9_’'-]+")
+_WORD = QRegularExpression(HOVER_PATTERN)
 
 
 class WordPopup(QWidget):
@@ -52,6 +52,10 @@ class WordPopup(QWidget):
         layout.addLayout(header)
         self.meaning = QLabel()
         self.meaning.setObjectName("OCRMeaning")
+        self._copy_value = None
+        self.meaning.installEventFilter(self)
+        self._copied = QTimer(self, singleShot=True, interval=1100)
+        self._copied.timeout.connect(self.phonetic.clear)
         self.forms = QLabel()
         for label in (self.meaning, self.forms):
             label.setWordWrap(True)
@@ -89,6 +93,12 @@ class WordPopup(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
+        if obj is self.meaning:
+            if self._copy_value and kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                QApplication.clipboard().setText(self._copy_value)
+                self.phonetic.setText("已复制")
+                self._copied.start()
+            return False
         if kind == QEvent.InputMethod:
             self._composing = bool(event.preeditString())
         elif kind == QEvent.FocusOut:
@@ -139,6 +149,9 @@ class WordPopup(QWidget):
                 return
 
     def _present(self, entry):
+        self._copied.stop()
+        self._copy_value = entry.get("copyValue")
+        self.meaning.setCursor(Qt.PointingHandCursor if self._copy_value else Qt.ArrowCursor)
         self.word.setText(entry["word"])
         self.phonetic.setText(f"/{entry['phonetic']}/" if entry["phonetic"] else "")
         self.meaning.setText(entry["result"])

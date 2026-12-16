@@ -19,6 +19,7 @@ Rectangle {
     property bool sentenceMode
     readonly property bool defining: !!entry && !sentenceMode
     readonly property string result: defining ? entry.result : output.text
+    readonly property string copyValue: defining && entry.copyValue ? entry.copyValue : result
     readonly property string selected: output.selectedText
     signal changeDirection(int index)
     signal restoreDefinition()
@@ -290,6 +291,13 @@ Rectangle {
                         lineHeightMode: Text.FixedHeight
                         lineHeight: tag.height
                         text: sense.modelData[1]
+                        MouseArea {
+                            objectName: "conversion"
+                            anchors.fill: parent
+                            enabled: root.defining && !!root.entry.copyValue
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { root.copyRequested(); copied.restart() }
+                        }
                     }
                 }
             }
@@ -332,7 +340,7 @@ Rectangle {
             objectName: "copyDefinition"
             primary: true
             width: Math.max(implicitWidth, g.buttonMin + g.tiny)
-            text: copied.running ? "已复制" : "复制释义"
+            text: copied.running ? "已复制" : root.entry && root.entry.copyValue ? "复制数值" : "复制释义"
             onClicked: { root.copyRequested(); copied.restart() }
         }
     }
