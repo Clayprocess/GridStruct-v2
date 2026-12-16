@@ -1,14 +1,15 @@
 """离屏点击文档和译文卡，保存框与翻译模型均不离开测试环境。"""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtGui import QInputMethodEvent
+from PySide6.QtGui import QInputMethodEvent, QPainter
+from PySide6.QtWidgets import QTextEdit
 
-from table import TableDialog
+from table import TableDialog, TextBlock
 from table.analysis import analyze
 from tools.check_layout_workbench import sample
 from tools.check_recognition_workbench import flush, wait
@@ -21,8 +22,11 @@ def workbench(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr("table.analysis.SlanetPlus.suggest_grid", lambda self, pixels: None)
     monkeypatch.setattr("table.dialog.show_message", Mock())
     monkeypatch.setattr("table.dialog.show_toast", Mock())
-    first = sample()
-    dialog = TableDialog([first, sample()])
+    # 无字体的离屏 Qt 会把大标题画成连排方框，误检为第三张表。
+    # 样本已有完整 OCR 文字和坐标，图像只需绘制真实表线。
+    with patch.object(QPainter, "drawText"):
+        first, second = sample(), sample()
+    dialog = TableDialog([first, second])
     dialog._word_path = Mock(return_value=str(tmp_path / "result.docx"))
     # 覆盖三卡窄窗，同时避免离屏 Qt 自动调整窗口时接管共享的 QScreen。
     dialog.resize(1080, 780)
@@ -30,6 +34,7 @@ def workbench(qapp, tmp_path, monkeypatch):
     dialog.activateWindow()
     dialog.apply_analysis(*analyze(first.image, first.results))
     flush(qapp)
+    assert len(dialog._state.tables) == 2
     yield dialog
     dialog.close()
     flush(qapp)
@@ -41,17 +46,28 @@ def exported_text(tmp_path):
     return [t.text for t in root.findall(".//{*}t")]
 
 
+def title_editor(pane):
+    first = next(pane.layout_page.reading_order())
+    assert isinstance(first, TextBlock) and first.role == "heading" and first.text == "Field Notes"
+    editor = pane.body.views[0]
+    assert isinstance(editor, QTextEdit) and editor.toPlainText() == first.text
+    return editor
+
+
 def test_whole_document_waits_and_freezes_edits(workbench, qapp, tmp_path):
     from table.dialog import show_message, show_toast
 
     dialog = workbench
     table = dialog._table
     item = table.item(1, 1)
+    assert item is not None and item.text() == "0034"
     table.setCurrentItem(item)
     table.focus_table()
     table.editItem(item)
     flush(qapp)
-    table.focusWidget().setPlainText("000987")
+    cell = dialog.cell_editor()
+    assert cell is not None
+    cell.setPlainText("000987")
     dialog.set_mode("text")
     pane = dialog.text_pane
     pane.word.click()
@@ -59,7 +75,7 @@ def test_whole_document_waits_and_freezes_edits(workbench, qapp, tmp_path):
     dialog._word_path.assert_not_called()
     other = dialog.pages[1]
     dialog.apply_analysis(*analyze(other.image, other.results), page=1)
-    editor = pane.body.views[0]
+    editor = title_editor(pane)
     editor.setFocus()
     qapp.sendEvent(editor, QInputMethodEvent("draft", []))
     pane.word.click()
@@ -80,7 +96,7 @@ def test_interrupted_drag_before_exporting_another_page(workbench, tmp_path):
     other = dialog.pages[1]
     dialog.apply_analysis(*analyze(other.image, other.results), page=1)
     dialog.set_mode("text")
-    dialog.text_pane.body.views[0].setPlainText("Revised title")
+    title_editor(dialog.text_pane).setPlainText("Revised title")
     dialog.set_mode("table")
     review = dialog._review
     review.edit(1, 1, "000345")
@@ -127,5 +143,5 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
     panel.word.click()
     assert show_message.call_args.args[1] == "导出失败"
     show_toast.assert_not_called()
-    pane.body.views[0].setPlainText("Changed")
+    title_editor(pane).setPlainText("Changed")
     assert panel.word.isHidden()
