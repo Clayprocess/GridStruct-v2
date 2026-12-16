@@ -554,6 +554,9 @@ class TableDialog(BaseDialog):
             self._show_wait(STAGES["structure"])
             return
         layout, conflict = self._page_layout(page, pixmap, document, pane)
+        # 只更新仍对应本窗旧版式的共享草稿，不能覆盖其他窗口的全文修改。
+        refresh_draft = (document is self.entry_document and isinstance(pane, DocumentPane)
+                         and document.draft is not None and document.draft == page_text(pane.layout_page))
         if pane and (isinstance(pane, DocumentPane) != bool(layout)
                      or layout and not same_structure(pane.layout_page, layout)):
             self._remove_pane()
@@ -580,6 +583,9 @@ class TableDialog(BaseDialog):
             if layout:
                 pane.refresh(layout)
         if layout:
+            # set_draft 同步触发 _entry_changed，必须先让面板持有新树。
+            if refresh_draft:
+                document.set_draft(page_text(layout))
             pane.include.setVisible(any(t.review.document.source == "fallback"
                                         and t.review.region_id in layout.pending_regions for t in self._state.tables))
         else:

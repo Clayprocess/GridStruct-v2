@@ -7,7 +7,6 @@ from PySide6.QtCore import QTimer, Slot
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication
 
-from translation import detect_direction, skip_reason, TranslationError
 from ui import TranslationTask
 from .document import page_text, with_blocks
 from .document_view import BlockView
@@ -52,6 +51,8 @@ class DocumentReference(WorkbenchReference):
         super()._start()
 
     def _translate(self):
+        from translation import detect_direction, skip_reason, TranslationError
+
         self.results = {}
         queue = []
         self.warnings = 0

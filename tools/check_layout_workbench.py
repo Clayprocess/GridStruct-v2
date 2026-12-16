@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from ocr import OCRDocument, OCRResult
 from styles import apply_theme, tokens as T
-from table import ColumnGroup, TableBlock, TableDialog
+from table import ColumnGroup, TableBlock, TableDialog, open_text_workbench
 from table.analysis import analyze
 from table.pages import ImagePage
 from tools.check_recognition_workbench import flush, wait
@@ -181,6 +181,42 @@ def check_conflict(app):
     flush(app)
 
 
+def check_shared_projection(app):
+    page = sample()
+    shared = OCRDocument(page.results, page.image)
+    dialog = TableDialog([page], text_document=shared, initial_mode="table")
+    dialog.apply_analysis(*analyze(page.image, page.results))
+    dialog.show()
+    dialog.set_mode("text")
+    dialog.text_pane.body.views[0].setPlainText("New heading")
+    before = shared.draft
+    assert "New heading" in before and "Paper lanterns" in before
+    dialog.set_mode("table")
+    dialog._table.item(1, 0).setText("Revised")
+    dialog.set_mode("text")
+    dialog.text_pane._copy.click()
+    assert shared.draft == before.replace("Paper lanterns", "Revised")
+    assert "Revised" in app.clipboard().text()
+    reopened = open_text_workbench(shared)
+    assert "Revised" in reopened.text_pane._text.toPlainText()
+    dialog.set_mode("table")
+    dialog._undo()
+    dialog.set_mode("text")
+    assert shared.draft == before
+    assert "Paper lanterns" in reopened.text_pane._text.toPlainText()
+    reopened.close()
+    flush(app)
+    dialog.set_mode("table")
+    dialog._redo()
+    draft = shared.recognized_text().replace("Paper lanterns", "External change")
+    shared.set_draft(draft)
+    dialog.set_mode("text")
+    assert shared.draft == draft and dialog.text_pane.resolve.isVisible()
+    assert dialog.text_pane._text.toPlainText() == draft
+    dialog.close()
+    flush(app)
+
+
 def check_queue(app):
     page = sample()
     page.image.fill(QColor(T.PAPER_BACKGROUND))
@@ -230,6 +266,7 @@ if __name__ == "__main__":
     for mode in ("light", "dark"):
         check(app, folder, mode)
     check_conflict(app)
+    check_shared_projection(app)
     check_queue(app)
     app.aboutToQuit.emit()
     print("PASS 分栏双表、草稿冲突、翻页迟到、单栏增量重译、复制与表格回写", folder)
