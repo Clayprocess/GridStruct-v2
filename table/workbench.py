@@ -5,7 +5,7 @@ import re
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
+    QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
 
 from styles import tokens as T
@@ -17,31 +17,33 @@ PENDING_ROLE = Qt.UserRole + 18
 
 
 class _SelectionTotal(AppButton):
+    _padding = T.SPACE_1
+
     def _draw_label(self, painter, color):
         super()._draw_label(painter, self.palette().windowText().color())
 
 
 class SelectionSummary(QFrame):
-    """只在有汇总时占一行，长金额按可用宽度省略，复制始终取完整值。"""
+    """窄栏优先显示可点击的求和，完整汇总可悬停查看。"""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         self.count = QLabel()
         self.total = _SelectionTotal("")
         self.total.setObjectName("SelectionTotal")
         self.total.setFocusPolicy(Qt.TabFocus)
         self.total.clicked.connect(self._copy)
         self.average = QLabel()
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(T.SPACE_1)
-        grid.setVerticalSpacing(0)
-        grid.setColumnStretch(0, 1)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(T.SPACE_1)
         for label in (self.count, self.average):
             label.setProperty("class", "muted")
-        for column, widget in enumerate((self.count, self.total, self.average), 1):
-            grid.addWidget(widget, 0, column)
+        for widget in (self.count, self.total, self.average):
+            row.addWidget(widget)
+        row.addStretch()
         self.hide()
 
     def display(self, summary):
@@ -50,6 +52,7 @@ class SelectionSummary(QFrame):
             self.hide()
             return
         self.count.setText(f"计数 {summary.count}" + (" ·" if summary.total else ""))
+        self.count.show()
         self.total.setVisible(bool(summary.total))
         self.average.setVisible(bool(summary.total))
         self._fit()
@@ -63,26 +66,21 @@ class SelectionSummary(QFrame):
             return
         total = "求和 " + self._summary.total
         average = "· 均值 " + self._summary.average
-        grid = self.layout()
-        spacing = grid.horizontalSpacing()
-        padding = 2 * T.GEMINI_METRICS["buttonPadding"]
-        available = self.parentWidget().width()
-        width = available - self.count.sizeHint().width() - spacing - padding
-        # Windows 字体较宽时先让均值换行，避免普通金额被省略。
-        total_metrics = self.total.fontMetrics()
-        average_metrics = self.average.fontMetrics()
-        wrap = total_metrics.horizontalAdvance(total) + spacing + average_metrics.horizontalAdvance(average) > width
-        if grid.getItemPosition(grid.indexOf(self.average))[0] != int(wrap):
-            grid.removeWidget(self.average)
-            if wrap:
-                grid.addWidget(self.average, 1, 1, 1, 2, Qt.AlignRight)
-            else:
-                grid.addWidget(self.average, 0, 3)
-        self.total.setText(total_metrics.elidedText(total, Qt.ElideMiddle, width))
-        self.average.setText(average_metrics.elidedText(average, Qt.ElideMiddle, available))
-        tip = "点击复制求和结果"
-        self.total.setToolTip(tip if self.total.text() == total else f"{tip}（{total}）")
-        self.average.setToolTip(average if self.average.text() != average else "")
+        spacing = self.layout().spacing()
+        width = self.width() - 2 * self.total._padding
+        count_width = self.count.sizeHint().width() + spacing
+        metrics = self.total.fontMetrics()
+        total_width = metrics.horizontalAdvance(total)
+        show_count = count_width + total_width <= width
+        self.count.setVisible(show_count)
+        if show_count:
+            width -= count_width
+        self.total.setText(metrics.elidedText(total, Qt.ElideMiddle, width))
+        self.average.setText(average)
+        show_average = show_count and total_width + spacing + self.average.sizeHint().width() <= width
+        self.average.setVisible(show_average)
+        detail = f"{self.count.text()} {total} {average}"
+        self.total.setToolTip("点击复制求和结果" + ("" if show_average else f"（{detail}）"))
 
     def _copy(self):
         total = self._summary.total

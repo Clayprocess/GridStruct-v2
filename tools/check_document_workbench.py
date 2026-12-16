@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QTableWidgetSelectionRange, QToolButton
 from shiboken6 import isValid
 
 from ocr import OCRDocument
@@ -39,16 +39,50 @@ def button(dialog, name):
     return found
 
 
+def check_footers(dialog, image):
+    pixels = image.toImage()
+    scale = image.devicePixelRatio()
+    lines = set()
+    for key in dialog.space.cards:
+        card = dialog.space.panes[key]
+        bottom = card.height() - T.SPACE_3 - T.WORKBENCH_PILL_HEIGHT - T.SPACE_1
+        point = card.mapTo(dialog, QPoint(card.width() // 2, bottom)) * scale
+        lines.add(point.y())
+        assert pixels.pixelColor(point) == QColor(T.GEMINI[dialog._mode]["line"]), (key, point)
+        if key == "source":
+            bar = dialog.space.image_tools
+            if bar.isVisible():
+                assert bar.y() == bottom + T.SPACE_1 and bar.height() == T.WORKBENCH_PILL_HEIGHT
+                controls = [*bar.findChildren(AppButton), bar.level, bar.slider]
+                for i, control in enumerate(controls):
+                    assert bar.rect().contains(control.geometry())
+                    assert control.width() >= control.minimumWidth()
+                    assert all(not control.geometry().intersects(other.geometry()) for other in controls[:i])
+            continue
+        if key == "result":
+            row = dialog._stack.currentWidget().notice
+        else:
+            row = dialog.space.panel._actions
+        right = 0
+        for index in range(row.count()):
+            widget = row.itemAt(index).widget()
+            if widget and widget.isVisible():
+                pos = widget.mapTo(card, QPoint())
+                assert pos.y() == bottom + T.SPACE_1 and widget.height() == T.WORKBENCH_PILL_HEIGHT
+                assert right <= pos.x() and pos.x() + widget.width() <= card.width() - T.SPACE_3
+                right = pos.x() + widget.width()
+                if isinstance(widget, AppButton):
+                    assert widget.text() != "翻译" and widget.width() >= widget.sizeHint().width() - 2 * (
+                        T.WORKBENCH_PILL_PADDING - T.SPACE_1)
+    assert len(lines) == 1
+
+
 def capture(dialog, state):
     flush(app)
     bar = dialog.space.image_tools
     if bar.isVisible():
         card = dialog.space.panes["source"]
         assert card.rect().contains(bar.geometry()) and bar.y() > card.stack.geometry().bottom()
-        controls = [*bar.findChildren(AppButton), bar.level, bar.slider]
-        for i, control in enumerate(controls):
-            assert bar.rect().contains(control.geometry())
-            assert all(not control.geometry().intersects(other.geometry()) for other in controls[:i])
     switches = dialog.space.switches
     gear = button(dialog, "设置 · 右键置顶")
     title = dialog.findChild(QLabel, "WorkbenchTitle")
@@ -84,20 +118,15 @@ def capture(dialog, state):
     colors = T.GEMINI[dialog._mode]
     pixels = image.toImage()
     scale = image.devicePixelRatio()
-    lines = set()
+    check_footers(dialog, image)
     for key in dialog.space.cards:
         card = dialog.space.panes[key]
-        bottom = card.height() - T.SPACE_3 - card.footer_height - T.SPACE_1
-        point = card.mapTo(dialog, QPoint(card.width() // 2, bottom))
-        lines.add(point.y())
-        assert pixels.pixelColor(point * scale) == QColor(colors["line"]), (key, point)
         meter = card.progress
         if meter and meter.isVisible():
             assert meter.value() == 1
             for x, role in ((meter.width() // (2 * meter.maximum()), "accent"), (meter.width() - T.SPACE_2, "off")):
                 pos = meter.mapTo(dialog, QPoint(x, 1))
                 assert pixels.pixelColor(pos * scale) == QColor(colors[role]), (key, pos, role)
-    assert len(lines) == 1
     if state == "empty":
         point = QPoint(T.WORKBENCH_TRACK_INSET + 2, gear.height() // 2)
         assert gear.grab().toImage().pixelColor(point * gear.devicePixelRatioF()) == QColor(colors["segmentTrack"])
@@ -345,7 +374,7 @@ def check_pdf_progress(pdf, result):
     dialog.text_pane._text.setPlainText("Invoice number\n\nTotal amount\nPayment date")
     with (patch("translation.is_installed", return_value=True),
           patch("ui.translation_preview._Session.submit")):
-        dialog.text_pane._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = dialog.space.panel
         old = panel.task
         assert ocr.isVisible() and panel.status.text() == "翻译中 0/3 段"
@@ -366,9 +395,9 @@ def check_pdf_progress(pdf, result):
         assert panel.task is None and translation.isHidden() and ocr.value() == 1
         dialog.show_page(0)
         dialog.set_mode("table")
-        dialog._translate.click()
+        QTest.keyClick(dialog._table, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
         panel = dialog.space.panel
-        assert translation.isVisible() and panel.status.text().endswith(" 格")
+        assert panel.isVisible() and panel.task and translation.isVisible() and panel.status.text().endswith(" 格")
         panel.task.updated.emit(0, "商品名称", "已翻译", False)
         panel.task.finished.emit("已完成", True)
         flush(app)
@@ -383,7 +412,7 @@ def check_pdf_progress(pdf, result):
         assert translation.isHidden()
         controller._Service._finished(None, controller._active[dialog], None, "坏页")
         assert ocr.isHidden()
-        dialog.text_pane._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = dialog.space.panel
         with patch("translation.TranslationClient.translate", side_effect=["发票编号", "总金额", "付款日期"]) as model:
             counts = []
@@ -394,6 +423,24 @@ def check_pdf_progress(pdf, result):
         wait(app, lambda: panel.task is None, "译文未完成")
         assert translation.isHidden() and panel.copy.isEnabled()
         capture(dialog, "progress-done")
+        dialog.set_mode("table")
+        dialog.resize(1500, 760)
+        top_click(dialog.space.switches.button("reference"))
+        panel = dialog.space.panel
+        for text in ("品名", "单价", "行合计", "精装书", "复印纸", "文件夹", "邮袋", "签字笔", "记号笔", "标签卷", "总计"):
+            task = panel.task
+            task.updated.emit(0, text, "已翻译", False)
+            task.finished.emit("已完成", True)
+            wait(app, lambda: panel.task is not task, "译表未前进")
+        assert panel.task is None and translation.isHidden()
+        dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 3, 1), True)
+        assert dialog._summary.total.text() == "求和 96"
+        capture(dialog, "table-summary")
+        assert dialog._summary.average.isVisible()
+        dialog.resize(1080, 660)
+        capture(dialog, "table-narrow")
+        assert dialog._summary.total.isVisible()
+        assert dialog._summary.average.isVisible() or "均值 32" in dialog._summary.total.toolTip()
         dialog.show_page(1)
         dialog.transform_page(90)
         assert ocr.isVisible() and ocr.value() == 1
@@ -508,7 +555,7 @@ def check(folder, mode):
         dialog.apply_text_results(sample()[1], 0, image)
         dialog.set_mode("text")
         with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
-            dialog.text_pane._translate.click()
+            dialog.space.switches.button("reference").click()
             assert dialog.space.panel.task and dialog._translation_progress.isVisible()
         dialog.close()
         flush(app)

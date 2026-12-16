@@ -15,13 +15,13 @@ from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShort
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
-    QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSpacerItem, QStyledItemDelegate,
+    QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QSpacerItem, QStyledItemDelegate,
     QTableWidgetItem, QVBoxLayout, QWidget, QMenu,
 )
 
 from styles import tokens as T
 from ui import (
-    AppButton, AppDropdown, AppSegmented, BaseDialog, FramelessChrome, ask_confirmation, topmost_button,
+    AppButton, AppDropdown, AppSegmented, BaseDialog, StatusLabel, FramelessChrome, ask_confirmation, topmost_button,
     menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
 from . import docx_export, export
@@ -38,7 +38,7 @@ from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, SelectionSumma
 from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
-from .spatial import WorkbenchSplit, ToolRow, StatusLabel
+from .spatial import WorkbenchSplit, ToolRow
 from .panes import RecentFiles, TextPane, UploadFrame
 from .document import carry_edits, import_draft, page_text, same_structure
 from .document_reference import DocumentReference
@@ -177,6 +177,13 @@ class TableDialog(BaseDialog):
         result = self.space.panes["result"].header
         result.addWidget(self._mode_bar)
         result.addStretch()
+        # 冲突处理与纳入表格互斥，放在模式旁，给底栏留出识别进度和提示的位置。
+        self._resolve = AppButton("改用文档版式")
+        self._resolve.clicked.connect(self._resolve_draft)
+        self._include = AppButton("纳入校对表格")
+        self._include.clicked.connect(self._include_fallback)
+        result.addWidget(self._resolve)
+        result.addWidget(self._include)
         self._source_name = StatusLabel()
         self._source_name.setObjectName("SourceName")
         self._source_name.setTextFormat(Qt.PlainText)
@@ -184,7 +191,7 @@ class TableDialog(BaseDialog):
         source.addWidget(self._source_name, 1)
         for key in ("source", "result", "reference"):
             card = self.space.panes[key]
-            menu = self._tool_button("调整分栏顺序", "more")
+            menu = self._tool_button("更多" if key == "result" else "调整分栏顺序", "more")
             menu.clicked.connect(lambda checked=False, k=key, b=menu: self.space._menu(k, b.geometry().bottomLeft()))
             card.menu_button = menu
             card.header.addWidget(menu)
@@ -195,11 +202,11 @@ class TableDialog(BaseDialog):
         waiting = QVBoxLayout(self._waiting)
         waiting.setContentsMargins(0, 0, 0, 0)
         waiting.addWidget(self._wait_label, 1)
-        self._waiting.bottom = QVBoxLayout()
         self._waiting.notice = QHBoxLayout()
-        self._waiting.bottom.addLayout(self._waiting.notice)
-        waiting.addLayout(self._waiting.bottom)
+        self._waiting.notice.addStrut(T.WORKBENCH_PILL_HEIGHT)
+        waiting.addLayout(self._waiting.notice)
         self._stack.addWidget(self._waiting)
+        QShortcut("Ctrl+Shift+T", self, self.translate).setAutoRepeat(False)
         QShortcut(QKeySequence("Ctrl+0"), self, self.space.reset)
         if self.has_source:
             QShortcut("Ctrl+Tab", self, lambda: self._mode_bar.button(
@@ -214,10 +221,10 @@ class TableDialog(BaseDialog):
             QShortcut("Ctrl+O", self, self._choose_file).setAutoRepeat(False)
         self._progress = self.space.panes["result"].progress
         self._translation_progress = self.space.panes["reference"].progress
-        self._page_count = QLabel()
-        self._page_count.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
-        self._stack.currentChanged.connect(self._place_page_count)
-        self._place_page_count()
+        self._page_count = StatusLabel()
+        self._page_count.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._stack.currentChanged.connect(self._sync_result_actions)
+        self._sync_result_actions()
         self.finished.connect(self._progress.hide)
         self.finished.connect(self._page_count.hide)
         if self.pages:
@@ -249,7 +256,10 @@ class TableDialog(BaseDialog):
         # Chrome 覆盖在窗口上，主布局需要单独预留顶栏的最小宽度。
         layout.addItem(QSpacerItem(title.sizeHint().width(), 0))
 
-    def _place_page_count(self):
+    def _sync_result_actions(self):
+        self.sync_translation()
+        self._include.hide()
+        self._resolve.hide()
         self._stack.currentWidget().notice.insertWidget(0, self._page_count)
         self._page_count.setVisible(not self._progress.isHidden())
 
@@ -434,8 +444,6 @@ class TableDialog(BaseDialog):
         self._build_review_tools()
         self._table.itemSelectionChanged.connect(self._selection_changed)
 
-        self._footer = QWidget(self._table_pane)
-        self._footer.setLayout(self._build_footer())
         source = QVBoxLayout(self._source_pane)
         body = QVBoxLayout(self._table_pane)
         for layout in (source, body):
@@ -451,20 +459,14 @@ class TableDialog(BaseDialog):
         body.addWidget(self._review_tools, 0, Qt.AlignLeft)
         body.addWidget(self._table, 1)
         body.addWidget(self._table_picker, 0, Qt.AlignLeft)
-        self._summary = SelectionSummary(self._table_pane)
-        body.addWidget(self._summary)
-        self._table_pane.bottom = QVBoxLayout()
-        self._table_pane.bottom.addWidget(self._info)
-        self._table_pane.bottom.addWidget(self._footer)
-        body.addLayout(self._table_pane.bottom)
+        body.addLayout(self._build_footer())
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
                                ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm),
                                ("Ctrl+Enter", self._confirm)):
             shortcut = QShortcut(sequence, self._table_pane, lambda action=slot: self._review_command(action))
             shortcut.setAutoRepeat(False)
-        for sequence, button in (("Ctrl+S", self._export), ("Ctrl+Shift+C", self._copy_button),
-                                 ("Ctrl+Shift+T", self._translate)):
+        for sequence, button in (("Ctrl+S", self._export), ("Ctrl+Shift+C", self._copy_button)):
             QShortcut(sequence, self._table_pane, button.click).setAutoRepeat(False)
         self._cancel_amount_shortcut = QShortcut(QKeySequence("Escape"), self._table_pane, self._cancel_amounts)
         self._cancel_amount_shortcut.setEnabled(False)
@@ -581,11 +583,9 @@ class TableDialog(BaseDialog):
                 pane.openTable.connect(self._open_block)
                 if document is self.entry_document:
                     pane.changed.connect(self._share_edits)
-                pane.include.clicked.connect(self._include_fallback)
             else:
                 pane = TextPane(document, pixmap, page_prefix=prefix)
-                pane.resolve.clicked.connect(self._resolve_draft)
-            pane._translate.clicked.connect(self._translate_text)
+            QShortcut("Ctrl+S", pane, self.export_text).setAutoRepeat(False)
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
             if page is not None:
@@ -599,15 +599,15 @@ class TableDialog(BaseDialog):
             # set_draft 同步触发 _entry_changed，必须先让面板持有新树。
             if refresh_draft:
                 document.set_draft(page_text(layout))
-            pane.include.setVisible(any(t.review.document.source == "fallback"
-                                        and t.review.region_id in layout.pending_regions for t in self._state.tables))
         else:
             pane.conflict = conflict
-            pane.resolve.setVisible(conflict is not None)
             if conflict:
                 pane._status.setText("草稿无法自动分块，当前保留全文，未套用校对表格")
         self.text_pane = pane
         self._stack.setCurrentWidget(pane)
+        self._resolve.setVisible(conflict is not None)
+        self._include.setVisible(bool(layout) and any(t.review.document.source == "fallback"
+                                                      and t.review.region_id in layout.pending_regions for t in self._state.tables))
         self.space.set_preview(pane.preview if pixmap else self.space.waiting, pane.preview if pixmap else None)
 
     def _share_edits(self):
@@ -815,10 +815,6 @@ class TableDialog(BaseDialog):
         self._review_group = self._review_tools.group(self._position, self._pending, self._next, self._confirm_button)
         self._selected_count = QLabel()
         self._amount_button = self._review_button("统一金额", "list-ordered", self._preview_amounts, "预览选中金额的统一格式")
-        self._translate = self._label_button("翻译", "languages", self._translate_table)
-        self._translate.setParent(self._table_pane)
-        self._translate.setCheckable(True)
-        self._cell_editing(False)
         self._amount_group = self._review_tools.group(self._selected_count, self._amount_button)
         self._amount_summary = StatusLabel()
         self._amount_summary.setMinimumWidth(126)
@@ -832,24 +828,22 @@ class TableDialog(BaseDialog):
         self.space.schedule()
 
     def _build_footer(self):
-        row = QHBoxLayout()
-        row.setSpacing(T.SPACE_2)
-        row.setContentsMargins(0, 0, 0, 0)
-        self._info = QWidget(self._table_pane)
-        self._info.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
-        self._table_pane.notice = info = QHBoxLayout(self._info)
-        info.setContentsMargins(0, 0, 0, 0)
+        self._table_pane.notice = row = QHBoxLayout()
+        row.setSpacing(T.SPACE_1)
         self._status = StatusLabel()
         self._status.setObjectName("TableStatus")
-        self._status.setMinimumWidth(0)
-        info.addWidget(self._status, 1)
-        row.addWidget(self._translate)
-        row.addStretch()
+        self._summary = SelectionSummary(self._table_pane)
+        row.addWidget(self._status, 1)
+        row.addWidget(self._summary, 1)
         self._export = self._review_button("导出", "export", self._export_file, "导出表格 (Ctrl+S)")
         self._copy_button = self._review_button("复制表格", "copy", self._copy, "复制整表及续表 (Ctrl+Shift+C)")
         row.addWidget(self._export)
         row.addWidget(self._copy_button)
         return row
+
+    def _show_summary(self, summary):
+        self._status.setVisible(summary is None)
+        self._summary.display(summary)
 
     def _selected_cells(self):
         grid = self._review.document.grid
@@ -858,7 +852,7 @@ class TableDialog(BaseDialog):
     def _selection_changed(self):
         if self._review is None or self._amount_preview:
             self._selected_count.clear()
-            self._summary.display(None)
+            self._show_summary(None)
             return
         cells = self._selected_cells()
         count = len(cells)
@@ -870,7 +864,7 @@ class TableDialog(BaseDialog):
             cells = {grid.anchor(r, c) for area in self._table.selectedRanges()
                      for r in range(area.topRow(), area.bottomRow() + 1)
                      for c in range(area.leftColumn(), area.rightColumn() + 1)}
-        self._summary.display(summarize(document.cell(*cell).text for cell in cells))
+        self._show_summary(summarize(document.cell(*cell).text for cell in cells))
         self._selected_count.setText(f"已选 {count} 格" if count else "")
         self._amount_button.setEnabled(count > 0 and not self._amount_preview)
         self.space.schedule()
@@ -880,24 +874,37 @@ class TableDialog(BaseDialog):
         if editing:
             self.space.dismiss()
         self.space.schedule()
-        self._translate.setEnabled(not editing)
-        self._translate.setToolTip("请先完成或取消当前单元格编辑" if editing else "离线翻译 (Ctrl+Shift+T)")
+        self.sync_translation(editing)
 
-    def _translate_text(self):
-        pane = self.text_pane
+    def sync_translation(self, editing=False):
+        button = self.space.switches.button("reference")
+        pane = self._stack.currentWidget()
+        ready = pane is not self._waiting and (pane is not self._table_pane or self._table.isEnabled())
+        button.setEnabled(ready and not editing)
+        if not self.space.panel:
+            button.setToolTip("请先完成或取消当前单元格编辑" if editing else "展开译文 · 离线翻译 (Ctrl+Shift+T)")
+
+    def translate(self):
+        if self.space.composing or not self.space.switches.button("reference").isEnabled():
+            return
+        if "reference" in self.space.folded:
+            self.space.show_card("reference")
+            return
         if self.space.dismiss():
             return
+        if self.mode == "table":
+            self._translate_table()
+            return
+        pane = self.text_pane
         if isinstance(pane, DocumentPane):
             panel = DocumentReference(pane)
             panel.word.clicked.connect(lambda: self._export_word(translated=True))
         else:
             panel = TextReference(pane)
             pane._document.changed.connect(panel.close)
-        self._open_reference(panel, pane._translate)
+        self._open_reference(panel)
 
     def _translate_table(self):
-        if self.space.dismiss():
-            return
         document = self._review.document
         positions = (
             (r, c) for r, row in enumerate(document.cells) for c in range(len(row))
@@ -910,10 +917,10 @@ class TableDialog(BaseDialog):
         spans = [(self._table.rowSpan(r, c), self._table.columnSpan(r, c)) for r, c, *_ in cells]
         panel = TableReference(self._table_pane, cells=cells, extent=(bottom, right), spans=spans,
                                show_address=_is_multi_pdf(self.pages[self._index]))
-        self._open_reference(panel, self._translate)
+        self._open_reference(panel)
 
-    def _open_reference(self, panel, button):
-        self.space.open_panel(panel, button)
+    def _open_reference(self, panel):
+        self.space.open_panel(panel)
         panel.progressChanged.connect(self._sync_translation_progress)
         self._sync_translation_progress()
 
@@ -996,14 +1003,12 @@ class TableDialog(BaseDialog):
         self._canvas.setEnabled(not locked)
         self._regions_button.setEnabled(not locked and self._state.can_edit_regions)
         self._schemes.setEnabled(not locked)
-        self._translate.setVisible(not locked)
-        self._translate.setEnabled(not locked)
         self.space.switches.setEnabled(not locked)
         if len(self.pages) > 1:
             self._page_tools.setEnabled(not locked)
         self._summary.setEnabled(not locked)
         if locked:
-            self._summary.display(None)
+            self._show_summary(None)
         self._copy_button.setEnabled(not locked)
         self._export.setEnabled(not locked)
         self.space.schedule()
@@ -1151,7 +1156,7 @@ class TableDialog(BaseDialog):
 
     def _set_enabled(self, enabled):
         if not enabled:
-            self._summary.display(None)
+            self._show_summary(None)
         for widget in (*self._tool_buttons.values(), self._schemes, self._table):
             widget.setEnabled(enabled)
         # 多页时已出结果的页就能先复制、导出，不等其余页。
@@ -1159,7 +1164,7 @@ class TableDialog(BaseDialog):
         self._export.setEnabled(ready and not self._regions_mode)
         self._copy_button.setEnabled(enabled)
         self._review_tools.setVisible(enabled)
-        self._translate.setEnabled(enabled and not self._amount_preview and self._table.state() != QAbstractItemView.EditingState)
+        self.sync_translation(self._table.state() == QAbstractItemView.EditingState)
         self._canvas.setEnabled(enabled or self._regions_mode)
         state = self._state
         self._regions_button.setEnabled(state.can_edit_regions)
@@ -1815,6 +1820,22 @@ class TableDialog(BaseDialog):
         path = dialog.selectedFiles()[0] if dialog.exec() else None
         dialog.deleteLater()
         return path
+
+    def export_text(self):
+        if self.space.composing:
+            show_toast("请先完成输入法组字")
+            return
+        pane = self.text_pane
+        text = page_text(pane.layout_page) if isinstance(pane, DocumentPane) else pane._document.text()
+        path, _ = QFileDialog.getSaveFileName(self, "导出文字", "识别文字.txt", "文本文件 (*.txt)")
+        if path:
+            try:
+                Path(path).write_text(text, encoding="utf-8")
+            except OSError as exc:
+                logging.exception("导出识别文字失败")
+                show_message(self, "无法导出文字", save_error_hint(exc))
+            else:
+                show_toast("已导出文字")
 
     def _export_word(self, *, translated=False):
         if self.space.composing:

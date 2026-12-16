@@ -1,5 +1,5 @@
 from .chrome import FramelessChrome
-from .primitives import AppButton, AppDropdown, AppSegmented
+from .primitives import AppButton, AppDropdown, AppSegmented, StatusLabel
 from .dialogs import BaseDialog, MessageDialog, save_error_hint, show_message, ask_confirmation, standard_window, topmost_button
 from .icons import (
     APP_ICON_SIZES, app_icon, app_icon_pixmap, icon_image, paint_svg, painted_icon, set_taskbar_app_id,
@@ -18,7 +18,7 @@ from .stream_motion import StreamEdge, StreamMotion
 from .translation_preview import StreamCellDelegate, TranslationPreview, translation_installed, TranslationTask
 
 __all__ = [
-    "AppButton", "AppDropdown", "AppSegmented", "AppToast", "FramelessChrome",
+    "AppButton", "AppDropdown", "AppSegmented", "StatusLabel", "AppToast", "FramelessChrome",
     "StreamCellDelegate", "StreamEdge", "StreamMotion", "TranslationPreview", "translation_installed", "TranslationTask",
     "install_theme_updates", "subscribe_theme", "workbench_icon",
     "BaseDialog", "MessageDialog", "save_error_hint", "show_message", "ask_confirmation", "standard_window", "topmost_button",

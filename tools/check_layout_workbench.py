@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -18,6 +19,7 @@ from styles import apply_theme, tokens as T
 from table import ColumnGroup, TableBlock, TableDialog, open_text_workbench
 from table.analysis import analyze
 from table.pages import ImagePage
+from tools.check_document_workbench import check_footers
 from tools.check_recognition_workbench import flush, wait
 
 
@@ -85,18 +87,21 @@ def check(app, folder, mode):
     def capture(name):
         flush(app)
         path = folder / f"{mode}-{dialog.devicePixelRatioF():g}-{name}.png"
-        assert dialog.grab().save(str(path))
+        image = dialog.grab()
+        assert image.save(str(path))
+        check_footers(dialog, image)
 
     with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
-        pane._translate.click()
+        QTest.keyClick(editor, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
         panel = dialog.space.panel
+        assert panel.isVisible() and panel.task
         stale = panel.task
         dialog.show_page(1)
         stale.updated.emit(0, "过期", "", False)
         stale.finished.emit("", True)
         assert stale.cancel.is_set() and dialog.space.panel is None
         dialog.show_page(0)
-        pane._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = dialog.space.panel
         calls = []
 
@@ -133,6 +138,12 @@ def check(app, folder, mode):
         assert pane.body.active == tables[0] and pane._document.focused_ids
         assert panel.status.font().pixelSize() < panel.output.views[tables[0]].font().pixelSize()
         capture("document")
+        with TemporaryDirectory() as tmp:
+            txt = Path(tmp) / "document.txt"
+            with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(txt), "")):
+                QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+            text = txt.read_text(encoding="utf-8")
+            assert "Field guide" in text and "0034" in text
         pane._document.focus([blocks[0].sources[0].item_id])
         assert pane.body.active == panel.output.active == 0
         editor.selectAll()
@@ -166,12 +177,20 @@ def check_conflict(app):
     dialog.show()
     dialog.set_mode("text")
     flush(app)
-    assert dialog.text_pane.resolve.isVisible()
+    assert dialog._resolve.isVisible()
+    dialog.resize(760, 500)
+    dialog._page_count.setText("识别中 12/120 页")
+    dialog._page_count.show()
+    flush(app)
+    check_footers(dialog, dialog.grab())
+    assert dialog._resolve.width() >= dialog._resolve.sizeHint().width()
+    assert dialog.text_pane._status.width() > 0
+    dialog._page_count.hide()
     with patch("table.dialog.ask_confirmation", return_value=False):
-        dialog.text_pane.resolve.click()
+        dialog._resolve.click()
         assert shared.draft == draft
     with patch("table.dialog.ask_confirmation", return_value=True):
-        dialog.text_pane.resolve.click()
+        dialog._resolve.click()
         assert shared.draft is None
     dialog.text_pane.body.views[0].setPlainText("New heading")
     assert "New heading" in shared.text()
@@ -211,7 +230,7 @@ def check_shared_projection(app):
     draft = shared.recognized_text().replace("Paper lanterns", "External change")
     shared.set_draft(draft)
     dialog.set_mode("text")
-    assert shared.draft == draft and dialog.text_pane.resolve.isVisible()
+    assert shared.draft == draft and dialog._resolve.isVisible()
     assert dialog.text_pane._text.toPlainText() == draft
     dialog.close()
     flush(app)
@@ -236,7 +255,7 @@ def check_queue(app):
     pane = dialog.text_pane
     with patch("translation.is_installed", return_value=True), patch(
             "translation.TranslationClient.translate", return_value="译文") as model:
-        pane._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = dialog.space.panel
         wait(app, lambda: panel.task is None, "后台队列未完成")
         assert model.call_count == 2
@@ -248,11 +267,11 @@ def check_queue(app):
     dialog.set_mode("table")
     dialog._review.edit(0, 0, "Verified")
     dialog.set_mode("text")
-    assert dialog.text_pane.include.isVisible()
-    dialog.text_pane.include.click()
-    assert dialog.text_pane.resolve.isVisible()
+    assert dialog._include.isVisible()
+    dialog._include.click()
+    assert dialog._resolve.isVisible()
     with patch("table.dialog.ask_confirmation", return_value=True):
-        dialog.text_pane.resolve.click()
+        dialog._resolve.click()
     dialog.text_pane._copy.click()
     assert "Verified" in app.clipboard().text()
     dialog.close()

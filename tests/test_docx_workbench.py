@@ -122,7 +122,7 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
     monkeypatch.setattr("translation.is_installed", lambda: True)
     monkeypatch.setattr("ui.translation_preview._Session.submit", Mock())
     monkeypatch.setattr("translation.TranslationClient.translate", Mock(return_value="译文"))
-    pane._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     assert panel.word.isHidden()
     assert dialog._progress.isHidden()

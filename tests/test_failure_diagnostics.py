@@ -7,7 +7,6 @@ from unittest.mock import Mock, patch
 import pytest
 from xlsxwriter.exceptions import FileCreateError
 
-from ocr.dialog import OCRReviewPane
 from pin.window import PinTextWindow
 from settings.dialog import _PackageTask
 from table.dialog import TableDialog
@@ -18,32 +17,32 @@ from ui import translation_installed, TranslationTask
 
 @pytest.mark.parametrize("number,hint", [(errno.ENOSPC, "磁盘空间不足"), (errno.EACCES, "权限")])
 @pytest.mark.parametrize("module,save", [
-    ("ocr.dialog", OCRReviewPane._export_text),
+    ("table.dialog", TableDialog.export_text),
     ("pin.window", PinTextWindow._save),
     ("table.dialog", TableDialog._export_file),
 ])
 def test_save_failure(module, save, number, hint, tmp_path, caplog):
     owner = Mock()
     owner._amount_preview = False
+    owner.space.composing = False
     owner._sheets.return_value = [("表格", None, ())]
-    path = str(tmp_path / ("table.xlsx" if module == "table.dialog" else "text.txt"))
+    path = str(tmp_path / ("table.xlsx" if save == TableDialog._export_file else "text.txt"))
     error = OSError(number, "system-write-error")
     with patch(module + ".QFileDialog.getSaveFileName", return_value=(path, "")), \
             patch(module + ".show_message") as message, patch("settings.get_settings") as settings, \
             patch("table.export._save_xlsx", side_effect=FileCreateError(error)), \
             patch.object(Path, "write_text", side_effect=error), \
-            patch("table.dialog.show_toast") as table_toast, patch("ocr.dialog.show_toast") as ocr_toast:
+            patch("table.dialog.show_toast") as table_toast:
         settings.return_value.value.return_value = str(tmp_path)
         save(owner)
         message.assert_called_once()
         detail = message.call_args.args[2]
         assert hint in detail and "system-write-error" not in detail
         assert "system-write-error" in caplog.text and any(record.exc_info for record in caplog.records)
-        if module == "table.dialog":
+        if save == TableDialog._export_file:
             assert path in detail
             settings.return_value.setValue.assert_not_called()
         table_toast.assert_not_called()
-        ocr_toast.assert_not_called()
         owner._show_hud.assert_not_called()
 
 

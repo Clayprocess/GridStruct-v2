@@ -158,7 +158,9 @@ def check_workbench(app):
         app.clipboard().setText("保留")
         QTest.keyClick(editor, Qt.Key_C, CTRL)
         assert app.clipboard().text() == "保留"
-        assert "Ctrl+S" in pane._export.toolTip() and "Ctrl+Shift+T" in pane._translate.toolTip()
+        assert "Ctrl+Shift+T" in dialog.space.switches.button("reference").toolTip()
+        if mode == "table":
+            assert "Ctrl+S" in dialog._export.toolTip()
         with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=("", "")) as save:
             QTest.keyClick(editor, Qt.Key_S, CTRL)
             save.assert_called_once()
@@ -209,6 +211,19 @@ def check_workbench(app):
             QTest.keyClick(output, Qt.Key_Escape)
             flush(app)
             assert dialog.space.panel is None and dialog.isVisible() and dialog.mode == mode
+        if mode == "text":
+            dialog.space.panes["result"].menu_button.click()
+            menu = app.activePopupWidget()
+            action, = [a for a in menu.actions() if a.text() == "导出 TXT\tCtrl+S"]
+            with TemporaryDirectory() as folder:
+                path = Path(folder) / "draft.txt"
+                with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(path), "")) as save:
+                    action.trigger()
+                    save.assert_called_once()
+                assert path.read_text(encoding="utf-8") == pane._document.text()
+            menu.close()
+            dialog.activateWindow()
+            flush(app)
         for key, mod, index in ((Qt.Key_Right, ALT, 1), (Qt.Key_Left, ALT, 0),
                                 (Qt.Key_PageDown, CTRL, 1), (Qt.Key_PageUp, CTRL, 0)):
             editor = dialog._table if mode == "table" else dialog.text_pane._text

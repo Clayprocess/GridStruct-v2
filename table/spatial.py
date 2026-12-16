@@ -6,7 +6,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QGraphicsTextItem, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPlainTextEdit, QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QTableWidget, QTextEdit, QVBoxLayout, QWidget,
+    QMenu, QPlainTextEdit, QProgressBar, QSplitter, QStackedWidget, QTableWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from styles import tokens as T
@@ -34,22 +34,6 @@ def draw_popup(painter, rect, colors):
     painter.setOpacity(1)
     painter.setBrush(QColor(colors["popup"]))
     painter.drawRoundedRect(rect, m["cardRadius"], m["cardRadius"])
-
-
-class StatusLabel(QLabel):
-    def __init__(self):
-        super().__init__()
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-
-    def paintEvent(self, event):
-        line = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width())
-        with QPainter(self) as painter:
-            painter.setPen(self.palette().windowText().color())
-            painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, line)
-
-    def setText(self, message):
-        super().setText(message)
-        self.setToolTip(message)
 
 
 class ToolRow(QFrame):
@@ -126,7 +110,6 @@ class _Card(QWidget):
         layout.addLayout(self.header)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
-        self.footer_height = 0
         self.progress = TaskProgress(self) if key != "source" else None
 
     def resizeEvent(self, event):
@@ -141,7 +124,7 @@ class _Card(QWidget):
             painter.setBrush(QColor(colors["sheet"]))
             painter.setPen(QColor(colors["line"]))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), _M["cardRadius"], _M["cardRadius"])
-            bottom = self.height() - T.SPACE_3 - self.footer_height - T.SPACE_1
+            bottom = self.height() - T.SPACE_3 - _M["control"] - T.SPACE_1
             for y in (self.header_line, bottom):
                 painter.fillRect(T.SPACE_3, y, self.width() - 2 * T.SPACE_3, T.HAIRLINE, QColor(colors["line"]))
 
@@ -180,7 +163,7 @@ class WorkbenchSplit(QWidget):
         self.empty.setProperty("class", "muted")
         self.empty.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.empty)
-        self.panes = {key: _Card(width, key) for key, width in zip(_LABELS, (316, 354, 306))}
+        self.panes = {key: _Card(width, key) for key, width in zip(_LABELS, (360, 354, 306))}
         self.order = list(self.panes)
         saved = self.settings.value("workbench/splitOrder", "")
         if sorted(saved.split(",")) == sorted(self.order):
@@ -195,9 +178,7 @@ class WorkbenchSplit(QWidget):
             card.customContextMenuRequested.connect(lambda pos, k=key: self._menu(k, pos))
         self.source = self.panes["source"].stack
         self.image_tools = ImageTools(self)
-        self.source_bottom = QVBoxLayout()
-        self.source_bottom.addWidget(self.image_tools)
-        self.panes["source"].layout().addLayout(self.source_bottom)
+        self.panes["source"].layout().addWidget(self.image_tools)
         self.waiting = QWidget()
         self.source.addWidget(self.waiting)
         self.result = self.panes["result"].stack
@@ -230,7 +211,8 @@ class WorkbenchSplit(QWidget):
             tip = ("收起" if button.isChecked() else "展开") + _LABELS[key]
             if key == "source":
                 tip = tip + " (Ctrl+\\)" if present else "当前记录不含原图"
-            button.setToolTip(tip)
+            if key != "reference" or self.panel:
+                button.setToolTip(tip)
         empty = all(card.isHidden() for card in self.panes.values())
         self.empty.setVisible(empty)
         self.splitter.setVisible(not empty)
@@ -245,22 +227,13 @@ class WorkbenchSplit(QWidget):
             self._sync_cards()
             return
         if key == "reference" and self.panel is None:
-            if self._can_translate():
-                self._translate_button().click()
-            else:
-                self._sync_cards()
+            self.host.translate()
             return
         self.stop()
         self.folded.symmetric_difference_update({key})
         if key == "source":
             self.settings.setValue("workbench/hideSource", "yes" if self.hidden else "no")
         self._sync_cards()
-
-    def _can_translate(self):
-        return self.result.currentWidget() is not self.host._waiting and self._translate_button().isEnabled()
-
-    def _translate_button(self):
-        return self.host._translate if self.host.mode == "table" else self.host.text_pane._translate
 
     def show_card(self, key):
         if key in self.folded:
@@ -269,6 +242,10 @@ class WorkbenchSplit(QWidget):
     def _menu(self, key, pos):
         menu = QMenu(self)
         visible = [k for k in self.order if k in self.cards]
+        if key == "result" and self.host.text_pane is not None:
+            menu.addAction(menu_icon("export"), "导出 TXT\tCtrl+S", self.host.export_text)
+            if len(visible) > 1:
+                menu.addSeparator()
         i = visible.index(key)
         for offset, icon, label in ((-1, "chevron-left", "左移"), (1, "chevron-right", "右移")):
             if 0 <= i + offset < len(visible):
@@ -287,10 +264,8 @@ class WorkbenchSplit(QWidget):
         self.settings.setValue("workbench/splitOrder", ",".join(self.order))
         self.schedule()
 
-    def open_panel(self, panel, button):
+    def open_panel(self, panel):
         self.panel = panel
-        self._toggle = button
-        button.setChecked(True)
         card = self.panes["reference"]
         card.stack.addWidget(panel)
         card.stack.setCurrentWidget(panel)
@@ -324,7 +299,7 @@ class WorkbenchSplit(QWidget):
             for widget in (panel.title, panel.direction, panel.collapse):
                 widget.setParent(panel)
             self.panel = self.link = None
-            self._toggle.setChecked(False)
+            self.host.sync_translation()
             self.folded.discard("reference")
             self._sync_cards()
 
@@ -334,30 +309,9 @@ class WorkbenchSplit(QWidget):
     def resizeEvent(self, event):
         self.schedule()
 
-    def _align_footers(self):
-        # 原图工具会折行，错误和校对提示也会换行。只比较各栏内容高度，排除上次补齐的留白。
-        heights = {}
-        for key, card in self.panes.items():
-            if card.isHidden():
-                continue
-            bottom = self.source_bottom if key == "source" else card.stack.currentWidget().bottom
-            if bottom.spacing() != T.SPACE_1:
-                bottom.setSpacing(T.SPACE_1)
-            height = (bottom.heightForWidth(card.stack.width()) if bottom.hasHeightForWidth()
-                      else bottom.sizeHint().height())
-            heights[card] = bottom, height - bottom.contentsMargins().top()
-        common = max(_M["control"], max((height for _, height in heights.values()), default=0))
-        for card, (bottom, height) in heights.items():
-            bottom.setContentsMargins(0, common - height, 0, 0)
-            if card.footer_height != common:
-                card.footer_height = common
-                card.update()
-
     def arrange(self):
         self._layout.stop()
-        self._align_footers()
         d = self.host
-        self.switches.button("reference").setEnabled(self._can_translate())
         if d.mode == "table" and d._table_pane:
             if d._table.rowCount():
                 output = self.panel.output if self.panel else None

@@ -167,7 +167,7 @@ def check_table():
     table.setCurrentCell(1, 0)
     table.setRangeSelected(QTableWidgetSelectionRange(1, 0, 2, 1), True)
     original = table.selectedIndexes()
-    dialog._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = space.panel
     wait(app, lambda: panel.task is None, "整表未完成")
     output = panel.output
@@ -252,7 +252,7 @@ def check_text_links(dialog, mode):
     editor.moveCursor(QTextCursor.Start)
     editor.moveCursor(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
     undo = editor.document().availableUndoSteps()
-    pane._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     wait(app, lambda: panel.task is None, "全文未完成")
     output = panel.output
@@ -286,7 +286,7 @@ def check_text_links(dialog, mode):
     assert editor.toPlainText() == text
     editor.selectAll()
     editor.insertPlainText("超长段落。" * 1000 + "\nOffice supplies")
-    pane._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     wait(app, lambda: panel.task is None, "长文分段未完成")
     assert panel.output.toPlainText() == "超长段落。" * 1000 + "\n办公用品"
@@ -315,7 +315,7 @@ def check_positions():
         return result
 
     with patch("translation.TranslationClient.translate", side_effect=model):
-        pane._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = dialog.space.panel
         wait(app, lambda: "译Charlie" in panel.output.toPlainText(), "流式换行")
         editor.setFocus()
@@ -349,7 +349,7 @@ def check_positions():
             assert view.textCursor().anchor() == start
     editor.selectAll()
     editor.insertPlainText("  \n")
-    pane._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     assert not panel.task and not panel.copy.isEnabled() and "没有可翻译" in panel.status.text()
     close(app, dialog)
@@ -378,7 +378,7 @@ def check_late(zoom, output_focus):
     flush(app)
     space = dialog.space
     with patch("translation.TranslationClient.translate", side_effect=slow):
-        dialog.text_pane._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = space.panel
         wait(app, panel.copy.isEnabled, "第一段未到")
         if output_focus:
@@ -450,7 +450,7 @@ def check_long_cells():
     review = dialog._review
     snapshot = review.document, tuple(review._undo), tuple(review._redo)
     with patch("translation.TranslationClient.translate", side_effect=limited):
-        dialog._translate.click()
+        dialog.space.switches.button("reference").click()
         panel = dialog.space.panel
         wait(app, lambda: panel.task is None, "合并长格")
     output = panel.output
@@ -484,7 +484,7 @@ def check_long_cells():
     assert (review.document, tuple(review._undo), tuple(review._redo)) == snapshot
     close(app, dialog)
     dialog = merged_dialog(app, [("", " "), ("", "")], ())
-    dialog._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     assert not panel.task and not panel.copy.isEnabled() and "表格为空" in panel.status.text()
     close(app, dialog)
@@ -499,7 +499,7 @@ def check_text_overlap():
     source.insertPlainText("Alpha\nBravo\nCharlie\nDelta")
     undo = source.document().availableUndoSteps()
     source.selectAll()
-    pane._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     wait(app, lambda: panel.task is None, "文字联动")
     for view, peer in ((panel.output, source), (source, panel.output)):
@@ -551,7 +551,7 @@ def check_overlap():
     table.selectAll()
     table.copy_selection()
     copied = app.clipboard().text()
-    dialog._translate.click()
+    dialog.space.switches.button("reference").click()
     panel = dialog.space.panel
     wait(app, lambda: panel.task is None, "合并格联动")
     for view, peer in ((panel.output, table), (table, panel.output)):

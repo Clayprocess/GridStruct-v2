@@ -327,7 +327,7 @@ def check_text_menu(app):
             flush(app)
             assert dialog._index == index
         path = OUTPUT / "menu.txt"
-        with patch("ocr.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "txt")), patch("ocr.dialog.show_toast"):
+        with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "txt")), patch("table.dialog.show_toast"):
             QTest.keyClick(app.focusWidget(), Qt.Key_S, Qt.ControlModifier)
         assert path.read_text() == text
         choose("paste")
@@ -681,7 +681,8 @@ def check_initial_analysis(app, settings):
                     assert space.scale == 2.
                 else:
                     check_hit(dialog, space.switches.button("source"))
-                    for button in (dialog._translate, dialog._amount_button,
+                    check_hit(dialog, space.switches.button("reference"))
+                    for button in (dialog._amount_button,
                                    dialog._mode_bar.button("text"), dialog._mode_bar.button("table")):
                         check_hit(space, button)
                     if result is pending:
@@ -755,7 +756,7 @@ def check_text_tabs(app):
                     assert source.cursorForPosition(point(source, i)).position() == i
         dialog.resize(940, 720)
         with patch("translation.is_installed", return_value=False):
-            pane._translate.click()
+            dialog.space.switches.button("reference").click()
         output = space.panel.output
         for width, scale, value in (
             (940, .45, "单位：元ii编号(99.18)总计Aii编号123456.782026年\tAA支出-125.01合计"),
@@ -783,7 +784,7 @@ def check_text_tabs(app):
             flush(app)
             assert source.toPlainText() == pane._document.text() == text
             with patch("translation.is_installed", return_value=False):
-                pane._translate.click()
+                dialog.space.switches.button("reference").click()
             output = space.panel.output
             output.setPlainText(text)
             flush(app)
@@ -851,7 +852,7 @@ def check_wrap(app):
             source.insertPlainText(text * 100)
             source.moveCursor(source.textCursor().MoveOperation.Start)
             with patch("translation.is_installed", return_value=False):
-                dialog.text_pane._translate.click()
+                dialog.space.switches.button("reference").click()
             panel = space.panel
             output = panel.output
             output.setPlainText(text * 100)
