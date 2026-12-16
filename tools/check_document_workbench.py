@@ -22,7 +22,7 @@ from ocr import OCRDocument
 from styles import apply_theme, tokens as T
 from table import TableDialog, open_document, open_table, open_text_workbench
 from table import controller
-from tools.check_recognition_workbench import flush, sample
+from tools.check_recognition_workbench import flush, sample, wait
 from tools.check_spatial_cards import sample_invoice, top_click
 from tools.check_table import _write_pdf
 from ui import AppButton
@@ -61,6 +61,14 @@ def capture(dialog, state):
               dialog.chrome._min, dialog.chrome._max, dialog.chrome._close]:
         assert dialog.childAt(b.mapTo(dialog, b.rect().center())) is b
         assert b.width() >= b.sizeHint().width()
+    right = switches.geometry().right()
+    for meter in (dialog._progress, dialog._translation_progress):
+        if meter.isVisible():
+            assert right < meter.x() and meter.geometry().right() < dialog.chrome._min.x()
+            assert meter.label.width() >= meter.label.sizeHint().width()
+            assert meter.bar.isVisible() and meter.bar.height() == 4
+            assert meter.bar.width() < dialog.width() / 3
+            right = meter.geometry().right()
     blank = QPoint(switches.geometry().right() + T.SPACE_2, gear.geometry().center().y())
     assert dialog.childAt(blank) is dialog.chrome
     with patch.object(dialog.windowHandle(), "startSystemMove", return_value=True) as move:
@@ -295,6 +303,86 @@ def check_page_tools(image, result):
     flush(app)
 
 
+def check_pdf_progress(pdf, result):
+    dialog = open_document(paths=[str(pdf)])
+    dialog.resize(1200, 660)
+    flush(app)
+    ocr, translation = dialog._progress, dialog._translation_progress
+    assert ocr.isVisible() and ocr.label.text() == "识别中 0/2 页" and translation.isHidden()
+    request = controller._active[dialog]
+    dialog.transform_page(90)
+    assert request.cancelled
+    controller._Service._finished(None, request, None, "迟到")
+    assert ocr.bar.value() == 0 and not dialog._state.error
+    dialog.transform_page(-90)
+    request = controller._active[dialog]
+    placed = replace(result, rect=result.rect.translated(120, 160))
+    controller._Service._recognized(None, request, sample()[1])
+    controller._Service._finished(None, request, (result.tokens, (placed,)), "")
+    assert ocr.label.text() == "识别中 1/2 页" and ocr.bar.value() == 1
+    capture(dialog, "progress-ocr")
+    dialog.set_mode("text")
+    dialog.text_pane._text.setPlainText("Invoice number\n\nTotal amount\nPayment date")
+    with (patch("translation.is_installed", return_value=True),
+          patch("ui.translation_preview._Session.submit")):
+        dialog.text_pane._translate.click()
+        panel = dialog.space.panel
+        old = panel.task
+        assert ocr.isVisible() and translation.label.text() == "翻译中 0/3 段"
+        panel.cancel.click()
+        assert translation.isHidden() and old.cancel.is_set()
+        panel.retry.click()
+        old.partFinished.emit()
+        assert translation.isVisible() and translation.bar.value() == 0
+        panel.task.streamed.emit(0, "发票编号")
+        panel.task.partFinished.emit()
+        assert translation.label.text() == "翻译中 1/3 段"
+        wait(app, lambda: not panel._stream._timer.isActive(), "首段显示未收尾")
+        assert panel.output.toPlainText() == "发票编号" and panel.copy.isEnabled()
+        capture(dialog, "progress-both")
+        dialog.space.toggle("reference")
+        assert translation.isVisible()
+        dialog.show_page(1)
+        assert panel.task is None and translation.isHidden() and ocr.bar.value() == 1
+        dialog.show_page(0)
+        dialog.set_mode("table")
+        dialog._translate.click()
+        panel = dialog.space.panel
+        assert translation.isVisible() and translation.label.text().endswith(" 格")
+        panel.task.updated.emit(0, "商品名称", "已翻译", False)
+        panel.task.finished.emit("已完成", True)
+        flush(app)
+        assert translation.bar.value() == 1 and translation.bar.maximum() == 11
+        panel.task.progress.emit("正在翻译…")
+        assert "B1" not in panel.status.text() and "C1" in panel.status.text()
+        capture(dialog, "progress-table")
+        panel.task.finished.emit("模拟失败", False)
+        assert translation.isHidden() and "模拟失败" in panel.error.text()
+        panel.retry.click()
+        dialog.set_mode("text")
+        assert translation.isHidden()
+        controller._Service._finished(None, controller._active[dialog], None, "坏页")
+        assert ocr.isHidden()
+        dialog.text_pane._translate.click()
+        panel = dialog.space.panel
+        with patch("translation.TranslationClient.translate", side_effect=["发票编号", "总金额", "付款日期"]) as model:
+            counts = []
+            panel.task.partFinished.connect(lambda: counts.append(translation.bar.value()))
+            panel.task.execute()
+        assert counts == [1, 2, 3]
+        assert model.call_count == 3
+        wait(app, lambda: panel.task is None, "译文未完成")
+        assert translation.isHidden() and panel.copy.isEnabled()
+        capture(dialog, "progress-done")
+        dialog.show_page(1)
+        dialog.transform_page(90)
+        assert ocr.isVisible() and ocr.bar.value() == 1
+        active = controller._active[dialog]
+        dialog.close()
+        assert active.cancelled and ocr.isHidden()
+    flush(app)
+
+
 def check_pdf_rotation(pdf):
     dialog = open_document(paths=[str(pdf)])
     dialog.resize(1120, 640)
@@ -392,6 +480,19 @@ def check(folder, mode):
     _write_pdf(pdf, [image, image])
     settings.clear()
     check_page_tools(image, result)
+    single = folder / "单页.pdf"
+    _write_pdf(single, [image])
+    for paths in ([str(single)], [str(single), str(png)]):
+        dialog = open_document(paths=paths)
+        assert dialog._progress.isHidden()
+        dialog.apply_text_results(sample()[1], 0, image)
+        dialog.set_mode("text")
+        with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
+            dialog.text_pane._translate.click()
+            assert dialog.space.panel.task and dialog._translation_progress.isHidden()
+        dialog.close()
+        flush(app)
+    check_pdf_progress(pdf, result)
     check_pdf_rotation(pdf)
     check_deskew_zoom(image)
     check_text_rotation()
@@ -515,6 +616,7 @@ def check(folder, mode):
     with patch("table.controller.show_message") as skipped:
         direct = open_document(paths=[str(wrong), str(png)])
         assert len(direct.pages) == 1 and direct in controller._active
+        assert direct._progress.isHidden()
         assert recent_paths() == [png]
         assert wrong.name in skipped.call_args.args[2]
         direct.close()

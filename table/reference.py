@@ -2,7 +2,7 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Slot
+from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QSpacerItem, QStyle, QTextEdit
 
@@ -52,6 +52,12 @@ class _ParagraphClient:
 
 
 class WorkbenchReference(TranslationPreview):
+    progressChanged = Signal()
+
+    def _state(self, message, error=False):
+        super()._state(message, error)
+        self.progressChanged.emit()
+
     def _start(self):
         self._cancel()
         self.copy.setEnabled(False)
@@ -65,6 +71,7 @@ class WorkbenchReference(TranslationPreview):
         if managing or not translation_installed()[0]:
             super()._start()
             return
+        self.completed = 0
         self._translate()
 
     def _submit(self, text, direction, parts):
@@ -77,6 +84,7 @@ class WorkbenchReference(TranslationPreview):
         if self.cells:
             self.task.start()
         else:
+            self.task.partFinished.connect(self._part_finished)
             self.task.client = _ParagraphClient(self._session.client)
             self._session.submit(self.task)
 
@@ -95,7 +103,16 @@ class TextReference(WorkbenchReference):
 
     def _translate(self):
         self.output.clear()
-        self._submit(self.texts[0], self.direction.current_value, _parts(self.lines))
+        parts = tuple(_parts(self.lines))
+        # 空白和段落分隔符直接传给预览，不会提交给离线模型。
+        self.total = sum(bool(part.strip()) for part in parts)
+        self._submit(self.texts[0], self.direction.current_value, parts)
+
+    @Slot()
+    def _part_finished(self):
+        if self.sender() is self.task:
+            self.completed += 1
+            self.progressChanged.emit()
 
     def _append_text(self, result):
         # QTextEdit 会把末尾光标推到新增文字末端。只让用户自己的光标变化请求定位。
@@ -116,9 +133,10 @@ class TextReference(WorkbenchReference):
 
 
 class TableReference(WorkbenchReference):
-    def __init__(self, owner, *, cells, extent, spans):
+    def __init__(self, owner, *, cells, extent, spans, show_address):
         from translation import TranslationError, detect_direction, skip_reason
         # 入口只判定原格一次。拆段后即使是数字或单个英文词，仍按整格方向翻译。
+        self.show_address = show_address
         self.directions = []
         for _, _, _, text in cells:
             reason = skip_reason(text)
@@ -140,6 +158,8 @@ class TableReference(WorkbenchReference):
             item.setToolTip("")
         self.hints.clear()
         self.skipped = []
+        self.total = sum(bool(translatable and (self.direction.current_value or detected))
+                         for translatable, detected, _ in self.directions)
         self.remaining = iter(enumerate(self.texts))
         self._next_cell()
 
@@ -165,7 +185,9 @@ class TableReference(WorkbenchReference):
 
     @Slot(str)
     def _cell_progress(self, message):
-        super()._progress(f"第 {self.index + 1}/{len(self.cells)} 格 · {message}")
+        # 表格位置包含跳过的数字和空格，不能当成模型处理的格数。
+        position = self.cells[self.index][2] if self.show_address else f"第 {self.index + 1}/{len(self.cells)} 格"
+        super()._progress(f"{position} · {message}")
 
     @Slot(int, str, str, bool)
     def _cell_update(self, index, result, note, hint):
@@ -182,6 +204,7 @@ class TableReference(WorkbenchReference):
         if not success or task.cancel.is_set():
             super()._finished(f"{self.cells[self.index][2]} · {message}", success)
             return
+        self.completed += 1
         # 共享翻译服务在本轮 finished 的后续槽中释放任务，再接下一格。
         QTimer.singleShot(0, self, lambda: self._drain(self._next_cell) if self.task is task else None)
 
