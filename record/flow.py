@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from capture import ScreenManager, ScreenShotWindow, capture_virtual_desktop
 from ui import show_message, show_toast
-from .bar import Boundary, RecordBar, clock_text
+from .bar import Boundary, RecordBar, ScreenPicker, clock_text, screen_choices
 from .capture import Recorder, capture_regions, exclude
 from .preview import Preview
 
@@ -21,7 +21,7 @@ class RecordFlow(QObject):
         super().__init__(app)
         self.keys = keys
         self.escape = None
-        self.selector = self.bar = self.preview = self.recorder = self.folder = None
+        self.selector = self.picker = self.bar = self.preview = self.recorder = self.folder = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
 
@@ -42,12 +42,22 @@ class RecordFlow(QObject):
         self.selector.selectionChanged.connect(self._selected)
         self.selector.regionSelected.connect(self._accept)
         self.selector.show()
+        self.picker = ScreenPicker()
+        self.picker.selected.connect(self._pick_screen)
+        self.picker.show()
+
+    def _pick_screen(self, region):
+        self.selector.close()
+        self.start_region(region)
 
     def _drop_selector(self):
-        self.selector = None
+        self.picker.close()
+        self.picker = self.selector = None
 
     def _selected(self, rect):
-        if not rect.isEmpty() and not self.selector.dragging():
+        if self.selector.dragging():
+            self.picker.hide()
+        elif not rect.isEmpty():
             self.selector.confirm()
 
     def _accept(self, rect):
@@ -64,11 +74,13 @@ class RecordFlow(QObject):
         if min(self.rect.width(), self.rect.height()) < 48:
             show_toast("录制区域的宽和高至少需要 48 像素")
             return
-        self.region = region
-        self.screen = manager.screen_at(self.region.center()).availableGeometry()
-        self.border = Boundary(self.region)
-        self.bar = RecordBar()
-        self.bar.place(self.region, self.screen)
+        try:
+            self.bar = RecordBar()
+        except OSError as exc:
+            show_message(None, "无法读取录制设置", str(exc))
+            return
+        self.border = Boundary()
+        self._place(region)
         self.border.show()
         self.bar.show()
         try:
@@ -81,6 +93,11 @@ class RecordFlow(QObject):
         self.bar.dismissed.connect(self._dismissed)
         self.bar.cancel.clicked.connect(self.cancel)
         self.bar.start.clicked.connect(self.begin)
+        self.bar.fullscreen.pressed.connect(self.timer.stop)
+        # 按住时暂停，拖出按钮松开也要恢复倒计时。
+        self.bar.fullscreen.released.connect(self.timer.start)
+        self.bar.fullscreen.clicked.connect(self._choose_screen)
+        self.bar.screen_menu.aboutToHide.connect(self._countdown)
         self.bar.pause.clicked.connect(self.toggle)
         self.bar.stop.clicked.connect(self.stop)
         # Space 和 Enter 仅在控制条获得焦点时生效，不能截走其他应用的文字输入。
@@ -91,8 +108,38 @@ class RecordFlow(QObject):
         if self.escape is None:
             QShortcut(Qt.Key_Escape, self.bar, self._escape)
         self.bar.activateWindow()
+        self._countdown()
+
+    def _place(self, region):
+        self.region = region
+        self.screen = ScreenManager.instance().screen_at(region.center()).availableGeometry()
+        self.border.place(region)
+        self.bar.place(region, self.screen)
+
+    def _countdown(self):
         self.remaining = 3
+        self.bar.clock.setText("3")
         self.timer.start(1000)
+
+    def _choose_screen(self):
+        self.timer.stop()
+        manager = ScreenManager.instance()
+        if len(manager.screens) == 1:
+            self._fullscreen(manager.screen_at(self.region.center()).geometry())
+            return
+        menu = self.bar.screen_menu
+        menu.clear()
+        for label, tip, rect in screen_choices():
+            action = menu.addAction(label)
+            action.setToolTip(tip)
+            action.triggered.connect(lambda checked=False, area=rect: self._fullscreen(area))
+        button = self.bar.fullscreen
+        menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+
+    def _fullscreen(self, region):
+        self.rect, self.parts = capture_regions(ScreenManager.instance(), region, None)
+        self._place(region)
+        self._countdown()
 
     def _escape(self):
         # WM_HOTKEY 先于 Qt 收到 Esc。交回焦点控件，让快捷键录入先撤销，再由设置窗口处理。
@@ -133,10 +180,12 @@ class RecordFlow(QObject):
         self.path = Path(self.folder.name) / datetime.now().strftime("GridStruct-%Y%m%d-%H%M%S.mp4")
         self.bar.clock.setText("00:00")
         self.bar.start.hide()
+        self.bar.fullscreen.hide()
+        self.bar.cursor_button.hide()
         self.bar.pause.show()
         self.bar.stop.show()
         self.bar.place(self.region, self.screen)
-        self.recorder = Recorder(self.rect, self.parts, self.path)
+        self.recorder = Recorder(self.rect, self.parts, self.path, self.bar.cursor_button.isChecked())
         self.recorder.finished.connect(self._finished)
         self.recorder.start()
         self.timer.start(150)
@@ -150,6 +199,7 @@ class RecordFlow(QObject):
             self.bar.pause.setAccessibleName(text)
 
     def _close_controls(self):
+        self.bar.screen_menu.close()
         self.timer.stop()
         if self.escape is not None:
             self.keys.release(self.escape)
