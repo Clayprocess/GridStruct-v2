@@ -4,7 +4,7 @@ from itertools import combinations
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QMouseEvent, QPixmap
 from PySide6.QtTest import QTest
 
@@ -129,3 +129,48 @@ def test_long_image_fits_without_changing_source(qapp):
     assert pin.image().size() == source.size()
     pin.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.mark.parametrize("interrupt", ["escape", "deactivate", "blocked"])
+def test_interrupted_drag_clears_guides(pins, qapp, interrupt):
+    pin = pins[0]
+    pin.show()
+    qapp.processEvents()
+    view = pin._content.viewport()
+    QTest.mousePress(view, Qt.LeftButton, pos=QPoint(10, 10))
+    cursor = qapp.primaryScreen().availableGeometry().topLeft() + pin._drag_off
+    qapp.sendEvent(view, QMouseEvent(QEvent.MouseMove, view.mapFromGlobal(cursor), cursor,
+                                    Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+    assert pin._guides
+
+    if interrupt == "escape":
+        def cancel():
+            dialog = qapp.activeModalWidget()
+            QTest.mouseRelease(dialog, Qt.LeftButton)
+            dialog.reject()
+
+        QTimer.singleShot(0, cancel)
+        QTest.keyClick(view, Qt.Key_Escape)
+    else:
+        event = QEvent.WindowDeactivate if interrupt == "deactivate" else QEvent.WindowBlocked
+        qapp.sendEvent(pin, QEvent(event))
+        assert not pin._guides and pin._drag_off is None
+        QTest.mouseRelease(view, Qt.LeftButton)
+    assert pin.isVisible() and not pin._guides and pin._drag_off is None
+
+
+@pytest.mark.parametrize("width, height", [(6000, 40), (40, 6000)])
+def test_extreme_aspect_ratio_with_text(pins, width, height):
+    source = QPixmap(width, height)
+    source.fill(T.LIGHT["background"])
+    windows = [PinWindow(source), pins[-1], PinTextWindow("第二张")]
+    pins.extend([windows[0], windows[2]])
+    for i, window in enumerate(windows):
+        window.move(i, i)
+        window.show()
+    area = QRect(0, 0, 100, 100)
+    with patch("pin.window._screen_for") as screen:
+        screen.return_value.availableGeometry.return_value = area
+        menu = windows[0]._build_menu()
+        next(a for a in menu.actions() if a.text() == "整齐排列全部贴图").trigger()
+    assert_inside(area, [w.geometry() for w in windows])

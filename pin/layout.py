@@ -32,7 +32,7 @@ def snap(rect: QRect, area: QRect, others: list[QRect]):
     return QPoint(x, y), edges
 
 
-def grid(area: QRect, sizes: list[QSize]) -> list[QRect]:
+def grid(area: QRect, sizes: list[QSize], minimum_side: int = 1) -> list[QRect]:
     """在不放大的前提下，选能最大程度保留原尺寸的行列数。"""
     count = len(sizes)
     width = max(size.width() for size in sizes)
@@ -46,7 +46,12 @@ def grid(area: QRect, sizes: list[QSize]) -> list[QRect]:
         size = cell(columns)
         return min(size.width() / width, size.height() / height)
 
-    columns = max(range(1, count + 1), key=score)
+    # 外框和内边距不随内容缩小，两个方向都至少要留一个内容像素。
+    candidates = (n for n in range(1, count + 1)
+                  if min(cell(n).toTuple()) >= minimum_side)
+    columns = max(candidates, key=score, default=None)
+    if columns is None:
+        return []
     size = cell(columns).boundedTo(QSize(width, height))
     return [QRect(area.topLeft() + QPoint(i % columns * size.width(), i // columns * size.height()), size)
             for i in range(count)]

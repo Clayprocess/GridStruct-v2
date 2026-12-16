@@ -66,7 +66,8 @@ def _arrange_pins():
         groups.setdefault(_screen_for(pin.geometry()), []).append(pin)
     for screen, pins in groups.items():
         pins.sort(key=lambda w: (w.y(), w.x(), w.pin_id))
-        slots = grid(screen.availableGeometry(), [pin.size() for pin in pins])
+        minimum_side = 2 * max(pin._origin.x() for pin in pins) + 1
+        slots = grid(screen.availableGeometry(), [pin.size() for pin in pins], minimum_side)
         for pin, slot in zip(pins, slots):
             pin._fit_slot(slot)
 
@@ -364,9 +365,11 @@ class _PinBase(QWidget):
         self._guides = Qt.Edges()
         self.update()
 
-    def hideEvent(self, event):
-        self._end_drag()
-        super().hideEvent(event)
+    def event(self, event):
+        # 弹窗或切换窗口后，松开鼠标的事件可能发给另一个窗口。
+        if event.type() in (QEvent.WindowDeactivate, QEvent.WindowBlocked, QEvent.Hide):
+            self._end_drag()
+        return super().event(event)
 
     def moveEvent(self, event):
         super().moveEvent(event)
@@ -381,6 +384,7 @@ class _PinBase(QWidget):
             event.ignore()
             return
         if not self._allow_close:
+            self._end_drag()
             dialog = _ConfirmDialog("关闭贴图", "关闭后，下次启动不再恢复这张贴图。", self,
                                     confirm_text="关闭贴图", destructive=True)
             accepted = dialog.exec()
@@ -404,6 +408,7 @@ class _PinBase(QWidget):
     def _show_menu(self, pos):
         if self._closing or self._closed:
             return
+        self._end_drag()
         menu = self._build_menu()
         menu.exec(pos)
         menu.deleteLater()
