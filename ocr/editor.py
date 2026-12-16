@@ -183,7 +183,10 @@ class OCRTextEdit(QTextEdit):
         tail = 0
         while tail < min(len(before), len(after)) - head and before[-1 - tail] == after[-1 - tail]:
             tail += 1
-        self._document.set_draft(text, (start + head, len(before) - head - tail, len(after) - head - tail))
+        self._apply_edit(text, (start + head, len(before) - head - tail, len(after) - head - tail))
+
+    def _apply_edit(self, text, edit):
+        self._document.set_draft(text, edit)
 
     def _update_marks(self):
         position = _utf16(self.toPlainText())

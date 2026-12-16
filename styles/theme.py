@@ -497,19 +497,29 @@ QFrame#FloatPanelSeparator, QFrame#OptionSeparator {{
     min-width: {T.HAIRLINE}px; max-width: {T.HAIRLINE}px;
     margin: 0 {T.TOOL_SEPARATOR_MARGIN}px;
 }}
-QWidget#FloatPanelCard QLabel, QWidget#ToolOptions QLabel {{
+QWidget#ToolOptions QLabel {{
     color: {g['note']}; font-size: {T.FONT_MD}px;
 }}
-QWidget#FloatPanelCard QLabel#OCRHeading, QWidget#FloatPanelCard QLabel[class="grouptitle"] {{
-    color: {g['text']}; font-size: {m['bodySize']}px; font-weight: 600;
+QWidget#FloatPanelCard QLabel, QScrollArea#OCRSummary QAbstractButton {{
+    color: {g['note']}; font-size: {T.OCR_NOTE_SIZE}px;
 }}
 QFrame#OCRDefinition {{
     background: {g['sheet']}; border: {T.HAIRLINE}px solid {g['edge']};
     border-radius: {T.OVERLAY_RADIUS}px;
 }}
 QFrame#OCRDefinition QLabel#OCRMeaning {{ color: {g['text']}; font-size: {m['bodySize']}px; }}
-QWidget#FloatPanelCard QLabel#OCRPending {{
-    background: transparent; color: {t['pending_line']}; padding: 0;
+QWidget#FloatPanelCard QLabel#OCRStatus, QWidget#FloatPanelCard QLabel#OCRPending {{
+    background: transparent; color: {g['note']}; padding: 0; font-size: {T.OCR_NOTE_SIZE}px;
+}}
+QWidget#OCRNotes QLabel#OCRStatus {{ padding-bottom: {T.SPACE_1}px; }}
+QWidget#FloatPanelCard QWidget#OCRNotes {{
+    border-bottom: {T.HAIRLINE}px solid {g['edge']};
+}}
+QScrollArea#OCRSummary {{
+    background: {g['canvas']}; border: none; border-top: {T.HAIRLINE}px solid {g['edge']};
+}}
+QScrollArea#OCRSummary > QWidget, QWidget#OCRSummaryRow {{
+    background: transparent;
 }}
 QWidget#FloatPanelCard QLabel[class="error"] {{ color: {g['error']}; }}
 QWidget#FloatPanelCard QPlainTextEdit QWidget {{ background: transparent; }}

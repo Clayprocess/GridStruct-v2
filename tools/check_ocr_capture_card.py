@@ -260,8 +260,10 @@ def check_card(app):
     assert "定位" in panel._ocr_hint.text()
     assert panel._ocr_hint.text() == "点原图定位，Ctrl+C 仅复制选区"
     assert isinstance(panel._ocr_layout, AppDropdown)
+    total = editor._footer.total
+    assert isinstance(total, AppButton) and total.isVisible() and total.text() == "求和 2,032.00"
     buttons = [b for b in panel._ocr_feedback.findChildren(QAbstractButton)
-               if b.isVisible() and b is not panel._ocr_layout]
+               if b.isVisible() and b not in (panel._ocr_layout, total)]
     assert all(isinstance(b, AppButton) and b.height() == 32 for b in buttons)
     assert {b.text() for b in buttons} == {"翻译", "工作台", "复制全文", "收起识别卡片", "下一处 (F8)"}
     assert [b for b in buttons if b.kind == "primary"] == [panel._copy_full]
