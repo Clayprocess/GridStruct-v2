@@ -1,5 +1,6 @@
 # 每屏保留原生截图，控制器共享全局逻辑选区，避免混合 DPI 跨窗重采样。
 import time
+import numpy as np
 from PySide6.QtWidgets import QApplication, QWidget
 from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion
 from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QSize, Signal, QObject, QTimer, QEvent
@@ -10,6 +11,7 @@ from settings import get_settings
 from annotate import shortcut_action, shortcut_tool
 from .screen import ScreenManager, capture_virtual_desktop
 from .snap import RegionDetector
+from .visual_grid import cell_pixels
 from .size_editor import SizeEditor
 
 _HANDLE = T.CAPTURE_HANDLE_SIZE
@@ -54,7 +56,7 @@ class ScreenShotWindow(QObject):
         self._pending_snap = QRect()
         self._sel_start = QRect()
         # Excel 的网格和裁剪框保留物理像素。分数 DPI 下，整数逻辑选区只够定位遮罩。
-        self._grid = ()
+        self._grid = None
         self._cell_anchor = QRect()
         self.selection_pixels = None
         self._pixels_start = None
@@ -81,6 +83,7 @@ class ScreenShotWindow(QObject):
             self._screen_region |= QRegion(frame.geometry)
         self._windows = [_ScreenOverlay(self, frame) for frame in self._shot.frames]
         self._snap = RegionDetector(
+            frames=self._shot.frames,
             ignored_hwnds={int(widget.winId()) for window in self._windows
                            for widget in (window, window.loupe)},
             only_window=get_settings().value("snap_only_window", False, type=bool))
@@ -118,7 +121,7 @@ class ScreenShotWindow(QObject):
             return
         self._refreshing = True
         self._sel = QRect()
-        self._grid = ()
+        self._grid = None
         self.selection_pixels = None
         self._pending_snap = QRect()
         self._snap_anim.stop()
@@ -268,8 +271,9 @@ class ScreenShotWindow(QObject):
         self._sel = self._manager.physical_rect_to_logical(pixels)
 
     def _select_cells(self, rect):
-        # Excel 的左、上框线各在 UIA 矩形外一像素，右、下框线已在矩形内。
-        self._select_pixels(rect.adjusted(-1, -1, 0, 0))
+        frame = next(f for f in self._shot.frames if f.geometry.contains(self._drag_start))
+        self._cell_rect = rect
+        self._select_pixels(cell_pixels(frame, rect))
 
     def _edited_pixels(self, previous, original_pixels):
         pixels = self._manager.logical_rect_to_physical(self._sel)
@@ -304,6 +308,9 @@ class ScreenShotWindow(QObject):
         handle = self._hit_handle(pos)
         if handle is not None:
             self._drag_mode = handle
+            if self._grid:
+                # 拉手柄时先还原外扩前的边界，粗线和贴屏裁剪不能让对边逐次漂移。
+                self._cell_anchor = self._cell_rect
         elif not self._sel.isNull() and self._sel.contains(pos):
             self._drag_mode = "move"
             self._set_cursor(Qt.ClosedHandCursor)
@@ -315,11 +322,12 @@ class ScreenShotWindow(QObject):
             # 在 Excel 单元格上按下：拖动时按格选（同 Excel 拖选），按住 Alt 才自由框选。
             screen = self._manager.screen_at(pos)
             point = self._manager.logical_to_physical(pos, screen)
-            self._grid = self._snap.cells_at(point)
-            self._cell_anchor = _nearest_cell(self._grid, point) if self._grid else QRect()
+            cells = self._snap.cells_at(point)
+            self._grid = _CellGrid(cells) if cells else None
+            self._cell_anchor = self._grid.nearest(point) if cells else QRect()
         else:
             self._drag_mode = "create"
-            self._grid = ()
+            self._grid = None
             self.selection_pixels = None
             self._sel = QRect(pos, pos)
             self._show_snap(QRect())
@@ -361,7 +369,7 @@ class ScreenShotWindow(QObject):
         if self._drag_mode == "cells" and not free:
             screen = self._manager.screen_at(pos) or self._manager.screen_at(self._drag_start)
             point = self._manager.logical_to_physical(pos, screen)
-            self._select_cells(_cell_range(self._grid, self._cell_anchor, _nearest_cell(self._grid, point)))
+            self._select_cells(self._grid.span(self._cell_anchor, self._grid.nearest(point)))
         elif self._drag_mode in ("create", "cells"):
             self.selection_pixels = None
             if square:
@@ -385,8 +393,9 @@ class ScreenShotWindow(QObject):
             elif self._grid or self._pixels_start is not None:
                 pixels = self._edited_pixels(self._sel_start, self._pixels_start)
                 if self._grid and not free:
-                    raw = pixels.adjusted(1, 1, 0, 0)
-                    self._select_cells(_snap_edges(raw, self._grid, self._drag_mode))
+                    raw = self._cell_anchor.adjusted(
+                        *(end - start for start, end in zip(self._pixels_start.getCoords(), pixels.getCoords())))
+                    self._select_cells(self._grid.snap_edges(raw, self._drag_mode))
                 else:
                     self._select_pixels(pixels)
         self._sel = self._sel.intersected(self._vg)
@@ -401,10 +410,11 @@ class ScreenShotWindow(QObject):
             if (pos - self._drag_start).manhattanLength() < QApplication.startDragDistance():
                 previous, dirty = QRect(self._sel), self._hover_region()
                 self._sel = QRect(self._pending_snap)
-                if self._grid and self._sel == self._manager.physical_rect_to_logical(self._cell_anchor):
+                if (self._grid and not event.modifiers() & Qt.AltModifier
+                        and self._sel == self._manager.physical_rect_to_logical(self._cell_anchor)):
                     self._select_cells(self._cell_anchor)
                 else:
-                    self._grid = ()
+                    self._grid = None
                 self._pending_snap = QRect()
                 self._show_snap(QRect())
                 self._pointer_pos = pos
@@ -416,13 +426,13 @@ class ScreenShotWindow(QObject):
             return
         self.mouse_move(event)
         previous, dirty = QRect(self._sel), self._hover_region()
-        if event.modifiers() & Qt.AltModifier:
-            self._grid = ()  # 按住 Alt 松手的是自由选区，之后拉边角也不再对齐单元格
+        if event.modifiers() & Qt.AltModifier or self._drag_mode == "move" or self.selection_pixels is None:
+            self._grid = None  # 自由选区和移位后的选区，之后拉边角也不再对齐单元格
         self._drag_mode = None
         pos = event.globalPosition().toPoint() if len(self._windows) == 1 else self._manager.cursor_position()
         if self._sel.width() < _MIN_SIZE or self._sel.height() < _MIN_SIZE:
             self._sel = QRect()
-            self._grid = ()
+            self._grid = None
             self.selection_pixels = None
             self._snap.redetect(pos)
         self._set_cursor(self._hover_cursor(pos))
@@ -511,7 +521,7 @@ class ScreenShotWindow(QObject):
                 self._sel.translate(dx, dy)
                 self._clamp_position()
             if self._sel != previous:
-                self._grid = ()
+                self._grid = None
                 if self.selection_pixels is not None:
                     self._select_pixels(self._edited_pixels(previous, self.selection_pixels))
             self.selectionChanged.emit(QRect(self._sel))
@@ -519,7 +529,7 @@ class ScreenShotWindow(QObject):
 
     def _set_selection(self, rect, pixels=None):
         previous, dirty = QRect(self._sel), self._hover_region()
-        self._grid = ()
+        self._grid = None
         self.selection_pixels = pixels
         self._sel = rect.intersected(self._vg)
         self._show_snap(QRect())
@@ -647,49 +657,52 @@ class ScreenShotWindow(QObject):
         self._sel = QRect(x, y, w, hh).normalized()
 
 
-def _nearest_cell(cells, pos):
-    """含 pos 的单元格；拖出表格区时取离鼠标最近的那格（截图时画面冻结，不能滚动）。"""
-    def distance(cell):
-        dx = max(cell.left() - pos.x(), 0, pos.x() - cell.right())
-        dy = max(cell.top() - pos.y(), 0, pos.y() - cell.bottom())
-        return dx * dx + dy * dy
-    return min(cells, key=distance)
+class _CellGrid:
+    """按下时一次取出物理边界，4K 下移动鼠标不再逐个访问数千个 QRect。"""
 
+    def __init__(self, cells):
+        self.cells = cells
+        self.left, self.top, self.right, self.bottom = np.array(
+            [cell.getCoords() for cell in cells], dtype=np.int64).T.copy()
 
-def _cell_range(cells, first, last):
-    """两格围成的整块区域；压到合并单元格的一部分时把整个合并格包进来（同 Excel）。"""
-    rect, grown = first.united(last), True
-    while grown:
-        grown = False
-        for cell in cells:
-            part = cell.intersected(rect)
-            # 只算真正压住的：相邻单元格的矩形可能共用一像素的表格线。
-            if part.width() > 2 and part.height() > 2 and not rect.contains(cell):
-                rect, grown = rect.united(cell), True
-    return rect
+    def nearest(self, pos):
+        # 冻结的画面不能滚动，拖出表格时就近选最外面的格。
+        x, y = pos.x(), pos.y()
+        dx = np.maximum(0, np.maximum(self.left - x, x - self.right))
+        dy = np.maximum(0, np.maximum(self.top - y, y - self.bottom))
+        return self.cells[int(np.argmin(dx * dx + dy * dy))]
 
+    def span(self, first, last):
+        rect = first.united(last)
+        while True:
+            # 只算真正压住的合并格，相邻单元格可能共用一像素表格线。
+            l, t, r, b = rect.getCoords()
+            touched = ((self.left <= r - 2) & (self.right >= l + 2)
+                       & (self.top <= b - 2) & (self.bottom >= t + 2))
+            partial = touched & ((self.left < l) | (self.right > r) | (self.top < t) | (self.bottom > b))
+            if not partial.any():
+                return rect
+            for i in np.flatnonzero(partial):
+                rect = rect.united(self.cells[i])
 
-def _snap_edges(sel, cells, handle):
-    """拉边角时，被拉动的边落到最近的单元格边界上；拉出表格区范围的边不对齐。"""
-    bounds = cells[0]
-    for cell in cells[1:]:
-        bounds = bounds.united(cell)
+    def snap_edges(self, sel, handle):
+        """只将手柄拉动的边吸到最近的单元格边界。"""
+        def nearest(value, edges, low, high):
+            if low.min() <= value <= high.max():
+                return int(edges[np.abs(edges - value).argmin()])
+            return value
 
-    def nearest(value, edges, low, high):
-        return min(edges, key=lambda edge: abs(edge - value)) if low <= value <= high else value
-
-    left, top, right, bottom = sel.left(), sel.top(), sel.right(), sel.bottom()
-    # 0 左上 1 上 2 右上 3 右 4 右下 5 下 6 左下 7 左
-    if handle in (0, 6, 7):
-        left = nearest(left, {c.left() for c in cells}, bounds.left(), bounds.right())
-    if handle in (2, 3, 4):
-        right = nearest(right, {c.right() for c in cells}, bounds.left(), bounds.right())
-    if handle in (0, 1, 2):
-        top = nearest(top, {c.top() for c in cells}, bounds.top(), bounds.bottom())
-    if handle in (4, 5, 6):
-        bottom = nearest(bottom, {c.bottom() for c in cells}, bounds.top(), bounds.bottom())
-    rect = QRect(QPoint(left, top), QPoint(right, bottom)).normalized()
-    return _cell_range(cells, rect, rect) if rect.width() >= _MIN_SIZE and rect.height() >= _MIN_SIZE else sel
+        left, top, right, bottom = sel.getCoords()
+        if handle in (0, 6, 7):
+            left = nearest(left, self.left, self.left, self.right)
+        if handle in (2, 3, 4):
+            right = nearest(right, self.right, self.left, self.right)
+        if handle in (0, 1, 2):
+            top = nearest(top, self.top, self.top, self.bottom)
+        if handle in (4, 5, 6):
+            bottom = nearest(bottom, self.bottom, self.top, self.bottom)
+        rect = QRect(QPoint(left, top), QPoint(right, bottom)).normalized()
+        return self.span(rect, rect) if rect.width() >= _MIN_SIZE and rect.height() >= _MIN_SIZE else sel
 
 
 class _ScreenOverlay(QWidget):
