@@ -64,6 +64,9 @@ def check(app):
 
 
 def check_consecutive_selections(app, image):
+    with QPainter(image) as painter:
+        for y in (30, 80, 130, 180):
+            painter.fillRect(30, y + 10, 200, 4, QColor(T.LIGHT["foreground"]))
     win = AnnotationWindow(image, QPoint())
     win.show()
     app.processEvents()
@@ -105,12 +108,13 @@ def check_consecutive_selections(app, image):
         assert "1 处未找到" in win._options.notice.text()
         win.trigger_action("undo")
         undone = win._render().toImage()
-        assert undone.pixelColor(60, 40) == QColor(T.REDACTION_COLOR)
-        assert undone.pixelColor(60, 90) == QColor(T.LIGHT["background"])
+        blurred = undone.pixelColor(60, 40)
+        assert blurred not in (QColor(T.LIGHT["foreground"]), QColor(T.LIGHT["background"]))
+        assert undone.pixelColor(60, 90) == QColor(T.LIGHT["foreground"])
         win.trigger_action("redo")
         win.trigger_action("copy")
         output = copied[0].toImage()
-        assert all(output.pixelColor(row.box.center()) == QColor(T.REDACTION_COLOR) for row in results)
+        assert all(output.pixelColor(row.box.center()) == blurred for row in results)
     app.processEvents()
 
 
