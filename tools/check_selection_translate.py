@@ -1111,6 +1111,7 @@ def check_copy_interruption(app):
         return uia.Selection("兼容取词")
 
     with test_controller(app) as (ctrl, _, _), patch.object(uia, "foreground", return_value=3), \
+            patch.object(uia, "focused_window", return_value=4), \
             patch("selection.controller.show_toast") as toast, \
             patch("selection.clipboard.copy_selection", side_effect=verified) as copy, \
             patch("selection.gesture.register", return_value=True), \

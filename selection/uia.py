@@ -18,6 +18,13 @@ class _ThreadInfo(C.Structure):
                 ("other", W.HWND * 4), ("caret", W.RECT)]
 
 
+class _ProcessEntry(C.Structure):
+    _fields_ = [("size", W.DWORD), ("usage", W.DWORD), ("pid", W.DWORD),
+                ("heap", C.c_size_t), ("module", W.DWORD), ("threads", W.DWORD),
+                ("parent", W.DWORD), ("priority", W.LONG), ("flags", W.DWORD),
+                ("image", W.WCHAR * 260)]
+
+
 if sys.platform == "win32":
     _user = C.WinDLL("user32")
     _user.GetForegroundWindow.argtypes = ()
@@ -35,6 +42,10 @@ if sys.platform == "win32":
     _user.WindowFromPoint.restype = W.HWND
     _user.GetAncestor.restype = W.HWND
     _kernel = C.WinDLL("kernel32")
+    _kernel.CreateToolhelp32Snapshot.argtypes = (W.DWORD, W.DWORD)
+    _kernel.CreateToolhelp32Snapshot.restype = W.HANDLE
+    _kernel.Process32FirstW.argtypes = (W.HANDLE, C.POINTER(_ProcessEntry))
+    _kernel.Process32NextW.argtypes = (W.HANDLE, C.POINTER(_ProcessEntry))
     _kernel.OpenProcess.argtypes = (W.DWORD, W.BOOL, W.DWORD)
     _kernel.OpenProcess.restype = W.HANDLE
     _kernel.CloseHandle.argtypes = (W.HANDLE,)
@@ -316,14 +327,41 @@ def _allowed_image(pid, *, copying):
             return name
 
 
+def _process_parents():
+    if sys.platform != "win32":
+        return {}
+    snapshot = _kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == W.HANDLE(-1).value:
+        return {}
+    try:
+        entry = _ProcessEntry(C.sizeof(_ProcessEntry))
+        parents = {}
+        found = _kernel.Process32FirstW(snapshot, byref(entry))
+        while found:
+            parents[entry.pid] = entry.parent
+            found = _kernel.Process32NextW(snapshot, byref(entry))
+        return parents
+    finally:
+        _kernel.CloseHandle(snapshot)
+
+
 def renderer_pid(target, owner):
-    # 不能只看序号变化，否则后台程序同步的剪贴板内容可能被当成选区并覆盖。
-    host = _allowed_image(window_pid(target.hwnd), copying=True)
+    host_pid = window_pid(target.hwnd)
     pid = window_pid(owner)
+    # 同进程的其他文档窗口仍走原有归属检查，不能借渲染进程例外放行。
+    if host_pid not in target.pids or pid == host_pid:
+        return None
+    host = _allowed_image(host_pid, copying=True)
     writer = _allowed_image(pid, copying=True)
     if (host in ("teams", "ms-teams") and writer in ("teams", "ms-teams", "msedgewebview2")
             or host == "zoom" and writer in ("zoom", "zcefagent", "msedgewebview2")):
-        return pid
+        # 多个应用共用 WebView2，仅接受当前前台进程的后代。逐级移除避免 PID 复用形成环。
+        parents = _process_parents()
+        current = pid
+        while current in parents:
+            current = parents.pop(current)
+            if current == host_pid:
+                return pid
 
 
 def foreground():

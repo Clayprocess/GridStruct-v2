@@ -27,6 +27,8 @@ class _SelectionMonitor(Monitor):
             self.controller.interrupt((time or clipboard._last_input()) if click else None)
         elif self is self.controller.monitor:
             super().input(event, point, time)
+        elif self is self.controller.copy_guard:
+            self.controller.interrupt()
 
 
 class SelectionController(QObject):
@@ -90,13 +92,23 @@ class SelectionController(QObject):
     def interrupt(self, click_time=None):
         if self.badge and self.badge.selection:
             self.badge.dismiss()
-        if self.points and self.timer.isActive():
+        if self.timer.isActive() and (self.points or self.manual):
             self._cancel_request()
         if self.copy_job:
             if not self.copy_input.is_set() or click_time is None:
                 self._click_time = click_time
             self.copy_input.set()
             self.cancel_copy.set()
+
+    def _start_guard(self):
+        if self.monitor or self.copy_guard:
+            return True
+        guard = _SelectionMonitor(self)
+        if not guard.start():
+            guard.deleteLater()
+            return False
+        self.copy_guard = guard
+        return True
 
     def _stop_guard(self):
         if self.copy_guard:
@@ -135,8 +147,15 @@ class SelectionController(QObject):
         self.points = points
         self.manual = hotkey and points is None
         self.allow_copy = (self.manual or points is not None) and self.clipboard
+        if self.manual and (not self.worker or self.waiting_ready):
+            # 未启用自动圆标时也要监听启动期间的输入，不能对后来切换的控件复制。
+            if not self._start_guard():
+                self._hint("无法确认取词期间的输入，请稍后重试。")
+                return
+            self.startup_focus = uia.focused_window(self.hwnd)
         self.prepare()
         if not self.worker:
+            self._stop_guard()
             self._hint("取词服务未能启动，请稍后重试。")
             return
         self.timer.start()
@@ -162,7 +181,8 @@ class SelectionController(QObject):
     def _poll(self):
         if not self.timer.isActive():
             return
-        if self.hwnd != uia.foreground():
+        if (self.hwnd != uia.foreground()
+                or self.waiting_ready and self.manual and uia.focused_window(self.hwnd) != self.startup_focus):
             self._cancel_request()
             return
         try:
@@ -182,20 +202,17 @@ class SelectionController(QObject):
         self.timer.stop()
         if isinstance(result, uia.CopyTarget):
             if expired or not self.allow_copy or not self.clipboard or result.hwnd != self.hwnd:
-                self._present(None)
-                return
+                result = None
         self._present(result)
+        if not self.copy_job:
+            self._stop_guard()
 
     def _copy(self, result):
         self.copy_input.clear()
         self._pending_ack = None
-        if not self.monitor:
-            guard = _SelectionMonitor(self)
-            if not guard.start():
-                guard.deleteLater()
-                self._present(None)
-                return
-            self.copy_guard = guard
+        if not self._start_guard():
+            self._present(None)
+            return
         if not self.copy_window:
             self.copy_window = QWidget()
         self.cancel_copy = Event()
@@ -337,11 +354,13 @@ class SelectionController(QObject):
         # 握手前尚未发出查询，取消时可复用正在启动的进程。
         if self.waiting_ready:
             self.timer.stop()
+            self._stop_guard()
         else:
             self._retire()
 
     def _retire(self):
         self.timer.stop()
+        self._stop_guard()
         self._close_reader()
         self.reaper.start()
 

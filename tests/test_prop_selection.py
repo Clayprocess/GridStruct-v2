@@ -75,10 +75,14 @@ class FakeWin32Clipboard:
     ("ms-teams", "msedgewebview2", "input"), ("ms-teams", "msedgewebview2", "changed"),
     ("ms-teams", "msedgewebview2", "empty"), ("ms-teams", "unrelated", "foreign"),
     ("zoom", "zoom", "blur"),
+    ("ms-teams", "msedgewebview2", "otherTree"),
+    ("ms-teams", "msedgewebview2", "unknownTree"),
+    ("ms-teams", "ms-teams", "otherWindow"),
+    ("zoom", "zoom", "otherTree"),
 ])
 def test_renderer_copy(monkeypatch, host, writer, event):
     target = uia.CopyTarget(10, 11, frozenset({41, 42}), (1,))
-    win = FakeWin32Clipboard(100, 12, {13}, 0)
+    win = FakeWin32Clipboard(100, 15 if event == "otherWindow" else 12, {13}, 0)
     now = 0
     sent = []
 
@@ -106,7 +110,9 @@ def test_renderer_copy(monkeypatch, host, writer, event):
     monkeypatch.setattr(clipboard, "monotonic", lambda: now)
     monkeypatch.setattr(uia, "foreground", lambda: 90 if sent and event == "blur" else 10)
     monkeypatch.setattr(uia, "focused_window", lambda hwnd: 11)
-    monkeypatch.setattr(uia, "window_pid", lambda hwnd: {10: 41, 11: 42, 12: 43}[hwnd])
+    monkeypatch.setattr(uia, "window_pid", lambda hwnd: {10: 41, 11: 42, 12: 43, 15: 41}[hwnd])
+    parents = {43: 44, 44: 91 if event == "otherTree" else 41}
+    monkeypatch.setattr(uia, "_process_parents", lambda: {} if event == "unknownTree" else parents.copy())
     monkeypatch.setattr(uia, "_allowed", lambda *a, **kw: True)
     monkeypatch.setattr(uia, "_allowed_image", lambda pid, **kw: host if pid == 41 else writer, raising=False)
     result = clipboard.copy_selection(target, 30, lambda: False, recheck,
@@ -114,6 +120,8 @@ def test_renderer_copy(monkeypatch, host, writer, event):
     assert len(sent) == 1
     if event == "ok":
         assert result == uia.Selection("选区") and win.data == win.backup and win.empties == 1
+    elif event in ("foreign", "otherTree", "unknownTree", "otherWindow"):
+        assert result is None and win.empties == 0 and win.data == {13: "选区"}
     else:
         if isinstance(result, clipboard.Recovery):
             assert result.uncertain and not result.retry()
