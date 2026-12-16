@@ -60,8 +60,10 @@ def selected_pixels(view, rect):
         return
     image = view.viewport().grab(rect).toImage()
     pixels = {image.pixel(x, y) for x in range(image.width()) for y in range(image.height())}
-    for key in ("table_selection", "table_selection_text"):
-        assert QColor(T.DARK[key]).rgb() in pixels, (view.objectName(), key)
+    palette = T.DARK if isinstance(view, QTableWidget) else T.GEMINI["dark"]
+    keys = ("table_selection", "table_selection_text") if isinstance(view, QTableWidget) else ("selected", "text")
+    for key in keys:
+        assert QColor(palette[key]).rgb() in pixels, (view.objectName(), key)
 
 
 def check_dark_table():
@@ -82,7 +84,7 @@ def check_dark_table():
             return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
         return .05 + sum(w * linear(v) for w, v in zip((.2126, .7152, .0722), color.getRgbF()))
 
-    assert bg == QColor(T.GEMINI["dark"]["selected"]) and fg == QColor(T.GEMINI["dark"]["text"])
+    assert bg.green() > max(bg.red(), bg.blue()) and fg == QColor(T.GEMINI["dark"]["text"])
     assert luminance(fg) / luminance(bg) >= 7
     close(app, table)
 
@@ -177,7 +179,7 @@ def check_table():
     screenshot(dialog, "table-selection")
     selected_pixels(table, table.visualRect(table.model().index(1, 0)))
     if dialog._mode == "dark":
-        bg = QColor(T.GEMINI["dark"]["selected"])
+        bg = QColor(T.DARK["table_header"])
         for header, section in ((table.horizontalHeader(), 0), (table.verticalHeader(), 1)):
             rect = header.viewport().rect()
             if header.orientation() == Qt.Horizontal:

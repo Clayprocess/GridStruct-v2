@@ -5,8 +5,8 @@
 # 实色配对验收目标：普通文字至少 4.5∶1，关键图形和焦点描边至少 3∶1。
 LIGHT = {
     # 底色与文字
-    "background":        "#ffffff",  # --background: 0 0% 100%
-    "foreground":        "#09090b",  # --foreground: 240 10% 3.9%
+    "background":        "#f1f2f5",
+    "foreground":        "#18181b",
     # 卡片 / 浮层
     "card":              "#ffffff",  # --card
     "card_foreground":   "#09090b",  # --card-foreground
@@ -31,7 +31,7 @@ LIGHT = {
     "destructive_foreground": "#fafafa",
     "destructive_hover": "#b91c1c",
     # 边框与输入框
-    "border":            "#e4e4e7",  # --border: 240 5.9% 90%
+    "border":            "#dcdfe6",
     "input":             "#e4e4e7",  # --input
     "ring":              "#18181b",  # --ring（focus 环）
     # OCR 文字标记用的浅底，同时是 XLSX 待核底色。界面表格单独用 table_pending。
@@ -41,11 +41,11 @@ LIGHT = {
 }
 
 DARK = {
-    "background":        "#09090b",  # --background: 240 10% 3.9%
-    "foreground":        "#fafafa",  # --foreground: 0 0% 98%
-    "card":              "#09090b",
+    "background":        "#222428",
+    "foreground":        "#eaecef",
+    "card":              "#16181c",
     "card_foreground":   "#fafafa",
-    "popover":           "#09090b",
+    "popover":           "#222428",
     "popover_foreground":"#fafafa",
     "primary":           "#fafafa",  # 深色下主按钮反转为白底黑字
     "primary_foreground":"#18181b",
@@ -63,7 +63,7 @@ DARK = {
     "error_text":        "#fca5a5",
     "destructive_foreground": "#fafafa",
     "destructive_hover": "#b91c1c",
-    "border":            "#27272a",
+    "border":            "#2c2f36",
     "input":             "#27272a",
     "ring":              "#d4d4d8",  # --ring: 240 4.9% 83.9%
     "pending":           "#422006",  # OCR 文字标记
@@ -72,21 +72,20 @@ DARK = {
 
 LIGHT.update({
     "error_text": LIGHT["destructive"],
-    "table_surface": LIGHT["muted"], "table_control": "#f8f8f9",
-    "table_card": LIGHT["card"], "table_foreground": LIGHT["foreground"],
-    "table_muted": LIGHT["muted_foreground"], "table_border": LIGHT["border"],
-    "table_selection": "#dce8ff", "table_selected_foreground": "#172b4d",
-    "table_pending": "#fff3c4", "table_pending_foreground": "#694600",
-    "table_hover": "#eeeeef", "table_focus": "#246fd1", "table_tab_active": "#217346",
+    "table_control": "#f5f6f8", "table_selection": "#e7f0eb", "table_tint": "#1c217346", "table_header": "#d9eee3",
+    "table_pending": "#fff6d9", "table_pending_foreground": "#735000",
+    "table_hover": "#eeeeef", "table_focus": "#246fd1", "table_green": "#217346",
 })
 DARK.update({
-    "table_surface": "#25282d", "table_control": "#2c3037",
-    "table_card": "#1b1d21", "table_foreground": "#edf0f5",
-    "table_muted": "#b5bdc9", "table_border": "#454b56",
-    "table_selected_foreground": "#edf0f5",
-    "table_pending": "#55401e", "table_pending_foreground": "#ffe4a3",
-    "table_hover": "#373d47", "table_focus": "#8abbff", "table_tab_active": "#76c99d",
+    "table_control": "#2a2d34", "table_selection": "#1f362f", "table_tint": "#2c4cc38a", "table_header": "#203d33",
+    "table_pending": "#382f20", "table_pending_foreground": "#ffdc91",
+    "table_hover": "#373d47", "table_focus": "#8abbff", "table_green": "#4cc38a",
 })
+for palette in (LIGHT, DARK):
+    palette.update(table_surface=palette["background"], table_card=palette["card"],
+                   table_foreground=palette["foreground"], table_selection_text=palette["foreground"],
+                   table_selected_foreground=palette["foreground"],
+                   table_muted=palette["muted_foreground"], table_border=palette["border"])
 TABLE_CONTROL_RADIUS = 9
 WORKBENCH_RESULT_MIN = 360
 WORKBENCH_SOURCE_MIN = 360
@@ -170,28 +169,32 @@ THEMES = {"light": LIGHT, "dark": DARK}
 # Widgets 和 Qt Quick 共用的 Gemini 表面与排版。半透明色按 Qt 的 AARRGGBB 顺序。
 GEMINI = {
     "light": {
-        "popup": "#FFFFFF", "edge": "#DCDCE0", "secondarySheet": "#F5F5F7",
-        "dot": "#14000000", "sheet": "#FFFFFF", "copy": "#296BDD", "copyHover": "#215FCD",
+        "popup": "#FFFFFF", "edge": LIGHT["border"], "secondarySheet": "#E8EBF0",
+        "dot": "#14000000", "copy": "#296BDD", "copyHover": "#215FCD",
         "scrollThumb": "#BDBEC4", "closeHover": "#FCE3E3",
         "workbenchFocus": "#626262",
-        "sidebar": "#F1F1F3", "canvas": "#FFFFFF", "search": "#E4E4E7",
-        "selected": "#DFDFE3", "hover": "#E6E6EA", "card": "#F5F5F7",
-        "text": "#1D1D1F", "note": "#6E6E73", "line": "#0F000000",
-        "accent": "#4A8FF5", "off": "#D6D6DA", "pill": "#EBEBEF",
-        "comboBorder": "#00000000", "error": LIGHT["error_text"],
+        "search": "#E4E4E7",
+        "selected": "#DFDFE3", "hover": "#E6E6EA",
+        "note": "#60626A",
+        "accent": "#4A8FF5", "off": "#D6D6DA",
+        "error": LIGHT["error_text"],
     },
     "dark": {
-        "popup": "#25262B", "edge": "#393A40", "secondarySheet": "#1F2023",
-        "dot": "#12FFFFFF", "sheet": "#191A1D", "copy": "#4468E0", "copyHover": "#385CCB",
+        "popup": "#25262B", "edge": DARK["border"], "secondarySheet": "#101215",
+        "dot": "#12FFFFFF", "copy": "#4468E0", "copyHover": "#385CCB",
         "scrollThumb": "#55565D", "closeHover": "#572F36",
         "workbenchFocus": "#B7B7B7",
-        "sidebar": "#1F2023", "canvas": "#111214", "search": "#2B2C30",
-        "selected": "#303136", "hover": "#29292C", "card": "#191A1D",
-        "text": "#F2F2F7", "note": "#8E9098", "line": "#12FFFFFF",
-        "accent": "#5579F0", "off": "#3A3B40", "pill": "#1F2023",
-        "comboBorder": "#24FFFFFF", "error": DARK["error_text"],
+        "search": "#2B2C30",
+        "selected": "#373B43", "hover": "#30333A",
+        "note": "#ADB1BB",
+        "accent": "#5579F0", "off": "#3A3B40",
+        "error": DARK["error_text"],
     },
 }
+for mode, palette in THEMES.items():
+    GEMINI[mode].update(sidebar=palette["background"], canvas=palette["background"],
+                        card=palette["card"], sheet=palette["card"], line=palette["border"],
+                        text=palette["foreground"], pill=palette["table_control"])
 # 分段开关的选中块浮在同色浅底上，暗色则用较亮的中性灰。
 GEMINI["light"].update(segmentTrack=GEMINI["light"]["canvas"], segmentActive=GEMINI["light"]["popup"],
                        segmentHover=LIGHT["secondary"])
@@ -199,7 +202,6 @@ GEMINI["dark"].update(segmentTrack=GEMINI["dark"]["sheet"], segmentActive=GEMINI
                       segmentHover=GEMINI["dark"]["popup"])
 GEMINI["light"]["optionHighlight"] = GEMINI["light"]["hover"]
 GEMINI["dark"]["optionHighlight"] = GEMINI["dark"]["selected"]
-DARK.update(table_selection=GEMINI["dark"]["selected"], table_selection_text=GEMINI["dark"]["text"])
 GEMINI_METRICS = {
     "white": "#FFFFFF", "shadow": "#24000000", "clear": "#00000000",
     "titleSize": 16, "bodySize": 14, "noteSize": FONT_SM, "iconSize": ICON_SIZE,

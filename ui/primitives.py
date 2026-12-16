@@ -291,6 +291,7 @@ class _Popup(QWidget):
     def hideEvent(self, event):
         self.view.selectionModel().clear()
         super().hideEvent(event)
+        self.parentWidget().update()
         self.parentWidget().popup_closed.emit()
 
     def eventFilter(self, watched, event):
@@ -348,6 +349,7 @@ class _Popup(QWidget):
         index = self.view.model().index(row, 0)
         self.view.setCurrentIndex(index)
         self.show()
+        self.parentWidget().update()
         self.view.setFocus(Qt.PopupFocusReason)
         self.view.scrollTo(index)
 
@@ -355,15 +357,16 @@ class _Popup(QWidget):
         _draw_panel(self, "popup", "line")
 
 
-def _draw_panel(widget, fill, edge):
+def _draw_panel(widget, fill, edge, *, inset=SHADOW_SPACE):
     g = _colors()
     shadow, radius = M["small"], M["cardRadius"]
-    panel = QRectF(widget.rect()).adjusted(SHADOW_SPACE, SHADOW_SPACE, -SHADOW_SPACE, -SHADOW_SPACE)
+    margin = inset or T.HAIRLINE / 2
+    panel = QRectF(widget.rect()).adjusted(margin, margin, -margin, -margin)
     with QPainter(widget) as p:
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(M["shadow"]))
-        for i in range(shadow):
+        for i in range(shadow if inset else 0):
             p.setOpacity((shadow - i) / (shadow * 4))
             p.drawRoundedRect(panel.adjusted(-i, -i, i, i).translated(0, M["tiny"]),
                               radius + i, radius + i)
@@ -425,7 +428,8 @@ class AppDropdown(_Pill):
         g = _colors()
         size = M["iconSize"]
         with QPainter(self) as p:
-            self._background(p, g["pill"], g["selected"], g["comboBorder"])
+            base = g["selected"] if self._popup.isVisible() else g["pill"]
+            self._background(p, base, g["selected"])
             p.setPen(QColor(g["text"]))
             area = self.rect().adjusted(M["large"], 0, -HEIGHT - M["tiny"], 0)
             p.drawText(area, Qt.AlignCenter, self.fontMetrics().elidedText(

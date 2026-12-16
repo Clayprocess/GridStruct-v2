@@ -33,9 +33,8 @@ def build_qss(t: dict) -> str:
     m = T.GEMINI_METRICS
     r = T.RADIUS_MD
     g = T.GEMINI['dark' if t == T.DARK else 'light']
-    selected = t['table_selection'] if t == T.DARK else g['selected']
-    table_text = t['table_selection_text'] if t == T.DARK else t['table_selected_foreground']
-    selected_text = table_text if t == T.DARK else g['text']
+    selected, selected_text = g['selected'], g['text']
+    table_text = t['table_selection_text']
     return f"""
 /* ===== 基础控件 ===== */
 QWidget {{
@@ -588,13 +587,9 @@ QFrame#SizeEditor QToolButton:checked {{ background: {g['selected']}; }}
 QPushButton#ToastAction {{ padding: 0 {m['buttonPadding']}px; }}
 
 /* ===== 识别工作台（表格与文字共用） ===== */
-QScrollArea#TableCanvasArea, QGraphicsView#OCRPreview {{
-    background-color: {t['muted']};
-    border: 1px solid {t['border']};
-    border-radius: {r}px;
-}}
-QScrollArea#TableCanvasArea > QWidget#qt_scrollarea_viewport {{
-    background-color: {t['muted']};
+QWidget#TableWorkbench QScrollArea#TableCanvasArea,
+QWidget#TableWorkbench QGraphicsView#OCRPreview {{
+    background: {g['secondarySheet']}; border: none;
 }}
 /* 预览右下角的缩放条（ui/zoom.py），浮在原图上 */
 QFrame#ZoomBar {{
@@ -664,7 +659,7 @@ QLabel#OCRPending {{
 }}
 
 QWidget#OCRReview QComboBox {{ color: {t['table_foreground']}; background: transparent; border: none; padding: 4px 6px; }}
-QWidget#TableWorkbench {{ background: {g['canvas'] if t == T.DARK else g['sidebar']}; }}
+QWidget#TableWorkbench {{ background: transparent; }}
 QWidget#TableWorkbench > QWidget, QWidget#CardSpace QWidget {{
     background: transparent; color: {g['text']};
 }}
@@ -761,8 +756,8 @@ QFrame#TablePicker {{ background: {t['table_control']}; border: 1px solid {t['ta
 QScrollArea#TableTabViewport, QScrollArea#TableTabViewport > QWidget {{ background: transparent; border: none; }}
 QTabBar#TableTabs {{ background: transparent; border: none; }}
 QTabBar#TableTabs::tab {{ background: transparent; color: {t['table_muted']}; border: none; border-bottom: 2px solid transparent; padding: 2px 6px; margin: 0; font-size: {T.FONT_SM}px; }}
-QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['table_foreground']}; border-bottom-color: {t['table_tab_active']}; font-weight: 600; }}
-QTabBar#TableTabs::tab:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
+QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['table_green']}; border-bottom-color: {t['table_green']}; font-weight: 600; }}
+QTabBar#TableTabs::tab:!selected:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
 QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0; padding: 3px; border-radius: 4px; }}
 QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
 QTableWidget#ReviewTable {{
@@ -808,8 +803,6 @@ QWidget#TableWorkbench QToolButton[class="primary"]:disabled {{
     background: {g['pill']}; color: {g['note']};
 }}
 QWidget#TableWorkbench QFrame#TablePicker {{ border: none; background: transparent; }}
-QWidget#TableWorkbench QTabBar#TableTabs::tab {{ border: none; border-radius: 14px; }}
-QWidget#TableWorkbench QTabBar#TableTabs::tab:selected {{ background: {g['selected']}; color: {g['text']}; }}
 QWidget#TableWorkbench QFrame#RecognitionModeCapsule {{
     border: none; background: {g['pill']}; border-radius: {T.WORKBENCH_PILL_HEIGHT // 2}px;
 }}
@@ -829,22 +822,23 @@ QWidget#TableWorkbench QTableWidget {{
 }}
 QWidget#TableWorkbench QTextEdit#OCRFullText,
 QWidget#TableWorkbench QTextEdit#ReferenceOutput,
-QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit,
-QWidget#TableWorkbench QTableWidget#ReviewTable,
-QWidget#TableWorkbench QTableWidget#ReferenceOutput {{
+QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
     selection-background-color: {selected}; selection-color: {selected_text};
 }}
 QWidget#TableWorkbench QHeaderView::section, QWidget#TableWorkbench QTableCornerButton::section {{
     background: {g['pill']}; color: {g['note']}; border: none;
+    border-right: 1px solid {g['line']}; border-bottom: 1px solid {g['line']};
 }}
-QWidget#TableWorkbench QTableWidget#ReviewTable::item:selected,
-QWidget#TableWorkbench QTableWidget#ReferenceOutput::item:selected,
-QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:checked,
-QWidget#TableWorkbench QTableWidget#ReferenceOutput QHeaderView::section:checked {{
-    background: {selected}; color: {selected_text};
+QWidget#TableWorkbench QTableWidget::item:selected {{
+    background: {t['table_selection']}; color: {table_text};
 }}
+QWidget#TableWorkbench QHeaderView::section:checked {{
+    background: {t['table_header']}; color: {t['table_green']};
+}}
+QWidget#TableWorkbench QHeaderView::section:horizontal:checked {{ border-bottom-color: {t['table_green']}; }}
+QWidget#TableWorkbench QHeaderView::section:vertical:checked {{ border-right-color: {t['table_green']}; }}
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
-    background: {g['sheet']}; color: {g['text']}; border: 1px solid {g['workbenchFocus']}; padding: 0;
+    background: {g['sheet']}; color: {g['text']}; border: 2px solid {t['table_green']}; padding: 0;
 }}
 QDialog#MessageDialog {{ background: {g['canvas']}; }}
 QDialog#MessageDialog QLabel, QDialog#MessageDialog QCheckBox {{

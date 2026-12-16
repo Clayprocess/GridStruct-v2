@@ -15,7 +15,6 @@ ComboBox {
     hoverEnabled: true
     background: Rectangle {
         radius: height / 2
-        border.color: g.comboBorder
         property real highlight: control.hovered || control.down ? 1 : 0
         color: Qt.tint(g.pill, Qt.alpha(g.selected, highlight))
         Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }

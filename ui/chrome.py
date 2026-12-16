@@ -1,20 +1,46 @@
 """在 QWidget / GeminiView 内容铺满窗口后安装，左栏无需为顶栏让出高度。"""
 
+import ctypes
+import sys
+from ctypes import wintypes
+
 from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QRegion
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from styles import tokens as T
 from .primitives import AppButton, HEIGHT, M, SHADOW_SPACE, _colors, _draw_panel
 
 
+def native_corners():
+    return (sys.platform == "win32" and QApplication.platformName() == "windows"
+            and sys.getwindowsversion().build >= 22000)
+
+
+def _apply_frame(window):
+    # 逐像素透明窗口不能由 DWM 裁圆角。保留系统缩放框，客户区由 BaseDialog 铺满。
+    hwnd = wintypes.HWND(window.winId())
+    user = ctypes.windll.user32
+    GWL_STYLE, WS_THICKFRAME = -16, 0x00040000
+    style = user.GetWindowLongW(hwnd, GWL_STYLE)
+    if not style & WS_THICKFRAME:
+        user.SetWindowLongW(hwnd, GWL_STYLE, style | WS_THICKFRAME)
+        # FRAMECHANGED，不移动、缩放、激活或改变叠放顺序。
+        user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0037)
+    DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    DWMWCP_DONOTROUND, DWMWCP_ROUND = 1, 2
+    preference = wintypes.DWORD(DWMWCP_DONOTROUND if window.isMaximized() else DWMWCP_ROUND)
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(preference), ctypes.sizeof(preference))
+
+
 class _DialogSurface(QWidget):
     def paintEvent(self, event):
-        if self.window().isMaximized():
+        if self.window().isMaximized() or native_corners():
             with QPainter(self) as painter:
                 painter.fillRect(self.rect(), QColor(_colors()["canvas"]))
         else:
-            _draw_panel(self, "canvas", "edge")
+            _draw_panel(self, "canvas", "edge", inset=self.window().contentsMargins().left())
 
 
 class FramelessChrome(QWidget):
@@ -23,14 +49,14 @@ class FramelessChrome(QWidget):
     def __init__(self, window, *, drag_left=0, rounded=False):
         window.setWindowFlag(Qt.FramelessWindowHint)
         super().__init__(window)
-        self._rounded = rounded
-        if rounded:
-            # 两代 Windows 共用透明顶层和自绘底板，避免系统方形阴影透出圆角。
+        self._native = native_corners()
+        self._shadow = rounded and not self._native
+        if not self._native:
             window.setWindowFlag(Qt.NoDropShadowWindowHint)
             window.setAttribute(Qt.WA_TranslucentBackground)
-            self._surface = _DialogSurface(window)
-            self._surface.setAttribute(Qt.WA_TransparentForMouseEvents)
-            self._surface.lower()
+        self._surface = _DialogSurface(window)
+        self._surface.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._surface.lower()
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setMouseTracking(True)
         self._drag_left = drag_left
@@ -54,17 +80,18 @@ class FramelessChrome(QWidget):
             window.showMaximized()
 
     def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Show, QEvent.WindowStateChange) and self._native:
+            _apply_frame(watched)
         if event.type() in (QEvent.Resize, QEvent.WindowStateChange, QEvent.Show):
             self._sync()
         return False
 
     def _sync(self):
         window = self.window()
-        inset = SHADOW_SPACE if self._rounded and not window.isMaximized() else 0
-        if self._rounded:
-            window.setContentsMargins(inset, inset, inset, inset)
-            self._surface.setGeometry(window.rect())
-            self._surface.update()
+        inset = SHADOW_SPACE if self._shadow and not window.isMaximized() else 0
+        window.setContentsMargins(inset, inset, inset, inset)
+        self._surface.setGeometry(window.rect())
+        self._surface.update()
         self.setGeometry(window.rect())
         self.raise_()
         if window.isMaximized():
@@ -79,13 +106,6 @@ class FramelessChrome(QWidget):
             button.move(self.width() - top - i * HEIGHT, top)
         start = min(self._drag_left, self._min.x())
         self.setMask(mask | QRegion(QRect(start, 0, self.width() - start, HEIGHT + top + M["small"])))
-
-    def paintEvent(self, event):
-        if self._rounded:
-            return
-        with QPainter(self) as p:
-            p.setPen(QColor(_colors()["edge"]))
-            p.drawRect(self.rect().adjusted(0, 0, -T.HAIRLINE, -T.HAIRLINE))
 
     def _edges(self, point):
         edges = Qt.Edge(0)

@@ -318,7 +318,6 @@ class SettingsDialog(BaseDialog):
 
     def changeEvent(self, event):
         if event.type() == QEvent.WindowStateChange:
-            self._root.setProperty("maximized", self.isMaximized())
             if self.isMinimized():
                 self._interrupt_modal()
         super().changeEvent(event)

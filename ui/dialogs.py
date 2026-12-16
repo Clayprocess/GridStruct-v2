@@ -1,6 +1,8 @@
 # 对话框基类（AGENTS.md 约定）。统一样式由 styles/theme.py 的全局 QSS 提供，
 # 这里不写任何样式。
 
+import ctypes
+from ctypes import wintypes
 import errno
 import sys
 
@@ -8,7 +10,7 @@ from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushBu
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor, QGuiApplication
 from styles import tokens as T
-from .chrome import FramelessChrome
+from .chrome import FramelessChrome, native_corners
 from .motion import animation
 from .primitives import AppButton
 
@@ -20,6 +22,15 @@ class BaseDialog(QDialog):
         # 截图遮罩和贴图始终置顶，提示必须在它们上方才能完成当前操作。
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
         self._fade = animation(self, b"windowOpacity", T.MOTION_BASE)
+
+    def nativeEvent(self, kind, message):
+        if native_corners() and self.windowFlags() & Qt.FramelessWindowHint:
+            msg = wintypes.MSG.from_address(int(message))
+            # WM_NCCALCSIZE：保留 WS_THICKFRAME 的系统能力，不让非客户区挤出白边。
+            # 最大化时系统已将缩放框扩到工作区之外，让系统自行扣除这部分。
+            if msg.message == 0x0083 and not ctypes.windll.user32.IsZoomed(wintypes.HWND(msg.hWnd)):
+                return True, 0
+        return super().nativeEvent(kind, message)
 
     def _install_chrome(self, *, rounded=False):
         # QDialog 默认附带系统标题和菜单标志。只保留对话框身份与置顶，让内容铺到最上沿。

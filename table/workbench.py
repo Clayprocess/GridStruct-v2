@@ -1,7 +1,9 @@
 """表格校对的表格切换和金额预览；不持有校对文档。"""
 
+import re
+
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QPen
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QScrollArea, QStyle, QStyleOptionViewItem, QTabBar,
 )
@@ -130,6 +132,8 @@ class AmountDelegate(MultilineDelegate):
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         font = option.font
+        if re.fullmatch(r"[+−(¥￥$€£\s-]*\d[\d.,'％%()\s-]*", option.text):
+            font.setFamily(QFontDatabase.systemFont(QFontDatabase.FixedFont).family())
         font.setPixelSize(T.GEMINI_METRICS["bodySize"])
         option.font = font
 
@@ -152,7 +156,7 @@ class AmountDelegate(MultilineDelegate):
         self.editing.emit(False)
 
     def _amount_font(self):
-        font = self.parent().font()
+        font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         font.setPixelSize(T.FONT_SM)
         return font
 
@@ -166,7 +170,7 @@ class AmountDelegate(MultilineDelegate):
         metrics = QFontMetrics(self._amount_font())
         lines = self._amount_lines(preview)
         width = max(metrics.horizontalAdvance(text) for text in lines)
-        return QSize(width + 2 * T.SPACE_1, (metrics.height() + T.SPACE_1) * len(lines))
+        return QSize(width + 2 * T.SPACE_2, (metrics.height() + T.SPACE_1) * len(lines))
 
     def paint(self, painter, option, index):
         mode = QApplication.instance().property("theme_mode") or "light"
@@ -174,7 +178,8 @@ class AmountDelegate(MultilineDelegate):
         preview = index.data(AMOUNT_ROLE)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        current = bool(opt.state & QStyle.State_HasFocus)
+        current = index == opt.widget.currentIndex()
+        selected = bool(opt.state & QStyle.State_Selected)
         opt.state &= ~QStyle.State_HasFocus
         text = opt.text
         opt.text = ""
@@ -182,36 +187,38 @@ class AmountDelegate(MultilineDelegate):
         painter.save()
         painter.setClipRect(option.rect)
         if preview is None or preview.status not in ("changed", "ambiguous"):
-            selected = bool(opt.state & QStyle.State_Selected)
-            foreground = T.GEMINI[mode]["text"]
+            foreground = colors["table_foreground"]
             linked = any(area.contains(index.column(), index.row()) for area in self.linked)
-            if selected and mode == "dark":
-                foreground = colors["table_selection_text"]
-            elif not selected and linked:
+            if not selected and linked:
                 painter.fillRect(option.rect, link_color())
-            elif not selected and index.data(PENDING_ROLE):
+            elif index.data(PENDING_ROLE):
                 painter.fillRect(option.rect, QColor(colors["table_pending"]))
                 foreground = colors["table_pending_foreground"]
+                # 让选区透出待核底色，避免选中后误以为已经核对。
+                if selected:
+                    painter.fillRect(option.rect, QColor(colors["table_tint"]))
             painter.setPen(QColor(foreground))
             painter.setFont(opt.font)
-            painter.drawText(option.rect.adjusted(6, 2, -6, -2), int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
+            painter.drawText(option.rect.adjusted(T.SPACE_2, 2, -T.SPACE_2, -2), int(opt.displayAlignment) | int(Qt.TextWordWrap), text)
             if selected and linked:
                 draw_link_frame(painter, option.rect)
-            if current:
-                painter.setPen(QPen(QColor(T.GEMINI[mode]["note"]), 1))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
         else:
             ambiguous = preview.status == "ambiguous"
             background = colors["table_pending"] if ambiguous else T.GEMINI[mode]["selected"]
             painter.fillRect(option.rect, QColor(background))
+            if selected:
+                painter.fillRect(option.rect, QColor(colors["table_tint"]))
             painter.setFont(self._amount_font())
             lines = self._amount_lines(preview)
-            rect = option.rect.adjusted(T.SPACE_1, 0, -T.SPACE_1, 0)
+            rect = option.rect.adjusted(T.SPACE_2, 0, -T.SPACE_2, 0)
             rect.setHeight(rect.height() // len(lines))
             for i, line in enumerate(lines):
                 color = "table_pending_foreground" if ambiguous else ("table_foreground" if i else "table_muted")
                 painter.setPen(QColor(colors[color]))
                 painter.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, line)
                 rect.translate(0, rect.height())
+        if current:
+            painter.setPen(QPen(QColor(colors["table_green"]), T.GEMINI_METRICS["ring"]))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(option.rect.adjusted(1, 1, -1, -1))
         painter.restore()
