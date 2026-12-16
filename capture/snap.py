@@ -23,6 +23,8 @@ from threading import Condition, Lock, Thread
 import time
 from PySide6.QtCore import QObject, QTimer, Signal, QRect, QPoint, Slot, Qt
 
+from .visual_grid import visual_grids
+
 _IS_WIN = sys.platform == "win32"
 
 
@@ -160,13 +162,17 @@ class RegionDetector(QObject):
 
     regionDetected = Signal(QRect)
 
-    def __init__(self, only_window: bool = True, ignored_hwnd: int = 0, *, ignored_hwnds=()):
+    def __init__(self, only_window: bool = True, ignored_hwnd: int = 0, *, ignored_hwnds=(), frames=()):
         super().__init__()
         self._only_window = only_window
         # key=(hwnd, 窗口矩形) -> (最内层矩形, 由外到内的路径, 查询时刻)
         self._hits = {}
         # key -> Excel 当前屏幕上同一表格区的所有单元格（物理像素），供按格拖选。
         self._cells = {}
+        self._frames = {frame.screen: frame for frame in frames}
+        self._grids = {}
+        self._visual_cells = ()
+        self._cell = None
         self._slow = set()
         self._stopping = False
         self._token = object()
@@ -199,6 +205,9 @@ class RegionDetector(QObject):
         if self._stopping:
             return
         self._refresh_timer.stop()
+        previous_cell = self._cell
+        self._cell = None
+        self._visual_cells = ()
         self._last = QPoint(pos)
         manager = ScreenManager.instance()
         screen = manager.screen_at(pos)
@@ -215,12 +224,25 @@ class RegionDetector(QObject):
         hwnd, window_rect = hit
         key = (hwnd, window_rect.getRect())
         x, y = self._point
+        if not self._only_window:
+            native = self._cells.get(key)
+            if native:
+                self._cell = next((c for c in native if c.contains(point)), None)
+            elif screen in self._frames:
+                # 桌面已冻结，每个窗口在每块屏幕上只解析一次，包括没有表格的结果。
+                if (key, screen) not in self._grids:
+                    self._grids[key, screen] = visual_grids(self._frames[screen], window_rect)
+                for cells in self._grids[key, screen]:
+                    self._cell = next((c for c in cells if c.contains(point)), None)
+                    if self._cell is not None:
+                        self._visual_cells = cells
+                        break
         if self._only_window or key in self._slow or _hung(hwnd):
             self._show(key, x, y)
             return
         hits = self._hits.get(key)
         covered = hits is not None and hits[0].contains(x, y)
-        if covered:
+        if covered or self._cell is not None or previous_cell is not None:
             self._show(key, x, y)
         elif self._shown_key != key:
             # 刚进入这个窗口：先框整个窗口，控件结果到了再收紧。
@@ -244,6 +266,9 @@ class RegionDetector(QObject):
 
         window_rect = QRect(*key[1])
         chain = [] if key in self._slow or _hung(key[0]) else self._element_chain(key, window_rect, x, y)
+        if self._cell is not None:
+            cell = self._cell
+            chain = [cell] + [r for r in chain if r != cell and r.contains(cell)]
         chain.append(window_rect)
         # 换到另一个元素上时回到最内层；在同一元素内移动、或父链补全后，保持滚轮选中的那个框。
         if not self._chain or chain[0] != self._chain[0]:
@@ -300,7 +325,7 @@ class RegionDetector(QObject):
         self._hits[key] = (inner, rects, time.monotonic(), (x, y))
         if self._point is None or self._shown_key != key:
             return
-        if not inner.contains(*self._point):
+        if self._cell is None and not inner.contains(*self._point):
             # 鼠标已经移开：先显示刚查到的控件（只差一次查询的距离），新位置的请求已在排队。
             self._show(key, x, y)
         self.detect(self._last)
@@ -323,8 +348,8 @@ class RegionDetector(QObject):
         return None
 
     def cells_at(self, point: QPoint):
-        """在屏幕物理坐标中命中 Excel 网格，保留 UIA 给出的原始像素边界。"""
-        cells = self._cells.get(self._shown_key, ())
+        """按下时优先沿用 UIA 原始物理边界。"""
+        cells = self._cells.get(self._shown_key) or self._visual_cells
         return cells if any(cell.contains(point) for cell in cells) else ()
 
     def step_level(self, delta):
