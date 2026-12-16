@@ -83,6 +83,13 @@ def _char_spans(token):
     return spans
 
 
+def _fragment(token, positions, box, chars, split):
+    # 相同文字可在一行反复出现，必须沿用切分时的下标，不能在原文里搜索。
+    source = token.source.select(positions) if token.source is not None else None
+    text = "".join(token.text[i] for i in positions)
+    return replace(token, text=text, box=box, chars=chars, source=source, split=split)
+
+
 def split_at_columns(token, grid):
     """OCR 常把同一基线上、分属相邻两列的文字合成一个框（长账号顶满列宽、窄列文字贴线）。
 
@@ -98,24 +105,27 @@ def split_at_columns(token, grid):
     if not cuts:
         return (token,)
     groups = {}
-    for ch, (left, right) in zip(token.text, _char_spans(token)):
-        groups.setdefault(bisect_right(cuts, (left + right) / 2), []).append((ch, left, right))
+    spans = _char_spans(token)
+    for i, (left, right) in enumerate(spans):
+        groups.setdefault(bisect_right(cuts, (left + right) / 2), []).append(i)
     parts = []
-    for group, chars in sorted(groups.items()):
-        text = "".join(ch for ch, _, _ in chars).strip()
-        glyphs = tuple((ch, left, right) for ch, left, right in chars if not ch.isspace())
-        if not text:
+    for group, indices in sorted(groups.items()):
+        visible = [i for i in indices if not token.text[i].isspace()]
+        if not visible:
             continue
+        positions = [i for i in indices if visible[0] <= i <= visible[-1]]
+        glyphs = tuple((token.text[i], *spans[i]) for i in visible)
         # 字框可能横跨切线；落格区域限制在已按字中心选定的列内，不能再次按框中心串列。
         left = max(cuts[group - 1] if group else token.box.left,
                    round(min(left for _, left, _ in glyphs)))
         right = min(cuts[group] if group < len(cuts) else token.box.right,
                     max(left + 1, round(max(right for _, _, right in glyphs))))
-        parts.append((text, Rect(left, token.box.top, right, token.box.bottom), glyphs))
+        box = Rect(left, token.box.top, right, token.box.bottom)
+        parts.append((positions, box, glyphs))
     if not parts:
         return (token,)
-    return tuple(replace(token, text=text, box=box, chars=glyphs, split=token.split or len(parts) > 1)
-                 for text, box, glyphs in parts)
+    return tuple(_fragment(token, positions, box, glyphs, token.split or len(parts) > 1)
+                 for positions, box, glyphs in parts)
 
 
 def build_document(tokens, grid):
@@ -162,13 +172,15 @@ def unreplaced_tokens(tokens, corrections):
             end = start + 1
             while end < len(keep) and keep[end]:
                 end += 1
-            text = token.text[start:end].strip()
-            chars = tuple((ch, *span) for ch, span in zip(token.text[start:end], spans[start:end]) if not ch.isspace())
+            raw = token.text[start:end]
+            text = raw.strip()
+            chars = tuple((ch, *span) for ch, span in zip(raw, spans[start:end]) if not ch.isspace())
             if text:
                 left = max(token.box.left, round(min(left for _, left, _ in chars)))
                 right = min(token.box.right, max(left + 1, round(max(right for _, _, right in chars))))
-                remaining.append(replace(token, text=text, chars=chars,
-                                         box=Rect(left, token.box.top, right, token.box.bottom), split=True))
+                first = start + len(raw) - len(raw.lstrip())
+                box = Rect(left, token.box.top, right, token.box.bottom)
+                remaining.append(_fragment(token, range(first, first + len(text)), box, chars, split=True))
             start = end
     return tuple(remaining)
 
@@ -248,6 +260,9 @@ class TableReview:
     def set_grid(self, grid, *, final=True):
         if self._base is None:
             self._base = self.document
+        # 换分格方案（包括手动画线）没有重新框表，外框来源只随 replace_source 改变。
+        if grid.region_source != self._base.source:
+            grid = replace(grid, region_source=self._base.source)
         self.document = carry_over(self._base, build_document(self._tokens, grid))
         if final:
             if self.document != self._base:
@@ -278,7 +293,8 @@ class TableReview:
             cells.append(tuple(updated))
         base = replace(self.document, cells=tuple(cells))
         document = carry_over(base, build_document(tokens, grid))
-        if document != self.document or tokens != self._tokens or origin != self.origin:
+        if (document != self.document or document.source != self.document.source
+                or tokens != self._tokens or origin != self.origin):
             self._record(self.document)
             self.document, self._tokens, self.origin = document, tokens, origin
 
