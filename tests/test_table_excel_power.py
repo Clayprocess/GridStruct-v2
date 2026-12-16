@@ -256,3 +256,67 @@ def test_column_through_covered_cell_cannot_merge_only_the_remainder(desk):
     cell_action(table, "合并单元格").trigger()
     table.selectColumn(1)
     assert desk._merge_range() is None
+
+
+@pytest.mark.parametrize("axis", ["v", "h"])
+@pytest.mark.parametrize("removed", [1, 0])
+@pytest.mark.parametrize("drag_first", [False, True])
+def test_partial_delete_keeps_whole_merge_edit(axis, removed, drag_first, tmp_path):
+    lines = (0, 60, 120, 180)
+    vertical = axis == "v"
+    grid = GridSpec((0, 60), lines) if vertical else GridSpec(lines, (0, 60))
+    span = CellMerge(0, 0, 1, 2) if vertical else CellMerge(0, 0, 2, 1)
+    tokens = tuple(Token(text, .99, Rect(i + 5, 5, i + 35, 30) if vertical else Rect(5, i + 5, 35, i + 30))
+                   for i, text in zip(lines, ("甲", "乙", "丙")))
+    review = TableReview(tokens, grid)
+    review.set_grid(grid.with_merge(span))
+    review.edit(0, 0, "校正值")
+    if drag_first:
+        review.set_grid(review.document.grid.with_moved_line(axis, 2, 125))
+    before = review.document
+    review.delete_sections(axis, {removed})
+    after = review.document
+    expected = (("校正值", "丙"),) if vertical else (("校正值",), ("丙",))
+    assert after.rows == expected and not after.grid.merges
+    assert after.cell(0, 0).original_text == ("甲" if removed == 1 else "乙")
+    review.undo()
+    assert review.document == before
+    review.redo()
+    assert review.document == after
+    export.save(after, str(tmp_path / "edited.xlsx"))
+    with ZipFile(tmp_path / "edited.xlsx") as workbook:
+        strings = workbook.read("xl/sharedStrings.xml").decode()
+        assert "校正值" in strings and "甲" not in strings and "乙" not in strings
+    review.set_grid(after.grid.with_moved_line(axis, 1, 115))
+    assert review.document.rows == expected
+
+
+def test_delete_discards_edit_made_before_merge():
+    grid = GridSpec((0, 60), (0, 60, 120, 180))
+    review = TableReview((), grid)
+    review.edit(0, 1, "只改了第二列")
+    review.set_grid(grid.with_merge(CellMerge(0, 0, 1, 2)))
+    review.set_grid(review.document.grid.with_moved_line("v", 2, 125))
+    review.delete_sections("v", {1})
+    assert review.document.rows == (("", ""),)
+
+
+def test_partial_delete_keeps_edit_when_merge_survives():
+    grid = GridSpec((0, 60, 120), (0, 60, 120))
+    tokens = (Token("甲", .99, Rect(5, 5, 35, 30)), Token("乙", .99, Rect(65, 65, 95, 90)))
+    review = TableReview(tokens, grid)
+    review.set_grid(grid.with_merge(CellMerge(0, 0, 2, 2)))
+    review.edit(0, 0, "整格改写")
+    review.delete_sections("v", {1})
+    assert review.document.grid.merges == (CellMerge(0, 0, 2, 1),)
+    assert review.document.rows == (("整格改写",), ("",))
+    review.delete_sections("h", {1})
+    assert review.document.rows == (("整格改写",),)
+    review.set_grid(review.document.grid.with_line("v", 60))
+    assert "".join(review.document.rows[0]) == "整格改写"
+
+
+@pytest.mark.parametrize("label", ["综合计划", "合作计划", "综合 计 划", "总计划", "小计时器", "Total cost"])
+def test_detail_labels_do_not_interrupt_totals(label):
+    rows = (("甲", "10"), (label, "20"), ("本月合计：", "31"))
+    assert total_warnings(rows) == {(2, 1): "明细之和 30，当前识别 31（差 -1）"}

@@ -251,17 +251,23 @@ def _outside_boxes(tokens, regions):
     return tuple(remaining)
 
 
+def _cell_corrections(document, row, column):
+    cell = document.cell(row, column)
+    if cell.corrections or not cell.human:
+        return cell.corrections
+    grid = document.grid
+    return (CellCorrection(grid.cell_rect(row, column), cell.text, cell.status,
+                           whole_merge=grid.merge_at(row, column) is not None),)
+
+
 def carry_over(base, recognized):
     """校正按原区域落格；合并只改变展示，拆分时仍使用各条校正的原位置。"""
     grouped = {}
     for row, values in enumerate(base.cells):
-        for column, cell in enumerate(values):
+        for column in range(len(values)):
             if base.grid.is_covered(row, column):
                 continue
-            corrections = cell.corrections
-            if not corrections and cell.human:
-                corrections = (CellCorrection(base.grid.cell_rect(row, column), cell.text, cell.status),)
-            for correction in corrections:
+            for correction in _cell_corrections(base, row, column):
                 rect = correction.box
                 target = recognized.grid.anchor(*recognized.grid.cell_at(rect.center_x, rect.center_y))
                 grouped.setdefault(target, []).append(correction)
@@ -292,7 +298,7 @@ def _regrid(base, tokens, grid):
     return carry_over(base, replace(recognized, deleted=base.deleted))
 
 
-def _change_merges(base, tokens, grid):
+def _change_merges(base, tokens, grid, *, rewrites=()):
     """仅合拆时按格的阅读顺序组合，避免 OCR 框高低不齐导致改字串行。"""
     removed = set(base.grid.merges) - set(grid.merges)
     added = set(grid.merges) - set(base.grid.merges)
@@ -324,6 +330,9 @@ def _change_merges(base, tokens, grid):
             " ".join(cell.text for cell in values if cell.text.strip()),
             " ".join(cell.original_text for cell in values if cell.original_text.strip()),
             tuple(token for cell in values for token in cell.tokens), status, tuple(corrections), parts)
+    # 部分删行列时，整格改写跟随留存主格。原文证据取自留存格，后续拖线按新格范围屏蔽旧原文。
+    for r, c, text in rewrites:
+        cells[r][c] = replace(cells[r][c], text=text, status=CORRECTED, corrections=(), parts=())
     return replace(base, grid=grid, cells=tuple(map(tuple, cells)))
 
 
@@ -410,6 +419,7 @@ class TableReview:
                         else Rect(lines[i], 0, lines[i + 1], grid.horizontal_lines[-1]) for i in sections)
         # 只拆开被删行列穿过的合并格。其余合并格整体平移，保留识别时的原文。
         intact, shifted, merges = [], [], []
+        rewrites = []
         for m in grid.merges:
             start, end = (m.top, m.bottom) if horizontal else (m.left, m.right)
             a, b = bisect_left(keep, start), bisect_left(keep, end)
@@ -417,6 +427,12 @@ class TableReview:
             if b - a == end - start:
                 intact.append(m)
                 shifted.append(moved)
+            elif a < b:
+                cell = base.cell(m.top, m.left)
+                parts = _cell_corrections(base, m.top, m.left)
+                if (cell.status == CORRECTED and not cell.parts and len(parts) == 1
+                        and parts[0].whole_merge and parts[0].text == cell.text):
+                    rewrites.append((moved.top, moved.left, cell.text))
             if (moved.bottom - moved.top) * (moved.right - moved.left) > 1:
                 merges.append(moved)
         flat = _change_merges(base, self._tokens, replace(grid, merges=tuple(intact)))
@@ -428,7 +444,7 @@ class TableReview:
                          vertical_lines=grid.vertical_lines if horizontal else edges)
         reduced = TableDocument(replace(target, merges=tuple(shifted)), cells, base.deleted + deleted)
         self._record(base)
-        self.document = _change_merges(reduced, self._tokens, target)
+        self.document = _change_merges(reduced, self._tokens, target, rewrites=rewrites)
 
     def replace_source(self, tokens, grid, origin):
         """外框重分析保留校对；校正位置随原图原点平移，整次范围变化可撤销。"""
@@ -439,9 +455,7 @@ class TableReview:
         for row, values in enumerate(self.document.cells):
             updated = []
             for column, cell in enumerate(values):
-                corrections = cell.corrections
-                if not corrections and cell.human:
-                    corrections = (CellCorrection(self.document.grid.cell_rect(row, column), cell.text, cell.status),)
+                corrections = _cell_corrections(self.document, row, column)
                 moved = tuple(replace(part, box=Rect(part.box.left + dx, part.box.top + dy,
                                                     part.box.right + dx, part.box.bottom + dy))
                               for part in corrections)

@@ -98,7 +98,8 @@ def clean_excel_amount(raw: str) -> str:
     return _excel_value(raw) or raw
 
 
-_TOTAL = re.compile(r"合\s*计|总\s*计|小\s*计|\b(?:sub\s*)?total\b", re.IGNORECASE)
+# 允许“本月合计：”等后缀标签，不把“综合计划”中的“合计”当成明细边界。
+_TOTAL = re.compile(r"(?:[合总小]\s*计|\b(?:sub\s*)?total)[\s:：]*\Z", re.IGNORECASE)
 
 
 def total_warnings(rows):

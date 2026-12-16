@@ -211,6 +211,8 @@ class CellCorrection:
     box: Rect
     text: str
     status: str
+    # 拖线会改变校正框与格子的相对位置，不能再靠坐标判断改字发生在合并前还是合并后。
+    whole_merge: bool = False
 
 
 @dataclass(frozen=True, slots=True)
