@@ -108,6 +108,42 @@ def test_column_section_ends_before_combined_merges(tmp_path):
     assert [t.text for t in wide.iter(W+"t")] == ["00123456789012345678", " 0.00 ", "1,234.50", "=2+3", "a", "b"]
 
 
+def test_letterhead_and_adjacent_tables_remain_separate(tmp_path):
+    path = tmp_path / "tables.docx"
+    header = ColumnGroup(RECT, (Column(2, (paragraph("Name", "heading"),)),
+                                Column(3, (paragraph("Address", "address"),))))
+    docx_export.save([page(header, data_table(), data_table(), paragraph("Next"), data_table())], path)
+    body = contents(path)["word/document.xml"].find(W+"body")
+    assert names(body) == ["tbl", "p", "tbl", "p", "tbl", "p", "tbl", "sectPr"]
+    assert len(body[1]) == len(body[3]) == 0
+    assert body[5].find(f".//{W}t").text == "Next"
+
+
+def wide_table(columns, merges=()):
+    grid = GridSpec((0, 30, 60), tuple(range(0, (columns + 1) * 10, 10)), merges)
+    cells = ((TableCell(),) * columns,) * 2
+    return TableBlock(RECT, "wide", (), TableDocument(grid, cells))
+
+
+@pytest.mark.parametrize("table", [wide_table(63), wide_table(64, (CellMerge(0, 0, 2, 2),))])
+def test_63_actual_cells_per_row_allowed(tmp_path, table):
+    path = tmp_path / "wide.docx"
+    docx_export.save([page(table)], path)
+    rows = contents(path)["word/document.xml"].iter(W+"tr")
+    assert [len(row.findall(W+"tc")) for row in rows] == [63, 63]
+
+
+def test_64_cells_in_second_row_keeps_original(tmp_path):
+    path = tmp_path / "original.docx"
+    docx_export.save([page(paragraph("Original"))], path)
+    original = path.read_bytes()
+    table = wide_table(64, (CellMerge(0, 0, 1, 2),))
+    with pytest.raises(ValueError, match="63"):
+        docx_export.save([page(table)], path)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("failure", ["write", "lock", "corrupt"])
 def test_failure_keeps_original(tmp_path, monkeypatch, failure):
     path = tmp_path / "原件.docx"

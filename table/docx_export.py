@@ -69,6 +69,9 @@ def _widths(weights, total):
 
 
 def _table(body, widths, *, borders):
+    # Word 会把没有段落分隔的相邻表格合并，抬头布局表也一样。
+    if len(body) and body[-1].tag == _W + "tbl":
+        _w(body, "p")
     table = _w(body, "tbl")
     props = _w(table, "tblPr")
     _w(props, "tblW", w=sum(widths), type="dxa")
@@ -211,6 +214,9 @@ def _verify(path, parts):
     if body is None or not len(body) or body[-1].tag != _W + "sectPr" or any(
             not len(cell) or cell[-1].tag != _W + "p" for cell in body.iter(_W + "tc")):
         raise ValueError("Word 正文结构不完整。")
+    # 跨列合并只占一个实际单元格，不能按 tblGrid 的列数判断。
+    if any(len(row.findall(_W + "tc")) > 63 for row in body.iter(_W + "tr")):
+        raise ValueError("Word 表格每行最多支持 63 个单元格，请合并单元格或拆分表格后再导出。")
 
 
 def save(pages, path):
