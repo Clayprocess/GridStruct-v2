@@ -503,6 +503,11 @@ QWidget#FloatPanelCard QLabel, QWidget#ToolOptions QLabel {{
 QWidget#FloatPanelCard QLabel#OCRHeading, QWidget#FloatPanelCard QLabel[class="grouptitle"] {{
     color: {g['text']}; font-size: {m['bodySize']}px; font-weight: 600;
 }}
+QFrame#OCRDefinition {{
+    background: {g['sheet']}; border: {T.HAIRLINE}px solid {g['edge']};
+    border-radius: {T.OVERLAY_RADIUS}px;
+}}
+QFrame#OCRDefinition QLabel#OCRMeaning {{ color: {g['text']}; font-size: {m['bodySize']}px; }}
 QWidget#FloatPanelCard QLabel#OCRPending {{
     background: transparent; color: {t['pending_line']}; padding: 0;
 }}

@@ -324,12 +324,20 @@ class AnnotationWindow(QWidget):
         return _confirm_exit(self, lost, question, confirm_text)
 
     def eventFilter(self, obj, event):
-        if event.type() != QEvent.KeyPress or not isinstance(obj, QWidget):
+        if event.type() not in (QEvent.ShortcutOverride, QEvent.KeyPress) or not isinstance(obj, QWidget):
             return False
         if obj.window() not in (self, self._toolbar):
             return False
         if QApplication.activePopupWidget() is not None:
             return False
+        if event.type() == QEvent.ShortcutOverride:
+            # 译文也绑定了 Esc，词典展开时优先交给下方的按键处理。
+            if event.key() == Qt.Key_Escape and self._toolbar.word_popup.isVisible():
+                event.accept()
+                return True
+            return False
+        if self._toolbar.word_popup.dismiss() and event.key() == Qt.Key_Escape:
+            return True
         if event.key() == Qt.Key_Escape:
             # 文字框和面板控件都会先吃掉 Esc，统一在这里截下。
             self._on_action("escape")

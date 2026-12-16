@@ -226,6 +226,50 @@ class _RecognitionProgress(QWidget):
             painter.drawRoundedRect(QRectF(position * (self.width() - width), 0, width, self.height()), radius, radius)
 
 
+class _OCRCard(QWidget):
+    """只接收卡片留白上的拖动，正文和按钮仍由各自控件处理。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.drag = None
+
+    def _edges(self, pos):
+        if self.parentWidget().ocr_document is None:
+            return 0, 0
+        edge = T.OVERLAY_PAD
+        x = -1 if pos.x() < edge else int(pos.x() >= self.width() - edge)
+        y = -1 if pos.y() < edge else int(pos.y() >= self.height() - edge)
+        return x, y
+
+    def mousePressEvent(self, event):
+        edges = self._edges(event.position().toPoint())
+        if event.button() == Qt.LeftButton and any(edges):
+            self.drag = event.globalPosition().toPoint(), edges, self.window().geometry(), self.size()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag:
+            start, edges, bounds, size = self.drag
+            self.parentWidget().resize_ocr(event.globalPosition().toPoint() - start, edges, bounds, size)
+            return
+        x, y = self._edges(event.position().toPoint())
+        if x and y:
+            self.setCursor(Qt.SizeFDiagCursor if x == y else Qt.SizeBDiagCursor)
+        elif x or y:
+            self.setCursor(Qt.SizeHorCursor if x else Qt.SizeVerCursor)
+        else:
+            self.unsetCursor()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.drag = None
+
+    def hideEvent(self, event):
+        self.drag = None
+
+
 class FloatPanel(QWidget):
     """无边框浮动工具条（截图窗口用）。"""
 
@@ -353,7 +397,9 @@ class FloatPanel(QWidget):
         对照截图核对、改字都在这里完成，不必再开识别窗口；排版和识别窗口共用同一个设置。
         """
         from ocr import LAYOUTS, OCRTextEdit
-        card = QWidget(self)
+        from .word_popup import WordPopup
+        card = _OCRCard(self)
+        self._ocr_size = None
         card.setObjectName("FloatPanelCard")
         self._ocr_feedback = card
         card.setFixedWidth(T.OCR_CARD_WIDTH)
@@ -427,6 +473,7 @@ class FloatPanel(QWidget):
         layout.addWidget(self._ocr_notes)
 
         self.ocr_editor = OCRTextEdit(self._mode, card)
+        self.word_popup = WordPopup(self.ocr_editor)
         # Qt 给滚动条另包了一层 QWidget，透出全局背景会在深色卡片上留下一条黑轨。
         self.ocr_editor.verticalScrollBar().parentWidget().setAttribute(Qt.WA_NoSystemBackground)
         self.ocr_editor.marksChanged.connect(self._update_ocr_card)
@@ -632,6 +679,7 @@ class FloatPanel(QWidget):
         if document is not None and not document:
             document = None
         if document is not self.ocr_document:
+            self._ocr_size = None
             if self.ocr_document is not None:
                 self.ocr_document.changed.disconnect(self._ocr_text_changed)
             if document is not None:
@@ -639,6 +687,7 @@ class FloatPanel(QWidget):
             self.ocr_editor.set_document(document)
             if document is not None:
                 document.changed.connect(self._ocr_text_changed)
+                fade_in(self.ocr_editor.viewport(), T.OCR_FADE_MS)
                 self._ocr_text_changed()
         self._ocr_linked = linked and document is not None
         for widget in self._ocr_full:
@@ -680,6 +729,23 @@ class FloatPanel(QWidget):
         return round(output.fontMetrics().lineSpacing() * T.OCR_TARGET_LINES
                      + 2 * output.document().documentMargin() + T.SPACE_1)
 
+    def resize_ocr(self, delta, edges, bounds, size):
+        x, y = edges
+        geo = self.screen().availableGeometry()
+        dx = delta.x() * x
+        dy = delta.y() * y
+        dx = min(dx, bounds.left() - geo.left() if x < 0 else geo.right() - bounds.right())
+        dy = min(dy, bounds.top() - geo.top() if y < 0 else geo.bottom() - bounds.bottom())
+        width = max(self._button_row.width(), size.width() + dx)
+        self._ocr_size = QSize(width, size.height() + dy)
+        # 拉靠近主条的一边时主条随动，另一边保持在按下时的屏幕坐标。
+        self.set_position_near(self._near)
+        left = bounds.right() + 1 - self.width() if x < 0 else bounds.left()
+        top = bounds.bottom() + 1 - self.height() if y < 0 else bounds.top()
+        self.move(left, top)
+        self._manual = QPoint(left, self._button_row.mapToGlobal(QPoint()).y())
+        self._ocr_size = self._ocr_feedback.size()
+
     def _fit_translation(self):
         self._ocr_feedback.layout().activate()
         self.set_position_near(self._near)
@@ -689,11 +755,14 @@ class FloatPanel(QWidget):
         target = panel.output
         minimum = self._translation_minimum(panel)
         required = self._ocr_minimum + minimum
-        body = max(required, min(T.OCR_BODY_MAX, room + target.height()))
-        height = min(self._ocr_preferred_height, body - minimum,
-                     max(self._ocr_minimum, round(body * T.OCR_SOURCE_SHARE)))
+        body = max(required, room + target.height())
+        if self._ocr_size is None:
+            body = min(body, max(required, T.OCR_BODY_MAX))
+        height = min(body - minimum, max(self._ocr_minimum, round(body * T.OCR_SOURCE_SHARE)))
+        if self._ocr_size is None:
+            height = min(height, self._ocr_preferred_height)
         target_height = body - height
-        if not panel.task:
+        if self._ocr_size is None and not panel.task:
             # 流式追加不重排，结束后把短译文空出的高度还给原文。
             natural = (target.document().lineCount() * target.fontMetrics().lineSpacing()
                        + 2 * target.document().documentMargin() + T.SPACE_1)
@@ -908,6 +977,8 @@ class FloatPanel(QWidget):
         self._button_row.setFixedSize(width, controls.sizeHint().height() if wrap else T.OVERLAY_HEIGHT)
         controls.activate()
         self._button_row.updateGeometry()
+        if self._ocr_size is not None:
+            width = min(available, max(width, self._ocr_size.width()))
         self._ocr_feedback.setFixedWidth(width)
         if self._options is not None and not self._options.isHidden():
             self._options.layout().setContentsMargins(T.SPACE_2, pad, T.SPACE_2, pad)
@@ -1004,11 +1075,16 @@ class FloatPanel(QWidget):
         if has_card:
             fixed = size.height() - self.ocr_editor.height()
             room = max(above, below) - fixed
+            if self._ocr_size is not None:
+                room = min(geo.height() - fixed, self._ocr_size.height() - card.sizeHint().height()
+                           + self.ocr_editor.height())
             if panel:
                 height = self._fit_bodies(panel, room, geo.height() - fixed)
             else:
                 self._swap_text.setChecked(False)
-                height = min(self._ocr_preferred_height, max(room, self._ocr_minimum))
+                height = max(room, self._ocr_minimum)
+                if self._ocr_size is None:
+                    height = min(self._ocr_preferred_height, height)
             self.ocr_editor.setFixedHeight(height)
             self._ocr_feedback.layout().activate()
             self._ocr_feedback.updateGeometry()
@@ -1016,7 +1092,8 @@ class FloatPanel(QWidget):
             size = self.sizeHint()
         fits_above = size.height() <= above
         fits_below = size.height() <= below
-        self._set_options_above(fits_above if bar_above else not fits_below)
+        if not self._ocr_feedback.drag:
+            self._set_options_above(fits_above if bar_above else not fits_below)
         self.resize(size)
         self._root_layout.activate()
         y = bar_y - self._button_row.mapTo(self, QPoint()).y()

@@ -81,6 +81,17 @@ def _check_tool_focus(app, service):
             else:
                 assert controller.state is OCRState.COMPLETED, f"{stage}：终态为 {controller.state}"
                 assert controller.document, f"{stage}：缺少识别结果"
+                if index == 0:
+                    bar = owner._toolbar
+                    editor = bar.ocr_editor
+                    cursor = editor.textCursor()
+                    cursor.setPosition(2)
+                    point = editor.viewport().mapTo(bar, editor.cursorRect(cursor).center())
+                    QTest.mouseMove(bar.windowHandle(), point)
+                    check_foreground(expected, 440, "悬停查词")
+                    assert bar.word_popup.isVisible(), "悬停 Focus 后未显示词典"
+                    QTest.keyClick(owner, Qt.Key_Escape)
+                    assert not bar.word_popup.isVisible() and owner.isVisible()
             if external:
                 blocker.close()
                 owner.raise_()
