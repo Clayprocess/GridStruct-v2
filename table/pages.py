@@ -8,10 +8,11 @@ import logging
 from pathlib import Path
 import re
 
-from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
+from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QTransform
 from PySide6.QtPdf import QPdfDocument
 
 from styles import tokens as T
+from .deskew import straighten
 
 # 扫描件 OCR 的常用分辨率；再高检测会先缩小，只是更慢。
 PDF_DPI = 200
@@ -26,26 +27,39 @@ _PDF_ERRORS = {
 }
 
 
+@dataclass(kw_only=True)
+class _Page:
+    rotation: int = 0
+    correction: float = 0.
+
+    def render(self):
+        # 始终从原始像素计算，避免翻页、连续旋转或还原纠偏时累积插值损失。
+        image = self._original()
+        if self.rotation:
+            image = image.transformed(QTransform().rotate(self.rotation))
+        return straighten(image, self.correction) if self.correction else image
+
+
 @dataclass
-class ImagePage:
+class ImagePage(_Page):
     """截图或贴图：results 为同图已有的 OCR 结果，可省一次识别。"""
     image: QImage
     results: object = None
     label: str = ""
 
-    def render(self):
+    def _original(self):
         return self.image
 
 
 @dataclass
-class FilePage:
+class FilePage(_Page):
     source: object  # QPdfDocument 或图片路径
     index: int
     label: str
     path: str  # PDF 句柄不保留可查询的文件名，最近记录只收已通过校验的文件。
     results: object = None  # 仅缓存文字证据，不常驻 PDF 页面的像素
 
-    def render(self):
+    def _original(self):
         if isinstance(self.source, QPdfDocument):
             size = self.source.pagePointSize(self.index) * PDF_DPI / 72
             rendered = self.source.render(self.index, size.toSize())

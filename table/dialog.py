@@ -20,10 +20,11 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import (
-    AppButton, AppDropdown, AppSegmented, BaseDialog, FramelessChrome, topmost_button,
+    AppButton, AppDropdown, AppSegmented, BaseDialog, FramelessChrome, ask_confirmation, topmost_button,
     menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
 from . import export
+from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
 from .model import CORRECTED, PENDING, GridSpec
@@ -69,6 +70,7 @@ class _TableState:
     cell: tuple = ()
     scope_suggestions: dict = field(default_factory=dict)
     resized_from: object = None  # 原框改大小时保留原表及其校对历史。
+    exported: object = None
     joined: bool = False  # 接上一页：导出时接在上一页最后一张表后面，同一个工作表
 
 
@@ -410,7 +412,6 @@ class TableDialog(BaseDialog):
         footer.addWidget(self._regions_button)
         footer.addWidget(self._schemes)
         footer.addStretch()
-        footer.addWidget(self._tool_button("适应原图 (Ctrl+0)", "maximize", self.space.reset))
         source.addLayout(footer)
         body.addWidget(self._review_tools, 0, Qt.AlignLeft)
         body.addWidget(self._table, 1)
@@ -781,6 +782,7 @@ class TableDialog(BaseDialog):
         self._review_group.setVisible(not locked)
         self._amount_group.setVisible(not locked)
         self._amount_preview_group.setVisible(locked)
+        self.space.image_tools.setEnabled(not locked)
         self._source_tools.setEnabled(not locked)
         self._mode_bar.setEnabled(not locked)
         self._join_group.setVisible(not locked and self._index > 0 and self._state.current == 0)
@@ -997,6 +999,72 @@ class TableDialog(BaseDialog):
         self.show_page(number - 1)
         if self.mode == "table":
             self._canvas.setFocus()
+
+    def _has_page_edits(self):
+        pane = self._text_panes.get(self._index)
+        document = self.entry_document if self._index == 0 else None
+        if pane is not None:
+            document = pane._document
+        if document is not None and document.draft is not None:
+            return True
+        # 改框重算期间，有改字的原表暂存在恢复快照里。
+        for table in self._state.restore or self._state.tables:
+            if not _ready(table):
+                continue
+            doc = table.review.document
+            if doc != table.exported and any(cell.text != cell.original_text for row in doc.cells for cell in row):
+                return True
+        return False
+
+    def transform_page(self, degrees):
+        if self.mode == "table":
+            self._commit_editor()
+        if self._has_page_edits() and not ask_confirmation(
+                self, "重新识别当前页", "旋转/纠偏将按新图像重新识别当前页，未导出的手动修改会被清空，是否继续？",
+                confirm_text="继续", destructive=True):
+            return
+        page = self.pages[self._index]
+        try:
+            image = page.render()
+        except ValueError as exc:
+            show_toast(str(exc))
+            return
+        if degrees:
+            page.rotation = (page.rotation + degrees) % 360
+        elif page.correction:
+            page.correction = 0.
+            show_toast("已还原纠偏")
+        else:
+            angle = detect_skew(image)
+            if not angle:
+                show_toast("当前页面已较端正或未检测到明显倾斜")
+                return
+            page.correction = angle
+            show_toast(f"已自动纠偏 {abs(angle):.1f}°")
+
+        self._recognize_new_image(page)
+
+    def _recognize_new_image(self, page):
+        self.space.dismiss()
+        self.space.stop()
+        page.results = None
+        self._states[self._index] = _PageState()
+        if self._index == 0:
+            self.entry_document = None
+        pane = self._text_panes.pop(self._index, None)
+        if pane is not None:
+            self._stack.removeWidget(pane)
+            self.space.source.removeWidget(pane.preview)
+            pane.preview.deleteLater()
+            pane.deleteLater()
+        self._table_dirty = True
+        if self.mode == "text":
+            self._show_text_page()
+        else:
+            self._display_table_pane()
+        self.space.reset()
+        self._update_progress()
+        self.analysisRequested.emit()
 
     def show_page(self, index):
         if self.space.composing or not 0 <= index < len(self.pages):
@@ -1504,6 +1572,8 @@ class TableDialog(BaseDialog):
         filters = EXPORT_FILTERS if len(sheets) == 1 else MULTI_EXPORT_FILTERS
         # 选保存位置时后台可能又分析完几页；提示必须和上面定下的导出内容同一时刻算。
         note = self._pending_note(sheets)
+        tables = (self._states[page].tables[index] for _, _, members in sheets for page, index in members)
+        snapshots = [(table, table.review.document) for table in tables]
         path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
         if not path:
             return
@@ -1518,6 +1588,8 @@ class TableDialog(BaseDialog):
             logging.exception("导出表格失败")
             show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
             return
+        for table, document in snapshots:
+            table.exported = document
         settings.setValue("table/export_dir", str(Path(path).parent))
         count = f" {len(sheets)} 张表" if len(sheets) > 1 else ""
         # 同截图保存：不动剪贴板，提示里可点复制路径。

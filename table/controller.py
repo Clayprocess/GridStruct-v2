@@ -129,9 +129,17 @@ def _connect_analysis(dialog):
         if request is not None:
             request.cancelled = True
 
+    def submit():
+        request = _active.get(dialog)
+        if request is not None:
+            # 当前任务的页已被替换，旧图的文字和结构回调都不能进入新页。
+            if dialog._states[request.page].queued:
+                return
+            request.cancelled = True
+        _submit_next(dialog)
+
     dialog.destroyed.connect(closed)
-    # 文字入口首次切到表格时才发这个信号；改框和多页仍沿用同一个串行队列。
-    dialog.analysisRequested.connect(lambda: None if dialog in _active else _submit_next(dialog))
+    dialog.analysisRequested.connect(submit)
 
 
 def _open(pages, *, text_document=None):

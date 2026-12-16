@@ -326,6 +326,18 @@ QSlider::handle:horizontal {{
     background: {t['primary']};
 }}
 
+QSlider#ImageZoom::groove:horizontal {{
+    height: 2px;
+    background: {g['scrollThumb']};
+    border-radius: 1px;
+}}
+QSlider#ImageZoom::handle:horizontal {{
+    width: 10px; height: 10px;
+    margin: -4px 0;
+    border-radius: 5px;
+    background: {g['note']};
+}}
+
 /* AppScrollBar：视图内部创建的滚动条也共用，显式清空两段翻页轨道。 */
 QScrollBar:vertical, QScrollBar:horizontal {{
     background: transparent; border: none; margin: 0; padding: 0;
