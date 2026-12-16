@@ -1,11 +1,13 @@
 """录制边界与浮动控制条。"""
-from PySide6.QtCore import QEvent, Qt, QRectF, Signal
+from PySide6.QtCore import QEvent, Qt, QRect, QRectF, QSettings, QSize, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QWidget, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton
 
+from capture import ScreenManager
+from settings import get_settings
 from styles import tokens as T
-from ui import floating_window_type, subscribe_theme, tinted_icon
-from .capture import exclude
+from ui import floating_window_type, show_toast, subscribe_theme, tinted_icon
+from .capture import exclude, screen_pixels
 
 M = T.GEMINI_METRICS
 
@@ -16,16 +18,19 @@ def clock_text(seconds):
 
 
 class Boundary(QWidget):
-    def __init__(self, rect):
+    def __init__(self):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
                          | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setGeometry(rect.adjusted(-2, -2, 2, 2))
+
+    def place(self, rect):
+        screen = ScreenManager.instance().screen_at(rect.center())
+        self.setGeometry(rect if rect == screen.geometry() else rect.adjusted(-2, -2, 2, 2))
 
     def paintEvent(self, event):
         with QPainter(self) as painter:
-            painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 2))
+            painter.setPen(QPen(QColor(T.LIGHT["destructive"]), 2))
             painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
 
 
@@ -99,6 +104,77 @@ class Card(QWidget):
             self.windowHandle().startSystemMove()
 
 
+def screen_choices():
+    manager = ScreenManager.instance()
+    # Qt 将主屏排在 screens() 首位。
+    for index, screen in enumerate(manager.screens, 1):
+        label = "录制全屏" if len(manager.screens) == 1 else f"屏幕 {index}"
+        if index == 1 and len(manager.screens) > 1:
+            label += "（主屏）"
+        size = screen_pixels(manager, screen).size()
+        yield label, f"{size.width()} × {size.height()}", screen.geometry()
+
+
+class ScreenPicker(Card):
+    selected = Signal(QRect)
+
+    def __init__(self):
+        super().__init__("选择录制屏幕")
+        self.setWindowFlag(Qt.WindowDoesNotAcceptFocus)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
+        row.setSpacing(T.SPACE_2)
+        for label, tip, rect in screen_choices():
+            button = Pill(self, label, tip)
+            button.clicked.connect(lambda checked=False, area=rect: self.selected.emit(area))
+            row.addWidget(button)
+        self.adjustSize()
+        manager = ScreenManager.instance()
+        screen = manager.screen_at(manager.cursor_position()).availableGeometry()
+        self.move(screen.center().x() - self.width() // 2, screen.top() + M["margin"])
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton
+                and isinstance(watched, QWidget) and watched.window() is not self):
+            self.hide()
+        return False
+
+    def closeEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+
+
+class CursorButton(QToolButton):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setProperty("class", "ghost")
+        self.setFixedSize(M["control"], M["control"])
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCheckable(True)
+        self.settings = get_settings()
+        self.setIconSize(QSize(M["iconSize"], M["iconSize"]))
+        self.setChecked(self.settings.value("record/capture_cursor", True, type=bool))
+        self._tip(self.isChecked())
+        self.toggled.connect(self._save)
+        subscribe_theme(self._theme)
+
+    def _theme(self, mode):
+        self.setIcon(tinted_icon("mouse-pointer-2", T.GEMINI[mode]["text"]))
+
+    def _tip(self, enabled):
+        text = "录制鼠标光标：" + ("开" if enabled else "关")
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+
+    def _save(self, enabled):
+        self._tip(enabled)
+        self.settings.setValue("record/capture_cursor", enabled)
+        self.settings.sync()
+        if self.settings.status() != QSettings.NoError:
+            show_toast("本次光标设置已生效，但未能保存")
+
+
 class RecordBar(Card):
     dismissed = Signal()
 
@@ -111,11 +187,16 @@ class RecordBar(Card):
         self.clock.setObjectName("RecordClock")
         self.clock.setAlignment(Qt.AlignCenter)
         self.clock.setMinimumWidth(M["control"] * 2)
+        self.cursor_button = CursorButton(self)
+        self.fullscreen = Pill(self, "全屏", "录制全屏")
+        self.screen_menu = QMenu(self)
+        self.screen_menu.setToolTipsVisible(True)
         self.pause = Pill(self, "暂停", "暂停 (Space)")
         self.stop = Pill(self, "停止", "停止 (Enter)", "stop", primary=True)
         self.start = Pill(self, "立即开始", "立即开始 (Enter)", "record", primary=True)
         self.cancel = Pill(self, "", "取消 (Esc)", "x")
-        for widget in (self.clock, self.start, self.pause, self.stop, self.cancel):
+        for widget in (self.clock, self.cursor_button, self.fullscreen, self.start,
+                       self.pause, self.stop, self.cancel):
             row.addWidget(widget)
         self.pause.hide()
         self.stop.hide()
