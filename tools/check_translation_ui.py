@@ -155,7 +155,8 @@ def copy_menu(table, expected):
 
 def streaming(panel):
     wait(app, lambda: panel.output.toPlainText() == "译", "未显示首字")
-    assert panel.output.isReadOnly() and "未完成" in panel.status.text()
+    expected = f"翻译中 0/{panel.total} 段" if panel.spatial else "未完成"
+    assert panel.output.isReadOnly() and panel.status.text().startswith(expected)
     copied(panel, "译")
     select(panel.output, 1)
     client.advance.set()
@@ -1065,7 +1066,7 @@ def check_table(base):
     wait(app, lambda: panel.output.entries[0].text() == "译", "表格未显示首字")
     client.advance.set()
     wait(app, lambda: panel.output.entries[0].text() == "译文", "表格未显示增量")
-    assert "1/4" in panel.status.text() and "未完成" in panel.status.text()
+    assert "第 1/4 格" in panel.status.text() and panel.status.text().startswith("翻译中 0/1 格")
     copied(panel, "译文\t\r\n\t\r\n")
     panel.output.clearSelection()
     copy_selection(panel.output, "原剪贴板")

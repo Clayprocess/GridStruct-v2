@@ -61,24 +61,44 @@ def capture(dialog, state):
               dialog.chrome._min, dialog.chrome._max, dialog.chrome._close]:
         assert dialog.childAt(b.mapTo(dialog, b.rect().center())) is b
         assert b.width() >= b.sizeHint().width()
-    right = switches.geometry().right()
-    for meter in (dialog._progress, dialog._translation_progress):
+    for key, meter in (("result", dialog._progress), ("reference", dialog._translation_progress)):
+        card = dialog.space.panes[key]
+        assert meter.parentWidget() is card
         if meter.isVisible():
-            assert right < meter.x() and meter.geometry().right() < dialog.chrome._min.x()
-            assert meter.label.width() >= meter.label.sizeHint().width()
-            assert meter.bar.isVisible() and meter.bar.height() == 4
-            assert meter.bar.width() < dialog.width() / 3
-            right = meter.geometry().right()
+            assert meter.height() == 2 and meter.width() == card.width() - 2 * T.SPACE_3
+            assert meter.y() == card.header_line + T.HAIRLINE
+            assert meter.geometry().bottom() < card.stack.y()
+            label = dialog._page_count if key == "result" else dialog.space.panel.status
+            assert label.isVisible() and label.font().pixelSize() == 11
+            assert label.text().startswith(("识别中", "翻译中"))
     blank = QPoint(switches.geometry().right() + T.SPACE_2, gear.geometry().center().y())
     assert dialog.childAt(blank) is dialog.chrome
     with patch.object(dialog.windowHandle(), "startSystemMove", return_value=True) as move:
         QTest.mouseClick(dialog.windowHandle(), Qt.LeftButton, pos=blank)
         move.assert_called_once()
+    if dialog._progress.isVisible() or dialog._translation_progress.isVisible():
+        QTest.qWait(T.MOTION_BASE + 30)
     image = dialog.grab()
     assert image.size() == dialog.size() * dialog.devicePixelRatioF()
     assert image.save(str(output / f"{dialog._mode}-{state}.png"))
+    colors = T.GEMINI[dialog._mode]
+    pixels = image.toImage()
+    scale = image.devicePixelRatio()
+    lines = set()
+    for key in dialog.space.cards:
+        card = dialog.space.panes[key]
+        bottom = card.height() - T.SPACE_3 - card.footer_height - T.SPACE_1
+        point = card.mapTo(dialog, QPoint(card.width() // 2, bottom))
+        lines.add(point.y())
+        assert pixels.pixelColor(point * scale) == QColor(colors["line"]), (key, point)
+        meter = card.progress
+        if meter and meter.isVisible():
+            assert meter.value() == 1
+            for x, role in ((meter.width() // (2 * meter.maximum()), "accent"), (meter.width() - T.SPACE_2, "off")):
+                pos = meter.mapTo(dialog, QPoint(x, 1))
+                assert pixels.pixelColor(pos * scale) == QColor(colors[role]), (key, pos, role)
+    assert len(lines) == 1
     if state == "empty":
-        colors = T.GEMINI[dialog._mode]
         point = QPoint(T.WORKBENCH_TRACK_INSET + 2, gear.height() // 2)
         assert gear.grab().toImage().pixelColor(point * gear.devicePixelRatioF()) == QColor(colors["segmentTrack"])
         pos = gear.rect().center()
@@ -308,18 +328,18 @@ def check_pdf_progress(pdf, result):
     dialog.resize(1200, 660)
     flush(app)
     ocr, translation = dialog._progress, dialog._translation_progress
-    assert ocr.isVisible() and ocr.label.text() == "识别中 0/2 页" and translation.isHidden()
+    assert ocr.isVisible() and dialog._page_count.text() == "识别中 0/2 页" and translation.isHidden()
     request = controller._active[dialog]
     dialog.transform_page(90)
     assert request.cancelled
     controller._Service._finished(None, request, None, "迟到")
-    assert ocr.bar.value() == 0 and not dialog._state.error
+    assert ocr.value() == 0 and not dialog._state.error
     dialog.transform_page(-90)
     request = controller._active[dialog]
     placed = replace(result, rect=result.rect.translated(120, 160))
     controller._Service._recognized(None, request, sample()[1])
     controller._Service._finished(None, request, (result.tokens, (placed,)), "")
-    assert ocr.label.text() == "识别中 1/2 页" and ocr.bar.value() == 1
+    assert dialog._page_count.text() == "识别中 1/2 页" and ocr.value() == 1
     capture(dialog, "progress-ocr")
     dialog.set_mode("text")
     dialog.text_pane._text.setPlainText("Invoice number\n\nTotal amount\nPayment date")
@@ -328,31 +348,31 @@ def check_pdf_progress(pdf, result):
         dialog.text_pane._translate.click()
         panel = dialog.space.panel
         old = panel.task
-        assert ocr.isVisible() and translation.label.text() == "翻译中 0/3 段"
+        assert ocr.isVisible() and panel.status.text() == "翻译中 0/3 段"
         panel.cancel.click()
         assert translation.isHidden() and old.cancel.is_set()
         panel.retry.click()
         old.partFinished.emit()
-        assert translation.isVisible() and translation.bar.value() == 0
+        assert translation.isVisible() and translation.value() == 0
         panel.task.streamed.emit(0, "发票编号")
         panel.task.partFinished.emit()
-        assert translation.label.text() == "翻译中 1/3 段"
+        assert panel.status.text() == "翻译中 1/3 段"
         wait(app, lambda: not panel._stream._timer.isActive(), "首段显示未收尾")
         assert panel.output.toPlainText() == "发票编号" and panel.copy.isEnabled()
         capture(dialog, "progress-both")
         dialog.space.toggle("reference")
-        assert translation.isVisible()
+        assert not translation.isVisible() and panel.task
         dialog.show_page(1)
-        assert panel.task is None and translation.isHidden() and ocr.bar.value() == 1
+        assert panel.task is None and translation.isHidden() and ocr.value() == 1
         dialog.show_page(0)
         dialog.set_mode("table")
         dialog._translate.click()
         panel = dialog.space.panel
-        assert translation.isVisible() and translation.label.text().endswith(" 格")
+        assert translation.isVisible() and panel.status.text().endswith(" 格")
         panel.task.updated.emit(0, "商品名称", "已翻译", False)
         panel.task.finished.emit("已完成", True)
         flush(app)
-        assert translation.bar.value() == 1 and translation.bar.maximum() == 11
+        assert translation.value() == 1 and translation.maximum() == 11
         panel.task.progress.emit("正在翻译…")
         assert "B1" not in panel.status.text() and "C1" in panel.status.text()
         capture(dialog, "progress-table")
@@ -367,7 +387,7 @@ def check_pdf_progress(pdf, result):
         panel = dialog.space.panel
         with patch("translation.TranslationClient.translate", side_effect=["发票编号", "总金额", "付款日期"]) as model:
             counts = []
-            panel.task.partFinished.connect(lambda: counts.append(translation.bar.value()))
+            panel.task.partFinished.connect(lambda: counts.append(translation.value()))
             panel.task.execute()
         assert counts == [1, 2, 3]
         assert model.call_count == 3
@@ -376,7 +396,7 @@ def check_pdf_progress(pdf, result):
         capture(dialog, "progress-done")
         dialog.show_page(1)
         dialog.transform_page(90)
-        assert ocr.isVisible() and ocr.bar.value() == 1
+        assert ocr.isVisible() and ocr.value() == 1
         active = controller._active[dialog]
         dialog.close()
         assert active.cancelled and ocr.isHidden()
@@ -489,7 +509,7 @@ def check(folder, mode):
         dialog.set_mode("text")
         with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
             dialog.text_pane._translate.click()
-            assert dialog.space.panel.task and dialog._translation_progress.isHidden()
+            assert dialog.space.panel.task and dialog._translation_progress.isVisible()
         dialog.close()
         flush(app)
     check_pdf_progress(pdf, result)

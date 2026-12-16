@@ -125,11 +125,17 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
     pane._translate.click()
     panel = dialog.space.panel
     assert panel.word.isHidden()
+    assert dialog._progress.isHidden()
+    meter = dialog._translation_progress
+    assert meter.parentWidget() is dialog.space.panes["reference"]
     while panel.task:
+        assert meter.isVisible()
+        assert meter.accessibleName() == panel.status.text() == f"翻译中 {panel.completed}/{panel.total} 段"
         task = panel.task
         task.execute()
         wait(qapp, lambda: panel.task is not task, "离线队列未前进")
     assert not panel.word.isHidden()
+    assert meter.isHidden() and panel.status.isHidden()
     panel.markdown.click()
     markdown = qapp.clipboard().text()
     panel.word.click()
