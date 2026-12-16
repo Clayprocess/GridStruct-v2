@@ -398,7 +398,7 @@ def check_reading(app):
     document.set_draft(original)
     text.setFocus()
     assert text.graphicsProxyWidget() is None and text.parentWidget() is pane
-    assert pane._tools.x() == text.x()
+    assert pane._tools.parentWidget() is dialog.space.panes["result"]
     assert pane._copy.kind == "primary"
     dialog.resize(860, 550)
     flush(app)
@@ -455,7 +455,7 @@ def check_reading(app):
         text.moveCursor(end)
         flush(app)
         assert text.viewport().rect().contains(text.cursorRect().center())
-        assert not pane._tools.geometry().intersects(text.geometry())
+        assert pane._tools.geometry().bottom() < text.mapTo(pane._tools.parentWidget(), QPoint()).y()
         assert text.verticalScrollBar().isVisible()
     top = text.verticalScrollBar().value()
     wheel(120, Qt.NoModifier)
@@ -553,12 +553,16 @@ def check_escape_and_size(app):
     table.selectRow(0)
     selected = table.selectedIndexes()
     button = dialog._tool_buttons[ADD_HORIZONTAL]
+    dialog._grid_button.click()
+    flush(app)
+    assert button.isVisible()
     button.click()
-    button.setFocus()
+    assert not button.isVisible()
+    dialog._grid_button.setFocus()
     assert selected and canvas.tool == ADD_HORIZONTAL
-    QTest.keyClick(button, Qt.Key_Escape)
+    QTest.keyClick(dialog._grid_button, Qt.Key_Escape)
     assert canvas.tool == SELECT and table.selectedIndexes() == selected
-    QTest.keyClick(button, Qt.Key_Escape)
+    QTest.keyClick(dialog._grid_button, Qt.Key_Escape)
     assert not table.selectedIndexes()
     dialog._regions_button.click()
     canvas = dialog._canvas
@@ -717,7 +721,7 @@ def check_legacy_and_render(app):
     assert not source.isEnabled() and not source.isChecked() and "不含原图" in source.toolTip()
     legacy.show()
     flush(app)
-    assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * T.SPACE_3
+    assert legacy.text_pane._text.width() == legacy.space.cards["result"].width() - 2 * T.SPACE_2
     assert "不含原图" in legacy._mode_bar.button("table").toolTip()
     assert not legacy._mode_bar.button("table").isEnabled(), "纯文字历史开放了无原图表格模式"
     legacy.text_pane._copy_all()

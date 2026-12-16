@@ -466,9 +466,15 @@ def check_folded_edits(app):
         blocked()
         # 原图上明确点击撤销/重做仍应生效。
         for button, value in ((dialog._undo_button, "Page1"), (dialog._redo_button, "Correct 8675")):
-            check_hit(space, button)
+            check_hit(space, dialog._grid_button)
+            QTest.mouseClick(dialog._grid_button, Qt.LeftButton)
+            flush(app)
+            check_hit(app.activePopupWidget(), button)
             QTest.mouseClick(button, Qt.LeftButton)
+            assert not button.isVisible()
             assert state()[:2] == (value, value)
+        dialog.activateWindow()
+        settled()
         toggle()
         settled()
         table.setFocus()

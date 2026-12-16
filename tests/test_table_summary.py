@@ -147,6 +147,7 @@ def test_amount_preview_locks_summary_until_cancel_or_apply(qapp):
     bar = dialog._summary
     clipboard = qapp.clipboard()
     try:
+        dialog.resize(dialog.minimumSize())
         dialog._table.selectAll()
         qapp.processEvents()
         assert bar.isVisible() and bar.total.text() == "求和 30"
@@ -157,6 +158,10 @@ def test_amount_preview_locks_summary_until_cancel_or_apply(qapp):
                 QTest.mouseClick(dialog._amount_button, Qt.LeftButton)
                 qapp.processEvents()
                 assert action.isVisible() and action.isEnabled()
+                assert not dialog._mode_bar.isVisible()
+                assert dialog._amount_summary.geometry().right() < dialog._amount_apply.x()
+                assert dialog._amount_apply.geometry().right() < dialog._amount_cancel.x()
+                assert dialog._amount_cancel.geometry().right() < dialog._amount_preview_group.width()
                 bar.total.click()
                 assert clipboard.text() == "保留原剪贴板"
                 assert not bar.isVisible() and not bar.isEnabled() and not bar.total.isEnabled()

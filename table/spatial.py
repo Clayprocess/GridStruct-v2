@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QColor, QInputMethodEvent, QKeyEvent, QKeySequence, QPainter, QRegion, QTextCursor, QTransform,
+    QColor, QInputMethodEvent, QKeyEvent, QKeySequence, QPainter, QPainterPath, QRegion, QTextCursor, QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QGraphicsTextItem, QHBoxLayout, QLabel, QLineEdit,
@@ -56,7 +56,7 @@ class ToolRow(QFrame):
 
 
 class TaskProgress(QProgressBar):
-    """进度轨叠在卡头与正文之间的留白内，不参与布局。"""
+    """沿卡片描边内缘绘制，不参与布局。"""
 
     def __init__(self, card):
         super().__init__(card)
@@ -87,23 +87,25 @@ class TaskProgress(QProgressBar):
 
     def paintEvent(self, event):
         colors = T.GEMINI[self.window()._mode]
-        radius = self.height() / 2
+        # 描边中心距外缘半像素，内缘的半径也要相应减去半个线宽。
+        radius = _M["cardRadius"] - T.HAIRLINE / 2
+        inner = QPainterPath()
+        inner.addRoundedRect(QRectF(0, 0, self.width(), 2 * radius), radius, radius)
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(Qt.NoPen)
-            for ratio, role in ((1, "off"), (self._fill, "accent")):
-                painter.setBrush(QColor(colors[role]))
-                painter.drawRoundedRect(QRectF(0, 0, self.width() * ratio, self.height()), radius, radius)
+            painter.setClipPath(inner)
+            painter.fillRect(self.rect(), QColor(colors["off"]))
+            painter.fillRect(QRectF(0, 0, self.width() * self._fill, self.height()), QColor(colors["accent"]))
 
 
 class _Card(QWidget):
-    header_line = T.SPACE_3 + _M["control"] + T.SPACE_1
+    header_line = T.SPACE_2 + _M["control"] + T.SPACE_1
 
     def __init__(self, minimum, key):
         super().__init__()
         self.setMinimumSize(minimum, 326)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
+        layout.setContentsMargins(T.SPACE_2, T.SPACE_2, T.SPACE_2, T.SPACE_2)
         layout.setSpacing(T.SPACE_2)
         self.header = QHBoxLayout()
         self.header.setSpacing(T.SPACE_1)
@@ -114,8 +116,8 @@ class _Card(QWidget):
 
     def resizeEvent(self, event):
         if self.progress:
-            self.progress.setGeometry(T.SPACE_3, self.header_line + T.HAIRLINE,
-                                      self.width() - 2 * T.SPACE_3, T.WORKBENCH_PROGRESS_HEIGHT)
+            self.progress.setGeometry(T.HAIRLINE, T.HAIRLINE,
+                                      self.width() - 2 * T.HAIRLINE, T.WORKBENCH_PROGRESS_HEIGHT)
 
     def paintEvent(self, event):
         colors = T.GEMINI[self.window()._mode]
@@ -124,9 +126,9 @@ class _Card(QWidget):
             painter.setBrush(QColor(colors["sheet"]))
             painter.setPen(QColor(colors["line"]))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), _M["cardRadius"], _M["cardRadius"])
-            bottom = self.height() - T.SPACE_3 - _M["control"] - T.SPACE_1
+            bottom = self.height() - self.header_line
             for y in (self.header_line, bottom):
-                painter.fillRect(T.SPACE_3, y, self.width() - 2 * T.SPACE_3, T.HAIRLINE, QColor(colors["line"]))
+                painter.fillRect(T.SPACE_2, y, self.width() - 2 * T.SPACE_2, T.HAIRLINE, QColor(colors["line"]))
 
 
 class WorkbenchSplit(QWidget):
@@ -154,10 +156,10 @@ class WorkbenchSplit(QWidget):
             self.folded.add("source")
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(T.SPACE_3)
+        self.splitter.setHandleWidth(T.SPACE_2)
         self.splitter.splitterMoved.connect(self.schedule)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(T.SPACE_3, 0, T.SPACE_3, T.SPACE_3)
+        layout.setContentsMargins(T.SPACE_2, 0, T.SPACE_2, T.SPACE_2)
         layout.addWidget(self.splitter)
         self.empty = QLabel("从左上角选择要展开的卡片")
         self.empty.setProperty("class", "muted")
@@ -243,6 +245,9 @@ class WorkbenchSplit(QWidget):
         menu = QMenu(self)
         visible = [k for k in self.order if k in self.cards]
         if key == "result" and self.host.text_pane is not None:
+            pane = self.host.text_pane
+            if not isinstance(pane, DocumentPane):
+                pane.add_hidden_actions(menu)
             menu.addAction(menu_icon("export"), "导出 TXT\tCtrl+S", self.host.export_text)
             if len(visible) > 1:
                 menu.addSeparator()
@@ -271,9 +276,8 @@ class WorkbenchSplit(QWidget):
         card.stack.setCurrentWidget(panel)
         # 标题只保留一行。关闭与折叠是独立动作，折叠时继续接收翻译。
         card.header.insertWidget(0, panel.title, 1)
-        # 译表保留方向工具行，与结果表的校对工具行等高。
-        if not panel.cells:
-            card.header.insertWidget(1, panel.direction)
+        card.header.insertWidget(1, panel.direction)
+        panel.layout().removeItem(panel._header)
         card.header.addWidget(panel.collapse)
         panel.layout().setContentsMargins(0, 0, 0, 0)
         panel.collapse.setToolTip("关闭译文 (Ctrl+Shift+T / Esc)")
@@ -318,10 +322,7 @@ class WorkbenchSplit(QWidget):
                 d._table.fit_columns(d._table.width(), d._amount_preview, output)
                 if output is not None:
                     self.link.align_tables()
-            d._table_picker.available = d._table.width()
-            d._table_picker.refresh()
-            for label in (d._position, d._selected_count):
-                label.setVisible(d._table.width() >= 510)
+            d._fit_table_tools()
         if self._fit:
             self._fit_image()
 
