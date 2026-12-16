@@ -115,20 +115,30 @@ def test_summary_wide_glyphs(qapp):
             widget.setFont(font)
         dialog._table.selectAll()
         qapp.processEvents()
-        assert bar.total.text() == "求和 18,450.00"
+        # 相同字距在不同平台占宽不同，窄窗只在求和单独放不下时才允许省略。
+        total = "求和 18,450.00"
+        if bar.total.fontMetrics().horizontalAdvance(total) + 2 * T.SPACE_1 <= bar.width():
+            assert bar.total.text() == total
+        else:
+            assert "…" in bar.total.text() and total in bar.total.toolTip()
         assert bar.average.text() == "· 均值 9,225.00"
         assert not bar.average.isVisible() and bar.average.text() in bar.total.toolTip()
         assert bar.total.isVisible() and bar.rect().contains(bar.total.geometry())
         assert bar.count.text() in bar.total.toolTip()
         assert bar.height() == T.WORKBENCH_PILL_HEIGHT and bar.y() == dialog._copy_button.y()
+        with patch("table.workbench.show_toast"):
+            QTest.mouseClick(bar.total, Qt.LeftButton)
+            assert qapp.clipboard().text() == "18450.00"
         dialog.resize(1600, 900)
         qapp.processEvents()
+        assert bar.total.text() == total
         for widget in (bar.count, bar.total, bar.average):
             assert widget.isVisible() and bar.rect().contains(widget.geometry())
             assert widget.width() >= widget.sizeHint().width()
         assert bar.total.toolTip() == "点击复制求和结果"
         assert bar.average.y() == bar.total.y()
     finally:
+        qapp.clipboard().clear()
         dialog.close()
 
 

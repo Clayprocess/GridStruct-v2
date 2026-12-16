@@ -229,7 +229,11 @@ def check_recent(folder, png, pdf):
     capture(dialog, "recent")
     dialog.resize(dialog.minimumWidth(), dialog.minimumHeight())
     capture(dialog, "recent-narrow")
+    card = dialog.space.panes["source"]
+    line = card.height() - T.SPACE_3 - T.WORKBENCH_PILL_HEIGHT - T.SPACE_1
     for row in rows:
+        bottom = row.mapTo(card, row.rect().bottomLeft()).y()
+        assert bottom < line, (row.text(), bottom, line)
         assert dialog.childAt(row.mapTo(dialog, row.rect().center())) is row
         assert row.visibleRegion().boundingRect() == row.rect()
     top_click(rows[-1])

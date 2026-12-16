@@ -60,6 +60,10 @@ class ImageTools(QWidget):
         plus = AppButton("放大", kind="icon", icon="plus", shortcut="Ctrl++")
         plus.clicked.connect(lambda: space.set_scale(space.scale * 1.08))
         zoom.addWidget(plus)
+        # 空窗仍绘制底栏分隔线，保留工具条占位，避免最近文件列表越过分隔线。
+        policy = self.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.setSizePolicy(policy)
         self.setEnabled(False)
         self.hide()
 
