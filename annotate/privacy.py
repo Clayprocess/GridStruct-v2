@@ -28,6 +28,32 @@ def sensitive(text):
     return bool(_SENSITIVE.search(normalized(text)))
 
 
+def _matching_ranges(row, pattern, dpr):
+    text = unicodedata.normalize("NFKC", row.text).casefold()
+    matches = list(pattern.finditer(text))
+    if not matches:
+        return []
+    # OCR 空格没有坐标，全角字符、连字大小写折叠后也可能对应多个字符。
+    # 无法对齐时保留整个证据框，不能按平均字宽推算遮罩边界。
+    glyphs = [(letter, left, right) for ch, left, right in row.chars for letter in normalized(ch)]
+    if "".join(letter for letter, _, _ in glyphs) != normalized(text):
+        return [row.box]
+    boxes = []
+    for match in matches:
+        start = len(normalized(text[:match.start()]))
+        end = start + len(normalized(match.group()))
+        # CTC 首尾字的位置可能向内偏。行端取外沿，行内保留相邻字一侧的三分之一空隙。
+        box = QRectF(row.box)
+        if start:
+            left = glyphs[start][1]
+            box.setLeft(min(left, (2 * glyphs[start - 1][2] + left) / 3) / dpr)
+        if end < len(glyphs):
+            right = glyphs[end - 1][2]
+            box.setRight(max(right, (right + 2 * glyphs[end][1]) / 3) / dpr)
+        boxes.append(box.toAlignedRect())
+    return boxes
+
+
 def matching_boxes(results, selection, dpr):
     rows = [row for row in results if not row.box.isEmpty() and row.text.strip()]
     if selection is None:
@@ -46,10 +72,17 @@ def matching_boxes(results, selection, dpr):
                            if selection.left() * dpr <= (left + right) / 2 <= selection.right() * dpr)
         if selected.strip():
             key = normalized(selected)
-    # 字框可能把标签和值合为一行。局部选字时匹配整图，仍覆盖整个证据框，避免按字宽猜测而漏字。
-    # 完整英文单词和数字不能在更长的单词、账号中误命中。
-    pattern = re.compile(rf"(?<![a-z0-9]){re.escape(key)}(?![a-z0-9])")
-    return [row.box for row in rows if row is seed or pattern.search(normalized(row.text))]
+    # 只容许目标内部出现分组空白，保留标签后的词界，同时排除更长的连续账号。
+    value = r"\s*".join(re.escape(ch) for ch in key)
+    pattern = re.compile(rf"(?<![a-z0-9]){value}(?![a-z0-9])")
+    boxes = []
+    for row in rows:
+        matches = _matching_ranges(row, pattern, dpr)
+        if not matches and row is seed:
+            # 框选落在单词内部时，仍要保护用户显式选中的原文。
+            boxes.append(row.box)
+        boxes.extend(matches)
+    return boxes
 
 
 class RedactionItem(QGraphicsRectItem):

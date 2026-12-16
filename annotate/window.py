@@ -100,6 +100,8 @@ class AnnotationWindow(QWidget):
         self._canvas.optionsChanged.connect(self._options_changed)
         # 同一后台服务串行执行。打码始终识别原图，不能覆盖复核草稿、自动复制全文或打开文字层。
         self._privacy = OCRController(self)
+        self._pending_redactions = []
+        self._privacy.cancelled.connect(self._pending_redactions.clear)
         self._privacy.recognized.connect(self._redact)
         self._privacy.failed.connect(self._privacy_failed)
         self._canvas.matchRequested.connect(self._request_redaction)
@@ -187,7 +189,11 @@ class AnnotationWindow(QWidget):
         self._position_toolbar()
 
     def _request_redaction(self, selection):
-        self._privacy_selection = selection
+        # 连续框选共享同一张原图的识别任务。重启 OCR 会取消前一个请求。
+        self._pending_redactions.append(selection)
+        if self._privacy.running:
+            self._privacy_notice(f"正在本地识别 {len(self._pending_redactions)} 处选区 · 切换工具取消")
+            return
         image = self._canvas.scene_background()
         if self._privacy.document:
             self._redact(self._privacy.document)
@@ -198,20 +204,29 @@ class AnnotationWindow(QWidget):
             self._privacy.start(image, automatic=True)
 
     def _privacy_failed(self, error):
+        self._pending_redactions.clear()
         self._privacy_notice("本地识别失败 · 请重试或手动打码")
 
     def _redact(self, document):
         if not isinstance(document, OCRDocument):
             return  # OCRController.start 会先通知清除旧结果。
-        boxes = matching_boxes(document.raw_results, self._privacy_selection,
-                               self._canvas.scene_background().devicePixelRatio())
-        count = apply_redactions(self._canvas, boxes)
-        if count:
+        rows = document.raw_results
+        dpr = self._canvas.scene_background().devicePixelRatio()
+        count = missed = 0
+        # 每次松手对应一步历史，识别是否命中缓存不影响撤销粒度。
+        for selection in self._pending_redactions:
+            boxes = matching_boxes(rows, selection, dpr)
+            if boxes:
+                count += apply_redactions(self._canvas, boxes)
+            else:
+                missed += 1
+        self._pending_redactions.clear()
+        if missed:
+            notice = f"有 {missed} 处未找到匹配文字 · 请重试或手动打码"
+        elif count:
             notice = "已打码 · 点击遮罩可单独取消，请核对遗漏"
-        elif boxes:
-            notice = "匹配内容已打码 · 请核对遗漏"
         else:
-            notice = "未找到匹配文字 · 请重试或手动打码"
+            notice = "匹配内容已打码 · 请核对遗漏"
         self._privacy_notice(notice)
 
     def _remove_text_layer(self):

@@ -42,7 +42,44 @@ def test_matching_boxes():
     assert not matching_boxes([], QRectF(1, 1, 50, 50), 1)
     rows.append(OCRResult(QRect(0, 130, 100, 20), "客户ABC", 1,
                           chars=(("客", 0, 30), ("户", 30, 60), ("ABC", 60, 150))))
-    assert matching_boxes(rows, QRectF(40, 130, 55, 20), 1.5) == [rows[i].box for i in (0, 1, 4)]
+    assert matching_boxes(rows, QRectF(40, 130, 55, 20), 1.5) == [
+        rows[0].box, rows[1].box, QRect(40, 130, 60, 20)
+    ]
+
+
+@pytest.mark.parametrize("key,label,value,longer", [
+    ("13800138000", "Phone ", "138 0013 8000", "138001380001"),
+    ("demo@example.org", "Contact  ", "Demo@Example.org", "xdemo@example.org"),
+    ("Aster", "Customer\t", "ＡＳＴＥＲ", "Asters"),
+])
+@pytest.mark.parametrize("dpr", [1, 1.5])
+def test_labeled_matches_keep_word_boundaries_and_glyph_ranges(key, label, value, longer, dpr):
+    text = label + value + "   paid"
+    chars = tuple((ch, x * 10 * dpr, (x + 1) * 10 * dpr)
+                  for x, ch in enumerate(text) if not ch.isspace())
+    rows = [
+        OCRResult(QRect(0, 10, 180, 20), key, 1),
+        OCRResult(QRect(0, 40, len(text) * 10, 20), text, 1, chars=chars),
+        OCRResult(QRect(0, 70, 300, 20), longer, 1),
+        OCRResult(QRect(0, 100, 300, 20), "  " + label + key + "  ", 1),
+    ]
+    target = QRect(len(label) * 10, 40, len(value) * 10, 20)
+    # 没有逐字位置时宁可保留整框，不能估算英文标签宽度而漏掉首字。
+    for seed in (rows[0].box, target):
+        first, labeled, last = matching_boxes(rows, QRectF(seed), dpr)
+        assert first == rows[0].box and last == rows[3].box
+        assert labeled.contains(target)
+        assert labeled.left() >= len(label.rstrip()) * 10
+        assert labeled.right() < text.index("paid") * 10
+
+
+def test_multiple_matches_in_one_row():
+    text = "Phone 13800138000 / 13800138000"
+    chars = tuple((ch, x * 10, (x + 1) * 10) for x, ch in enumerate(text) if not ch.isspace())
+    row = OCRResult(QRect(0, 0, 310, 20), text, 1, chars=chars)
+    first, second = matching_boxes([row], QRectF(60, 0, 110, 20), 1)
+    assert first.contains(QRect(60, 0, 110, 20)) and first.right() < 180
+    assert second.contains(QRect(200, 0, 110, 20)) and second.left() >= 190
 
 
 @pytest.fixture(params=[1, 1.5])

@@ -60,6 +60,58 @@ def check(app):
         assert canvas.tool_id == "mosaic"
     win.close()
     app.processEvents()
+    check_consecutive_selections(app, image)
+
+
+def check_consecutive_selections(app, image):
+    win = AnnotationWindow(image, QPoint())
+    win.show()
+    app.processEvents()
+    controller = win._privacy
+    canvas = win._canvas
+    phone, email = "13800138000", "demo@example.org"
+    results = [OCRResult(QRect(30, y, 200, 24), text, 1) for y, text in
+               [(30, phone), (80, email), (130, "Phone " + phone), (180, "Contact " + email)]]
+    copied = []
+    win.finished.connect(copied.append)
+
+    def select(y):
+        view = canvas.viewport()
+        QTest.mousePress(view, Qt.LeftButton, pos=canvas.mapFromScene(QPointF(20, y)))
+        QTest.mouseRelease(view, Qt.LeftButton, pos=canvas.mapFromScene(QPointF(240, y + 30)))
+
+    with patch.object(controller._service, "requested") as requested:
+        win.select_tool("same")
+        select(25)
+        pending = controller._request
+        select(75)
+        assert controller._request is pending and not pending.cancelled.is_set()
+        requested.emit.assert_called_once()
+        win.trigger_action("copy")
+        assert not copied
+        win.select_tool("rect")
+        controller._finished(pending, results, "")
+        assert not canvas._undo.count() and not win._pending_redactions
+
+        win.select_tool("same")
+        select(75)
+        controller._finished(controller._request, [], "模型不可用")
+        assert not win._pending_redactions
+        select(25)
+        select(75)
+        select(240)
+        controller._finished(controller._request, results, "")
+        assert canvas._undo.count() == 2
+        assert "1 处未找到" in win._options.notice.text()
+        win.trigger_action("undo")
+        undone = win._render().toImage()
+        assert undone.pixelColor(60, 40) == QColor(T.REDACTION_COLOR)
+        assert undone.pixelColor(60, 90) == QColor(T.LIGHT["background"])
+        win.trigger_action("redo")
+        win.trigger_action("copy")
+        output = copied[0].toImage()
+        assert all(output.pixelColor(row.box.center()) == QColor(T.REDACTION_COLOR) for row in results)
+    app.processEvents()
 
 
 def render(app, mode):
