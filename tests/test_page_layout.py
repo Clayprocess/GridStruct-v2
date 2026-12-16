@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QColor, QImage, QPainter, QPdfWriter
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPdfWriter
 
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
@@ -182,3 +182,56 @@ def test_worker_pdf_native_and_scan(qapp, tmp_path, monkeypatch):
         else:
             assert received[i][0].text == "scan"
     pages[0].source.close()
+
+
+@pytest.mark.parametrize("case", ["black", "partial", "white", "7", "42", "123"])
+def test_unreliable_pdf_layer_uses_only_visible_ocr(qapp, tmp_path, monkeypatch, case):
+    path = str(tmp_path / "mixed.pdf")
+    writer = QPdfWriter(path)
+    writer.setResolution(720)
+    painter = QPainter(writer)
+    font = QFont("Arial")
+    font.setPixelSize(240)
+    painter.setFont(font)
+    painter.drawText(400, 800, "Alpha 123")
+    if case.isdigit():
+        image = QImage(300, 100, QImage.Format_RGB32)
+        image.fill(QColor(T.PAPER_BACKGROUND))
+        ink = QPainter(image)
+        font.setPixelSize(40)
+        ink.setFont(font)
+        ink.drawText(50, 70, case)
+        ink.end()
+        painter.drawImage(QRect(400, 1200, 1800, 600), image)
+        visible = (word("Alpha 123", 140, 200, 280, 50), word(case, 220, 430, 40, 50))
+    else:
+        # 同一行的前半段可见时，后半段的原生文字仍不能进入复核和导出。
+        start = 400 + painter.fontMetrics().horizontalAdvance("Alpha ") if case == "partial" else 200
+        color = QColor(T.PAPER_BACKGROUND) if case == "white" else painter.pen().color()
+        painter.fillRect(QRect(start, 400, 3000, 800), color)
+        visible = (word("Alpha", 140, 200, 160, 50),) if case == "partial" else ()
+    painter.end()
+    del writer
+    (page,), problems = collect_pages([path], qapp)
+    assert not problems
+    image = page.render()
+    source = page.pdf_source()
+    assert "123" in source[2]
+    recognize = Mock(return_value=visible)
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    worker = controller._Worker()
+    received, finished = [], []
+    worker.recognized.connect(lambda req, result: received.append(result))
+    worker.finished.connect(lambda req, result, error: finished.append((result, error)))
+    worker.run(controller._Request(image, None, None, pdf_source=source))
+    page.source.close()
+    recognize.assert_called_once()
+    assert received == [visible]
+    ((tokens, (table,)), error), = finished
+    assert not error
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    page.results = received[0]
+    layout = build_page_layout(page, image.size().toTuple(), tokens, [review])
+    expected = [r.text for r in visible]
+    assert [b.text for b in layout.reading_order()] == expected
+    assert [v for row in review.document.rows for v in row if v] == expected

@@ -67,26 +67,26 @@ def _result(rect, text, chars, index):
                      polygon=tuple((p.x(), p.y()) for p in points))
 
 
-def _covers_page(image, results):
-    """扫描页可能只有页码或水印是电子文字，检查还有多少字形大小的墨迹在文字层之外。"""
+def _covers_page(image, glyphs):
+    """文字层必须逐字可见，同时不能遗漏未被原生字框覆盖的短字段。"""
     import cv2
     gray = image.convertToFormat(QImage.Format_Grayscale8)
     pixels = np.frombuffer(gray.constBits(), np.uint8).reshape(gray.height(), gray.bytesPerLine())
     ink = cv2.threshold(pixels[:, :gray.width()], 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-    covered = np.zeros_like(ink)
-    visible = 0
-    for result in results:
-        r = result.box.adjusted(-3, -3, 3, 3).intersected(image.rect())
-        area = np.s_[r.top():r.bottom() + 1, r.left():r.right() + 1]
-        visible += int(ink[area].any())
-        covered[area] = 1
-    if visible < .9 * len(results):
-        return False
-    stats = cv2.connectedComponentsWithStats(ink)[2][1:]
-    x, y, w, h, area = stats.T
+    remaining = ink.copy()
+    for _, box, _ in glyphs:
+        r = box.toAlignedRect()
+        # 黑色遮盖本身就是前景。只在字框内检查笔画和底色，避免借用邻字或遮盖边缘。
+        glyph = ink[r.top():r.bottom() + 1, r.left():r.right() + 1]
+        if not glyph.any() or glyph.all():
+            return False
+        # 只有消去已解释的笔画时才容许 PDF 点坐标量化和抗锯齿误差。
+        r = r.adjusted(-3, -3, 3, 3).intersected(image.rect())
+        remaining[r.top():r.bottom() + 1, r.left():r.right() + 1] = 0
+    stats = cv2.connectedComponentsWithStats(remaining)[2][1:]
+    _, _, w, h, area = stats.T
     letters = (w >= 2) & (h >= 5) & (h <= 120) & (w <= 150) & (area >= 12)
-    matched = covered[y + h // 2, x + w // 2][letters]
-    return np.count_nonzero(matched == 0) <= max(3, len(matched) * .15)
+    return not letters.any()
 
 
 def read_pdf_text(path, index, expected, image):
@@ -99,7 +99,6 @@ def read_pdf_text(path, index, expected, image):
     if selection.text() != expected:
         return None
     glyphs = _glyphs(pdf, index, selection, image)
-    if not glyphs:
+    if not glyphs or not _covers_page(image, glyphs):
         return None
-    results = _lines(glyphs, selection.text())
-    return results if _covers_page(image, results) else None
+    return _lines(glyphs, selection.text())
