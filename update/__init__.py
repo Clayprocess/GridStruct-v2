@@ -8,11 +8,13 @@ from .transaction import recover_update
 from .apply import apply_staged_update, handoff
 from .client import StagedUpdate, UpdatePlan, check_update, manifest_url, stage_update
 from .manifest import (
-    LAYERS, MAX_MANIFEST, checked_path, content_hash, describe, layer_for, origin, parse_manifest, validate_path,
+    GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, checked_path, content_hash,
+    describe, layer_for, origin, parse_manifest, validate_path,
 )
 
 __all__ = [
     "recover_update", "apply_staged_update", "handoff", "StagedUpdate", "UpdatePlan", "check_update",
-    "manifest_url", "stage_update", "LAYERS", "MAX_MANIFEST", "checked_path", "content_hash",
+    "GITHUB_HOSTS", "GITHUB_RELEASES", "manifest_url", "stage_update", "LAYERS", "MAX_MANIFEST",
+    "checked_path", "content_hash",
     "describe", "layer_for", "origin", "parse_manifest", "validate_path",
 ]

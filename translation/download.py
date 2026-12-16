@@ -1,21 +1,25 @@
 """只在用户明确请求时获取固定 ZIP。HTTP 验证器仅用于续传，信任锚仍由安装器提供。"""
 
 from contextlib import ExitStack, contextmanager
-from http.client import HTTPException
+from hashlib import sha256
+from http.client import HTTPException, IncompleteRead
 import json
+import logging
 import os
 import re
 import ssl
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
+from update import GITHUB_HOSTS, GITHUB_RELEASES, MAX_MANIFEST, origin, parse_manifest
+
 from . import package, transport
 from .cache import META, PART, open_cache
 from .transport import check as _check
 from .package import PACKAGE_ID, TranslationError
 
-_URL = f"https://github.com/Clayprocess/GridStruct-v2/releases/download/translation-pack-v2/{PACKAGE_ID}.zip"
-_HOSTS = {"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
+_URL = f"{GITHUB_RELEASES}/download/translation-pack-v2/{PACKAGE_ID}.zip"
+
 _TIMEOUT = 12
 _SIZE_ERROR = "下载文件大小不符。"
 _INVALID = "下载数据异常，请重新下载。"
@@ -26,12 +30,12 @@ def _strong(tag):
     return isinstance(tag, str) and re.fullmatch(r'"[!#-~\x80-\xff]+"', tag)
 
 
-def _metadata(tag):
+def _metadata(tag, source):
     return dict(package_id=PACKAGE_ID, archive_sha256=package.ARCHIVE_SHA256,
-                archive_bytes=package.ARCHIVE_BYTES, strong_etag=tag)
+                archive_bytes=package.ARCHIVE_BYTES, strong_etag=tag, source=source)
 
 
-def _resume(cache):
+def _resume(cache, source=None):
     cache.verify()
     if PART not in cache.files or META not in cache.files:
         return 0, None
@@ -45,7 +49,12 @@ def _resume(cache):
     except (ValueError, RecursionError):
         return 0, None
     tag = info.get("strong_etag") if isinstance(info, dict) else None
-    if _strong(tag) and info == _metadata(tag) and type(info["archive_bytes"]) is int:
+    # 旧版残件默认来自 GitHub。切换站点时不能把自有站的 ETag 发给另一站。
+    if not _strong(tag):
+        return 0, None
+    info.setdefault("source", sha256(_URL.encode()).hexdigest())
+    if (isinstance(info["source"], str) and re.fullmatch("[0-9a-f]{64}", info["source"])
+            and info == _metadata(tag, source or info["source"]) and type(info["archive_bytes"]) is int):
         return size, tag
     return 0, None
 
@@ -98,27 +107,21 @@ def _network(cancel):
     _check(cancel)
     try:
         yield
-    except (HTTPException, OSError) as exc:
+    except (IncompleteRead, OSError) as exc:
         _check(cancel)
-        if isinstance(exc, ssl.SSLCertVerificationError):
+        if isinstance(exc, ssl.SSLError):
             raise TranslationError("网络连接或证书验证失败，请检查网络和代理设置后重试。") from exc
         raise _Interrupted("下载中断或超时，请检查网络后重试。") from exc
-    except ValueError as exc:
-        raise TranslationError(_UNAVAILABLE) from exc
+    except (HTTPException, ValueError) as exc:
+        raise TranslationError(_UNAVAILABLE + "下载地址或响应未通过安全校验。") from exc
 
 
-def _source(cancel):
-    from update import MAX_MANIFEST, manifest_url, origin, parse_manifest
-
-    url = manifest_url()
-    if not url:
-        return _URL, _HOSTS
+def _source(url, cancel):
     with _network(cancel):
         host = origin(url)
-        deadline = monotonic() + _TIMEOUT
-        with transport.get(urlsplit(url), {"Accept-Encoding": "identity"}, deadline, _TIMEOUT, cancel) as response:
+        with _request(0, None, cancel, (url, {host})) as response:
             if response.status != 200:
-                raise TranslationError(_UNAVAILABLE)
+                raise TranslationError(_INVALID)
             raw = bytearray()
             while block := response.read1(65536):
                 _check(cancel)
@@ -126,10 +129,10 @@ def _source(cancel):
                 if len(raw) > MAX_MANIFEST:
                     raise TranslationError(_INVALID)
         extension = parse_manifest(raw, url).get("translation")
-        # 清单只决定从哪里下载，不能改变本机认可的离线包。
-        if (not extension or extension["sha256"] != package.ARCHIVE_SHA256
-                or extension["size"] != package.ARCHIVE_BYTES):
-            raise TranslationError(_UNAVAILABLE)
+        if extension is None:
+            return None
+        if (extension["sha256"] != package.ARCHIVE_SHA256 or extension["size"] != package.ARCHIVE_BYTES):
+            raise TranslationError("翻译包大小或 SHA-256 与内置版本不符。")
         return extension["url"], {host}
 
 
@@ -144,11 +147,13 @@ def _request(offset, tag, cancel, source):
         with ExitStack() as stack:
             with _network(cancel):
                 target = urlsplit(url)
-                if target.scheme != "https" or target.netloc.lower() not in hosts:
-                    raise TranslationError(_UNAVAILABLE) from ValueError("已拒绝不受信的下载重定向。")
+                if origin(url) not in hosts:
+                    raise TranslationError(_UNAVAILABLE + "已拒绝不受信的下载重定向。")
                 response = stack.enter_context(transport.get(target, headers, deadline, _TIMEOUT, cancel))
                 if "Transfer-Encoding" in response.headers and "Content-Length" in response.headers:
                     raise TranslationError(_INVALID) from ValueError("下载响应同时包含 Transfer-Encoding 和 Content-Length。")
+                if hosts != GITHUB_HOSTS and 400 <= response.status < 600 and not (offset and response.status == 416):
+                    raise _Interrupted(_UNAVAILABLE)
                 if response.status in {301, 302, 303, 307, 308}:
                     location = response.headers.get("Location")
                     if not location:
@@ -184,7 +189,7 @@ def _check_media_type(headers):
         raise TranslationError(_INVALID) from ValueError("下载响应的 Content-Type 不唯一，请重新下载。")
 
 
-def _receive(response, cache, offset, tag, cancel, on_stage):
+def _receive(response, cache, offset, tag, cancel, on_stage, source):
     total = package.ARCHIVE_BYTES
     headers = response.headers
     tags = headers.get_all("ETag", [])
@@ -198,7 +203,7 @@ def _receive(response, cache, offset, tag, cancel, on_stage):
             raise TranslationError("续传校验未通过，请重新下载。") from ValueError("续传响应的 Content-Range 或版本不符，请重新下载。")
     elif response.status == 200:
         offset = 0
-        cache.reset(json.dumps(_metadata(etag)).encode("ascii") if _strong(etag) else None)
+        cache.reset(json.dumps(_metadata(etag, source)).encode("ascii") if _strong(etag) else None)
     elif response.status == 404:
         raise TranslationError(_UNAVAILABLE) from ValueError("HTTP 404，发行资产尚未发布或暂不可用，可先使用本地 ZIP 导入。")
     elif response.status in {408, 429, 500, 502, 503, 504}:
@@ -225,22 +230,34 @@ def _receive(response, cache, offset, tag, cancel, on_stage):
         raise _Interrupted("下载中断，请检查网络后重试。")
 
 
-def _transfer(cache, cancel, on_stage):
-    offset, tag = _resume(cache)
-    if not offset:
-        cache.clear()
-    source = _source(cancel)
+def _transfer(cache, cancel, on_stage, source):
+    source_id = sha256(source[0].encode()).hexdigest()
+    offset, tag = _resume(cache, source_id)
     with _request(offset, tag, cancel, source) as response:
         if response.status != 416 or not offset:
-            return _receive(response, cache, offset, tag, cancel, on_stage)
+            return _receive(response, cache, offset, tag, cancel, on_stage, source_id)
         if offset == package.ARCHIVE_BYTES:
             return  # 已写完但上次未发布，仍须完整安装校验。
     cache.clear()
     with _request(0, None, cancel, source) as response:
-        _receive(response, cache, 0, None, cancel, on_stage)
+        _receive(response, cache, 0, None, cancel, on_stage, source_id)
 
 
-def download_package(data_dir=None, cancel=None, *, on_stage=None, queued_identity=None):
+def _download(cache, cancel, on_stage, url):
+    if url:
+        try:
+            source = _source(url, cancel)
+            if source:
+                return _transfer(cache, cancel, on_stage, source)
+        except _Interrupted:
+            _check(cancel)
+        logging.info("自有源不可用或未提供翻译包，已切换到 GitHub")
+        if on_stage:
+            on_stage("已切换到 GitHub 下载翻译包…")
+    _transfer(cache, cancel, on_stage, (_URL, GITHUB_HOSTS))
+
+
+def download_package(data_dir=None, cancel=None, *, on_stage=None, queued_identity=None, update_url=""):
     """显式下载并安装。断网时仅保留可续传的已写字节。"""
     try:
         if cancel and cancel():
@@ -254,7 +271,7 @@ def download_package(data_dir=None, cancel=None, *, on_stage=None, queued_identi
               open_cache(lease[0].parent, writable=True, create=True) as cache):
             preserve = False
             try:
-                _transfer(cache, cancel, on_stage)
+                _download(cache, cancel, on_stage, update_url or os.getenv("GRIDSTRUCT_UPDATE_URL"))
                 _check(cancel)
                 cache.verify()
                 stream = cache.files[PART]

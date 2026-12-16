@@ -652,13 +652,19 @@ def check_app_updates(app, config):
                     assert resume.wait(5)
                 return super().read(size)
 
+        github = "https://github.com/Clayprocess/GridStruct-v2/releases/latest/download/manifest.json"
+
         def fetch(opener, address, **kwargs):
             requests.append(address)
+            if address == github:
+                raw = (site / "manifest.json").read_bytes()
+                return Response(raw.replace(base.encode(), github.rsplit("/", 1)[0].encode()))
             return Response((site / address.removeprefix(base + "/")).read_bytes())
 
         stack.enter_context(patch.object(OpenerDirector, "open", fetch))
         stack.enter_context(patch("settings.dialog.data_directory", return_value=root / "user-data"))
-        stack.enter_context(patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=""))
+        stack.enter_context(patch.dict(os.environ))
+        os.environ.pop("GRIDSTRUCT_UPDATE_URL", None)
         pins = stack.enter_context(patch("pin.save_pins", return_value=True))
         diagnostic = stack.enter_context(patch("settings.dialog.logging.exception"))
         stack.callback(resume.set)
@@ -687,10 +693,9 @@ def check_app_updates(app, config):
 
         capture("idle")
         click_setting(dialog, action)
-        assert not requests
-        assert "更新源地址" in row.property("hint")
-        for message in dialog.findChildren(QDialog):
-            message.reject()
+        until("当前已是最新版本")
+        assert requests == [github]
+        requests.clear()
         address.setProperty("text", "http://dl.example.com/manifest.json")
         click_setting(dialog, action)
         assert "https://" in dialog._root.property("sourceError") and not requests
@@ -721,6 +726,7 @@ def check_app_updates(app, config):
                 until(text)
                 assert str(error) not in row.property("hint")
                 diagnostic.assert_called_once()
+                assert ("已切换到 GitHub" in row.property("hint")) == (text == "网络")
 
         exe.write_bytes(b"old")
         click_setting(dialog, action)
@@ -851,6 +857,12 @@ def check_app_updates(app, config):
         dialog.deleteLater()
         opened = SettingsDialog()
         assert opened._item("updateSource").property("text") == url
+        with patch("settings.dialog._PackageTask.start", autospec=True) as start:
+            opened._toggle_download()
+            task = start.call_args.args[0]
+            with patch("translation.download_package") as download:
+                task.run()
+                assert download.call_args.kwargs["update_url"] == url
         opened.deleteLater()
         config.clear()
     print("PASS 手动检查、仅应用层、断网与证书、取消下载、切页及关窗清理、更新源保存")
