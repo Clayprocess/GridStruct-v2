@@ -825,7 +825,8 @@ class LongShotFlow(QObject):
                         return None
                 return history, witness.motion
             if witness.position is not None:
-                matches = [m for m in matches if (not via or start + m.delta in via)
+                # 与旧帧完全相同也可能是前滚了一个周期，零位移不能独自排除其他解。
+                matches = [m for m in matches if (not via or witness.position in via or start + m.delta in via)
                            and self._agrees(witness.sample, start + m.delta - witness.position, witness.motion)]
                 direct = {start + m.delta for m in matches}
                 others = {y for y in via - direct if y >= 0 and self._agrees(self._reference, y - start, witness.motion)}

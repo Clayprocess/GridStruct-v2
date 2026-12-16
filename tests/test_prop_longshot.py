@@ -293,3 +293,7 @@ def test_whole_visible_band_copy_cannot_bridge_a_gap(qapp, horizontal):
     states = replay(qapp, page, horizontal, [6, 324, 405, *small_steps])
     assert states[:3] == [(6, 222, False), (6, 222, True), (6, 222, True)]
     assert states[3:] == [(y, y + 216, False) for y in small_steps]
+
+    # 恰好半周期一步时，324 与 162 整帧相同，不能把继续前滚当成退回历史。
+    states = replay(qapp, page, horizontal, [6, 324, 81, 162, 243, 324])
+    assert states[-2:] == [(243, 459, False), (243, 459, True)]
