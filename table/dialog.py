@@ -33,7 +33,7 @@ from .analysis import reading_order
 from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
-from .amounts import preview_amount
+from .amounts import clean_excel_amount, preview_amount
 from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
 from .summary import summarize
 from .result_view import ResultTable
@@ -408,6 +408,8 @@ class TableDialog(BaseDialog):
         self._area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         self._table = ResultTable(self._table_pane)
+        self._table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._table.customContextMenuRequested.connect(self._cell_menu)
         delegate = AmountDelegate(self._table)
         delegate.editing.connect(self._cell_editing)
         self._table.setItemDelegate(delegate)
@@ -912,6 +914,43 @@ class TableDialog(BaseDialog):
         else:
             self._translation_progress.sync("翻译", panel.completed, panel.total, "格" if panel.cells else "段", True)
         self._fit_title()
+
+    def _cell_menu(self, point):
+        table = self._table
+        item = table.itemAt(point)
+        if item is None:
+            return
+        if not item.isSelected():
+            table.setCurrentItem(item)
+        menu = QMenu(table)
+        action = menu.addAction("清洗选区为 Excel 可计算数值", self._clean_excel_selection)
+        action.setEnabled(self._can_clean_selection())
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(table.viewport().mapToGlobal(point))
+
+    def _can_clean_selection(self):
+        table = self._table
+        return (not self._amount_preview and self.space.result_interactive and table.isEnabled()
+                and table.editTriggers() != QAbstractItemView.NoEditTriggers
+                and all(item.flags() & Qt.ItemIsEditable for item in table.selectedItems()))
+
+    def _clean_excel_selection(self):
+        if not self._can_clean_selection():
+            return
+        self._commit_editor()
+        document = self._review.document
+        changes = []
+        for row, column in self._selected_cells():
+            raw = document.cell(row, column).text
+            cleaned = clean_excel_amount(raw)
+            if cleaned != raw:
+                changes.append((row, column, cleaned))
+        if not changes:
+            show_toast("选区无需清洗")
+            return
+        self._review.edit_many(changes)
+        self._refresh()
+        show_toast(f"已清洗 {len(changes)} 处可计算数值")
 
     def _preview_amounts(self):
         self.space.dismiss()

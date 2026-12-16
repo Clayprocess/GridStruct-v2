@@ -5,10 +5,10 @@ import unicodedata
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPen
-from PySide6.QtWidgets import QGraphicsRectItem
 
 from styles import tokens as T
 from .commands import AddMarkCommand
+from .items import MosaicMarkItem
 
 
 _SENSITIVE = re.compile(
@@ -85,32 +85,35 @@ def matching_boxes(results, selection, dpr):
     return boxes
 
 
-class RedactionItem(QGraphicsRectItem):
+class RedactionItem(MosaicMarkItem):
     style_keys = ()
 
-    def __init__(self, rect):
-        super().__init__(rect)
-        self.setPen(Qt.NoPen)
-        self.setBrush(QColor(T.REDACTION_COLOR))
-        # 放大镜和手动马赛克都会采样原图，实色遮罩始终压在最上面。
+    def __init__(self, rect, canvas):
+        super().__init__(canvas.styles["mosaic"], canvas.scene_background())
+        self.style.mosaic_shape = "rect"
+        self.set_rect(rect)
+        # 识别框固定在原文上，只允许点击取消。
+        self.setFlags(self.GraphicsItemFlag(0))
         self.setZValue(1)
 
     def paint(self, painter, option, widget):
-        painter.fillRect(self.rect(), self.brush())
+        painter.save()
+        super().paint(painter, option, widget)
+        painter.restore()
         painter.setPen(QPen(QColor(T.LIGHT["muted_foreground"]), 1))
         painter.setBrush(Qt.NoBrush)
-        painter.drawRect(self.rect().adjusted(0.5, 0.5, -0.5, -0.5))
+        painter.drawRect(self.boundingRect().adjusted(0.5, 0.5, -0.5, -0.5))
 
 
 def apply_redactions(canvas, boxes):
     scene = canvas.scene()
-    existing = {item.rect().getRect() for item in scene.items() if isinstance(item, RedactionItem)}
+    existing = {item.boundingRect().getRect() for item in scene.items() if isinstance(item, RedactionItem)}
     rects = (QRectF(box).adjusted(-2, -2, 2, 2).intersected(scene.sceneRect()) for box in boxes)
     additions = {rect.getRect() for rect in rects if not rect.isEmpty()} - existing
     if additions:
         canvas._undo.beginMacro("批量打码")
         for rect in sorted(additions):
-            item = RedactionItem(QRectF(*rect))
+            item = RedactionItem(QRectF(*rect), canvas)
             scene.addItem(item)
             canvas._undo.push(AddMarkCommand(scene, item, select=False))
         canvas._undo.endMacro()

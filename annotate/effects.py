@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QGraphicsScene
 
 from styles import tokens as T
 from .items import MosaicMarkItem, RectMarkItem
-from .privacy import RedactionItem
 
 
 class AnnotationScene(QGraphicsScene):
@@ -98,7 +97,7 @@ class MagnifierMarkItem(RectMarkItem):
         painter.drawPixmap(QPointF(), self._source)
         # 放大镜和遮罩的添加顺序不固定。每次按当前遮罩重绘，撤销或重做后也不会露出原文。
         for item in self.scene().items(self.mapRectToScene(area), Qt.IntersectsItemBoundingRect, Qt.AscendingOrder):
-            if isinstance(item, (RedactionItem, MosaicMarkItem)):
+            if isinstance(item, MosaicMarkItem):
                 painter.save()
                 painter.setTransform(item.sceneTransform(), True)
                 item.paint(painter, option, widget)
