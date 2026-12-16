@@ -125,3 +125,34 @@ def test_summary_wide_glyphs(qapp):
         assert bar.average.y() == bar.total.y()
     finally:
         dialog.close()
+
+
+def test_amount_preview_locks_summary_until_cancel_or_apply(qapp):
+    dialog = merged_dialog(qapp, (("10", "20", "1.234,50"),), ())
+    bar = dialog._summary
+    clipboard = qapp.clipboard()
+    try:
+        dialog._table.selectAll()
+        qapp.processEvents()
+        assert bar.isVisible() and bar.total.text() == "求和 30"
+        with patch("table.workbench.show_toast") as toast:
+            for action, count, total in ((dialog._amount_cancel, 2, "30"),
+                                         (dialog._amount_apply, 3, "1,264.50")):
+                clipboard.setText("保留原剪贴板")
+                QTest.mouseClick(dialog._amount_button, Qt.LeftButton)
+                qapp.processEvents()
+                assert action.isVisible() and action.isEnabled()
+                bar.total.click()
+                assert clipboard.text() == "保留原剪贴板"
+                assert not bar.isVisible() and not bar.isEnabled() and not bar.total.isEnabled()
+                toast.assert_not_called()
+                QTest.mouseClick(action, Qt.LeftButton)
+                qapp.processEvents()
+                assert bar.isVisible() and bar.total.isEnabled()
+                assert bar.count.text() == f"计数 {count} ·" and bar.total.text() == f"求和 {total}"
+                QTest.mouseClick(bar.total, Qt.LeftButton)
+                assert clipboard.text() == total.replace(",", "")
+                toast.reset_mock()
+    finally:
+        clipboard.clear()
+        dialog.close()

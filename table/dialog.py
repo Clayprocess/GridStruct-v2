@@ -719,7 +719,7 @@ class TableDialog(BaseDialog):
         return sorted({grid.anchor(index.row(), index.column()) for index in self._table.selectedIndexes()})
 
     def _selection_changed(self):
-        if self._review is None:
+        if self._review is None or self._amount_preview:
             self._selected_count.clear()
             self._summary.display(None)
             return
@@ -810,6 +810,9 @@ class TableDialog(BaseDialog):
         self.space.switches.setEnabled(not locked)
         if len(self.pages) > 1:
             self._page_tools.setEnabled(not locked)
+        self._summary.setEnabled(not locked)
+        if locked:
+            self._summary.display(None)
         self._copy_button.setEnabled(not locked)
         self._export.setEnabled(not locked)
         self.space.schedule()
