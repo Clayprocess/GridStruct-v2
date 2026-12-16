@@ -772,14 +772,14 @@ QLabel#TablePageTotal {{ background: transparent; color: {t['table_muted']}; pad
 QFrame#TablePicker {{ background: {t['table_control']}; border: 1px solid {t['table_border']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; }}
 QScrollArea#TableTabViewport, QScrollArea#TableTabViewport > QWidget {{ background: transparent; border: none; }}
 QTabBar#TableTabs {{ background: transparent; border: none; }}
-QTabBar#TableTabs::tab {{ background: transparent; color: {t['table_muted']}; border: none; border-bottom: 2px solid transparent; padding: 2px 6px; margin: 0; font-size: {T.FONT_SM}px; }}
-QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['table_green']}; border-bottom-color: {t['table_green']}; font-weight: 600; }}
+QTabBar#TableTabs::tab {{ background: transparent; color: {t['table_muted']}; border: none; border-bottom: 3px solid transparent; padding: 2px 6px; margin: 0; font-size: {T.FONT_SM}px; }}
+QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['table_green']}; border-bottom-color: {t['table_green']}; font-weight: 700; }}
 QTabBar#TableTabs::tab:!selected:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
 QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0; padding: 3px; border-radius: 4px; }}
 QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
-QTableWidget#ReviewTable {{
+QWidget#TableWorkbench QTableWidget#ReviewTable {{
     background: {t['table_card']}; color: {t['table_foreground']}; border: none; border-radius: 0;
-    gridline-color: {t['table_border']}; selection-background-color: {t['table_selection']}; selection-color: {table_text};
+    gridline-color: {t['table_grid']}; selection-background-color: {t['table_selection']}; selection-color: {table_text};
 }}
 QTableWidget#ReviewTable::item {{ padding: 4px 6px; border: none; }}
 QTableWidget#ReviewTable::item:selected {{ background: {t['table_selection']}; color: {table_text}; border: none; }}
@@ -854,6 +854,23 @@ QWidget#TableWorkbench QHeaderView::section:checked {{
 }}
 QWidget#TableWorkbench QHeaderView::section:horizontal:checked {{ border-bottom-color: {t['table_green']}; }}
 QWidget#TableWorkbench QHeaderView::section:vertical:checked {{ border-right-color: {t['table_green']}; }}
+QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:horizontal {{
+    border-right-color: {t['table_grid']}; border-bottom-color: {t['table_header_edge']};
+}}
+QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:vertical {{
+    border-bottom-color: {t['table_grid']}; border-right-color: {t['table_header_edge']};
+}}
+QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:horizontal:checked {{
+    border-bottom: 2px solid {t['table_green']}; padding-bottom: 2px;
+}}
+QWidget#TableWorkbench QTableWidget#ReviewTable QHeaderView::section:vertical:checked {{
+    border-right: 2px solid {t['table_green']}; padding-right: 5px;
+}}
+QWidget#TableWorkbench QTableWidget#ReviewTable QTableCornerButton::section {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0.70 {g['pill']}, stop:0.71 {t['table_header_edge']});
+    border-right-color: {t['table_header_edge']}; border-bottom-color: {t['table_header_edge']};
+}}
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
     background: {g['sheet']}; color: {g['text']}; border: 2px solid {t['table_green']}; padding: 0;
 }}

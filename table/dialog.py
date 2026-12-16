@@ -33,7 +33,8 @@ from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
 from .amounts import preview_amount
-from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, TablePicker, TableTabs
+from .workbench import AMOUNT_ROLE, PENDING_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
+from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
@@ -416,6 +417,8 @@ class TableDialog(BaseDialog):
         body.addWidget(self._review_tools, 0, Qt.AlignLeft)
         body.addWidget(self._table, 1)
         body.addWidget(self._table_picker, 0, Qt.AlignLeft)
+        self._summary = SelectionSummary(self._table_pane)
+        body.addWidget(self._summary)
         body.addWidget(self._info)
         body.addWidget(self._footer)
 
@@ -716,10 +719,21 @@ class TableDialog(BaseDialog):
         return sorted({grid.anchor(index.row(), index.column()) for index in self._table.selectedIndexes()})
 
     def _selection_changed(self):
-        if self._review is None:
+        if self._review is None or self._amount_preview:
             self._selected_count.clear()
+            self._summary.display(None)
             return
-        count = len(self._selected_cells())
+        cells = self._selected_cells()
+        count = len(cells)
+        document = self._review.document
+        # 列选区可能只经过合并格的覆盖部分，selectedIndexes 会漏掉它。
+        # 汇总按原始范围找锚点，不扩张实际选区或金额批改范围。
+        grid = document.grid
+        if grid.merges:
+            cells = {grid.anchor(r, c) for area in self._table.selectedRanges()
+                     for r in range(area.topRow(), area.bottomRow() + 1)
+                     for c in range(area.leftColumn(), area.rightColumn() + 1)}
+        self._summary.display(summarize(document.cell(*cell).text for cell in cells))
         self._selected_count.setText(f"已选 {count} 格" if count else "")
         self._amount_button.setEnabled(count > 0 and not self._amount_preview)
         self.space.schedule()
@@ -796,6 +810,9 @@ class TableDialog(BaseDialog):
         self.space.switches.setEnabled(not locked)
         if len(self.pages) > 1:
             self._page_tools.setEnabled(not locked)
+        self._summary.setEnabled(not locked)
+        if locked:
+            self._summary.display(None)
         self._copy_button.setEnabled(not locked)
         self._export.setEnabled(not locked)
         self.space.schedule()
@@ -933,6 +950,8 @@ class TableDialog(BaseDialog):
         return index
 
     def _set_enabled(self, enabled):
+        if not enabled:
+            self._summary.display(None)
         for widget in (*self._tool_buttons.values(), self._schemes, self._table):
             widget.setEnabled(enabled)
         # 多页时已出结果的页就能先复制、导出，不等其余页。
@@ -1330,7 +1349,9 @@ class TableDialog(BaseDialog):
             for merge in grid.merges:
                 table.setSpan(merge.top, merge.left, merge.bottom - merge.top, merge.right - merge.left)
             if 0 <= current[0] < grid.row_count and 0 <= current[1] < grid.column_count:
-                table.setCurrentCell(*grid.anchor(*current))
+                # 即使坐标没变，setCurrentCell 也会清掉多选，改字和撤销后应保留选区。
+                if grid.is_covered(*current):
+                    table.setCurrentCell(*grid.anchor(*current))
         table.measure(grid, reshaped)
         self._syncing = False
         prefix = self._page_prefix() + (self._current.message + " · " if self._current.message else "")

@@ -72,14 +72,16 @@ DARK = {
 
 LIGHT.update({
     "error_text": LIGHT["destructive"],
-    "table_control": "#f5f6f8", "table_selection": "#e7f0eb", "table_tint": "#1c217346", "table_header": "#d9eee3",
+    "table_control": "#f5f6f8", "table_selection": "#e7f0eb", "table_tint": "#1c217346", "table_header": "#cfeadb",
+    "table_grid": "#c6cbd2", "table_header_edge": "#a4abb5",
     "table_pending": "#fff6d9", "table_pending_foreground": "#735000",
-    "table_hover": "#eeeeef", "table_focus": "#246fd1", "table_green": "#217346",
+    "table_hover": "#eeeeef", "table_focus": "#246fd1", "table_green": "#107c41",
 })
 DARK.update({
-    "table_control": "#2a2d34", "table_selection": "#1f362f", "table_tint": "#2c4cc38a", "table_header": "#203d33",
+    "table_control": "#2a2d34", "table_selection": "#1f362f", "table_tint": "#2c4cc38a", "table_header": "#214638",
+    "table_grid": "#434a54", "table_header_edge": "#69737f",
     "table_pending": "#382f20", "table_pending_foreground": "#ffdc91",
-    "table_hover": "#373d47", "table_focus": "#8abbff", "table_green": "#4cc38a",
+    "table_hover": "#373d47", "table_focus": "#8abbff", "table_green": "#58d69b",
 })
 for palette in (LIGHT, DARK):
     palette.update(table_surface=palette["background"], table_card=palette["card"],
