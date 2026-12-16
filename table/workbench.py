@@ -5,15 +5,69 @@ import re
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QScrollArea, QStyle, QStyleOptionViewItem, QTabBar,
+    QApplication, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
 
 from styles import tokens as T
-from ui import AppButton, MultilineDelegate
+from ui import AppButton, MultilineDelegate, show_toast
 from .reference import draw_link_frame, link_color
 
 AMOUNT_ROLE = Qt.UserRole + 17
 PENDING_ROLE = Qt.UserRole + 18
+
+
+class SelectionSummary(QFrame):
+    """只在有汇总时占一行，长金额按可用宽度省略，复制始终取完整值。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.count = QLabel()
+        self.total = AppButton("")
+        self.total.setFocusPolicy(Qt.TabFocus)
+        self.total.clicked.connect(self._copy)
+        self.average = QLabel()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(T.SPACE_1)
+        row.addStretch()
+        for label in (self.count, self.average):
+            label.setProperty("class", "muted")
+        for widget in (self.count, self.total, self.average):
+            row.addWidget(widget)
+        self.hide()
+
+    def display(self, summary):
+        self._summary = summary
+        self.setVisible(summary is not None)
+        if summary is None:
+            return
+        self.count.setText(f"计数 {summary.count}" + (" ·" if summary.total else ""))
+        self.total.setVisible(bool(summary.total))
+        self.average.setVisible(bool(summary.total))
+        self._fit()
+
+    def resizeEvent(self, event):
+        self._fit()
+
+    def _fit(self):
+        if not self._summary or not self._summary.total:
+            return
+        total = "求和 " + self._summary.total
+        average = "· 均值 " + self._summary.average
+        available = self.width() - self.count.sizeHint().width() - 2 * self.layout().spacing()
+        padding = 2 * T.GEMINI_METRICS["buttonPadding"]
+        width = (available - padding) // 2
+        self.total.setText(self.total.fontMetrics().elidedText(total, Qt.ElideMiddle, width))
+        self.average.setText(self.average.fontMetrics().elidedText(average, Qt.ElideMiddle, width))
+        tip = "点击复制求和结果"
+        self.total.setToolTip(tip if self.total.text() == total else f"{tip}（{total}）")
+        self.average.setToolTip(average if self.average.text() != average else "")
+
+    def _copy(self):
+        total = self._summary.total
+        QApplication.clipboard().setText(total.replace(",", ""))
+        show_toast(f"已复制求和：{total}")
 
 
 class TableTabs(QTabBar):

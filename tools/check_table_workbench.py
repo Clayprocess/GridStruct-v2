@@ -72,12 +72,19 @@ def check_sheet(mode):
             offset = header.sectionViewportPosition(section) + T.SPACE_1
             point = QPoint(offset, 4) if header.orientation() == Qt.Horizontal else QPoint(4, offset)
             assert pixel(header.viewport(), point) == QColor(colors["table_header" if section else "table_control"])
+            for inset in ((1, 2) if section else (1,)):
+                edge = (QPoint(offset, header.height() - inset) if header.orientation() == Qt.Horizontal
+                        else QPoint(header.width() - inset, offset))
+                assert pixel(header.viewport(), edge) == (green if section else QColor(colors["table_header_edge"]))
+    first = table.visualRect(table.model().index(0, 0))
+    for point in (QPoint(first.right() + 1, 4), QPoint(4, first.bottom() + 1)):
+        assert pixel(table.viewport(), point) == QColor(colors["table_grid"])
     cell = table.visualRect(table.currentIndex())
     for x in (0, 1):
         assert pixel(table.viewport(), QPoint(cell.left() + x, cell.center().y())) == green
     assert pixel(table.viewport(), cell.topLeft() + QPoint(4, 4)) == QColor(colors["table_selection"])
     tab = dialog._tabs.tabRect(0)
-    for y in (0, 1):
+    for y in (0, 1, 2):
         assert pixel(dialog._tabs, QPoint(tab.center().x(), tab.bottom() - y)) == green
     assert pixel(dialog._area, QPoint(5, 5)) == QColor(T.GEMINI[mode]["secondarySheet"])
     for action in (dialog.showNormal, dialog.showMaximized, dialog.showNormal):
@@ -88,6 +95,52 @@ def check_sheet(mode):
             for y in (0, image.height() - 1):
                 assert image.pixelColor(x, y).alpha() == (255 if dialog.isMaximized() else 0)
     dialog.close()
+
+
+def check_summary(mode):
+    apply_theme(app, mode)
+    dialog = make_dialog()
+    dialog.apply_analysis(sample().tokens, (sample(), sample()), page=0)
+    table = dialog._table
+    bar = dialog._summary
+    table.item(1, 2).setText("¥17,216.00")
+    table.setCurrentCell(1, 2)
+    table.clearSelection()
+    table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
+    dialog.resize(760, 500)
+    app.processEvents()
+    assert bar.isVisible() and bar.total.text() == "求和 18,450.00"
+    assert bar.average.text() == "· 均值 9,225.00"
+    assert all(bar.rect().contains(widget.geometry()) for widget in (bar.count, bar.total, bar.average))
+    assert table.geometry().bottom() < dialog._table_picker.y() < bar.y() < dialog._info.y()
+    output = ROOT / ".scratch" / "workbench"
+    output.mkdir(parents=True, exist_ok=True)
+    assert dialog.grab().save(str(output / f"{mode}-summary-{dialog.devicePixelRatioF():g}.png"))
+    dialog.set_mode("text")
+    assert not bar.isVisible()
+    dialog.set_mode("table")
+    table.selectAll()
+    assert bar.isVisible()
+
+    def check_switched():
+        # Qt 切换当前格时会按键盘修饰键保留或清空多选，汇总应始终与新表实际选区一致。
+        selected = set(dialog._selected_cells())
+        assert bar.isVisible() == ({(2, 1), (2, 2)} <= selected)
+        if bar.isVisible():
+            assert bar.total.text() == "求和 1,236"
+
+    dialog._tabs.setCurrentIndex(1)
+    check_switched()
+    table.selectAll()
+    assert bar.isVisible() and bar.total.text() == "求和 1,236"
+    table.item(2, 1).setText("9")
+    assert bar.total.text() == "求和 1,243"
+    dialog.show_page(1)
+    check_switched()
+    table.selectAll()
+    assert bar.isVisible() and bar.total.text() == "求和 1,236"
+    dialog.close()
+    app.processEvents()
 
 
 def check(mode):
@@ -589,6 +642,7 @@ if __name__ == '__main__':
     for mode in ('light', 'dark'):
         check(mode)
         check_sheet(mode)
+        check_summary(mode)
         check_table_picker(mode)
     check_continuous_regions()
     check_interrupted_move()
