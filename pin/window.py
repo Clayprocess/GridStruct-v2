@@ -29,6 +29,7 @@ _TEXT_PADDING = 12
 _TEXT_MIN_WIDTH = 160
 _TEXT_MAX_WIDTH = 480
 _TEXT_MAX_HEIGHT = 360
+_THUMBNAIL = QSize(176, 112)
 _RESTORE_MOUSE = "右键点击托盘图标 → 取消所有贴图鼠标穿透"
 
 
@@ -124,7 +125,7 @@ class _PinBase(QWidget):
                 p.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
                 p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
                                   self._radius + spread, self._radius + spread)
-            if self.kind == "image":
+            if not self._radius:
                 # 与 Qt 子窗口相同，分别对原点和尺寸取整。外扩物理像素，不改变贴图和 OCR 坐标。
                 scale = p.deviceTransform().m11()
                 p.scale(1 / scale, 1 / scale)
@@ -347,7 +348,12 @@ class _PinBase(QWidget):
                 menu.addAction(menu_icon("check"), "完成编辑", "Esc", lambda: self._content.setReadOnly(True))
             else:
                 menu.addAction(menu_icon("pencil"), "编辑文字", self._edit_text)
+        elif self._expanded_pos is not None:
+            self._add_thumbnail_action(menu)
+            if self._ocr_controller is not None and self._ocr_controller.running:
+                menu.addAction(menu_icon("x"), "取消识别", self._ocr_controller.cancel)
         else:
+            self._add_thumbnail_action(menu)
             menu.addAction(menu_icon("pencil"), "标注", "Space", lambda: self.annotateRequested.emit(self))
             counter = menu.addAction(menu_icon("rotate-ccw"), "逆时针旋转 90°", "1", lambda: self._rotate(-90))
             clockwise = menu.addAction(menu_icon("rotate-cw"), "顺时针旋转 90°", "2", lambda: self._rotate(90))
@@ -451,7 +457,6 @@ class _PinImageView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setTransformationAnchor(QGraphicsView.NoAnchor)
         self.setResizeAnchor(QGraphicsView.NoAnchor)
-        self._moving_pin = False
         self._press_on_text = False
         self._anchor = None
 
@@ -515,27 +520,33 @@ class _PinImageView(QGraphicsView):
             item.setTextCursor(cursor)
 
     def mousePressEvent(self, event):
+        pin = self.parentWidget()
         if event.button() == Qt.MiddleButton:
-            self.parentWidget().mousePressEvent(event)
+            pin.mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
             target = self.itemAt(event.position().toPoint())
             self._clear_selection()
             self._press_on_text = isinstance(target, QGraphicsTextItem)
             if self._press_on_text:
                 super().mousePressEvent(event)
-                self._anchor = self._rows().index(target), target.textCursor().position()
+                if pin._expanded_pos is None:
+                    self._anchor = self._rows().index(target), target.textCursor().position()
+                else:
+                    pin.mousePressEvent(event)
                 return
             self.scene().setFocusItem(None)
-            document = self.parentWidget()._document
+            document = pin._document
             if document is not None:
                 document.focus(())
-            self._moving_pin = True
-            self.parentWidget().mousePressEvent(event)
+            pin.mousePressEvent(event)
         else:
             super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if self._on_text(event.position().toPoint()):
+        if event.button() == Qt.LeftButton and event.modifiers() == Qt.ShiftModifier:
+            self.parentWidget()._toggle_thumbnail()
+            event.accept()
+        elif self._on_text(event.position().toPoint()):
             self._anchor = None
             self._clear_selection()
             super().mouseDoubleClickEvent(event)
@@ -561,42 +572,45 @@ class _PinImageView(QGraphicsView):
 
     def mouseMoveEvent(self, event):
         if self._anchor is not None:
-            self._select_to(event.pos())
-        elif self._moving_pin:
+            self._select_to(event.position().toPoint())
+        elif self.parentWidget()._drag_off is not None:
             self.parentWidget().mouseMoveEvent(event)
         else:
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if self._moving_pin:
+        if self.parentWidget()._drag_off is not None:
             self.parentWidget().mouseReleaseEvent(event)
-            self._moving_pin = False
-        else:
-            super().mouseReleaseEvent(event)
-            if self._anchor is not None and event.button() == Qt.LeftButton:
-                self._select_to(event.pos())
-                self._anchor = None
+            if not self._press_on_text:
+                return
+        super().mouseReleaseEvent(event)
+        if self._anchor is not None and event.button() == Qt.LeftButton:
+            self._select_to(event.position().toPoint())
+            self._anchor = None
 
     def wheelEvent(self, event):
         self.parentWidget().wheelEvent(event)
 
     def contextMenuEvent(self, event):
         item = self.itemAt(event.pos())
-        if isinstance(item, QGraphicsTextItem):
+        pin = self.parentWidget()
+        if isinstance(item, QGraphicsTextItem) and pin._expanded_pos is None:
             selected = self.selected_text()
             if selected == item.textCursor().selectedText():
-                super().contextMenuEvent(event)
-                return
-            pin = self.parentWidget()
+                row = pin._document.results[self._rows().index(item)]
+                pin._document.focus((row.item_id,))
             menu = QMenu(self)
-            menu.addAction(menu_icon("copy"), "复制选中文字\tCtrl+C", lambda: QApplication.clipboard().setText(selected))
+            copy = menu.addAction(menu_icon("copy"), "复制选中文字\tCtrl+C",
+                                  lambda: QApplication.clipboard().setText(selected))
+            copy.setEnabled(bool(selected))
             text = item.toPlainText()
             menu.addAction(menu_icon("mode-text"), "复制这一行", lambda: QApplication.clipboard().setText(text))
             menu.addAction(menu_icon("open-wb"), "打开识别工作台", pin._ocr_controller.show_results)
+            pin._add_thumbnail_action(menu)
             menu.exec(event.globalPos())
             menu.deleteLater()
         else:
-            self.parentWidget()._show_menu(event.globalPos())
+            pin._show_menu(event.globalPos())
 
 
 class PinWindow(_PinBase):
@@ -608,28 +622,110 @@ class PinWindow(_PinBase):
         super().__init__()
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
+        self._expanded_pos = None
         self._rotation = 0
         self._ocr_controller = None
         self._document = None
         self._text_layer = None
         self._content = _PinImageView(self._base, self)
-        self._content.setToolTip(self._HINT)
+        self._update_hint()
         self._resize_content()
         if document is not None:
             self._ensure_ocr_controller()
             self._ocr_controller.adopt_document(document, self._base)
 
+    def _update_hint(self):
+        if self._expanded_pos is not None:
+            hint = "展开原图 (Shift+双击) · 平移 (Shift+滚轮)"
+        else:
+            hint = "滑选文字 · Ctrl+C 复制" if self._text_layer is not None else self._ocr_status or self._HINT
+            hint += " · 折叠为缩略图 (Shift+双击)"
+        self._content.setToolTip(hint)
+
+    def _add_thumbnail_action(self, menu):
+        icon, label = ("collapse", "折叠为缩略图") if self._expanded_pos is None else ("maximize", "展开原图")
+        action = menu.addAction(menu_icon(icon), f"{label}\tShift+双击", self._toggle_thumbnail)
+        action.setEnabled(not self._locked)
+
+    def _thumbnail_position(self, area):
+        cards = [w.geometry() for w in QApplication.topLevelWidgets()
+                 if isinstance(w, PinWindow) and w is not self and w.isVisible() and w._expanded_pos is not None]
+        corner = area.topRight() - self.rect().topRight()
+        for column in range(area.width() // self.width()):
+            for row in range(area.height() // self.height()):
+                slot = self.rect().translated(corner + QPoint(-column * self.width(), row * self.height()))
+                if not any(slot.intersects(card) for card in cards):
+                    return slot.topLeft()
+        return corner
+
+    def _toggle_thumbnail(self):
+        if self._locked or self._closing or self._closed:
+            return
+        view = self._content
+        self._drag_off = view._anchor = None
+        view._press_on_text = False
+        view._clear_selection()
+        if self._expanded_pos is None:
+            # QWidget.screen() 的包装对象会跟随窗口销毁，导致截图模块缓存的屏幕失效。
+            def overlap(screen):
+                visible = screen.geometry().intersected(self.geometry())
+                return visible.width() * visible.height()
+
+            screen = max(QGuiApplication.screens(), key=overlap)
+            self._expanded_pos = self.pos()
+            self._padding, self._radius = T.SPACE_2, T.OPTION_RADIUS
+            view._image_item.setTransformationMode(Qt.SmoothTransformation)
+            self._resize_content()
+            view.centerOn(view.sceneRect().center())
+            self.move(self._thumbnail_position(screen.availableGeometry()))
+        else:
+            pos, self._expanded_pos = self._expanded_pos, None
+            self._padding = self._radius = 0
+            view._image_item.setTransformationMode(Qt.FastTransformation)
+            self._resize_content()
+            self.move(pos)
+        self._update_hint()
+        if motion.motion_enabled():
+            self.setWindowOpacity(self._shown_opacity() * .65)
+            self._animate_opacity(self._shown_opacity())
+        self.update()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and event.modifiers() == Qt.ShiftModifier:
+            self._toggle_thumbnail()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def toggle_original(self, anchor=None):
+        if self._expanded_pos is None:
+            super().toggle_original(anchor)
+
+    def wheelEvent(self, event):
+        if self._expanded_pos is None or event.modifiers() == Qt.ControlModifier:
+            super().wheelEvent(event)
+            return
+        if not self._locked and event.modifiers() == Qt.ShiftModifier:
+            view = self._content
+            bar = view.verticalScrollBar()
+            if not bar.maximum():
+                bar = view.horizontalScrollBar()
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            bar.setValue(bar.value() - round(delta / 120 * bar.pageStep() / 4))
+        event.accept()
+
     def keyPressEvent(self, event):
         key, modifiers = event.key(), event.modifiers() & ~Qt.KeypadModifier
-        if key in (Qt.Key_1, Qt.Key_2) and not event.modifiers():
-            if not event.isAutoRepeat():
-                self._rotate(-90 if key == Qt.Key_1 else 90)
-        elif key == Qt.Key_C and modifiers == Qt.ControlModifier:
+        if key == Qt.Key_C and modifiers == Qt.ControlModifier:
             selected = self._content.selected_text()
             if selected:
                 QGuiApplication.clipboard().setText(selected)
             else:
                 self.copy()
+        elif self._expanded_pos is not None:
+            super().keyPressEvent(event)
+        elif key in (Qt.Key_1, Qt.Key_2) and not event.modifiers():
+            if not event.isAutoRepeat():
+                self._rotate(-90 if key == Qt.Key_1 else 90)
         elif key == Qt.Key_0 and modifiers == Qt.ControlModifier:
             self._reset_view()
         elif step := zoom_step(event):
@@ -646,10 +742,16 @@ class PinWindow(_PinBase):
         # 旋转后的负坐标由变换本身归零，避免 QGraphicsView 用整数滚动条丢掉半个逻辑像素。
         transform = QTransform().rotate(self._rotation).scale(self._scale, self._scale)
         bounds = transform.mapRect(self._content.sceneRect())
+        if self._expanded_pos is not None:
+            # 短边铺满卡片，长边交给视口滚动，文字命中和图片始终共用同一变换。
+            factor = min(1.0, max(_THUMBNAIL.width() / bounds.width(), _THUMBNAIL.height() / bounds.height()))
+            transform.scale(factor, factor)
+            bounds = transform.mapRect(self._content.sceneRect())
         self._content.setTransform(transform * QTransform.fromTranslate(-bounds.left(), -bounds.top()))
         # 视口必须容纳末列，描边则紧贴实际图像。多出的不足一逻辑像素保持透明。
         self._display_size = bounds.size()
-        return QSize(ceil(bounds.width()), ceil(bounds.height()))
+        size = QSize(ceil(bounds.width()), ceil(bounds.height()))
+        return size.boundedTo(_THUMBNAIL) if self._expanded_pos is not None else size
 
     def _reset_view(self):
         if not self._locked:
@@ -739,7 +841,7 @@ class PinWindow(_PinBase):
         if self._closing or self._closed:
             return
         self._ocr_status = message + (" · 原图可滑选" if has_results else "")
-        self._content.setToolTip("滑选文字 · Ctrl+C 复制" if has_results else message or self._HINT)
+        self._update_hint()
         # OCR 进行中提示常驻，结束后按较长时长淡出，方便读完结果说明。
         running = self._ocr_controller is not None and self._ocr_controller.state.waiting
         self._show_hud(self._ocr_status, 0 if running else T.PIN_HUD_MS * 3)
@@ -778,6 +880,9 @@ class PinWindow(_PinBase):
 
     def state(self):
         state = {**super().state(), "dpr": self._base.devicePixelRatio(), "rotation": self._rotation}
+        if self._expanded_pos is not None:
+            # 会话只保存原图位置，不能把大图恢复到角落卡片的坐标。
+            state.update(x=self._expanded_pos.x() + _FRAME, y=self._expanded_pos.y() + _FRAME)
         if self._document is not None:
             state["ocr"] = self._document.to_payload()
         return state
