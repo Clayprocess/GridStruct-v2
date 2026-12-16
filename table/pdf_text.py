@@ -30,6 +30,9 @@ def _glyphs(pdf, index, selection, image):
             if part.text() != ch:
                 return ()
             rect = part.boundingRectangle()
+        # QtPdf 把两侧取整到同一点时，只恢复这一个点的取整范围，仍须逐字核实笔画。
+        if rect.width() == 0 and rect.height() > 0:
+            rect = rect.adjusted(-.5, 0, .5, 0)
         box = QRectF(rect.x() * sx, rect.y() * sy, rect.width() * sx, rect.height() * sy)
         box = box.intersected(QRectF(image.rect()))
         if box.isEmpty():

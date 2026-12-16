@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPdfWriter
+from PySide6.QtGui import QColor, QImage
 
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
@@ -136,28 +136,47 @@ def test_multiple_boundaries_and_repeated_text():
     assert [t.document.rows for t in reviews] == [(("aa",),), (("aa",),)]
 
 
-def test_worker_pdf_native_and_scan(qapp, tmp_path, monkeypatch):
-    path = str(tmp_path / "generated.pdf")
-    writer = QPdfWriter(path)
-    writer.setResolution(720)
-    painter = QPainter(writer)
-    painter.drawText(400, 800, "Alpha 123")
-    painter.drawText(400, 1200, "Beta 456")
-    writer.newPage()
-    scan = QImage(600, 300, QImage.Format_RGB32)
-    scan.fill(QColor(T.PAPER_BACKGROUND))
-    ink = QPainter(scan)
-    for y in range(20, 300, 25):
-        ink.drawText(50, y, "Raster only")
-    ink.end()
-    painter.drawImage(QRect(400, 500, 3000, 1500), scan)
-    writer.newPage()
-    painter.drawImage(QRect(400, 500, 3000, 1500), scan)
-    painter.drawText(400, 300, "Footer")
-    painter.end()
-    del writer
-    pages, problems = collect_pages([path], qapp)
-    assert len(pages) == 3 and not problems
+def pdf_pages(tmp_path, qapp, *streams):
+    # Windows 离屏环境下 QPdfWriter 可能只写轮廓。直接写 PDF 文字指令确保存在可提取的文字层。
+    kids = " ".join(f"{4 + 2*i} 0 R" for i in range(len(streams)))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(streams)} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for stream in streams:
+        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+                       "/Resources << /Font << /F 3 0 R >> >> "
+                       f"/Contents {len(objects) + 2} 0 R >>")
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = ["0000000000 65535 f \n"]
+    for i, obj in enumerate(objects, 1):
+        offsets.append(f"{len(pdf):010} 00000 n \n")
+        pdf.extend(f"{i} 0 obj\n{obj}\nendobj\n".encode("ascii"))
+    size = len(offsets)
+    pdf.extend((f"xref\n0 {size}\n{''.join(offsets)}trailer\n<< /Size {size} /Root 1 0 R >>\n"
+                f"startxref\n{len(pdf)}\n%%EOF\n").encode("ascii"))
+    path = tmp_path / "generated.pdf"
+    path.write_bytes(pdf)
+    pages, problems = collect_pages([str(path)], qapp)
+    assert not problems and len(pages) == len(streams)
+    return pages
+
+
+def raster(text):
+    import cv2
+    pixels = np.full((100, 300), 255, np.uint8)
+    cv2.putText(pixels, text, (50, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.4, 0, 3)
+    return ("q 180 0 0 60 50 652 cm BI /W 300 /H 100 /CS /G /BPC 8 /F /AHx ID\n"
+            f"{pixels.tobytes().hex()}>\nEI Q")
+
+
+@pytest.mark.parametrize("size", [9, 24])
+def test_worker_pdf_native_and_scan(qapp, tmp_path, monkeypatch, size):
+    native = f"BT /F {size} Tf 50 752 Td (Alpha 123) Tj 0 -40 Td (Beta 456) Tj ET"
+    scan = raster("Raster")
+    pages = pdf_pages(tmp_path, qapp, native, scan, "BT /F 12 Tf 50 752 Td (Footer) Tj ET " + scan)
     recognize = Mock(return_value=(word("scan", 20, 20),))
     monkeypatch.setattr(OCREngine, "recognize_image", recognize)
     worker = controller._Worker()
@@ -184,36 +203,23 @@ def test_worker_pdf_native_and_scan(qapp, tmp_path, monkeypatch):
     pages[0].source.close()
 
 
-@pytest.mark.parametrize("case", ["black", "partial", "white", "7", "42", "123"])
+@pytest.mark.parametrize("case", ["black", "partial", "narrow", "white", "7", "42", "123"])
 def test_unreliable_pdf_layer_uses_only_visible_ocr(qapp, tmp_path, monkeypatch, case):
-    path = str(tmp_path / "mixed.pdf")
-    writer = QPdfWriter(path)
-    writer.setResolution(720)
-    painter = QPainter(writer)
-    font = QFont("Arial")
-    font.setPixelSize(240)
-    painter.setFont(font)
-    painter.drawText(400, 800, "Alpha 123")
+    size = 9 if case == "narrow" else 24
+    stream = f"BT /F {size} Tf 50 752 Td (Alpha 123) Tj ET "
     if case.isdigit():
-        image = QImage(300, 100, QImage.Format_RGB32)
-        image.fill(QColor(T.PAPER_BACKGROUND))
-        ink = QPainter(image)
-        font.setPixelSize(40)
-        ink.setFont(font)
-        ink.drawText(50, 70, case)
-        ink.end()
-        painter.drawImage(QRect(400, 1200, 1800, 600), image)
+        stream += raster(case)
         visible = (word("Alpha 123", 140, 200, 280, 50), word(case, 220, 430, 40, 50))
+    elif case == "narrow":
+        # 小写 l 的字框宽度在整点坐标下为零，恢复取整范围后仍须识别黑色遮盖。
+        stream += "0 g 56 750 2 12 re f"
+        visible = (word("A pha 123", 140, 230, 110, 20),)
     else:
         # 同一行的前半段可见时，后半段的原生文字仍不能进入复核和导出。
-        start = 400 + painter.fontMetrics().horizontalAdvance("Alpha ") if case == "partial" else 200
-        color = QColor(T.PAPER_BACKGROUND) if case == "white" else painter.pen().color()
-        painter.fillRect(QRect(start, 400, 3000, 800), color)
+        start = 115 if case == "partial" else 30
+        stream += f"{int(case == 'white')} g {start} 712 300 80 re f"
         visible = (word("Alpha", 140, 200, 160, 50),) if case == "partial" else ()
-    painter.end()
-    del writer
-    (page,), problems = collect_pages([path], qapp)
-    assert not problems
+    page, = pdf_pages(tmp_path, qapp, stream)
     image = page.render()
     source = page.pdf_source()
     assert "123" in source[2]
