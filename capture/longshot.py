@@ -825,9 +825,9 @@ class LongShotFlow(QObject):
                         return None
                 return history, witness.motion
             if witness.position is not None:
-                # 与旧帧完全相同也可能是前滚了一个周期，零位移不能独自排除其他解。
-                matches = [m for m in matches if (not via or witness.position in via or start + m.delta in via)
-                           and self._agrees(witness.sample, start + m.delta - witness.position, witness.motion)]
+                # 旧样本只能用交集否决候选。与旧样本没有交集的远处位置仍可解释上一帧。
+                matches = [m for m in matches
+                           if self._agrees(witness.sample, start + m.delta - witness.position, witness.motion)]
                 direct = {start + m.delta for m in matches}
                 others = {y for y in via - direct if y >= 0 and self._agrees(self._reference, y - start, witness.motion)}
                 if others:
@@ -853,11 +853,13 @@ class LongShotFlow(QObject):
         if m.delta == 0 and not self._recovering:
             return None
         if m.delta > 0 and witness and witness.position is not None:
-            # 较早样本的交叠在新帧首尾完整重复时，还可能跳过了一整个周期。
-            # 若跳远后的视口已与上一帧无交集，上一帧无法排除这个位置。
-            period = start + m.delta - witness.position
-            if period >= m.overlap and any(edge.delta == period and self._agrees(self._candidate, period, edge)
-                                           for edge in links):
+            # 远处的副本可能只与上一帧交叠一行，不足以提名，仍按新帧首尾的周期核对。
+            position = start + m.delta
+            period = position - witness.position
+            if (0 < period < m.overlap + m.delta and position in via
+                    and self._agrees(self._candidate, period, m) and self._compatible(position + period, m)):
+                if not pending:
+                    self._ambiguity = _Ambiguity(self._candidate, (position, position + period), m)
                 return None
         return (start + m.delta, m.header, m.footer), m
 
@@ -1162,8 +1164,10 @@ class LongShotFlow(QObject):
                         self._witness = _Witness(self._candidate, None)
                 return False
             if self._ambiguity:
+                # 补采已确认回到全部竞争位置之前，从这里重新拼。已唯一定位的缺口保留到跨过它。
+                before_all = len(remaining) > 1 and position[0] < min(remaining)
                 self._ambiguity = (self._ambiguity._replace(positions=remaining)
-                                   if max(remaining) > position[0] else None)
+                                   if not before_all and max(remaining) > position[0] else None)
             # 真回到历史后，先保留缺口位置，直到第一次越过历史尾端。
             if self._stitcher.height != before or not self._recovering:
                 self._witness = _Witness(self._reference, previous, motion)
