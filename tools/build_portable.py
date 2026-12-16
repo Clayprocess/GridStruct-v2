@@ -93,6 +93,9 @@ def copy_licenses(bundle):
         metadata_dirs.update(copy_metadata(name, recursive=True))
     for source, _ in sorted(metadata_dirs):
         directory = Path(source)
+        # PySide6 递归依赖包含独立的 WebEngine 包，spec 已排除它，verify_bundle 也已核验。
+        if directory.name.casefold().startswith("pyside6_webengine-"):
+            continue
         destination = licenses / "packages" / directory.name
         for entry in directory.iterdir():
             if entry.name.lower() == "licenses" and entry.is_dir():

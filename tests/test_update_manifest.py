@@ -73,6 +73,40 @@ def test_release_cli(bundle, tmp_path):
                     "size": len(content), "sha256": hashlib.sha256(content).hexdigest()
                 }
 
+
+def test_portable_licenses_in_release(bundle, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tools import build_portable
+
+    packages = {
+        "pyside6_webengine-6.12.1.140.dist-info": "licenses/LicenseRef-Qt-Commercial.txt",
+        "pyside6_pdf-6.12.1.140.dist-info": "licenses/LicenseRef-Qt-Commercial.txt",
+        "PySide6_Essentials-6.12.1.dist-info": "LICENSE",
+        "PySide6_Addons-6.12.1.dist-info": "NOTICE",
+        "shiboken6-6.12.1.dist-info": "COPYING",
+    }
+    for directory, file in packages.items():
+        write(tmp_path, f"{directory}/{file}", directory.encode())
+
+    def copy_metadata(name, recursive=False):
+        if name == "PySide6" and recursive:
+            return [(str(tmp_path / directory), directory) for directory in packages]
+        return []
+
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", SimpleNamespace(copy_metadata=copy_metadata))
+    monkeypatch.setattr(build_portable, "sys", SimpleNamespace(base_prefix=tmp_path))
+    write(tmp_path, "LICENSE.txt", b"Python")
+    build_portable.copy_licenses(bundle)
+    files = build(bundle, tmp_path / "release")["layers"]["app"]["files"]
+    assert {"licenses/LGPL-3.0.txt", "licenses/GPL-3.0.txt", "licenses/PDFium.txt"} <= files.keys()
+    for directory, file in packages.items():
+        path = f"licenses/packages/{directory}/{file}"
+        if "webengine" in directory:
+            assert not (bundle / "licenses/packages" / directory).exists()
+        else:
+            assert files[path]["sha256"] == hashlib.sha256(directory.encode()).hexdigest()
+
+
 @pytest.fixture
 def site(bundle, tmp_path, monkeypatch):
     from io import BytesIO
