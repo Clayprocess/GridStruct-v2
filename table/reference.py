@@ -4,10 +4,10 @@ import re
 
 from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Slot
 from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QSpacerItem, QStyle, QStyledItemDelegate, QTextEdit
+from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QSpacerItem, QStyle, QTextEdit
 
 from styles import tokens as T
-from ui import TranslationPreview, TranslationTask, subscribe_theme, translation_installed
+from ui import StreamCellDelegate, TranslationPreview, TranslationTask, subscribe_theme, translation_installed
 
 
 def _chunks(line):
@@ -70,10 +70,10 @@ class WorkbenchReference(TranslationPreview):
     def _submit(self, text, direction, parts):
         self.task = TranslationTask.for_text(text, direction, parts)
         self.task.streamed.connect(self._delta)
-        self.task.updated.connect(self._update)
+        self.task.updated.connect(self._cell_update if self.cells else self._update)
         self.task.progress.connect(self._cell_progress if self.cells else self._progress)
         self.task.finished.connect(self._cell_finished if self.cells else self._finished)
-        self._state("未完成 · 正在准备翻译…")
+        self._begin_stream()
         if self.cells:
             self.task.start()
         else:
@@ -167,6 +167,10 @@ class TableReference(WorkbenchReference):
     def _cell_progress(self, message):
         super()._progress(f"第 {self.index + 1}/{len(self.cells)} 格 · {message}")
 
+    @Slot(int, str, str, bool)
+    def _cell_update(self, index, result, note, hint):
+        super()._update(self.index, result, note, hint)
+
     def _render_result(self, index, result, note, hint):
         super()._render_result(self.index, result, note, hint)
 
@@ -179,7 +183,7 @@ class TableReference(WorkbenchReference):
             super()._finished(f"{self.cells[self.index][2]} · {message}", success)
             return
         # 共享翻译服务在本轮 finished 的后续槽中释放任务，再接下一格。
-        QTimer.singleShot(0, self, lambda: self._next_cell() if self.task is task else None)
+        QTimer.singleShot(0, self, lambda: self._drain(self._next_cell) if self.task is task else None)
 
 
 def link_color():
@@ -202,7 +206,7 @@ def draw_link_frame(painter, rect):
     painter.restore()
 
 
-class ReferenceDelegate(QStyledItemDelegate):
+class ReferenceDelegate(StreamCellDelegate):
     linked = ()
 
     def paint(self, painter, option, index):

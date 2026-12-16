@@ -6,16 +6,17 @@ import logging
 from os.path import commonprefix
 from threading import Event
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QThread, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QKeySequence, QLinearGradient, QPainter, QPalette, QShortcut, QTextCursor, QTextLayout, QTextOption, QRegion
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
-    QPlainTextEdit, QTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QPlainTextEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from styles import tokens as T
 from .menu import menu_icon
 from .primitives import AppButton, AppDropdown
+from .stream_motion import StreamEdge, StreamMotion
 from .theme import subscribe_theme
 
 
@@ -240,10 +241,60 @@ def _tsv(grid):
     return stream.getvalue()
 
 
+class StreamCellDelegate(QStyledItemDelegate):
+    """仅改变正在翻译的格子的画笔，换行、选区和省略仍由原生样式绘制。"""
+
+    def paint(self, painter, option, index):
+        table = self.parent()
+        if not table.alpha or index != table.front or option.state & QStyle.State_Selected:
+            return super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        style = table.style()
+        rect = style.subElementRect(QStyle.SE_ItemViewItemText, opt, table)
+        margin = style.pixelMetric(QStyle.PM_FocusFrameHMargin, opt, table) + 1
+        layout = QTextLayout(opt.text.replace("\n", "\u2028"), opt.font)
+        wrap = QTextOption()
+        wrap.setWrapMode(QTextOption.WordWrap)
+        layout.setTextOption(wrap)
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(rect.width() - 2 * margin)
+        layout.endLayout()
+        last = layout.lineAt(layout.lineCount() - 1)
+        end = (rect.right() - margin if opt.displayAlignment & Qt.AlignRight
+               else rect.left() + margin + round(last.naturalTextWidth()))
+        y = round(rect.center().y() + (layout.lineCount() / 2 - 1) * last.height())
+        region = QRegion(opt.rect)
+        # 原生表格会把渐变画笔转成纯色。只分区重绘最后几个字，保留原生换行和行高。
+        palette = opt.palette
+        color = palette.text().color()
+        for char, alpha in zip(reversed(opt.text), reversed(table.alpha)):
+            width = opt.fontMetrics.horizontalAdvance(char)
+            if char == "\n" or end - width < rect.left():
+                break
+            clip = opt.rect.intersected(QRect(end - width, y, width, round(last.height())))
+            region -= QRegion(clip)
+            painter.save()
+            painter.setClipRect(clip, Qt.IntersectClip)
+            color.setAlphaF(alpha)
+            palette.setColor(QPalette.Text, color)
+            opt.palette = palette
+            style.drawControl(QStyle.CE_ItemViewItem, opt, painter, table)
+            painter.restore()
+            end -= width
+        painter.save()
+        painter.setClipRegion(region, Qt.IntersectClip)
+        super().paint(painter, option, index)
+        painter.restore()
+
+
 class _Comparison(QTableWidget):
     def __init__(self, cells, extent, spans):
         top, left = min(c[0] for c in cells), min(c[1] for c in cells)
         super().__init__(extent[0] - top, extent[1] - left)
+        self.alpha = []
+        self.setItemDelegate(StreamCellDelegate(self))
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setVerticalHeaderLabels([str(r + 1) for r in range(top, extent[0])])
@@ -259,6 +310,11 @@ class _Comparison(QTableWidget):
             self.entries.append(item)
             if rows > 1 or columns > 1:
                 self.setSpan(row, column, rows, columns)
+
+    def show_edge(self, alpha):
+        if self.alpha or alpha:
+            self.alpha = alpha
+            self.viewport().update(self.visualRect(self.front))
 
     def _selected_text(self):
         values = [item.text() for item in self.entries if item.isSelected()]
@@ -278,6 +334,38 @@ class _Comparison(QTableWidget):
         copy.triggered.connect(self._copy_selection)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(event.globalPos())
+
+
+class _Waiting(QLabel):
+    def __init__(self, view):
+        super().__init__("正在翻译…", view.viewport())
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def sweep(self, phase, opacity):
+        if not opacity:
+            self.hide()
+            return
+        self.phase, self.opacity = phase, opacity
+        if self.isHidden():
+            self.adjustSize()
+            self.move(T.SPACE_1, T.SPACE_1)
+            self.show()
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        color = self.palette().text().color()
+        center = (self.phase * 1.8 - .4) * self.width()
+        gradient = QLinearGradient(center - self.width() * .4, 0, center + self.width() * .4, 0)
+        for pos, alpha in ((0, .45), (.5, .95), (1, .45)):
+            color.setAlphaF(alpha * self.opacity)
+            gradient.setColorAt(pos, color)
+        pen = painter.pen()
+        pen.setBrush(gradient)
+        painter.setPen(pen)
+        painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, self.text())
+        painter.end()
 
 
 class TranslationPreview(QFrame):
@@ -318,10 +406,8 @@ class TranslationPreview(QFrame):
         self.extent = extent
         self._settings_dialog = None
         self.task = None
-        self._stream_key = None
-        self._chunks = []
-        self._refresh = QTimer(self, singleShot=True, interval=30)
-        self._refresh.timeout.connect(self._flush_delta)
+        self._stream = StreamMotion(self)
+        self._stream.text.connect(self._show_text)
         self.hints = set()
         self.texts = tuple(cell[3] for cell in cells) if cells else (text,)
         layout = QVBoxLayout(self)
@@ -345,11 +431,16 @@ class TranslationPreview(QFrame):
         layout.addLayout(header)
         if cells:
             self.output = _Comparison(cells, extent, spans)
+            self._stream.edge.connect(self.output.show_edge)
         else:
             self.output = QTextEdit() if self.spatial else QPlainTextEdit()
             self.output.setReadOnly(True)
             self.output.setAccessibleName("译文")
             self.output.setTabChangesFocus(True)
+            self._edge = StreamEdge(self.output.document(), lambda: self.output.palette().text().color())
+            self._stream.edge.connect(self._edge.show_edge)
+        self._waiting = _Waiting(self.output)
+        self._stream.waiting.connect(self._waiting.sweep)
         self.output.installEventFilter(self)
         self.direction.installEventFilter(self)
         layout.addWidget(self.output, 1)
@@ -484,7 +575,7 @@ class TranslationPreview(QFrame):
     def _cancel(self):
         if self.task:
             self.task.cancel.set()
-            self._end_stream()
+            self._stream.reset(keep=True)
             self.task = None
             self._state("未完成 · 已取消翻译")
 
@@ -534,55 +625,61 @@ class TranslationPreview(QFrame):
         self.task.updated.connect(self._update)
         self.task.progress.connect(self._progress)
         self.task.finished.connect(self._finished)
-        self._state("未完成 · 正在准备翻译…")
+        self._begin_stream()
         self.task.start()
 
     @Slot(str)
     def _progress(self, message):
         if self.sender() is self.task:
-            self.status.setText("未完成 · " + message)
+            detail = message.removesuffix("正在翻译…").removesuffix(" · ")
+            self.status.setText("未完成 · " + detail if detail else "未完成")
+
+    def _begin_stream(self):
+        self._result = None
+        # 逐格任务共用一个译文区，已有译文时不在首格上方重复扫光。
+        self._stream.start(wait=not self.cells or not self.copy.isEnabled())
+        self._state("未完成")
 
     @Slot(int, str)
     def _delta(self, index, chunk):
-        task = self.sender()
-        if task is not self.task:
-            return
-        # 每格首段立即显示，之后只启动一次短计时，持续输出也不会推迟刷新。
-        key = (task, index)
-        if key != self._stream_key:
-            self._end_stream()
-            self._stream_key = key
-            self._chunks.append(chunk)
-            self._flush_delta()
-        else:
-            self._chunks.append(chunk)
-            if not self._refresh.isActive():
-                self._refresh.start()
+        if self.sender() is self.task:
+            self._index = index
+            self._stream.feed(chunk)
 
-    def _flush_delta(self):
-        _, index = self._stream_key
-        self._render_result(index, "".join(self._chunks), "未完成", False)
-
-    def _end_stream(self, *, final=False):
-        # 成功时直接使用服务返回的完整译文，取消或断流才需要补出尾段。
-        if self._refresh.isActive():
-            self._refresh.stop()
-            if not final:
-                self._flush_delta()
-        self._stream_key = None
-        self._chunks.clear()
+    def _show_text(self, text):
+        self._render_result(self._index, text, "未完成", False)
 
     @Slot(int, str, str, bool)
     def _update(self, index, result, note, hint):
         if self.sender() is not self.task:
             return
-        self._end_stream(final=True)
-        self._render_result(index, result, note, hint)
+        self._index = index
+        # 换格直接结清上一格，避免一张大表每格都额外等待动画收尾。
+        if self.cells and (index + 1 < len(self.cells) or note.startswith("跳过")):
+            self._stream.reset()
+            self._render_result(index, result, note, hint)
+        else:
+            self._result = result, note, hint
+
+    def _drain(self, done):
+        if self._result is None:
+            done()
+            return
+        result, note, hint = self._result
+        self._result = None
+
+        def settled():
+            if self.cells:
+                self._render_result(self._index, result, note, hint)
+            done()
+
+        self._stream.finish(result, settled)
 
     def _render_result(self, index, result, note, hint):
         if self.cells:
-            self.output.entries[index].setText(result)
             label = self.output.entries[index]
+            self.output.front = self.output.indexFromItem(label)
+            label.setText(result)
             label.setData(Qt.UserRole, "可对照原文" if hint else note)
             _, _, position, source = self.cells[index]
             label.setToolTip(f"{position} · {source}\n{note}")
@@ -634,15 +731,18 @@ class TranslationPreview(QFrame):
     def _finished(self, message, success):
         if self.sender() is not self.task:
             return
-        self._end_stream()
-        cancelled = self.task.cancel.is_set()
-        self.task = None
-        if cancelled:
-            self._state("未完成 · 已取消翻译")
+        if self.task.cancel.is_set():
+            self._cancel()
         elif not success:
+            self._stream.reset(keep=True)
+            self.task = None
             self._state("未完成 · " + message, error=True)
         else:
-            self._state(message)
+            self._drain(lambda: self._complete(message))
+
+    def _complete(self, message):
+        self.task = None
+        self._state(message)
 
     def _copy(self):
         if self.cells:

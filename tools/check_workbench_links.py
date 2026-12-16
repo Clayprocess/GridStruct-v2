@@ -381,6 +381,7 @@ def check_late(zoom, output_focus):
         wait(app, panel.copy.isEnabled, "第一段未到")
         if output_focus:
             output = panel.output
+            wait(app, lambda: output.toPlainText() == "译Line", "第一段未排空")
             space.show_card("reference")
             cursor = QTextCursor(output.document())
             cursor.movePosition(QTextCursor.End)
