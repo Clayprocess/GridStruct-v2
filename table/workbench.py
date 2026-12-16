@@ -16,6 +16,11 @@ AMOUNT_ROLE = Qt.UserRole + 17
 PENDING_ROLE = Qt.UserRole + 18
 
 
+class _SelectionTotal(AppButton):
+    def _draw_label(self, painter, color):
+        super()._draw_label(painter, self.palette().windowText().color())
+
+
 class SelectionSummary(QFrame):
     """只在有汇总时占一行，长金额按可用宽度省略，复制始终取完整值。"""
 
@@ -23,7 +28,8 @@ class SelectionSummary(QFrame):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.count = QLabel()
-        self.total = AppButton("")
+        self.total = _SelectionTotal("")
+        self.total.setObjectName("SelectionTotal")
         self.total.setFocusPolicy(Qt.TabFocus)
         self.total.clicked.connect(self._copy)
         self.average = QLabel()

@@ -40,6 +40,10 @@ from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow, StatusLabel
 from .panes import RecentFiles, TaskProgress, TextPane, UploadFrame
+from .document import carry_edits, import_draft, page_text, same_structure
+from .document_reference import DocumentReference
+from .document_view import DocumentPane
+from .layout import ColumnGroup, TableBlock, TextBlock, build_page_layout
 
 TOOLS = (
     (SELECT, "选择与拖线", "mouse-pointer-2", "S"),
@@ -87,6 +91,7 @@ class _PageState:
     queued: bool = False
     regions: list | None = None  # 等着按新框重新分析的区域
     restore: list | None = None  # 与 regions 同时有值：改框前的表格，重新分析失败时原样恢复
+    included: str | None = None  # 用户明确选择按表格展示的兜底区域。
 
     @property
     def table(self):
@@ -126,6 +131,8 @@ class TableDialog(BaseDialog):
         self._file_document = (isinstance(self.pages[0], FilePage) if self.pages else text_document is None)
         self.has_source = self._file_document or bool(self.pages)
         self.entry_document = text_document
+        if text_document is not None:
+            text_document.changed.connect(self._entry_changed)
         self.mode = initial_mode or ("text" if text_document is not None else "table")
         self.setWindowTitle("GridStruct-V2")
         self._text_panes = {}
@@ -153,14 +160,14 @@ class TableDialog(BaseDialog):
         self._stack = self.space.result
         self._stack.setObjectName("CardPages")
         self._mode_bar = AppSegmented(
-            [("文字", "text"), ("表格", "table")], self,
+            [("文档", "text"), ("表格", "table")], self,
             shortcuts={"text": "Ctrl+Tab", "table": "Ctrl+Tab"} if self.has_source else None,
             icons={"text": "mode-text", "table": "table"})
         self._mode_bar.button(self.mode).setChecked(True)
         if not self.has_source:
             self._mode_bar.button("table").setEnabled(False)
             self._mode_bar.button("table").setToolTip("当前记录不含原图，无法切换至表格识别")
-            self._mode_bar.button("text").setToolTip("文字识别")
+            self._mode_bar.button("text").setToolTip("文档识别")
         # 置顶菜单复用原来的 Win32 切换与设置持久化，不显示额外图钉。
         key = "window/ocr_topmost" if self.mode == "text" else "window/table_topmost"
         self._pin = topmost_button(self, key)
@@ -470,6 +477,9 @@ class TableDialog(BaseDialog):
         super().showEvent(event)
         if not event.spontaneous() and not self._shown_once:
             self._shown_once = True
+            if (self.mode == "text" and self.pages and self.entry_document
+                    and self.entry_document.draft is None and not self._state.analyzed):
+                self.analysisRequested.emit()
             # 此时原生窗口已创建，可从目标屏的工作区扣除真实标题栏和边框。
             if self.size() == QSize(*T.WORKBENCH_MAX_SIZE):
                 bounds = self.screen().availableGeometry()
@@ -536,21 +546,119 @@ class TableDialog(BaseDialog):
             except ValueError as exc:
                 self._show_wait(f"无法打开本页原图：{exc}")
                 return
+        if pane is not None:
+            document = pane._document
+        elif document is None:
+            document = OCRDocument(page.results)
+        if page is not None and self._state.regions is not None:
+            self._show_wait(STAGES["structure"])
+            return
+        layout, conflict = self._page_layout(page, pixmap, document, pane)
+        if pane and (isinstance(pane, DocumentPane) != bool(layout)
+                     or layout and not same_structure(pane.layout_page, layout)):
+            self._remove_pane()
+            pane = None
         if pane is None:
-            if document is None:
-                document = OCRDocument(page.results)
             prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
-            pane = TextPane(document, pixmap, page_prefix=prefix)
+            if layout:
+                pane = DocumentPane(document, pixmap, layout)
+                pane.openTable.connect(self._open_block)
+                if document is self.entry_document:
+                    pane.changed.connect(self._share_edits)
+                pane.include.clicked.connect(self._include_fallback)
+            else:
+                pane = TextPane(document, pixmap, page_prefix=prefix)
+                pane.resolve.clicked.connect(self._resolve_draft)
             pane._translate.clicked.connect(self._translate_text)
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
             if page is not None:
                 self.space.source.addWidget(pane.preview)
-        elif isinstance(page, FilePage):
-            pane.set_source_pixmap(pixmap)
+        else:
+            if isinstance(page, FilePage):
+                pane.set_source_pixmap(pixmap)
+            if layout:
+                pane.refresh(layout)
+        if layout:
+            pane.include.setVisible(any(t.review.document.source == "fallback"
+                                        and t.review.region_id in layout.pending_regions for t in self._state.tables))
+        else:
+            pane.conflict = conflict
+            pane.resolve.setVisible(conflict is not None)
+            if conflict:
+                pane._status.setText("草稿无法自动分块，当前保留全文，未套用校对表格")
         self.text_pane = pane
         self._stack.setCurrentWidget(pane)
         self.space.set_preview(pane.preview if pixmap else self.space.waiting, pane.preview if pixmap else None)
+
+    def _share_edits(self):
+        # 截图卡和贴图只接收页面投影，返回表格校对时仍按来源合并。
+        self.entry_document.set_draft(page_text(self.sender().layout_page))
+
+    def _entry_changed(self):
+        pane = self._text_panes.get(0)
+        if (isinstance(pane, DocumentPane) and self.sender() is self.entry_document
+                and self.entry_document.text() != page_text(pane.layout_page)):
+            # 别的窗口改了同一份全文，不再沿用本窗旧树。
+            self._remove_pane()
+            if self.mode == "text":
+                self._show_text_page()
+
+    def _include_fallback(self):
+        self._state.included = next(t.review.region_id for t in self._state.tables
+                                    if t.review.document.source == "fallback")
+        self._show_text_page()
+
+    def _page_layout(self, page, pixmap, document, pane):
+        """返回可直接编辑的版式，或需要与原草稿比对的冲突版式。"""
+        if page is None or not self._state.analyzed:
+            return None, None
+        reviews = [t.review for t in self._state.tables]
+        try:
+            layout = build_page_layout(page, pixmap.size().toTuple(), self._state.tokens, reviews,
+                                       included=self._state.included)
+        except ValueError as exc:
+            show_toast(f"无法核对版式来源，已保留全文：{exc}")
+            return None, None
+        if isinstance(pane, DocumentPane):
+            updated = carry_edits(layout, pane.layout_page)
+            if updated is None:
+                document.set_draft(page_text(pane.layout_page))
+                return None, layout
+            return updated, None
+        # 旧截图的普通全文仍与截图卡、贴图共享原生编辑器及撤销栈。
+        if not layout.blocks or (document is self.entry_document and not layout.pending_regions and not any(
+                isinstance(b, (ColumnGroup, TableBlock)) for b in layout.blocks)):
+            return None, None
+        if document.draft is not None:
+            updated = import_draft(layout, document)
+            return (updated, None) if updated else (None, layout)
+        return layout, None
+
+    def _resume_layout(self):
+        # 输入法提交事件须先交给旧编辑器写回全文。
+        if self.mode == "text" and self._state.analyzed and not self.space.composing:
+            self._show_text_page()
+
+    def _remove_pane(self):
+        pane = self._text_panes.pop(self._index)
+        self.space.dismiss()
+        self._stack.removeWidget(pane)
+        self.space.source.removeWidget(pane.preview)
+        pane.preview.deleteLater()
+        pane.deleteLater()
+
+    def _resolve_draft(self):
+        pane = self.text_pane
+        if ask_confirmation(self, "改用文档版式",
+                            f"将清除全文草稿并使用校对表格。\n\n草稿\n{pane._document.text()}\n\n文档\n{page_text(pane.conflict)}",
+                            confirm_text="改用文档", destructive=True):
+            pane._document.set_layout(pane._document.layout)
+            self._show_text_page()
+
+    def _open_block(self, region_id):
+        self.set_mode("table")
+        self._select_table(next(i for i, t in enumerate(self._state.tables) if t.review.region_id == region_id))
 
     def _show_wait(self, message):
         self.text_pane = None
@@ -759,8 +867,11 @@ class TableDialog(BaseDialog):
         pane = self.text_pane
         if self.space.dismiss():
             return
-        panel = TextReference(pane)
-        pane._document.changed.connect(panel.close)
+        if isinstance(pane, DocumentPane):
+            panel = DocumentReference(pane)
+        else:
+            panel = TextReference(pane)
+            pane._document.changed.connect(panel.close)
         self._open_reference(panel, pane._translate)
 
     def _translate_table(self):
@@ -895,6 +1006,11 @@ class TableDialog(BaseDialog):
         state.error = ""
         if index == self._index and self.mode == "text":
             self._table_dirty = True
+            if self.space.composing:
+                self.space.compositionEnded.connect(
+                    self._resume_layout, Qt.ConnectionType(Qt.QueuedConnection.value | Qt.SingleShotConnection.value))
+            else:
+                self._show_text_page()
         elif index == self._index and not self._regions_mode:
             if keep_view:
                 self._sync_tabs()
@@ -928,7 +1044,7 @@ class TableDialog(BaseDialog):
 
     def _failure_message(self):
         if self.pages[self._index].results:
-            action = "可切换到文字"
+            action = "可切换到文档"
         else:
             action = "可查看其他页" if len(self.pages) > 1 else "请重新打开"
         return f"识别失败，{action} · {self._state.error}"
@@ -949,6 +1065,8 @@ class TableDialog(BaseDialog):
             state.regions = state.restore = None
             if index == self._index and self.mode == "text":
                 self._table_dirty = True
+                self._show_text_page()
+                show_toast("重新分析失败，已恢复改框前的表格")
             elif index == self._index and not self._regions_mode:
                 if keep_view:
                     # 用户可能正在当前表里改字：只更新标签，不重建界面销毁输入框。
@@ -1050,6 +1168,9 @@ class TableDialog(BaseDialog):
         document = self.entry_document if self._index == 0 else None
         if pane is not None:
             document = pane._document
+            if isinstance(pane, DocumentPane) and any(
+                    isinstance(b, TextBlock) and b.edited for b in pane.layout_page.reading_order()):
+                return True
         if document is not None and document.draft is not None:
             return True
         # 改框重算期间，有改字的原表暂存在恢复快照里。
@@ -1062,6 +1183,8 @@ class TableDialog(BaseDialog):
         return False
 
     def transform_page(self, degrees):
+        if self.space.composing:
+            return
         if self.mode == "table":
             self._commit_editor()
         if self._has_page_edits() and not ask_confirmation(
@@ -1096,12 +1219,8 @@ class TableDialog(BaseDialog):
         self._states[self._index] = _PageState()
         if self._index == 0:
             self.entry_document = None
-        pane = self._text_panes.pop(self._index, None)
-        if pane is not None:
-            self._stack.removeWidget(pane)
-            self.space.source.removeWidget(pane.preview)
-            pane.preview.deleteLater()
-            pane.deleteLater()
+        if self._index in self._text_panes:
+            self._remove_pane()
         self._table_dirty = True
         if self.mode == "text":
             self._show_text_page()

@@ -31,6 +31,7 @@ def _icon_url(name: str, color: str) -> str:
 
 def build_qss(t: dict) -> str:
     m = T.GEMINI_METRICS
+    workbench_note = m["noteSize"] - 1
     r = T.RADIUS_MD
     g = T.GEMINI['dark' if t == T.DARK else 'light']
     selected, selected_text = g['selected'], g['text']
@@ -686,18 +687,21 @@ QWidget#TableWorkbench QFrame#ReferenceCard, QWidget#TableWorkbench QTextEdit#Re
     background: transparent; border: none; padding: 0;
 }}
 QWidget#TableWorkbench QLabel#DocumentDropHint {{
-    background: {g['popup']}; color: {g['text']}; border: {T.HAIRLINE}px solid {g['edge']};
+    background: {g['popup']}; color: {g['note']}; border: {T.HAIRLINE}px solid {g['edge']};
     border-radius: {T.GEMINI_METRICS['cardRadius']}px; padding: {T.SPACE_2}px {T.SPACE_4}px;
 }}
 QWidget#TableWorkbench QLabel#WorkbenchTitle {{
     min-height: {T.WORKBENCH_PILL_HEIGHT}px; max-height: {T.WORKBENCH_PILL_HEIGHT}px;
 }}
-QWidget#TableWorkbench QLabel#WorkbenchTitle, QWidget#TableWorkbench QLabel#SourceName {{
+QWidget#TableWorkbench QLabel#WorkbenchTitle, QWidget#TableWorkbench QLabel[class="grouptitle"] {{
+    color: {g['text']};
     font-size: {T.GEMINI_METRICS['bodySize']}px; font-weight: 500;
 }}
+QWidget#TableWorkbench QLabel, QWidget#TableWorkbench QLabel#TablePending,
+QWidget#TableWorkbench QLabel#TablePageTotal, QWidget#TableWorkbench QAbstractButton#SelectionTotal,
 QWidget#TableWorkbench QLabel#TableStatus, QWidget#TableWorkbench QLabel#OCRStatus,
 QWidget#TableWorkbench QFrame#CardTools QLabel, QWidget#TableWorkbench QLabel[class="muted"] {{
-    font-size: {T.FONT_SM}px; color: {g['note']};
+    font-size: {workbench_note}px; color: {g['note']};
 }}
 QWidget#TableWorkbench QToolButton, QWidget#TableWorkbench QPushButton {{
     border: none; border-radius: 14px; min-height: 20px; padding: 5px;
@@ -716,6 +720,23 @@ QWidget#TableWorkbench QWidget#OCRReview QToolButton[class="ghost"] {{
     min-height: 0; min-width: 0; padding: 0; border: none;
 }}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
+QWidget#TableWorkbench QTextEdit#DocumentParagraph {{
+    border: none; background: transparent; font-size: {T.FONT_LG}px;
+    selection-background-color: {selected}; selection-color: {selected_text};
+}}
+QWidget#TableWorkbench QTextEdit#DocumentParagraph[role="heading"] {{
+    font-size: {T.GEMINI_METRICS['titleSize']}px; font-weight: 600;
+}}
+QWidget#TableWorkbench QTextEdit#DocumentParagraph[role="aside"] {{
+    color: {g['note']}; font-size: {T.FONT_MD}px;
+}}
+QWidget#TableWorkbench QTextEdit#DocumentParagraph[linked="true"],
+QWidget#TableWorkbench QTableWidget#DocumentGrid[linked="true"] {{
+    background: {g['selected']};
+}}
+QWidget#TableWorkbench QTableWidget#DocumentGrid,
+QWidget#TableWorkbench QTableWidget#ReferenceOutput {{ font-size: {m['bodySize']}px; }}
+QWidget#TableWorkbench QTableWidget#DocumentGrid::item {{ padding: 4px 6px; }}
 QWidget#TableWorkbench QProgressBar[class="slim"] {{ background: {g['off']}; }}
 QWidget#TableWorkbench QProgressBar[class="slim"]::chunk {{ background: {g['note']}; }}
 QWidget#TableWorkbench QFrame#ReferenceEdge {{ background: {g['workbenchFocus']}; border: none; }}
@@ -873,6 +894,11 @@ QWidget#TableWorkbench QTableWidget#ReviewTable QTableCornerButton::section {{
 }}
 QWidget#TableWorkbench QTableWidget#ReviewTable QPlainTextEdit {{
     background: {g['sheet']}; color: {g['text']}; border: 2px solid {t['table_green']}; padding: 0;
+}}
+QWidget#TableWorkbench QTextEdit#OCRFullText, QWidget#TableWorkbench QTextEdit#ReferenceOutput,
+QWidget#TableWorkbench QScrollArea#DocumentBody, QWidget#TableWorkbench QScrollArea#ReferenceOutput,
+QWidget#TableWorkbench QTableWidget#ReviewTable, QWidget#TableWorkbench QTableWidget#ReferenceOutput {{
+    border-bottom: {T.HAIRLINE}px solid {g['line']};
 }}
 QDialog#MessageDialog {{ background: {g['canvas']}; }}
 QDialog#MessageDialog QLabel, QDialog#MessageDialog QCheckBox {{

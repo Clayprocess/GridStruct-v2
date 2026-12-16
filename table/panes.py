@@ -2,11 +2,13 @@
 
 from PySide6.QtCore import Qt, QSignalBlocker, QSize, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from ocr import OCRReviewPane, LAYOUTS
 from styles import tokens as T
 from ui import AppButton, AppDropdown, tinted_icon
+from .document import escape_text
+from .reference import markdown_button
 
 
 class TaskProgress(QWidget):
@@ -157,16 +159,27 @@ class TextPane(OCRReviewPane):
         self._text.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self._translate.clicked.disconnect(self._translate_text)
         self.footer.layout().insertWidget(0, self._translate)
+        self._copy.setText("复制")
+        self.markdown = markdown_button(lambda: QApplication.clipboard().setText(
+            escape_text(document.text()).replace("\n", "  \n")))
+        self.footer.layout().insertWidget(self.footer.layout().indexOf(self._copy), self.markdown)
+        self.resolve = AppButton("改用文档版式")
+        self.resolve.hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
         layout.addWidget(self._tools)
         layout.addWidget(self._text, 1)
-        layout.addWidget(self._status)
+        status = QHBoxLayout()
+        self._status.setWordWrap(True)
+        status.addWidget(self._status, 1)
+        status.addWidget(self.resolve)
+        status.addWidget(self._export)
+        layout.addLayout(status)
         layout.addWidget(self.footer)
 
     def _button(self, text, icon, tip, button_type=None):
-        kind = {"copy": "primary", "arrow-right": "icon"}.get(icon, "secondary")
+        kind = {"copy": "primary", "arrow-right": "icon", "export": "icon"}.get(icon, "secondary")
         button = AppButton(text, kind=kind, icon=icon)
         button.setToolTip(tip)
         return button

@@ -1,6 +1,6 @@
 """固定分栏；只有原图视口改变比例，表格与正文由 Qt 原生滚动。"""
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor, QInputMethodEvent, QKeyEvent, QKeySequence, QPainter, QRegion, QTextCursor, QTransform,
 )
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import AppSegmented, menu_icon, zoom_step
 from .reference import ComparisonLink
+from .document_view import DocumentPane
 from .image_tools import ImageTools
 
 _EDITORS = (QLineEdit, QTextEdit, QPlainTextEdit)
@@ -94,6 +95,8 @@ class _Card(QWidget):
 
 
 class WorkbenchSplit(QWidget):
+    compositionEnded = Signal()
+
     def __init__(self, dialog):
         super().__init__(dialog)
         self.host = dialog
@@ -247,8 +250,9 @@ class WorkbenchSplit(QWidget):
         panel.collapse.setToolTip("关闭译文 (Ctrl+Shift+T / Esc)")
         panel.collapse.setAccessibleName("关闭译文")
         panel.dismissed.connect(self._dismiss)
-        source = self.host._table if panel.cells else self.host.text_pane._text
-        self.link = ComparisonLink(self, panel, source)
+        if not isinstance(self.host.text_pane, DocumentPane):
+            source = self.host._table if panel.cells else self.host.text_pane._text
+            self.link = ComparisonLink(self, panel, source)
         self._sync_cards()
         panel.show()
 
@@ -303,7 +307,7 @@ class WorkbenchSplit(QWidget):
         if d.mode == "table":
             if d._table.currentItem():
                 d._table.scrollToItem(d._table.currentItem())
-        elif d.text_pane:
+        elif d.text_pane and not isinstance(d.text_pane, DocumentPane):
             d.text_pane._text.ensureCursorVisible()
 
     def reveal_amounts(self, cells):
@@ -405,6 +409,8 @@ class WorkbenchSplit(QWidget):
         if not obj.hasFocus():
             return False
         if d.mode == "text":
+            if isinstance(d.text_pane, DocumentPane):
+                return isinstance(obj, QTextEdit) and obj in d.text_pane.body.views
             return d.text_pane and obj is d.text_pane._text
         return d._table_pane and (obj is d._table or obj is d.cell_editor())
 
@@ -470,7 +476,11 @@ class WorkbenchSplit(QWidget):
             return True
         if self.composing:
             QApplication.sendEvent(view, QInputMethodEvent())
-        if isinstance(view, QTableWidget):
+        if isinstance(self.host.text_pane, DocumentPane):
+            body = self.host.text_pane.body
+            pos = viewport.mapTo(body.widget(), area.center())
+            body.ensureVisible(pos.x(), pos.y())
+        elif isinstance(view, QTableWidget):
             if area.width() > viewport.width() or area.height() > viewport.height():
                 # 超宽单格与跨屏批量撤销无法同时放进视口，至少要求首个目标露出。
                 first = next(iter(target))
@@ -573,9 +583,9 @@ class WorkbenchSplit(QWidget):
                 and isinstance(obj, QWidget) and obj.window() is self.host and event.mimeData().hasUrls()):
             event.ignore()
             return True
-        if kind == QEvent.Show and isinstance(obj, QMenu) and self.host.text_pane:
-            view = self.host.text_pane._text
-            if obj.parentWidget() is view.viewport():
+        if kind == QEvent.Show and isinstance(obj, QMenu) and self.host.text_pane and obj.parentWidget():
+            view = obj.parentWidget().parentWidget()
+            if isinstance(view, QTextEdit) and self.host.text_pane.isAncestorOf(view):
                 self._guard_text_menu(obj, view)
         if kind == QEvent.Paint and isinstance(obj, QMenu) and obj in self.host.findChildren(QMenu):
             with QPainter(obj) as painter:
@@ -614,6 +624,7 @@ class WorkbenchSplit(QWidget):
                 if self.composing:
                     self.stop()
                 else:
+                    self.compositionEnded.emit()
                     self.schedule()
             return False
         if kind == QEvent.FocusOut:
@@ -621,6 +632,7 @@ class WorkbenchSplit(QWidget):
             self.space_down = False
             if obj is self._ime_editor:
                 self._ime_editor = None
+                self.compositionEnded.emit()
                 self.schedule()
             return False
         if self.composing:

@@ -391,7 +391,7 @@ class TranslationPreview(QFrame):
         editor.document_model.changed.connect(panel.close)
         return panel
 
-    def __init__(self, owner, *, text="", cells=(), extent=None, spans=(), compact=False):
+    def __init__(self, owner, *, text="", cells=(), extent=None, spans=(), compact=False, output=None):
         self.dismiss(owner)
         super().__init__(owner)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -431,7 +431,9 @@ class TranslationPreview(QFrame):
         self.collapse.clicked.connect(self.close)
         header.addWidget(self.collapse)
         layout.addLayout(header)
-        if cells:
+        if output is not None:
+            self.output = output
+        elif cells:
             self.output = _Comparison(cells, extent, spans)
             self._stream.edge.connect(self.output.show_edge)
         else:
@@ -517,7 +519,7 @@ class TranslationPreview(QFrame):
     def _copy_focused(self):
         if self.cells and self.output.selectionModel().hasSelection():
             self.output._copy_selection()
-        elif not self.cells and self.output.textCursor().hasSelection():
+        elif isinstance(self.output, (QTextEdit, QPlainTextEdit)) and self.output.textCursor().hasSelection():
             self.output.copy()
         # 工作台的 Ctrl+C 只复制选区，完整译文走「复制译表 / 复制译文」。
         elif not self.spatial and self.copy.isEnabled():

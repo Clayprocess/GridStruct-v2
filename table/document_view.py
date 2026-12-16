@@ -1,0 +1,319 @@
+"""按同一页面树排版文档和译文，单元格只在表格工作台编辑。"""
+
+from math import ceil
+
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QLabel, QScrollArea,
+    QSizePolicy, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from ocr import add_text_layer
+from styles import tokens as T
+from ui import AppButton, show_toast, subscribe_theme
+from .document import has_header, page_text, with_blocks
+from .layout import ColumnGroup, TableBlock, TextBlock
+from .reference import link_color, markdown_button
+
+
+class _Paragraph(QTextEdit):
+    def __init__(self, block, readonly):
+        super().__init__()
+        self.setObjectName("DocumentParagraph")
+        self.setProperty("role", block.role)
+        self.setReadOnly(readonly)
+        self.setAcceptRichText(False)
+        self.setTabChangesFocus(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(T.SPACE_1)
+        self.document().documentLayout().documentSizeChanged.connect(
+            lambda size: self.setFixedHeight(ceil(size.height())))
+        self.setPlainText(block.text)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class _Table(QTableWidget):
+    def __init__(self, document, readonly):
+        super().__init__()
+        self.setObjectName("DocumentGrid")
+        self.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.setSelectionMode(QTableWidget.NoSelection)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.verticalHeader().hide()
+        self.horizontalHeader().hide()
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.horizontalHeader().setMinimumSectionSize(72)
+        self.setHorizontalScrollMode(QTableWidget.ScrollPerPixel)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        if not readonly:
+            self.setToolTip("点击进入表格校对")
+            self.viewport().setCursor(Qt.PointingHandCursor)
+        self.load(document)
+
+    def load(self, document):
+        self.clearSpans()
+        self.setRowCount(document.grid.row_count)
+        self.setColumnCount(document.grid.column_count)
+        for merge in document.grid.merges:
+            self.setSpan(merge.top, merge.left, merge.bottom - merge.top, merge.right - merge.left)
+        header = has_header(document)
+        for r, row in enumerate(document.rows):
+            for c, text in enumerate(row):
+                item = QTableWidgetItem(text)
+                if r == 0 and header:
+                    font = self.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                self.setItem(r, c, item)
+        self.fit()
+
+    def fit(self, row=None):
+        if row is None:
+            self.resizeRowsToContents()
+        else:
+            self.resizeRowToContents(row)
+        bar = self.horizontalScrollBar()
+        self.setFixedHeight(self.verticalHeader().length() + (bar.sizeHint().height() if bar.maximum() else 0))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.oldSize().width() != self.width():
+            self.fit()
+
+    def wheelEvent(self, event):
+        if event.angleDelta().x():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class BlockView(QScrollArea):
+    activated = Signal(int)
+    edited = Signal(int, str)
+
+    def __init__(self, page, readonly=False):
+        super().__init__()
+        self.setObjectName("DocumentBody")
+        self.views = []
+        self.active = None
+        self.setWidgetResizable(True)
+        content = QWidget()
+        self.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, T.SPACE_2, 0, T.SPACE_2)
+        layout.setSpacing(T.SPACE_3)
+        for block in page.blocks:
+            if isinstance(block, ColumnGroup):
+                row = QHBoxLayout()
+                row.setSpacing(T.SPACE_2)
+                layout.addLayout(row)
+                for column in block.columns:
+                    column_layout = QVBoxLayout()
+                    row.addLayout(column_layout, column.width)
+                    for child in column.blocks:
+                        self._add(column_layout, child, readonly)
+                    column_layout.addStretch()
+            else:
+                self._add(layout, block, readonly)
+        layout.addStretch(1)
+
+    def _add(self, layout, block, readonly):
+        index = len(self.views)
+        if isinstance(block, TextBlock):
+            view = _Paragraph(block, readonly)
+            if not readonly:
+                view.textChanged.connect(lambda: self.edited.emit(index, view.toPlainText()))
+                view.cursorPositionChanged.connect(lambda: self._follow(view))
+        else:
+            view = _Table(block.document, readonly)
+        view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        view.viewport().installEventFilter(self)
+        self.views.append(view)
+        layout.addWidget(view)
+
+    def _follow(self, view):
+        if view.hasFocus():
+            pt = view.viewport().mapTo(self.widget(), view.cursorRect().center())
+            self.ensureVisible(pt.x(), pt.y(), 0, view.fontMetrics().height())
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            view = obj.parentWidget()
+            self.activated.emit(self.views.index(view))
+            return isinstance(view, _Table)
+        return super().eventFilter(obj, event)
+
+    def clear(self):
+        for view in self.views:
+            if isinstance(view, QTextEdit):
+                view.clear()
+            else:
+                for row in range(view.rowCount()):
+                    for column in range(view.columnCount()):
+                        view.item(row, column).setText("")
+
+    def _highlight(self, index, active):
+        view = self.views[index]
+        view.setProperty("linked", active)
+        view.style().unpolish(view)
+        view.style().polish(view)
+        view.viewport().update()
+
+    def locate(self, index, *, reveal=True):
+        if self.active != index:
+            if self.active is not None:
+                self._highlight(self.active, False)
+            self._highlight(index, True)
+            self.active = index
+        if reveal:
+            view = self.views[index]
+            self.ensureVisible(0, view.mapTo(self.widget(), QPoint()).y() + min(30, view.height() // 2), 0, 30)
+
+
+class DocumentPane(QWidget):
+    changed = Signal()
+    openTable = Signal(str)
+
+    def __init__(self, document, pixmap, page):
+        super().__init__()
+        self.setObjectName("OCRReview")
+        self._document = document
+        self._locating = False
+        self.layout_page = page
+        self.cache = {}
+        self.preview = QGraphicsView()
+        self.preview.setScene(QGraphicsScene(self.preview))
+        self.preview.setFocusPolicy(Qt.TabFocus)
+        self.preview.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.preview.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.preview.setTransformationAnchor(QGraphicsView.NoAnchor)
+        self.preview.setRenderHint(QPainter.SmoothPixmapTransform)
+        self.set_source_pixmap(pixmap)
+        self.body = BlockView(page)
+        self.body.activated.connect(self._activate)
+        self.body.edited.connect(self._edit)
+        document.focused.connect(self._from_source)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(T.SPACE_2)
+        layout.addWidget(self.body, 1)
+        self.status = QLabel()
+        self.status.setObjectName("OCRStatus")
+        self.status.setWordWrap(True)
+        notice = QHBoxLayout()
+        notice.addWidget(self.status, 1)
+        self.include = AppButton("纳入校对表格")
+        notice.addWidget(self.include)
+        layout.addLayout(notice)
+        self._translate = AppButton("翻译", icon="languages", shortcut="Ctrl+Shift+T")
+        self._translate.setCheckable(True)
+        self._copy = AppButton("复制", kind="primary", icon="copy", shortcut="Ctrl+Shift+C")
+        self._copy.clicked.connect(self.copy_page)
+        self.markdown = markdown_button(lambda: self.copy_page(True))
+        buttons = QHBoxLayout()
+        buttons.addWidget(self._translate)
+        buttons.addStretch()
+        buttons.addWidget(self.markdown)
+        buttons.addWidget(self._copy)
+        layout.addLayout(buttons)
+        QShortcut("Ctrl+Shift+C", self, self._copy.click)
+        QShortcut("Ctrl+Shift+T", self, self._translate.click)
+        QShortcut("F8", self, self.next_pending)
+        self.refresh(page)
+        subscribe_theme(self._theme)
+
+    def set_source_pixmap(self, pixmap):
+        self._pixmap = pixmap
+        scene = self.preview.scene()
+        scene.clear()
+        if pixmap is None:
+            return
+        scene.addPixmap(pixmap).setTransformationMode(Qt.SmoothTransformation)
+        size = pixmap.deviceIndependentSize()
+        scene.setSceneRect(0, 0, size.width(), size.height())
+        mode = QApplication.instance().property("theme_mode") or "light"
+        self.layer = add_text_layer(scene, self._document, mode, dpr=pixmap.devicePixelRatio())
+        self.mark = scene.addRect(QRectF())
+        self.mark.setAcceptedMouseButtons(Qt.NoButton)
+        self._theme(mode)
+
+    def _theme(self, mode):
+        if self._pixmap is not None:
+            self.layer.mode = mode
+            self.mark.setPen(QPen(QColor(T.GEMINI[mode]["note"]), 0))
+            color = link_color()
+            color.setAlphaF(.22)
+            self.mark.setBrush(color)
+
+    def refresh(self, page):
+        old = self.layout_page
+        self.layout_page = page
+        for before, block, view in zip(old.reading_order(), page.reading_order(), self.body.views):
+            if isinstance(block, TableBlock) and before.document is not block.document:
+                view.load(block.document)
+        self.low = {r.item_id for r in self._document.results if r.score < .8}
+        notes = []
+        if page.pending_regions:
+            notes.append("有重叠或待确认的表格未纳入文档")
+        if self.low or page.pending_sources:
+            notes.append("有文字待核对 (F8)")
+        self.status.setText(" · ".join(notes))
+        self.status.setVisible(bool(notes))
+
+    def next_pending(self):
+        pending = self.low | {s.item_id for s in self.layout_page.pending_sources}
+        targets = [i for i, b in enumerate(self.layout_page.reading_order())
+                   if any(s.item_id in pending for s in b.sources)]
+        if targets:
+            self.locate(next((i for i in targets if self.body.active is None or i > self.body.active), targets[0]))
+
+    def _activate(self, index):
+        block = self.locate(index)
+        if isinstance(block, TableBlock):
+            self.openTable.emit(block.region_id)
+
+    def _from_source(self, ids):
+        if self.preview.isVisible() and ids and not self._locating:
+            for i, block in enumerate(self.layout_page.reading_order()):
+                if any(s.item_id in ids for s in block.sources):
+                    self.locate(i, from_source=True)
+                    break
+
+    def locate(self, index, *, from_source=False):
+        block = list(self.layout_page.reading_order())[index]
+        if not from_source:
+            self._locating = True
+            self._document.focus(tuple(dict.fromkeys(s.item_id for s in block.sources)))
+            self._locating = False
+        self.body.locate(index, reveal=self.sender() is not self.body)
+        panel = self.window().space.panel
+        if panel:
+            panel.output.locate(index, reveal=self.sender() is not panel.output)
+        r, dpr = block.rect, self._pixmap.devicePixelRatio()
+        rect = QRectF(r.left / dpr, r.top / dpr, r.width / dpr, r.height / dpr)
+        self.mark.setRect(rect)
+        self.preview.ensureVisible(rect, T.SPACE_2, T.SPACE_2)
+        return block
+
+    def _edit(self, index, text):
+        blocks = list(self.layout_page.reading_order())
+        if text != blocks[index].text:
+            blocks[index] = blocks[index].with_text(text)
+            self.layout_page = with_blocks(self.layout_page, blocks)
+            self.changed.emit()
+
+    def copy_page(self, markdown=False):
+        if not self.window().space.composing:
+            QApplication.clipboard().setText(page_text(self.layout_page, markdown=markdown))
+            show_toast("已复制当前页")
+
+    def cancel_selection(self):
+        for view in self.body.views:
+            if isinstance(view, QTextEdit) and view.textCursor().hasSelection():
+                cursor = view.textCursor()
+                cursor.clearSelection()
+                view.setTextCursor(cursor)
