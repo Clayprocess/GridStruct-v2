@@ -1,6 +1,5 @@
 """一次表格分析：OCR 文字框 + SLANet_plus 结构 + 规则网格，在后台线程跑。"""
 
-from collections import Counter
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -8,7 +7,9 @@ from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 
 from . import grid
+from .candidates import local_candidates
 from .model import Rect, SourceSpan, Token
+from .review import partition_sources, split_boundary
 from .slanet import SlanetPlus, TableStructureError
 
 
@@ -124,6 +125,30 @@ def reading_order(regions):
     return ordered
 
 
+def document_regions(pixels, tokens, masks=None):
+    """沿用整页有线表标准。局部窗口截断的线框不能当作另一张表。"""
+    regions = table_regions(pixels, masks)
+    page = QRect(0, 0, pixels.shape[1], pixels.shape[0])
+    for area in local_candidates(pixels, tokens, regions):
+        crop = pixels[area.top():area.bottom() + 1, area.left():area.right() + 1]
+        local_masks = grid.rule_masks(crop)
+        for local in table_regions(crop, local_masks):
+            rect = local.translated(area.topLeft())
+            if not area.contains(rect.adjusted(-1, -1, 1, 1).intersected(page)):
+                continue
+            if any(rect.intersects(other) for other in regions):
+                continue
+            # 放大字的笔画也能围成网格。小表要有细线和足够的格内空白。
+            area_slice = np.s_[local.top():local.bottom() + 1, local.left():local.right() + 1]
+            horizontal, vertical = (m[area_slice] for m in local_masks)
+            if (np.count_nonzero(horizontal | vertical) > .32 * horizontal.size
+                    or np.count_nonzero(horizontal, axis=1).max() < .8 * local.width()
+                    or np.count_nonzero(vertical, axis=0).max() < .8 * local.height()):
+                continue
+            regions.append(rect)
+    return reading_order(regions)
+
+
 def _shift(token, dx, dy):
     box = token.box
     return replace(token, box=Rect(box.left - dx, box.top - dy, box.right - dx, box.bottom - dy),
@@ -144,19 +169,27 @@ class TableResult:
 
 
 def unassigned_sources(tokens, tables):
-    """按整页顺序分别列出表外、被多个表框同时选中的原框。分格前核对，避免按字面去重。"""
-    counts = Counter(token.source for table in tables for token in table.tokens)
-    return (tuple(token for token in tokens if not counts[token.source]),
-            tuple(token for token in tokens if counts[token.source] > 1))
+    """按整页顺序分别列出表外、被多个表框同时选中的原文片段。分格前核对，避免按字面去重。"""
+    return partition_sources(tokens, (t.source for table in tables for t in table.tokens))
+
+
+def _inside(tokens, rect):
+    for token in tokens:
+        box = token.box
+        if not rect.top() <= box.center_y < rect.top() + rect.height():
+            continue
+        edges = [x for x in (rect.left(), rect.left() + rect.width()) if box.left < x < box.right]
+        for part in split_boundary(token, edges):
+            if rect.left() <= part.box.center_x < rect.left() + rect.width():
+                yield _shift(part, rect.left(), rect.top())
 
 
 def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual"):
-    """在整页像素里裁出 rect 分析；只取中心落在框内的文字，框外的正文不进表格。"""
+    """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     if rect is not None:
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
         pixels = pixels[area].copy()
-        tokens = tuple(_shift(token, rect.left(), rect.top()) for token in tokens
-                       if rect.contains(round(token.box.center_x), round(token.box.center_y)))
+        tokens = tuple(_inside(tokens, rect))
     note = ""
     try:
         structure = SlanetPlus().suggest_grid(pixels)
@@ -188,7 +221,7 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
     region_source = "manual"
     if regions is None:
         masks = grid.rule_masks(pixels)
-        regions = table_regions(pixels, masks)
+        regions = document_regions(pixels, tokens, masks)
         region_source = "ruled" if regions else "fallback"
         if not regions:
             regions = [content_rect(tokens, pixels)]

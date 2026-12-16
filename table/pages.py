@@ -3,10 +3,11 @@
 文件页不常驻图像：分析和翻页时再从文件渲染，几十页的扫描件也不会占满内存。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 import re
+from uuid import uuid4
 
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QTransform
 from PySide6.QtPdf import QPdfDocument
@@ -29,6 +30,7 @@ _PDF_ERRORS = {
 
 @dataclass(kw_only=True)
 class _Page:
+    page_id: str = field(default_factory=lambda: uuid4().hex, init=False, compare=False)
     rotation: int = 0
     correction: float = 0.
 
@@ -58,6 +60,14 @@ class FilePage(_Page):
     label: str
     path: str  # PDF 句柄不保留可查询的文件名，最近记录只收已通过校验的文件。
     results: object = None  # 仅缓存文字证据，不常驻 PDF 页面的像素
+
+    def pdf_source(self):
+        # 变换后字形已经不在 PDF 原坐标上，不能沿用旧框。
+        if isinstance(self.source, QPdfDocument) and not self.rotation and not self.correction:
+            text = self.source.getAllText(self.index).text()
+            if text.strip():
+                return self.path, self.index, text
+        return None
 
     def _original(self):
         if isinstance(self.source, QPdfDocument):

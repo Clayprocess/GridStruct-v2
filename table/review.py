@@ -5,10 +5,12 @@ v1 只允许同形网格重跑，这里网格随拖线实时变化，所以按�
 """
 
 from bisect import bisect_right
+from collections import defaultdict
 from dataclasses import replace
 from statistics import median
 from math import isfinite
 from unicodedata import east_asian_width
+from uuid import uuid4
 
 from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, Rect, TableCell, TableDocument
 
@@ -51,19 +53,79 @@ def join_lines(lines):
     return text
 
 
-def _char_spans(token):
-    """token.text 每个字符的横向范围。
-
-    优先用识别模型的逐字位置（实测误差约 2px）；没有或对不上时按字宽估算：
-    中文等全角字算 1，西文、数字、半角符号算 0.55，空格算 0.35。
-    """
+def _measured(token):
     text = token.text
     glyphs = [index for index, ch in enumerate(text) if not ch.isspace()]
-    if token.chars and len(token.chars) == len(glyphs) and all(
+    return bool(token.chars) and len(token.chars) == len(glyphs) and all(
             text[index] == ch and isfinite(left) and isfinite(right) and left < right
             and token.box.left - 1 <= (left + right) / 2 <= token.box.right + 1
             for index, (ch, left, right) in zip(glyphs, token.chars)) and all(
-                a[1] + a[2] <= b[1] + b[2] for a, b in zip(token.chars, token.chars[1:])):
+                a[1] + a[2] <= b[1] + b[2] for a, b in zip(token.chars, token.chars[1:]))
+
+
+def split_boundary(token, edges):
+    """跨表外框只按真实逐字证据切，不用估算字宽把正文切进表。"""
+    if not edges or not _measured(token):
+        return (token,)
+    visible = [i for i, ch in enumerate(token.text) if not ch.isspace()]
+    groups = {}
+    for i, (_, left, right) in zip(visible, token.chars):
+        groups.setdefault(bisect_right(edges, (left + right) / 2), []).append(i)
+    if len(groups) == 1:
+        return (token,)
+    parts = []
+    start = 0
+    for group, indices in groups.items():
+        chars = token.chars[start:start + len(indices)]
+        start += len(indices)
+        left = round(min(c[1] for c in chars))
+        right = max(left + 1, round(max(c[2] for c in chars)))
+        if group:
+            left = max(left, edges[group - 1])
+        if group < len(edges):
+            right = min(right, edges[group])
+        if left >= right:
+            return (token,)
+        box = Rect(left, token.box.top, right, token.box.bottom)
+        parts.append(_fragment(token, range(indices[0], indices[-1] + 1), box, chars, True))
+    return tuple(parts)
+
+
+def partition_sources(tokens, sources):
+    """按已入表的原文下标切出正文，改框或跨界后也不重新猜一次归属。"""
+    claims = defaultdict(list)
+    for source in sources:
+        claims[source.item_id].append(source)
+    outside, shared = [], []
+    for token in tokens:
+        source = token.source
+        spans = claims[source.item_id]
+        if not spans:
+            outside.append(token)
+            continue
+        edges = sorted({source.start, source.end, *(s.start for s in spans), *(s.end for s in spans)})
+        for start, end in zip(edges, edges[1:]):
+            count = sum(s.start <= start and s.end >= end for s in spans)
+            if count == 1:
+                continue
+            part = token
+            if start != source.start or end != source.end:
+                # 只有具备逐字证据的原框才会被表边界切分。
+                visible = [i for i, ch in enumerate(token.text) if not ch.isspace()]
+                chars = tuple(c for i, c in zip(visible, token.chars) if start <= i < end)
+                if not chars:
+                    continue
+                box = Rect(round(chars[0][1]), token.box.top, round(chars[-1][2]), token.box.bottom)
+                part = _fragment(token, range(start, end), box, chars, True)
+            (outside if not count else shared).append(part)
+    return tuple(outside), tuple(shared)
+
+
+def _char_spans(token):
+    """表内分格允许按字宽估算，中文等全角字算 1，西文算 0.55，空格算 0.35。"""
+    text = token.text
+    if _measured(token):
+        glyphs = [index for index, ch in enumerate(text) if not ch.isspace()]
         spans = [None] * len(text)
         for index, (_, left, right) in zip(glyphs, token.chars):
             spans[index] = (left, right)
@@ -229,12 +291,28 @@ class TableReview:
     """
 
     def __init__(self, tokens, grid, origin=(0, 0)):
+        # 改框、撤销沿用来源占位。同坐标重新画出的表拥有独立身份。
+        self.region_id = uuid4().hex
+        self.revision = 0
         self._tokens = tuple(tokens)
         self.origin = tuple(origin)
         self.document = build_document(self._tokens, grid)
         self._base = None
         self._undo = []
         self._redo = []
+
+    @property
+    def sources(self):
+        return tuple(token.source for token in self._tokens)
+
+    @property
+    def document(self):
+        return self._document
+
+    @document.setter
+    def document(self, value):
+        self._document = value
+        self.revision += 1
 
     @property
     def can_undo(self):
