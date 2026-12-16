@@ -58,3 +58,36 @@ def preview_amount(raw: str) -> AmountPreview:
         return AmountPreview(raw, raw, "ambiguous", "格式无法唯一确定，保持原样")
     after = candidates.pop()
     return AmountPreview(raw, after, "unchanged" if after == raw else "changed")
+
+
+_CURRENCY = r"(?:[¥￥$€£]|RMB|CNY|USD|HKD|EUR)"
+_EXCEL_AMOUNT = re.compile(
+    rf"(?:(?P<sign>[+−-]) *)?(?:(?P<prefix>{_CURRENCY}) *(?:(?P<inner>[+−-]) *)?)?"
+    # 同一整数只能采用一种分组方式，逗号旁的空格不算独立分组。
+    r"(?P<number>(?:0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:(?: *, *[0-9]{3})+|(?: +[0-9]{3})+))(?:\.[0-9]+)?)"
+    rf" *(?P<suffix>{_CURRENCY})?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def clean_excel_amount(raw: str) -> str:
+    """只清洗整格可辨的金额，保留小数位和无法判断的原文。"""
+    text = raw.strip().replace("\u00a0", " ").replace("\u202f", " ").replace("　", " ")
+    accounting = (text[:1], text[-1:]) in (("(", ")"), ("（", "）"))
+    match = _EXCEL_AMOUNT.fullmatch(text[1:-1].strip() if accounting else text)
+    if not match:
+        return raw
+    sign, prefix, inner, number, suffix = match.groups("")
+    if (prefix and suffix) or (sign and inner) or (accounting and (sign or inner)):
+        return raw
+    if not (prefix or suffix):
+        if accounting and re.fullmatch(r"(?:19|20)[0-9]{2}\.(?:0?[1-9]|1[0-2])", number):
+            return raw
+        # 孤立的三位尾数可能是小数，也可能是千分组。
+        if re.fullmatch(r"[1-9][0-9]{0,2}[,.][0-9]{3}", number):
+            return raw
+    value = number.replace(",", "").replace(" ", "")
+    # 与剪贴板的长整数保护保持一致，避免把分组账号改写成金额。
+    if "." not in value and len(value) >= 12:
+        return raw
+    return ("-" if accounting or (sign or inner) in ("-", "−") else "") + value
