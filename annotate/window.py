@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 from .canvas import AnnotationCanvas
 from .toolbar import FloatPanel, shortcut_action, shortcut_tool
 from .options import ToolOptions
+from .privacy import apply_redactions, matching_boxes
 from ui import AppButton, AppDropdown, TranslationPreview, ask_confirmation, floating_window_type, MessageDialog, show_toast
 from ui.motion import animation
 from settings import get_settings
@@ -97,6 +98,13 @@ class AnnotationWindow(QWidget):
         self._toolbar.actionTriggered.connect(self._on_action)
         self._canvas.toolChanged.connect(self._tool_changed)
         self._canvas.optionsChanged.connect(self._options_changed)
+        # 同一后台服务串行执行。打码始终识别原图，不能覆盖复核草稿、自动复制全文或打开文字层。
+        self._privacy = OCRController(self)
+        self._pending_redactions = []
+        self._privacy.cancelled.connect(self._pending_redactions.clear)
+        self._privacy.recognized.connect(self._redact)
+        self._privacy.failed.connect(self._privacy_failed)
+        self._canvas.matchRequested.connect(self._request_redaction)
         self._ocr = OCRController(self, layer_first=True)
         self._ocr.recognized.connect(self._show_text_layer)
         self._ocr.statusChanged.connect(self._show_ocr_status)
@@ -112,6 +120,7 @@ class AnnotationWindow(QWidget):
             QTimer.singleShot(0, self, self._scroll_to_start)
 
     def _tool_changed(self, tool_id):
+        self._privacy.cancel()
         if tool_id:
             self._toolbar.mark_tool(tool_id)
             self._focus_canvas()
@@ -169,6 +178,56 @@ class AnnotationWindow(QWidget):
             self._remove_text_layer()
             self._show_ocr_status("已切换到标注", True)
         self._canvas.set_tool_by_id(tool_id)
+        if tool_id in ("same", "smart"):
+            self._ocr.cancel()
+            self._toolbar._collapse_ocr()
+            if tool_id == "smart":
+                self._request_redaction(None)
+
+    def _privacy_notice(self, text):
+        self._options.notice.setText(text)
+        self._position_toolbar()
+
+    def _request_redaction(self, selection):
+        # 连续框选共享同一张原图的识别任务。重启 OCR 会取消前一个请求。
+        self._pending_redactions.append(selection)
+        if self._privacy.running:
+            self._privacy_notice(f"正在本地识别 {len(self._pending_redactions)} 处选区 · 切换工具取消")
+            return
+        image = self._canvas.scene_background()
+        if self._privacy.document:
+            self._redact(self._privacy.document)
+        elif self._ocr.document and self._privacy.adopt_document(self._ocr.document, image):
+            return
+        else:
+            self._privacy_notice("正在本地识别 · 切换工具取消")
+            self._privacy.start(image, automatic=True)
+
+    def _privacy_failed(self, error):
+        self._pending_redactions.clear()
+        self._privacy_notice("本地识别失败 · 请重试或手动打码")
+
+    def _redact(self, document):
+        if not isinstance(document, OCRDocument):
+            return  # OCRController.start 会先通知清除旧结果。
+        rows = document.raw_results
+        dpr = self._canvas.scene_background().devicePixelRatio()
+        count = missed = 0
+        # 每次松手对应一步历史，识别是否命中缓存不影响撤销粒度。
+        for selection in self._pending_redactions:
+            boxes = matching_boxes(rows, selection, dpr)
+            if boxes:
+                count += apply_redactions(self._canvas, boxes)
+            else:
+                missed += 1
+        self._pending_redactions.clear()
+        if missed:
+            notice = f"有 {missed} 处未找到匹配文字 · 请重试或手动打码"
+        elif count:
+            notice = "已打码 · 点击遮罩可单独取消，请核对遗漏"
+        else:
+            notice = "匹配内容已打码 · 请核对遗漏"
+        self._privacy_notice(notice)
 
     def _remove_text_layer(self):
         self._ocr_selected_text = ""
@@ -185,6 +244,9 @@ class AnnotationWindow(QWidget):
         return document is not None and document.draft is not None
 
     def _image_changed(self):
+        self._privacy.cancel()
+        if self._canvas.options_tool_id in ("smart", "same"):
+            self._privacy_notice("点击遮罩可单独取消 · 输出前请核对遗漏")
         if not self._ocr.running and self._ocr_edited():
             # 改过的文字是用户自己核对出来的，标注后仍留着可复制；识别结果只对应标注前的截图，
             # 不再定位，贴图、表格识别也不会复用它（它们按图像版本核对）。
@@ -219,6 +281,8 @@ class AnnotationWindow(QWidget):
         self._toolbar.set_copy_text_selected(bool(text))
 
     def _show_ocr_status(self, message, has_results):
+        if self._canvas.tool_id in ("smart", "same"):
+            return
         self._toolbar.set_ocr_status(message, has_results, self._ocr.state)
         self._position_toolbar()
 
@@ -232,6 +296,14 @@ class AnnotationWindow(QWidget):
         return pixmap
 
     def _on_action(self, action):
+        if self._privacy.running:
+            if action in ("confirm", "copy", "save", "pin", "table"):
+                self._privacy_notice("正在本地识别 · 请待打码完成后再输出")
+                return
+            if action in ("undo", "redo"):
+                self._privacy.cancel()
+                self._privacy_notice("已取消本次打码")
+                return
         if action == "undo":
             self._canvas.undo()
             self._focus_canvas()
@@ -251,6 +323,8 @@ class AnnotationWindow(QWidget):
                 self._canvas._undo.setClean()
             self._focus_canvas()
         elif action == "ocr":
+            if self._canvas.tool_id in ("same", "smart"):
+                self._canvas.clear_tool()
             if self._toolbar.expand_ocr():
                 return
             if self._ocr_edited() and not ask_confirmation(

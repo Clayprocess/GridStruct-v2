@@ -249,11 +249,21 @@ class ToolOptions(QWidget):
         if not tool_id:
             self.hide()
             return
+        if tool_id in ("smart", "same", "spotlight"):
+            self.notice = self._label({
+                "smart": "智能脱敏 · 点击遮罩可单独取消",
+                "same": "框选一处文字，打码全部匹配项 · 点击遮罩可取消",
+                "spotlight": "框选高亮区域 · 可连续框选多处",
+            }[tool_id])
+            self.notice.setMinimumHeight(T.GEMINI_METRICS["control"])
+            self.adjustSize()
+            self.show()
+            return
         more = []
         split = 0
         if tool_id not in ("mosaic", "eraser"):
             self._colors("color")
-        if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight"):
+        if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight", "magnifier"):
             self._separator()
             self._spin("width", 1, 30, "粗细", "mouse")
             split = self._layout.count()

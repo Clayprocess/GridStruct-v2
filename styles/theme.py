@@ -497,6 +497,13 @@ QFrame#FloatPanelSeparator, QFrame#OptionSeparator {{
     min-width: {T.HAIRLINE}px; max-width: {T.HAIRLINE}px;
     margin: 0 {T.TOOL_SEPARATOR_MARGIN}px;
 }}
+QFrame#FloatPanelSeparator {{
+    background: {g['scrollThumb']};
+}}
+QToolButton#ToolCaret:hover, QToolButton#ToolCaret:pressed {{
+    background: {g['hover']};
+    border-radius: {T.RADIUS_SM}px;
+}}
 QWidget#ToolOptions QLabel {{
     color: {g['note']}; font-size: {T.FONT_MD}px;
 }}
