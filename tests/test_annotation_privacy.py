@@ -6,9 +6,11 @@ import pytest
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFrame
+from PySide6.QtWidgets import QFrame, QToolButton
 
 from annotate import AnnotationCanvas, FloatPanel
+from annotate.items import MosaicMarkItem
+from annotate.options import ToolOptions
 from annotate.privacy import RedactionItem, apply_redactions, matching_boxes, sensitive
 from annotate.toolbar import TOOL_GROUPS
 from ocr import OCRResult
@@ -112,6 +114,26 @@ def pixel(image, x, y):
     return image.pixelColor((QPointF(x, y) * image.devicePixelRatio()).toPoint())
 
 
+def test_mosaic_mode(canvas):
+    panel = ToolOptions(canvas)
+    canvas.set_tool_by_id("mosaic")
+    buttons = {b.toolTip(): b for b in panel.findChildren(QToolButton, "Segment")}
+    assert buttons["模糊"].isChecked()
+    for mode, x in (("blur", 50), ("pixel", 150)):
+        if mode == "pixel":
+            buttons["像素化"].click()
+            assert buttons["像素化"].isChecked() and not buttons["模糊"].isChecked()
+        pos = QPointF(x, 50)
+        canvas._tool.on_press(canvas.scene(), pos, canvas._undo)
+        canvas._tool.on_release(pos, canvas._undo)
+        mark = next(item for item in canvas.scene().items(pos) if isinstance(item, MosaicMarkItem))
+        assert mark.style.mosaic_mode == mode
+        apply_redactions(canvas, [QRect(x, 90, 20, 20)])
+        mask = next(item for item in canvas.scene().items(QPointF(x, 100)) if isinstance(item, RedactionItem))
+        assert mask.style.mosaic_mode == mode
+    panel.deleteLater()
+
+
 def test_spotlight(canvas):
     before = canvas.render_to_pixmap().toImage()
     draw(canvas, "spotlight")
@@ -143,7 +165,8 @@ def test_magnifier_respects_privacy(canvas, mask_first):
         assert pixel(enlarged, 50, 50) == QColor(T.ANNOTATION_COLORS[4])
         apply_redactions(canvas, boxes)
     output = canvas.render_to_pixmap().toImage()
-    assert pixel(output, x, y) == pixel(output, 50, 50) == QColor(T.REDACTION_COLOR)
+    for point in ((x + 16, y), (58, 50)):
+        assert pixel(output, *point) not in (QColor(T.ANNOTATION_COLORS[4]), QColor(T.LIGHT["card"]))
     canvas.undo()
     assert canvas.render_to_pixmap().toImage() != output
     canvas.redo()

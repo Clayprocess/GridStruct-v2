@@ -820,6 +820,7 @@ def check_mosaic_sampling(app):
         canvas.show()
         canvas.set_tool_by_id("mosaic")
         canvas.update_style("mosaic_shape", shape)
+        canvas.update_style("mosaic_mode", "pixel")
         view = canvas.viewport()
         original = canvas.render_to_pixmap().toImage()
         # 从白区移到深色区，拖动后只能遮住深色区的细白线，不能把原来的白块搬过来。

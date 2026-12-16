@@ -43,7 +43,7 @@ class MarkStyle:
         self.serial_global = False
         self.serial_auto_renumber = True
         self.mosaic_shape = "brush"
-        self.mosaic_mode = "pixel"
+        self.mosaic_mode = "blur"
         self.mosaic_strength = 10
         self.mosaic_size = 32
         self.opacity = 32
