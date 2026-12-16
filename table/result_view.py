@@ -113,6 +113,8 @@ class ResultTable(QTableWidget):
         h = self.verticalHeader().sectionPosition(rows) if rows else 0
         if self.panes:
             self.panes.layout(w, h)
+            if self.state() == self.State.EditingState:
+                self.updateEditorGeometries()
         self.row_divider.place(h)
         self.column_divider.place(w)
 

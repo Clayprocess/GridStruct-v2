@@ -240,3 +240,58 @@ def test_drag_cannot_split_merge(desk):
     assert table.frozen == (0, 2)
     assert table.panes.left.isVisible()
     assert table.panes.top.isHidden() and table.panes.corner.isHidden()
+
+
+@pytest.mark.parametrize("rows", [True, False])
+def test_double_click_frozen_cell_over_editor(desk, qapp, rows):
+    table = desk._table
+    drag(table, rows, 1)
+    body = table.item(3, 1) if rows else table.item(1, 3)
+    frozen = table.item(0, 1) if rows else table.item(1, 0)
+
+    def double_click(item):
+        # 由窗口命中实际子控件。直接发给 viewport 会绕开被遮住的编辑器。
+        point = table.viewport().mapTo(desk, table.visualItemRect(item).center())
+        QTest.mouseDClick(desk.windowHandle(), Qt.LeftButton, pos=point)
+        qapp.processEvents()
+
+    double_click(body)
+    editor = desk.cell_editor()
+    assert editor.toPlainText() == body.text()
+    if rows:
+        table.verticalScrollBar().setValue(table.verticalHeader().sectionPosition(body.row()))
+    else:
+        table.horizontalScrollBar().setValue(table.horizontalHeader().sectionPosition(body.column()))
+    qapp.processEvents()
+    assert editor.geometry().contains(table.visualItemRect(frozen).center())
+    double_click(frozen)
+    qapp.clipboard().clear()
+    QTest.keySequence(qapp.focusWidget(), QKeySequence(QKeySequence.Copy))
+    assert qapp.clipboard().text() == frozen.text()
+    assert table.currentItem() is frozen
+    assert desk.cell_editor().toPlainText() == frozen.text()
+
+
+def test_partly_covered_editor_hit_area(desk, qapp):
+    table = desk._table
+    table.set_frozen(1, 1)
+    body = table.item(3, 3)
+    table.setCurrentItem(body)
+    table.editItem(body)
+    qapp.processEvents()
+    editor = desk.cell_editor()
+    editor.setPlainText("保留草稿")
+    width, height = table.columnWidth(0), table.rowHeight(0)
+    table.horizontalScrollBar().setValue(table.horizontalHeader().sectionPosition(3) - width // 2)
+    table.verticalScrollBar().setValue(table.verticalHeader().sectionPosition(3) - height // 2)
+    qapp.processEvents()
+    for dx, dy in ((-8, -8), (-8, 8), (8, -8), (8, 8)):
+        point = QPoint(width + dx, height + dy)
+        assert editor.geometry().contains(point)
+        hit = desk.childAt(table.viewport().mapTo(desk, point))
+        assert hit is (editor.viewport() if dx > 0 and dy > 0 else table.viewport())
+    table.horizontalScrollBar().setValue(0)
+    table.verticalScrollBar().setValue(0)
+    qapp.processEvents()
+    assert desk.cell_editor() is editor and editor.toPlainText() == "保留草稿"
+    assert desk.childAt(editor.mapTo(desk, QPoint(8, 8))) is editor.viewport()

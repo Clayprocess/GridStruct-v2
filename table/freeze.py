@@ -1,7 +1,7 @@
 """结果表冻结层。鼠标和编辑器都留在主视口，冻结层只绘制共享模型。"""
 
 from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QRegion
 from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QStyledItemDelegate, QTableView, QWidget
 
 from styles import tokens as T
@@ -196,15 +196,19 @@ class FrozenPanes:
         self.top.horizontalScrollBar().setValue(self.table.horizontalScrollBar().value())
         self.left.verticalScrollBar().setValue(self.table.verticalScrollBar().value())
 
-    def stack_editor(self, index):
-        # 正文编辑器滚过分界线时应滑入冻结层下方；冻结格的编辑器仍在本层上方。
+    def clip_editor(self, editor, index):
+        # 冻结层允许鼠标穿透。同步裁剪编辑器的绘制和命中区域，露出的部分仍能正常选字。
         rows, columns = self.table.frozen
+        area = self.table.viewport().rect()
         if index.row() >= rows:
-            self.top.raise_()
+            area.setTop(self.top.height())
         if index.column() >= columns:
-            self.left.raise_()
-        if index.row() >= rows or index.column() >= columns:
-            self.corner.raise_()
+            area.setLeft(self.left.width())
+        if not (rows or columns) or area.contains(editor.geometry()):
+            editor.clearMask()
+            return
+        # Qt 将空蒙版解释为取消裁剪，故保留整个可用视口，即使它与编辑器完全错开。
+        editor.setMask(QRegion(area.translated(-editor.pos())))
 
     def scrolled(self):
         # QTableView 滚动时会把 viewport 的子控件一起搬走。
