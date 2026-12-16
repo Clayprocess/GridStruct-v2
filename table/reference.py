@@ -64,8 +64,6 @@ class WorkbenchReference(TranslationPreview):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.status.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
-        self.error.setMinimumHeight(T.WORKBENCH_PILL_HEIGHT)
         if not self.cells:
             self.markdown = markdown_button(self._copy_markdown)
             self._actions.insertWidget(self._actions.indexOf(self.copy), self.markdown)

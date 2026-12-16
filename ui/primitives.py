@@ -5,7 +5,7 @@ from math import ceil
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, QStringListModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QButtonGroup, QHBoxLayout, QListView, QSizePolicy, QStyle, QStyledItemDelegate, QWidget,
+    QAbstractButton, QApplication, QButtonGroup, QHBoxLayout, QLabel, QListView, QSizePolicy, QStyle, QStyledItemDelegate, QWidget,
 )
 
 from styles import tokens as T
@@ -19,6 +19,23 @@ SHADOW_SPACE = M["small"] + M["tiny"]
 
 def _colors():
     return T.GEMINI[QApplication.instance().property("theme_mode") or "light"]
+
+
+class StatusLabel(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setFixedHeight(HEIGHT)
+
+    def paintEvent(self, event):
+        line = self.fontMetrics().elidedText(self.text().replace("\n", " "), Qt.ElideMiddle, self.width())
+        with QPainter(self) as painter:
+            painter.setPen(self.palette().windowText().color())
+            painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, line)
+
+    def setText(self, message):
+        super().setText(message)
+        self.setToolTip(message)
 
 
 class _Pill(QAbstractButton):

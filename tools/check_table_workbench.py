@@ -111,8 +111,13 @@ def check_summary(mode):
     app.processEvents()
     assert bar.isVisible() and bar.total.text() == "求和 18,450.00"
     assert bar.average.text() == "· 均值 9,225.00"
-    assert all(bar.rect().contains(widget.geometry()) for widget in (bar.count, bar.total, bar.average))
-    assert table.geometry().bottom() < dialog._table_picker.y() < bar.y() < dialog._info.y()
+    assert bar.total.isVisible()
+    for widget in (bar.count, bar.total, bar.average):
+        if widget.isVisible():
+            assert bar.rect().contains(widget.geometry())
+        else:
+            assert widget.text() in bar.total.toolTip()
+    assert table.geometry().bottom() < dialog._table_picker.y() < bar.y() == dialog._copy_button.y()
     output = ROOT / ".scratch" / "workbench"
     output.mkdir(parents=True, exist_ok=True)
     assert dialog.grab().save(str(output / f"{mode}-summary-{dialog.devicePixelRatioF():g}.png"))
@@ -586,7 +591,7 @@ def check_table_picker(mode):
     picker = dialog._table_picker
     assert picker.isVisible() and dialog._tabs.count() == 17
     assert dialog._table_pane.rect().contains(dialog._review_tools.geometry())
-    assert not picker.geometry().intersects(QRect(dialog._translate.mapTo(dialog._table_pane, QPoint()), dialog._translate.size()))
+    assert not picker.geometry().intersects(dialog._copy_button.geometry())
     assert picker.x() == dialog._table.x()
     assert dialog._table_pane.rect().contains(picker.geometry())
     assert picker.geometry().bottom() < dialog._export.mapTo(dialog._table_pane, QPoint()).y()
@@ -629,7 +634,7 @@ def check_table_picker(mode):
     check_small_tabs(dialog, output, mode)
     dialog.resize(1800, 900)
     app.processEvents()
-    assert not picker.geometry().intersects(QRect(dialog._translate.mapTo(dialog._table_pane, QPoint()), dialog._translate.size()))
+    assert not picker.geometry().intersects(dialog._copy_button.geometry())
     dialog.grab().save(str(output / f'{mode}-many-tables-wide.png'))
     dialog.show_page(1)
     assert not picker.isVisible(), '单表不显示表格标签'

@@ -253,7 +253,7 @@ def check(mode, settings):
     geometry(dialog)
     pane._layouts.set_current_value("paragraph")
     flush(app)
-    top_click(pane._translate)
+    top_click(dialog.space.switches.button("reference"))
     wait(app, lambda: space.panel.task is None, "正文没有翻译完成")
     flush(app)
     check_wheel(dialog)

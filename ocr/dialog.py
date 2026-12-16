@@ -1,17 +1,14 @@
 """共享识别工作台内的文字校对面板；每页保留编辑器与原生撤销历史。"""
 
-import logging
-from pathlib import Path
-
 from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, QSize, Qt, Slot
 from PySide6.QtGui import QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
-    QHBoxLayout, QLabel, QFileDialog, QToolButton, QWidget,
+    QHBoxLayout, QLabel, QToolButton, QWidget,
 )
 from styles import tokens as T
 from ui import (
-    TranslationPreview, paint_svg, save_error_hint, show_toast, show_message,
+    StatusLabel, paint_svg, show_toast,
     subscribe_theme, tinted_icon, workbench_icon,
 )
 from .editor import OCRTextEdit
@@ -104,34 +101,14 @@ class OCRReviewPane(QWidget):
         self._layouts.currentIndexChanged.connect(self._choose_layout)
         self._no_spaces = self._button("去空格", "eraser", "复制时自动去除空格，不影响当前正文", _CopySpaceButton)
         self._no_spaces.setCheckable(True)
-        self._translate = self._button("翻译", "languages", "离线翻译 (Ctrl+Shift+T)")
-        self._translate.clicked.connect(self._translate_text)
         row.addWidget(self._layouts)
         row.addWidget(self._no_spaces)
         row.addStretch()
-        self._translate.setParent(self)
-        self._translate.setCheckable(True)
-        self._translate.setProperty("class", "outline")
-
-        self.footer = QWidget(self)
-        footer = QHBoxLayout(self.footer)
-        footer.setContentsMargins(0, 0, 0, 0)
-        footer.setSpacing(T.SPACE_2)
-        self._status = QLabel()
+        self._status = StatusLabel()
         self._status.setObjectName("OCRStatus")
-        self._status.setParent(self)
-        footer.addStretch()
-        self._status.setMinimumWidth(0)
-        self._export = self._button("导出", "export", "导出文字为 TXT (Ctrl+S)")
-        self._export.setProperty("class", "outline")
-        self._export.clicked.connect(self._export_text)
-        footer.addWidget(self._export)
         self._copy = self._button("复制文字", "copy", "复制全部文字 (Ctrl+Shift+C)")
         self._copy.setProperty("class", "primary")
         self._copy.clicked.connect(self._copy_all)
-        footer.addWidget(self._copy)
-        QShortcut("Ctrl+S", self, self._export.click)
-        QShortcut("Ctrl+Shift+T", self, self._translate.click)
         self._next_shortcut = QShortcut(QKeySequence("F8"), self, self._text.next_pending)
         self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self, self._copy_all)
         for shortcut in (self._next_shortcut, self._copy_shortcut):
@@ -222,10 +199,10 @@ class OCRReviewPane(QWidget):
         if not self._document.text():
             message = "未识别到文字，可直接输入"
         else:
-            message = "已修改，复制时将以此内容为准" if self._document.draft is not None else "可直接修改文字"
-            if self._layer is not None:
-                self._status.setToolTip("点原图上的字，定位到这里")
+            message = "已修改" if self._document.draft is not None else "可直接修改文字"
         self._status.setText(self._page_prefix + message)
+        if self._layer is not None:
+            self._status.setToolTip(self._status.text() + "\n点原图上的字，定位到这里")
         count = len(self._text.pending_spans())
         self._pending.setText(f"待核对 {count} 处")
         self._pending.setVisible(count > 0)
@@ -236,25 +213,6 @@ class OCRReviewPane(QWidget):
     def _scroll_preview(self, ids):
         if self.isVisible():
             self.window().space.reveal_cursor()
-
-    def _export_text(self):
-        path, _ = QFileDialog.getSaveFileName(self, "导出文字", "识别文字.txt", "文本文件 (*.txt)")
-        if path:
-            try:
-                Path(path).write_text(self._document.text(), encoding="utf-8")
-            except OSError as exc:
-                logging.exception("导出识别文字失败")
-                show_message(self, "无法导出文字", save_error_hint(exc))
-            else:
-                show_toast("已导出文字")
-
-    def _translate_text(self):
-        if TranslationPreview.dismiss(self):
-            return
-        item = self._preview.scene().focusItem()
-        selected = item.textCursor().selectedText().replace("\u2029", "\n") if isinstance(item, QGraphicsTextItem) else ""
-        panel = TranslationPreview.from_editor(self, self._text, selected)
-        self.window().space.open_panel(panel, self._translate)
 
     def _copy_all(self):
         text = self._document.text()

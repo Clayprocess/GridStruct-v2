@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from .menu import menu_icon
-from .primitives import AppButton, AppDropdown
+from .primitives import AppButton, AppDropdown, StatusLabel
 from .stream_motion import StreamEdge, StreamMotion
 from .theme import subscribe_theme
 
@@ -448,21 +448,24 @@ class TranslationPreview(QFrame):
         self.output.installEventFilter(self)
         self.direction.installEventFilter(self)
         layout.addWidget(self.output, 1)
-        self.status = QLabel()
+        self._actions = actions = QHBoxLayout()
+        label_type = StatusLabel if self.spatial else QLabel
+        self.status = label_type()
         self.status.setProperty("class", "muted")
-        self.error = QLabel()
+        self.error = label_type()
         self.error.setProperty("class", "error")
-        if self.spatial:
-            self.bottom = QVBoxLayout()
-            layout.addLayout(self.bottom)
         for label in (self.status, self.error):
             label.setTextFormat(Qt.PlainText)
-            label.setWordWrap(True)
-            (self.bottom if self.spatial else layout).addWidget(label)
-        self._actions = actions = QHBoxLayout()
+            if self.spatial:
+                actions.addWidget(label, 1)
+            else:
+                label.setWordWrap(True)
+                layout.addWidget(label)
         self.settings = AppButton("打开设置")
         self.settings.clicked.connect(self._settings)
         actions.addWidget(self.settings)
+        if self.spatial:
+            actions.setSpacing(T.SPACE_1)
         actions.addStretch()
         self.retry = AppButton("重新翻译")
         self.retry.clicked.connect(self._start)
@@ -479,7 +482,7 @@ class TranslationPreview(QFrame):
         if self.spatial:
             self.output.setObjectName("ReferenceOutput")
             layout.setContentsMargins(T.SPACE_3, T.SPACE_3, T.SPACE_3, T.SPACE_3)
-            self.bottom.addLayout(actions)
+            layout.addLayout(actions)
             if cells:
                 self.output.horizontalHeader().setMinimumSectionSize(84)
                 self.output.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)

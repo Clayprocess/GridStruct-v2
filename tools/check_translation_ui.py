@@ -114,12 +114,13 @@ class Stream:
         return self.result
 
 
-def preview(owner, button):
+def preview(owner, button=None):
     client.advance.clear()
+    if button is None:
+        owner = owner.window()
+        button = owner.space.switches.button("reference")
     button.click()
     flush(app)
-    if owner.objectName() == "OCRReview":
-        owner = owner.window()
     panel = next(p for p in owner.findChildren(TranslationPreview) if p.isVisible())
     assert not panel.isWindow() and panel.window() in (owner.window(), getattr(owner, "_toolbar", None))
     assert app.activeModalWidget() is None
@@ -182,7 +183,7 @@ def check_text():
     editor.insertPlainText("hello ")
     select(editor, 5)
     original = pane._document.text(), editor.document().availableUndoSteps()
-    panel = preview(pane, pane._translate)
+    panel = preview(pane)
     stopped = streaming(panel)
     themes(dialog, "workbench-text")
     assert panel.mapTo(dialog.space, QPoint()).x() > dialog.space.cards["result"].right()
@@ -207,7 +208,7 @@ def check_text():
                       lambda: dialog.set_mode("table"), dialog.close):
         dialog.show_page(0)
         dialog.set_mode("text")
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         stop = streaming(panel)
         interrupt()
         assert stop.is_set() and not panel.isVisible()
@@ -224,7 +225,7 @@ def check_burst():
     full = "".join(client.chunks)
     for action in ("停顿", "取消", "断流", "完成"):
         client.result = "host-error" if action == "断流" else full
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         output = panel.output
         wait(app, lambda: output.toPlainText() == "首", "首段未立即显示")
         select(output, 1)
@@ -278,7 +279,7 @@ def check_burst():
         return client.translate(text, *args, **kwargs)
 
     with patch.object(tr.TranslationClient, "translate", side_effect=first_then_pause):
-        panel = preview(dialog, dialog._translate)
+        panel = preview(dialog)
         wait(app, lambda: panel.output.entries[1].text() == "译", "第二格未独立刷新")
         client.advance.set()
         wait(app, lambda: panel.output.entries[1].text() == "译文", "第二格丢失尾段")
@@ -297,7 +298,7 @@ def check_stream_selection():
     client.chunks = ("  𠀀A\r\nB\u00a0C", "\r\nD  ")
     client.result = "".join(client.chunks).strip()
     for anchor, position in ((2, 9), (9, 2)):
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         output = panel.output
         wait(app, lambda: output.toPlainText() == "  𠀀A\nB C", "未显示含不换行空格的首段")
         cursor = output.textCursor()
@@ -328,7 +329,7 @@ def check_manual_direction():
     pane = dialog.text_pane
     pane._text.selectAll()
     pane._text.insertPlainText("123")
-    panel = preview(pane, pane._translate)
+    panel = preview(pane)
     wait(app, panel.error.isVisible, "无方向未提示")
     assert "手动选择" in panel.error.text() and not panel.copy.isEnabled()
     panel.copy.click()
@@ -656,7 +657,7 @@ def check_settings_interrupts(fixture=None, title=None):
             owner = ready_dialog(app, 2)
             owner.set_mode("text")
             pane = owner.text_pane
-            panel = preview(pane, pane._translate)
+            panel = preview(pane)
             interrupt = {"最小化": owner.showMinimized, "切页": lambda: owner.show_page(1),
                          "改正文": lambda: pane._text.insertPlainText("改"), "关闭": owner.close}[action]
         original = app.styleSheet(), app.palette()
@@ -694,7 +695,7 @@ def check_failed_reimport(path):
     pane._text.selectAll()
     pane._text.insertPlainText("hello")
     with patch.object(tr.TranslationClient, "translate", return_value="译文") as translate:
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         wait(app, panel.copy.isEnabled, "首次翻译未完成")
         settings = SettingsDialog()
         settings.show_translation()
@@ -723,7 +724,7 @@ def check_install_reopen():
     pane = dialog.text_pane
     pane._text.selectAll()
     pane._text.insertPlainText("hello")
-    panel = preview(pane, pane._translate)
+    panel = preview(pane)
     installed = False
     config = get_settings()
     for fail in (True, False):
@@ -784,7 +785,7 @@ def check_package(base):
     dialog.set_mode("text")
     pane = dialog.text_pane
     with patch("translation.package._hash", side_effect=AssertionError("提前哈希")):
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         assert not panel.copy.isEnabled() and "未安装" in panel.status.text()
         assert pane.rect().contains(panel.geometry())
         assert panel.settings.isVisible() and not (base / "translation").exists()
@@ -901,7 +902,7 @@ def check_copy_reference():
         pane._text.selectAll()
         pane._text.insertPlainText(source)
         client.result = result
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         if source == "$12.00":
             wait(app, panel.error.isVisible, "需手选方向")
             panel.direction.set_current_value(("en", "zh"))
@@ -915,7 +916,7 @@ def check_copy_reference():
         copied(panel, result)
         panel.close()
     client.result = "host-error"
-    panel = preview(pane, pane._translate)
+    panel = preview(pane)
     client.advance.set()
     wait(app, panel.error.isVisible, "断流未提示")
     assert "未完成" in panel.error.text()
@@ -929,7 +930,7 @@ def check_copy_reference():
 def check_cell_editor():
     for strong in (False, True):
         dialog = ready_dialog(app)
-        table, button, review = dialog._table, dialog._translate, dialog._review
+        table, button, review = dialog._table, dialog.space.switches.button("reference"), dialog._review
         if strong:
             button.setFocusPolicy(Qt.StrongFocus)
         table.item(0, 0).setText("one")
@@ -969,7 +970,7 @@ def check_table_snapshot():
             table.item(*divmod(i, 2)).setText(value)
         table.clearSelection()
         before = len(client.calls)
-        panel = preview(dialog, dialog._translate)
+        panel = preview(dialog)
         client.advance.set()
         wait(app, lambda: panel.task is None, normal)
         assert [call[0] for call in client.calls[before:]] == [normal]
@@ -983,7 +984,7 @@ def check_table_snapshot():
     table.item(1, 0).setText("123")
     table.item(1, 1).setText("456")
     client.result = '数量 "10"\t件'
-    panel = preview(dialog, dialog._translate)
+    panel = preview(dialog)
     client.advance.set()
     wait(app, lambda: panel.task is None, "两格差异未汇总")
     assert "2 格待核对数字、金额符号、日期或编号" in panel.status.text()
@@ -1005,7 +1006,7 @@ def check_table_snapshot():
         if selected:
             table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), True)
         before = len(client.calls)
-        panel = preview(dialog, dialog._translate)
+        panel = preview(dialog)
         client.advance.set()
         wait(app, lambda: panel.task is None, "合并单元格")
         assert len(client.calls) == before + 1 and len(panel.output.entries) == 1
@@ -1033,7 +1034,7 @@ def check_table_snapshot():
     dialog.apply_analysis(tokens, tables * 2)
     table.item(0, 0).setText("Item name")
     table.clearSelection()
-    panel = preview(dialog, dialog._translate)
+    panel = preview(dialog)
     wait(app, panel.copy.isEnabled, "切表前未开始")
     stop = client.calls[-1][-1]
     dialog._tabs.setCurrentIndex(1)
@@ -1062,7 +1063,7 @@ def check_table(base):
 
     original = snapshot()
     before = len(client.calls)
-    panel = preview(dialog, dialog._translate)
+    panel = preview(dialog)
     wait(app, lambda: panel.output.entries[0].text() == "译", "表格未显示首字")
     client.advance.set()
     wait(app, lambda: panel.output.entries[0].text() == "译文", "表格未显示增量")
@@ -1110,13 +1111,13 @@ def check_table(base):
     client.result = "译文"
     client.finish.clear()
     table.clearSelection()
-    panel = preview(dialog, dialog._translate)
+    panel = preview(dialog)
     wait(app, panel.copy.isEnabled, "金额预览前未开始")
     stop = client.calls[-1][-1]
     table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 1, 1), True)
     dialog._preview_amounts()
     assert stop.is_set() and not panel.isVisible()
-    assert dialog._amount_preview and not dialog._translate.isVisible()
+    assert dialog._amount_preview and not dialog.space.switches.button("reference").isEnabled()
     dialog._cancel_amounts()
     assert snapshot() == original
     for reason, action in (("翻页", lambda: dialog.show_page(1)), ("切模式", lambda: dialog.set_mode("text")),
@@ -1126,7 +1127,7 @@ def check_table(base):
         dialog.set_mode("table")
         table.clearSelection()
         table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 0, 0), True)
-        panel = preview(dialog, dialog._translate)
+        panel = preview(dialog)
         assert panel.texts == tuple(cell.text for row in review.document.cells for cell in row), (reason, panel.texts)
         assert len(panel.texts) == 4
         stop = panel.task.cancel
@@ -1136,9 +1137,9 @@ def check_table(base):
         wait(app, lambda: panel.output.entries[0].text() == "译文", reason + "前未收到选区增量")
         action()
         assert stop.is_set() and not panel.isVisible()
-        if not dialog._translate.isEnabled():
+        if not dialog.space.switches.button("reference").isEnabled():
             QTest.keyClick(table.focusWidget(), Qt.Key_Escape)
-            assert dialog._translate.isEnabled()
+            assert dialog.space.switches.button("reference").isEnabled()
     close(app, dialog)
     print("PASS 跳过、TSV、差异提醒、原表导出、切页、模式、编辑及关窗")
 
@@ -1155,7 +1156,7 @@ def check_small_windows():
         dialog.show()
         flush(app)
         pane = dialog.text_pane
-        panel = preview(pane, pane._translate)
+        panel = preview(pane)
         wait(app, panel.copy.isEnabled, "窄文字窗未生成译文")
         for width, height in ((640, 550), (748, 600), (1280, 720), (640, 550)):
             dialog.resize(width, height)
@@ -1198,7 +1199,7 @@ def check_small_windows():
             dialog._table.item(*divmod(i, 2)).setText(value)
         dialog._table.clearSelection()
         client.finish.set()
-        panel = preview(dialog, dialog._translate)
+        panel = preview(dialog)
         client.advance.set()
         wait(app, lambda: panel.task is None, "矮表格窗未完成四格翻译")
         client.finish.clear()
@@ -1234,7 +1235,7 @@ def check_small_windows():
             for column in range(dialog._table.columnCount()):
                 dialog._table.item(row, column).setText("")
         dialog._table.clearSelection()
-        panel = preview(dialog, dialog._translate)
+        panel = preview(dialog)
         wait(app, lambda: panel.task is None, "空表未结束")
         assert not panel.copy.isEnabled()
         panel.output.clearSelection()

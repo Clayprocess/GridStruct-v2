@@ -5,13 +5,13 @@ from math import ceil
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QLabel, QScrollArea,
+    QApplication, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QScrollArea,
     QSizePolicy, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from ocr import add_text_layer
 from styles import tokens as T
-from ui import AppButton, show_toast, subscribe_theme
+from ui import AppButton, StatusLabel, show_toast, subscribe_theme
 from .document import has_header, page_text, with_blocks
 from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import link_color, markdown_button
@@ -213,31 +213,19 @@ class DocumentPane(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
         layout.addWidget(self.body, 1)
-        self.status = QLabel()
+        self.status = StatusLabel()
         self.status.setObjectName("OCRStatus")
-        self.status.setWordWrap(True)
-        self.bottom = QVBoxLayout()
-        layout.addLayout(self.bottom)
-        self.notice = notice = QHBoxLayout()
-        notice.addWidget(self.status, 1)
-        self.include = AppButton("纳入校对表格")
-        notice.addWidget(self.include)
-        self.bottom.addLayout(notice)
-        self._translate = AppButton("翻译", icon="languages", shortcut="Ctrl+Shift+T")
-        self._translate.setCheckable(True)
+        self.notice = buttons = QHBoxLayout()
+        buttons.addWidget(self.status, 1)
         self._copy = AppButton("复制", kind="primary", icon="copy", shortcut="Ctrl+Shift+C")
         self._copy.clicked.connect(self.copy_page)
         self.markdown = markdown_button(lambda: self.copy_page(True))
-        buttons = QHBoxLayout()
-        buttons.addWidget(self._translate)
-        buttons.addStretch()
         buttons.addWidget(self.markdown)
         buttons.addWidget(self._copy)
         self.word = word_button(buttons, self.markdown, "导出整份原文为 Word 文档（全部页）",
-                                self._translate, self._copy)
-        self.bottom.addLayout(buttons)
+                                self._copy)
+        layout.addLayout(buttons)
         QShortcut("Ctrl+Shift+C", self, self._copy.click)
-        QShortcut("Ctrl+Shift+T", self, self._translate.click)
         QShortcut("F8", self, self.next_pending)
         self.refresh(page)
         subscribe_theme(self._theme)
@@ -278,7 +266,7 @@ class DocumentPane(QWidget):
         if self.low or page.pending_sources:
             notes.append("有文字待核对 (F8)")
         self.status.setText(" · ".join(notes))
-        self.status.setVisible(bool(notes))
+        self.status.setMinimumWidth(2 * T.SPACE_3 if notes else 0)
 
     def next_pending(self):
         pending = self.low | {s.item_id for s in self.layout_page.pending_sources}
