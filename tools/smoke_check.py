@@ -413,9 +413,11 @@ def real_ocr():
 
 def all_tools():
     from annotate import TOOL_CLASSES
+    from tools.check_annotation_privacy import check
+    check(app)
     for name in TOOL_CLASSES:
-        if name == "text":
-            continue  # text_undo 通过实际键盘事件覆盖。
+        if name in ("text", "smart", "same"):
+            continue  # 文字和 OCR 打码由键盘、识别回调场景覆盖。
         c = AnnotationCanvas(sample(640, 300))
         c.set_tool_by_id(name)
         tool = c._tool
@@ -1063,19 +1065,19 @@ def toolbar_group_shortcuts():
     shot = DesktopCapture([ScreenFrame(app.primaryScreen(), QRect(0, 0, 640, 320), sample(640, 320), QPoint())])
     with TemporaryDirectory() as folder, patch("capture.flow.capture_virtual_desktop", return_value=shot):
         settings = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
-        settings.setValue("annotation/geo_tool", "ellipse")
+        settings.setValue("annotation/geo_tool", "magnifier")
         with patch("annotate.toolbar.get_settings", return_value=settings):
             try:
                 flow.start()
                 flow._win._sel = QRect(0, 0, 600, 300)
-                # 框选时还没有画布，首按必须记住用户上次选的椭圆。
+                # 框选时还没有画布，首按必须记住用户上次选的放大镜。
                 QTest.keyClick(flow._win._windows[0], Qt.Key_1, Qt.ShiftModifier)
                 window = flow._ann
                 canvas, panel = window._canvas, window._toolbar
-                assert canvas.tool_id == "ellipse"
-                groups = (("geo", ("rect", "ellipse")), ("pen", ("pencil", "highlight")),
-                          ("lines", ("arrow", "line", "polyline")), ("text", ("text",)),
-                          ("serial", ("serial",)), ("mosaic", ("mosaic",)), ("eraser", ("eraser",)))
+                assert canvas.tool_id == "magnifier"
+                groups = (("geo", ("rect", "ellipse", "spotlight", "magnifier")), ("pen", ("pencil", "highlight")),
+                          ("lines", ("arrow", "line", "polyline")), ("mosaic", ("mosaic", "smart", "same")),
+                          ("text", ("text",)), ("serial", ("serial",)), ("eraser", ("eraser",)))
                 for number, (group, members) in enumerate(groups, 1):
                     key = Qt.Key(Qt.Key_0 + number)
                     for tool in (*members, members[0]):
@@ -1099,7 +1101,7 @@ def toolbar_group_shortcuts():
                 event = QKeyEvent(QEvent.KeyPress, Qt.Key_Ampersand, Qt.ShiftModifier, 0, 0x32, 0, "&")
                 QApplication.sendEvent(canvas.viewport(), event)
                 assert canvas.tool_id == "pencil"
-                QTest.keyClick(canvas.viewport(), Qt.Key_4, Qt.ShiftModifier)
+                QTest.keyClick(canvas.viewport(), Qt.Key_5, Qt.ShiftModifier)
                 QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=canvas.mapFromScene(QPointF(40, 40)))
                 QTest.keyClick(canvas.viewport(), Qt.Key_Exclam, Qt.ShiftModifier)
                 assert canvas.tool_id == "text" and canvas.scene().focusItem().toPlainText() == "!"
