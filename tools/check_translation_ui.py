@@ -566,6 +566,7 @@ def interrupt_confirmation(settings, title, interrupt):
     # 若 click() 内就进入模态循环，超时会关闭弹窗并令本例失败。
     timeout.timeout.connect(lambda: app.activeModalWidget().reject())
     button.click()
+    assert settings._job is None
     assert app.activeModalWidget() is settings and timeout.isActive()
     button.click()
     QTimer.singleShot(0, interrupt_modal)
@@ -851,8 +852,10 @@ def check_package(base):
         assert not tr.is_installed() and fixture.source.read_bytes() == fixture.original
         close(app, settings)
         with patch("settings.dialog.QDesktopServices.openUrl") as open_url:
-            for title in ("卸载翻译包", "检查更新"):
-                check_settings_interrupts(fixture, title)
+            check_settings_interrupts(fixture, "卸载翻译包")
+            # 此处需触发缺少更新源的提示框。正常留空会直接检查 GitHub，另由设置页回归覆盖。
+            with patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=""):
+                check_settings_interrupts(fixture, "检查更新")
             open_url.assert_not_called()
         fixture.install()
         check_failed_reimport(base / "broken.zip")
