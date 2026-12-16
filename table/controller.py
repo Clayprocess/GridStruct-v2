@@ -13,7 +13,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from ui import show_message, show_toast
 from .analysis import analyze
 from .dialog import TableDialog
-from .pages import FILE_SUFFIXES, OPEN_FILTER, ImagePage, collect_pages
+from .pages import FILE_SUFFIXES, OPEN_FILTER, FilePage, ImagePage, collect_pages
+from .pdf_text import read_pdf_text
 
 
 @dataclass
@@ -25,6 +26,7 @@ class _Request:
     tokens: object = None   # 改框后重新分析：整页文字框已有，不再 OCR
     regions: object = None  # 用户框选的区域；None 时自动找表
     cancelled: bool = False
+    pdf_source: tuple | None = field(default=None, repr=False)
 
 
 class _Worker(QObject):
@@ -37,6 +39,8 @@ class _Worker(QObject):
         if request.cancelled:
             return
         try:
+            if request.pdf_source is not None:
+                request.results = read_pdf_text(*request.pdf_source, request.image)
             result = analyze(request.image, request.results, on_stage=lambda stage: self.stage.emit(request, stage),
                              tokens=request.tokens, regions=request.regions,
                              on_results=lambda results: self.recognized.emit(request, results))
@@ -117,6 +121,8 @@ def _submit_next(dialog):
     if page.results is not None or tokens is not None:
         dialog.set_stage("structure", index)
     request = _Request(image, page.results, dialog, index, tokens=tokens, regions=regions)
+    if isinstance(page, FilePage) and page.results is None and tokens is None:
+        request.pdf_source = page.pdf_source()
     _active[dialog] = request
     if _service is None:
         _service = _Service(QApplication.instance())

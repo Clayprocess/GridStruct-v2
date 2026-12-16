@@ -10,7 +10,8 @@ from PySide6.QtGui import QColor, QImage
 
 from ocr import OCRDocument, OCREngine, OCRResult
 from styles import tokens as T
-from table import analysis, controller
+from table import ColumnGroup, TableBlock, analysis, build_page_layout, controller
+from table.pages import ImagePage
 from table.dialog import TableDialog
 from table.model import CORRECTED, CellCorrection, GridSpec, Rect
 from table.review import TableReview, split_at_columns, unreplaced_tokens
@@ -73,7 +74,19 @@ def test_letterhead(width, scale):
     tokens, (table,) = analysis.analyze(paper(830 * scale, 245 * scale), raw)
     assert table.source == "fallback"
     assert_coverage(raw, tokens)
-    assert_coverage(raw, evidence(TableDialog._table_state(table, True).review.document))
+    review = TableDialog._table_state(table, True).review
+    assert_coverage(raw, evidence(review.document))
+    image = paper(830 * scale, 245 * scale)
+    layout = build_page_layout(ImagePage(image, raw), image.size().toTuple(), tokens, [review])
+    header = layout.blocks[0]
+    assert isinstance(header, ColumnGroup) and len(header.columns) == 3
+    name, address, note, *recipient = layout.reading_order()
+    assert [b.role for b in (name, address, note)] == ["heading", "address", "aside"]
+    assert name.text == "NAME\nBANK\nBRANCH"
+    assert address.text.splitlines() == ["ADDR1", "ADDR2", "ADDR3", "ADDR4", "ADDR5", "URL", "TEL"]
+    assert note.text == "NO"
+    assert [s.item_id for b in recipient for s in b.sources] == ["TO", "RECIPIENT", "OFFICE"]
+    assert Counter(s for b in layout.reading_order() for s in b.sources) == Counter(t.source for t in tokens)
 
 
 def test_mixed_page():
@@ -98,6 +111,14 @@ def test_mixed_page():
     assert not shared
     assert [t.text for t in outside] == [f"line{i}" for i in range(6)]
     assert_coverage(raw, [*outside, *cells])
+    reviews = [TableDialog._table_state(t, True).review for t in tables]
+    layout = build_page_layout(ImagePage(image, raw), (1654, 2339), tokens, reviews)
+    blocks = list(layout.reading_order())
+    assert [block.document for block in blocks if isinstance(block, TableBlock)] == [r.document for r in reviews]
+    assert [s.item_id for b in blocks for s in b.sources] == [
+        "line0", "line1", *(f"0-{i}" for i in range(9)), "line2", "line3",
+        *(f"1-{i}" for i in range(9)), "line4", "line5",
+    ]
 
 
 @pytest.mark.parametrize("empty", [False, True])
