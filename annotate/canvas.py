@@ -3,7 +3,7 @@
 # 工具状态机：当前工具为 None 时为选择模式（点选/Delete 删除）。
 
 from PySide6.QtWidgets import (
-    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QGraphicsItem, QGraphicsTextItem, QFrame, QMenu, QApplication,
+    QGraphicsView, QGraphicsPixmapItem, QGraphicsItem, QGraphicsTextItem, QFrame, QMenu, QApplication,
 )
 from PySide6.QtGui import (
     QPainter, QPixmap, QKeySequence, QUndoStack, QPen, QColor, QCursor, QTextCursor, QTransform, QUndoCommand,
@@ -13,8 +13,8 @@ from copy import copy
 
 from .items import (MarkStyle, arrow_heads, SerialMarkItem, TextMarkItem, ArrowMarkItem, LineMarkItem,
                     RectMarkItem, MosaicMarkItem)
-from .tools import create_tool
-from .tools import TOOL_CLASSES, TextTool
+from .effects import AnnotationScene
+from .tools import TOOL_CLASSES, PrivacyTool, TextTool, create_tool
 from .commands import (AddMarkCommand, RemoveMarkCommand, MoveMarksCommand, SerialIndexCommand,
                        ArrowCommentCommand, ArrowCurveCommand, StyleMarksCommand)
 from styles import tokens as T
@@ -111,6 +111,7 @@ class _DeleteMenu(QMenu):
 
 
 class AnnotationCanvas(QGraphicsView):
+    matchRequested = Signal(QRectF)
     toolChanged = Signal(str)
     optionsChanged = Signal(str)
 
@@ -145,7 +146,7 @@ class AnnotationCanvas(QGraphicsView):
         self._tool = None
         self._undo = QUndoStack(self)
 
-        self._scene = QGraphicsScene(self)
+        self._scene = AnnotationScene(self)
         self.setScene(self._scene)
         self._scene.selectionChanged.connect(self._selection_changed)
         self._undo.indexChanged.connect(self._undo_index_changed)
@@ -210,7 +211,7 @@ class AnnotationCanvas(QGraphicsView):
         self.setFocus()
 
     def _continuous_drawing(self):
-        return (self._tool_id in ("pencil", "highlight", "eraser")
+        return (self._tool_id in ("pencil", "highlight", "eraser", "same", "smart")
                 or self._tool_id == "mosaic" and self._style.mosaic_shape == "brush")
 
     @property
@@ -398,7 +399,11 @@ class AnnotationCanvas(QGraphicsView):
     def _finish_tool(self):
         held = self._drawing
         if held:
-            self._end_stroke()
+            if isinstance(self._tool, PrivacyTool):
+                # 打码只认真实松手，快捷键中断不能发起识别或误撤遮罩。
+                self._stroke_pos = None
+            else:
+                self._end_stroke()
         dragged = self._finish_drag()
         self._finish_comment()
         if self._tool is not None:
@@ -511,7 +516,7 @@ class AnnotationCanvas(QGraphicsView):
         hit = self._selection_hit(e.pos())
         continuous = self._continuous_drawing()
         ctrl = bool(e.modifiers() & Qt.ControlModifier)
-        select_existing = not continuous or ctrl
+        select_existing = not continuous or ctrl and not isinstance(self._tool, PrivacyTool)
         selectable = hit is not None and bool(hit.flags() & QGraphicsItem.ItemIsSelectable)
         if self._comment_edit is not None and hit is not self._comment_edit[0].comment_item:
             self._finish_comment()
@@ -716,7 +721,7 @@ class AnnotationCanvas(QGraphicsView):
         if event.modifiers() & Qt.ControlModifier:
             self._wheel_color_alpha(event)
             return
-        if not self.options_tool_id or not self.style.wheel_enabled:
+        if self.options_tool_id in ("", "smart", "same", "spotlight") or not self.style.wheel_enabled:
             if self.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded:
                 super().wheelEvent(event)
             else:
@@ -736,7 +741,7 @@ class AnnotationCanvas(QGraphicsView):
 
     def _wheel_color_alpha(self, event):
         # 同 PixPin：Ctrl+滚轮调当前颜色透明度，每格 10%；下限 10%，免得标注画出来却看不见。
-        if (self.options_tool_id in ("", "mosaic", "eraser")
+        if (self.options_tool_id in ("", "mosaic", "eraser", "smart", "same", "spotlight")
                 or not self.style_key_enabled("color")):
             event.ignore()
             return

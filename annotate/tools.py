@@ -1,4 +1,4 @@
-# 标注工具：11 个工具全部在此注册。
+# 标注工具统一在此注册。
 #
 # 实现新工具的模式：
 #   1. 子类化 MarkTool，实现 on_press / on_move / on_release；
@@ -8,8 +8,11 @@
 
 from PySide6.QtCore import QRectF, QPointF, Qt
 from PySide6.QtWidgets import QGraphicsScene, QApplication
-from PySide6.QtGui import QGuiApplication, QPainterPath, QPainterPathStroker, QUndoStack
+from PySide6.QtGui import QColor, QPen, QGuiApplication, QPainterPath, QPainterPathStroker, QUndoStack
 
+from styles import tokens as T
+from .effects import MagnifierMarkItem, SpotlightMarkItem
+from .privacy import RedactionItem
 from .items import (
     ArrowMarkItem, EllipseMarkItem, HighlightMarkItem, LineMarkItem,
     MarkStyle, MosaicMarkItem, PencilMarkItem,
@@ -49,10 +52,12 @@ class MarkTool:
 
 
 class RectTool(MarkTool):
+    item_class = RectMarkItem
+
     def on_press(self, scene, pos, undo):
         self._scene = scene
         self._start = QPointF(pos)
-        self._item = RectMarkItem(self._style)
+        self._item = self.item_class(self._style)
         self._item.set_rect(QRectF(pos, pos))
         scene.addItem(self._item)
 
@@ -147,12 +152,58 @@ class TextTool(MarkTool):
 
 
 class EllipseTool(RectTool):
+    item_class = EllipseMarkItem
+
+
+class SpotlightTool(RectTool):
+    item_class = SpotlightMarkItem
+
+    def on_move(self, pos):
+        super().on_move(pos)
+        self._scene.update()
+
+    def on_release(self, pos, undo):
+        super().on_release(pos, undo)
+        self._scene.update()
+
+
+class MagnifierTool(RectTool):
     def on_press(self, scene, pos, undo):
         self._scene = scene
         self._start = QPointF(pos)
-        self._item = EllipseMarkItem(self._style)
+        self._item = MagnifierMarkItem(self._style, scene.parent().scene_background())
         self._item.set_rect(QRectF(pos, pos))
         scene.addItem(self._item)
+
+
+class PrivacyTool(MarkTool):
+    def on_press(self, scene, pos, undo):
+        self._scene = scene
+        self._start = pos
+        if scene.parent().tool_id == "same":
+            pen = QPen(QColor(T.LIGHT["foreground"]), 1, Qt.DashLine)
+            self._item = scene.addRect(QRectF(pos, pos), pen, QColor(*T.CAPTURE_MASK))
+            self._item.setZValue(2)
+
+    def on_move(self, pos):
+        if self._item is not None:
+            self._item.setRect(QRectF(self._start, pos).normalized())
+
+    def finish(self, undo):
+        if self._item is not None:
+            self._scene.removeItem(self._item)
+            self._item = None
+
+    def on_release(self, pos, undo):
+        self.finish(undo)
+        area = QRectF(self._start, pos).normalized()
+        if max(area.width(), area.height()) < 4:
+            for item in self._scene.items(pos):
+                if isinstance(item, RedactionItem):
+                    undo.push(RemoveMarkCommand(self._scene, [item]))
+                    return
+        elif self._scene.parent().tool_id == "same" and not area.isEmpty():
+            self._scene.parent().matchRequested.emit(area)
 
 
 class LineTool(ArrowTool):
@@ -359,6 +410,10 @@ def _next_serial_index(scene, style) -> int:
 TOOL_CLASSES: dict[str, type[MarkTool]] = {
     "rect": RectTool,
     "ellipse": EllipseTool,
+    "spotlight": SpotlightTool,
+    "magnifier": MagnifierTool,
+    "smart": PrivacyTool,
+    "same": PrivacyTool,
     "arrow": ArrowTool,
     "pencil": PencilTool,
     "line": LineTool,

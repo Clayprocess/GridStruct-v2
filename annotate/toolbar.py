@@ -1,8 +1,8 @@
 # annotate/toolbar.py
 # FloatPanel 浮动工具条：截图窗口的标注工具切换 + 操作按钮。
 #
-# 布局（同 PixPin 3.5.5.1 默认工具条，从左到右）：
-#   [几何▾ 画笔▾ 线条▾ 文字 序号 马赛克 橡皮擦] | [撤销] | [长截图 文字识别 表格识别 贴图 保存 关闭 复制]
+# 布局（从左到右）：
+#   [几何▾ 画笔▾ 线条▾ 马赛克▾] | [文字 序号 橡皮擦] | [撤销] | [长截图 文字识别 表格识别 贴图 保存 关闭 复制]
 #
 # 约束（AGENTS.md）：
 # - 样式全部走 styles/theme.py，本文件不写任何 setStyleSheet；
@@ -21,7 +21,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QRegion
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QStyle, QStyleOptionToolButton,
+    QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from styles import tokens as T
@@ -32,15 +33,17 @@ from ui import (
 )
 from ui.motion import SelectionPill, fade_in, tween
 
-# 主区按 PixPin 3.5.5.1 默认工具条排列：同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
+# 同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
 # 马赛克的像素化/模糊是样式不是工具，留在二级面板里切换。
 TOOL_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
-    ("geo", [("rect", "矩形", "square"), ("ellipse", "椭圆", "circle")]),
+    ("geo", [("rect", "矩形", "square"), ("ellipse", "椭圆", "circle"),
+             ("spotlight", "聚光灯", "scan"), ("magnifier", "局部放大镜", "search")]),
     ("pen", [("pencil", "画笔", "pencil"), ("highlight", "荧光笔", "highlighter")]),
     ("lines", [("arrow", "箭头", "arrow-up-right"), ("line", "直线", "slash"), ("polyline", "折线", "polyline")]),
+    ("mosaic", [("mosaic", "手动马赛克", "checkerboard"), ("smart", "智能脱敏", "eye-off"),
+                ("same", "同类打码", "select-all")]),
     ("text", [("text", "文字", "type")]),
     ("serial", [("serial", "序号", "circle-number")]),
-    ("mosaic", [("mosaic", "马赛克", "checkerboard")]),
     ("eraser", [("eraser", "擦除标注", "eraser")]),
 ]
 _GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools}
@@ -117,6 +120,21 @@ _CARET_SIZE = T.CARET_SIZE
 _GAP = T.SPACE_2  # 工具条与选区之间的间距
 # 主工具条与二级面板是两张独立卡片，中间留缝（同 PixPin：二级面板在主条下方、左缘对齐、宽度随工具变化）。
 _CARD_GAP = T.OVERLAY_GAP
+
+
+class _ToolCaret(QToolButton):
+    def paintEvent(self, event):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        option.icon = QIcon()
+        with QStylePainter(self) as painter:
+            painter.drawComplexControl(QStyle.CC_ToolButton, option)
+            # 原始字形左右各有约四分之一留白，裁掉外沿，12px 图标格内保留清晰的折角。
+            box = QRect(QPoint(), self.iconSize())
+            box.moveCenter(self.rect().center())
+            painter.setClipRect(box)
+            inset = T.SPACE_1
+            self.icon().paint(painter, box.adjusted(-inset, -inset, inset, inset))
 
 
 class _DragHandle(QWidget):
@@ -329,6 +347,8 @@ class FloatPanel(QWidget):
         # 拖动过的主条留在原处（_manual 是主条左上角的屏幕坐标），选区再变也不跟着跳；双击拖柄复位。
         self._manual: QPoint | None = None
         self._near: QRect | None = None
+        # 四组共用紧凑间距，保留主按钮的完整点击范围。
+        layout.setSpacing(0)
         layout.addWidget(_DragHandle(self))
 
         # 标注工具：单选互斥。每组一个按钮，记住组内上次用的工具。选中底块在按钮间滑动。
@@ -338,6 +358,8 @@ class FloatPanel(QWidget):
         settings = get_settings()
         self._variant: dict[str, str] = {}
         for group, tools in TOOL_GROUPS:
+            if group == "text":
+                layout.addWidget(self._make_separator())
             saved = settings.value(f"annotation/{group}_tool", tools[0][0])
             self._variant[group] = saved if _GROUP_OF.get(saved) == group else tools[0][0]
             btn = self._make_button(group, "", "", checkable=True)
@@ -347,6 +369,9 @@ class FloatPanel(QWidget):
             btn.clicked.connect(lambda _checked=False, g=group: self._pick(self._variant[g]))
             if len(tools) > 1:
                 layout.addWidget(self._make_caret(tools))
+                # 保留原主条宽度，低于 OCR_CARD_WIDTH 会让识别卡片提前折行。
+                if group != "mosaic":
+                    layout.addSpacing(T.HAIRLINE)
             self._show_variant(group)
 
         layout = QHBoxLayout()
@@ -505,7 +530,7 @@ class FloatPanel(QWidget):
         return super().eventFilter(watched, event)
 
     def _pick(self, tool_id):
-        self.toolSelected.emit(self._variant[tool_id] if tool_id in self._variant else tool_id)
+        self.toolSelected.emit(tool_id if tool_id in _TOOL_INFO else self._variant.get(tool_id, tool_id))
 
     def _show_variant(self, group):
         tool_id = self._variant[group]
@@ -630,7 +655,7 @@ class FloatPanel(QWidget):
 
     def _make_caret(self, tools) -> QToolButton:
         """组按钮右侧的小箭头，点开切换组内工具（同 PixPin）。"""
-        caret = QToolButton(self)
+        caret = _ToolCaret(self)
         caret.setObjectName("ToolCaret")
         caret.setToolTip(_tip(tools[0][0], "切换" + "、".join(tool[1] for tool in tools)))
         caret.setAccessibleName(caret.toolTip())
@@ -856,7 +881,7 @@ class FloatPanel(QWidget):
             icon = tinted_icon(name, g["text"], _ICON_SIZE, QIcon())
             btn.setIcon(tinted_icon(name, disabled, _ICON_SIZE, icon, QIcon.Disabled))
         for caret in self._carets:
-            caret.setIcon(tinted_icon("chevron-down", t["muted_foreground"], _CARET_SIZE))
+            caret.setIcon(tinted_icon("chevron-down", g["text"], _CARET_SIZE))
         for action, icon_name in self._menu_icons:
             action.setIcon(menu_icon(icon_name))
         self.update()  # 卡片背景色也在 paintEvent 里取自主题，需重绘
@@ -891,7 +916,9 @@ class FloatPanel(QWidget):
             return
         if tool_id != self._variant[group]:
             self._variant[group] = tool_id
-            get_settings().setValue(f"annotation/{group}_tool", tool_id)
+            # 每张新截图从手动马赛克开始，避免点击主按钮意外发起批量操作。
+            if group != "mosaic":
+                get_settings().setValue(f"annotation/{group}_tool", tool_id)
             self._show_variant(group)
             self.refresh_icons(self._mode)
         self._buttons[group].setChecked(True)
