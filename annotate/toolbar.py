@@ -447,13 +447,7 @@ class FloatPanel(QWidget):
         self._ocr_buttons["ocr_next"].clicked.connect(lambda: self.ocr_editor.next_pending())
         for action_id in ("ocr_cancel", "ocr"):
             self._ocr_buttons[action_id].clicked.connect(lambda _=False, aid=action_id: self.actionTriggered.emit(aid))
-        self._ocr_hint = QLabel()
-        self._ocr_edit_hint = QLabel()
-        for hint in (self._ocr_hint, self._ocr_edit_hint):
-            hint.setObjectName("OCRStatus")
-            hint.setWordWrap(True)
-            hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            tools.addWidget(hint, 1)
+        tools.addStretch()
 
         self._ocr_layout = AppDropdown()
         self._ocr_layout.setAccessibleName("排版")
@@ -470,6 +464,7 @@ class FloatPanel(QWidget):
         self._swap_text.hide()
         self._swap_text.clicked.connect(self._fit_translation)
         header.addWidget(self._swap_text)
+        header.addStretch()
         layout.addWidget(self._ocr_notes)
 
         self.ocr_editor = OCRTextEdit(self._mode, card)
@@ -558,6 +553,16 @@ class FloatPanel(QWidget):
             painter.setBrush(QColor(g["sheet"]))
             painter.drawRoundedRect(inner, radius - line, radius - line)
             if row is self._ocr_feedback:
+                if self.ocr_editor.isVisible():
+                    # 底栏沿用卡片外缘的圆角，编辑区和状态区之间只画一条线。
+                    top = self._row_rect(self.ocr_editor.status).top() - T.SPACE_2 - line
+                    painter.save()
+                    painter.setClipRect(inner.adjusted(0, top - inner.top(), 0, 0))
+                    painter.setOpacity(.55)
+                    painter.setBrush(QColor(g["canvas"]))
+                    painter.drawRoundedRect(inner, radius - line, radius - line)
+                    painter.fillRect(QRectF(inner.left(), top, inner.width(), line), QColor(g["line"]))
+                    painter.restore()
                 self._paint_translation(painter, inner, g)
 
     def _paint_translation(self, painter, inner, g):
@@ -660,8 +665,12 @@ class FloatPanel(QWidget):
 
     def set_ocr_status(self, message: str, has_results: bool, state):
         """识别文字层本身透明，持续反馈让用户知道结果已可操作。state 为 ocr.OCRState。"""
-        self._ocr_status.setText(message)
-        self._ocr_status.setVisible(not state.waiting)
+        result = has_results and self._ocr_linked
+        if result:
+            self.ocr_editor.set_result_status(message)
+        else:
+            self._ocr_status.setText(message)
+        self._ocr_status.setVisible(not state.waiting and not result)
         self._ocr_progress.setAccessibleName(message)
         self._ocr_progress.setToolTip(message)
         self._ocr_progress.setVisible(state.waiting)
@@ -792,9 +801,6 @@ class FloatPanel(QWidget):
     def _ocr_text_changed(self):
         """编辑框按内容定高：少则不留大片空白，多于 8 行就在框内滚动。
         只在换结果、换排版时定一次，打字时不跟着变，免得工具条上下跳。"""
-        # 改字、换排版后，原先直接复制的全文不再代表当前内容。
-        if self._ocr_linked:
-            self._ocr_status.setText(f"已识别 {len(self.ocr_document)} 处文字")
         fitted = (self.ocr_document, self.ocr_document.layout)
         if fitted == self._ocr_fitted:
             return
@@ -831,11 +837,7 @@ class FloatPanel(QWidget):
         # 取消重排或别处修改排版时只同步显示，不能再触发一次确认。
         with QSignalBlocker(self._ocr_layout):
             self._ocr_layout.set_current_value(document.layout)
-        self._ocr_hint.setText("点原图定位，Ctrl+C 仅复制选区" if self._ocr_linked else "")
-        edited = document.draft is not None
-        self._ocr_hint.setVisible(self._ocr_linked and not edited)
-        self._ocr_edit_hint.setText("已修改 · 复制时将以此内容为准" if edited else "全文仍可修改、复制")
-        self._ocr_edit_hint.setVisible(edited or not self._ocr_linked)
+        self._ocr_notes.setVisible(count > 0)
 
     @Slot(str)
     def refresh_icons(self, mode: str) -> None:
@@ -1027,7 +1029,7 @@ class FloatPanel(QWidget):
             card.layout().setSpacing(gap)
             narrow = card.width() < T.OCR_CARD_WIDTH
             self._ocr_header.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
-            self._ocr_notes.show()
+            self._ocr_notes.setVisible(not self._ocr_pending.isHidden())
             if panel:
                 panel.layout().setContentsMargins(0, gap, 0, 0)
                 panel.layout().setSpacing(gap)

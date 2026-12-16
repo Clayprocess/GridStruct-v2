@@ -233,10 +233,10 @@ def check_direct_copy(app):
             controller._finished(controller._request, records(), "")
             flush(app)
             assert app.clipboard().text() == ("保留" if automatic else controller.document.text())
-            assert ("已复制全文" in window._toolbar._ocr_status.text()) == (not automatic)
+            assert ("已复制全文" in window._toolbar.ocr_editor.status.text()) == (not automatic)
     copied = app.clipboard().text()
     controller.document.set_layout("lines")
-    assert "已复制全文" not in window._toolbar._ocr_status.text()
+    assert "已复制全文" not in window._toolbar.ocr_editor.status.text()
     assert app.clipboard().text() == copied
     settings.remove("ocr/direct_copy")
     window._toolbar._open_workbench.click()
@@ -255,10 +255,10 @@ def check_card(app):
     # 识别出文字：卡片展开成全文，排版默认“段落”，待核对 1 处，可点截图定位。
     assert panel.ocr_document is document and editor.isVisible()
     assert editor.toPlainText() == document.text() and panel._ocr_layout.current_value == "paragraph"
-    assert panel._ocr_status.text() == "已识别 3 处文字", panel._ocr_status.text()
+    assert not panel._ocr_status.isVisible()
+    assert editor.status.text() == "已识别 3 处文字" and editor.status.isVisible()
+    assert editor.status.x() == 0 and editor.status.y() > editor.viewport().geometry().bottom()
     assert panel._ocr_pending.text() == "待核对 1 处" and panel._ocr_pending.isVisible()
-    assert "定位" in panel._ocr_hint.text()
-    assert panel._ocr_hint.text() == "点原图定位，Ctrl+C 仅复制选区"
     assert isinstance(panel._ocr_layout, AppDropdown)
     total = editor._footer.total
     assert isinstance(total, AppButton) and total.isVisible() and total.text() == "求和 2,032.00"
@@ -301,7 +301,7 @@ def check_card(app):
     QTest.keyClick(editor, Qt.Key_Return)
     QTest.keyClicks(editor, "ok")
     assert window.isVisible() and document.draft is not None and document.draft.endswith("\nok"), document.draft
-    assert "已修改" in panel._ocr_edit_hint.text()
+    assert "已修改" in editor.status.text()
     QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
     assert not editor.toPlainText().endswith("ok")
     QTest.keyClicks(editor, "ok")
@@ -342,7 +342,7 @@ def check_card(app):
     window.select_tool("rect")
     flush(app)
     assert window._text_layer is None and panel.ocr_document is document and editor.isVisible()
-    assert "定位" not in panel._ocr_hint.text() and panel._ocr_status.text().startswith("已切换到标注")
+    assert panel._ocr_status.isVisible() and panel._ocr_status.text().startswith("已切换到标注")
     window._image_changed()
     assert window._ocr.document is document and panel.ocr_document is document
     assert "文字与原图不再联动" in panel._ocr_status.text()
@@ -588,16 +588,16 @@ def screenshots(app):
                 panel.set_position_near(window.geometry())
                 flush(app)
                 assert panel._ocr_feedback.width() == panel._button_row.width()
-                hint = panel._ocr_hint
-                for widget in (panel._ocr_pending, panel._ocr_buttons["ocr_next"], hint):
+                status = panel.ocr_editor.status
+                for widget in (panel._ocr_pending, panel._ocr_buttons["ocr_next"], status):
                     assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
                     assert area.contains(QRect(widget.mapToGlobal(QPoint()), widget.size()))
-                assert hint.fontMetrics().horizontalAdvance(hint.text()) <= hint.contentsRect().width()
+                assert status.fontMetrics().horizontalAdvance(status.text()) <= status.contentsRect().width()
             area = QRect(0, 0, 360, 800)
             screen_at.return_value.availableGeometry.return_value = area
             panel.set_position_near(window.geometry())
             flush(app)
-            assert hint.wordWrap() and hint.heightForWidth(hint.width()) <= hint.height()
+            assert status.geometry().right() < panel.ocr_editor._footer.x()
             for button in (panel._copy_full, panel._open_workbench, panel._collapse, panel._translate):
                 assert area.contains(QRect(button.mapToGlobal(QPoint()), button.size()))
                 assert panel.childAt(button.mapTo(panel, button.rect().center())) is button

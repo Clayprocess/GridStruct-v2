@@ -64,7 +64,7 @@ def test_column_and_selection(qapp, panel):
     cursor = editor.textCursor()
     cursor.setPosition(8, QTextCursor.KeepAnchor)
     editor.setTextCursor(cursor)
-    assert not button.isVisible() and editor.viewportMargins().bottom() == 0
+    assert not button.isVisible() and editor.status.isVisible()
     cursor.setPosition(13, QTextCursor.KeepAnchor)
     editor.setTextCursor(cursor)
     assert displayed(editor) == "计数 2 · 求和 1,234.50 · 均值 617.25"
@@ -83,13 +83,26 @@ def test_edits_and_reset(panel):
     button = editor._footer.total
     for text in ("金额 99", "普通文字", ""):
         editor.setPlainText(text)
-        assert editor._footer.isHidden() and editor.viewportMargins().bottom() == 0
+        assert editor._footer.isHidden() and editor.status.isVisible()
     editor.insertPlainText("10\n-10")
     assert button.isVisible() and displayed(editor) == "计数 2 · 求和 0 · 均值 0"
     editor.setPlainText("10% 20")
     assert displayed(editor) == "计数 2"
     panel.set_ocr_document(None, False)
     assert not button.isVisible() and editor.viewportMargins().bottom() == 0
+
+
+def test_plain_card_status(qapp, panel):
+    panel.set_ocr_document(column("请核对金额", "附件已收齐"), True)
+    panel.set_ocr_status("已识别 2 处文字", True, OCRState.COMPLETED)
+    panel.set_position_near(panel._near)
+    flush(qapp)
+    editor = panel.ocr_editor
+    assert not panel._ocr_notes.isVisible() and not panel._ocr_status.isVisible()
+    assert editor.status.text() == "已识别 2 处文字" and editor.status.isVisible()
+    assert editor.status.x() == 0 and editor.status.geometry().bottom() == editor.rect().bottom()
+    assert editor.status.y() > editor.viewport().geometry().bottom()
+    assert editor._footer.isHidden()
 
 
 @pytest.mark.parametrize("layout", ["paragraph", "single"])
@@ -136,7 +149,7 @@ def test_card_width(qapp, panel):
     editor.setPlainText("123,456,789,012,345.01\n123,456,789,012,345.01")
     footer = editor._footer
     button = footer.total
-    for widget in (panel._ocr_status, panel._ocr_edit_hint, footer.count, button, footer.average):
+    for widget in (editor.status, footer.count, button, footer.average):
         assert widget.font().pixelSize() == T.OCR_NOTE_SIZE < editor.font().pixelSize()
     # 宽屏默认跟随工具条宽度，只有实际拉宽卡片才保证长金额能排成一行。
     panel.set_manual_position(QPoint(10, 20))
@@ -148,11 +161,15 @@ def test_card_width(qapp, panel):
             flush(qapp)
             assert button.isVisible() and editor.rect().contains(editor._footer.geometry())
             assert not editor.viewport().geometry().intersects(editor._footer.geometry())
-            assert displayed(editor) == "计数 2 · 求和 246,913,578,024,690.02 · 均值 123,456,789,012,345.01"
+            assert editor.status.geometry().right() < footer.x()
+            assert button.text() == "求和 246,913,578,024,690.02"
+            assert footer.average.text().endswith("均值 123,456,789,012,345.01")
             assert (footer.average.y() >= button.height()) == (width == 360)
             assert footer.horizontalScrollBar().isVisible() == (footer.widget().width() > footer.viewport().width())
             for widget in (button, panel._copy_full, panel._translate, panel._collapse, panel._open_workbench):
-                assert panel.childAt(widget.mapTo(panel, widget.rect().center())) is widget
+                visible = widget.visibleRegion().boundingRect()
+                assert not visible.isEmpty()
+                assert panel.childAt(widget.mapTo(panel, visible.center())) is widget
 
 
 def test_scroll_long_total(qapp, panel):

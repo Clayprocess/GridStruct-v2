@@ -511,12 +511,8 @@ QFrame#OCRDefinition QLabel#OCRMeaning {{ color: {g['text']}; font-size: {m['bod
 QWidget#FloatPanelCard QLabel#OCRStatus, QWidget#FloatPanelCard QLabel#OCRPending {{
     background: transparent; color: {g['note']}; padding: 0; font-size: {T.OCR_NOTE_SIZE}px;
 }}
-QWidget#OCRNotes QLabel#OCRStatus {{ padding-bottom: {T.SPACE_1}px; }}
-QWidget#FloatPanelCard QWidget#OCRNotes {{
-    border-bottom: {T.HAIRLINE}px solid {g['edge']};
-}}
 QScrollArea#OCRSummary {{
-    background: {g['canvas']}; border: none; border-top: {T.HAIRLINE}px solid {g['edge']};
+    background: transparent; border: none;
 }}
 QScrollArea#OCRSummary > QWidget, QWidget#OCRSummaryRow {{
     background: transparent;
