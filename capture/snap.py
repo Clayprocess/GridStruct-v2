@@ -225,8 +225,10 @@ class RegionDetector(QObject):
         key = (hwnd, window_rect.getRect())
         x, y = self._point
         if not self._only_window:
-            self._cell = next((c for c in self._cells.get(key, ()) if c.contains(point)), None)
-            if self._cell is None and screen in self._frames:
+            native = self._cells.get(key)
+            if native:
+                self._cell = next((c for c in native if c.contains(point)), None)
+            elif screen in self._frames:
                 # 桌面已冻结，每个窗口在每块屏幕上只解析一次，包括没有表格的结果。
                 if (key, screen) not in self._grids:
                     self._grids[key, screen] = visual_grids(self._frames[screen], window_rect)
@@ -347,10 +349,8 @@ class RegionDetector(QObject):
 
     def cells_at(self, point: QPoint):
         """按下时优先沿用 UIA 原始物理边界。"""
-        for cells in (self._cells.get(self._shown_key, ()), self._visual_cells):
-            if any(cell.contains(point) for cell in cells):
-                return cells
-        return ()
+        cells = self._cells.get(self._shown_key) or self._visual_cells
+        return cells if any(cell.contains(point) for cell in cells) else ()
 
     def step_level(self, delta):
         """delta>0 选更外层的父元素，<0 回到更内层的子元素。"""

@@ -31,6 +31,11 @@ def _lines(pixels, step):
     # 允许两段同色线中间正好采到交点，否则行高为步长倍数时会整列漏掉。
     pair = stripe[1:] & stripe[:-1] & (sample[1:] == sample[:-1])
     hits = (pair[2:] & pair[:-2]).any(axis=0) | (pair[3:] & pair[:-3]).any(axis=0)
+    # 横竖笔画都按同一间距重复时，必须先剔除采样点之间断开的假线，再计算交点。
+    candidates = np.flatnonzero(hits)
+    peaks = np.maximum.reduceat(pixels[:, candidates], np.arange(0, len(pixels), step), axis=0)
+    span = np.maximum(np.maximum(peaks[:-3], peaks[1:-2]), peaks[2:-1])
+    hits[candidates] = (stripe[:-3, candidates] & (span <= lighter[:-3, candidates])).any(axis=0)
     return np.flatnonzero(hits & ~np.r_[False, hits[:-1]])
 
 
@@ -41,8 +46,11 @@ def _edges(pixels, lines, cross):
     center = pixels[samples, x].astype(np.int16)
     before = pixels[samples, np.maximum(x - 3, 0)]
     after = pixels[samples, np.minimum(x + 3, pixels.shape[1] - 1)]
-    # 紧贴边线的文字可能挡住一侧的底色，线本身仍须连续同色。
-    ink = center + 6 <= np.maximum(before, after)
+    # 交点本身可能只有横线。检查两交点之间整条边最浅的像素，不能跨过字形两端的白缝。
+    strips = pixels[cross[0] : cross[-1], lines].T
+    lightest = np.maximum.reduceat(strips, cross[:-1] - cross[0], axis=1)
+    # 紧贴边线的文字可能挡住一侧的底色。
+    ink = lightest[:, :, None].astype(np.int16) + 6 <= np.maximum(before, after)
     solid = (np.abs(np.diff(center, axis=2)) <= 2).sum(axis=2) >= 10
     return solid & (ink.sum(axis=2) >= 9)
 
@@ -141,13 +149,16 @@ def _outer_edge(pixels, edge, direction):
     if not 0 <= outside <= limit:
         # 紧贴屏幕末端时没有外侧底色，用格内底色比对，末像素也可作为框线。
         outside = min(max(edge - direction * 3, 0), limit)
-    for distance in (2, 1):
+    result = max(0, edge - 1) if direction < 0 else edge
+    for distance in (1, 2):
         x = edge + direction * distance
-        if 0 <= x <= limit and np.count_nonzero(
-            pixels[:, x].astype(np.int16) + 6 <= pixels[:, outside]
-        ) * 2 > len(pixels):
-            return x
-    return max(0, edge - 1) if direction < 0 else edge
+        if not 0 <= x <= limit:
+            break
+        ink = pixels[:, x].astype(np.int16) + 6 <= pixels[:, outside]
+        if np.count_nonzero(ink) * 2 <= len(pixels):
+            break
+        result = x
+    return result
 
 
 def cell_pixels(frame, rect):

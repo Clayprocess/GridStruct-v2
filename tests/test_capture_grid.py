@@ -1,10 +1,13 @@
 """冻结桌面的物理像素、按格拖选和实际裁剪。"""
 
+import os
+from pathlib import Path
+import sys
 from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPixmap
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, snap
 from capture.visual_grid import visual_grids
@@ -15,6 +18,19 @@ from tools.check_capture_overlay import event
 WHITE = QColor(T.LIGHT["card"])
 LIGHT = QColor(T.LIGHT["secondary"])
 DARK = QColor(T.LIGHT["foreground"])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def grid_font(qapp):
+    # Windows 离屏插件不枚举系统字体，需加载真实字形才能复现文字误检。
+    if sys.platform == "win32":
+        font_id = QFontDatabase.addApplicationFont(
+            str(Path(os.environ["WINDIR"]) / "Fonts/arial.ttf")
+        )
+        yield
+        QFontDatabase.removeApplicationFont(font_id)
+    else:
+        yield
 
 
 def sheet(dpr, ink, thickness):
@@ -232,3 +248,96 @@ def test_grid_sampling_aligned_with_crossings(qapp):
     frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
     (grid,) = visual_grids(frame, image.rect())
     assert len(grid) == 8 * 19
+
+
+def dense_rows(text, size, verticals=True):
+    image = QImage(1000, 620, QImage.Format_RGB32)
+    image.fill(WHITE)
+    xs, ys = range(32, 513, 80), range(120, 321, 20)
+    with QPainter(image) as p:
+        p.setPen(LIGHT)
+        for y in ys:
+            p.drawLine(xs[0], y, xs[-1], y)
+        if verticals:
+            for x in xs:
+                p.drawLine(x, ys[0], x, ys[-1])
+        font = QFont("Arial")
+        font.setPixelSize(size)
+        p.setFont(font)
+        p.setPen(DARK)
+        for y in ys[:-1]:
+            for x in xs[:-1]:
+                p.drawText(x + 2, y + 15, text)
+    return image
+
+
+def test_repeated_notes_do_not_close_horizontal_rules(overlay):
+    image = dense_rows("Notes", 16, verticals=False)
+    c = overlay(image, 1)
+    point = QPoint(80, 130)
+    c._snap.detect(point)
+    assert not c._snap.cells_at(point)
+    assert c._snap_rect == image.rect()
+    assert not visual_grids(c.capture.frames[0], image.rect())
+
+
+def test_repeated_digits_do_not_split_cells(overlay):
+    image = dense_rows("123.45", 17)
+    c = overlay(image, 1)
+    point = QPoint(55, 130)
+    c._snap.detect(point)
+    assert sorted(cell.getRect() for cell in c._snap.cells_at(point)) == [
+        (33 + col * 80, 121 + row * 20, 80, 20) for col in range(6) for row in range(10)
+    ]
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c.selection_pixels == QRect(32, 120, 81, 21)
+
+
+def test_line_elsewhere_does_not_bridge_one_pixel_gaps(overlay):
+    image = dense_rows("", 16)
+    with QPainter(image) as p:
+        # 表格上方的真线能通过候选筛选，表内同一列的笔画却都与横线差一像素。
+        p.fillRect(74, 20, 1, 70, DARK)
+        for y in range(120, 320, 20):
+            p.fillRect(74, y + 2, 1, 17, DARK)
+    c = overlay(image, 1)
+    c._snap.detect(QPoint(55, 130))
+    assert c._snap_rect == QRect(33, 121, 80, 20)
+
+
+def test_border_stops_at_gap_before_neighbor_text(overlay):
+    image = dense_rows("", 16)
+    with QPainter(image) as p:
+        font = QFont("Arial")
+        font.setPixelSize(16)
+        p.setFont(font)
+        p.setPen(DARK)
+        p.drawText(113, 135, "London")
+        # 固定 L 左侧留白和竖笔的位置，避免平台字体渲染差异。
+        p.fillRect(113, 121, 1, 19, WHITE)
+        p.fillRect(114, 123, 1, 12, DARK)
+    c = overlay(image, 1)
+    c._snap._cells[1, image.rect().getRect()] = (QRect(33, 121, 80, 20),)
+    point = QPoint(55, 130)
+    c._snap.detect(point)
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c.selection_pixels == QRect(32, 120, 81, 21)
+    assert c.capture.crop(c._sel, c.selection_pixels).toImage() == image.copy(32, 120, 81, 21)
+
+
+def test_native_window_skips_visual_grid_outside_native_cells(overlay, monkeypatch):
+    image, cells = sheet(1, LIGHT, 1)
+    c = overlay(image, 1)
+    sd = c._snap
+    point = cells[0].center()
+    native = tuple(cells[1:])
+    sd._cells[1, image.rect().getRect()] = native
+    scan = Mock(wraps=visual_grids)
+    monkeypatch.setattr(snap, "visual_grids", scan)
+    sd.detect(point)
+    scan.assert_not_called()
+    assert c._snap_rect == image.rect()
+    assert not sd.cells_at(point)
+    assert sd.cells_at(cells[1].center()) == native
