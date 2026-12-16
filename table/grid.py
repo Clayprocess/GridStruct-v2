@@ -5,7 +5,7 @@
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from statistics import median
 
@@ -418,7 +418,7 @@ def _repeated_alignment(grid, tokens):
 
 # ---- 汇总 ----
 
-def suggest(image, tokens, structure=None, *, masks=None):
+def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"):
     """structure 为 SLANet 网格（失败时 None）；返回按分数排好的候选。"""
     height, width = image.shape[:2]
     rules = detect_rules(image, masks)
@@ -437,9 +437,9 @@ def suggest(image, tokens, structure=None, *, masks=None):
                             reverse=True):
         if candidate.grid not in seen:
             seen.add(candidate.grid)
-            ranked.append(candidate)
+            ranked.append(replace(candidate, grid=replace(candidate.grid, region_source=region_source)))
     if not ranked or ranked[0].score < MIN_AUTOMATIC_SCORE:
-        manual = Candidate(GridSpec((0, height), (0, width)), MANUAL, 0.0)
+        manual = Candidate(GridSpec((0, height), (0, width), region_source=region_source), MANUAL, 0.0)
         return Suggestion(manual, tuple(item for item in ranked if item.grid != manual.grid),
                           MESSAGES[MANUAL])
     selected, alternatives = ranked[0], tuple(ranked[1:])

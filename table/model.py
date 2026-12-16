@@ -6,6 +6,7 @@
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
+from typing import Literal
 
 # 模型置信度只是复核提示，不代表真实正确率；阈值沿用 v1。
 LOW_CONFIDENCE_WEIGHTED = 0.85
@@ -43,6 +44,22 @@ class Rect:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceSpan:
+    """同页 OCRResult 原文中的 Python 字符下标 [start, end)，不随裁框平移。"""
+    item_id: str
+    start: int
+    end: int
+    # 字框压线时，分格可能只去掉中间的空格。仅这时需要逐字映射到原文。
+    indices: tuple = ()
+
+    def select(self, positions):
+        original = self.indices or range(self.start, self.end)
+        indices = tuple(original[i] for i in positions)
+        start, end = indices[0], indices[-1] + 1
+        return SourceSpan(self.item_id, start, end, () if end - start == len(indices) else indices)
+
+
+@dataclass(frozen=True, slots=True)
 class Token:
     """chars：识别模型给出的逐字横向位置 ((字, left, right), ...)，不含空格；旧结果为空。
     split：OCR 把相邻两列的文字合成一个框，分格时沿列线切出来的一段。"""
@@ -51,6 +68,7 @@ class Token:
     box: Rect
     chars: tuple = ()
     split: bool = False
+    source: SourceSpan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +92,8 @@ class GridSpec:
     horizontal_lines: tuple
     vertical_lines: tuple
     merges: tuple = ()
+    # 空表也要把外框来源交给校对层。网格方案按几何去重，来源不参与比较。
+    region_source: Literal["ruled", "manual", "fallback"] = field(default="manual", compare=False)
     _merge_map: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
@@ -136,8 +156,8 @@ class GridSpec:
             if (merge.bottom - merge.top) * (merge.right - merge.left) > 1 and not any(merge.overlaps(m) for m in kept):
                 kept.append(merge)
         if orientation == "h":
-            return GridSpec(tuple(lines), self.vertical_lines, tuple(kept))
-        return GridSpec(self.horizontal_lines, tuple(lines), tuple(kept))
+            return replace(self, horizontal_lines=tuple(lines), merges=tuple(kept))
+        return replace(self, vertical_lines=tuple(lines), merges=tuple(kept))
 
     def compact(self):
         """移除过近的内部边界，不把模型生成的空白窄格强行撑宽；外框始终保留。"""
@@ -236,6 +256,10 @@ class TableDocument:
     """cells 与网格同形；被合并覆盖的格子恒为空 TableCell。"""
     grid: GridSpec
     cells: tuple
+
+    @property
+    def source(self):
+        return self.grid.region_source
 
     @property
     def rows(self):

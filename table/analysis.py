@@ -1,13 +1,14 @@
 """一次表格分析：OCR 文字框 + SLANet_plus 结构 + 规则网格，在后台线程跑。"""
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 
 import numpy as np
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 
 from . import grid
-from .model import Rect, Token
+from .model import Rect, SourceSpan, Token
 from .slanet import SlanetPlus, TableStructureError
 
 
@@ -38,7 +39,8 @@ def tokens_from_results(results, image):
         right = min(image.width(), max(left + 1, round(max(xs))))
         bottom = min(image.height(), max(top + 1, round(max(ys))))
         tokens.append(Token(result.text, float(result.score), Rect(left, top, right, bottom),
-                            chars=tuple(getattr(result, "chars", ()))))
+                            chars=tuple(getattr(result, "chars", ())),
+                            source=SourceSpan(result.item_id, 0, len(result.text))))
     return tuple(tokens)
 
 
@@ -124,8 +126,8 @@ def reading_order(regions):
 
 def _shift(token, dx, dy):
     box = token.box
-    return Token(token.text, token.score, Rect(box.left - dx, box.top - dy, box.right - dx, box.bottom - dy),
-                 chars=tuple((ch, left - dx, right - dx) for ch, left, right in token.chars))
+    return replace(token, box=Rect(box.left - dx, box.top - dy, box.right - dx, box.bottom - dy),
+                   chars=tuple((ch, left - dx, right - dx) for ch, left, right in token.chars))
 
 
 @dataclass(frozen=True)
@@ -136,8 +138,19 @@ class TableResult:
     suggestion: object
     note: str = ""
 
+    @property
+    def source(self):
+        return self.suggestion.selected.grid.region_source
 
-def analyze_region(pixels, tokens, rect=None, *, masks=None):
+
+def unassigned_sources(tokens, tables):
+    """按整页顺序分别列出表外、被多个表框同时选中的原框。分格前核对，避免按字面去重。"""
+    counts = Counter(token.source for table in tables for token in table.tokens)
+    return (tuple(token for token in tokens if not counts[token.source]),
+            tuple(token for token in tokens if counts[token.source] > 1))
+
+
+def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual"):
     """在整页像素里裁出 rect 分析；只取中心落在框内的文字，框外的正文不进表格。"""
     if rect is not None:
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
@@ -150,7 +163,8 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None):
     except TableStructureError as exc:
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
-    return TableResult(rect, tokens, grid.suggest(pixels, tokens, structure, masks=masks), note)
+    suggestion = grid.suggest(pixels, tokens, structure, masks=masks, region_source=region_source)
+    return TableResult(rect, tokens, suggestion, note)
 
 
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None):
@@ -171,12 +185,17 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
         tokens = tokens_from_results(results, image)
     pixels = image_to_bgr(image)
     masks = None
+    region_source = "manual"
     if regions is None:
         masks = grid.rule_masks(pixels)
-        regions = table_regions(pixels, masks) or [content_rect(tokens, pixels)]
+        regions = table_regions(pixels, masks)
+        region_source = "ruled" if regions else "fallback"
+        if not regions:
+            regions = [content_rect(tokens, pixels)]
         # 二值化依赖图内亮度，形态学核长取决于宽高。只有整页原样分析才可复用。
         if regions != [QRect(0, 0, pixels.shape[1], pixels.shape[0])]:
             masks = None
     if on_stage is not None:
         on_stage("structure")
-    return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks) for rect in regions)
+    return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks, region_source=region_source)
+                         for rect in regions)
