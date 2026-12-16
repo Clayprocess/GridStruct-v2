@@ -20,6 +20,8 @@ from ui import (
     show_toast, zoom_step,
 )
 
+from .layout import grid, snap
+
 _MIN_SCALE = 0.2
 _MAX_SCALE = 5.0
 _SHADOW = len(T.PIN_SHADOW_ALPHAS)
@@ -41,6 +43,33 @@ class _ConfirmDialog(MessageDialog):
     def __init__(self, title, message, parent=None, *, confirm_text="确认", destructive=False):
         super().__init__(parent, title, message, confirm_text=confirm_text, cancel_text="取消",
                          destructive=destructive)
+
+
+def _visible_pins():
+    return [w for w in QApplication.topLevelWidgets()
+            if isinstance(w, _PinBase) and w.isVisible() and not w.isMinimized()
+            and not w._closing and not w._closed]
+
+
+def _screen_for(rect):
+    # QWidget.screen() 的包装对象会跟随窗口销毁，导致截图模块缓存的屏幕失效。
+    def overlap(screen):
+        visible = screen.geometry().intersected(rect)
+        return visible.width() * visible.height()
+
+    return max(QGuiApplication.screens(), key=overlap)
+
+
+def _arrange_pins():
+    groups = {}
+    for pin in _visible_pins():
+        groups.setdefault(_screen_for(pin.geometry()), []).append(pin)
+    for screen, pins in groups.items():
+        pins.sort(key=lambda w: (w.y(), w.x(), w.pin_id))
+        minimum_side = 2 * max(pin._origin.x() for pin in pins) + 1
+        slots = grid(screen.availableGeometry(), [pin.size() for pin in pins], minimum_side)
+        for pin, slot in zip(pins, slots):
+            pin._fit_slot(slot)
 
 
 class _PinBase(QWidget):
@@ -71,6 +100,7 @@ class _PinBase(QWidget):
         self._fade = motion.animation(self, b"windowOpacity", T.MOTION_FAST)
         self._fade.finished.connect(self._fade_finished)
         self._drag_off = None
+        self._guides = Qt.Edges()
         self._ocr_status = ""
         subscribe_theme(self._refresh_theme, initial=False)
 
@@ -125,6 +155,23 @@ class _PinBase(QWidget):
                 p.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
                 p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
                                   self._radius + spread, self._radius + spread)
+            if self._guides:
+                # 画在阴影留白里，避免覆盖图片、文字和 OCR 选区。
+                color = QColor(_theme()["ring"])
+                color.setAlphaF(.65)
+                p.save()
+                p.setPen(QPen(color, 0))
+                p.setRenderHint(QPainter.Antialiasing, False)
+                line = self.rect().adjusted(2, 2, -2, -2)
+                for side, start, end in (
+                    (Qt.LeftEdge, line.topLeft(), line.bottomLeft()),
+                    (Qt.RightEdge, line.topRight(), line.bottomRight()),
+                    (Qt.TopEdge, line.topLeft(), line.topRight()),
+                    (Qt.BottomEdge, line.bottomLeft(), line.bottomRight()),
+                ):
+                    if self._guides & side:
+                        p.drawLine(start, end)
+                p.restore()
             if not self._radius:
                 # 与 Qt 子窗口相同，分别对原点和尺寸取整。外扩物理像素，不改变贴图和 OCR 坐标。
                 scale = p.deviceTransform().m11()
@@ -140,8 +187,22 @@ class _PinBase(QWidget):
             p.setPen(QPen(edge, T.HAIRLINE))
             p.drawRoundedRect(card, self._radius, self._radius)
 
-    def _resize_content(self):
-        size = self._content_size()
+    def _fit_slot(self, slot):
+        if self.width() > slot.width() or self.height() > slot.height():
+            margin = 2 * (_FRAME + self._padding)
+            limit = (slot.size() - QSize(margin, margin)).expandedTo(QSize(1, 1))
+            if self.kind == "text" or self._expanded_pos is None:
+                current = self._content.size()
+                ratio = min(limit.width() / current.width(), limit.height() / current.height())
+                self._scale = max(_MIN_SCALE, self._scale * ratio)
+            self._resize_content(limit)
+            self.stateChanged.emit()
+        self.move(slot.topLeft())
+
+    def _resize_content(self, limit=None):
+        size = self._content_size(limit)
+        if limit is not None:
+            size = size.boundedTo(limit)
         self._content.setGeometry(self._origin.x(), self._origin.y(), size.width(), size.height())
         margin = 2 * (_FRAME + self._padding)
         self.resize(size.width() + margin, size.height() + margin)
@@ -184,6 +245,7 @@ class _PinBase(QWidget):
         self._show_hud(f"{self._scale:.0%} · 不透明度 {self._opacity:.0%}")
 
     def set_locked(self, enabled: bool):
+        self._end_drag()
         self._locked = enabled
         self._show_hud("已锁定" if enabled else "已解锁")
         self.update()
@@ -282,12 +344,32 @@ class _PinBase(QWidget):
 
     def mouseMoveEvent(self, event):
         if self._drag_off is not None and event.buttons() & Qt.LeftButton:
-            self.move(event.globalPosition().toPoint() - self._drag_off)
+            cursor = event.globalPosition().toPoint()
+            pos = cursor - self._drag_off
+            self._guides = Qt.Edges()
+            if not event.modifiers() & Qt.AltModifier:
+                rect = QRect(pos, self.size())
+                screen = QGuiApplication.screenAt(cursor) or _screen_for(rect)
+                others = [w.geometry() for w in _visible_pins()
+                          if w is not self and screen.geometry().intersects(w.geometry())]
+                pos, self._guides = snap(rect, screen.availableGeometry(), others)
+            self.move(pos)
+            self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self._drag_off = None
-            self.update()
+            self._end_drag()
+
+    def _end_drag(self):
+        self._drag_off = None
+        self._guides = Qt.Edges()
+        self.update()
+
+    def event(self, event):
+        # 弹窗或切换窗口后，松开鼠标的事件可能发给另一个窗口。
+        if event.type() in (QEvent.WindowDeactivate, QEvent.WindowBlocked, QEvent.Hide):
+            self._end_drag()
+        return super().event(event)
 
     def moveEvent(self, event):
         super().moveEvent(event)
@@ -302,6 +384,7 @@ class _PinBase(QWidget):
             event.ignore()
             return
         if not self._allow_close:
+            self._end_drag()
             dialog = _ConfirmDialog("关闭贴图", "关闭后，下次启动不再恢复这张贴图。", self,
                                     confirm_text="关闭贴图", destructive=True)
             accepted = dialog.exec()
@@ -325,6 +408,7 @@ class _PinBase(QWidget):
     def _show_menu(self, pos):
         if self._closing or self._closed:
             return
+        self._end_drag()
         menu = self._build_menu()
         menu.exec(pos)
         menu.deleteLater()
@@ -374,6 +458,8 @@ class _PinBase(QWidget):
                 menu.addAction(menu_icon("scan-text"), "重新识别文字", self._rerun_ocr)
             menu.addAction(menu_icon("table"), "表格识别", self._recognize_table)
         menu.addSeparator()
+        if len(_visible_pins()) >= 2:
+            menu.addAction(menu_icon("table"), "整齐排列全部贴图", _arrange_pins)
         top = menu.addAction(menu_icon("pin"), "窗口置顶")
         top.setShortcut("T")
         top.setCheckable(True)
@@ -662,16 +748,12 @@ class PinWindow(_PinBase):
         if self._locked or self._closing or self._closed:
             return
         view = self._content
-        self._drag_off = view._anchor = None
+        self._end_drag()
+        view._anchor = None
         view._press_on_text = False
         view._clear_selection()
         if self._expanded_pos is None:
-            # QWidget.screen() 的包装对象会跟随窗口销毁，导致截图模块缓存的屏幕失效。
-            def overlap(screen):
-                visible = screen.geometry().intersected(self.geometry())
-                return visible.width() * visible.height()
-
-            screen = max(QGuiApplication.screens(), key=overlap)
+            screen = _screen_for(self.geometry())
             self._expanded_pos = self.pos()
             self._padding, self._radius = T.SPACE_2, T.OPTION_RADIUS
             view._image_item.setTransformationMode(Qt.SmoothTransformation)
@@ -738,13 +820,18 @@ class PinWindow(_PinBase):
         else:
             super().keyPressEvent(event)
 
-    def _content_size(self):
+    def _content_size(self, limit=None):
         # 旋转后的负坐标由变换本身归零，避免 QGraphicsView 用整数滚动条丢掉半个逻辑像素。
         transform = QTransform().rotate(self._rotation).scale(self._scale, self._scale)
         bounds = transform.mapRect(self._content.sceneRect())
         if self._expanded_pos is not None:
             # 短边铺满卡片，长边交给视口滚动，文字命中和图片始终共用同一变换。
             factor = min(1.0, max(_THUMBNAIL.width() / bounds.width(), _THUMBNAIL.height() / bounds.height()))
+            transform.scale(factor, factor)
+            bounds = transform.mapRect(self._content.sceneRect())
+        elif limit is not None:
+            # 超长截图即使缩到手动下限也可能放不下，仅本次排布临时缩小视图。
+            factor = min(1.0, limit.width() / bounds.width(), limit.height() / bounds.height())
             transform.scale(factor, factor)
             bounds = transform.mapRect(self._content.sceneRect())
         self._content.setTransform(transform * QTransform.fromTranslate(-bounds.left(), -bounds.top()))
@@ -942,7 +1029,7 @@ class PinTextWindow(_PinBase):
         self._content.textChanged.connect(self._resize_content)
         self._resize_content()
 
-    def _content_size(self):
+    def _content_size(self, limit=None):
         font = QFont(self._content.font())
         font.setPixelSize(max(1, round(T.FONT_MD * self._scale)))
         self._content.setFont(font)
