@@ -183,15 +183,19 @@ def test_headerless_same_width_stays_joined(multipage, qapp, tmp_path):
 
 
 @pytest.mark.parametrize("first, second", [
+    ((("项目", "2024年", "2025年"), ("A", "100", "200")), (("项目", "2025年", "2024年"), ("B", "300", "400"))),
+    ((("上海", "华东", "张三"), ("深圳", "华南", "-")), (("上海", "张三"), ("北京", "-"))),
     ((("项目", "金额"), ("A", "100")), (("部门", "负责人"), ("销售部", "李四"))),
     ((("项目", "期初", "期末"), ("A", "100", "200")), (("品名", "金额", "金额"), ("钢材", "10", "20"))),
 ])
-def test_disjoint_headers_remain_separate(multipage, qapp, tmp_path, first, second):
+def test_conflicting_pages_remain_separate(multipage, qapp, tmp_path, first, second):
     multipage._review.document = document(*first)
     multipage._states[1] = continuation_page(document(*second))
     _, _, note = save_workbook(multipage, tmp_path, (first, second))
     assert "未接续" in note and "表头" in note and "列线" in note
     assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in first]
+    multipage.show_page(1)
+    assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in second]
 
 
 # 5. 新证据冲突时保留人工值，同时确认相邻格确实重识别了。

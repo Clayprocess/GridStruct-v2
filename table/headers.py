@@ -10,7 +10,8 @@ HEADER_FIELDS = {
 
 def has_numeric_column(document):
     """首行以下有整列数值。列名重复不影响判断，但映射列时必须另查歧义。"""
-    return any(all(re.fullmatch(r"[\d.,%+\-/: ]+", cell.text.strip()) for cell in column)
+    # 单独的 "-"、"--" 或其他标点只是占位符，不能据此把上一行判成表头。
+    return any(all(re.fullmatch(r"(?=.*[0-9])[0-9.,%+\-/: ]+", cell.text.strip()) for cell in column)
                for column in zip(*document.cells[1:]))
 
 

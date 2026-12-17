@@ -1,11 +1,15 @@
 """跨页续表按当前工作表的首段定列，后续页不得改变已有列的含义。"""
 
 from dataclasses import dataclass
+import re
 
 from .headers import HEADER_FIELDS, has_numeric_column
 from .model import CellMerge, GridSpec, TableCell, TableDocument
 
 _FIELDS = HEADER_FIELDS | {"部门", "负责人", "期初", "期末", "余额", "编号", "科目", "本期", "上期"}
+_PERIOD = re.compile(
+    r"Q[1-4]|(?:19|20|21)[0-9]{2}(?:年度?|[-/](?:0?[1-9]|1[0-2])|[- ]?Q[1-4])?", re.I
+)
 
 
 @dataclass(frozen=True)
@@ -23,21 +27,31 @@ def _tall_header(document):
     return any(m.top == 0 and m.bottom > 1 for m in document.grid.merges)
 
 
-def _text_label(value):
-    return any(ch.isalpha() for ch in value)
+def _column_label(value):
+    return any(ch.isalpha() for ch in value) or bool(_PERIOD.fullmatch(value))
+
+
+def _same_unique_labels(header, labels):
+    # 期间列中可能有缺报占位符。唯一列名整体换序足以阻止错列，但不足以删行。
+    names = set(header)
+    return len(names) == len(header) and names == set(labels) and all(map(_column_label, names))
 
 
 def _header_evidence(document, labels):
     # 两张表要分别判断。相同的地名、人名甚至整行重复，都不能证明首行是表头。
     names = {label.casefold() for label in labels if label}
-    if not all(map(_text_label, names)):
+    if not all(map(_column_label, names)):
         return False
     known = names & _FIELDS
     if "" in labels:
         # 横向合并的表头会留下空格，整列缺值本身不算表头证据。
         return bool(known and any(m.top == 0 and m.bottom == 1 for m in document.grid.merges))
-    if len(known) >= 2:
+    periods = {name for name in names if _PERIOD.fullmatch(name)}
+    if len(known) >= 2 or (known and periods):
         return True
+    # 缺少字段名时，单个四位数可能只是金额，不能凭它删除整行。
+    if periods:
+        return len(periods) >= 2 and has_numeric_column(document)
     return not any(ch.isdigit() for name in names for ch in name) and has_numeric_column(document)
 
 
@@ -48,11 +62,11 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
     if count == width:
         both_headers = _header_evidence(first, header) and _header_evidence(page, labels)
         columns = tuple(range(width))
-        if not both_headers:
-            return Alignment(columns)
-        if labels != header:
+        if labels != header and (both_headers or _same_unique_labels(header, labels)):
             diff = "、".join(str(i) for i, (a, b) in enumerate(zip(header, labels), 1) if a != b)
             return Alignment(conflict=f"第 {diff} 列表头与首表不符")
+        if not both_headers:
+            return Alignment(columns)
         seen = set()
         for i, name in enumerate(labels, 1):
             if name and name in seen:
@@ -69,12 +83,12 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
         return Alignment(conflict=f"{size}，{detail}")
     if any(m.top == 0 for doc in (first, page) for m in doc.grid.merges):
         return Alignment(conflict=f"{size}，合并表头无法逐列匹配")
-    if not all(_text_label(value) for value in header if value):
+    if not all(_column_label(value) for value in header if value):
         return Alignment(conflict=f"{size}，首表首行含数值，无法确认表头")
     columns = []
     for i, label in enumerate(labels, 1):
         # 仅凭两页首行恰巧出现同一个数值，不能判定它是列名。
-        if not _text_label(label) or label not in header:
+        if not _column_label(label) or label not in header:
             return Alignment(conflict=f"{size}，第 {i} 列没有可匹配的表头")
         if labels.count(label) > 1 or header.count(label) > 1:
             return Alignment(conflict=f"{size}，第 {i} 列表头重复，无法唯一匹配")

@@ -4,6 +4,7 @@ import pytest
 
 from table import export
 from table.continuation import assess
+from table.headers import has_numeric_column
 from table.model import CORRECTED, CellMerge, GridSpec, TableCell, TableDocument
 
 
@@ -120,3 +121,43 @@ def test_incompatible_equal_width_headers(first, page):
     assert "表头" in result.conflict and "列" in result.conflict
     with pytest.raises(ValueError, match="表头"):
         export.stack([document(*first), document(*page)], True)
+
+
+@pytest.mark.parametrize("earlier, later", [
+    ("2024年", "2025年"), ("2024", "2025"), ("Q1", "Q2"), ("2025-11", "2025-12"),
+])
+def test_period_headers(earlier, later):
+    first = document(("项目", earlier, later), ("A", "100", "200"), ("C", "120", "220"))
+    reversed_page = document(("项目", later, earlier), ("B", "300", "400"), ("D", "320", "420"))
+    with pytest.raises(ValueError, match="第 2、3 列表头"):
+        export.stack([first, reversed_page], True)
+    same = document(("项目", earlier, later), ("B", "400", "300"))
+    assert export.stack([first, same], True).rows == (*first.rows, ("B", "400", "300"))
+    subset = document(("项目", later), ("B", "300"))
+    assert export.stack([first, subset], True).rows == (*first.rows, ("B", "", "300"))
+
+
+@pytest.mark.parametrize("field", ["项目", "经营指标"])
+def test_reordered_periods_with_missing_values(field):
+    first = document((field, "2024", "2025"), ("A", "100", "200"))
+    page = document((field, "2025", "2024"), ("B", "300", "-"), ("C", "-", "500"))
+    assert "表头" in assess(first, page).conflict
+
+
+@pytest.mark.parametrize("mark", ["-", "--", "—", "–", "%", "/", ".", ""])
+def test_placeholders_do_not_make_a_header(mark):
+    first = document(("上海", "华东", "张三"), ("深圳", "华南", mark))
+    page = document(("上海", "张三"), ("北京", mark))
+    assert not has_numeric_column(page)
+    assert "表头" in assess(first, page).conflict
+    assert export.stack([page, page], True).rows == page.rows * 2
+
+
+def test_four_digit_value_alone_is_not_a_header():
+    first = document(("上海", "2024"), ("北京", "200"))
+    page = document(("上海", "2024"), ("深圳", "100"))
+    assert export.stack([first, page], True).rows == first.rows + page.rows
+
+
+def test_signed_amounts_are_still_numeric_evidence():
+    assert has_numeric_column(document(("货物", "差额"), ("甲", "-100"), ("乙", "+1,200.00")))
