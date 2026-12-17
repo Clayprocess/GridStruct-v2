@@ -16,6 +16,7 @@ from annotate.toolbar import TOOL_GROUPS
 from ocr import OCRResult
 from styles import apply_theme, tokens as T
 from tools.check_ui_kit import check
+from ui import tinted_icon
 
 
 @pytest.mark.parametrize("text", [
@@ -219,3 +220,53 @@ def test_toolbar(qapp, tmp_path, mode):
                    for sep in row.findChildren(QFrame, "FloatPanelSeparator"))
         panel.close()
         panel.deleteLater()
+
+
+@pytest.mark.parametrize("index, tool, icon", [(1, "smart", "eye-off"), (2, "same", "select-all")])
+def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
+    source = QPixmap(200, 100)
+    source.fill(T.LIGHT["card"])
+
+    def session():
+        canvas = AnnotationCanvas(source)
+        panel = FloatPanel("light")
+        panel.toolSelected.connect(canvas.set_tool_by_id)
+        canvas.toolChanged.connect(panel.mark_tool)
+        return canvas, panel
+
+    with patch("settings.storage.data_directory", return_value=tmp_path):
+        canvas, panel = session()
+        panel._buttons["mosaic"].click()
+        assert canvas.tool_id == "mosaic" and canvas.style.mosaic_mode == "blur"
+        canvas.update_style("mosaic_mode", "pixel")
+        canvas.update_style("mosaic_shape", "rect")
+        panel._carets[3].menu().actions()[index].trigger()
+        assert canvas.tool_id == tool
+        panel.deleteLater()
+        canvas.deleteLater()
+        qapp.processEvents()
+
+    # 换路径重读磁盘内容，避免模拟重启时命中 QSettings 的进程内缓存。
+    restart = tmp_path / "restart"
+    restart.mkdir()
+    (restart / "settings.ini").write_bytes((tmp_path / "settings.ini").read_bytes())
+    for folder in (tmp_path, restart):
+        with patch("settings.storage.data_directory", return_value=folder):
+            canvas, panel = session()
+            button = panel._buttons["mosaic"]
+            expected = tinted_icon(icon, T.GEMINI["light"]["text"])
+            assert button.icon().pixmap(button.iconSize()).toImage() == expected.pixmap(button.iconSize()).toImage()
+            menu = panel._carets[3].menu()
+            menu.aboutToShow.emit()
+            assert [a for a in menu.actions() if a.isChecked()] == [menu.actions()[index]]
+            assert panel.selected_tool() is None
+            button.click()
+            assert panel.selected_tool() == canvas.tool_id == tool
+            menu.actions()[0].trigger()
+            pos = QPointF(50, 50)
+            canvas._tool.on_press(canvas.scene(), pos, canvas._undo)
+            canvas._tool.on_release(pos, canvas._undo)
+            mark = next(item for item in canvas.scene().items(pos) if isinstance(item, MosaicMarkItem))
+            assert (mark.style.mosaic_mode, mark.style.mosaic_shape) == ("pixel", "rect")
+            panel.deleteLater()
+            canvas.deleteLater()
