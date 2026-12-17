@@ -1,0 +1,201 @@
+"""八条永久数据红线。只放行已复现的业务缺口，准备数据、写文件等错误仍须失败。"""
+
+import csv
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import pytest
+from PySide6.QtGui import QImage
+
+from table import TableDialog, copy_capture_table, export
+from table.amounts import total_warnings
+from table.analysis import TableResult
+from table.dialog import _PageState, _TableState
+from table.grid import STRUCTURE, Candidate, Suggestion
+from table.model import CORRECTED, GridSpec, Rect, TableCell, TableDocument, Token
+from table.pages import ImagePage
+from table.review import TableReview
+
+
+class KnownGap(AssertionError):
+    """只有明确观察到当前错误输出时，才算预期失败。"""
+
+
+def document(*rows):
+    grid = GridSpec(tuple(range(len(rows) + 1)), tuple(range(len(rows[0]) + 1)))
+    return TableDocument(grid, tuple(tuple(TableCell(v) for v in row) for row in rows))
+
+
+def assert_xlsx_text(tmp_path, *values):
+    path = tmp_path / "table.xlsx"
+    export.save(document(values), str(path))
+    with ZipFile(path) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
+        cells = sheet.findall(".//{*}c")
+        assert sheet.find(".//{*}f") is None
+        assert all(cell.get("t") == "s" for cell in cells)
+        assert tuple(strings[int(cell.findtext("{*}v"))].findtext("{*}t") for cell in cells) == values
+
+
+@pytest.fixture
+def workbench(qapp):
+    # 只调用复制、导出入口，不显示窗口，避免离屏 Qt 回收共享屏幕对象。
+    image = QImage(200, 120, QImage.Format_RGB32)
+    image.fill(0)
+    dialog = TableDialog(image)
+    rows = (("项目", "金额"), ("甲", "12.00"), ("合计", "13.00"))
+    tokens = tuple(Token(text, 1, Rect(c * 100 + 5, r * 40 + 5, c * 100 + 75, r * 40 + 25))
+                   for r, row in enumerate(rows) for c, text in enumerate(row))
+    grid = GridSpec((0, 40, 80, 120), (0, 100, 200))
+    suggestion = Suggestion(Candidate(grid, STRUCTURE, 1), (), "")
+    dialog.apply_analysis(tokens, [TableResult(None, tokens, suggestion)])
+    try:
+        yield dialog
+    finally:
+        qapp.clipboard().clear()
+        dialog.close()
+
+
+@pytest.fixture
+def multipage(workbench):
+    workbench.pages.append(ImagePage(workbench.pages[0].image))
+    workbench._states.append(_PageState())
+    workbench._file_document = True
+    return workbench
+
+
+def copy_whole(dialog, qapp):
+    with patch("table.dialog.show_toast"):
+        dialog._copy()
+    return qapp.clipboard().mimeData()
+
+
+# 1、2. Excel 剪贴板须同时保留原始字符和文本格式，文件检查实际单元格类型。
+@pytest.mark.parametrize("value", ["1234567890123456", "12345678901234567",
+                                   "123456789012345678", "1234567890123456789", "001234"])
+def test_identifiers(workbench, qapp, tmp_path, value):
+    workbench._review.edit(1, 0, value)
+    mime = copy_whole(workbench, qapp)
+    assert mime.text().splitlines()[1].split("\t")[0] == value
+    assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in mime.html()
+    assert export.selection_document(document((value,)), {(0, 0)}, clean=True).rows == ((value,),)
+    assert_xlsx_text(tmp_path, value)
+
+
+# 3. 原文和清洗后的数值分别验证。
+@pytest.mark.parametrize("raw", ["-1,234.56", "(1,234.56)"])
+def test_negative(tmp_path, raw):
+    result = export.selection_document(document((raw,)), {(0, 0)}, clean=True)
+    assert export.to_tsv(result) == "-1234.56\r\n"
+    assert_xlsx_text(tmp_path, raw, result.cell(0, 0).text)
+
+
+# 4. 从工作台组表入口验证，不能只测负责机械拼接的 stack。
+@pytest.mark.parametrize("header, row", [
+    (("项目", "数量", "金额"), ("乙", "2", "24.00")),
+    (("金额", "项目"), ("24.00", "乙")),
+])
+@pytest.mark.xfail(strict=True, raises=KnownGap, reason="续表目前只判断上一页是否就绪")
+def test_incompatible_continuation(multipage, header, row):
+    doc = document(header, row)
+    review = TableReview((), doc.grid)
+    review.document = doc
+    multipage._states[1] = _PageState(tokens=(), tables=[_TableState(review=review, joined=True)])
+    sheets = multipage._sheets()
+    if len(sheets) == 1 and sheets[0][1].rows[-1] == row:
+        raise KnownGap("不兼容的续表仍按原列序直接接在上一页下方")
+    assert len(sheets) == 2 and sheets[1][1].rows == (header, row)
+
+
+# 5. 新证据冲突时保留人工值，同时确认相邻格确实重识别了。
+def test_manual_correction_survives():
+    grid = GridSpec((0, 40), (0, 80, 160))
+    review = TableReview((Token("旧", 1, Rect(10, 5, 40, 20)),), grid)
+    review.edit(0, 0, "校正")
+    review.set_grid(GridSpec((0, 40), (0, 75, 160)), final=False)
+    review.replace_source((Token("误读", 1, Rect(9, 4, 39, 19)),
+                           Token("新", 1, Rect(95, 5, 120, 20))), grid, (1, 1))
+    assert review.document.rows == (("校正", "新"),)
+    assert review.document.cell(0, 0).status == CORRECTED
+
+
+def save_workbook(dialog, tmp_path):
+    path = tmp_path / "result.xlsx"
+    with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")) as chooser, \
+            patch("settings.get_settings") as settings, patch("table.dialog.show_toast") as toast:
+        settings.return_value.value.return_value = str(tmp_path)
+        dialog._export_file()
+    with ZipFile(path) as book:
+        content = "".join(book.read(p).decode() for p in book.namelist() if p.endswith(".xml"))
+    return Path(chooser.call_args.args[2]).name, content, toast.call_args.args[0]
+
+
+# 6. 现有事后提示必须保留，另锁定保存时与成品的区分。
+def test_partial_export_notice(multipage, tmp_path):
+    _, _, note = save_workbook(multipage, tmp_path)
+    assert "1 页还在分析，未包含" in note
+
+
+@pytest.mark.xfail(strict=True, raises=KnownGap, reason="未完成导出仅有事后提示，文件与默认名均无标记")
+def test_partial_export_identifiable(multipage, tmp_path):
+    name, content, _ = save_workbook(multipage, tmp_path)
+    if not any(word in name + content for word in ("部分", "未完成", "未包含", "仅已识别", "不完整")):
+        raise KnownGap("缺页导出无法与完整文件区分")
+
+
+# 7. 选区、截图与工作台整表复制走不同路径。CSV 没有 XLSX 的文本类型。
+FORMULAS = ("=1+2", "=SUM(A1:A2)")
+
+
+def test_formula_text(workbench, qapp, tmp_path):
+    assert_xlsx_text(tmp_path, *FORMULAS)
+    for c, formula in enumerate(FORMULAS):
+        workbench._review.edit(1, c, formula)
+    workbench._refresh()
+    workbench._table.selectRow(1)
+    workbench._table.copy_selection()
+    for capture in (False, True):
+        if capture:
+            copy_capture_table(document(FORMULAS))
+        mime = qapp.clipboard().mimeData()
+        assert mime.text().splitlines() == ["\t".join(FORMULAS)]
+        for value in FORMULAS:
+            assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in mime.html()
+
+
+@pytest.mark.parametrize("value", FORMULAS)
+@pytest.mark.xfail(strict=True, raises=KnownGap, reason="整表复制未给公式设置 Excel 文本格式")
+def test_whole_clipboard_formula(workbench, qapp, value):
+    workbench._review.edit(1, 0, value)
+    html = copy_whole(workbench, qapp).html()
+    if f"<td>{value}</td>" in html:
+        raise KnownGap("整表复制仍可能执行公式")
+    assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in html
+
+
+@pytest.mark.parametrize("value", FORMULAS)
+@pytest.mark.xfail(strict=True, raises=KnownGap, reason="CSV 仍裸写公式")
+def test_csv_formula(tmp_path, value):
+    path = tmp_path / "result.csv"
+    export.save(document((value,)), str(path))
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        [[cell]] = list(csv.reader(stream))
+    if cell == value:
+        raise KnownGap("CSV 打开时仍可能执行公式")
+    assert cell.endswith(value) and not cell.lstrip().startswith("=")
+
+
+# 8. 合计本身的文字不算异常记录。
+def test_warning_detected(workbench):
+    assert set(total_warnings(workbench._review.document.rows)) == {(2, 1)}
+
+
+@pytest.mark.xfail(strict=True, raises=KnownGap, reason="合计校验异常尚未写入 Excel")
+def test_warning_exported(workbench, tmp_path):
+    assert (2, 1) in total_warnings(workbench._review.document.rows)
+    _, content, _ = save_workbook(workbench, tmp_path)
+    if not any(word in content for word in ("明细之和", "合计异常", "合计不符", "合计差异")):
+        raise KnownGap("工作簿只留下异常金额，缺少校验记录")

@@ -40,9 +40,11 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m ruff check .
+      - name: 架构依赖棘轮
+        run: python -X utf8 tools/check_architecture.py
       - name: UI 基础控件与样式门禁
         run: python tools/check_ui_kit.py
-      - name: pytest（含跨列重划与导出）
+      - name: pytest（含架构与数据完整性门禁）
         run: python -m pytest -v -m "not windows_integration"
       - name: 冒烟（含离线模型识别与明暗渲染）
         run: python tools/smoke_check.py

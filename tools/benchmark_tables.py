@@ -1,0 +1,282 @@
+"""离线表格基准。默认用合成图和固定文字框测版式，不把它当成 OCR 准确率。
+
+python tools/benchmark_tables.py --output baseline.json
+python tools/benchmark_tables.py --dataset-dir <仓库外目录> --compare <同数据集的基线.json>
+
+私有模式每个图片或 PDF 对应一张逻辑表，多页按续表拼接。放同名 UTF-8 TSV
+或 JSON 答案，如 a.pdf + a.json。每格必须是字符串，合并覆盖位置写空串。
+{"rows":[["项目","金额"],["甲","1.00"],["合计","2.00"]], "warnings":[[2,1]],
+ "amounts":[[1,1],[2,1]], "merges":[]}
+坐标从 0 开始，合并为 [上,左,下,右]，下、右不含。后三项可省略，默认无异常、
+金额取带小数的金额文本、无合并。TSV 使用同样默认值。禁止提交私有样本与答案。
+直出要求整表文字、行列与合并完全相同，金额按坐标逐字核对。错位按表计。
+修改格数统计文字差异、缺格、多格与合并锚点的并集。未提示异常统计漏报的
+标注异常和既无待复核也无合计提示的错格，按坐标去重。P95 按表取最近秩，
+计入渲染、识别、分格和验算。JSON 只含汇总，默认发到 stdout，终端摘要发到
+stderr。差值为本次减基线。
+"""
+
+import argparse
+from collections import Counter
+import csv
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+from math import ceil
+import os
+from pathlib import Path
+import re
+import sys
+from time import perf_counter
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QRect
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QApplication
+
+from ocr import OCRResult
+from styles import tokens as T
+from table.amounts import total_warnings
+from table.analysis import analyze
+from table.export import stack
+from table.model import PENDING, CellMerge
+from table.pages import FILE_SUFFIXES, collect_pages
+from table.pdf_text import read_pdf_text
+from table.review import build_document
+
+
+@dataclass(frozen=True)
+class Answer:
+    rows: tuple
+    amounts: frozenset
+    warnings: frozenset = frozenset()
+    merges: tuple = ()
+
+
+def cells(rows):
+    return {(r, c): text for r, row in enumerate(rows) for c, text in enumerate(row)}
+
+
+def synthetic_page(rows, ruled, merge):
+    # 用相同的像素线条和字框，不依赖机器上的中文字体。
+    w, h = 190, 54
+    width, height = w * len(rows[0]), h * len(rows)
+    image = QImage(width + 40, height + 40, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    results = []
+    with QPainter(image) as painter:
+        painter.translate(20, 20)
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        if ruled:
+            for y in range(0, height + 1, h):
+                painter.drawLine(0, y, width, y)
+            for x in range(0, width + 1, w):
+                painter.drawLine(x, h if merge and x == w else 0, x, height)
+        for (r, c), text in cells(rows).items():
+            if not text:
+                continue
+            lines = text.splitlines()
+            for i, line in enumerate(lines):
+                x = c * w + (w - 24 if merge and not r and not c else 10)
+                y = r * h + (6 if len(lines) > 1 else 17) + 22 * i
+                size = min(w - 20, sum(8 if ch.isascii() else 16 for ch in line))
+                painter.fillRect(x, y, size, 14, QColor(T.LIGHT["foreground"]))
+                results.append(OCRResult(QRect(x + 20, y + 20, size, 14), line, .99))
+    return image, results
+
+
+def synthetic_cases():
+    # 两套疏密、金额和编号，分别覆盖十种版式。答案在分格前独立给定。
+    for n in (2, 5):
+        for kind in ("ruled", "plain", "wrapped", "merge", "negative", "account",
+                     "empty", "wrong_total", "continued", "swapped"):
+            rows = [("项目", "编号", "金额")]
+            if kind == "merge":
+                rows[0] = ("项目及编号", "", "金额")
+            for i in range(n):
+                label = f"项目{i}" if kind != "wrapped" else f"项目\n明细{i}"
+                code = f"{i+1:06}" if kind != "account" else "1" * (15 + i % 4) + str(i)
+                if kind == "empty" and i == 1:
+                    code = ""
+                value = f"{(i+1)*1000:,}.00"
+                if kind == "negative":
+                    value = f"({value})" if i % 2 else "-" + value
+                rows.append((label, code, value))
+            total = n * (n + 1) * 500 * (-1 if kind == "negative" else 1)
+            rows.append(("合计", "", f"{total + (kind == 'wrong_total'):,}.00"))
+            pages = [rows]
+            if kind in ("continued", "swapped"):
+                pages = [rows[:n], [rows[0], *rows[n:]]]
+                if kind == "swapped":
+                    pages[1] = [(a, c, b) for a, b, c in pages[1]]
+            ruled = kind not in ("plain", "wrapped")
+            inputs = [synthetic_page(page, ruled, kind == "merge") for page in pages]
+            expected = tuple(tuple(v.replace("\n", "") for v in row) for row in rows)
+            yield inputs, Answer(
+                expected, frozenset((r, 2) for r in range(1, len(rows))),
+                frozenset({(n + 1, 2)}) if kind == "wrong_total" else frozenset(),
+                (CellMerge(0, 0, 1, 2),) if kind == "merge" else (),
+            )
+
+
+def read_answer(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        data = (json.load(stream) if path.suffix == ".json"
+                else {"rows": list(csv.reader(stream, delimiter="\t"))})
+    rows = data["rows"]
+    if not (isinstance(rows, list) and rows and rows[0] and all(
+            isinstance(row, list) and len(row) == len(rows[0])
+            and all(isinstance(v, str) for v in row) for row in rows)):
+        raise ValueError("答案须为非空矩形字符串表")
+    values = cells(rows)
+    default = [p for p, v in values.items() if re.fullmatch(r"[-−(（]?[\d,]+\.\d+[)）]?", v)]
+    amounts = frozenset(map(tuple, data.get("amounts", default)))
+    warnings = frozenset(map(tuple, data.get("warnings", [])))
+    if not (amounts | warnings) <= values.keys():
+        raise ValueError("答案坐标越界")
+    merges = tuple(CellMerge(*span) for span in data.get("merges", []))
+    return Answer(tuple(map(tuple, rows)), amounts, warnings, merges)
+
+
+def private_files(directory):
+    if not directory.is_dir() or directory.resolve().is_relative_to(ROOT):
+        raise ValueError("私有数据集须放在仓库外的独立目录")
+    files = sorted(p for p in directory.iterdir() if p.suffix.lower() in FILE_SUFFIXES)
+    if not files:
+        raise ValueError("目录中没有图片或 PDF")
+    pairs = []
+    digest = sha256()
+    for path in files:
+        answers = [path.with_suffix(ext) for ext in (".json", ".tsv") if path.with_suffix(ext).is_file()]
+        if len(answers) != 1:
+            raise ValueError("每份样本需要唯一同名 JSON 或 TSV 答案")
+        pairs.append((path, answers[0]))
+        for file in pairs[-1]:
+            with file.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+    return pairs, "private-" + digest.hexdigest()
+
+
+def private_cases(pairs):
+    for path, answer in pairs:
+        pages, problems = collect_pages([str(path)], None)
+        if problems:
+            raise ValueError("样本加载失败")
+        yield pages, read_answer(answer)
+
+
+def recognize(pages):
+    documents = []
+    for page in pages:
+        if isinstance(page, tuple):
+            image, results = page
+        else:
+            image = page.render()
+            source = page.pdf_source()
+            results = read_pdf_text(*source, image) if source else None
+        _, tables = analyze(image, results)
+        documents.extend(build_document(t.tokens, t.suggestion.selected.grid) for t in tables)
+    return stack(documents, remove_repeated_headers=True)
+
+
+def measure(answer, document):
+    """按位置逐字比对。错位按整表计，缺行列、合并变化或相同非空值移位均算。"""
+    expected, actual = cells(answer.rows), cells(document.rows)
+    errors = {p for p in expected.keys() | actual.keys() if expected.get(p) != actual.get(p)}
+    moved = ({expected.get(p) for p in errors} & {actual.get(p) for p in errors}) - {"", None}
+    merges = set(answer.merges) ^ set(document.grid.merges)
+    edits = errors | {(m.top, m.left) for m in merges}
+    flagged = set(total_warnings(document.rows))
+    pending = {p for p in actual if document.cell(*p).status == PENDING}
+    missed = (answer.warnings - flagged) | (errors - flagged - pending)
+    return Counter(
+        tables=1, direct=int(not edits), edits=len(edits),
+        misaligned=int(bool(expected.keys() != actual.keys() or moved or merges)),
+        amounts=len(answer.amounts), correct_amounts=len(answer.amounts - errors),
+        unflagged=len(missed),
+    )
+
+
+def summarize(counts, times):
+    n = counts["tables"]
+    return {
+        "direct_rate": counts["direct"] / n,
+        "amount_accuracy": counts["correct_amounts"] / counts["amounts"] if counts["amounts"] else None,
+        "misalignment_rate": counts["misaligned"] / n,
+        "unflagged_errors": counts["unflagged"],
+        "mean_edits": counts["edits"] / n,
+        "p95_ms": round(sorted(times)[ceil(.95 * n) - 1], 2),
+    }
+
+
+def run(cases, dataset):
+    counts, times = Counter(), []
+    for pages, answer in cases:
+        start = perf_counter()
+        document = recognize(pages)
+        counts.update(measure(answer, document))
+        times.append((perf_counter() - start) * 1000)
+    return {"dataset": dataset, "counts": dict(counts), "metrics": summarize(counts, times)}
+
+
+def compare(report, baseline):
+    if report["dataset"] != baseline["dataset"]:
+        raise ValueError("基线与当前样本集不一致")
+    old = baseline["metrics"]
+    return {k: round(v - old[k], 6) if v is not None and old[k] is not None else None
+            for k, v in report["metrics"].items()}
+
+
+LABELS = {
+    "direct_rate": "整表直出率", "amount_accuracy": "金额正确率",
+    "misalignment_rate": "行列错位率", "unflagged_errors": "未提示异常数",
+    "mean_edits": "单表平均修改格数", "p95_ms": "P95 (ms)",
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dataset-dir", type=Path)
+    parser.add_argument("--compare", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+    app = QApplication.instance() or QApplication([])
+    try:
+        if args.dataset_dir:
+            pairs, dataset = private_files(args.dataset_dir)
+            if args.output and args.output.resolve().parent == args.dataset_dir.resolve():
+                parser.error("请将报告写到样本目录之外，避免覆盖答案")
+            cases = private_cases(pairs)
+        else:
+            cases, dataset = synthetic_cases(), "synthetic-layout-v1"
+        report = run(cases, dataset)
+        if args.compare:
+            report["delta"] = compare(report, json.loads(args.compare.read_text(encoding="utf-8-sig")))
+        output = json.dumps(report, ensure_ascii=False, indent=2)
+        if args.output:
+            args.output.write_text(output + "\n", encoding="utf-8")
+        else:
+            print(output)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        parser.error(f"请检查样本、答案、基线及输出位置（{type(exc).__name__}）")
+    print(f"{'私有识别' if args.dataset_dir else '合成版式'}，共 {report['counts']['tables']} 张表", file=sys.stderr)
+    for key, label in LABELS.items():
+        value = report["metrics"][key]
+        rate = key.endswith(("_rate", "_accuracy"))
+        text = "无样本" if value is None else f"{value:.2%}" if rate else f"{value:g}"
+        delta = report.get("delta", {}).get(key)
+        if delta is not None:
+            text += f" ({delta * 100:+.2f} 个百分点)" if rate else f" ({delta:+g})"
+        print(f"{label}  {text}", file=sys.stderr)
+    del app
+
+
+if __name__ == "__main__":
+    # 结构模型每次推理重复输出大量形状警告，CLI 保留错误级别及以上。
+    import onnxruntime
+    onnxruntime.set_default_logger_severity(3)
+    main()

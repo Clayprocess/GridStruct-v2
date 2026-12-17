@@ -1,0 +1,89 @@
+"""只用临时生成的样本验证离线评测和隐私边界。"""
+
+from collections import Counter
+import json
+import subprocess
+import sys
+
+import pytest
+
+from table.model import CellMerge, GridSpec, PENDING, TableCell, TableDocument
+from tools import benchmark_tables as bench
+
+
+def table(rows):
+    grid = GridSpec(tuple(range(len(rows) + 1)), tuple(range(len(rows[0]) + 1)))
+    return TableDocument(grid, tuple(tuple(TableCell(v) for v in row) for row in rows))
+
+
+def test_scores():
+    rows = (("甲", "1.00"), ("乙", "2.00"))
+    answer = bench.Answer(rows, frozenset({(0, 1), (1, 1)}))
+    correct = bench.measure(answer, table(rows))
+    swapped = bench.measure(answer, table(rows[::-1]))
+    assert swapped == Counter(tables=1, amounts=2, misaligned=1, edits=4, unflagged=4)
+    assert bench.summarize(correct + swapped, [10, 20]) == {
+        "direct_rate": .5, "amount_accuracy": .5, "misalignment_rate": .5,
+        "unflagged_errors": 4, "mean_edits": 2, "p95_ms": 20,
+    }
+    assert bench.summarize(Counter(tables=20), range(1, 21))["p95_ms"] == 19
+    result = table(rows).with_cell(0, 1, TableCell("7.00", status=PENDING))
+    assert bench.measure(answer, result) == Counter(tables=1, amounts=2, correct_amounts=1, edits=1)
+
+
+def test_warning_and_merge():
+    rows = (("甲", "1.00"), ("合计", "2.00"))
+    answer = bench.Answer(rows, frozenset(), frozenset({(1, 1)}))
+    assert bench.measure(answer, table(rows))["unflagged"] == 0
+    assert bench.measure(answer, table(rows[:1]))["unflagged"] == 2
+    header = (("项目", ""),)
+    merged = bench.Answer(header, frozenset(), merges=(CellMerge(0, 0, 1, 2),))
+    counts = bench.measure(merged, table(header))
+    assert counts["misaligned"] == counts["edits"] == 1
+    assert not counts["direct"] and bench.summarize(counts, [2])["amount_accuracy"] is None
+
+
+def test_synthetic_cli_and_comparison(tmp_path):
+    path = tmp_path / "baseline.json"
+    cmd = [sys.executable, "-X", "utf8", bench.__file__]
+    subprocess.run([*cmd, "--output", str(path)], check=True, capture_output=True)
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+    assert baseline["counts"]["tables"] == 20 and baseline["counts"]["amounts"] == 90
+    assert baseline["counts"]["direct"] > 0
+    baseline["metrics"]["direct_rate"] = 0
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+    run = subprocess.run([*cmd, "--compare", str(path)], check=True, capture_output=True, encoding="utf-8")
+    report = json.loads(run.stdout)
+    assert report["delta"]["direct_rate"] == report["metrics"]["direct_rate"]
+    assert "个百分点" in run.stderr and all(label in run.stderr for label in bench.LABELS.values())
+    with pytest.raises(ValueError, match="不一致"):
+        bench.compare(report, {"dataset": "other"})
+
+
+@pytest.mark.parametrize("ext", ["json", "tsv"])
+def test_private_dataset(qapp, tmp_path, monkeypatch, capsys, ext):
+    inputs, answer = next(bench.synthetic_cases())
+    image, results = inputs[0]
+    assert image.save(str(tmp_path / "sample-name.png"))
+    text = (json.dumps({"rows": answer.rows}) if ext == "json"
+            else "\n".join("\t".join(row) for row in answer.rows))
+    (tmp_path / f"sample-name.{ext}").write_text(text, encoding="utf-8-sig")
+    monkeypatch.setattr("ocr.OCREngine.recognize_image", lambda self, image, on_stage: results)
+    bench.main(["--dataset-dir", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert all(s not in out for s in ("sample-name", "项目", "1,000.00", str(tmp_path)))
+    report = json.loads(out)
+    assert report["counts"]["tables"] == 1 and report["counts"]["amounts"] == 3
+    assert report["dataset"].startswith("private-")
+
+
+def test_private_input_boundaries(tmp_path):
+    with pytest.raises(ValueError, match="仓库外"):
+        bench.private_files(bench.ROOT)
+    (tmp_path / "test.png").touch()
+    with pytest.raises(ValueError, match="答案"):
+        bench.private_files(tmp_path)
+    answer = tmp_path / "test.json"
+    answer.write_text('{"rows":[[123]]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="字符串"):
+        bench.read_answer(answer)
