@@ -41,7 +41,7 @@ def _page_boxes(path, index, text, size):
                     return None
                 if not ch.isspace() and category(ch) not in ("Cf", "Cc"):
                     left, bottom, right, top = layer.get_charbox(pos)
-                    boxes[pos] = QRectF(point(left, top), point(right, bottom)).normalized()
+                    boxes[pos] = QRectF(point(left, top), point(right, bottom))
             return boxes
     except (OSError, pdfium.PdfiumError):
         return None
@@ -80,6 +80,9 @@ def _glyphs(pdf, index, selection, image, path):
             rect = rect.adjusted(-.5, 0, .5, 0)
         elif rect.height() == 0 and rect.width() > 0:
             rect = rect.adjusted(0, -.5, 0, .5)
+        # intersected 会把倒置字框转为正宽高，必须先拒绝，否则按横坐标排序会倒读金额。
+        if rect.isEmpty():
+            return ()
         box = QRectF(rect.x() * sx, rect.y() * sy, rect.width() * sx, rect.height() * sy)
         box = box.intersected(QRectF(image.rect()))
         if box.isEmpty():
