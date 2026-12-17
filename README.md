@@ -1,121 +1,192 @@
 # GridStruct-V2
 
-Windows 本地截图、标注、贴图与文字识别工具，对标 PixPin 的常用操作。程序、托盘和新构建产物统一命名为 **GridStruct-V2**。
+[English](#english) | [中文](#中文) · [Releases](https://github.com/Clayprocess/GridStruct-v2/releases) · [Code signing policy](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md)
 
-范围以 [P0 范围文档](docs/p0-scope.md) 为准，交互参考成熟截图工具。下列功能已接入源码；实机验收状态见文末，不代表 P0 已全部验收通过。
+On-device document extraction, verification, and translation powered by open-source local models — built for data-sensitive finance, audit, and office workflows on Windows.
 
-**[代码签名与隐私/卸载政策（Code Signing Policy）](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md)**
+由开源本地模型驱动的端侧文档提取、核验与翻译——专为重视数据安全的财务、审计与办公工作流打造。
 
-截图、文档以及识别与翻译内容全部在本机离线处理，不上传。仅在主动检查或下载更新、下载可选翻译包、打开说明或反馈等链接时联网。默认下载源为 `downloads.clayclay.cc` 或 GitHub，反馈入口可打开 Teams。截图与贴图中的二维码均在本机离线解码。仅当用户主动点击二维码中的 HTTP(S) 链接时，程序才会交由系统默认浏览器打开该链接。
+## English
 
-卸载时先关闭开机自启并保存，关闭文档窗口，从系统托盘退出。要保留设置和历史，请先移出 `user-data`，再删除便携程序目录。
+### Why GridStruct-V2
 
-## 当前功能
+A single amount may need a quick check against a screenshot. A multi-page statement needs a record of which totals disagree and which pages were exported. GridStruct-V2 supports both tasks on the same Windows desktop, keeping the source visible as you review the results.
 
-- **截图**：虚拟桌面框选、窗口/元素吸附（同 PixPin 由一条常驻后台线程对鼠标所在点逐层做无障碍命中，小按钮、标签页关闭按钮这类深层控件也能框到；换元素时高亮框滑动过去，框内不压暗；滚轮切换父/子元素）、取色放大镜（15×7 像素、11 倍，显示坐标和颜色值）、选区移动与八方向缩放、尺寸提示（点击可输入宽高并锁定比例）；`R` 复用上次选区，`Ctrl+A` 选中当前屏幕、再按选中全部屏幕；`C` 复制鼠标处颜色，单按 `Shift` 切换颜色格式；方向键移动 1px，Shift+方向键收边、Ctrl+方向键扩边，拖拽时按住 Shift 锁定 1:1。Excel 里从单元格上拖动按格选区（同 Excel 拖选，合并单元格整块计入，拉边角也落在单元格边界），按住 `Alt` 自由框选。选区建立后显示浮动工具条（截图一打开就预先建好；拖动、调整选区时隐藏，松手再出现），进入标注时保留选区外遮罩。
-- **标注** 工具条左侧依次为形状（矩形、椭圆、聚光灯、局部放大镜）、画笔（画笔、荧光笔）、线条（箭头、直线、折线）和马赛克。点小箭头展开各组。分隔线右侧是文字、序号、橡皮擦。`1`～`7` 从左到右选组，连续按同一数字键循环切换组内工具。撤销用 `Ctrl+Z`，重做用 `Ctrl+Y`，选中标注后按 `Delete` 删除。
-- **本地打码** 马赛克菜单保留手动涂抹和框选。选择「智能脱敏」立即用本地 OCR 在原图查找长数字串、手机号、邮箱和金额等候选项。「同类打码」框选一处文字后会覆盖全图匹配的文字框。两种模式沿用手动马赛克的模式和强度，默认模糊，可在手动马赛克面板切换为像素化，点击遮罩可单独取消，批量操作可整体撤销。识别可能漏字或误盖，模糊和像素化也可能保留可辨认的信息，输出前请核对。
-- **样式与编辑**：矩形填充/圆角、7 种箭头、5 种线型、文字字体/字号/加粗/斜体/下划线/背景/描边、序号样式（圆形/描边圆形/方形数字、圆形字母）、起点与编号调整、像素化/模糊马赛克、荧光笔不透明度、橡皮大小（橡皮擦删除碰到的整条标注，不改原图）。`Ctrl+滚轮`调当前颜色不透明度；默认所有工具共用一个颜色（荧光笔单独记色）；复制、保存后在屏幕底部给出提示，保存的默认文件名带时间戳；画笔按住 Shift 画直线；Esc 同 PixPin 在任何状态下都关闭截图（输入文字、画折线时也一样，正在编辑的文字和折线先保留为标注）；默认直接退出。在设置的“截图”页开启退出确认后，丢弃未复制、未保存的标注或已编辑的识别文字前会先询问。文字点空白处结束输入，折线双击或右键结束。二级面板是主工具条下方的独立卡片，与主条左对齐、宽度随工具变化，主条位置不变。
-- **输出与取色**：截图复制、保存 PNG/JPG、贴图、文字识别；保存不改动剪贴板，成功提示里可点“复制路径”。取色在框选阶段完成：鼠标悬停按 `C` 复制颜色值，单按 `Shift` 在 RGB/Hex/HSV/HSL 间切换。
-- **图片和文字贴图**：拖动、滚轮缩放、`Ctrl+滚轮`调不透明度（每格 5%，10%～100%）、方向键微移、中键切换原始大小、`Space` 标注（确认后替换贴图）、`T` 置顶、`L` 锁定、鼠标穿透（穿透时不透明度最高 50%）；`Esc` 或右键菜单关闭。图片贴图按 `1` 逆时针、`2` 顺时针旋转 90°，也可用右键菜单。复制、保存、标注和表格识别沿用当前方向。复核已有文字时显示识别时的底图。旋转后手动执行文字识别或确认重新识别，会将当前方向保存为新底图，旋转角度归零，按新底图识别。双击识别文字复制整行，未锁定时双击空白处直接关闭，未识别出文字时整张图片都视为空白。图片外沿保留直角，静止时为中性细边，悬停时加深，激活时加粗。橙边表示锁定，绿边表示穿透。右键点击托盘图标，选择「取消所有贴图鼠标穿透」即可恢复操作。文字支持划选复制，右键编辑；图片支持文字识别。应用退出后恢复未关闭的贴图，主动关闭的贴图不会再次恢复。
-- **长截图**：手动/自动滚动、纵向/横向拼接、开始/暂停/继续、预览，点击「完成截图」后可标注或保存。预览和交付只使用选区内已确认的内容。单屏选区沿滚动方向不超过 512 个物理像素时，会在同屏沿该方向前后各临时读取最多 216 个物理像素，单侧不超过选区在该方向的长度，框外像素仅在本机内存中用于定位。唯一重叠经原像素确认后追加；逐像素对不上时（闪烁光标、抗锯齿抖动、吸顶/吸底栏）改用容差定位，最优位移仍须唯一，吸底栏只保留一份。失配时控制条提示回滚，重新定位自动恢复且保留历史；普通反向滚动仍在唯一匹配时裁尾。目标窗口变化时暂停，达到上限后停止采集，仍可完成或取消。不同滚动应用的兼容性仍需实机确认，阶段 A 验收与性能边界见[验收记录](docs/stage-a-longshot-acceptance.md)。
-- **文字识别**：后台串行本地识别，区分排队、首次加载、识别、完成/空结果、取消和失败/超时。保留原始四点框、文字与置信度，用稳定条目标识整理版面。截图和图片贴图叠加可选文字层，双击一处文字复制这一行；新建图片贴图后默认在后台自动识别（设置里可关）；等待显示在工具条或贴图里，可取消，超时写诊断到 `user-data/logs`；在工作台左上角右键点击设置按钮可切换置顶，打开后截图会话随即结束；右键“打开识别工作台”进入工作台的文字模式：左边原图可缩放、拖动、划选；右边是一份可直接修改的全文，上方切换排版（智能分段 / 原样换行 / 合并为一行，记住上次选择，识别完直接复制也按它）；改过文字再换排版会先确认。光标所在的文字在原图上高亮，点原图上的字，全文跳到对应位置；待核对文字标波浪线，`F8` 逐处跳转，文字正确时无需修改。改字只改全文，不回写原图文字层，原图上划选复制的始终是识别原文。相同截图转贴图复用结果，改过的全文随会话恢复；图像内容变化后结果失效。使用随项目提供的 PP-OCRv6 small 检测/识别模型，不在识别时下载模型。验收范围见[B–D 记录](docs/stages-bcd-ocr-acceptance.md)。
-- **表格识别**：截图工具条的「工作台」、图片贴图右键菜单、快捷识别卡片都能进入；文字识别、表格识别、识别文档共用一个工作台，用结果卡的“文字 / 表格”开关切换模式，左上角设置旁的“原图 / 结果 / 译文”可分别收起或展开各栏。先在整张图里自动框出由表格线围成的表格（只有外框的文本框不算），框外的标题和说明不进表格，一张图多张表时右侧按“表1/表2”切换；找不到有线表时，扫描图会按横线、留白和重复对齐的文字分表，把同一条记录的折行放回对应单元格。证据不足时按裁掉空白边后的整块内容当一张表，不把图片边缘当表格边界。点“框选表格”（`R`）可在原图上移动、改大小、删除或补画漏掉的表框，改完只重新分析改过的框，不重跑文字识别，没动过的表保留改字。可切换「自动网格」「按文字行」「仅留外框」等可用方案；左侧对照原图拖动、添加、删除行列线，框选格子合并/取消合并，右侧实时按文字框重新分格，可直接改字。人工改过或确认过的格子不会被重新分格覆盖，网格和改字都能撤销。识别把握较低、跨列拆分或明细金额有空白而无法完整验算时标黄，合计不符标红。复制后粘贴到 Excel/WPS 可保留合并单元格；可导出 xlsx（按文本写入，待核对格保留底色和批注，一张表一个工作表）、CSV（只能放一张表）、HTML；“复制表格”复制当前整表及已接续表，并提示待核对数量。
-- **识别文档**：托盘“识别文档…”、自设快捷键，或包里独立的“GridStruct-Doc.exe”（不进托盘，窗口全关即退出）都先打开空工作台。可在原图卡点“选择文件”（`Ctrl+O`）、拖入文件，或按 `Ctrl+V` 粘贴图片或本地文件，立即在当前窗口识别。空工作台显示最近成功打开的 5 个文件，可点文件名重开，点“清空”只移除记录。文件路径保存在本机便携配置中，直接粘贴的图片不记入。载入后 `Ctrl+V` 留给编辑区。已有文件时，点“打开文件”、按 `Ctrl+O` 或拖入文件都会另开工作台，原窗口的改字和识别进度保留。把文件拖到 EXE 图标或从命令行传入路径可直接识别。支持图片（PNG/JPG/BMP/TIFF/WebP，多页 TIFF 每帧一页）或 PDF（按 200 DPI 渲染，不支持加密 PDF）。每页按上面表格识别的方式自动框表、可框选调整。页码栏翻页（`Alt+←`/`Alt+→`）或输入页码回车跳转，页码无效、越界时只在状态栏提示。导出 xlsx 时一张表一个工作表，按“第N页-表M”命名；跨页的续表默认不合并，在下一页那张表上勾“接上一页”后接到上一页最后一张表后面，同一个工作表，相同的重复表头自动去掉。续页漏列时，只有表头能唯一对应首表才按列名对齐，缺列留空。列数增加、缺列无法匹配或同宽表头冲突时保留独立表格，工作台提示检查表头和列线。多张表时导出可选 xlsx 或网页（CSV 只能放一张表）；“复制表格”复制当前这张表，连同接上的续表。后台从当前页往后逐页分析，已出结果的页可以先复制。
-- **多页导出**：表格文件和原文 Word 都可等待全部识别完成后自动打开保存框，或只导出已完成的页面。切页、切换模式或按 Esc 取消等待。失败页会在保存前列出页码，确认后才跳过。部分文件默认名带已完成页数和总页数。
-- **公式文本**：表格复制的 HTML 和 XLSX 把疑似公式按文本保存，纯文本粘贴与 CSV 在公式前加单引号。CSV 没有单元格类型，长账号、前导零编号建议使用 XLSX，避免表格软件打开时自动转换。
-- **划词翻译**：在 Windows 应用中选中文字，按划词快捷键（新装默认 `Alt+T`）。优先直接读取选中文字，跳过密码框和管理员窗口。Teams 和 Zoom 桌面客户端（按进程名识别）不取词、不显示翻译图标，按 `Alt+T` 也不会临时复制。浏览器中的网页版仍按浏览器处理。最多读取 32 段选区，翻译前 3000 字，长文分段处理。可切换中英方向、拖动顶栏、停止生成、选字或复制译文。按 Esc、点卡外或开始截图会收起译文卡并取消任务。
-  - **选中文字后显示翻译图标**默认关闭。在托盘的「设置 → 离线翻译」开启后，拖选或快速双击、三击选词，点击选区旁的翻译图标即可翻译。翻译图标和托盘菜单仅读取选中文字，不访问剪贴板。无法确认选区位置时不显示翻译图标，仍可用快捷键。
-  - **兼容更多应用的取词模式**默认关闭。仅在主动按快捷键仍无法直接取词时，才尝试临时复制选中文字。无法确认选区来源或无法排除密码框时不会复制。跳过已知终端、代码编辑器、密码管理器和本程序。遇到无法备份的格式会跳过复制。即使恢复了原内容，系统剪贴板历史仍可能保留临时文字。
-  - 程序会尝试还原剪贴板，其他应用占用剪贴板时可能无法还原。出现提示时可点「重试还原」。检测到新内容后会停止还原，以免覆盖新内容。请先保存重要的剪贴板内容。
-- **设置与托盘**：设置窗口支持跨分类搜索，左侧导航包括常规、截图、保存、文字识别、快捷键、离线翻译和关于；明暗/系统主题、截图保存选项、工具颜色联动、部分工具偏好记忆、开机启动和关于页。截图（新装默认 `Alt+1`）、剪贴板贴图（`Alt+2`）、录制区域（`Alt+4`）、识别文档（默认不设，推荐 `Ctrl+Alt+D`）和划词翻译（`Alt+T`）的全局快捷键可在设置的“快捷键”页修改，确定后立即生效并持久化；新组合非法、重复或被其他程序占用时给出原因并保留原快捷键。升级保留已保存的快捷键，缺失项采用未被占用的默认键。点击「恢复默认」立即生效。页面底部可展开只读的「窗口内快捷键速查」。启动时未能启用的可选快捷键显示“冲突未生效”，不改该键也能保存其他设置。
+**On-device open-source models.** PP-OCRv6 small reads scanned text. SLANet-plus supports table structure recognition. The optional HY-MT3 pack translates between Chinese and English. All inference runs locally. The app never uploads documents, screenshots, recognized text or translations. Shared OCR results and table data structures let developers integrate additional local models without rewriting the review and export workflow.
 
-## 从源码运行
+### Two-layer workflow
 
-需要 Windows、Python 3.10+。在仓库根目录执行：
+#### Instant layer
+
+| Task | How it works |
+| --- | --- |
+| Capture and read | Press `Alt+1`, select a region and press `O` for quick OCR. Copy a line or a table directly from the capture. |
+| Check amounts | `Alt+2` pins clipboard content. After OCR, an image pin detects tables in the background. Select multiple cells to check the sum or copy the range into Excel. |
+| Record or translate | `Alt+4` starts region selection for recording. Select text in another app and press `Alt+T` to translate with the optional pack. |
+| Read QR codes | Captures and pinned images decode QR codes silently and offline. Opening a link requires a click. |
+
+#### Professional workbench
+
+Press `W` after selecting a region, or open `GridStruct-Doc.exe` for images, multi-page TIFFs and PDFs.
+
+1. **Extract.** Read usable text directly from digital PDFs and use OCR for scans. On borderless tables, spacing and repeated alignments help recover columns and wrapped entries.
+2. **Verify.** Compare cells with the source and correct grid lines. Each `Finding` records an issue such as uncertain text, incomplete detail or a total mismatch. Excel exports preserve review flags and notes, including acknowledged discrepancies.
+3. **Join pages deliberately.** Tables stay separate by default. When joining a continuation with missing columns, headers must identify the columns uniquely. Ambiguous matches stay separate.
+4. **Export.** Wait for all pages or explicitly export completed pages. Failed pages require confirmation before skipping. Partial filenames show page counts. Spreadsheet copy and export treat suspected formulas as text. Prefer XLSX for long account numbers and leading zeros.
+
+### Portable distribution and three entry points
+
+Extract the entire [Windows portable ZIP](https://downloads.clayclay.cc/stable/GridStruct-V2-portable.zip) into a writable folder. Keep `_internal/` alongside the executables. Python is included.
+
+| Executable | Purpose |
+| --- | --- |
+| `GridStruct-V2.exe` | Runs in the system tray and handles global shortcuts, captures and pins. |
+| `GridStruct-Doc.exe` | Opens the standalone workbench without starting the tray app. |
+| `GridStruct-Updater.exe` | Applies updates and handles recovery. The app invokes it when needed. |
+
+Check for updates in Settings → About. After confirmation, the updater downloads only the required layers — application (`app`), recognition models (`models`) and shared libraries (`runtime`). If your old package predates the `GridStruct-Doc.exe` rename, disable startup, quit and extract a full ZIP into a new folder. Move `user-data` if needed, then recreate shortcuts and re-enable startup if desired.
+
+For translation, download the separate pack in Settings → Offline Translation or import its ZIP locally.
+
+### Privacy, network disclosure and code signing
+
+Recognition, verification and translation work offline once the required models are installed. Only the following user actions contact external services.
+
+- Checking for updates, confirming downloads or downloading the translation pack contacts `downloads.clayclay.cc`, GitHub Releases or a configured source.
+- Opening help, project or policy links visits the project site or GitHub. Clicking an HTTP(S) QR link opens its destination in the default browser.
+- Opening configured feedback passes a recipient and template to Microsoft Teams. You edit and send the message yourself. External sites may receive your IP address and request path.
+
+The optional selection compatibility mode may temporarily copy selected text. Clipboard history can retain it even after the original clipboard is restored.
+
+**No current release has been signed by SignPath Foundation.** See the [Code signing policy](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md) for signing scope, roles and privacy details.
+
+### System changes, uninstallation and licensing
+
+The app leaves system files unchanged. Enabling startup writes the `PixShot` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` for the current user.
+
+1. Disable startup in Settings → General and save to remove that value.
+2. Save your work, close all document windows and quit from the system tray.
+3. Move `user-data` outside the portable folder to keep settings, recent paths, pinned content and the translation pack. This folder may contain sensitive data.
+4. Delete the portable folder. Files saved elsewhere remain in place.
+
+The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models retain their [third-party licenses](THIRD_PARTY_NOTICES.md). The separate translation pack has its own terms for HY-MT3, llama.cpp and OpenMP. Check its licenses before redistribution.
+
+## 中文
+
+### 从截图核对到整份文档复核
+
+只想核对几笔金额，可以把截图贴在桌面上，选中数字查看合计。要处理整份对账单，可以在工作台对照原图逐格修正，把合计差异和核对记录一起带入 Excel。
+
+**开源模型在本机运行。** PP-OCRv6 small 识别扫描文字，SLANet-plus 辅助还原表格结构，可选的 HY-MT3 翻译包提供中英互译。识别和翻译都在本机完成，应用不会上传截图、文档、识别文字或译文。后续接入其他开源本地模型时，可沿用现有的识别结果和表格数据接口，复用校对与导出流程。
+
+### 安装与增量更新
+
+从 [GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) 或[完整便携包](https://downloads.clayclay.cc/stable/GridStruct-V2-portable.zip) 下载 Windows ZIP，完整解压到可写目录，保留同级的 `_internal/`。无需另装 Python。
+
+| 程序 | 使用场景 |
+| --- | --- |
+| `GridStruct-V2.exe` | 日常截图、贴图、录屏和划词翻译。启动后常驻系统托盘，右键托盘图标打开设置。 |
+| `GridStruct-Doc.exe` | 独立打开识别工作台，也可把文件拖到程序图标上。关闭全部文档窗口后退出。 |
+| `GridStruct-Updater.exe` | 由程序调用，负责应用更新和故障恢复。 |
+
+在「设置 → 关于」手动检查更新。确认后，按需下载应用程序（`app`）、识别模型（`models`）、运行库（`runtime`）三层中需要更新的部分。
+
+**旧版首次迁移**　如果原包的文档入口尚未更名为 `GridStruct-Doc.exe`，旧更新器无法识别新清单。请先关闭自启并保存，退出旧版，将完整包解压到新目录，按需迁移 `user-data`，再重新设置快捷方式和自启。
+
+### 极速层
+
+- **截图取数**　按 `Alt+1` 框选，按 `O` 打开快捷识别。双击识别文字复制整行，遇到表格可单独复制到 Excel。截图和图片贴图会在本机静默解码二维码。
+- **贴图核算**　复制图片后按 `Alt+2`。新建图片贴图默认自动识别文字，完成后在后台检测表格。按住 `Shift` 拖选矩形区域，或用 `Ctrl+单击` 加选、取消同表单元格。选中至少两个数字后可点击求和值复制。数字与百分数混选时只显示计数。
+- **录屏与翻译**　按 `Alt+4` 框选录制区域。在「设置 → 离线翻译」下载可选包或导入本地 ZIP 后，可在其他应用选中文字，按 `Alt+T` 翻译。核对译文时请特别留意否定词、金额和单位。
+
+### 专业工作台
+
+截图框选后按 `W`，或用独立入口打开图片、多页 TIFF 或未加密的 PDF。左侧对照原图，右侧编辑识别结果，可按需展开译文。
+
+1. **还原版面**　电子 PDF 优先直读可用文字层，扫描件使用 OCR。无框表结合留白、横线和多行对齐关系划分列，尽量把折行放回同一格。可手动调框、拖动网格线或合并单元格。
+2. **核对差异**　低置信度文字、明细不全和合计不符统一记录为 `Finding`。按 `F8` 跳到下一处，按 `Ctrl+Enter` 提交修改或确认原值并继续。即使确认了原件上的错误合计，XLSX 仍保留红色底纹和确认说明。
+3. **接续跨页表格**　默认分表。勾选「接上一页」后，重复表头会去除。续页缺列时，只有表头能唯一匹配才按列对齐，缺列留空。新增列、匹配不清或同宽表头冲突时保留独立表格。
+4. **核对导出范围**　可等待全部识别完成，也可只导出已完成页。失败页会列出页码，确认后才跳过。部分导出的默认文件名带已完成页数和总页数。
+5. **保留原值**　复制表格和导出时防止疑似公式被执行。HTML 与 XLSX 按文本写入，纯文本和 CSV 在疑似公式前加单引号。长账号和前导零编号优先用 XLSX，避免打开 CSV 时被表格软件自动改写。
+
+### 默认快捷键
+
+全局快捷键可在「设置 → 快捷键」修改，升级保留已保存的组合。「识别文档」默认未绑定。编辑文字时，字母和数字用于输入。
+
+| 场景 | 按键 | 操作 |
+| --- | --- | --- |
+| 全局 | `Alt+1` / `Alt+2` | 截图 / 从剪贴板贴图 |
+| 全局 | `Alt+4` / `Alt+T` | 录制区域 / 划词翻译 |
+| 截图 | `1`–`7` | 形状、画笔、线条、马赛克、文字、序号、橡皮擦，连按循环切换组内工具 |
+| 截图 | `O` / `W` / `P` / `L` | 快捷识别 / 工作台 / 贴图 / 长截图 |
+| 截图 | `R` / `Shift+R` | 复用上次选区 / 录制当前选区 |
+| 截图 | `Enter` / `Ctrl+S` / `Esc` | 复制并结束 / 保存 / 先收起弹层，无弹层时取消截图 |
+| 图片贴图 | `Ctrl+C` / `Ctrl+S` | 优先复制选中的单元格 / 保存图片 |
+| 图片贴图 | `T` / `L` / `Space` / `1` / `2` | 置顶 / 锁定 / 标注 / 左旋 / 右旋 |
+| 贴图 | `Esc` | 有单元格选区时先清除，再按关闭 |
+| 工作台 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 展开或收起原图 / 结果 / 译文 |
+| 工作台 | `Ctrl+Tab` / `Alt+←` / `Alt+→` | 切换文字与表格 / 上一页 / 下一页 |
+| 工作台 | `Ctrl+O` / `Ctrl+S` | 打开文件 / 导出当前模式的结果 |
+| 标注与工作台 | `Ctrl+Z` / `Ctrl+Y` / `Delete` | 撤销 / 重做 / 删除选中的标注、表格线或表框 |
+
+### 隐私、联网与代码签名
+
+模型就绪后可断网识别、核验和翻译。仅以下主动操作会访问外部服务。
+
+- 检查更新、确认下载更新或下载翻译包时，访问 `downloads.clayclay.cc`、GitHub Releases 或自行配置的更新源。
+- 打开说明、项目或政策链接时，浏览器访问项目站点或 GitHub。只有主动点击二维码中的 HTTP(S) 链接，才会交由默认浏览器打开目标网站。
+- 打开已配置的反馈入口时，Microsoft Teams 启动页会接收收件人和预填模板，内容由你编辑并发送。外部站点可能收到 IP 地址和请求路径，请勿提交敏感信息。
+
+划词翻译的兼容取词模式默认关闭。开启后，快捷键直接取词失败时可能临时复制选中文字。即使恢复了剪贴板，系统历史仍可能保留文字。截图打码也可能漏盖或留下可辨认的信息，分享前请逐项检查。
+
+**当前已发布版本尚未由 SignPath Foundation 签名。** 签名范围、维护职责和隐私细节见 [Code signing policy](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md)。
+
+### 系统变更与卸载
+
+程序不修改系统文件。开启自启后，会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入名为 `PixShot` 的字符串值，指向主程序。
+
+1. 在「设置 → 常规」关闭开机自启并保存，程序会删除该值。
+2. 保存工作，关闭所有独立文档窗口，再从系统托盘右键菜单退出。
+3. 如需保留设置、最近文件路径、贴图会话和翻译包，先将 `user-data` 移出便携目录。该目录可能含原图和识别文字，请妥善保管。
+4. 删除整个便携目录。另存到其他位置的文件不会随之删除。
+
+### 从源码运行与测试
+
+在 Windows 上使用 Python 3.10+。确认 `assets/models/` 包含 `PP-OCRv6_det_small.onnx`、`PP-OCRv6_rec_small.onnx` 和 `slanet-plus.onnx`。在仓库根目录打开 PowerShell，运行以下命令。
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -X utf8 -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -X utf8 -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -X utf8 main.py
 ```
 
-应用常驻系统托盘，无常规主窗口。新装默认按 `Alt+1` 框选，使用浮动工具条开始标注或输出；双击选区或按 Enter 复制截图并结束。右键托盘可打开设置、从剪贴板创建贴图、识别文档或退出。长截图从截图工具条进入。
-
-### 截图交互约定
-
-新配置默认识别窗口及其中的控件，关闭十字辅助线，标注工具共用颜色（荧光笔单独记色）。升级会保留已保存的选项和快捷键。
-
-- 选中标注后，二级面板修改的是选中对象；点空白处落下一笔即回到绘制，下一笔仍用工具原来的默认样式。
-- 画笔、荧光笔、马赛克画笔和橡皮擦连续落笔，不因压到旧标注而转为拖动；`Ctrl` 点选旧标注进入编辑。几何工具仍可直接点选，`Alt` 可强制叠加绘制。
-- 框选后或标注时按 `O` 打开「快捷识别」浮卡、`W` 进入「工作台」、`P` 贴图、`L` 开长截图。框选后按 `Shift+R` 录制选区。编辑文字时字母和数字只用于输入。长截图控制条聚焦时用 `Space` 开始、暂停或继续，用 `Enter` 完成。
-- 图片贴图完成文字识别后会自动检测表格。按住 `Shift` 拖选矩形、单击选格或从起点扩选，`Ctrl+单击` 加选或取消同一张表内的单元格。选中至少两个数字时，底部显示汇总，点击求和值即可复制。数字和百分数混选时只显示计数。按 `Esc` 先清选区，再按进入关闭流程。
-- 图片贴图用 `Ctrl+C` 优先复制选中的单元格（去掉格内折行，保留行列位置），右键可清洗为 Excel 数字再复制。未选格时复制选中文字或图片。`Ctrl+S` 保存。图片贴图与工作台用 `Ctrl++`、`Ctrl+=` 放大，`Ctrl+-` 缩小，`Ctrl+0` 复原视图。
-- 工作台在结果卡右上角「更多」中可导出当前页 TXT。`Ctrl+S` 在文档模式导出 TXT，在表格模式导出表格。用 `Ctrl+1`、`Ctrl+2`、`Ctrl+3` 分别展开或收起原图、结果、译文，首次打开译文自动翻译。有原图时用 `Ctrl+Tab` 切换文字和表格。`Ctrl+Z` 撤销，`Ctrl+Y` 重做，`Delete` 删除选中的表格线或框。表格原图画布用 `M` 合并选中格子、`U` 取消合并。
-- 复制按钮和 `Enter` 结束当前截图：原图 OCR 有选中文字时复制这些文字，否则复制截图。`Ctrl+C` 在有选中文字时只复制文字、截图继续，没有选字时复制截图并结束。正在输入文字或数值时，`Ctrl+C` 保留输入框的复制行为。
-- 截图 OCR 识别到并排分栏或表格时，卡片自动加宽并显示只读“文档版式”。此时“翻译”按整页分栏和表格显示译文，数字、日期、金额、编号等单元格保留原文。点击“复制译表”可把单张译表粘贴到 Excel 或 Word。点击每张表右侧的复制图标可单独粘贴至 Excel，截图继续。切换到“智能分段”、“原样换行”或“合并为一行”可编辑全文和翻译选中文字，表格校对请打开工作台。“复制全文”按当前版式复制并结束截图，文档版式用制表符分隔单元格。“复制译文”或“复制已有译文”保留截图。收起识别卡片后，再点「快捷识别」即可展开原稿。窄屏下长截图、工作台、贴图和保存收进“更多操作”。
-- `Esc` 先关闭当前菜单、下拉或内联译文，没有弹出层时取消截图会话。可在设置中开启未保存标注的退出确认。长截图会话临时注册全局 `Esc`，焦点在被采集窗口时也可取消，结束后释放；注册冲突时提示通过控制条取消。
-- 长截图控制条优先避开采集区；操作控制条或离开采集区会暂停自动滚动，点击“继续”返回原窗口。显示「待对齐」时已保留当前结果，仍在观察画面，可往回慢滚或拖动滚动条退回已采集处，也可暂停、完成或取消。对齐后手动模式请用滚轮小步滚动，自动模式在鼠标仍在选区且目标窗口未变时会继续滚动。若反复失配，可扩大选区重截。
-- 预览下拉支持方向键、Enter/Space 和 Esc；选项操作、数值提交、菜单收起及撤销后，焦点返回画布。各工具默认样式、最近工具选择沿用；对象选中状态、OCR 选字、菜单和手动拖动的工具条位置仅属于当前会话。
-- 表格结果先定位首个待核对格子，`F8` 跳到下一处，`Ctrl+Enter` 提交改字或确认后继续。复制或导出不拦截，完成提示里带上尚未核对的数量；原凭证合计有误时可直接确认原值，工作台取消待核对标记，xlsx 仍保留红色底纹和已确认说明。差额按当前值减去上方明细合计计算。
-
-运行依赖为 PySide6、pypdfium2（读取 PDF 逐字坐标）、RapidOCR、onnxruntime 和 XlsxWriter（表格导出 xlsx）。安装依赖需要对应安装源；安装完成且本地模型齐全后，OCR 推理不需要联网。以下文件必须位于 `assets/models/`：
-
-```text
-PP-OCRv6_det_small.onnx
-PP-OCRv6_rec_small.onnx
-slanet-plus.onnx
-```
-
-`slanet-plus.onnx` 是表格结构模型（7.4 MB，Apache-2.0），与 rapid-table 1.0.3 包内文件相同，SHA256 `d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b`；由 onnxruntime 直接加载，不依赖 rapid-table。
-
-长截图控制条和遮罩的窗口捕获排除依赖 Windows 10 2004 或更新版本。多显示器和 DPI 适配已有实现，混合缩放组合需要在实际设备上确认。
-
-## 便携数据与 Windows ZIP
-
-配置保存为 `user-data/settings.ini`：源码运行时位于项目根目录，打包后位于 `GridStruct-V2.exe` 所在目录。首次创建 INI 时会迁移旧的 `GridStruct/GridStruct` 注册表配置，不删除原配置。
-
-在设置的“关于”页可复制带版本号的反馈模板。打开 Teams 中国区聊天时，优先使用本机 INI 的 `[feedback]` 段中的 `email`，留空则使用构建时的默认地址。正式构建从 Actions Secret `FEEDBACK_TEAMS_EMAIL` 注入，未配置时仅支持复制模板。地址随应用层明文分发，请只使用可公开的反馈地址。聊天打开后可编辑并自行发送。
-
-未关闭贴图的会话与图片保存在 `user-data/pins/`。将整个应用目录连同 `user-data/` 一起移动可保留配置和贴图；这是当前会话恢复，不是可浏览的贴图历史库。应用目录需要可写。 OCR 原始结果、布局、排版和改过的全文保存在 session.json 的有版本字段中（第 1 版的逐行校正恢复时并进全文），与原始 PNG 内容及 DPR 绑定。旧会话仍可恢复。个别记录损坏（缺图、字段损坏、OCR 损坏）时只隔离这几条，其余贴图照常恢复；原会话先完整备份为 `session-backup-时间.json`，再由用户选择继续自动保存或暂停以便修复后重试。
-
-打包采用 **PyInstaller 6.x onedir + ZIP**。只有构建包时才需要另行安装 PyInstaller：
+从托盘退出应用后运行自检。更多验证步骤见[贡献指南](CONTRIBUTING.md)。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m pip install "pyinstaller>=6,<7"
-.\.venv\Scripts\python.exe -X utf8 tools/build_portable.py --check
-.\.venv\Scripts\python.exe -X utf8 tools/build_portable.py
+.\.venv\Scripts\ruff.exe check .
+git diff --check
+.\.venv\Scripts\python.exe -X utf8 tools/check_architecture.py
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q
+.\.venv\Scripts\python.exe -X utf8 tools/check_shortcuts.py
 ```
 
-`--check` 只检查构建依赖和资源。构建默认输出到新的 `dist/portable-时间戳/`，其中包含 `GridStruct-V2/` 和 `GridStruct-V2-portable.zip`；也可用 `--output 新目录` 指定位置，已有目录不会覆盖。
+### 许可
 
-ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使用时完整解压到可写目录，启动 `GridStruct-V2.exe`，保留旁边的 `_internal/`；无需另外安装 Python。构建脚本校验资源哈希，并在 `build-manifest.json` 中记录依赖版本。资源校验不等于目标电脑运行验收，清单中的 `runtime_verified` 默认仍为 `false`。
+项目自有代码采用 [MIT 许可](LICENSE)。Qt/PySide6、PyInstaller、OCR 模型、图标和其他组件各自遵循上游许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-项目自有代码采用 MIT 许可。便携包随附 PySide6/Qt（含 LGPLv3 组件）、RapidOCR（Apache-2.0）、图标、模型和其他组件的许可与归属说明。[项目许可证](LICENSE) · [第三方许可与来源](THIRD_PARTY_NOTICES.md)
+可选翻译包独立分发，主项目 MIT 许可不覆盖其中的 HY-MT3、llama.cpp 和 OpenMP 运行库。使用与再分发前请核对包内的 `LICENSE-MODEL.txt`、`LICENSE-RUNTIME.txt`、`LICENSE-LLVM-OpenMP` 和 `SOURCES.json`。
 
-构建还会在独立进程加载包内 Qt 原生 DLL，避免仅有文件但不能导入的情况；通过后记录 `native_dependency_load_verified=true`。已修复构建环境误收第三方 ICU 导致 QtWidgets 无法导入的问题，构建进程的依赖搜索路径与用户系统配置隔离。
-
-文档入口更名为 `GridStruct-Doc.exe` 后，旧版更新器无法识别新清单。首次跨此变更升级请关闭旧版自启并退出，将完整包解压到新目录，按需迁移 `user-data`，重新设置自启和快捷方式。
-
-后续 GitHub Release（如 v0.3.3 起）在 `docs/releases/v<版本>.md` 正文附上 [Code Signing Policy](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md) 链接，并在首次更名时说明完整包迁移步骤。
-
-「设置 → 关于 → 更新源地址」供手动检查更新和下载翻译包共用，默认是 `https://downloads.clayclay.cc/stable/manifest.json`。启用 R2 发布时同步生成并上传[使用说明](https://downloads.clayclay.cc/stable/guide.html)。留空时从 GitHub Releases 获取最新的 `manifest.json` 或固定的 `translation-pack-v2` 翻译包。也可填写自有 HTTPS 清单完整地址，网络或 HTTP 服务不可用时自动切换至 GitHub。自有清单未提供 `translation` 时直接使用 GitHub 翻译包。下载翻译包时，若默认站点的清单无效或包信息与内置版本不符，会丢弃清单并改用内置 GitHub 地址。手动指定的其他清单校验失败、证书异常、不受信的重定向或下载包完整性校验失败仍会终止操作。换源后仍须匹配已确认的更新内容或内置的翻译包大小和 SHA-256。
-
-发布走 GitHub Releases：先把 `settings/dialog.py` 的 `_VERSION` 改成新版本，并在 `docs/releases/v<版本>.md` 写好发布说明，一起合入 master。然后在 Actions 页手动运行 `release` 工作流，或推送同名标签（如 `git push origin v0.1.0`）。`.github/workflows/release.yml` 在 Windows runner 上执行上面的构建，把 `GridStruct-V2-v<版本>-portable.zip` 挂到 Release。标签与 `_VERSION` 不一致、或缺少发布说明时构建直接失败。
-
-正式发布成功后，`r2` 任务从同一份便携 ZIP 生成 app、models 和 runtime 三层更新。仓库 Actions Secrets 需要 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`（仅授权目标桶对象读写），Variables 需要 `R2_ACCOUNT_ID`、`R2_BUCKET`（`gridstruct-public-downloads`）。配置不全时日志提示跳过，PR 只离线验证分包。更新源填写 `https://downloads.clayclay.cc/stable/manifest.json`，首次安装可直接下载 [完整便携包](https://downloads.clayclay.cc/stable/GridStruct-V2-portable.zip)。
-
-发布工具复用同名且大小一致的摘要 ZIP，保留桶内当前清单的翻译包入口，最后写入清单并从公开域名核验。需要同步更换翻译包时，在设置了上述四个环境变量的发布环境中运行 `python tools/publish_r2.py dist/release/GridStruct-V2 --version <版本> --notes-file docs/releases/v<版本>.md --translation-zip <翻译包路径>`。该命令会更新正式清单，只有传入 `--portable-zip` 才会同时更新完整包。若公开校验失败，清单可能已写入，请核对域名、缓存和报错对象后单独重跑失败的 `r2` 任务。
-
-发布构建从源码重新编译 PyInstaller 引导程序，并为三个 EXE（`GridStruct-V2.exe`、`GridStruct-Doc.exe`、`GridStruct-Updater.exe`）写入公司、描述和版本信息。版本号取 `_VERSION`，打包时逐一核验产品名、产品版本、文件版本与原始文件名。这是针对 v0.2.0 的 Defender `Trojan:Win32/Bearfoos.A!ml` 检测反馈所做的构建调整，尚不能据此判断检测原因，也不保证消除检测或 SmartScreen 提示。若认为检测有误，可到 [Microsoft 安全智能文件提交](https://www.microsoft.com/en-us/wdsi/filesubmission) 提交文件及检测名供复核，处理结果和时间由微软决定。本地自行打包默认使用所安装的 PyInstaller 引导程序。
-
-## 模块边界
+<details>
+<summary>开发者参考 · 模块边界</summary>
 
 跨模块默认从各模块 `__init__.py` 导入公开接口；下表明确列出的公开子模块也可直接导入。
 
 | 模块 | 职责 | 主要公开接口与边界 |
 |---|---|---|
 | `capture/` | 屏幕管理、桌面捕获、选区、吸附、截图流程、长截图 | `ScreenManager`、`DesktopCapture`、`ScreenFrame`、`ScreenshotFlow`、`LongShotFlow`、`ScreenShotWindow`、`RegionDetector`；将选区/拼接结果交给标注流程 |
+| `record/` | 区域录屏 | `RecordFlow` |
+| `dictionary/` | 离线英汉词典与财务术语 | `lookup`、`finance_entry` |
+| `update/` | 便携版更新与恢复 | `check_update`、`stage_update`、`handoff`、`recover_update` |
 | `annotate/` | 标注画布、工具、样式和浮动工具条 | `AnnotationWindow`、`AnnotationCanvas`、`MarkStyle`、`FloatPanel`、`create_tool`；输出动作调用其他模块的公开接口 |
 | `pin/` | 图片/文字贴图、窗口管理、会话保存恢复 | `show_pin`、`show_text_pin`、`show_pin_from_clipboard`、`restore_pins`、`save_pins`、`shutdown_pins`、`disable_click_through`；图片识别调用 OCR 接口 |
 | `ocr/` | 原始证据和全文文档、本地推理、后台任务、复核对话框与文字层 | `OCREngine`、`OCRResult`、`OCRDocument`、`OCRController`、`OCRResultDialog`、`OCRReviewPane`、`OCRTextEdit`、`LAYOUTS`、`add_text_layer`、`format_text`；不包含表格/公式识别 |
@@ -132,71 +203,4 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 
 设置窗口和划词卡用 PySide6 Qt Quick 和 Qt Quick Controls Basic，其余窗口沿用 Qt Widgets。Widgets 通过动态属性选择按钮样式，业务模块不直接写 QSS。
 
-## 范围外功能
-
-公式识别、动图/文件/LaTeX 贴图、单文件 EXE 属于 P1；本轮不实现 AI 自动打码、曲线等扩展标注功能。主包不含翻译资产。在「设置 → 离线翻译」手动下载或选择「导入本地 ZIP」安装离线翻译包（中英互译，约 1 GB）。可随时释放翻译内存或卸载，操作会中断正在进行的翻译。只有点击下载才会联网获取固定发行包，断网后如显示「继续下载」即可续传，主动取消会清除未完成的下载。两种安装方式使用相同的本地校验。托盘设置可开启「启动后自动准备离线翻译」（默认关闭），识别忙时跳过。工作台点击「翻译」会翻译当前全文或整张表，已有选区只用于双向对照，金额、编号等跳过的格保留原值。划词翻译读取所选文字。工作台与截图卡片中的参考译文可随时选中和复制。点击「复制译表」后可将译文表格直接粘贴到 Excel 或 WPS。生成中或中断的片段会标记未完成，金额、日期或编号等差异仅作提示，复制时不包含提示语。数字一致也请人工核对否定与术语。开发者可用 `python tools/build_translation_package.py --inputs 已备资产目录 --output 离线翻译包.zip` 离线构包并试安装。
-
-不做会员、登录、订阅、云同步、兑换码、工业条码、TTS、摄像头画中画、录屏剪辑和多语种切换界面。当前不提供可浏览的贴图历史库；可修改的全局快捷键为截图、剪贴板贴图、录制区域、识别文档和划词翻译。
-
-## 验证范围
-
-提交改动前的安装与自检命令见[贡献指南](CONTRIBUTING.md)。日常 CI 在 Windows 上验证 Python 3.10 安装和入口导入，并在 Python 3.12 上运行 Ruff、pytest、离屏冒烟和专项回归。发布工作流复用这些检查，通过后才编译引导程序并打包。
-
-2026-10-28 交互优化：Windows 源码离屏冒烟 `tools/smoke_check.py` 32/32 通过，含连续落笔、选中对象样式隔离、浮动工具条焦点、键盘预览选择、复制上下文和会话重置。`tools/check_longshot.py`、`tools/check_table.py` 专项通过，并检查了明暗主题渲染。临时全局 Esc 已验证注册/释放及 Qt 原生消息分发边界；本次尚未重做真实桌面外部焦点端到端验收，也未构建新发布包。
-
-此前桌面验收使用真实 Windows 窗口，未运行离屏渲染。已操作框选、浮动工具条、矩形标注、取色格式切换、文字贴图编辑及退出恢复、设置窗口层级、本地 OCR 和原图文字选择复制；OCR 原图文字重影、画布边距及置顶贴图遮挡设置的问题已修复并复测。验收使用合成数据窗口，辅助入口调用正式应用回调，不作为发布功能。
-
-OCR 后续补齐也已实机验证：截图与图片贴图默认保留原图文字层，划选复制得到实际文字，右键可主动打开全文复核；图片贴图放大到 110% 后选字区域仍与原图对齐。段落整理通过乱序行、同行片段、双列及跨栏标题等纯数据检查；该算法为几何启发式，尚未验证复杂业务版面的准确率。
-
-自动长截图已在真实桌面合成页面完成从顶部到底部的连续采集：初始 1012 像素，加上实际滚动 2066 逻辑像素 × 1.5 DPR，导出尺寸精确为 1149×4111，包含最后 39 像素短步；到底后无变化一秒自动暂停。长图末尾可滚动浏览和标注，完整导出保留末尾标记。实测修复了反向滚轮、钩子线程超时、重复行误配和短步拼接缓慢。自动滚动采用一格滚轮加稳定帧确认，与参考文档的固定步长/间隔不同，以适配不同应用的滚轮设置。
-
-这些结果不代表所有应用与屏幕环境都已通过。P0 关闭还要求按范围文档，在工作电脑日常使用 ZIP 包一周，确认截图输出、贴图与 OCR 三条链路稳定。
-
-2026-10-11 已在打包 EXE 上完成可见桌面交互验收：`portable-20261011-130851` 跑通快捷键框选、矩形/箭头、撤销/重做、PNG 保存、图片复制贴图、110% 缩放与 JPG 保存。实际 PNG/JPG 均为 1066×549 像素。
-
-`portable-20261011-131450` 修复了“箭头仍选中时抢占 OCR 文字右键菜单”的问题，并已重新实测快捷键截图、箭头标注、OCR 文字菜单、全文复核与复制、截图直接贴图、贴图 OCR 划选复制、由文字剪贴板创建贴图，以及退出后恢复图片和文字贴图。复制结果通过读取系统剪贴板核对。验收证据保存在 `.local-run/packaged-ocr-review.png`、`.local-run/packaged-pin-ocr.png`，输出样本为 `.local-run/packaged-annotated.png` 和 `.local-run/packaged-pin.jpg`。
-
-最近一次完成正式包桌面验收的是 `portable-20261011-135117`（当时名称为 PixShot）。针对 OCR 看起来没有启动，已修复识别完成没有明显反馈的问题：截图工具条持续显示状态并提供“查看全文”，贴图底部显示识别状态和原图选字说明；失败、取消、超时和无文字也有状态提示。实机正式包识别合成样本得到 13 处文字，全文入口与中文复制通过；这不等于已复现所有用户环境中的模型启动失败。证据为 `.local-run/ocr-feedback-fixed.png` 和 `.local-run/ocr-pin-feedback-fixed.png`。
-
-控件吸附修复了 UIA 首个重叠容器提前返回、零面积结构父节点丢弃子树的问题。纯 provider 回归先失败后通过；可见桌面源码验证了独立 Qt 按钮和输入框，新正式包验证了资源管理器文件名控件的蓝色吸附框。未暴露可访问性元素的自绘界面仍可能只能吸附窗口。2026-11-05 起吸附只用 MSAA 点命中（同 PixPin），不再做 UIA 整窗遍历，`tools/check_snap_provider.py` 随之删除；OCR 反馈回归仍为 `tools/check_ocr_feedback.py`（可见业务窗口、模拟模型结果）。
-
-桌面自动化验收使用同一个正式 EXE 的显式参数 `GridStruct-V2.exe --desktop-check`：将浮动窗口暴露为可枚举窗口，并显示调用正式业务回调的入口。正常启动不带参数，保持原有浮动窗口行为。未进行离屏操作；该模式的通过不等于普通窗口模式、多屏混合 DPI 或一周日常稳定性均已验证。构建清单仍保留构建时的 `runtime_verified=false`，具体交互范围以本节为准。
-
-仓库保留以下开发辅助脚本，需按验证目的显式运行：
-
-| 脚本 | 用途与限制 |
-|---|---|
-| `tools/smoke_check.py` | 离屏合成样本回归，覆盖标注、OCR、拼接、设置和生命周期等；2026-10-18 在 master `d6f0d5b` 上离屏（Linux，`QT_QPA_PLATFORM=offscreen`）重跑 21/21 通过，未覆盖真实桌面交互 |
-| `tools/windows_smoke.py` | 会显示合成窗口，检查 Windows 吸附（含 MSAA 点命中 16px 小按钮）、快捷键、滚轮钩子及捕获排除；不能代替真实应用滚动与交互验收 |
-| `tools/check_capture_exit.py` | 离屏子进程验收：控件查询永久阻塞时仍可退出、销毁 Qt 对象及退出进程；查询繁忙时反复截图，卡住的线程不超过 2 条，查询恢复后可继续精化 |
-| `tools/check_snap_hit.py` | 离屏假 MSAA 树：检查点命中逐层下钻、窗口对象复用与引用释放，两段式查询（先出命中框，再沿 accParent 补出整张表格/行，可中断、有缓存），等结果时保留旧框（不闪回外层）、停在同一点不重复查询、框内移动也重查、静止悬停到期细化、慢窗口降级、滚轮切父层；无鼠标事件时也检查查询卡死，丢弃线程、拉黑窗口并由新线程继续服务；查询完成与超时判断交错不崩溃；截图开始预热鼠标下和前台窗口，浏览器类程序唤醒无障碍树并二次命中取小框；Excel/Word/Zoom 走 UIA 逐层取子元素并缓存，取不到退回 MSAA；UIA 最小的分支是空容器时换同层其他分支（任务栏图标），刚唤醒取到的空子元素过 0.5 秒重取，Chromium 网页子窗口一并唤醒 |
-| `tools/probe_snap_apps.py` | 仅 Windows、只用标准库：在真实程序窗口按网格取点，对比 MSAA 与 UIA 的元素层级和耗时（不记录名称和文字），用于决定按程序适配 |
-| `tools/probe_snap_hit.py` | 仅 Windows：直接调用 `capture/snap.py` 的点命中实现在真实窗口取点，验收各程序的最内层大小、层数和耗时 |
-| `tools/build_portable.py --check` | 构建依赖与资源预检；不生成包、不启动应用 |
-
-2026-10-28 修复截图退出阻塞：外部控件查询由每类至多一条的后台 daemon 执行，界面关闭不等待 COM 返回，旧结果不会访问已关闭的窗口；查询繁忙时先保留窗口级吸附，后续移动可重试。冻结遮罩上的 Esc 与标注窗口共用编辑结束及退出确认路径。Windows 源码离屏冒烟 30/30、阻塞退出子进程检查 5/5 通过；3840×2160、150% 实机已验证进入标注后点击选区外再按 Esc 能完整退出，原生后台 MSAA 命中 16px 按钮约 15ms。这些检查未重新构建发布 ZIP。
-
-合成 OCR 样本只验证回归和接线，不代表真实业务文字准确率。混合 DPI、多屏交互、不同滚动应用和打包后的目标电脑运行需分别记录实测结果。
-
-2026-10-11 合并远程更新后，应用与构建产物统一为 GridStruct-V2；内部自启项和单实例锁保留旧标识，避免升级后重复启动。整合了固定 11×11 @8× 跟随放大镜和窗口快照预览，并保留后台 UIA 控件精化及 OCR 反馈修复。合并后通过源码编译、吸附 provider 回归、可见业务窗口 OCR 反馈回归与模拟注册表兼容检查；`portable-20261011-141553` 构建、资源与原生依赖加载、ZIP CRC 校验通过。该合并包尚未重新完成真实桌面全流程验收，前述旧包实测结果不覆盖新增放大镜和快照行为。
-
-
-## 多显示器与混合 DPI
-
-进程通过 `app.manifest` 和启动时的 `SetProcessDpiAwarenessContext(-4)` 声明 PerMonitorV2；`SetProcessDpiAwareness(2)` 仅作为不支持 V2 系统的兼容回退。两者的区别见 [Microsoft DPI 初始化说明](https://learn.microsoft.com/en-us/windows/win32/hidpi/setting-the-default-dpi-awareness-for-a-process)。
-
-`capture_virtual_desktop()` 返回 `DesktopCapture`，逐屏保留原生 `QPixmap` 和 DPR，不再创建统一最大 DPR 的整桌面位图。每屏有独立覆盖层，共享全局逻辑选区控制器。单屏裁切保持原生像素和 DPR；跨屏裁切按各屏物理位置拼接为 DPR=1 的图片，不重采样，屏幕排列或缩放差异形成的空白保留。跨屏结果在可滚动标注视口中编辑。
-
-屏幕坐标通过 `ScreenManager` 的 `whole_rect`、`screen_at`、点/矩形双向换算进入；图像自身的局部坐标使用同一模块的 `image_*` 方法，避免把标注图片 DPR 误当所在显示器 DPR。Qt 在 Windows 上的逻辑屏幕排列可能有空洞，屏幕原点来自原生监视器信息，参见 [Qt High DPI](https://doc.qt.io/qt-6/highdpi.html)。
-
-屏幕管理使用原生监视器枚举和 Qt 信息兜底、互斥刷新，监听添加/移除、几何/DPI 与 `TaskbarCreated`。捕获仍使用 Qt `grabWindow`，本次没有另做多套捕获后端。每屏尺寸异常最多重抓两次；原生尺寸用于校验，避免非整数缩放下逻辑尺寸反乘产生一像素误差。截图选区阶段遇到屏幕变化会隐藏旧覆盖层、清空旧选区、重新捕获并重建；已进入标注时结束旧截图会话。长截图会暂停并保留已有结果，防止把不同尺寸或 DPR 的帧混入拼接。
-
-2026-10-11 本机只有一块 3840×2160、150% 显示器。已验证：源码进程 PerMonitorV2、原生整屏裁切逐像素一致、Windows 原生冒烟、BFS 四项、可见 Qt 业务窗口的截图/长截图生命周期与高 DPI 标注/OCR；内存检查覆盖负原点、100/125/150/200/225% 坐标和裁切、混合 DPR 原生拼接以及重试次数。向自身隐藏接收窗口发送 `TaskbarCreated` 后刷新通过，不等于实际重启 Explorer。脚本中的截图复制在边界记录输出，不等于真实系统剪贴板验收。
-
-尚未验证：两块真实混合 DPI 显示器上的文字清晰度、鼠标跨屏连续框选、截图期间真实分辨率/缩放切换、物理插拔，以及任务管理器 DPI 列人工核对。桌面控制工具的应用授权等待超时，真实鼠标验收未完成；上述程序内检查不能替代这些硬件与交互验收。
-
-## 表格校对工作台（本次实现）
-
-识别工作台的文字模式会随右栏宽度自动换行，复制全文保留实际换行。正文滚轮滚动，Ctrl+滚轮 或右下角加减按钮调整阅读字号，正文内 Ctrl+0 回到 100%。原图独立缩放。在工作台按 Esc 取消当前操作或选择，空闲时保留窗口。用标题栏关闭按钮或 Alt+F4 退出。
-
-表格识别窗口新增左右画布内悬浮工具组、45:55 初始比例、右表缩放/平移与连续多选、5px 最小线距、直接拖角改框，以及金额格式自动识别和原表预览。复核操作移到右上，复制与导出继续使用已有实现。同页多表在右侧画布左下使用等宽标签，溢出时独立滚动，选中状态不改变槽宽。确认决策、替代方案和验收边界见 [工作台记录](docs/table-review-workbench.md)。
+</details>
