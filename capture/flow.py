@@ -72,7 +72,8 @@ class ScreenshotFlow(QObject):
             logging.exception("截图失败")
             show_message(None, "无法截图", "无法读取屏幕，请检查显示设置后重试。" if isinstance(exc, OSError) else str(exc))
             return
-        self._win = ScreenShotWindow(self._shot, keep_open=True, last_region=self._last_region)
+        self._win = ScreenShotWindow(self._shot, keep_open=True, last_region=self._last_region,
+                                     hotkeys=self._hotkeys)
         self._win.regionSelected.connect(self._on_region)
         self._win.selectionChanged.connect(self._on_selection)
         self._win.actionRequested.connect(self._trigger_action)
