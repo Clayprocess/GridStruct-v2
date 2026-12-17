@@ -24,6 +24,7 @@ from .manifest import (
 
 from .transaction import RECEIPT, locked_install
 
+DEFAULT_MANIFEST_URL = "https://downloads.clayclay.cc/stable/manifest.json"
 MANIFEST_URL = f"{GITHUB_RELEASES}/latest/download/manifest.json"
 NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
 
@@ -44,7 +45,7 @@ class DownloadIncomplete(ValueError):
 
 
 def manifest_url(*, cleared=False):
-    default = MANIFEST_URL if cleared else "https://downloads.clayclay.cc/stable/manifest.json"
+    default = MANIFEST_URL if cleared else DEFAULT_MANIFEST_URL
     return os.environ.get("GRIDSTRUCT_UPDATE_URL", default)
 
 
