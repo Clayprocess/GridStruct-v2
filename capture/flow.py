@@ -4,10 +4,10 @@
 from enum import Enum, auto
 import logging
 
-from PySide6.QtCore import QObject, QRect, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRect, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from .qrcode import QRActions, QRScan
+from .qrcode import QRActions, scan_qr
 from .screen import capture_virtual_desktop
 from .overlay import ScreenShotWindow
 from annotate import AnnotationWindow, FloatPanel
@@ -120,9 +120,7 @@ class ScreenshotFlow(QObject):
         if revision != self._qr_revision:
             return
         image = self._win.capture.crop(rect, self._win.selection_pixels).toImage()
-        scan = QRScan(revision, image)
-        scan.result.ready.connect(self._show_qr)
-        QThreadPool.globalInstance().start(scan)
+        scan_qr(image, self._show_qr, revision)
 
     @Slot(int, str)
     def _show_qr(self, revision, text):

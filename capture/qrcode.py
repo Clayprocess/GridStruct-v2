@@ -2,7 +2,8 @@
 
 from html import escape
 
-from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QUrl, Signal
+from shiboken6 import isValid
+from PySide6.QtCore import QEvent, QObject, QRunnable, QThreadPool, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QWidget
 
@@ -20,12 +21,41 @@ def decode_qr(image: QImage) -> str:
     gray = image.convertToFormat(QImage.Format_Grayscale8)
     pixels = np.ndarray((gray.height(), gray.width()), np.uint8, gray.constBits(),
                         strides=(gray.bytesPerLine(), 1))
+    if pixels.min() == pixels.max():
+        return ""
+    detector = cv2.QRCodeDetector()
+
     try:
-        text, _, _ = cv2.QRCodeDetector().detectAndDecode(pixels)
+        for candidate in _candidates(cv2, pixels):
+            text, _, _ = detector.detectAndDecode(candidate)
+            if text.strip():
+                return text
     except (cv2.error, UnicodeDecodeError):
         # 损坏的码和无法解为文字的二进制载荷不提供操作。
         return ""
-    return text if text.strip() else ""
+    return ""
+
+
+def _candidates(cv2, source):
+    yield source
+    # 原图保留高分屏上的小码，只限制整屏和长截图的重试成本。
+    size = max(source.shape)
+    if size > 2048:
+        scale = 2048 / size
+        source = cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+    def padded(data):
+        margin = max(8, min(data.shape) // 8)
+        return cv2.copyMakeBorder(data, margin, margin, margin, margin,
+                                  cv2.BORDER_CONSTANT, value=255)
+
+    yield padded(source)
+    if size < 160:
+        factor = min(6, 320 // size)
+        source = cv2.resize(source, None, fx=factor, fy=factor, interpolation=cv2.INTER_NEAREST)
+    _, binary = cv2.threshold(source, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    yield padded(binary)
+    yield padded(cv2.bitwise_not(binary))
 
 
 def web_url(text: str) -> QUrl | None:
@@ -41,7 +71,13 @@ class _Result(QObject):
     ready = Signal(int, str)
 
 
-class QRScan(QRunnable):
+def scan_qr(image, callback, revision=0):
+    scan = _QRScan(revision, image)
+    scan.result.ready.connect(callback)
+    QThreadPool.globalInstance().start(scan)
+
+
+class _QRScan(QRunnable):
     def __init__(self, revision, image):
         super().__init__()
         self.result = _Result()
@@ -49,7 +85,10 @@ class QRScan(QRunnable):
         self.image = image
 
     def run(self):
-        self.result.ready.emit(self.revision, decode_qr(self.image))
+        text = decode_qr(self.image)
+        # 应用退出时 Qt 可能先于后台解码销毁信号源。
+        if isValid(self.result):
+            self.result.ready.emit(self.revision, text)
 
 
 class QRActions(QWidget):

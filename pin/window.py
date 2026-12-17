@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (
     QApplication, QGraphicsView, QGraphicsScene,
     QGraphicsTextItem, QGraphicsPixmapItem, QFrame, QSystemTrayIcon,
 )
-from PySide6.QtGui import QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
+from PySide6.QtGui import QDesktopServices, QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
 from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, Slot
 
+from capture import scan_qr, web_url
 from styles import tokens as T
 from ui import (
     floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
@@ -423,6 +424,8 @@ class _PinBase(QWidget):
         if selected:
             menu.addAction(menu_icon("copy"), "复制选中文字", "Ctrl+C",
                            lambda: QApplication.clipboard().setText(selected))
+        if self.kind == "image":
+            self._add_qr_actions(menu)
         menu.addAction(menu_icon("save-as"), "保存为文件", "Ctrl+S", self._save)
         menu.addSeparator()
         if self.kind == "text":
@@ -692,6 +695,7 @@ class _PinImageView(QGraphicsView):
             text = item.toPlainText()
             menu.addAction(menu_icon("mode-text"), "复制这一行", lambda: QApplication.clipboard().setText(text))
             menu.addAction(menu_icon("open-wb"), "打开识别工作台", pin._ocr_controller.show_results)
+            pin._add_qr_actions(menu)
             pin._add_thumbnail_action(menu)
             menu.exec(event.globalPos())
             menu.deleteLater()
@@ -708,6 +712,8 @@ class PinWindow(_PinBase):
         super().__init__()
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
+        self._qr_text = ""
+        scan_qr(self._base.toImage(), self._set_qr_text)
         self._expanded_pos = None
         self._rotation = 0
         self._ocr_controller = None
@@ -719,6 +725,19 @@ class PinWindow(_PinBase):
         if document is not None:
             self._ensure_ocr_controller()
             self._ocr_controller.adopt_document(document, self._base)
+
+    @Slot(int, str)
+    def _set_qr_text(self, _revision, text):
+        self._qr_text = text
+
+    def _add_qr_actions(self, menu):
+        if not self._qr_text:
+            return
+        menu.addAction(menu_icon("copy"), "复制二维码内容",
+                       lambda: QApplication.clipboard().setText(self._qr_text))
+        url = web_url(self._qr_text)
+        if url:
+            menu.addAction(menu_icon("open-wb"), "打开二维码链接", lambda: QDesktopServices.openUrl(url))
 
     def _update_hint(self):
         if self._expanded_pos is not None:
