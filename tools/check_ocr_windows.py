@@ -22,7 +22,7 @@ from table.grid import Candidate, Suggestion
 from table.model import GridSpec
 from table.pages import ImagePage
 from tray import create_tray
-from ui import APP_ICON_SIZES, app_icon_pixmap, install_theme_updates, set_taskbar_app_id
+from ui import APP_ICON_SIZES, app_icon_pixmap, install_theme_updates, set_taskbar_app_id, taskbar_mode
 
 
 def flush(app):
@@ -31,7 +31,7 @@ def flush(app):
     app.processEvents()
 
 
-def check_taskbar_group(window):
+def check_taskbar_group(window, icon_mode):
     # 直接读回 Shell 保存的分组图标和 ID，WM_GETICON 只能证明缩略图有图标。
     import ctypes
     from uuid import UUID
@@ -44,7 +44,7 @@ def check_taskbar_group(window):
     get_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(methods[5])
     release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(methods[2])
     try:
-        for pid, expected in ((3, "gridstruct.ico,0"), (5, "Clayprocess.GridStructV2")):
+        for pid, expected in ((3, f"gridstruct-{icon_mode}.ico,0"), (5, "Clayprocess.GridStructV2")):
             key = UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le + pid.to_bytes(4, "little")
             value = ctypes.create_string_buffer(24)
             get_value(store, key, value)
@@ -76,7 +76,8 @@ def check_icons(app, image):
     def verify(mode):
         flush(app)
         assert app.property("theme_mode") == mode
-        expected = app_icon_pixmap(16, mode).toImage()
+        icon_mode = taskbar_mode(mode)
+        expected = app_icon_pixmap(16, icon_mode).toImage()
         icons = [app.windowIcon(), tray.icon()]
         for window in windows:
             assert window.testAttribute(Qt.WA_SetWindowIcon)
@@ -84,7 +85,7 @@ def check_icons(app, image):
             if app.platformName() == "windows":
                 import ctypes
                 from ctypes import wintypes
-                check_taskbar_group(window)
+                check_taskbar_group(window, icon_mode)
                 send = ctypes.windll.user32.SendMessageW
                 send.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
                 send.restype = ctypes.c_ssize_t

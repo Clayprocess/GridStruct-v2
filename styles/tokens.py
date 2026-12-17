@@ -272,10 +272,9 @@ TABLE_OUTSIDE = (0, 0, 0, 28)
 # OCR 原图选字：只叠半透明底色，不遮住原图字形；明暗主题共用（叠在截图像素上，与界面主题无关）。
 OCR_SELECTION = (59, 130, 246, 96)
 OCR_HOVER = (59, 130, 246, 28)
-# Windows 任务栏与应用可独立切换主题，徽标自带固定底色。
-APP_ICON_BACKGROUND = "#1e232a"
-APP_ICON_BORDER = "#38404b"
-APP_ICON_MARK = "#ffffff"
+# 以图标所在的背景为准，静态 EXE 在深浅背景上共用钢蓝灰。
+APP_ICON_MARK = {"light": "#18181b", "dark": "#ffffff"}
+APP_EXE_ICON_COLOR = "#60728b"
 # 复制、保存等结果提示的停留时长。
 TOAST_MS = 1600
 TOAST_BOTTOM = 48
