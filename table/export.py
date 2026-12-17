@@ -12,6 +12,8 @@ from math import ceil
 from unicodedata import east_asian_width
 
 from styles import tokens as T
+from .amounts import clean_excel_amount
+from .review import join_lines
 from .model import PENDING, CellMerge, GridSpec, TableCell, TableDocument
 
 SHEET_NAME = "识别结果"
@@ -42,6 +44,28 @@ def stack(documents, remove_repeated_headers=False):
     # 合成表只用于输出，网格线取行列序号即可。
     grid = GridSpec(tuple(range(len(cells) + 1)), tuple(range(columns + 1)), tuple(merges))
     return TableDocument(grid, tuple(cells))
+
+
+def single_line(text):
+    return join_lines(text.splitlines()).replace("\t", " ")
+
+
+def selection_document(document, selected, *, clean=False):
+    """只输出选中的锚点，跨格与不连续选区之间的空位都保留。"""
+    rows, columns = zip(*selected)
+    top, left = min(rows), min(columns)
+    bottom, right = max(rows) + 1, max(columns) + 1
+    spans = []
+    for merge in document.grid.merges:
+        if (merge.top, merge.left) in selected:
+            bottom, right = max(bottom, merge.bottom), max(right, merge.right)
+            spans.append(CellMerge(merge.top - top, merge.left - left, merge.bottom - top, merge.right - left))
+    cells = [[TableCell()] * (right - left) for _ in range(bottom - top)]
+    for r, c in selected:
+        text = single_line(document.cell(r, c).text)
+        cells[r - top][c - left] = TableCell(clean_excel_amount(text) if clean else text)
+    grid = GridSpec(tuple(range(bottom - top + 1)), tuple(range(right - left + 1)), tuple(spans))
+    return TableDocument(grid, tuple(map(tuple, cells)))
 
 
 def to_tsv(document):

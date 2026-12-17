@@ -117,6 +117,11 @@ class OCRDocument(QObject):
         return self._draft if self._draft is not None else self.recognized_text()
 
     @property
+    def capture(self):
+        """同图贴图可复用原始版面，包括已判定无表的结果。"""
+        return self._capture
+
+    @property
     def preview(self):
         # 仅截图卡片展示派生版式，不写入贴图或工作台的可编辑全文。
         if self._capture and self._mode == "paragraph" and self._draft is None:

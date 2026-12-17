@@ -224,6 +224,11 @@ QGraphicsView {{
     border: none;
     padding: 0;
 }}
+QFrame#PinSummary {{
+    background: {g['pill']};
+    border-radius: {T.WORKBENCH_PILL_HEIGHT // 2}px;
+}}
+QFrame#PinSummary > QFrame {{ background: transparent; }}
 QGraphicsView#PinImageView {{ background: transparent; }}
 QComboBox {{
     padding-right: 28px;

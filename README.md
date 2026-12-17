@@ -41,7 +41,8 @@ python -m venv .venv
 - 选中标注后，二级面板修改的是选中对象；点空白处落下一笔即回到绘制，下一笔仍用工具原来的默认样式。
 - 画笔、荧光笔、马赛克画笔和橡皮擦连续落笔，不因压到旧标注而转为拖动；`Ctrl` 点选旧标注进入编辑。几何工具仍可直接点选，`Alt` 可强制叠加绘制。
 - 框选后或标注时按 `O` 识字、`T` 识表、`P` 贴图、`L` 开长截图。框选后按 `Shift+R` 录制选区。编辑文字时字母和数字只用于输入。长截图控制条聚焦时用 `Space` 开始、暂停或继续，用 `Enter` 完成。
-- 图片贴图用 `Ctrl+C` 复制选中文字或图片，`Ctrl+S` 保存。图片贴图与工作台用 `Ctrl++`、`Ctrl+=` 放大，`Ctrl+-` 缩小，`Ctrl+0` 复原视图。
+- 图片贴图完成文字识别后会自动检测表格。按住 `Shift` 拖选矩形、单击选格或从起点扩选，`Ctrl+单击` 加选或取消同一张表内的单元格。选中至少两个数字时，底部显示汇总，点击求和值即可复制。数字和百分数混选时只显示计数。按 `Esc` 先清选区，再按进入关闭流程。
+- 图片贴图用 `Ctrl+C` 优先复制选中的单元格（去掉格内折行，保留行列位置），右键可清洗为 Excel 数字再复制。未选格时复制选中文字或图片。`Ctrl+S` 保存。图片贴图与工作台用 `Ctrl++`、`Ctrl+=` 放大，`Ctrl+-` 缩小，`Ctrl+0` 复原视图。
 - 工作台在结果卡右上角「更多」中可导出当前页 TXT。`Ctrl+S` 在文档模式导出 TXT，在表格模式导出表格。用 `Ctrl+1`、`Ctrl+2`、`Ctrl+3` 分别展开或收起原图、结果、译文，首次打开译文自动翻译。有原图时用 `Ctrl+Tab` 切换文字和表格。`Ctrl+Z` 撤销，`Ctrl+Y` 重做，`Delete` 删除选中的表格线或框。表格原图画布用 `M` 合并选中格子、`U` 取消合并。
 - 复制按钮和 `Enter` 结束当前截图：原图 OCR 有选中文字时复制这些文字，否则复制截图。`Ctrl+C` 在有选中文字时只复制文字、截图继续，没有选字时复制截图并结束。正在输入文字或数值时，`Ctrl+C` 保留输入框的复制行为。
 - 截图 OCR 在“智能分段”下按局部栏组阅读。识别到有线表或重复对齐的表格时，卡片自动加宽并显示只读“文档版式”。点击每张表右侧的复制图标可单独粘贴至 Excel，截图继续。切换到“原样换行”或“合并为一行”可编辑全文，表格校对请打开工作台。“复制全文”按当前版式复制并结束截图，文档版式用制表符分隔单元格。“复制译文”或“复制已有译文”保留截图。收起识别卡片后，再点文字识别即可展开原稿。窄屏下长截图、表格识别、贴图和保存收进“更多操作”。
@@ -107,7 +108,7 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 | `pin/` | 图片/文字贴图、窗口管理、会话保存恢复 | `show_pin`、`show_text_pin`、`show_pin_from_clipboard`、`restore_pins`、`save_pins`、`shutdown_pins`、`disable_click_through`；图片识别调用 OCR 接口 |
 | `ocr/` | 原始证据和全文文档、本地推理、后台任务、复核对话框与文字层 | `OCREngine`、`OCRResult`、`OCRDocument`、`OCRController`、`OCRResultDialog`、`OCRReviewPane`、`OCRTextEdit`、`LAYOUTS`、`add_text_layer`、`format_text`；不包含表格/公式识别 |
 | `recognition.py` | 组合文字文档和统一工作台 | `OCRResultDialog` 兼容旧调用，仍从 `ocr` 公开导出 |
-| `table/` | PDF 文字直读、页面分栏与嵌表、表格网格分析、网格校对与表格导出 | `open_table`、`open_document`、`open_text_workbench`、`TableDialog`、`capture_layout`、`has_header`、`to_html`、`to_tsv`、`build_page_layout`（返回 `PageLayout`，含 `ColumnGroup`、`TextBlock`、`TableBlock`、`SourceSpan`）；文字框来自 `ocr` 的 `OCREngine`/`OCRResult`，网格与文档是纯数据（`table/model.py`） |
+| `table/` | PDF 文字直读、页面分栏与嵌表、表格网格分析、网格校对与表格导出 | `open_table`、`open_document`、`open_text_workbench`、`TableDialog`、`capture_layout`、`capture_tables`、`selection_document`、`summarize_selection`、`SelectionSummary`、`has_header`、`to_html`、`to_tsv`、`build_page_layout`（返回 `PageLayout`，含 `ColumnGroup`、`TextBlock`、`TableBlock`、`SourceSpan`）；文字框来自 `ocr` 的 `OCREngine`/`OCRResult`，网格与文档是纯数据（`table/model.py`） |
 | `export/` | 截图图片保存 | `save_image`；当前支持 PNG/JPG；表格的 xlsx/CSV 导出在 `table/` |
 | `translation/` | 截图识别卡片与工作台（文字、表格）的只读中英翻译 | `download_package()` 显式下载，`can_resume_download()` 只读检查，`discard_download()` 清除残件，`install_package(zip_path)` 默认安装至 `user-data/translation/<package_id>`，`is_installed` 仅查存在，`verify_install` 全量诊断，`use_install` 校验并持锁至服务退出，`uninstall_package` 卸载，`TranslationClient` 通过 `run_host()` 共享推理，用 `check_result(source, text)` 获取 `TranslationResult` 及差异提示，空闲 5 分钟释放 |
 | `selection/` | Windows UIA 后台取词、圆标与悬浮卡 | `SelectionController.trigger()` 默认仅读 UIA，`trigger(hotkey=True)` 可按设置申请兼容复制，`dismiss()` 在截图前同步收起并取消任务 |
