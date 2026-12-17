@@ -94,7 +94,7 @@ class GridSpec:
     vertical_lines: tuple
     merges: tuple = ()
     # 空表也要把外框来源交给校对层。网格方案按几何去重，来源不参与比较。
-    region_source: Literal["ruled", "manual", "fallback"] = field(default="manual", compare=False)
+    region_source: Literal["ruled", "borderless", "manual", "fallback"] = field(default="manual", compare=False)
     _merge_map: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):

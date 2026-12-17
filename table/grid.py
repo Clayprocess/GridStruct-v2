@@ -71,9 +71,11 @@ TEXT_ROWS = "text_rows"
 MANUAL = "manual"
 RULES = "rules"
 PDF_COLUMNS = "pdf_columns"
+BORDERLESS = "borderless"
 STRATEGY_LABELS = {STRUCTURE: "自动网格", TEXT_ROWS: "按文字行", MANUAL: "仅留外框",
-                   RULES: "按表格线", PDF_COLUMNS: "按文字坐标"}
+                   RULES: "按表格线", BORDERLESS: "按对齐列", PDF_COLUMNS: "按文字坐标"}
 MESSAGES = {
+    BORDERLESS: "已按列间留白和对齐的记录起点划分",
     RULES: "已按原图表格线划分",
     PDF_COLUMNS: "已按文字坐标划分",
     STRUCTURE: "已按原图表格线自动生成网格",
@@ -479,11 +481,13 @@ def _repeated_alignment(grid, tokens):
 
 # ---- 汇总 ----
 
-def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"):
+def suggest(image, tokens, structure=None, *, masks=None, region_source="manual", projected=None):
     """structure 为 SLANet 网格（失败时 None）；返回按分数排好的候选。"""
     height, width = image.shape[:2]
     rules = detect_rules(image, masks)
     candidates = []
+    if projected is not None:
+        candidates.append(score(projected, BORDERLESS, tokens, rules, alignment=1., topology=1.))
     if tokens and (structure is None or any(t.pdf_text for t in tokens)) and rules.strong:
         ruled = _ruled_grid(rules)
         if ruled:
@@ -500,10 +504,10 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     if text is not None:
         candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1], topology=TEXT_TOPOLOGY_VALIDITY))
 
-    # 完整框线或重复的 PDF 列间空白优先；证据不足时继续按原分数选模型和文字行。
+    # 完整框线或重复的列间空白优先；证据不足时继续按原分数选模型和文字行。
     ranked, seen = [], set()
     def rank(item):
-        exact = item.strategy in (RULES, PDF_COLUMNS) and item.score >= MIN_AUTOMATIC_SCORE
+        exact = item.strategy in (RULES, PDF_COLUMNS, BORDERLESS) and item.score >= MIN_AUTOMATIC_SCORE
         return exact, item.score, rules.strong and item.strategy == STRUCTURE
 
     for candidate in sorted(candidates, key=rank, reverse=True):

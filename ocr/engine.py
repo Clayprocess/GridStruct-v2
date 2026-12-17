@@ -63,6 +63,13 @@ class OCREngine:
                 on_stage("recognizing")
             return self._recognize_image(image)
 
+    def recognize_lines(self, crops):
+        """已经按行裁好的 BGR 小图直接批量读字，避免窄列被检测器当成竖排。"""
+        with self._lock:
+            self._ensure()
+            result = self._engine.recognize_txt(crops)
+            return tuple(zip(result.txts, result.scores))
+
     def _recognize_image(self, image: QImage) -> list[OCRResult]:
         from capture import ScreenManager
         img = image.convertToFormat(QImage.Format_BGR888)
