@@ -673,7 +673,10 @@ class FloatPanel(QWidget):
         for tool_id, label, icon_name in tools:
             action = menu.addAction(_menu_text(tool_id, label), lambda _=False, tid=tool_id: self._pick(tid))
             action.setCheckable(True)
-            menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self.selected_tool() == tid))
+            if _GROUP_OF[tool_id] == "mosaic":
+                menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self._variant["mosaic"] == tid))
+            else:
+                menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self.selected_tool() == tid))
             self._menu_icons.append((action, icon_name))
         caret.setMenu(menu)
         self._carets.append(caret)
@@ -918,9 +921,7 @@ class FloatPanel(QWidget):
             return
         if tool_id != self._variant[group]:
             self._variant[group] = tool_id
-            # 每张新截图从手动马赛克开始，避免点击主按钮意外发起批量操作。
-            if group != "mosaic":
-                get_settings().setValue(f"annotation/{group}_tool", tool_id)
+            get_settings().setValue(f"annotation/{group}_tool", tool_id)
             self._show_variant(group)
             self.refresh_icons(self._mode)
         self._buttons[group].setChecked(True)
