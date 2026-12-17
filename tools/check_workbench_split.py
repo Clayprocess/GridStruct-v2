@@ -63,7 +63,8 @@ def geometry(dialog):
         assert dialog.rect().contains(rect) and dialog.childAt(rect.center()) is button, (button.text(), rect)
         assert button.width() >= button.sizeHint().width() and button.height() == 32, (button.text(), rect)
         if isinstance(button, AppButton) and button.kind == "icon":
-            assert button.width() == 32
+            bar = space.image_tools
+            assert button.width() == (24 if button in (bar.left, bar.right, bar.deskew, bar.stamp) else 32)
     return [QRect(b.mapTo(dialog, QPoint()), b.size()) for b in controls]
 
 

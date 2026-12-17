@@ -21,6 +21,20 @@ _LABELS = {"source": "原图", "result": "结果", "reference": "译文"}
 _M = T.GEMINI_METRICS
 
 
+class _WaitingPreview(QWidget):
+    """文字编辑器尚未就绪时，仍可核对经过处理的原图。"""
+    image = None
+
+    def paintEvent(self, event):
+        if self.image is None:
+            return
+        rect = QRect(QPoint(), self.image.size().scaled(self.size(), Qt.KeepAspectRatio))
+        rect.moveCenter(self.rect().center())
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.drawImage(rect, self.image)
+
+
 def draw_popup(painter, rect, colors):
     # 阴影完全留在透明窗口内，避免系统给圆角另套一层矩形阴影。
     m = T.GEMINI_METRICS
@@ -181,7 +195,7 @@ class WorkbenchSplit(QWidget):
         self.source = self.panes["source"].stack
         self.image_tools = ImageTools(self)
         self.panes["source"].layout().addWidget(self.image_tools)
-        self.waiting = QWidget()
+        self.waiting = _WaitingPreview()
         self.source.addWidget(self.waiting)
         self.result = self.panes["result"].stack
         self._sync_cards()
@@ -364,9 +378,13 @@ class WorkbenchSplit(QWidget):
         self.stop()
         self._view = view
         self.image_tools.setVisible(bool(self.host.pages))
-        self.image_tools.setEnabled(view is not None and not self.host._amount_preview)
         if self.host.pages:
-            self.image_tools.set_page(self.host.pages[self.host._index], self.host._regions_mode)
+            current = self.host.pages[self.host._index]
+            # 等待文字时仍能撤回去章，缩放和其他变换沿用原先的禁用规则。
+            self.image_tools.setEnabled((view is not None or current.stamp_removal) and not self.host._amount_preview)
+            self.image_tools.set_page(current, self.host._regions_mode, view is not None)
+        if page is not self.waiting:
+            self.waiting.image = None
         self.source.setCurrentWidget(page)
         if self._fit:
             self._fit_image()
