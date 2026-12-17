@@ -48,10 +48,12 @@ def _ordered(page, results):
 
 
 def _prose_line(text):
-    # 英文按单词和字母判断，排除分组长号码。中日韩正文通常没有词间空格。
+    # 窄栏中文常在十个字左右折行，不能依赖空格分词。放宽到十字时保留带编号的字段。
     letters = [c for c in text if c.isalpha()]
+    cjk = sum(ord(c) >= 0x2E80 for c in letters)
     return (len(letters) >= 16 and len(text.split()) >= 4
-            or sum(ord(c) >= 0x2E80 for c in letters) >= 12)
+            or cjk >= 12
+            or cjk >= 10 and not any(c.isdigit() for c in text))
 
 
 def _prose_columns(document):

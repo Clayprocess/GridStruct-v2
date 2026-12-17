@@ -1,5 +1,6 @@
 """合成贴图的真实鼠标、键盘与剪贴板交互。"""
 
+from threading import Event
 from unittest.mock import Mock, patch
 
 import pytest
@@ -58,7 +59,9 @@ def test_background_table_and_shift_select(make_pin, qapp):
     assert len(threads) == 1 and threads[0] != get_ident()
     view = pin._content.viewport()
     QTest.mouseClick(view, Qt.LeftButton, Qt.ShiftModifier, QPoint(175, 100))
-    assert copy(pin, qapp) == "USD 1 200"
+    QTest.keyClick(view, Qt.Key_W, Qt.ControlModifier)
+    assert pin.isVisible() and copy(pin, qapp) == "USD 1 200"
+    assert pin._build_menu().actions()[-1].text() == "关闭贴图"
     QTest.mouseClick(view, Qt.LeftButton, Qt.ShiftModifier, QPoint(175, 150))
     assert copy(pin, qapp).splitlines() == ["USD 1 200", "(20)"]
 
@@ -160,22 +163,46 @@ def test_copy_unwrap_and_clean_menu(make_pin, qapp):
     assert copy(pin, qapp).splitlines() == ["第一行 说明\tUSD 1 200", "乙\t(20)"]
 
 
-@pytest.mark.parametrize("columns", [1, 3])
-def test_prose_does_not_activate(make_pin, qapp, columns):
+@pytest.mark.parametrize("cached", [False, True], ids=["scan", "cache"])
+@pytest.mark.parametrize("columns, width", [(1, 13), (3, 10), (3, 11), (3, 12), (3, 13)])
+def test_prose_does_not_activate(make_pin, qapp, cached, columns, width):
+    from table import capture_layout
+
     image = QImage(1200, 240, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
-    records = [OCRResult(QRect(20 + 380*c, 20 + 35*r, 300, 23), text, .99)
-               for r in range(5) for c, text in enumerate(
-                   ["雨停后我们沿着河岸继续往前走", "花园里的树木已经长出了新叶", "远处的山坡渐渐被夕阳照亮"][:columns])]
-    pin = make_pin(image, records)
+    lines = ["雨停后我们沿着河岸继续往前走", "花园里的树木已经长出了新叶", "远处的山坡渐渐被夕阳照亮了"]
+    records = [OCRResult(QRect(20 + 380*c, 20 + 35*r, 300, 23), text[:width], .99)
+               for r in range(5) for c, text in enumerate(lines[:columns])]
+    capture = capture_layout(image, records, Event()) if cached else None
+    pin = make_pin(image, records, capture)
     assert not pin._content.tables and not pin._summary
     QTest.mouseClick(pin._content.viewport(), Qt.LeftButton, Qt.ShiftModifier, QPoint(50, 30))
     assert copy(pin, qapp) == "" and not qapp.clipboard().image().isNull()
 
 
+@pytest.mark.parametrize("cached", [False, True], ids=["scan", "cache"])
+@pytest.mark.parametrize("field", ["表头", "短字段", "编号"])
+def test_chinese_borderless_table_still_selectable(make_pin, qapp, cached, field):
+    from table import capture_layout
+
+    image = QImage(1200, 240, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    rows = [["滨江新区第一实验小学", "滨江新区建设路东校区", "春季开放时间另行通知"] for _ in range(5)]
+    if field == "表头":
+        rows[0] = ["名称", "地址", "备注"]
+    else:
+        for i, row in enumerate(rows):
+            row[0] = "东校区" if field == "短字段" else f"滨江新区第一实验小学{i}"
+    records = [OCRResult(QRect(20 + 380*c, 20 + 35*r, 300, 23), text, .99)
+               for r, row in enumerate(rows) for c, text in enumerate(row)]
+    capture = capture_layout(image, records, Event()) if cached else None
+    pin = make_pin(image, records, capture)
+    QTest.mouseClick(pin._content.viewport(), Qt.LeftButton, Qt.ShiftModifier, QPoint(50, 65))
+    assert copy(pin, qapp) == rows[1][0]
+
+
 def test_cached_merge_dpr_and_rotation(make_pin, qapp):
     from dataclasses import replace
-    from threading import Event
     from table import capture_layout
     from table.model import CellMerge
 

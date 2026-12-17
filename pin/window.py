@@ -256,7 +256,7 @@ class _PinBase(QWidget):
     def keyPressEvent(self, event):
         key, modifiers = event.key(), event.modifiers()
         arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
-        if key == Qt.Key_Escape or (key == Qt.Key_W and modifiers & Qt.ControlModifier):
+        if key == Qt.Key_Escape:
             self.close()
         elif key == Qt.Key_S and modifiers == Qt.ControlModifier:
             self._save()
@@ -492,8 +492,8 @@ class _PinBase(QWidget):
             action.setChecked(round(self._opacity * 100) == percent)
             action.triggered.connect(lambda checked=False, value=percent: self.set_opacity(value / 100))
         menu.addSeparator()
-        keys = "Ctrl+W" if editing or cells else "Esc / Ctrl+W"
-        menu.addAction(menu_icon("x"), f"关闭贴图\t{keys}", self.close)
+        close_label = "关闭贴图" if editing or cells else "关闭贴图\tEsc"
+        menu.addAction(menu_icon("x"), close_label, self.close)
         return menu
 
     def state(self):
@@ -701,7 +701,6 @@ class _PinImageView(QGraphicsView):
         item = self.scene().focusItem()
         key, modifiers = event.key(), event.modifiers()
         pin_shortcut = (key == Qt.Key_Escape
-                        or key == Qt.Key_W and modifiers & Qt.ControlModifier
                         or key in (Qt.Key_1, Qt.Key_2, Qt.Key_Space, Qt.Key_T, Qt.Key_L) and not modifiers
                         or key in (Qt.Key_C, Qt.Key_S, Qt.Key_0, Qt.Key_Plus, Qt.Key_Equal, Qt.Key_Minus)
                         and modifiers & Qt.ControlModifier)
