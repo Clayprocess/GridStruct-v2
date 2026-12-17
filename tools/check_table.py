@@ -203,7 +203,7 @@ def check_stacked_output():
     first = TableDocument(grid, ((TableCell("甲"), TableCell("10")), (TableCell("乙"), TableCell("20"))))
     second = TableDocument(grid, ((TableCell("甲"), TableCell("10")), (TableCell("丙"), TableCell("30"))))
     assert stack((first, second)).rows == (*first.rows, *second.rows), "无表头重复记录默认不得删除"
-    assert stack((first, second), True).rows == (*first.rows, second.rows[1])
+    assert stack((first, second), True).rows == (*first.rows, *second.rows), "去重只适用于已确认的重复表头"
     merged = TableDocument(GridSpec((0, 1, 2), (0, 1, 2), (CellMerge(0, 0, 2, 1),)),
                            (second.cells[0], (TableCell(), TableCell("30"))))
     combined = stack((first, merged), True)

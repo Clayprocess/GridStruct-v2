@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 
-from .headers import has_header
+from .headers import HEADER_FIELDS, has_numeric_column
 from .model import CellMerge, GridSpec, TableCell, TableDocument
+
+_FIELDS = HEADER_FIELDS | {"部门", "负责人", "期初", "期末", "余额", "编号", "科目", "本期", "上期"}
 
 
 @dataclass(frozen=True)
@@ -25,14 +27,18 @@ def _text_label(value):
     return any(ch.isalpha() for ch in value)
 
 
-def _header_conflict(header, labels, page):
-    if header == labels:
+def _header_evidence(document, labels):
+    # 两张表要分别判断。相同的地名、人名甚至整行重复，都不能证明首行是表头。
+    names = {label.casefold() for label in labels if label}
+    if not all(map(_text_label, names)):
         return False
-    # 续页可能直接从数据行开始，金额或编号碰巧相同不能作为表头冲突的证据。
-    shared = set(header) & set(labels)
-    return has_header(page) or (any(map(_text_label, shared)) and (
-        sorted(header) == sorted(labels) or all(_text_label(value) for value in header if value)
-    ))
+    known = names & _FIELDS
+    if "" in labels:
+        # 横向合并的表头会留下空格，整列缺值本身不算表头证据。
+        return bool(known and any(m.top == 0 and m.bottom == 1 for m in document.grid.merges))
+    if len(known) >= 2:
+        return True
+    return not any(ch.isdigit() for name in names for ch in name) and has_numeric_column(document)
 
 
 def assess(first: TableDocument, page: TableDocument) -> Alignment:
@@ -40,12 +46,21 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
     header, labels = _labels(first), _labels(page)
     width, count = len(header), len(labels)
     if count == width:
-        if _header_conflict(header, labels, page):
+        both_headers = _header_evidence(first, header) and _header_evidence(page, labels)
+        columns = tuple(range(width))
+        if not both_headers:
+            return Alignment(columns)
+        if labels != header:
             diff = "、".join(str(i) for i, (a, b) in enumerate(zip(header, labels), 1) if a != b)
             return Alignment(conflict=f"第 {diff} 列表头与首表不符")
-        repeated = (labels == header and any(header) and page.grid.row_count > 1
+        seen = set()
+        for i, name in enumerate(labels, 1):
+            if name and name in seen:
+                return Alignment(conflict=f"第 {i} 列表头重复，无法唯一匹配")
+            seen.add(name)
+        repeated = (first.grid.row_count > 1 and page.grid.row_count > 1
                     and not _tall_header(first) and not _tall_header(page))
-        return Alignment(tuple(range(width)), repeated)
+        return Alignment(columns, repeated)
 
     size = f"首表 {width} 列，本页 {count} 列"
     if count > width:
@@ -64,12 +79,15 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
         if labels.count(label) > 1 or header.count(label) > 1:
             return Alignment(conflict=f"{size}，第 {i} 列表头重复，无法唯一匹配")
         columns.append(header.index(label))
+    if (first.grid.row_count == 1 or page.grid.row_count == 1
+            or not _header_evidence(first, header) or not _header_evidence(page, labels)):
+        return Alignment(conflict=f"{size}，无法确认双方首行都是表头")
     for merge in page.grid.merges:
         # 横向合并必须仍占连续、同序的列，否则会吞掉补空列或错置锚点。
         span = columns[merge.left:merge.right]
         if span != list(range(span[0], span[0] + len(span))):
             return Alignment(conflict=f"{size}，第 {merge.left + 1} 列起的合并单元格无法对齐")
-    return Alignment(tuple(columns), page.grid.row_count > 1)
+    return Alignment(tuple(columns), repeated=True)
 
 
 def stack(documents, remove_repeated_headers=False):

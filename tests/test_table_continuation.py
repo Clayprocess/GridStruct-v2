@@ -78,3 +78,45 @@ def test_headerless_data_with_same_amount():
     first = document(("A", "100"), ("B", "200"))
     page = document(("C", "100"), ("D", "400"))
     assert export.stack([first, page], True).rows == first.rows + page.rows
+
+
+@pytest.mark.parametrize("tail", [(), (("北京", "李四"),)])
+def test_headerless_subset_is_not_a_header(tail):
+    first = document(("上海", "华东", "张三"), ("北京", "华北", "王五"))
+    corrected = TableCell("张三", original_text="张叁", status=CORRECTED)
+    page = document(("上海", "张叁"), *tail).with_cell(0, 1, corrected)
+    assert "表头" in assess(first, page).conflict
+    with pytest.raises(ValueError, match="表头"):
+        export.stack([first, page], True)
+    assert page.cell(0, 1) is corrected
+
+
+@pytest.mark.parametrize("rows", [
+    (("上海", "李四"),),
+    (("上海", "李四"), ("北京", "王五")),
+    (("上海", "张三"), ("北京", "王五")),
+])
+def test_headerless_text_rows_are_all_retained(rows):
+    first = document(("上海", "张三"), ("苏州", "王五"))
+    page = document(*rows)
+    assert export.stack([first, page], True).rows == first.rows + rows
+
+
+def test_lone_matching_row_is_never_removed():
+    first = document(("项目", "期初", "期末"), ("A", "100", "200"))
+    page = document(first.rows[0])
+    assert export.stack([first, page], True).rows == first.rows + page.rows
+    assert "表头" in assess(first, document(("项目", "期末"))).conflict
+
+
+@pytest.mark.parametrize("first, page", [
+    ((("项目", "金额"), ("A", "100")), (("部门", "负责人"), ("销售部", "李四"))),
+    ((("项目", "期初", "期末"), ("A", "100", "200")), (("品名", "金额", "金额"), ("钢材", "10", "20"))),
+    ((("项目", "期初", "期末"), ("A", "100", "200")), (("货物", "余量", "余量"), ("钢材", "10", "20"))),
+    ((("品名", "金额", "金额"), ("A", "100", "200")), (("品名", "金额", "金额"), ("B", "10", "20"))),
+])
+def test_incompatible_equal_width_headers(first, page):
+    result = assess(document(*first), document(*page))
+    assert "表头" in result.conflict and "列" in result.conflict
+    with pytest.raises(ValueError, match="表头"):
+        export.stack([document(*first), document(*page)], True)
