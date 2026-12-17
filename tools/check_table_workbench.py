@@ -52,6 +52,40 @@ def make_dialog():
     return dialog
 
 
+def check_continuation():
+    dialog = make_dialog()
+    dialog.show_page(1)
+    dialog._table.item(0, 1).setText("期末")
+    with patch("table.dialog.show_toast") as toast:
+        dialog._join.click()
+        message = toast.call_args.args[0]
+        assert "未接续" in message and "第 2 列" in message and "列线" in message
+        assert "未接续" in dialog._join.toolTip()
+        assert len(dialog._sheets()) == 2
+        dialog._copy()
+        assert "未接续" in toast.call_args.args[0]
+        assert app.clipboard().text().count("项目") == 1
+        dialog._table.item(0, 1).setText("数量")
+        assert len(dialog._sheets()) == 1 and "未接续" not in dialog._join.toolTip()
+        # 已经接上后再次改坏表头，复制和导出必须按最新结构重新判断。
+        dialog._table.item(0, 1).setText("期初")
+        dialog.show_page(0)
+        dialog._copy()
+        assert "未接续" in toast.call_args.args[0] and "期初" not in app.clipboard().text()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "separate.xlsx"
+            with (patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")),
+                  patch("settings.get_settings") as settings):
+                settings.return_value.value.return_value = folder
+                dialog._export_file()
+            assert "未接续" in toast.call_args.args[0]
+            with ZipFile(path) as book:
+                assert "xl/worksheets/sheet2.xml" in book.namelist()
+                assert "期初" in book.read("xl/sharedStrings.xml").decode()
+    dialog.close()
+    app.processEvents()
+
+
 def check_sheet(mode):
     apply_theme(app, mode)
     dialog = make_dialog()
@@ -664,6 +698,7 @@ if __name__ == '__main__':
         check_sheet(mode)
         check_summary(mode)
         check_table_picker(mode)
+    check_continuation()
     check_continuous_regions()
     check_interrupted_move()
     check_region_history()

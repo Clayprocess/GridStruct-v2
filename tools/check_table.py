@@ -203,7 +203,7 @@ def check_stacked_output():
     first = TableDocument(grid, ((TableCell("甲"), TableCell("10")), (TableCell("乙"), TableCell("20"))))
     second = TableDocument(grid, ((TableCell("甲"), TableCell("10")), (TableCell("丙"), TableCell("30"))))
     assert stack((first, second)).rows == (*first.rows, *second.rows), "无表头重复记录默认不得删除"
-    assert stack((first, second), True).rows == (*first.rows, second.rows[1])
+    assert stack((first, second), True).rows == (*first.rows, *second.rows), "去重只适用于已确认的重复表头"
     merged = TableDocument(GridSpec((0, 1, 2), (0, 1, 2), (CellMerge(0, 0, 2, 1),)),
                            (second.cells[0], (TableCell(), TableCell("30"))))
     combined = stack((first, merged), True)
@@ -820,8 +820,11 @@ def check_document(app, mode):
     tables = dialog._state.tables
     assert len(tables) == 2 and tables[0].review.document.rows[1][1] == "1,201"
     assert any("说明文字" in token.text for token in tables[1].review._tokens), tables[1].review._tokens
-    # 第 2 页仍接在上一页最后一张表（现在是表 2，说明文字那张）后面。
-    assert [name for name, _document, _members in dialog._sheets()] == ["第1页-表1", "第1页-表2", "第3页-表1"]
+    # 末表变成单列说明文字，不能再把第 2 页的四列数据接到它后面。
+    sheets = dialog._sheets()
+    assert [name for name, _, _ in sheets] == ["第1页-表1", "第1页-表2", "第2页-表1", "第3页-表1"]
+    assert sheets[2][1] is page_two.tables[0].review.document
+    assert "第 2 页未接续" in dialog._pending_note(sheets)
 
     # 一张都不框的页：不出表，提示去框选。
     dialog.show_page(2)
@@ -829,7 +832,7 @@ def check_document(app, mode):
     dialog._canvas.remove_selected()
     dialog._regions_button.click()
     assert not dialog._state.tables and "本页没有框选表格" in dialog._status.text()
-    assert [name for name, _document, _members in dialog._sheets()] == ["第1页-表1", "第1页-表2"]
+    assert [name for name, _document, _members in dialog._sheets()] == ["第1页-表1", "第1页-表2", "第2页-表1"]
     dialog.show_page(0)
     app.processEvents()
     assert dialog.grab().save(str(OUTPUT / f"document-{mode}.png"))

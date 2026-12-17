@@ -31,9 +31,9 @@ def document(*rows):
     return TableDocument(grid, tuple(tuple(TableCell(v) for v in row) for row in rows))
 
 
-def assert_sheet_text(book, rows):
+def assert_sheet_text(book, rows, number=1):
     # 共享字符串表可能仍留有已丢失的内容，必须按工作表的实际单元格引用回读。
-    sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    sheet = ET.fromstring(book.read(f"xl/worksheets/sheet{number}.xml"))
     assert sheet.find(".//{*}f") is None
     cells = sheet.findall("{*}sheetData/{*}row/{*}c")
     expected = {xl_rowcol_to_cell(r, c): value
@@ -56,12 +56,12 @@ def assert_xlsx_text(tmp_path, *values):
         assert_sheet_text(book, (values,))
 
 
-@pytest.fixture
-def workbench(qapp):
+def _workbench(qapp, page_count):
     # 只调用复制、导出入口，不显示窗口，避免离屏 Qt 回收共享屏幕对象。
     image = QImage(200, 120, QImage.Format_RGB32)
     image.fill(0)
-    dialog = TableDialog(image)
+    dialog = TableDialog([ImagePage(image) for _ in range(page_count)])
+    dialog._file_document = page_count > 1
     tokens = tuple(Token(text, 1, Rect(c * 100 + 5, r * 40 + 5, c * 100 + 75, r * 40 + 25))
                    for r, row in enumerate(FIRST_PAGE) for c, text in enumerate(row))
     grid = GridSpec((0, 40, 80, 120), (0, 100, 200))
@@ -75,11 +75,13 @@ def workbench(qapp):
 
 
 @pytest.fixture
-def multipage(workbench):
-    workbench.pages.append(ImagePage(workbench.pages[0].image))
-    workbench._states.append(_PageState())
-    workbench._file_document = True
-    return workbench
+def workbench(qapp):
+    yield from _workbench(qapp, 1)
+
+
+@pytest.fixture
+def multipage(qapp):
+    yield from _workbench(qapp, 2)
 
 
 def copy_whole(dialog, qapp):
@@ -108,24 +110,99 @@ def test_negative(tmp_path, raw):
     assert_xlsx_text(tmp_path, raw, result.cell(0, 0).text)
 
 
-# 4. 从工作台组表入口验证，不能只测负责机械拼接的 stack。
+# 4. 从工作台组表入口验证，覆盖列数增加、等宽换序及漏列。
+def continuation_page(doc):
+    review = TableReview((), doc.grid)
+    review.document = doc
+    suggestion = Suggestion(Candidate(doc.grid, STRUCTURE, 1), (), "")
+    table = _TableState(review=review, joined=True, suggestion=suggestion, cell=(0, 0))
+    return _PageState(tokens=(), tables=[table])
+
+
 @pytest.mark.parametrize("header, row", [
     (("项目", "数量", "金额"), ("乙", "2", "24.00")),
     (("金额", "项目"), ("24.00", "乙")),
+    (("姓名", "数量"), ("乙", "24.00")),
+    (("乙",), ("24.00",)),
 ])
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="续表目前只判断上一页是否就绪")
 def test_incompatible_continuation(multipage, header, row):
     doc = document(header, row)
-    review = TableReview((), doc.grid)
-    review.document = doc
-    multipage._states[1] = _PageState(tokens=(), tables=[_TableState(review=review, joined=True)])
+    multipage._states[1] = continuation_page(doc)
     sheets = multipage._sheets()
-    if len(sheets) == 1:
-        # 当前拼接只允许首段右侧补空格，丢行、改值、错位均不能算预期失败。
-        padded = tuple(values + ("",) * (len(header) - len(values)) for values in FIRST_PAGE)
-        assert sheets[0][1].rows == padded + (header, row)
-        raise KnownGap("不兼容的续表仍按原列序直接接在上一页下方")
     assert [sheet.rows for _, sheet, _ in sheets] == [FIRST_PAGE, (header, row)]
+    assert sheets[1][1] is doc
+    assert "请检查" in multipage._pending_note(sheets)
+
+
+def test_align_missing_column_and_copy(multipage, qapp, tmp_path):
+    first = document(("项目", "期初", "期末"), ("A", "100", "200"))
+    multipage._review.document = first
+    page = document(("项目", "期末"), ("B", "300"))
+    multipage._states[1] = continuation_page(page)
+    assert copy_whole(multipage, qapp).text().splitlines() == ["项目\t期初\t期末", "A\t100\t200", "B\t\t300"]
+    save_workbook(multipage, tmp_path, ((*first.rows, ("B", "", "300")),))
+    assert multipage._states[1].tables[0].review.document is page
+    # 首段修改后映射不再唯一，已勾选的续页也必须恢复独立输出。
+    multipage._review.document = document(("项目", "期末", "期末"), ("A", "100", "200"))
+    sheets = multipage._sheets()
+    assert [sheet.rows for _, sheet, _ in sheets] == [multipage._review.document.rows, page.rows]
+    assert "重复" in multipage._pending_note(sheets)
+
+
+@pytest.mark.parametrize("rows", [(("乙", "24.00"),), (FIRST_PAGE[0], ("乙", "24.00"))])
+def test_compatible_continuation(multipage, rows):
+    multipage._states[1] = continuation_page(document(*rows))
+    review = multipage._states[1].tables[0].review
+    review.edit(len(rows) - 1, 1, "25.00")
+    (_, combined, members), = multipage._sheets()
+    assert members == [(0, 0), (1, 0)]
+    assert combined.rows == FIRST_PAGE + (("乙", "25.00"),)
+    assert combined.cells[-1][1].status == CORRECTED
+
+
+@pytest.mark.parametrize("tail", [(), (("北京", "李四"),)])
+def test_headerless_subset_keeps_manual_edit(multipage, qapp, tmp_path, tail):
+    first = (("上海", "华东", "张三"), ("北京", "华北", "王五"))
+    multipage._review.document = document(*first)
+    multipage._states[1] = continuation_page(document(("上海", "张叁"), *tail))
+    multipage.show_page(1)
+    multipage._table.item(0, 1).setText("张三")
+    expected = (("上海", "张三"), *tail)
+    assert multipage._review.document.cell(0, 1).status == CORRECTED
+    _, _, note = save_workbook(multipage, tmp_path, (first, expected))
+    assert "未接续" in note and "表头" in note
+    assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in expected]
+
+
+@pytest.mark.parametrize("first, second", [
+    ((("上海", "张三"),), (("上海", "李四"),)),
+    ((("上海", "2000", "2100"), ("深圳", "2500", "3000")),
+     (("上海", "2000", "2100"), ("北京", "2400", "2600"))),
+])
+def test_headerless_same_width_stays_joined(multipage, qapp, tmp_path, first, second):
+    multipage._review.document = document(*first)
+    multipage._states[1] = continuation_page(document(*second))
+    rows = first + second
+    save_workbook(multipage, tmp_path, (rows,))
+    assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in rows]
+
+
+@pytest.mark.parametrize("first, second", [
+    ((("上海", "华东", "2000", "2100"), ("深圳", "华南", "2500", "3000")),
+     (("上海", "2000", "2100"), ("北京", "2400", "2600"))),
+    ((("项目", "2024年", "2025年"), ("A", "100", "200")), (("项目", "2025年", "2024年"), ("B", "300", "400"))),
+    ((("上海", "华东", "张三"), ("深圳", "华南", "-")), (("上海", "张三"), ("北京", "-"))),
+    ((("项目", "金额"), ("A", "100")), (("部门", "负责人"), ("销售部", "李四"))),
+    ((("项目", "期初", "期末"), ("A", "100", "200")), (("品名", "金额", "金额"), ("钢材", "10", "20"))),
+])
+def test_conflicting_pages_remain_separate(multipage, qapp, tmp_path, first, second):
+    multipage._review.document = document(*first)
+    multipage._states[1] = continuation_page(document(*second))
+    _, _, note = save_workbook(multipage, tmp_path, (first, second))
+    assert "未接续" in note and "表头" in note and "列线" in note
+    assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in first]
+    multipage.show_page(1)
+    assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in second]
 
 
 # 5. 新证据冲突时保留人工值，同时确认相邻格确实重识别了。
@@ -140,14 +217,16 @@ def test_manual_correction_survives():
     assert review.document.cell(0, 0).status == CORRECTED
 
 
-def save_workbook(dialog, tmp_path):
+def save_workbook(dialog, tmp_path, expected=(FIRST_PAGE,)):
     path = tmp_path / "result.xlsx"
     with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")) as chooser, \
             patch("settings.get_settings") as settings, patch("table.dialog.show_toast") as toast:
         settings.return_value.value.return_value = str(tmp_path)
         dialog._export_file()
     with ZipFile(path) as book:
-        assert_sheet_text(book, FIRST_PAGE)
+        assert len(ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")) == len(expected)
+        for number, rows in enumerate(expected, 1):
+            assert_sheet_text(book, rows, number)
         content = "".join(book.read(p).decode() for p in book.namelist() if p.endswith(".xml"))
     return Path(chooser.call_args.args[2]).name, content, toast.call_args.args[0]
 

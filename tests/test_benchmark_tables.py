@@ -31,6 +31,13 @@ def test_scores():
     assert bench.measure(answer, result) == Counter(tables=1, amounts=2, correct_amounts=1, edits=1)
 
 
+def test_separate_sheets_are_not_direct_even_if_all_values_match():
+    rows = (("甲", "1.00"), ("乙", "2.00"))
+    answer = bench.Answer(rows, frozenset({(0, 1), (1, 1)}))
+    counts = bench.measure(answer, table(rows[:1]), table(rows[1:]))
+    assert counts == Counter(tables=1, amounts=2, correct_amounts=2, misaligned=1)
+
+
 def test_warning_and_merge():
     rows = (("甲", "1.00"), ("合计", "2.00"))
     answer = bench.Answer(rows, frozenset(), frozenset({(1, 1)}))

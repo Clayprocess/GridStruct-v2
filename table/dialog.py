@@ -25,7 +25,7 @@ from ui import (
     menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
 from ui.motion import unfold_result
-from . import docx_export, export
+from . import continuation, docx_export, export
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
@@ -1370,7 +1370,7 @@ class TableDialog(BaseDialog):
         if self._amount_preview:
             self._lock_amount_preview(True)
 
-    def _can_join(self, page):
+    def _previous_ready(self, page):
         """第 page 页的第一张表能否接上一页：紧挨着的上一页已分析完、最后一张表可用。
 
         上一页识别失败、框全删了或末表还在重算时不能接，免得跨过它接到更早的表上。
@@ -1380,10 +1380,19 @@ class TableDialog(BaseDialog):
         previous = self._states[page - 1]
         return previous.analyzed and previous.regions is None and _ready(previous.tables[-1] if previous.tables else None)
 
-    def _sync_join_label(self):
-        current = self._current
-        blocked = current is not None and current.joined and self._state.current == 0 and not self._can_join(self._index)
-        self._join.setToolTip("上一页暂无可接的表，将单独导出" if blocked else "接到上一页最后一张表，导出为同一个工作表")
+    def _sync_join_label(self, *, notify=False):
+        joined = bool(self._state.tables) and self._state.tables[0].joined
+        tip = "接到上一页最后一张表，导出为同一个工作表"
+        if joined:
+            if not self._previous_ready(self._index):
+                tip = "上一页暂无可接的表，将单独导出"
+            elif reason := self._sheet_groups()[1].get(self._index):
+                tip = _conflict_note(self._index, reason)
+                if notify:
+                    show_toast(tip)
+        self._join.setToolTip(tip)
+        if self._state.tables:
+            self._tabs.setTabToolTip(0, tip if joined else "")
 
     # ---- 翻页与切换表格 ----
 
@@ -1545,7 +1554,6 @@ class TableDialog(BaseDialog):
             self._tabs.addTab(workbench_icon("table", self._mode), "")
         for index, table in enumerate(state.tables):
             self._tabs.setTabText(index, region_label(index) + ("" if table.review is not None else " …"))
-            self._tabs.setTabToolTip(index, "接在上一页最后一张表后面" if table.joined and index == 0 else "")
         self._tabs.setCurrentIndex(state.current)
         self._syncing_tabs = False
         self._table_picker.refresh(reveal=self._picker_page != self._index)
@@ -1718,8 +1726,7 @@ class TableDialog(BaseDialog):
     def _join_toggled(self, checked):
         if self._current is not None:
             self._current.joined = checked
-            self._sync_tabs()
-            self._sync_join_label()
+            self._sync_join_label(notify=checked)
 
     # ---- 状态同步 ----
 
@@ -1768,6 +1775,7 @@ class TableDialog(BaseDialog):
         table.measure(grid, reshaped)
         table.apply_freeze(grid, self._current.frozen)
         self._syncing = False
+        self._sync_join_label()
         prefix = self._page_prefix() + (self._current.message + " · " if self._current.message else "")
         self._status.setText(f"{prefix}{grid.row_count} 行 × {grid.column_count} 列"
                              + (f" · {len(grid.merges)} 处合并" if grid.merges else ""))
@@ -1931,28 +1939,35 @@ class TableDialog(BaseDialog):
             else:
                 self._table.focus_table()
 
-    def _sheets(self):
-        """已分析的表按页序排成工作表：[(名称, 文档, [(页, 表), ...])]。还没出结果的表不等。
-
-        勾了“接上一页”的表接在上一个工作表末尾，与它首行相同的重复表头去掉。
-        """
-        groups = []
+    def _sheet_groups(self):
+        groups, conflicts = [], {}
         for page, state in enumerate(self._states):
             for index, table in enumerate(state.tables):
                 if table.review is None:
                     continue
-                if table.joined and index == 0 and self._can_join(page):
-                    # 上一页末表一定在最后一组末尾：页按顺序排，且它本身可用。
-                    groups[-1][2].append((page, index))
-                    continue
-                if self._file_document:
-                    name = f"第{page + 1}页-{region_label(index)}"
-                else:
-                    name = region_label(index) if len(state.tables) > 1 else export.SHEET_NAME
-                groups.append((name, None, [(page, index)]))
+                if table.joined and index == 0 and self._previous_ready(page):
+                    # 连续多页始终按组首定列，不能让漏列的中间页改变后续页的列序。
+                    start, table_index = groups[-1][0]
+                    first = self._states[start].tables[table_index].review.document
+                    alignment = continuation.assess(first, table.review.document)
+                    if not alignment.conflict:
+                        groups[-1].append((page, index))
+                        continue
+                    conflicts[page] = alignment.conflict
+                groups.append([(page, index)])
+        return groups, conflicts
+
+    def _sheets(self):
+        """已分析的表按页序排成工作表，保留每张表对应的原始页和表号。"""
+        groups, _ = self._sheet_groups()
         sheets = []
-        for name, _document, members in groups:
-            documents = [self._states[page].tables[index].review.document for page, index in members]
+        for members in groups:
+            page, index = members[0]
+            if self._file_document or len(self.pages) > 1:
+                name = f"第{page + 1}页-{region_label(index)}"
+            else:
+                name = region_label(index) if len(self._states[page].tables) > 1 else export.SHEET_NAME
+            documents = [self._states[p].tables[i].review.document for p, i in members]
             document = documents[0] if len(documents) == 1 else export.stack(documents, True)
             sheets.append((name, document, members))
         return sheets
@@ -1961,6 +1976,12 @@ class TableDialog(BaseDialog):
         # 不拦输出：xlsx 会标黄加批注，复制和其他格式只在提示里带上剩余数量。
         count = sum(document.pending_count for _name, document, _members in sheets)
         note = f"（尚有 {count} 处待核对）" if count else ""
+        _, conflicts = self._sheet_groups()
+        copied = {member for _, _, members in sheets for member in members}
+        for page, reason in conflicts.items():
+            previous = (page - 1, len(self._states[page - 1].tables) - 1)
+            if whole or (page, 0) in copied or previous in copied:
+                note += "；" + _conflict_note(page, reason)
         if not whole:
             return note
         waiting = sum(not state.analyzed and not state.error for state in self._states)
@@ -1973,7 +1994,7 @@ class TableDialog(BaseDialog):
         if failed:
             note += f"；{failed} 页识别失败，未包含"
         unjoined = [page + 1 for page, state in enumerate(self._states)
-                    if state.tables and state.tables[0].joined and not self._can_join(page)]
+                    if state.tables and state.tables[0].joined and not self._previous_ready(page)]
         if unjoined:
             note += f"；第 {'、'.join(map(str, unjoined))} 页未找到可衔接的上一页表格，已单独导出"
         return note
@@ -2122,6 +2143,11 @@ class TableDialog(BaseDialog):
         # 同截图保存：不动剪贴板，提示里可点复制路径。
         show_toast(f"已导出{count}" + note,
                    ("复制路径", lambda: QApplication.clipboard().setText(path)))
+
+
+def _conflict_note(page, reason):
+    return f"第 {page + 1} 页未接续，已分表。{reason}。请检查并修正表头或列线后再接续。"
+
 
 def _column_name(index):
     name = ""

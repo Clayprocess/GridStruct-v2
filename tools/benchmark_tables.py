@@ -3,7 +3,8 @@
 python tools/benchmark_tables.py --output baseline.json
 python tools/benchmark_tables.py --dataset-dir <仓库外目录> --compare <同数据集的基线.json>
 
-私有模式每个图片或 PDF 对应一张逻辑表，多页按续表拼接。放同名 UTF-8 TSV
+私有模式每个图片或 PDF 对应一张逻辑表，多页按续表拼接。
+冲突分表保留各表的表头和原列，按出现顺序逐行评分，计为未直出和结构错位。放同名 UTF-8 TSV
 或 JSON 答案，如 a.pdf + a.json。每格必须是字符串，合并覆盖位置写空串。
 {"rows":[["项目","金额"],["甲","1.00"],["合计","2.00"]], "warnings":[[2,1]],
  "amounts":[[1,1],[2,1]], "merges":[]}
@@ -41,7 +42,7 @@ from ocr import OCRResult
 from styles import tokens as T
 from table.amounts import total_warnings
 from table.analysis import analyze
-from table.export import stack
+from table.continuation import assess, stack
 from table.model import PENDING, CellMerge, GridSpec
 from table.pages import FILE_SUFFIXES, collect_pages
 from table.pdf_text import read_pdf_text
@@ -188,22 +189,36 @@ def recognize(pages):
             results = read_pdf_text(*source, image) if source else None
         _, tables = analyze(image, results)
         documents.extend(build_document(t.tokens, t.suggestion.selected.grid) for t in tables)
-    return stack(documents, remove_repeated_headers=True)
+    groups = []
+    for document in documents:
+        if not groups or assess(groups[-1][0], document).conflict:
+            groups.append([])
+        groups[-1].append(document)
+    return [stack(group, remove_repeated_headers=True) for group in groups]
 
 
-def measure(answer, document):
+def measure(answer, document, *separate):
     """按位置逐字比对。错位按整表计，缺行列、合并变化或相同非空值移位均算。"""
-    expected, actual = cells(answer.rows), cells(document.rows)
+    expected = cells(answer.rows)
+    actual, spans, flagged, pending = {}, set(), set(), set()
+    offset = 0
+    for sheet in (document, *separate):
+        rows = sheet.rows
+        for (r, c), text in cells(rows).items():
+            actual[r + offset, c] = text
+            if sheet.cell(r, c).status == PENDING:
+                pending.add((r + offset, c))
+        flagged.update((r + offset, c) for r, c in total_warnings(rows))
+        spans.update(CellMerge(m.top + offset, m.left, m.bottom + offset, m.right) for m in sheet.grid.merges)
+        offset += len(rows)
     errors = {p for p in expected.keys() | actual.keys() if expected.get(p) != actual.get(p)}
     moved = ({expected.get(p) for p in errors} & {actual.get(p) for p in errors}) - {"", None}
-    merges = set(answer.merges) ^ set(document.grid.merges)
+    merges = set(answer.merges) ^ spans
     edits = errors | {(m.top, m.left) for m in merges}
-    flagged = set(total_warnings(document.rows))
-    pending = {p for p in actual if document.cell(*p).status == PENDING}
     missed = (answer.warnings - flagged) | (errors - flagged - pending)
     return Counter(
-        tables=1, direct=int(not edits), edits=len(edits),
-        misaligned=int(bool(expected.keys() != actual.keys() or moved or merges)),
+        tables=1, direct=int(not edits and not separate), edits=len(edits),
+        misaligned=int(bool(separate or expected.keys() != actual.keys() or moved or merges)),
         amounts=len(answer.amounts), correct_amounts=len(answer.amounts - errors),
         unflagged=len(missed),
     )
@@ -225,8 +240,8 @@ def run(cases, dataset):
     counts, times = Counter(), []
     for pages, answer in cases:
         start = perf_counter()
-        document = recognize(pages)
-        counts.update(measure(answer, document))
+        sheets = recognize(pages)
+        counts.update(measure(answer, *sheets))
         times.append((perf_counter() - start) * 1000)
     return {"dataset": dataset, "counts": dict(counts), "metrics": summarize(counts, times)}
 
