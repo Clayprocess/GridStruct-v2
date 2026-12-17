@@ -4,7 +4,7 @@ from functools import cache, lru_cache
 import os
 
 from PySide6.QtCore import QLibraryInfo, QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QIconEngine, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QIconEngine, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QStyleOption
 
@@ -127,32 +127,41 @@ APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets"
 APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def _app_variant(size: int) -> str:
-    # 32px 及以下用 3×3 去掉右下角（8 点），每档单独按像素对齐；再大用 4×4 去掉右下角三点（13 点）的 256 矢量版。
-    for limit in (16, 20, 24, 32):
-        if size <= limit:
-            return f"gridstruct-{limit}"
-    return "gridstruct"
-
-
-def app_icon_pixmap(size: int, mode: str = "light", color: str | None = None) -> QPixmap:
-    """点阵只用一种颜色，无底色无描边：默认取主题前景色（浅色主题黑、深色主题白）。"""
-    with open(os.path.join(APP_DIR, f"{_app_variant(size)}.svg"), "rb") as f:
-        svg = tint_svg(f.read(), color or T.THEMES[mode]["foreground"])
+def app_icon_pixmap(size: int, mode: str = "light") -> QPixmap:
+    """保留主题参数供现有调用方使用，徽标在所有主题下保持一致。"""
+    # 大尺寸也沿用 32px 的 3×3 矢量点阵，使缩略图与任务栏分组图形一致。
+    variant = next((limit for limit in (16, 20, 24) if size <= limit), 32)
+    with open(os.path.join(APP_DIR, f"gridstruct-{variant}.svg"), "rb") as f:
+        svg = tint_svg(f.read(), T.APP_ICON_MARK)
     pm = QPixmap(QSize(size, size))
     pm.fill(Qt.transparent)
     with QPainter(pm) as p:
         p.setRenderHint(QPainter.Antialiasing)
-        QSvgRenderer(svg).render(p, QRectF(0, 0, size, size))
+        p.setPen(Qt.NoPen)
+        rect = QRectF(pm.rect())
+        radius = size / 4
+        border = max(1, size / 32)
+        p.setBrush(QColor(T.APP_ICON_BORDER))
+        p.drawRoundedRect(rect, radius, radius)
+        p.setBrush(QColor(T.APP_ICON_BACKGROUND))
+        p.drawRoundedRect(rect.adjusted(border, border, -border, -border), radius - border, radius - border)
+        # 最小两档把 SVG 的 5、6 像素点距分别对齐到 4、5 像素，避免托盘小点发灰。
+        if size in (16, 20):
+            pitch = 4 if size == 16 else 5
+            scale = pitch / (pitch + 1)
+            mark = QRectF(3 - scale, 3 - scale, size * scale, size * scale)
+        else:
+            inset = size / 8
+            mark = rect.adjusted(inset, inset, -inset, -inset)
+        QSvgRenderer(svg).render(p, mark)
     return pm
 
 
 def app_icon(mode: str = "light") -> QIcon:
-    """应用标识：浅色主题黑点，深色主题白点；EXE 文件图标固定用中灰点（见 tools/build_app_icon.py）。"""
-    key = ("app", mode)
-    if key not in _cache:
+    """窗口与系统托盘共用 EXE 徽标。"""
+    if "app" not in _cache:
         result = QIcon()
         for size in APP_ICON_SIZES:
-            result.addPixmap(app_icon_pixmap(size, mode))
-        _cache[key] = result
-    return _cache[key]
+            result.addPixmap(app_icon_pixmap(size))
+        _cache["app"] = result
+    return _cache["app"]

@@ -6,11 +6,51 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from PySide6.QtCore import QSize
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage, QPainter
 import pytest
 
+from styles import tokens as T
 from tools import build_app_icon, build_portable
-from ui import APP_ICON_SIZES, taskbar
+from ui import APP_ICON_SIZES, app_icon, taskbar
+
+
+def _contrast(first, second):
+    def luminance(color):
+        def linear(value):
+            return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+        r, g, b, _ = color.getRgbF()
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+
+    low, high = sorted((luminance(first), luminance(second)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def _check_badge(image):
+    size = image.width()
+    assert image.pixelColor(0, 0).alpha() == 0
+    assert image.pixelColor(size // 2, 0) == QColor(T.APP_ICON_BORDER)
+    for gray in (28, 243):
+        taskbar = QColor(gray, gray, gray)
+        composite = QImage(image.size(), QImage.Format_RGB32)
+        composite.fill(taskbar)
+        with QPainter(composite) as painter:
+            painter.drawImage(0, 0, image)
+        # 右下角留空，取这里的底板和其余八个点的中心像素。
+        positions = [int(size * fraction) for fraction in (0.27, 0.48, 0.71)]
+        pixels = [composite.pixelColor(x, y) for x in positions for y in positions]
+        background = pixels.pop()
+        assert background == QColor(T.APP_ICON_BACKGROUND)
+        for dot in pixels:
+            assert _contrast(dot, background) >= 12
+            assert max(_contrast(dot, taskbar), _contrast(background, taskbar)) >= 12
+
+
+@pytest.mark.parametrize("size", APP_ICON_SIZES)
+def test_window_and_tray_badge(qapp, size):
+    light = app_icon("light").pixmap(QSize(size, size), 1.0).toImage()
+    assert light == app_icon("dark").pixmap(QSize(size, size), 1.0).toImage()
+    _check_badge(light)
 
 
 def test_portable_icon(qapp, monkeypatch, tmp_path):
@@ -30,6 +70,7 @@ def test_portable_icon(qapp, monkeypatch, tmp_path):
             png = data[start:start + length]
             image = QImage.fromData(png, "PNG")
             assert image.size() == QSize(size, size) and image.hasAlphaChannel()
+            _check_badge(image)
             if data is source:
                 group += data[entry:entry + 12] + struct.pack("<H", index + 1)
                 images[index + 1] = {0: png}

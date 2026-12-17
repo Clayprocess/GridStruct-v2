@@ -267,8 +267,10 @@ TABLE_OUTSIDE = (0, 0, 0, 28)
 # OCR 原图选字：只叠半透明底色，不遮住原图字形；明暗主题共用（叠在截图像素上，与界面主题无关）。
 OCR_SELECTION = (59, 130, 246, 96)
 OCR_HOVER = (59, 130, 246, 28)
-# EXE 文件图标的点阵色：ICO 不能随系统主题换色，取中灰，浅色和深色资源管理器里都看得见。
-APP_EXE_ICON_COLOR = "#71717a"
+# Windows 任务栏与应用可独立切换主题，徽标自带固定底色。
+APP_ICON_BACKGROUND = "#1e232a"
+APP_ICON_BORDER = "#38404b"
+APP_ICON_MARK = "#ffffff"
 # 复制、保存等结果提示的停留时长。
 TOAST_MS = 1600
 TOAST_BOTTOM = 48
