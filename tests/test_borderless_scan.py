@@ -149,3 +149,54 @@ def test_mark_over_first_row(monkeypatch):
     monkeypatch.setattr(OCREngine, "recognize_lines", lambda self, crops: [("1", .99), ("007", .99)])
     _, (table,) = run(pixels)
     assert values(table)[0] == ("1", "007", "甲", "乙")
+
+
+@pytest.mark.parametrize("pitch", [18, 24])
+def test_uniform_rows_with_blank_middle_cell(pitch):
+    raw = [word(40 + 85*c, 20 + pitch*r, f"R{r}C{c}")
+           for r in range(5) for c in range(3) if (r, c) != (2, 1)]
+    _, (table,) = run(paper(), raw)
+    assert values(table) == tuple(
+        tuple("" if (r, c) == (2, 1) else f"R{r}C{c}" for c in range(3)) for r in range(5)
+    )
+
+
+def test_sparse_header_in_unruled_table(qapp, request):
+    import os
+    from pathlib import Path
+    import sys
+
+    from PySide6.QtGui import QFontDatabase
+    from tools.check_table import synthetic
+
+    # 与 check_table 的真实 OCR 验收一致，Windows 离屏插件不会自动枚举字体。
+    if sys.platform == "win32":
+        for name in ("arial.ttf", "msyh.ttc"):
+            font = QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / name))
+            request.addfinalizer(lambda font=font: QFontDatabase.removeApplicationFont(font))
+
+    tokens, (table,) = analysis.analyze(synthetic(False, True))
+    grid = table.suggestion.selected.grid
+    assert (grid.row_count, grid.column_count) == (5, 4)
+    assert analysis.unassigned_sources(tokens, [table]) == ((), ())
+    assert sum(bool(text) for text in values(table)[0]) == 2
+
+
+def test_tight_two_column_continuation():
+    raw = rows(20, 5, 3)
+    raw.extend([word(40, 80, "甲"), word(210, 80, "乙")])
+    _, (table,) = run(paper(), raw)
+    assert len(values(table)) == 5
+    assert values(table)[2] == ("R2C0甲", "R2C1", "R2C2乙")
+
+
+@pytest.mark.parametrize("bar", [False, True])
+def test_two_box_letterhead_outside_table(bar):
+    pixels = paper()
+    if bar:
+        pixels[38, 30:410] = 0
+    raw = [word(40 if bar else 110, 20, "抬头"), word(210, 20, "图标")]
+    raw += rows(44, 5, 4)
+    tokens, (table,) = run(pixels, raw)
+    assert len(values(table)) == 5
+    assert analysis.unassigned_sources(tokens, [table]) == (tokens[:2], ())

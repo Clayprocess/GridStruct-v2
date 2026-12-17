@@ -15,6 +15,17 @@ def _center(row):
     return median(t.box.center_y for t in row)
 
 
+def _aligned_header(header, first, unit):
+    # 跨列表头的第二个框可能居中，只要求与首列以外的一列横向相交。
+    return (len(header) == 2
+            and all(.6 * unit <= t.box.height <= 1.4 * unit for t in header)
+            and abs(header[0].box.left - first[0].box.left) < unit
+            and header[0].box.right < first[1].box.left
+            and header[1].box.right <= first[-1].box.right + unit
+            and any(t.box.left < header[1].box.right and header[1].box.left < t.box.right
+                    for t in first[1:]))
+
+
 def _bands(rows, ink, unit):
     import cv2
     # 轻微倾斜的点线可能分散到相邻像素行。先纵向接齐，再填一字以内的小缺口。
@@ -26,7 +37,7 @@ def _bands(rows, ink, unit):
     separators = bars.any(axis=1)
     band = []
     previous = 0
-    for row in rows:
+    for i, row in enumerate(rows):
         y = round(_center(row))
         gap = y - previous
         if band and (gap > 3.5 * unit or separators[previous:y].any()
@@ -43,6 +54,9 @@ def _bands(rows, ink, unit):
                 yield band
                 band = []
         elif band or len(row) >= 3:
+            if (not band and i and gap <= 2.5 * unit and not separators[previous:y].any()
+                    and _aligned_header(rows[i-1], row, unit)):
+                band.append(rows[i-1])
             band.append(row)
         previous = y
     if band:
@@ -89,22 +103,33 @@ def _table(rows, ink, unit):
     cuts = _cuts(rows, block, unit, left)
     if len(cuts) < 2:
         return
+    # 两框表头参与列缝投影，但表格成立仍须表体本身提供至少两个对齐起点。
+    first = 1 if len(rows[0]) == 2 else 0
+    centers = [_center(row) for row in rows]
     occupied = [_columns(row, cuts, unit) for row in rows]
     # 首列为独立短标记时，允许记录中间空几格。首列本身也折行时，靠多列齐平起笔。
-    dense = max(map(len, occupied))
+    dense = max(map(len, occupied[first:]))
     starts = []
-    for i, cols in enumerate(occupied):
+    for i in range(first, len(rows)):
+        cols = occupied[i]
         if len(cols) < 3:
             continue
-        spaced = i > 0 and _center(rows[i]) - _center(rows[i-1]) > 1.45 * unit
+        spaced = i > first and centers[i] - centers[i-1] > 1.45 * unit
         marker = 0 in cols and (rows[i][0].box.width <= 1.6 * unit or spaced)
-        aligned = len(cols) >= .8 * dense and (0 in cols or i > 0 and len(occupied[i-1]) < .5 * dense)
+        aligned = len(cols) >= .8 * dense and (0 in cols or i > first and len(occupied[i-1]) < .5 * dense)
         if marker or aligned:
             starts.append(i)
-    if (len(starts) < 2 or starts[0] != 0 or dense < .6 * (len(cuts) + 1)
-            or len(occupied[0] & occupied[starts[1]]) < 3):
+    if (len(starts) < 2 or starts[0] != first or dense < .6 * (len(cuts) + 1)
+            or len(occupied[first] & occupied[starts[1]]) < 3):
         return
-    horizontal = [round((_center(rows[i-1]) + _center(rows[i])) / 2) - top for i in starts[1:]]
+    # 先靠多列对齐确认表体，再按相邻记录的行距补回中间留空的行。
+    pitches = [centers[b] - centers[a] for a, b in pairwise(starts) if b == a + 1]
+    if pitches:
+        pitch = median(pitches)
+        starts.extend(i for i in range(first + 1, len(rows))
+                      if len(occupied[i]) == 2 and 0 in occupied[i] and len(rows[i]) >= 2
+                      and abs(centers[i] - centers[i-1] - pitch) <= .3 * unit)
+    horizontal = [round((centers[i-1] + centers[i]) / 2) - top for i in sorted(starts) if i]
     rect = QRect(left, top, right - left, bottom - top)
     grid = GridSpec((0, *horizontal, rect.height()), (0, *(x-left for x in cuts), rect.width()))
     compact = grid.compact()
