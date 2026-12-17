@@ -270,7 +270,7 @@ def _check_pipe(pipe, server):
         if getattr(sys, "frozen", False):
             allowed = {exe.with_name("GridStruct-V2.exe")}
             if not server:
-                allowed.add(exe.with_name("GridStruct-Doc.exe"))
+                allowed.add(exe.with_name("GridStruct-V2 识别文档.exe"))
         else:
             allowed = {exe, Path(sys._base_executable).resolve()}
         if Path(image.value).resolve() not in allowed or logon_sid(process) != logon_sid():

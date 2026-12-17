@@ -87,7 +87,7 @@ def check_copy_guard():
                  "Code cursor pycharm pycharm64 idea idea64 devenv sublime_text 1Password Bitwarden KeePass "
                  "KeePassXC GridStruct-V2 ms-teams Teams Zoom CptHost zWebView2Agent zCefAgent").split():
         assert not uia.copy_allowed("C:\\Apps\\" + name.swapcase() + ".EXE")
-    assert not uia.copy_allowed("GridStruct-Doc.exe")
+    assert not uia.copy_allowed("GridStruct-V2 识别文档.exe")
     for name in ("WeChat", "chrome", "msedgewebview2", "WINWORD", "AcroRd32", "notepad"):
         assert uia.copy_allowed(name + ".exe")
     assert not uia.copy_allowed("")

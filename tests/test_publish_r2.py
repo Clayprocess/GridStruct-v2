@@ -143,10 +143,9 @@ def test_upgrade_from_manifest_without_updater(site, tmp_path, monkeypatch):
     previous = json.loads(objects[MANIFEST])
     app = previous["layers"]["app"]
     del app["files"][UPDATER]
-    app["files"]["GridStruct-V2 识别文档.exe"] = app["files"].pop(DOCUMENT)
     app["content_sha256"] = content_hash(app["files"])
     objects[MANIFEST] = json.dumps(previous).encode()
-    with pytest.raises(ValueError, match="不属于便携版的文件"):
+    with pytest.raises(ValueError, match="缺少便携版入口"):
         verify_public(f"{BASE}/{MANIFEST}", previous)
 
     requests.clear()

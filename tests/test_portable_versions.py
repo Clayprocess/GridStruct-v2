@@ -7,7 +7,7 @@ import pytest
 from tools import build_portable as portable
 
 
-NAMES = ("GridStruct-V2.exe", "GridStruct-Doc.exe", "GridStruct-Updater.exe")
+NAMES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe", "GridStruct-Updater.exe")
 
 
 def test_version_files(tmp_path):

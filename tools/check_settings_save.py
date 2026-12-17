@@ -115,7 +115,7 @@ def check_frozen_entries(folder):
         assert writes == [_autostart_command()] and writes[0].strip('"') == str(main)
         tray.deleteLater()
 
-        system.executable = str(main.with_name("GridStruct-Doc.exe"))
+        system.executable = str(main.with_name("GridStruct-V2 识别文档.exe"))
         assert _autostart_command() == writes[0]
         document = SettingsDialog()
         assert not document._autostart.isEnabled()

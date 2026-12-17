@@ -1,4 +1,4 @@
-# 识别文档独立入口（GridStruct-Doc.exe）：不进托盘，无路径时先在空工作台等待选文件。
+# 识别文档独立入口（GridStruct-V2 识别文档.exe）：不进托盘，无路径时先在空工作台等待选文件。
 # 用法：python document_main.py [图片或 PDF ...]；把文件拖到 EXE 上也会直接打开。
 # 与托盘主程序同包、共用 _internal 和 user-data，可以同时运行；所有识别窗口关掉即退出。
 

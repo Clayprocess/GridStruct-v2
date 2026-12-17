@@ -25,7 +25,7 @@ One maintainer holds all three roles. MFA is required for all maintainer GitHub 
 Only these project executables built by the trusted public GitHub Actions release workflow are eligible. Third-party DLLs, optional translation engines and externally supplied binaries are excluded.
 
 - `GridStruct-V2.exe` — 截图与托盘主程序 / main application
-- `GridStruct-Doc.exe` — 识别文档 / document recognition
+- `GridStruct-V2 识别文档.exe` — 识别文档 / document recognition
 - `GridStruct-Updater.exe` — 更新与恢复 / updater and recovery
 
 ## Privacy & Network Disclosure · 隐私与联网
