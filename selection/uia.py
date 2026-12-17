@@ -484,8 +484,8 @@ def _automation(stack):
     return _interface(stack, automation)
 
 
-def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
-    """在调用线程创建并释放 COM。访问被拒、焦点切换及不支持的控件都视为空选区。"""
+def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None, automation=None):
+    """只复用同线程的 UIA 客户端。焦点、权限、元素与范围每次重新读取和释放。"""
     if stopped() or not hwnd or hwnd != foreground():
         return None
     try:
@@ -493,7 +493,8 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
         if pid == app_pid or not _allowed(pid):
             return None
         with ExitStack() as stack:
-            automation = _automation(stack)
+            if automation is None:
+                automation = _automation(stack)
             if points and not all(_client_area(stack, automation, hwnd, p) for p in points):
                 return None
             if stopped():
@@ -532,11 +533,14 @@ def serve(pipe):
     """每个子进程只驻留一条 MTA 工作线程，主进程可以连同挂死的提供程序调用一起回收。"""
     def run():
         try:
-            with pipe:
+            with pipe, ExitStack() as stack:
+                # 首次加载 UIAutomationCore 也属于启动，不能挤占 280/480 ms 的取词时限。
+                automation = _automation(stack) if sys.platform == "win32" else None
                 pipe.send("ready")
                 while True:
                     hwnd, deadline, options = pipe.recv()
-                    result = read(hwnd, lambda: monotonic() >= deadline or pipe.poll(), **options)
+                    result = read(hwnd, lambda: monotonic() >= deadline or pipe.poll(),
+                                  automation=automation, **options)
                     # 以提供程序完成时间为准。过期时主进程会回收管道，不能把超时当作空选区。
                     if monotonic() < deadline:
                         pipe.send(result)

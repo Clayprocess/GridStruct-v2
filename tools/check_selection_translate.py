@@ -1978,7 +1978,7 @@ def check_selection_wakeup(app):
             return ctrl.card.root
 
         prompt = "Please check the invoice."
-        assert select(prompt, False).property("missing")
+        assert select(prompt, True).property("missing")
         with patch.object(SettingsDialog, "exec") as nested:
             ctrl.card.root.openSettings.emit()
             nested.assert_not_called()
@@ -2000,18 +2000,20 @@ def check_selection_wakeup(app):
         session = settings._session
         stack.callback(session.shutdown)
         assert session.idle.interval() == 300_000 and service.idle_seconds == 300
+        settings.close()
         for state, badge in (("首次", False), ("手动", True), ("空闲", False), ("手动", False), ("空闲", True)):
             if state == "手动":
+                settings.show()
                 settings._release.click()
                 wait(app, lambda: session.active is None, "手动释放未完成")
                 assert session.package_success and "已释放" in session.package_message
+                settings.close()
             if state == "空闲":
                 wait(app, lambda: service._server is None, "空闲服务未回收")
                 session.idle.start(1)
                 wait(app, lambda: session.client._pipe is None, "空闲连接未断开")
                 session.idle.setInterval(300_000)
-                if badge:
-                    settings.close()
+            assert not settings.isVisible() and app.activeModalWidget() is None
             assert ctrl.monitor is monitor and service._server is None
             assert "发票" in select("invoice", True).property("result")
             ctrl.dismiss()

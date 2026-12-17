@@ -11,6 +11,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Slot
 from PySide6.QtWidgets import QWidget
 
 from styles import tokens as T
+from tray import parse_hotkey
 from ui import ask_confirmation, show_message, show_toast
 
 from . import clipboard, uia
@@ -38,6 +39,7 @@ class SelectionController(QObject):
         self.monitor = None
         self.badge = None
         self._badge_hint = "划词翻译"
+        self._hotkey_vk = None
         self.points = None
         self.clipboard = False
         self.copy_window = None
@@ -81,6 +83,7 @@ class SelectionController(QObject):
     @Slot(str, str)
     def update_hotkey(self, name, shortcut):
         if name == "selection":
+            self._hotkey_vk = parse_hotkey(shortcut)[1] if shortcut else None
             self._badge_hint = f"划词翻译 ({shortcut})" if shortcut else "划词翻译"
             if self.badge:
                 self.badge.setToolTip(self._badge_hint)
@@ -136,13 +139,17 @@ class SelectionController(QObject):
             child.close()
 
     def trigger(self, points=None, *, hotkey=False):
-        if self.timer.isActive() or self.reaper.isActive() or self.copy_job or self._recovering:
+        if self.copy_job or self._recovering:
+            return
+        if self.timer.isActive() and not (hotkey and self.points):
             return
         # 兼容不支持 MOD_NOREPEAT 的系统。焦点在卡内时不能用它的选区覆盖原始任务。
         if self.card and self.card.isVisible() and self.card.isActiveWindow():
             return
         if not points:
             self.dismiss()
+        if hotkey and self.monitor:
+            self.monitor.expect_hotkey(self._hotkey_vk)
         self.hwnd = uia.foreground()
         self.points = points
         self.manual = hotkey and points is None
@@ -184,6 +191,11 @@ class SelectionController(QObject):
         if (self.hwnd != uia.foreground()
                 or self.waiting_ready and self.manual and uia.focused_window(self.hwnd) != self.startup_focus):
             self._cancel_request()
+            return
+        if self.reaper.isActive():
+            if monotonic() >= self.deadline:
+                self._cancel_request()
+                self._hint("取词服务暂未响应，请稍后重试。")
             return
         try:
             expired = monotonic() >= self.deadline
@@ -362,6 +374,8 @@ class SelectionController(QObject):
         self.timer.stop()
         self._stop_guard()
         self._close_reader()
+        # 按 Alt 可能刚打断自动探测。随后的热键沿用启动握手和焦点保护，等旧进程退出。
+        self.waiting_ready = True
         self.reaper.start()
 
     def _reap(self):
@@ -371,6 +385,9 @@ class SelectionController(QObject):
             self.worker.close()
             self.worker = None
             self.prepare()
+            if not self.worker and self.timer.isActive():
+                self._cancel_request()
+                self._hint("取词服务未能启动，请稍后重试。")
 
     def _close_reader(self):
         self.pipe.close()
