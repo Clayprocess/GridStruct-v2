@@ -14,13 +14,13 @@ from urllib.error import URLError
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
-from PySide6.QtGui import QCursor, QDesktopServices
+from PySide6.QtGui import QColor, QCursor, QDesktopServices
 from PySide6.QtQuick import QQuickItem
 
 import update
 from qml import GeminiView
 from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, show_message,
-                show_toast, translation_installed)
+                show_toast, subscribe_theme, translation_installed)
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
@@ -217,8 +217,6 @@ class SettingsDialog(BaseDialog):
         self._s = get_settings()
         windows = sys.platform == "win32"
         self._view = GeminiView("settings/Settings.qml", self)
-        self._view.setClearColor(Qt.transparent)
-        self._view.setAttribute(Qt.WA_TranslucentBackground)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._view)
@@ -305,6 +303,19 @@ class SettingsDialog(BaseDialog):
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
         self._install_chrome(rounded=True)
+        if self.testAttribute(Qt.WA_TranslucentBackground):
+            # 自绘阴影只允许圆角外侧透出底板。
+            self._root.setProperty("rounded", True)
+            self._view.setClearColor(Qt.transparent)
+            self._view.setAttribute(Qt.WA_TranslucentBackground)
+        else:
+            # 原生圆角不能依赖透明的 Quick 帧与下层 QWidget 合成。
+            self._fade.setDuration(0)
+            subscribe_theme(self._clear_canvas)
+
+    @Slot(str)
+    def _clear_canvas(self, mode):
+        self._view.setClearColor(QColor(T.GEMINI[mode]["canvas"]))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -325,6 +336,7 @@ class SettingsDialog(BaseDialog):
 
     def changeEvent(self, event):
         if event.type() == QEvent.WindowStateChange:
+            self._root.setProperty("rounded", not self.contentsMargins().isNull())
             if self.isMinimized():
                 self._interrupt_modal()
         super().changeEvent(event)

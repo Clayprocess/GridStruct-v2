@@ -73,6 +73,16 @@ def check(app, folder, mode):
     blocks = list(pane.layout_page.reading_order())
     tables = [i for i, block in enumerate(blocks) if isinstance(block, TableBlock)]
     assert len(tables) == 2
+    # 内嵌表没有表头，Qt 只绘制右边线和下边线，四边和内部都要清晰。
+    grid = pane.body.views[tables[0]]
+    shot = grid.grab().toImage()
+    line = QColor(T.THEMES[mode]["table_grid"])
+    for x, y in ((0, 8), (8, 0), (shot.width() - 1, 8), (8, shot.height() - 1)):
+        assert shot.pixelColor(x, y) == line
+    cells = grid.viewport().grab().toImage()
+    # 取一条逻辑像素线的中心，避开分数缩放时的半像素边缘。
+    boundary = int((grid.columnWidth(0) - .5) * cells.devicePixelRatio())
+    assert cells.pixelColor(boundary, 8) == line
     editor = pane.body.views[0]
     assert pane.status.font().pixelSize() < editor.font().pixelSize()
     editor.setFocus()
