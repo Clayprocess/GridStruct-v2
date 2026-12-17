@@ -1,4 +1,5 @@
 """循环回放原始 MP4，按需生成 GIF。"""
+import ctypes
 import logging
 from pathlib import Path
 from struct import pack
@@ -26,6 +27,10 @@ def copy_file(path):
     mime.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', pack("<I", 1))
     clipboard = QApplication.clipboard()
     clipboard.setMimeData(mime)
+    if path.suffix.lower() == ".gif" and QApplication.platformName() == "windows":
+        # 先让 OLE 生成文件列表。首次粘贴时才生成会改变剪贴板序列号，Chromium 会丢弃文件。
+        if not clipboard.ownsClipboard() or ctypes.windll.ole32.OleFlushClipboard() != 0:
+            raise OSError("无法写入剪贴板，请重试。")
     current = clipboard.mimeData()
     if current is None or current.urls() != [url]:
         raise OSError("无法写入剪贴板，请重试。")

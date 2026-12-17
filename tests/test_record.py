@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
+from PIL import Image
 from PySide6.QtCore import QObject, QPoint, QRect, QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
@@ -17,7 +18,7 @@ from capture import DesktopCapture, ScreenFrame, ScreenManager
 from main import _bind_hotkeys
 from record import RecordFlow
 from record.capture import Recorder, _clip_parts, _draw_cursor, aligned_region, capture_regions
-from record.preview import Preview, save_file
+from record.preview import Preview, copy_file, save_file
 from tray import HOTKEY_DEFAULTS, parse_hotkey
 
 
@@ -129,8 +130,8 @@ def test_record_copy_and_save(recording, qapp, tmp_path, monkeypatch, ext):
     toast = Mock()
     monkeypatch.setattr("record.preview.show_toast", toast)
     monkeypatch.setattr("record.preview.frames", lambda _: (x for x in ()))
-    monkeypatch.setattr("record.gif_writer.frames",
-                        lambda _: (x for x in [(0, 1000000, (2, 2), bytes(16))]))
+    monkeypatch.setattr("record.gif_writer.frames", lambda _: (
+        (i * 1000000, 1000000, (2, 2), bytes([i * 255]) * 16) for i in range(2)))
     flow = recording
     region = QRect(40, 40, 320, 200)
     flow.start_region(region)
@@ -152,7 +153,12 @@ def test_record_copy_and_save(recording, qapp, tmp_path, monkeypatch, ext):
     try:
         mime = clipboard.mimeData()
         assert mime.urls() == [QUrl.fromLocalFile(str(source))]
-        assert mime.data('application/x-qt-windows-mime;value="Preferred DropEffect"').data() == pack("<I", 1)
+        effect = 'application/x-qt-windows-mime;value="Preferred DropEffect"'
+        assert mime.formats() == ["text/uri-list", effect]
+        assert mime.data(effect).data() == pack("<I", 1)
+        if ext == ".gif":
+            with Image.open(mime.urls()[0].toLocalFile()) as image:
+                assert image.n_frames == 2 and image.info["loop"] == 0
         toast.assert_called_once()
         target = tmp_path / ("保存 录制" + ext)
         monkeypatch.setattr("record.preview.QFileDialog.getSaveFileName", lambda *_: (str(target), ""))
@@ -219,25 +225,80 @@ def test_record_copy_rejected(qapp, tmp_path, monkeypatch):
     preview.close()
 
 
+@pytest.mark.parametrize("ext,owned,result", [
+    (".gif", True, 0), (".GIF", True, -1), (".gif", False, 0), (".mp4", True, 0),
+])
+def test_record_windows_flush(qapp, tmp_path, monkeypatch, ext, owned, result):
+    path = tmp_path / ("录制 #100%" + ext)
+    path.touch()
+    clipboard = Mock(wraps=qapp.clipboard())
+    clipboard.ownsClipboard.return_value = owned
+    app = Mock(clipboard=lambda: clipboard, platformName=lambda: "windows")
+    monkeypatch.setattr("record.preview.QApplication", app)
+    dll = Mock()
+    monkeypatch.setattr(c, "windll", dll, raising=False)
+    flush = dll.ole32.OleFlushClipboard
+    flush.return_value = result
+    try:
+        if result or not owned:
+            with pytest.raises(OSError, match="剪贴板"):
+                copy_file(path)
+        else:
+            copy_file(path)
+        assert flush.call_count == int(owned and ext.lower() == ".gif")
+    finally:
+        clipboard.clear()
+
+
 @pytest.mark.skipif(sys.platform != "win32" or not os.getenv("GITHUB_ACTIONS"),
                     reason="仅在 Windows CI 中覆盖系统剪贴板")
 def test_native_record_clipboard(tmp_path):
     # 主测试进程使用 offscreen，子进程加载 Windows 平台插件验证原生格式。
-    script = """
+    script = r"""
 import ctypes as c
 from pathlib import Path
+from struct import pack, unpack_from
 import sys
 from PySide6.QtWidgets import QApplication
 from record.preview import copy_file
 
 app = QApplication([])
 user = c.windll.user32
+kernel = c.windll.kernel32
+user.GetClipboardData.restype = kernel.GlobalLock.restype = c.c_void_p
+kernel.GlobalSize.restype = c.c_size_t
+
+def read(fmt):
+    handle = c.c_void_p(user.GetClipboardData(fmt))
+    assert handle
+    pointer = kernel.GlobalLock(handle)
+    assert pointer
+    try:
+        return c.string_at(pointer, kernel.GlobalSize(handle))
+    finally:
+        kernel.GlobalUnlock(handle)
+
 for ext in (".gif", ".mp4"):
-    path = Path(sys.argv[1]) / ("录制 文件" + ext)
+    path = Path(sys.argv[1]) / ("录制 文件 #100%" + ext)
     path.write_bytes(b"video")
     copy_file(path)
-    assert user.IsClipboardFormatAvailable(15)  # CF_HDROP
-    assert user.IsClipboardFormatAvailable(user.RegisterClipboardFormatW("Preferred DropEffect"))
+    sequence = user.GetClipboardSequenceNumber()
+    assert user.OpenClipboard(None)
+    try:
+        drop = read(15)  # CF_HDROP
+        offset, _, _, _, wide = unpack_from("<IiiII", drop)
+        assert offset == 20 and wide == 1
+        assert drop[offset:].startswith((str(path) + "\0\0").encode("utf-16-le"))
+        assert read(user.RegisterClipboardFormatW("Preferred DropEffect"))[:4] == pack("<I", 1)
+        for fmt in (2, 8, 17, "PNG", "HTML Format", "image/gif", "GIF"):
+            if isinstance(fmt, str):
+                fmt = user.RegisterClipboardFormatW(fmt)
+            assert not user.IsClipboardFormatAvailable(fmt)
+    finally:
+        user.CloseClipboard()
+    if ext == ".gif":
+        # Blink 在首次读取文件期间检测到序列号变化就会丢弃文件。
+        assert user.GetClipboardSequenceNumber() == sequence
     app.clipboard().clear()
 """
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=30,
