@@ -91,6 +91,7 @@ class _SummaryBar(QScrollArea):
 class OCRTextEdit(TextEditor):
     def __init__(self, mode="light", parent=None):
         super().__init__(mode, parent)
+        self.viewport().setProperty("unfold", True)
         self.status = QLabel(self)
         self.status.setObjectName("OCRStatus")
         self.status.hide()

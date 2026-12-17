@@ -335,8 +335,8 @@ class SelectionController(QObject):
     def _present(self, result):
         if not self.available() or self.hwnd != uia.foreground():
             return
-        if result is clipboard.UNSAFE_SNAPSHOT:
-            self._hint("剪贴板内容无法安全备份，为防覆盖已跳过兼容取词。")
+        if result is clipboard.CLIPBOARD_UNAVAILABLE:
+            self._hint("无法打开剪贴板，请稍后重试。")
             return
         if not result:
             self._hint("未读到选中文字，请重新选择后再试。" if self.clipboard else

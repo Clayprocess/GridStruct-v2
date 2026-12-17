@@ -104,17 +104,17 @@ def test_cold_input_cancels_before_request(qapp, monkeypatch, auto, event):
         ctrl.shutdown()
 
 
-def test_special_clipboard_hint(qapp, monkeypatch):
+def test_busy_clipboard_hint(qapp, monkeypatch):
     monkeypatch.setattr(uia, "foreground", lambda: 10)
     toast = Mock()
     monkeypatch.setattr(controller, "show_toast", toast)
     ctrl = controller.SelectionController(qapp)
     ctrl.hwnd = 10
     ctrl.manual = True
-    ctrl._present(clipboard.UNSAFE_SNAPSHOT)
+    ctrl._present(clipboard.CLIPBOARD_UNAVAILABLE)
     toast.assert_called_once()
     message = toast.call_args.args[0]
-    assert "剪贴板" in message and "备份" in message and "跳过" in message
+    assert "剪贴板" in message and "打开" in message and "重试" in message
     ctrl.shutdown()
 
 
