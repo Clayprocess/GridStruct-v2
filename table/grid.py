@@ -4,6 +4,7 @@
 常量与打分权重保持原值，只改成 numpy BGR 图像输入、去掉 v1 的协议层。
 """
 
+from bisect import bisect_right
 import math
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -11,7 +12,7 @@ from statistics import median
 
 import numpy as np
 
-from .model import GridSpec, Rect, MIN_CELL_SIZE
+from .model import CellMerge, GridSpec, Rect, MIN_CELL_SIZE
 
 # 表格线检测：核长按原图比例，始终在原分辨率上做，不缩放。
 MIN_RULE_KERNEL = 12
@@ -68,8 +69,13 @@ MULTICOLUMN_TEXT_EVIDENCE = 0.50
 STRUCTURE = "structure"
 TEXT_ROWS = "text_rows"
 MANUAL = "manual"
-STRATEGY_LABELS = {STRUCTURE: "自动网格", TEXT_ROWS: "按文字行", MANUAL: "仅留外框"}
+RULES = "rules"
+PDF_COLUMNS = "pdf_columns"
+STRATEGY_LABELS = {STRUCTURE: "自动网格", TEXT_ROWS: "按文字行", MANUAL: "仅留外框",
+                   RULES: "按表格线", PDF_COLUMNS: "按文字坐标"}
 MESSAGES = {
+    RULES: "已按原图表格线划分",
+    PDF_COLUMNS: "已按文字坐标划分",
     STRUCTURE: "已按原图表格线自动生成网格",
     TEXT_ROWS: "未检测到明显列线，已按文字行划分",
     MANUAL: "表格线不明显，已保留外框，可手动添加行列线",
@@ -194,6 +200,60 @@ def _longest_run(values):
 
 
 # ---- 按 OCR 行和列空白建网格 ----
+
+def _ruled_grid(rules):
+    """只在横竖线完整贯通时直接还原网格，局部断线仍交给结构模型识别合并格。"""
+    axes = []
+    for lines, extent in ((rules.horizontal_lines, rules.image_height),
+                          (rules.vertical_lines, rules.image_width)):
+        full = [line.position for line in lines if line.support >= .93]
+        if (len(full) < 2 or full[0] > 6 or full[-1] < extent - 7
+                or any(.34 <= line.support < .93 for line in lines)):
+            return None
+        axes.append((0, *full[1:-1], extent))
+    if len(axes[0]) + len(axes[1]) >= 5:
+        return GridSpec(*axes).compact()
+
+
+def _pdf_grid(tokens, width, height):
+    """按 PDF 字框的公共空隙分列。折行次数与记录数无关，支持度只看跨列基线。"""
+    rows = _cluster_rows(tokens)
+    unit = median(t.box.height for t in tokens)
+    # 同基线的两列可能仍在同一个文本框，投影必须用字框，不能用整行的外接矩形。
+    spans = [[(left, right) for t in row.tokens for _, left, right in t.chars] for row in rows]
+    gap = max(3, .35 * unit)
+    aligned = [i for i, line in enumerate(spans)
+               if any(b[0] - a[1] >= gap for a, b in pairwise(line))]
+    if len(aligned) < 2:
+        return None
+    first = aligned[0]
+    bands = []
+    for left, right in sorted(span for line in spans[first:] for span in line):
+        if not bands or left - bands[-1][1] >= gap:
+            bands.append([left, right])
+        else:
+            bands[-1][1] = max(bands[-1][1], right)
+    if len(bands) < 2:
+        return None
+    cuts = [round((a[1] + b[0]) / 2) for a, b in pairwise(bands)]
+    vertical = (0, *cuts, width)
+    # 至少两条满列基线，避免把只出现一次的词间距切开。
+    anchors = [i for i in aligned
+               if len({bisect_right(cuts, (x + end) / 2) for x, end in spans[i]}) == len(bands)]
+    if len(anchors) < 2:
+        return None
+    # 满列行之间优先找明确的段间留白。日期、备注的续行只占少数列，跟随同段。
+    gaps = [b.top - a.bottom for a, b in pairwise(rows)]
+    breaks = set(range(1, first + 1))
+    for start, end in pairwise(anchors):
+        boundary = max(range(start, end), key=gaps.__getitem__)
+        breaks.add(boundary + 1 if gaps[boundary] > .75 * unit else end)
+    breaks.update(i + 1 for i, gap in enumerate(gaps) if gap > 1.5 * unit)
+    horizontal = [0, *(round((rows[i-1].bottom + rows[i].top) / 2) for i in sorted(breaks)), height]
+    merges = tuple(CellMerge(i, 0, i + 1, len(bands)) for i in range(first)
+                   if any(rows[i].tokens[0].box.left < x < rows[i].tokens[-1].box.right for x in cuts))
+    return GridSpec(tuple(horizontal), vertical, merges).compact()
+
 
 def text_grid(tokens, width, height):
     """返回 (网格, 列对齐重复度)；文字行不足时返回 None。"""
@@ -353,6 +413,7 @@ def _crossing_ratio(grid, tokens):
             for index, value in enumerate(grid.horizontal_lines[1:-1], start=1)
         ) or any(
             box.left < value < box.right
+            and (not token.pdf_text or any(left < value < right for _, left, right in token.chars))
             and not any(merge.left < index < merge.right and merge.top <= row < merge.bottom for merge in grid.merges)
             for index, value in enumerate(grid.vertical_lines[1:-1], start=1)
         )
@@ -423,6 +484,14 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     height, width = image.shape[:2]
     rules = detect_rules(image, masks)
     candidates = []
+    if tokens and (structure is None or any(t.pdf_text for t in tokens)) and rules.strong:
+        ruled = _ruled_grid(rules)
+        if ruled:
+            candidates.append(score(ruled, RULES, tokens, rules, alignment=1., topology=1.))
+    elif tokens and all(t.pdf_text for t in tokens) and not rules.strong:
+        projected = _pdf_grid(tokens, width, height)
+        if projected:
+            candidates.append(score(projected, PDF_COLUMNS, tokens, rules, alignment=1., topology=1.))
     if structure is not None:
         snapped = snap_grid(structure, rules, tokens)
         candidates.append(score(snapped, STRUCTURE, tokens, rules,
@@ -431,10 +500,13 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     if text is not None:
         candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1], topology=TEXT_TOPOLOGY_VALIDITY))
 
-    # 有线表证据强时，同分优先信结构候选。
+    # 完整框线或重复的 PDF 列间空白优先；证据不足时继续按原分数选模型和文字行。
     ranked, seen = [], set()
-    for candidate in sorted(candidates, key=lambda item: (item.score, rules.strong and item.strategy == STRUCTURE),
-                            reverse=True):
+    def rank(item):
+        exact = item.strategy in (RULES, PDF_COLUMNS) and item.score >= MIN_AUTOMATIC_SCORE
+        return exact, item.score, rules.strong and item.strategy == STRUCTURE
+
+    for candidate in sorted(candidates, key=rank, reverse=True):
         if candidate.grid not in seen:
             seen.add(candidate.grid)
             ranked.append(replace(candidate, grid=replace(candidate.grid, region_source=region_source)))

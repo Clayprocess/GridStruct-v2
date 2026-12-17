@@ -40,9 +40,12 @@ class _Worker(QObject):
         if request.cancelled:
             return
         try:
+            def stage_changed(stage):
+                self.stage.emit(request, stage)
+
             if request.pdf_source is not None:
-                request.results = read_pdf_text(*request.pdf_source, request.image)
-            result = analyze(request.image, request.results, on_stage=lambda stage: self.stage.emit(request, stage),
+                request.results = read_pdf_text(*request.pdf_source, request.image, on_stage=stage_changed)
+            result = analyze(request.image, request.results, on_stage=stage_changed,
                              tokens=request.tokens, regions=request.regions,
                              on_results=lambda results: self.recognized.emit(request, results))
         except Exception as exc:

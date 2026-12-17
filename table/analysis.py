@@ -41,7 +41,7 @@ def tokens_from_results(results, image):
         bottom = min(image.height(), max(top + 1, round(max(ys))))
         tokens.append(Token(result.text, float(result.score), Rect(left, top, right, bottom),
                             chars=tuple(getattr(result, "chars", ())),
-                            source=SourceSpan(result.item_id, 0, len(result.text))))
+                            source=SourceSpan(result.item_id, 0, len(result.text)), pdf_text=result.pdf_text))
     return tuple(tokens)
 
 
@@ -162,6 +162,7 @@ class TableResult:
     tokens: tuple
     suggestion: object
     note: str = ""
+    text_source: str = "ocr"
 
     @property
     def source(self):
@@ -184,8 +185,16 @@ def _inside(tokens, rect):
                 yield _shift(part, rect.left(), rect.top())
 
 
+def text_source(items):
+    """整页的文字来源，局部裁表、改框不能改变这一标识。"""
+    if not any(item.pdf_text for item in items):
+        return "ocr"
+    return "pdf_text" if all(item.pdf_text for item in items) else "hybrid"
+
+
 def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual"):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
+    source = text_source(tokens)
     if rect is not None:
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
         pixels = pixels[area].copy()
@@ -197,7 +206,7 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
     suggestion = grid.suggest(pixels, tokens, structure, masks=masks, region_source=region_source)
-    return TableResult(rect, tokens, suggestion, note)
+    return TableResult(rect, tokens, suggestion, note, source)
 
 
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None):

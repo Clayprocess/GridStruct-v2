@@ -69,6 +69,7 @@ class Token:
     chars: tuple = ()
     split: bool = False
     source: SourceSpan | None = None
+    pdf_text: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -190,7 +190,7 @@ class DocumentPane(QWidget):
     changed = Signal()
     openTable = Signal(str)
 
-    def __init__(self, document, pixmap, page):
+    def __init__(self, document, pixmap, page, *, compact=False):
         super().__init__()
         self.setObjectName("OCRReview")
         self._document = document
@@ -220,6 +220,9 @@ class DocumentPane(QWidget):
         self._copy = AppButton("复制", kind="primary", icon="copy", shortcut="Ctrl+Shift+C")
         self._copy.clicked.connect(self.copy_page)
         self.markdown = markdown_button(lambda: self.copy_page(True))
+        # 混合来源提示较长，三卡并排时为底栏保留完整的单行来源。
+        if compact:
+            self.markdown.setText("Markdown")
         buttons.addWidget(self.markdown)
         buttons.addWidget(self._copy)
         self.word = word_button(buttons, self.markdown, "导出整份原文为 Word 文档（全部页）",
