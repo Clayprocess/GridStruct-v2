@@ -1,8 +1,9 @@
 # 每屏保留原生截图，控制器共享全局逻辑选区，避免混合 DPI 跨窗重采样。
+import ctypes
 import time
 import numpy as np
 from PySide6.QtWidgets import QApplication, QWidget
-from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion
+from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion, QKeyEvent
 from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QSize, Signal, QObject, QTimer, QEvent
 from styles import tokens as T
 from ui import floating_window_type, show_toast, tinted_icon
@@ -26,13 +27,17 @@ _WHEEL_GAP_S = 0.05
 _DIM = QColor(*T.CAPTURE_MASK)
 
 
+def _escape_pressed():
+    return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+
+
 class ScreenShotWindow(QObject):
     regionSelected = Signal(QRect)
     selectionChanged = Signal(QRect)
     actionRequested = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, screenshot, virtual_geo=None, keep_open=False, *, last_region=None):
+    def __init__(self, screenshot, virtual_geo=None, keep_open=False, *, last_region=None, hotkeys=None):
         super().__init__()
         self._manager = ScreenManager.instance()
         self._shot = screenshot
@@ -70,6 +75,10 @@ class ScreenShotWindow(QObject):
         self._keyboard_windows = []
         self._shift_alone = False
         self._size_editor = None
+        self._hotkeys = hotkeys
+        self._escape_id = None
+        self._pointer_timer = QTimer(self)
+        self._pointer_timer.timeout.connect(self._poll_pointer)
         self._build_windows()
         QApplication.instance().installEventFilter(self)
         self._manager.changed.connect(self._screens_changed)
@@ -98,13 +107,55 @@ class ScreenShotWindow(QObject):
         for window in self._windows:
             window.show()
         active = next((w for w in self._windows if w.frame.geometry.contains(self._pointer_pos)), self._windows[0])
+        active.raise_()
         active.activateWindow()
         active.setFocus()
+        if self._hotkeys is not None and self._escape_id is None:
+            self._escape_id = self._hotkeys.register_escape(self._escape)
+        if QApplication.platformName() == "windows":
+            # Windows 可以拒绝前台切换，不能等第一条鼠标移动消息才开始吸附。
+            self._snap.detect(self._pointer_pos)
+            if self._hotkeys is not None and self._escape_id is None:
+                self._escape_down = _escape_pressed()
+                self._pointer_timer.start(16)
+            else:
+                self._pointer_timer.start(50)
+
+    def _poll_pointer(self):
+        if self._hotkeys is not None and self._escape_id is None:
+            # 热键已被其他程序占用时只读按下沿，不抢注、不安装钩子。
+            down = _escape_pressed()
+            pressed, self._escape_down = down and not self._escape_down, down
+            if pressed and QApplication.activeWindow() in [None, *self._windows, *self._keyboard_windows]:
+                self._escape()
+                return
+        if self._refreshing or self._drag_mode is not None or self._pending_snap or self._sel:
+            return
+        pos = self._manager.cursor_position()
+        if pos != self._pointer_pos:
+            self._pointer_pos = pos
+            self._snap.detect(pos)
+
+    def _escape(self):
+        # 全局热键先于 Qt 到达。菜单、尺寸框、对话框及其他业务窗口仍自行处理 Esc。
+        target = QApplication.activePopupWidget() or QApplication.activeModalWidget() or QApplication.activeWindow()
+        if target is not None and target not in self._windows + self._keyboard_windows:
+            QApplication.sendEvent(target.focusWidget() or target,
+                                   QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        else:
+            self.close()
+
+    def _stop_input(self):
+        self._pointer_timer.stop()
+        if self._escape_id is not None:
+            self._hotkeys.release(self._escape_id)
+            self._escape_id = None
 
     def close(self):
         if self._closed:
             return
         self._closed = True
+        self._stop_input()
         self._snap_anim.stop()
         QApplication.instance().removeEventFilter(self)
         self._manager.changed.disconnect(self._screens_changed)
@@ -488,6 +539,7 @@ class ScreenShotWindow(QObject):
             return False
         self._ended = True
         self._frozen = self._keep_open
+        self._stop_input()
         self._snap.shutdown()
         for window in self._windows:
             window.loupe.hide()

@@ -9,7 +9,7 @@
 #   3. 请求只保留最新一个，结果用 Qt 信号立刻送回界面线程；
 #   4. 最内层矩形仍包含鼠标时不再查询；换控件时保留旧框直到新结果到达，
 #      避免先退回外层容器再跳到新控件；
-#   5. 单次点命中（不含补祖先）超过 300ms 的窗口本次截图只用窗口矩形；
+#   5. 单次点命中（不含补祖先）超过 300ms 的窗口短暂退回窗口矩形，静止也重试；
 #      卡住超过 2s 的线程丢弃、换新线程，那个窗口冷却 30s 后再试；
 #   6. 截图一开始就为鼠标下和前台窗口建好 IAccessible，浏览器类程序再“戳”一下客户区，
 #      Chromium 收到无障碍查询才建完整的树；浏览器第一次点命中常给大容器，同一点再查一次取小的；
@@ -23,6 +23,7 @@ from threading import Condition, Lock, Thread
 import time
 from PySide6.QtCore import QObject, QTimer, Signal, QRect, QPoint, Slot, Qt
 
+from .teams import TeamsProbe
 from .visual_grid import visual_grids
 
 _IS_WIN = sys.platform == "win32"
@@ -102,15 +103,22 @@ class _Worker:
 
     def _run(self):
         global _abandoned
-        provider = _try_init_msaa()
+        local = _try_init_msaa()
+        teams = TeamsProbe(lambda: self._stopped)
+
+        def for_window(hwnd):
+            if isinstance(local, _Accessibility) and local._process(hwnd) in _TEAMS:
+                return teams
+            return local
+
         try:
-            for hwnd, cursor in self._warm if provider is not None else ():
+            for hwnd, cursor in self._warm if local is not None else ():
                 with self._cond:
                     if self._stopped:
                         return
                     self.busy = (hwnd, time.monotonic())
                 try:
-                    provider.warm(hwnd, cursor)
+                    for_window(hwnd).warm(hwnd, cursor)
                 except OSError as error:
                     print(f"[GridStruct-V2] 预热无障碍对象失败：{error}", flush=True)
                 with self._cond:
@@ -127,6 +135,7 @@ class _Worker:
                 token, key, hwnd, x, y = request
                 started = time.perf_counter()
                 rects, cells = [], ()
+                provider = for_window(hwnd)
                 if provider is not None:
                     try:
                         rects = provider.hit_path(hwnd, x, y)
@@ -150,8 +159,9 @@ class _Worker:
                     self._results.done.emit((token, key, x, y, full, 0.0, cells))
         finally:
             # COM 的创建、调用和释放必须在同一线程。
-            if provider is not None:
-                provider.close()
+            teams.close()
+            if local is not None:
+                local.close()
             if self._abandoned:
                 with _abandoned_lock:
                     _abandoned -= 1
@@ -173,7 +183,7 @@ class RegionDetector(QObject):
         self._grids = {}
         self._visual_cells = ()
         self._cell = None
-        self._slow = set()
+        self._slow = {}
         self._stopping = False
         self._token = object()
         self._worker = None
@@ -237,8 +247,10 @@ class RegionDetector(QObject):
                     if self._cell is not None:
                         self._visual_cells = cells
                         break
-        if self._only_window or key in self._slow or _hung(hwnd):
+        if self._only_window:
             self._show(key, x, y)
+            return
+        if self._cooling_down(key, x, y):
             return
         hits = self._hits.get(key)
         covered = hits is not None and hits[0].contains(x, y)
@@ -254,12 +266,26 @@ class RegionDetector(QObject):
         remaining = _HIT_REUSE_S - (time.monotonic() - hits[2]) if same_point else 0
         if remaining <= 0:
             self._request(key, hwnd, x, y)
-            if _hung(hwnd):
-                self._show(key, x, y)
+            if self._cooling_down(key, x, y):
                 return
             remaining = min(_HIT_REUSE_S, _HUNG_S)
         # 无鼠标事件时也要重查懒加载控件，并检查永久不返回的查询；不恢复窗口枚举或结果轮询。
         self._refresh_timer.start(max(1, int(remaining * 1000) + 1))
+
+    def _cooling_down(self, key, x, y):
+        # 不能只等下一次鼠标移动，停在同一按钮上也要能从单次超时恢复。
+        deadline = self._slow.get(key, 0)
+        if key[0] in _hung_hwnds:
+            deadline = max(deadline, _hung_hwnds[key[0]] + _HUNG_COOLDOWN_S)
+        if not deadline:
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self._slow.pop(key, None)
+            return False
+        self._show(key, x, y)
+        self._refresh_timer.start(int(remaining * 1000) + 1)
+        return True
 
     def _show(self, key, x, y):
         from .screen import ScreenManager
@@ -296,6 +322,7 @@ class RegionDetector(QObject):
         worker = self._worker
         hung_hwnd = worker.abandon_if_hung(time.monotonic()) if worker is not None else None
         if hung_hwnd is not None:
+            self._token = object()
             _hung_hwnds[hung_hwnd] = time.monotonic()
             print(f"[GridStruct-V2] 点命中超过 {_HUNG_S:.0f}s 未返回，窗口 {hung_hwnd} "
                   f"{_HUNG_COOLDOWN_S:.0f}s 内改用窗口吸附", flush=True)
@@ -318,7 +345,7 @@ class RegionDetector(QObject):
         else:
             self._cells.pop(key, None)
         if elapsed_ms > _SLOW_POINT_MS:
-            self._slow.add(key)
+            self._slow[key] = time.monotonic() + _HIT_REUSE_S
             print(f"[GridStruct-V2] 点命中 {elapsed_ms:.0f}ms，该窗口改用窗口快照", flush=True)
         # 窗口不提供无障碍信息时整窗都算命中，1 秒内不再问。
         inner = rects[-1] if rects else QRect(*key[1])
@@ -500,12 +527,12 @@ def _warm_targets(user32, windows):
         under = next((hwnd for hwnd, rect in windows if rect.contains(*cursor)), None)
     foreground = user32.GetForegroundWindow()
     foreground = user32.GetAncestor(foreground, 2) if foreground else None
-    return [(hwnd, cursor) for hwnd in dict.fromkeys((under, foreground)) if hwnd in known]
+    return [(hwnd, cursor) for hwnd in dict.fromkeys((under, foreground)) if hwnd in known and not _hung(hwnd)]
 
 
 # 控件最小边长（物理像素）：任务栏、托盘、标签页关闭按钮这类小图标也要能框到。
 _MIN_ELEMENT = 4
-# 单次点命中（不含补祖先）超过这个耗时的窗口，本次截图不再做点命中（300ms 降级）。
+# 单次点命中（不含补祖先）超过这个耗时的窗口，等一次缓存周期再试。
 _SLOW_POINT_MS = 300
 # 点命中结果的沿用时长（秒）。
 _HIT_REUSE_S = 1.0
@@ -516,13 +543,14 @@ _MAX_ABANDONED = 2
 # 跨进程前用 WM_NULL 探活的等待（同 PixPin 50ms），没响应的窗口不做 COM 调用。
 _PROBE_MS = 50
 # 浏览器及 Chromium/Electron 内核程序（进程名小写）：首次点命中常给大容器，需要唤醒和二次命中。
+_TEAMS = frozenset({"ms-teams.exe", "teams.exe", "msedgewebview2.exe"})
 _BROWSERS = frozenset({
     "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "chromium.exe",
     "arc.exe", "360se.exe", "360chrome.exe", "360chromex.exe", "qqbrowser.exe", "sogouexplorer.exe",
-    "2345explorer.exe", "liebao.exe", "maxthon.exe", "quark.exe", "msedgewebview2.exe",
+    "2345explorer.exe", "liebao.exe", "maxthon.exe", "quark.exe",
     "code.exe", "cursor.exe", "windsurf.exe", "feishu.exe", "lark.exe", "dingtalk.exe", "qq.exe",
     "wxwork.exe", "slack.exe", "discord.exe", "notion.exe", "obsidian.exe", "typora.exe",
-    "postman.exe", "figma.exe", "ms-teams.exe", "teams.exe", "spotify.exe", "yuque.exe",
+    "postman.exe", "figma.exe", *_TEAMS, "spotify.exe", "yuque.exe",
 })
 
 
@@ -660,16 +688,20 @@ class _Accessibility:
     def _uses_uia(self, hwnd):
         return self._process(hwnd) in _UIA_PROCESSES or self._class(hwnd) in _UIA_CLASSES
 
-    def _uia_path(self, hwnd, x, y):
+    def _uia_path(self, hwnd, x, y, *, webview=False):
         try:
             if self._uia is None:
                 self._uia = _UiaTree(self._call, self._release, self._ole32)
-            rects = self._uia.path(hwnd, x, y)
+            rects = self._uia.path(hwnd, x, y, webview=webview)
             self.one_off = self._uia.big_fetch
             if self._process(hwnd) in _CELL_PROCESSES:
                 self.cells = self._uia.cells()
             return rects
         except OSError as error:
+            # WebView2 重建页面后旧根对象可能已失效，下一次重新从 HWND 建树。
+            if self._uia is not None:
+                self._uia.close()
+                self._uia = None
             print(f"[GridStruct-V2] UIA 查询失败，改用 MSAA：{error}", flush=True)
             return []
 
@@ -714,6 +746,19 @@ class _Accessibility:
 
         self._user32.EnumChildWindows(hwnd, collect, 0)
         return found
+
+    def _teams_path(self, hwnd, x, y):
+        # Teams 宿主的 MSAA 常止于聊天面板，面积又小于整窗，不能靠 _shallow 判断。
+        # 只从快照窗口的可见网页子窗进入，避免全屏点查命中上方的截图遮罩。
+        from ctypes import wintypes
+        rc = wintypes.RECT()
+        for child in self._render_widgets(hwnd):
+            if (self._user32.IsWindowVisible(child) and self._user32.GetWindowRect(child, ctypes.byref(rc))
+                    and rc.left <= x < rc.right and rc.top <= y < rc.bottom):
+                path = self._uia_path(child, x, y, webview=True)
+                if not _shallow(path, QRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)):
+                    return path
+        return self._uia_path(hwnd, x, y, webview=True)
 
     def _read_name(self, hwnd):
         ctypes = self._ctypes
@@ -841,9 +886,14 @@ class _Accessibility:
         self._drop_deep()
         self.one_off = False
         self.cells = ()
+        teams = self._process(hwnd) in _TEAMS
+        web = self._teams_path(hwnd, x, y) if teams else []
+        if web and self._uia._leaf is not None:
+            # 已经命中实际控件时不要再等宿主的 MSAA 响应。
+            return web
         entry = self._root(hwnd)
         if entry is None:
-            return []
+            return web
         root, root_rect = entry
         if hwnd not in self._woken and self._is_browser(hwnd):
             # 截图开始时不在前台的浏览器类窗口，第一次悬停时补唤醒。
@@ -856,7 +906,7 @@ class _Accessibility:
         if failed and not rects:
             # 窗口对象本身失效（窗口已关）：丢掉缓存，下次重建。
             self._release(self._roots.pop(hwnd)[0])
-            return rects
+            return web
         if not failed and self._is_browser(hwnd):
             # 同 PixPin：浏览器第一次命中常给大容器，同一点再查一次，取更小且含鼠标的。
             again, rects_again, failed_again = self._descend(root, x, y)
@@ -864,7 +914,11 @@ class _Accessibility:
                 deep, again, rects = again, deep, rects_again
             if again is not None:
                 self._release(again)
-        if _shallow(rects, root_rect):
+        if web and (not rects or _area(web[-1]) < _area(rects[-1])):
+            if deep is not None:
+                self._release(deep)
+            return web
+        if not teams and _shallow(rects, root_rect):
             # Qoder 等 Electron 程序的 MSAA 只有窗口一层，局部元素只在 UIA 里（2026-11 真机验收）。
             fallback = self._uia_path(hwnd, x, y)
             if not _shallow(fallback, root_rect):
@@ -906,8 +960,9 @@ class _UiaTree:
     _CLSID = "ff48dba4-60ef-4201-aa87-54103eef594e"
     _IID = "30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"
     _BOUNDING_RECTANGLE, _CONTROL_TYPE = 30001, 30003
-    # 控件类型 Custom 50025、Group 50026、Window 50032、Pane 50033：没有子元素时算空容器。
+    # WebView2 的 Document 也可能只是尚未建好内容的结构层。
     _CONTAINERS = frozenset({50025, 50026, 50032, 50033})
+    _WEB_CONTAINERS = _CONTAINERS | {50030}
     _DATA_ITEM = 50029  # Excel 单元格 XLSpreadsheetCell
     _CHILDREN = 2  # TreeScope_Children
 
@@ -928,8 +983,9 @@ class _UiaTree:
         self._empty_at = {}  # 元素地址 -> 上次取到 0 个子元素的时间
         self._types = {}  # 元素地址 -> 控件类型
 
-    def path(self, hwnd, x, y):
+    def path(self, hwnd, x, y, *, webview=False):
         """由外到内返回含鼠标的元素矩形，取最内层最小的一条路径。"""
+        self._webview = webview
         self.big_fetch = False
         self._budget = _UIA_VISITS
         self._leaf = None  # (父元素, 最内层元素)
@@ -947,20 +1003,34 @@ class _UiaTree:
         if depth <= 0 or self._budget <= 0:
             return [], False
         self._budget -= 1
-        inside = sorted(((child, rect) for child, rect in self._kids(node) if rect.contains(x, y)
+        children = self._kids(node)
+        inside = sorted(((child, rect) for child, rect in children if rect.contains(x, y)
                          and rect.width() >= _MIN_ELEMENT and rect.height() >= _MIN_ELEMENT),
                         key=lambda item: _area(item[1]))
         fallback = []
+        containers = self._WEB_CONTAINERS if self._webview else self._CONTAINERS
         for child, rect in inside:
             below, solid = self._best(child, x, y, depth - 1)
             found = [rect] + below
             if solid:
                 return found, True
-            if not below and self._types.get(child.value) not in self._CONTAINERS:
+            if not below and self._types.get(child.value) not in containers:
                 self._leaf = (node, child)
                 return found, True
             if not fallback or _area(found[-1]) < _area(fallback[-1]):
                 fallback = found
+        if not self._webview:
+            return fallback, False
+        # WebView2 的结构层可能没有自身矩形。优先走可见分支，空容器只透传子级。
+        for child, rect in children:
+            if self._budget <= 0:
+                break
+            if rect.isEmpty() and self._types.get(child.value) in containers:
+                below, solid = self._best(child, x, y, depth - 1)
+                if solid:
+                    return below, True
+                if below and (not fallback or _area(below[-1]) < _area(fallback[-1])):
+                    fallback = below
         return fallback, False
 
     def cells(self):
