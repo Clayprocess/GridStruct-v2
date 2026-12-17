@@ -52,8 +52,9 @@ class _Header(C.Structure):
 
 
 class _Input(C.Structure):
-    # RAWMOUSE 的按钮位从偏移 4 开始。键盘只判断有输入，不解析按键内容。
-    _fields_ = [("header", _Header), ("flags", W.DWORD), ("buttons", W.USHORT), ("tail", C.c_byte * 18)]
+    # RAWMOUSE 的按钮位从偏移 4 开始，RAWKEYBOARD 的 VKey 在偏移 6。
+    _fields_ = [("header", _Header), ("flags", C.c_uint32), ("buttons", W.USHORT),
+                ("vkey", W.USHORT), ("tail", C.c_byte * 16)]
 
 
 if sys.platform == "win32":
@@ -84,6 +85,7 @@ class Monitor(QWidget):
     def __init__(self, controller):
         super().__init__()
         self.controller = controller
+        self._hotkey = None
         self.gesture = Gesture(500)
         self.delay = QTimer(self, singleShot=True)
         self.delay.timeout.connect(self._probe)
@@ -103,6 +105,12 @@ class Monitor(QWidget):
     def reset(self):
         self.delay.stop()
         self.gesture.reset()
+        self._hotkey = None
+
+    def expect_hotkey(self, vk):
+        # WM_HOTKEY 插队到队首，同一次按下的 WM_INPUT 可能随后才到。
+        if sys.platform == "win32":
+            self._hotkey = vk, _user.GetMessageTime()
 
     def nativeEvent(self, kind, message):
         msg = W.MSG.from_address(int(message))
@@ -112,6 +120,10 @@ class Monitor(QWidget):
             if _user.GetRawInputData(W.HANDLE(msg.lParam), 0x10000003, C.byref(data),
                                      C.byref(size), C.sizeof(_Header)) > 0 and size.value <= C.sizeof(data):
                 if data.header.kind == 1 and not data.flags & 0x10000:  # 跳过抬键 RI_KEY_BREAK
+                    if (self._hotkey and self.controller.timer.isActive()
+                            and self._hotkey == (data.vkey, _user.GetMessageTime())):
+                        self._hotkey = None
+                        return False, 0
                     self.input("key", None, 0)
                 elif data.header.kind == 0 and data.buttons:
                     # 同一份 RAWMOUSE 可同时上报滚轮与左键释放。

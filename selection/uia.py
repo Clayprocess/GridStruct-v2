@@ -9,7 +9,7 @@ import math
 from pathlib import PureWindowsPath
 import sys
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 from uuid import UUID
 
 
@@ -186,7 +186,7 @@ def _bounds(text_range, stopped, match=None):
         return None
 
 
-def _ranges(stack, element):
+def _text_pattern(stack, element):
     # 只将明确不支持 TextPattern 的返回值视为空。拒绝访问和提供程序故障不能触发复制。
     try:
         pattern = _get(element, 14, c_int(10014), C.c_char_p(_TEXT_PATTERN))
@@ -196,7 +196,13 @@ def _ranges(stack, element):
         raise
     if not pattern.value:
         return None
-    _interface(stack, pattern)
+    return _interface(stack, pattern)
+
+
+def _ranges(stack, element):
+    pattern = _text_pattern(stack, element)
+    if not pattern:
+        return None
     return _interface(stack, _get(pattern, 5))  # TextPattern.GetSelection
 
 
@@ -388,6 +394,15 @@ def focused_window(hwnd):
         return info.focus
 
 
+def web_focus(hwnd):
+    if sys.platform == "win32":
+        focus = focused_window(hwnd)
+        name = C.create_unicode_buffer(256)
+        if focus and _user.GetClassNameW(W.HWND(focus), name, len(name)):
+            if name.value == "Chrome_RenderWidgetHostHWND" or name.value.startswith("Chrome_WidgetWin_"):
+                return focus
+
+
 def _runtime_id(stack, element):
     # 同一 HWND 可承载多个网页输入框。跨请求只传 UIA 标识，不保留 COM 指针。
     array = _get(element, 4)  # GetRuntimeId
@@ -484,16 +499,17 @@ def _automation(stack):
     return _interface(stack, automation)
 
 
-def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
-    """在调用线程创建并释放 COM。访问被拒、焦点切换及不支持的控件都视为空选区。"""
+def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None, automation=None, renderer=None):
+    """只复用同线程的 UIA 客户端。焦点、权限、元素与范围每次重新读取和释放。"""
     if stopped() or not hwnd or hwnd != foreground():
         return None
     try:
         pid = window_pid(hwnd)
-        if pid == app_pid or not _allowed(pid):
+        if pid == app_pid or not _allowed(pid) or renderer and focused_window(hwnd) != renderer:
             return None
         with ExitStack() as stack:
-            automation = _automation(stack)
+            if automation is None:
+                automation = _automation(stack)
             if points and not all(_client_area(stack, automation, hwnd, p) for p in points):
                 return None
             if stopped():
@@ -516,7 +532,22 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None):
                     return target
 
             can_copy = clipboard and (points or focus)
-            result = _selected(stack, element, stopped, fallback if can_copy else None, points)
+            copy_target = fallback if can_copy else None
+            result = _selected(stack, element, stopped, None if renderer else copy_target, points)
+            if renderer and (not result or points and not result.rect):
+                # Chromium 首次查询可能只返回窗口外壳。向焦点子窗请求文本接口，
+                # 给网页建立无障碍树的时间，仍只从原焦点取词，失败后才考虑兼容复制。
+                if stopped() or foreground() != hwnd or focused_window(hwnd) != renderer or not same_focus():
+                    return None
+                target = _interface(stack, _get(automation, 6, W.HWND(renderer)))
+                owner_pid = _integer(target, 20)
+                if owner_pid == app_pid or not _allowed(owner_pid) or _integer(target, 35):
+                    return None
+                _text_pattern(stack, target)
+                sleep(.1)
+                if stopped() or foreground() != hwnd or focused_window(hwnd) != renderer or not same_focus():
+                    return None
+                result = _selected(stack, element, stopped, None if result else copy_target, points)
             if (points and isinstance(result, Selection)
                     and (not _near_selection(result.rect, points) or not same_focus())):
                 return None
@@ -532,11 +563,14 @@ def serve(pipe):
     """每个子进程只驻留一条 MTA 工作线程，主进程可以连同挂死的提供程序调用一起回收。"""
     def run():
         try:
-            with pipe:
+            with pipe, ExitStack() as stack:
+                # 首次加载 UIAutomationCore 也属于启动，不能挤占 280/480 ms 的取词时限。
+                automation = _automation(stack) if sys.platform == "win32" else None
                 pipe.send("ready")
                 while True:
                     hwnd, deadline, options = pipe.recv()
-                    result = read(hwnd, lambda: monotonic() >= deadline or pipe.poll(), **options)
+                    result = read(hwnd, lambda: monotonic() >= deadline or pipe.poll(),
+                                  automation=automation, **options)
                     # 以提供程序完成时间为准。过期时主进程会回收管道，不能把超时当作空选区。
                     if monotonic() < deadline:
                         pipe.send(result)

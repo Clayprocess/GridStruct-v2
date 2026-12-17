@@ -86,6 +86,15 @@ def _anchor(rect):
     return manager.screen_at(cursor) or QApplication.primaryScreen(), QRect(cursor, QSize(1, 1))
 
 
+def _prepare_window(widget, screen):
+    widget.winId()
+    window = widget.windowHandle()
+    window.setScreen(screen)
+    # 独立设置使用 exec()。只把本次划词浮窗挂到它下面，否则 Qt 会吞掉点击。
+    modal = QApplication.activeModalWidget()
+    window.setTransientParent(modal.windowHandle() if modal else None)
+
+
 class SelectionCard(GeminiView):
     def __init__(self):
         super().__init__("selection/Card.qml", None)
@@ -134,8 +143,7 @@ class SelectionCard(GeminiView):
         if entry:
             self.root.setProperty("entry", entry)
         screen, anchor = _anchor(selection.rect)
-        self.winId()
-        self.windowHandle().setScreen(screen)
+        _prepare_window(self, screen)
         self._area = screen.availableGeometry()
         self.root.setProperty("widthLimit", min(_AUTO_LIMIT.width(), self._area.width()))
         size = QSize(self.root.property("preferredWidth"), _MIN_HEIGHT)
@@ -233,6 +241,14 @@ class SelectionCard(GeminiView):
     @Slot()
     def _settings(self):
         self.close()
+        current = QApplication.activeModalWidget()
+        if isinstance(current, SettingsDialog):
+            current.show_translation()
+            if current.isMinimized():
+                current.showNormal()
+            current.raise_()
+            current.activateWindow()
+            return
         dialog = SettingsDialog(apply_hotkeys=getattr(QApplication.instance(), "apply_hotkeys", None))
         dialog.show_translation()
         dialog.exec()
@@ -286,6 +302,7 @@ class SelectionCard(GeminiView):
         self.task.finished.connect(self._finished)
         self.root.setProperty("running", True)
         self._stream.start()
+        self.root.sweep(0, 1)
         self.timeout.start()
         self.task.start()
 

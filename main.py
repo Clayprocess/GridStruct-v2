@@ -191,7 +191,14 @@ def main() -> int:
     recording = RecordFlow(app, hotkey)
     app.record_flow = recording
 
-    selection = SelectionController(app, lambda: flow.idle and recording.idle and not app.activeModalWidget())
+    def _selection_available():
+        # 独立设置在切到其他应用后仍是模态窗口。确认框、截图和录制期间继续禁止取词。
+        modal = app.activeModalWidget()
+        background_settings = (isinstance(modal, SettingsDialog) and modal.parentWidget() is None
+                               and not modal.isActiveWindow())
+        return flow.idle and recording.idle and (modal is None or background_settings)
+
+    selection = SelectionController(app, _selection_available)
     flow.beforeCapture.connect(selection.dismiss)
     recording.beforeCapture.connect(selection.dismiss)
     app.apply_selection = selection.configure
@@ -206,7 +213,7 @@ def main() -> int:
         QTimer.singleShot(0, selection.prepare)
 
     def _select_text(*, hotkey=False):
-        if flow.idle and recording.idle and not app.activeModalWidget():
+        if _selection_available():
             selection.trigger(hotkey=hotkey)
 
     def _open_pin():
