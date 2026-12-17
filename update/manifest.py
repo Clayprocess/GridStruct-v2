@@ -131,6 +131,15 @@ def version_key(version):
 
 def parse_manifest(raw, url):
     """构建和下载共用同一协议，所有静态对象必须来自清单所在站点。"""
+    return _parse_manifest(raw, url, EXES)
+
+
+def parse_previous_manifest(raw, url):
+    """发布时只继承旧版本和翻译包，旧版无需包含新版新增的入口。"""
+    return _parse_manifest(raw, url, ())
+
+
+def _parse_manifest(raw, url, required_exes):
     host = origin(url)
     if len(raw) > MAX_MANIFEST:
         raise ValueError("更新清单过大")
@@ -159,7 +168,7 @@ def parse_manifest(raw, url):
                     raise ValueError(f"文件归属或路径冲突 {path}")
                 seen.add(path.casefold())
                 _validate_file(entry)
-        if (not set(EXES) <= data["layers"]["app"]["files"].keys()
+        if (not set(required_exes) <= data["layers"]["app"]["files"].keys()
                 or data["layers"]["models"]["files"].keys() != MODELS):
             raise ValueError("缺少便携版入口或识别模型")
         return data

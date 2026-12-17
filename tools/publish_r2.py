@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_release_manifest import build_release
-from update import MAX_MANIFEST, describe, open_update_url, parse_manifest, version_key
+from update import MAX_MANIFEST, describe, open_update_url, parse_manifest, parse_previous_manifest, version_key
 
 BASE_URL = "https://downloads.clayclay.cc/stable"
 IMMUTABLE = "public, max-age=31536000, immutable"
@@ -87,7 +87,7 @@ class R2:
         if response is None:
             return None, {"if-none-match": "*"}
         with response:
-            data = parse_manifest(response.read(MAX_MANIFEST + 1), url)
+            data = parse_previous_manifest(response.read(MAX_MANIFEST + 1), url)
             etag = response.headers.get("ETag")
             if not etag:
                 raise ValueError("R2 清单缺少 ETag，无法确认是否被其他任务更新")
