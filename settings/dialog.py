@@ -2,15 +2,12 @@
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from functools import partial
-from http.client import HTTPException
 import logging
 from pathlib import Path
 import re
-import ssl
 from subprocess import list2cmdline
 import sys
 from threading import Event
-from urllib.error import URLError
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
@@ -24,6 +21,7 @@ from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, sh
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
+from .update_errors import INVALID_ADDRESS, report_update_error
 
 _VERSION = "0.3.1"
 _FEEDBACK_TEMPLATE = (
@@ -94,14 +92,7 @@ class _UpdateJob:
         except CancelledError:
             return None
         except Exception as error:
-            logging.exception("检查或下载应用更新失败")
-            if isinstance(getattr(error, "reason", error), ssl.SSLError):
-                return "无法建立安全连接，请核对更新源地址和电脑时间后重试。"
-            if isinstance(error, (URLError, TimeoutError, ConnectionError, HTTPException)):
-                return "无法连接更新源，请检查网络和更新源地址后重试。"
-            if isinstance(error, OSError):
-                return "无法读写更新文件，请检查磁盘空间和文件夹权限后重试。"
-            return "更新来源或内容未通过校验，请核对地址后重新检查更新。"
+            return report_update_error(root, self.status[0], error)
 
     def cancel(self):
         self.cancelled.set()
@@ -565,7 +556,7 @@ class SettingsDialog(BaseDialog):
         try:
             update.origin(url)
         except ValueError:
-            self._root.setProperty("sourceError", "请输入以 https:// 开头的有效更新源地址。")
+            self._root.setProperty("sourceError", INVALID_ADDRESS)
             return False
         self._root.setProperty("sourceError", "")
         return True
