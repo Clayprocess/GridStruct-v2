@@ -72,7 +72,7 @@ class _ThemeUpdates(QObject):
                 if handle and (hwnd := handle.property("taskbarHwnd")):
                     sync_taskbar(hwnd, mode=mode)
         for tray in app.findChildren(QSystemTrayIcon):
-            tray.setIcon(icon)
+            tray.setIcon(app_icon(mode, compact=True))
 
 
 def install_theme_updates(app):

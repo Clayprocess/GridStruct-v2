@@ -127,10 +127,10 @@ APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets"
 APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def app_icon_pixmap(size: int, mode: str = "light", *, color: str | None = None) -> QPixmap:
-    """小图逐档对齐像素，48px 起使用完整点阵。"""
+def app_icon_pixmap(size: int, mode: str = "light", *, color: str | None = None, compact: bool = False) -> QPixmap:
+    """托盘即使请求高分辨率位图，显示空间仍只有小图大小，始终保留八点。"""
     variant = next((limit for limit in (16, 20, 24) if size <= limit), 32)
-    name = f"gridstruct-{variant}.svg" if size < 48 else "gridstruct.svg"
+    name = f"gridstruct-{variant}.svg" if compact or size < 48 else "gridstruct.svg"
     with open(os.path.join(APP_DIR, name), "rb") as f:
         svg = tint_svg(f.read(), color or T.APP_ICON_MARK[mode])
     pm = QPixmap(size, size)
@@ -141,9 +141,9 @@ def app_icon_pixmap(size: int, mode: str = "light", *, color: str | None = None)
 
 
 @cache
-def app_icon(mode: str = "light") -> QIcon:
+def app_icon(mode: str = "light", *, compact: bool = False) -> QIcon:
     """按实际背景色选择点阵，应用内展示仍可独立传入应用主题。"""
     result = QIcon()
     for size in APP_ICON_SIZES:
-        result.addPixmap(app_icon_pixmap(size, mode))
+        result.addPixmap(app_icon_pixmap(size, mode, compact=compact))
     return result

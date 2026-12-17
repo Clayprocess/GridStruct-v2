@@ -14,6 +14,7 @@ import pytest
 
 from styles import tokens as T
 from tools import build_app_icon, build_portable
+from tray import create_tray
 from ui import APP_ICON_SIZES, app_icon, taskbar
 
 
@@ -51,11 +52,11 @@ def test_centered_grid(size, pitch):
     assert widths[n] >= 3.2
 
 
-def _check_mark(image, color):
+def _check_mark(image, color, *, compact=False):
     size = image.width()
     assert image.pixelColor(size // 2, 0).alpha() == 0
     assert image.pixelColor(0, 0).alpha() == 0
-    n = 3 if size < 48 else 4
+    n = 3 if compact or size < 48 else 4
     for i in range(n):
         for j in range(n):
             x, y = (int(size * (0.2 + k * 0.3 if n == 3 else (38 + 60 * k) / 256)) for k in (i, j))
@@ -93,9 +94,23 @@ def test_taskbar_registry(monkeypatch, value, expected):
     assert registry.OpenKey.call_count == 2
 
 
+def test_tray_stays_sparse_at_high_dpi(qapp):
+    from ui import install_theme_updates
+
+    mode = install_theme_updates(qapp).icon_mode
+    tray = create_tray(qapp, {})
+    color = QColor(T.APP_ICON_MARK[mode])
+    # Windows 托盘可能按已缩放的尺寸再次请求高 DPR 位图。
+    for size, dpr in ((16, 1), (24, 1.5), (32, 2), (40, 2.5)):
+        image = tray.icon().pixmap(QSize(size, size), dpr).toImage()
+        assert image.width() == size * dpr
+        _check_mark(image, color, compact=True)
+    tray.deleteLater()
+
+
 def test_taskbar_broadcast(qapp, monkeypatch):
     from ctypes import wintypes
-    from PySide6.QtWidgets import QDialog, QSystemTrayIcon
+    from PySide6.QtWidgets import QDialog
     from ui import theme
 
     updates = theme.install_theme_updates(qapp)
@@ -104,7 +119,7 @@ def test_taskbar_broadcast(qapp, monkeypatch):
     mode = Mock(return_value="dark")
     with monkeypatch.context() as patch:
         patch.setattr(theme, "taskbar_mode", mode)
-        tray = QSystemTrayIcon(qapp.windowIcon(), qapp)
+        tray = create_tray(qapp, {})
         dialog = QDialog()
         dialog.show()
         events = theme._TaskbarEvents(updates)
@@ -114,7 +129,9 @@ def test_taskbar_broadcast(qapp, monkeypatch):
             events.nativeEventFilter(b"windows_generic_MSG", ctypes.addressof(msg))
             qapp.processEvents()
             assert qapp.property("theme_mode") == "light"
-            for icon in (tray.icon(), dialog.windowIcon(), qapp.windowIcon()):
+            _check_mark(tray.icon().pixmap(QSize(32, 32), 2).toImage(),
+                        QColor(T.APP_ICON_MARK[background]), compact=True)
+            for icon in (dialog.windowIcon(), qapp.windowIcon()):
                 assert icon.cacheKey() == app_icon(background).cacheKey()
         dialog.close()
         tray.setParent(None)
