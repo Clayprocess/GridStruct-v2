@@ -725,13 +725,21 @@ QWidget#TableWorkbench QWidget#OCRReview QToolButton[class="ghost"] {{
     min-height: 0; min-width: 0; padding: 0; border: none;
 }}
 QWidget#TableWorkbench QLabel#TablePending {{ padding: 0 4px; }}
+QWidget#FloatPanelCard QScrollArea#DocumentBody,
+QWidget#FloatPanelCard QScrollArea#DocumentBody > QWidget,
+QWidget#FloatPanelCard QScrollArea#DocumentBody > QWidget > QWidget {{
+    background: transparent; border: none;
+}}
+QWidget#FloatPanelCard QTextEdit#DocumentParagraph,
 QWidget#TableWorkbench QTextEdit#DocumentParagraph {{
     border: none; background: transparent; font-size: {T.FONT_LG}px;
     selection-background-color: {selected}; selection-color: {selected_text};
 }}
+QWidget#FloatPanelCard QTextEdit#DocumentParagraph[role="heading"],
 QWidget#TableWorkbench QTextEdit#DocumentParagraph[role="heading"] {{
     font-size: {T.GEMINI_METRICS['titleSize']}px; font-weight: 600;
 }}
+QWidget#FloatPanelCard QTextEdit#DocumentParagraph[role="aside"],
 QWidget#TableWorkbench QTextEdit#DocumentParagraph[role="aside"] {{
     color: {g['note']}; font-size: {T.FONT_MD}px;
 }}
@@ -739,14 +747,17 @@ QWidget#TableWorkbench QTextEdit#DocumentParagraph[linked="true"],
 QWidget#TableWorkbench QTableWidget#DocumentGrid[linked="true"] {{
     background: {g['selected']};
 }}
+QWidget#FloatPanelCard QTableWidget#DocumentGrid,
 QWidget#TableWorkbench QTableWidget#DocumentGrid,
 QWidget#TableWorkbench QTableWidget#ReferenceOutput {{ font-size: {m['bodySize']}px; }}
+QWidget#FloatPanelCard QTableWidget#DocumentGrid,
 QWidget#TableWorkbench QTableWidget#DocumentGrid {{
     gridline-color: {t['table_grid']};
     border-radius: 0;
     border-top: {T.HAIRLINE}px solid {t['table_grid']};
     border-left: {T.HAIRLINE}px solid {t['table_grid']};
 }}
+QWidget#FloatPanelCard QTableWidget#DocumentGrid::item,
 QWidget#TableWorkbench QTableWidget#DocumentGrid::item {{ padding: 4px 6px; }}
 QWidget#TableWorkbench QProgressBar {{
     border: none; background: transparent;

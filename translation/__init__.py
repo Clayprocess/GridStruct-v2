@@ -12,7 +12,7 @@ __all__ = [
     "install_package", "is_installed", "uninstall_package", "use_install", "verify_install",
     "download_package", "can_resume_download", "download_state", "download_identity", "discard_download",
     "TranslationClient", "TranslationService", "run_host",
-    "TranslationResult", "check_result", "detect_direction", "integrity_warning", "skip_reason",
+    "TranslationResult", "check_result", "detect_direction", "integrity_warning", "is_value_block", "skip_reason",
 ]
 
 
@@ -26,7 +26,8 @@ def __getattr__(name):
     if name == "TranslationService":
         from .service import TranslationService
         return TranslationService
-    if name in {"TranslationResult", "check_result", "detect_direction", "integrity_warning", "skip_reason"}:
+    if name in {"TranslationResult", "check_result", "detect_direction", "integrity_warning",
+                "is_value_block", "skip_reason"}:
         from . import integrity
         return getattr(integrity, name)
     raise AttributeError(name)

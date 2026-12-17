@@ -4,7 +4,6 @@ from PySide6.QtCore import QMimeData, QSignalBlocker
 from PySide6.QtGui import (
     QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLength, QTextTableFormat,
 )
-from PySide6.QtWidgets import QApplication
 
 from number_summary import summarize, summarize_text
 from ocr import OCRTextEdit
@@ -21,11 +20,8 @@ def prepare_capture(image, results, cancelled):
 
 
 def _copy_table(document):
-    from table import to_html, to_tsv
-    data = QMimeData()
-    data.setText(to_tsv(document))
-    data.setHtml(to_html(document, excel_clipboard=True, literal_formulas=True))
-    QApplication.clipboard().setMimeData(data)
+    from table import copy_capture_table
+    copy_capture_table(document)
     show_toast("已复制表格")
 
 
@@ -50,14 +46,15 @@ class CaptureEditor(OCRTextEdit):
 
     def _load_document(self):
         page = self.document_model.preview
-        if self._tables:
+        if self.isReadOnly():
             self._clear_tables()
         if page is None:
             super()._load_document()
             return
         from table import ColumnGroup
         self.setReadOnly(True)
-        self._gutter = _GUTTER
+        self._gutter = _GUTTER if self.document_model.capture.tables else 0
+        self._columns_width = 0
         self.ensurePolished()
         self._loading = True
         with QSignalBlocker(self):
@@ -75,18 +72,23 @@ class CaptureEditor(OCRTextEdit):
             cursor.endEditBlock()
             self.moveCursor(QTextCursor.Start)
         self._loading = False
+        if len(self._tables) > 1:
+            for i, (_, button, _) in enumerate(self._tables, 1):
+                button.setToolTip(f"复制第 {i} 张表格")
         self._fit_tables()
         self._paint_marks()
         self.marksChanged.emit()
 
     def _columns(self, cursor, group, items):
         from table import TableBlock
-        # 表格要独占浮卡可读宽度；同带混排时按文档阅读顺序依次展开。
-        if any(isinstance(b, TableBlock) for col in group.columns for b in col.blocks):
-            for column in group.columns:
-                for block in column.blocks:
-                    self._block(cursor, block, items)
-            return
+        # 栏宽是原图物理像素。按字体量文字，避免高 DPI 截图把短栏撑满屏幕。
+        widths = []
+        for column in group.columns:
+            widths.append(max(
+                b.document.grid.column_count * T.OCR_COLUMN_MIN if isinstance(b, TableBlock)
+                else min(self.fontMetrics().horizontalAdvance(b.text), T.OCR_TABLE_WIDTH)
+                for b in column.blocks))
+        self._columns_width = max(self._columns_width, sum(widths) + T.SPACE_2 * (len(widths) + 1))
         fmt = QTextTableFormat()
         fmt.setBorder(0)
         fmt.setCellSpacing(T.SPACE_2)
@@ -105,7 +107,6 @@ class CaptureEditor(OCRTextEdit):
         from table import TableBlock
         if isinstance(block, TableBlock):
             self._add_table(cursor, block.document, items)
-            cursor.movePosition(QTextCursor.End)
             return
         if cursor.block().text():
             cursor.insertBlock()
@@ -163,11 +164,13 @@ class CaptureEditor(OCRTextEdit):
         button = AppButton("复制表格", self, kind="icon", icon="copy")
         button.clicked.connect(lambda: _copy_table(document))
         self._tables.append((table, button, widths))
+        # 嵌套在栏内的表结束后仍留在本栏，不能跳到整份文档末尾。
+        cursor.setPosition(table.lastPosition() + 1)
 
     def preferred_width(self):
-        natural = max(sum(widths) for _, _, widths in self._tables)
-        return (max(natural, T.OCR_TABLE_WIDTH) + _GUTTER + 2 * T.GEMINI_METRICS["rowPadding"]
-                + T.SPACE_3 + T.SCROLL_EXTENT)
+        natural = max((sum(widths) for _, _, widths in self._tables), default=0)
+        content = max(natural, self._columns_width, T.OCR_TABLE_WIDTH)
+        return content + self._gutter + 2 * T.GEMINI_METRICS["rowPadding"] + T.SPACE_3 + T.SCROLL_EXTENT
 
     def _fit_tables(self):
         if not self._tables:
@@ -180,7 +183,13 @@ class CaptureEditor(OCRTextEdit):
                 fmt = table.format()
                 floor = T.OCR_COLUMN_FLOOR
                 extra = [w - floor for w in widths]
-                scale = max(0, available - len(widths) * floor) / sum(extra)
+                width = available
+                parent = table.parentFrame()
+                if parent != self.document().rootFrame():
+                    column = parent.cellAt(table.firstPosition() - 1).column()
+                    share = parent.format().columnWidthConstraints()[column].rawValue()
+                    width = (available - (parent.columns() + 1) * T.SPACE_2) * share / 100
+                scale = max(0, width - len(widths) * floor) / sum(extra)
                 fmt.setColumnWidthConstraints([QTextLength(QTextLength.FixedLength, floor + int(w * scale))
                                                for w in extra])
                 table.setFormat(fmt)
@@ -189,13 +198,19 @@ class CaptureEditor(OCRTextEdit):
 
     def _place_buttons(self):
         layout = self.document().documentLayout()
+        next_top = 0
         for table, button, _ in self._tables:
             rect = layout.frameBoundingRect(table)
             view = self.viewport().geometry()
             top = round(rect.top()) - self.verticalScrollBar().value() - T.SPACE_2
             bottom = top + rect.height()
-            button.setVisible(bottom >= button.height() and top <= view.height() - button.height())
-            button.move(view.right() + T.SPACE_1, view.top() + max(0, top))
+            # 同一栏组内的多张表可能从同一行开始，复制按钮按阅读顺序错开。
+            top = max(next_top, top)
+            visible = bottom >= button.height() and top <= view.height() - button.height()
+            button.setVisible(visible)
+            if visible:
+                button.move(view.right() + T.SPACE_1, view.top() + top)
+                next_top = top + button.height() + T.SPACE_1
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -214,11 +229,13 @@ class CaptureEditor(OCRTextEdit):
         self._loading = False
 
     def _numbers(self):
-        if not self._tables:
+        if not self.isReadOnly():
             return super()._numbers()
         cursor = self.textCursor()
         if cursor.hasSelection():
             return summarize_text(cursor.selection().toPlainText())
+        if not self._tables:
+            return summarize_text(self.document_model.capture_text())
         from table import TableBlock
         # 只汇总整格数值，避免把列名、编号和“250 bps”里的数字混进金额。
         return summarize(cell.text for block in self.document_model.preview.reading_order()
@@ -226,7 +243,7 @@ class CaptureEditor(OCRTextEdit):
 
     def createMimeDataFromSelection(self):
         cursor = self.textCursor()
-        if (self._tables and cursor.selectionStart() == 0
+        if (self.isReadOnly() and cursor.selectionStart() == 0
                 and cursor.selectionEnd() == self.document().characterCount() - 1):
             data = QMimeData()
             data.setText(self.document_model.capture_text())

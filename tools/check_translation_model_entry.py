@@ -52,6 +52,8 @@ def startup(module):
         assert entry.main() == 0
         reached.assert_called_once()
         chooser.assert_not_called()
+        if module == "main":
+            check_capture_preview()
         if module == "document_main":
             from table import TableDialog
             dialog, = [w for w in QApplication.topLevelWidgets() if isinstance(w, TableDialog) and w.isVisible()]
@@ -61,6 +63,26 @@ def startup(module):
     assert not violations, violations
     assert not any(name.split(".")[0] == "translation" for name in sys.modules)
     print(f"PASS {module} 启动未加载翻译模块、访问扩展文件或发出 Python 网络请求")
+
+
+def check_capture_preview():
+    from threading import Event
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor, QImage
+    from annotate import FloatPanel
+    from ocr import OCRDocument, OCRResult
+    from styles import tokens as T
+    from table import capture_layout
+
+    image = QImage(600, 100, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    results = [OCRResult(QRect(x, 10, 200, 20), label, .99)
+               for x, label in ((10, "Left section"), (320, "Right section"))]
+    doc = OCRDocument(results, image, capture=capture_layout(image, results, Event()))
+    panel = FloatPanel()
+    panel.set_ocr_document(doc, True)
+    assert doc.preview and panel.ocr_editor.isReadOnly()
+    panel.close()
 
 
 def check_portable(base):

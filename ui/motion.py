@@ -84,7 +84,9 @@ class _Unfold(QGraphicsOpacityEffect):
         editors = [area] if isinstance(area, QTextEdit) else area.findChildren(QTextEdit)
         for editor in editors:
             editor.selectionChanged.connect(self.finish)
-            editor.textChanged.connect(self.finish)
+            # 只读译文会在铺开期间持续追加文字，不能把模型输出当作手动编辑。
+            if not editor.isReadOnly():
+                editor.textChanged.connect(self.finish)
         if view.isVisible():
             self._start()
         else:
