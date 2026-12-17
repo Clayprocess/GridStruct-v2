@@ -88,7 +88,7 @@ for destination, source, _ in tray.binaries + document.binaries:
         raise RuntimeError(f"Qt 必须使用 Windows 系统 ICU，不得打包同名第三方 DLL：{source}")
 coll = COLLECT(
     executable(tray, "GridStruct-V2"),
-    executable(document, "GridStruct-V2 识别文档"),
+    executable(document, "GridStruct-Doc"),
     tray.binaries, tray.datas, document.binaries, document.datas,
     strip=False, upx=False, name="GridStruct-V2",
 )

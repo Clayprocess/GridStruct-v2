@@ -5,13 +5,14 @@ from hashlib import sha256
 import hmac
 from io import BytesIO
 import json
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler
 
 import pytest
 
 from tests.test_update_manifest import APP, DLL, DOCUMENT, MODELS, UPDATER, write
-from tools.publish_r2 import main, verify_public
+from tools.publish_r2 import main, publish, verify_public
 from update import content_hash, parse_manifest
 
 BASE = "https://updates.example.org/stable"
@@ -132,6 +133,40 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     assert [name for _, method, name, _ in requests if method == "PUT"] == [MANIFEST]
     assert [name for host, method, name, _ in requests if (host, method) == ("r2", "HEAD")] == names
     assert next(req for _, m, _, req in requests if m == "PUT").get_header("If-match") == '"previous"'
+
+
+def test_publish_033_over_032_with_legacy_document(site, tmp_path, monkeypatch):
+    args, objects, requests, _ = site
+    bundle = Path(args[0])
+    source = tmp_path / "离线包.zip"
+    source.write_bytes(b"translation")
+    publish(bundle, "0.3.2", "旧版", BASE, translation_zip=source)
+    previous = json.loads(objects[MANIFEST])
+    app = previous["layers"]["app"]
+    legacy = "GridStruct-V2 识别文档.exe"
+    app["files"][legacy] = app["files"].pop("GridStruct-Doc.exe")
+    app["content_sha256"] = content_hash(app["files"])
+    objects[MANIFEST] = json.dumps(previous).encode()
+
+    write(bundle, DOCUMENT, b"new document executable")
+    requests.clear()
+    publish(bundle, "0.3.3", "新版", BASE)
+    current = parse_manifest(objects[MANIFEST], f"{BASE}/{MANIFEST}")
+    assert current["version"] == "0.3.3"
+    assert set(current["layers"]["app"]["files"]) == {APP, "GridStruct-Doc.exe", UPDATER}
+    assert current["translation"] == previous["translation"]
+    put = next(req for _, method, name, req in requests if method == "PUT" and name == MANIFEST)
+    assert put.get_header("If-match") == '"previous"'
+
+    # 旧名只允许出现在待替换的清单中，构建结果混入旧名必须在上传前拒绝。
+    requests.clear()
+    app = current["layers"]["app"]
+    app["files"][legacy] = app["files"]["GridStruct-Doc.exe"]
+    app["content_sha256"] = content_hash(app["files"])
+    monkeypatch.setattr("tools.publish_r2.build_release", lambda *args: current)
+    with pytest.raises(ValueError, match="不属于便携版的文件"):
+        publish(bundle, "0.3.3", "新版", BASE)
+    assert [r[:3] for r in requests] == [("r2", "GET", MANIFEST)]
 
 
 def test_upgrade_from_manifest_without_updater(site, tmp_path, monkeypatch):
@@ -274,6 +309,7 @@ def test_guide(site, tmp_path):
     main([*args, "--guide", str(guide)])
     html = objects["guide.html"].decode()
     assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
+    assert all(word in html for word in ("截图与贴图", "二维码", "离线解码", "主动点击", "HTTP(S)", "系统默认浏览器"))
     assert all(word in html for word in ("卸载", "关闭开机自启", "系统托盘", "删除便携程序目录", "user-data", "不上传"))
     assert all(word in html for word in ("light dark", "Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档"))
     puts = {name: req for _, method, name, req in requests if method == "PUT"}

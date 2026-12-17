@@ -25,7 +25,7 @@ One maintainer holds all three roles. MFA is required for all maintainer GitHub 
 Only these project executables built by the trusted public GitHub Actions release workflow are eligible. Third-party DLLs, optional translation engines and externally supplied binaries are excluded.
 
 - `GridStruct-V2.exe` — 截图与托盘主程序 / main application
-- `GridStruct-V2 识别文档.exe` — 识别文档 / document recognition
+- `GridStruct-Doc.exe` — 识别文档 / document recognition
 - `GridStruct-Updater.exe` — 更新与恢复 / updater and recovery
 
 ## Privacy & Network Disclosure · 隐私与联网
@@ -34,11 +34,12 @@ Only these project executables built by the trusted public GitHub Actions releas
 
 - 检查更新、确认下载更新或下载可选离线翻译包时，默认访问自有更新源 `downloads.clayclay.cc` 或 GitHub Releases。自行配置更新源时也会访问指定站点。
 - 打开使用说明时，浏览器访问上述自有域名。打开项目或政策链接会访问 GitHub。
+- 截图与贴图中的二维码均在本机离线解码。仅当用户主动点击二维码中的 HTTP(S) 链接时，程序才会交由系统默认浏览器打开该链接。目标网站适用其自身的隐私政策。
 - 若配置了反馈入口，打开反馈链接会将收件人和预填模板传给 Microsoft Teams 启动页，用户自行编辑、发送。请勿在反馈中附上敏感内容。
 
 站点可能收到 IP 地址、请求路径等连接信息。GitHub、Teams 或自定义更新源对访问记录和主动提交内容的处理分别适用 [GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft 隐私声明](https://privacy.microsoft.com/privacystatement) 或相应运营方的政策。
 
-Screenshots, documents, OCR and translation content are processed offline and never uploaded by the app. User-initiated updates, optional downloads and links contact the project download site, GitHub or a configured source. Opening feedback passes a recipient and template to Teams. External services apply their own privacy policies.
+Screenshots, documents, OCR and translation content are processed offline and never uploaded by the app. User-initiated updates, optional downloads and links contact the project download site, GitHub or a configured source. QR codes in screenshots and pinned images are decoded offline on the device. Only when you click an HTTP(S) link in a QR code does the app open it in your default browser. Opening feedback passes a recipient and template to Teams. External services apply their own privacy policies.
 
 ## System Changes & Uninstallation · 系统变更与卸载
 

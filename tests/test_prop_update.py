@@ -20,7 +20,7 @@ from update.transaction import COMPLETE, PENDING, RECEIPT
 
 URL = "https://updates.example.org/manifest.json"
 APP = "GridStruct-V2.exe"
-DOC = "GridStruct-V2 识别文档.exe"
+DOC = "GridStruct-Doc.exe"
 UPDATER = "GridStruct-Updater.exe"
 MODELS = [
     f"_internal/assets/models/{name}.onnx"

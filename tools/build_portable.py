@@ -371,7 +371,7 @@ def main():
     (bundle / "使用说明.txt").write_text(
         "解压整个 GridStruct-V2 文件夹到可写目录，双击 GridStruct-V2.exe。\n"
         "应用常驻系统托盘；新装默认 Alt+1 截图，Alt+2 剪贴板贴图。\n"
-        "“GridStruct-V2 识别文档.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
+        "“GridStruct-Doc.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
         "更新中断且主程序无法启动时，关闭所有入口，在本目录运行 .\\GridStruct-Updater.exe --recover . 离线恢复。\n"
         "_internal 目录包含程序依赖、图标与本地 OCR 模型，请勿单独移动 EXE。\n"
         "配置和历史保存于同目录 user-data；移动整个文件夹可一并迁移。\n"
