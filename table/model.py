@@ -5,8 +5,11 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from itertools import pairwise
 from typing import Literal
+
+from .validation import Status, findings
 
 # 模型置信度只是复核提示，不代表真实正确率；阈值沿用 v1。
 LOW_CONFIDENCE_WEIGHTED = 0.85
@@ -14,9 +17,9 @@ LOW_CONFIDENCE_MINIMUM = 0.70
 
 MIN_CELL_SIZE = 5  # 所有来源和手动编辑共用原图像素线距。
 
-PENDING = "pending"
-CONFIRMED = "confirmed"
-CORRECTED = "corrected"
+PENDING = Status.PENDING.value
+CONFIRMED = Status.CONFIRMED.value
+CORRECTED = Status.CORRECTED.value
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +244,7 @@ class TableCell:
     corrections: tuple = ()
     # 手工合并前各格的原值、状态和证据，整格改写后失效。
     parts: tuple = ()
+    confirmed_total: tuple[str, ...] = ()
 
     @property
     def weighted_confidence(self):
@@ -271,7 +275,7 @@ class TableCell:
         return self.status in (CONFIRMED, CORRECTED)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class TableDocument:
     """cells 与网格同形；被合并覆盖的格子恒为空 TableCell。"""
     grid: GridSpec
@@ -287,9 +291,17 @@ class TableDocument:
     def rows(self):
         return tuple(tuple(cell.text for cell in row) for row in self.cells)
 
+    @cached_property
+    def findings(self):
+        return findings(self)
+
+    @cached_property
+    def pending_cells(self):
+        return tuple(pos for pos, items in self.findings.items() if any(item.pending for item in items))
+
     @property
     def pending_count(self):
-        return sum(cell.status == PENDING for row in self.cells for cell in row)
+        return len(self.pending_cells)
 
     def cell(self, row, column):
         return self.cells[row][column]

@@ -23,9 +23,8 @@ from table.grid import Candidate, Suggestion
 from table.model import CONFIRMED, PENDING, GridSpec, Rect, Token
 
 
-def sample():
+def sample(data=(('项目', '数量', '金额'), ('纸张', '12O', '1.234,56'), ('签字笔', '2', '1,234'))):
     grid = GridSpec((0, 40, 80, 120), (0, 120, 240, 360))
-    data = (('项目', '数量', '金额'), ('纸张', '12O', '1.234,56'), ('签字笔', '2', '1,234'))
     tokens = tuple(Token(value, .6 if value == '12O' else .99,
                          Rect(c * 120 + 8, r * 40 + 8, c * 120 + 110, r * 40 + 32))
                    for r, row in enumerate(data) for c, value in enumerate(row))
@@ -33,19 +32,20 @@ def sample():
                        Suggestion(Candidate(grid, 'structure', 1), (), '合成样本'))
 
 
-def make_dialog():
+def make_dialog(result=None):
+    result = result or sample()
     image = QImage(440, 260, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
     painter = QPainter(image)
     painter.setPen(QColor(T.LIGHT['foreground']))
     painter.setFont(QFont('Arial', 12))
-    for token in sample().tokens:
+    for token in result.tokens:
         b = token.box
         painter.drawText(QRect(b.left + 40, b.top + 60, b.width, b.height), Qt.AlignVCenter, token.text.replace('12O', '120'))
     painter.end()
     dialog = TableDialog([ImagePage(image), ImagePage(image)])
     for page in range(2):
-        dialog.apply_analysis(sample().tokens, (sample(),), page=page)
+        dialog.apply_analysis(result.tokens, (result,), page=page)
     dialog.resize(1600, 900)
     dialog.show()
     app.processEvents()
@@ -129,6 +129,31 @@ def check_sheet(mode):
             for y in (0, image.height() - 1):
                 assert image.pixelColor(x, y).alpha() == (255 if dialog.isMaximized() else 0)
     dialog.close()
+
+
+def check_findings(mode):
+    apply_theme(app, mode)
+    rows = (("甲", "100", "12"), ("乙", "200", ""), ("合计", "310", "15"))
+    dialog = make_dialog(sample(rows))
+    review, table = dialog._review, dialog._table
+    table.clearSelection()
+    table.setCurrentCell(0, 0)
+    app.processEvents()
+    assert dialog._pending.text() == "待核对 2 处"
+    for column, role in ((1, "table_error"), (2, "table_pending")):
+        rect = table.visualItemRect(table.item(2, column))
+        image = table.viewport().grab(rect).toImage()
+        assert image.pixelColor(4, 4) == QColor(T.THEMES[mode][role]), (mode, role)
+    output = ROOT / ".scratch" / "workbench-preview"
+    output.mkdir(parents=True, exist_ok=True)
+    assert dialog.grab().save(str(output / f"{mode}-findings-{table.devicePixelRatioF()}.png"))
+    review.edit_many([(2, 1, "300"), (1, 2, "3")], manual=True)
+    dialog._refresh()
+    app.processEvents()
+    assert not review.document.findings
+    assert all(widget.isHidden() for widget in (dialog._pending, dialog._next, dialog._confirm_button))
+    dialog.close()
+    app.processEvents()
 
 
 def check_summary(mode):
@@ -696,6 +721,7 @@ if __name__ == '__main__':
     for mode in ('light', 'dark'):
         check(mode)
         check_sheet(mode)
+        check_findings(mode)
         check_summary(mode)
         check_table_picker(mode)
     check_continuation()

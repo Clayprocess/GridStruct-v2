@@ -253,6 +253,7 @@ def test_formula_text(workbench, qapp, tmp_path):
     for c, formula in enumerate(FORMULAS):
         workbench._review.edit(1, c, formula)
     workbench._refresh()
+    workbench._table.clearSelection()
     workbench._table.selectRow(1)
     workbench._table.copy_selection()
     for capture in (False, True):
@@ -291,9 +292,10 @@ def test_warning_detected(workbench):
     assert set(total_warnings(workbench._review.document.rows)) == {(2, 1)}
 
 
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="合计校验异常尚未写入 Excel")
 def test_warning_exported(workbench, tmp_path):
     assert (2, 1) in total_warnings(workbench._review.document.rows)
     _, content, _ = save_workbook(workbench, tmp_path)
-    if not any(word in content for word in ("明细之和", "合计异常", "合计不符", "合计差异")):
-        raise KnownGap("工作簿只留下异常金额，缺少校验记录")
+    assert "合计不符：上方明细合计 12.00，当前值 13.00，差额 +1.00" in content
+    with ZipFile(tmp_path / "result.xlsx") as book:
+        comment = ET.fromstring(book.read("xl/comments1.xml")).find(".//{*}comment[@ref='B3']")
+        assert "合计不符" in "".join(comment.itertext())

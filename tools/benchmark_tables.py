@@ -40,10 +40,9 @@ from PySide6.QtWidgets import QApplication
 
 from ocr import OCRResult
 from styles import tokens as T
-from table.amounts import total_warnings
 from table.analysis import analyze
 from table.continuation import assess, stack
-from table.model import PENDING, CellMerge, GridSpec
+from table.model import CellMerge, GridSpec
 from table.pages import FILE_SUFFIXES, collect_pages
 from table.pdf_text import read_pdf_text
 from table.review import build_document
@@ -206,9 +205,9 @@ def measure(answer, document, *separate):
         rows = sheet.rows
         for (r, c), text in cells(rows).items():
             actual[r + offset, c] = text
-            if sheet.cell(r, c).status == PENDING:
-                pending.add((r + offset, c))
-        flagged.update((r + offset, c) for r, c in total_warnings(rows))
+        pending.update((r + offset, c) for r, c in sheet.pending_cells)
+        flagged.update((r + offset, c) for (r, c), items in sheet.findings.items()
+                       if any(item.is_total and item.exportable for item in items))
         spans.update(CellMerge(m.top + offset, m.left, m.bottom + offset, m.right) for m in sheet.grid.merges)
         offset += len(rows)
     errors = {p for p in expected.keys() | actual.keys() if expected.get(p) != actual.get(p)}

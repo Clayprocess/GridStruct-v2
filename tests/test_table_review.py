@@ -16,7 +16,8 @@ from ocr import OCRResult
 from table import export
 from table.amounts import preview_amount
 from table.analysis import _shift, tokens_from_results
-from table.dialog import TableDialog, _cell_tip, _TableState
+from table.dialog import TableDialog, _TableState
+from table.result_view import cell_tip
 from table.model import CONFIRMED, CORRECTED, PENDING, CellMerge, GridSpec, Rect, Token
 from table.review import TableReview, join_lines
 
@@ -92,7 +93,7 @@ def test_formatted_pending_without_source_token_has_a_tooltip():
     cell = review.document.cell(0, 1)
     assert cell.text == "1,234.56" and cell.status == PENDING
     assert cell.weighted_confidence is None
-    assert _cell_tip(cell) == "待核对：识别把握较低，请核对内容。"
+    assert cell_tip(cell, review.document.findings[0, 1]) == "待核对：该单元格识别把握较低，请核对内容。"
 
 
 def test_grid_edits():
@@ -266,7 +267,9 @@ def test_cross_column_copy_and_export(qapp):
     assert shifted.chars[0] == ("0", 2, 10)
 
     low = TableReview((replace(joined, score=0.5),), grid).document
-    assert all("自动拆分" in _cell_tip(cell) and "置信度" not in _cell_tip(cell) for cell in low.cells[0])
+    for c, cell in enumerate(low.cells[0]):
+        tip = cell_tip(cell, low.findings[0, c])
+        assert "自动拆分" in tip and "置信度" not in tip
     review = TableReview((joined,), grid)
     review.confirm(0, 0)
     review.set_grid(GridSpec((0, 30), (0, 69, 100)))

@@ -16,7 +16,7 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QSpacerItem, QStyledItemDelegate,
-    QTableWidgetItem, QVBoxLayout, QWidget, QWidgetAction, QMenu,
+    QVBoxLayout, QWidget, QWidgetAction, QMenu,
 )
 
 from styles import tokens as T
@@ -29,13 +29,13 @@ from . import continuation, docx_export, export
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
-from .model import CORRECTED, PENDING, CellMerge, GridSpec
+from .model import CellMerge, GridSpec
 from .analysis import reading_order, text_source
 from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
-from .amounts import clean_excel_amount, preview_amount, total_warnings
-from .workbench import AMOUNT_ROLE, PENDING_ROLE, TOTAL_WARNING_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
+from .amounts import clean_excel_amount, preview_amount
+from .workbench import AMOUNT_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
 from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
@@ -863,10 +863,10 @@ class TableDialog(BaseDialog):
         self._review_tools.hide()
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
-        self._pending.setToolTip("识别把握较低或跨列拆分的单元格，核对后标记消失")
+        self._pending.setToolTip("黄色表示识别需核对或金额有空白，红色表示合计不符")
         self._position = QLabel()
         self._next = self._review_button("下一处", "arrow-right", self._next_pending, "跳到下一处待核对 (F8)")
-        self._confirm_button = self._review_button("确认并下一处", "circle-check", self._confirm, "确认当前单元格并跳到下一处 (Ctrl+Enter)")
+        self._confirm_button = self._review_button("确认并下一处", "circle-check", self._confirm, "保留当前值，标记为已确认并跳到下一处 (Ctrl+Enter)")
         self._review_group = self._review_tools.group(self._position, self._pending, self._next, self._confirm_button)
         self._selected_count = QLabel()
         self._amount_button = self._review_button("统一金额", "list-ordered", self._preview_amounts, "预览选中金额的统一格式")
@@ -1434,7 +1434,8 @@ class TableDialog(BaseDialog):
             if not _ready(table):
                 continue
             doc = table.review.document
-            if doc != table.exported and any(cell.text != cell.original_text for row in doc.cells for cell in row):
+            if doc != table.exported and any(cell.text != cell.original_text or cell.confirmed_total
+                                             for row in doc.cells for cell in row):
                 return True
         return False
 
@@ -1650,7 +1651,7 @@ class TableDialog(BaseDialog):
             row = column = 0
         if first_result and self.space.isVisible():
             # 异步结果到达时仍选中首个待复核格，首屏优先留出操作区。
-            self._table.setCurrentCell(row, column)
+            self._table.setCurrentCell(row, column, QItemSelectionModel.ClearAndSelect)
             self._table.setFocus(Qt.OtherFocusReason)
             self.space._cursor.stop()
         else:
@@ -1751,21 +1752,10 @@ class TableDialog(BaseDialog):
             table.setRowCount(grid.row_count)
             table.setColumnCount(grid.column_count)
             table.setHorizontalHeaderLabels([_column_name(index) for index in range(grid.column_count)])
-            warnings = total_warnings(document.rows)
             for row, values in enumerate(document.cells):
                 for column, cell in enumerate(values):
-                    item = table.item(row, column)
-                    if item is None:
-                        item = QTableWidgetItem()
-                        table.setItem(row, column, item)
-                    item.setText(cell.text)
-                    item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignRight if column > 0 else Qt.AlignLeft))
-                    item.setData(PENDING_ROLE, cell.status == PENDING)
-                    covered = grid.is_covered(row, column)
-                    item.setFlags(Qt.NoItemFlags if covered else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
-                    warning = warnings.get((row, column), "")
-                    item.setData(TOTAL_WARNING_ROLE, bool(warning))
-                    item.setToolTip("\n".join(filter(None, (warning, _cell_tip(cell)))))
+                    table.set_review_cell(row, column, cell, grid.is_covered(row, column),
+                                          document.findings.get((row, column), ()))
             for merge in grid.merges:
                 table.setSpan(merge.top, merge.left, merge.bottom - merge.top, merge.right - merge.left)
             if 0 <= current[0] < grid.row_count and 0 <= current[1] < grid.column_count:
@@ -1914,7 +1904,8 @@ class TableDialog(BaseDialog):
         self._focus_cell(*target)
 
     def _focus_cell(self, row, column):
-        self._table.setCurrentCell(row, column)
+        # Ctrl+Enter 跳转时 Ctrl 还按着，不能把上一格保留在待复制选区。
+        self._table.setCurrentCell(row, column, QItemSelectionModel.ClearAndSelect)
         self._table.scrollToItem(self._table.currentItem())
         self._table.focus_table()
 
@@ -1929,10 +1920,12 @@ class TableDialog(BaseDialog):
     def _confirm(self):
         if self._amount_preview:
             return
-        self._commit_editor()
         row, column = self._table.currentRow(), self._table.currentColumn()
         if self._review is not None and row >= 0:
-            if self._review.confirm(row, column):
+            before = self._review.document.cell(row, column).text
+            self._commit_editor()
+            # 提交改字时若仍不平，必须让用户看过新差额后再单独确认。
+            if before == self._review.document.cell(row, column).text and self._review.confirm(row, column):
                 self._refresh()
             if self._review.pending_cells():
                 self._next_pending()
@@ -1973,7 +1966,7 @@ class TableDialog(BaseDialog):
         return sheets
 
     def _pending_note(self, sheets, whole=True):
-        # 不拦输出：xlsx 会标黄加批注，复制和其他格式只在提示里带上剩余数量。
+        # 不拦输出：xlsx 会按异常级别着色并加批注，复制和其他格式只在提示里带上剩余数量。
         count = sum(document.pending_count for _name, document, _members in sheets)
         note = f"（尚有 {count} 处待核对）" if count else ""
         _, conflicts = self._sheet_groups()
@@ -2156,13 +2149,3 @@ def _column_name(index):
         index, remainder = divmod(index - 1, 26)
         name = chr(65 + remainder) + name
     return name
-
-
-def _cell_tip(cell):
-    if cell.status == PENDING and cell.split:
-        return "待核对：原文字跨越多列，已按表格线自动拆分，请核对内容。"
-    if cell.status == PENDING:
-        return "待核对：识别把握较低，请核对内容。"
-    if cell.status == CORRECTED:
-        return f"已修改（原识别：{cell.original_text or '（空）'}）"
-    return ""

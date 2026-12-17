@@ -15,7 +15,8 @@ from styles import tokens as T
 from .amounts import clean_excel_amount
 from .continuation import stack as stack
 from .review import join_lines
-from .model import PENDING, CellMerge, GridSpec, TableCell, TableDocument
+from .model import CellMerge, GridSpec, TableCell, TableDocument
+from .validation import Severity, severity
 
 SHEET_NAME = "识别结果"
 FONT_NAME = "Microsoft YaHei UI"
@@ -140,17 +141,20 @@ def _save_xlsx(sheets, path, frozen):
         base = {"border": 1, "border_color": T.LIGHT["border"], "font_name": FONT_NAME, "font_size": 10,
                 "num_format": "@", "text_wrap": True, "valign": "vcenter"}
         normal = workbook.add_format(base)
-        pending = workbook.add_format({**base, "bg_color": T.LIGHT["pending"]})
+        highlights = {
+            Severity.WARNING: workbook.add_format({**base, "bg_color": T.LIGHT["table_pending"]}),
+            Severity.ERROR: workbook.add_format({**base, "bg_color": T.LIGHT["table_error"]}),
+        }
         for name, document in sheets:
             sheet = workbook.add_worksheet(name)
             if frozen and name in frozen:
                 rows, columns = document.grid.freeze_panes(*frozen[name])
                 if rows or columns:
                     sheet.freeze_panes(rows, columns)
-            _write_sheet(sheet, document, normal, pending)
+            _write_sheet(sheet, document, normal, highlights)
 
 
-def _write_sheet(sheet, document, normal, pending):
+def _write_sheet(sheet, document, normal, highlights):
     grid = document.grid
     widths = _column_widths(document)
     for column, width in enumerate(widths):
@@ -161,16 +165,19 @@ def _write_sheet(sheet, document, normal, pending):
         for column, cell in enumerate(values):
             if grid.is_covered(row, column):
                 continue
-            style = pending if cell.status == PENDING else normal
+            items = [item for item in document.findings.get((row, column), ()) if item.exportable]
+            style = highlights[severity(items)] if items else normal
             merge = grid.merge_at(row, column)
             if merge is not None:
                 sheet.merge_range(merge.top, merge.left, merge.bottom - 1, merge.right - 1, cell.text, style)
             else:
                 sheet.write_string(row, column, cell.text, style)
-            if cell.status == PENDING:
-                reason = "原文字跨越多列，已按表格线自动拆分" if cell.split else "该单元格识别把握较低"
-                sheet.write_comment(row, column, f"GridStruct-V2 提示：{reason}，请人工核对。",
-                                    {"author": "GridStruct-V2", "visible": False})
+            if items:
+                notes = [item.message if item.is_total else f"GridStruct-V2 提示：{item.message}，请人工核对。"
+                         for item in items]
+                sheet.write_comment(row, column, "\n".join(notes),
+                                    {"author": "GridStruct-V2", "visible": False, "width": 275,
+                                     "height": 55 * len(notes)})
 
 
 def _spans(document, row, column):

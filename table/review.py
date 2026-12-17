@@ -269,24 +269,36 @@ def _cell_corrections(document, row, column):
                            whole_merge=grid.merge_at(row, column) is not None),)
 
 
-def carry_over(base, recognized):
+def carry_over(base, recognized, offset=(0, 0)):
     """校正按原区域落格；合并只改变展示，拆分时仍使用各条校正的原位置。"""
-    grouped = {}
+    grouped, confirmed = {}, {}
+    grid = recognized.grid
     for row, values in enumerate(base.cells):
-        for column in range(len(values)):
+        for column, cell in enumerate(values):
             if base.grid.is_covered(row, column):
                 continue
+            if cell.confirmed_total:
+                # 合计确认只随原图位置移动，不能像改字那样覆盖新识别的金额。
+                rect = base.grid.cell_rect(row, column)
+                x, y = rect.center_x + offset[0], rect.center_y + offset[1]
+                if 0 <= x < grid.vertical_lines[-1] and 0 <= y < grid.horizontal_lines[-1]:
+                    confirmed[grid.anchor(*grid.cell_at(x, y))] = cell.confirmed_total
             for correction in _cell_corrections(base, row, column):
                 rect = correction.box
                 target = recognized.grid.anchor(*recognized.grid.cell_at(rect.center_x, rect.center_y))
                 grouped.setdefault(target, []).append(correction)
-    if not grouped:
+    if not grouped and not confirmed:
         return recognized
     all_corrections = tuple(part for parts in grouped.values() for part in parts)
     cells = []
     for row, values in enumerate(recognized.cells):
         updated = []
         for column, fresh in enumerate(values):
+            if (row, column) in confirmed:
+                fresh = replace(fresh, confirmed_total=confirmed[row, column])
+            if not grouped:
+                updated.append(fresh)
+                continue
             corrections = tuple(grouped.get((row, column), ()))
             # 校正区域可能被新线切开，所有格子都排除已被校正替代的原文，避免拆分后重复出现。
             remaining = unreplaced_tokens(fresh.tokens, all_corrections)
@@ -302,9 +314,9 @@ def carry_over(base, recognized):
     return replace(recognized, cells=tuple(cells))
 
 
-def _regrid(base, tokens, grid):
+def _regrid(base, tokens, grid, offset=(0, 0)):
     recognized = build_document(_outside_boxes(tokens, base.deleted), grid)
-    return carry_over(base, replace(recognized, deleted=base.deleted))
+    return carry_over(base, replace(recognized, deleted=base.deleted), offset)
 
 
 def _change_merges(base, tokens, grid, *, rewrites=()):
@@ -477,7 +489,7 @@ class TableReview:
             cells.append(tuple(updated))
         deleted = tuple(Rect(b.left + dx, b.top + dy, b.right + dx, b.bottom + dy) for b in self.document.deleted)
         base = replace(self.document, cells=tuple(cells), deleted=deleted)
-        document = _regrid(base, tokens, grid)
+        document = _regrid(base, tokens, grid, (dx, dy))
         if (document != self.document or document.source != self.document.source
                 or tokens != self._tokens or origin != self.origin):
             self._record(self.document)
@@ -507,7 +519,7 @@ class TableReview:
                 status = CORRECTED
             else:
                 status = CONFIRMED if cell.human else ""
-            cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=())
+            cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=(), confirmed_total=())
         document = replace(document, cells=tuple(map(tuple, cells)))
         if document != self.document:
             self._record(self.document)
@@ -516,21 +528,29 @@ class TableReview:
     def confirm(self, row, column):
         self._settle()
         cell = self.document.cell(row, column)
-        if cell.status != PENDING:
+        items = self.document.findings.get((row, column), ())
+        if not any(item.pending for item in items):
             return False
         self._record(self.document)
+        for item in items:
+            if item.is_total:
+                cell = replace(cell, confirmed_total=item.evidence)
+        if cell.status == PENDING:
+            cell = self._confirm_ocr(cell)
+        self.document = self.document.with_cell(row, column, cell)
+        return True
+
+    def _confirm_ocr(self, cell):
         # 确认不是整格重写：保留原校正的位置，并分别记住剩余文字已确认。
         existing = tuple(part for values in self.document.cells for value in values for part in value.corrections)
         remaining = unreplaced_tokens(cell.tokens, existing)
         corrections = tuple(replace(part, status=CONFIRMED) if part.status == PENDING else part
                             for part in cell.corrections)
         corrections += tuple(CellCorrection(token.box, token.text.strip(), CONFIRMED) for token in remaining)
-        self.document = self.document.with_cell(row, column, replace(cell, status=CONFIRMED, corrections=corrections, parts=()))
-        return True
+        return replace(cell, status=CONFIRMED, corrections=corrections, parts=())
 
     def pending_cells(self):
-        return [(row, column) for row, values in enumerate(self.document.cells)
-                for column, cell in enumerate(values) if cell.status == PENDING]
+        return list(self.document.pending_cells)
 
     def undo(self):
         self._settle()

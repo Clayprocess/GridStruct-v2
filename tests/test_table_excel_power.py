@@ -14,7 +14,7 @@ from table.amounts import total_warnings
 from table.document import page_text
 from table.model import CellMerge, GridSpec, Rect, SourceSpan, Token
 from table.review import TableReview
-from table.workbench import TOTAL_WARNING_ROLE
+from table.workbench import SEVERITY_ROLE
 from tools.check_table_clipboard import merged_dialog
 
 
@@ -202,15 +202,15 @@ def test_total_badge(desk):
 
     flagged = corner()
     balanced = table.item(2, 2)
-    assert warning.data(TOTAL_WARNING_ROLE) and warning.toolTip() == "明细之和 30，当前识别 31（差 -1）"
-    assert not balanced.data(TOTAL_WARNING_ROLE) and not balanced.toolTip()
+    assert warning.data(SEVERITY_ROLE) and warning.toolTip() == "合计不符：上方明细合计 30，当前值 31，差额 +1"
+    assert not balanced.data(SEVERITY_ROLE) and not balanced.toolTip()
     table.item(1, 1).setText("21")
-    assert not warning.data(TOTAL_WARNING_ROLE) and not warning.toolTip()
+    assert not warning.data(SEVERITY_ROLE) and not warning.toolTip()
     assert corner() != flagged
     undo(table)
-    assert warning.data(TOTAL_WARNING_ROLE)
+    assert warning.data(SEVERITY_ROLE)
     redo(table)
-    assert not warning.data(TOTAL_WARNING_ROLE)
+    assert not warning.data(SEVERITY_ROLE)
 
 
 @pytest.mark.parametrize("label", ["本月合计", "总计", "小 计", "Total", "Subtotal", "Grand TOTAL:"])
@@ -218,7 +218,10 @@ def test_contiguous_decimal_totals(label):
     rows = (("项目", "300", "123", "5"), ("小计", "300", "123", "5"),
             ("甲", "￥1,234.50", "0.1", "1,234"), ("乙", "(34.50)", "0.2", ""),
             (label, "1 199.99", "0.3", "99"))
-    assert total_warnings(rows) == {(4, 1): "明细之和 1,200.00，当前识别 1,199.99（差 0.01）"}
+    assert total_warnings(rows) == {
+        (4, 1): "合计不符：上方明细合计 1,200.00，当前值 1,199.99，差额 -0.01",
+        (4, 3): "无法完整验算：上方明细有空白金额，请对照原凭证核对。",
+    }
 
 
 def test_clear_fill_single_column_and_editor(desk, qapp):
@@ -319,4 +322,4 @@ def test_partial_delete_keeps_edit_when_merge_survives():
 @pytest.mark.parametrize("label", ["综合计划", "合作计划", "综合 计 划", "总计划", "小计时器", "Total cost"])
 def test_detail_labels_do_not_interrupt_totals(label):
     rows = (("甲", "10"), (label, "20"), ("本月合计：", "31"))
-    assert total_warnings(rows) == {(2, 1): "明细之和 30，当前识别 31（差 -1）"}
+    assert total_warnings(rows) == {(2, 1): "合计不符：上方明细合计 30，当前值 31，差额 +1"}
