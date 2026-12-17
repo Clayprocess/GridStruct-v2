@@ -4,27 +4,31 @@ from pathlib import Path
 from struct import pack
 from time import monotonic
 
-from PySide6.QtCore import QIODevice, QMimeData, QSaveFile, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QIODevice, QMimeData, QSaveFile, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
 from styles import tokens as T
-from ui import show_message
+from ui import show_message, show_toast
 from .bar import Card, M, Pill, clock_text
 from .mf_writer import SECOND, frames
 
 
-def file_mime(path):
-    # Windows 虚拟文件携带内容，关闭预览即可删除临时目录，不留下失效路径。
-    data = path.read_bytes()
-    descriptor = pack("<II32xI24xII520s", 1, 0x80000044, 0x80, len(data) >> 32,
-                      len(data) & 0xFFFFFFFF, path.name.encode("utf-16-le"))
+def copy_file(path):
+    if not path.is_file():
+        raise OSError("录制文件不存在，无法复制。")
+    # Qt 在 Windows 上将本地文件 URL 转为资源管理器和聊天软件可读的 CF_HDROP。
+    url = QUrl.fromLocalFile(str(path.absolute()))
     mime = QMimeData()
-    mime.setData('application/x-qt-windows-mime;value="FileGroupDescriptorW"', descriptor)
-    mime.setData('application/x-qt-windows-mime;value="FileContents"', data)
-    return mime
+    mime.setUrls([url])
+    mime.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', pack("<I", 1))
+    clipboard = QApplication.clipboard()
+    clipboard.setMimeData(mime)
+    current = clipboard.mimeData()
+    if current is None or current.urls() != [url]:
+        raise OSError("无法写入剪贴板，请重试。")
 
 
 def save_file(source, target):
@@ -60,6 +64,7 @@ class Preview(Card):
     def __init__(self, path, size, duration):
         super().__init__("录制预览")
         self.path = path
+        self.copied = False
         self.job = None
         self.video = frames(path)
         self.timer = QTimer(self)
@@ -166,7 +171,9 @@ class Preview(Card):
     def _deliver(self, source, target):
         try:
             if target is None:
-                QApplication.clipboard().setMimeData(file_mime(source))
+                copy_file(source)
+                self.copied = True
+                show_toast("已复制文件")
             else:
                 save_file(source, target)
         except OSError as exc:
