@@ -687,7 +687,7 @@ def check_app_updates(app, config):
         stack.enter_context(patch.dict(os.environ))
         os.environ.pop("GRIDSTRUCT_UPDATE_URL", None)
         pins = stack.enter_context(patch("pin.save_pins", return_value=True))
-        diagnostic = stack.enter_context(patch("settings.dialog.logging.exception"))
+        diagnostic = root / "user-data/update.log"
         stack.callback(resume.set)
         dialog = SettingsDialog(apply_hotkeys=lambda _: None)
         dialog.resize(920, 660)
@@ -741,12 +741,13 @@ def check_app_updates(app, config):
             warning.reject()
         for error, text in ((URLError("offline"), "网络"),
                             (URLError(SSLCertVerificationError("certificate")), "安全连接")):
-            diagnostic.reset_mock()
+            before = diagnostic.stat().st_size if diagnostic.exists() else 0
             with patch.object(OpenerDirector, "open", side_effect=error):
                 click_setting(dialog, action)
                 until(text)
                 assert str(error) not in row.property("hint")
-                diagnostic.assert_called_once()
+                assert diagnostic.stat().st_size > before
+                assert str(error) not in diagnostic.read_text(encoding="utf-8")
                 assert ("已切换到 GitHub" in row.property("hint")) == (text == "网络")
 
         exe.write_bytes(b"old")

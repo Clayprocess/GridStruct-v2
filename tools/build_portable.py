@@ -6,6 +6,7 @@
 """
 
 import argparse
+import csv
 from datetime import datetime
 import hashlib
 from importlib import metadata, util
@@ -16,7 +17,7 @@ import shutil
 import struct
 import subprocess
 import sys
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +65,25 @@ def sha256(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def normalize_base_library(path):
+    # PyInstaller 两次构建的模块遍历顺序不同。只固定 ZIP 容器，保留完整的 pyc 头和字节码。
+    temp = path.with_suffix(".tmp")
+    with ZipFile(path) as source, ZipFile(temp, "x") as target:
+        for entry in sorted(source.infolist(), key=lambda item: item.filename):
+            target.writestr(ZipInfo(entry.filename), source.read(entry))
+    temp.replace(path)
+
+
+def normalize_runtime(runtime):
+    normalize_base_library(runtime / "base_library.zip")
+    # pip 每次生成的命令行启动器哈希不同。它们只在构建机 Scripts 目录，不随便携包分发。
+    for record in runtime.glob("*.dist-info/RECORD"):
+        with record.open(encoding="utf-8", newline="") as source:
+            rows = [row for row in csv.reader(source) if not row[0].startswith("../../Scripts/")]
+        with record.open("w", encoding="utf-8", newline="") as dest:
+            csv.writer(dest).writerows(rows)
 
 
 def installed_bootloader():
@@ -246,6 +266,7 @@ def main():
         check=True,
     )
     bundle = output / "GridStruct-V2"
+    normalize_runtime(bundle / "_internal")
     hashes = verify_bundle(bundle)
     copy_licenses(bundle)
     manifest = {

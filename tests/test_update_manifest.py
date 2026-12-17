@@ -53,6 +53,170 @@ def stage_site(root):
     return stage_update(plan) if plan else None
 
 
+def test_reproducible_base_library_and_legacy_layers(bundle, tmp_path):
+    import py_compile
+    from zipfile import ZipInfo, ZIP_DEFLATED
+    from tools.build_portable import normalize_runtime, sha256
+    from tools.build_release_manifest import build_release
+    from update import parse_manifest
+
+    archive = bundle / "_internal/base_library.zip"
+    record = "_internal/numpy.dist-info/RECORD"
+    hashes = []
+    releases = []
+    for index, names in enumerate((("sample", "other"), ("other", "sample"))):
+        with ZipFile(archive, "w") as library:
+            for name in names:
+                source = tmp_path / f"{name}.py"
+                source.write_text("answer = 42")
+                pyc = py_compile.compile(str(source), dfile=source.name, doraise=True,
+                                         invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+                info = ZipInfo(f"{name}.pyc", (2024 + index, 1, 1, 0, 0, 0))
+                library.writestr(info, Path(pyc).read_bytes(), compress_type=ZIP_DEFLATED)
+        write(bundle, record, (f"../../Scripts/f2py.exe,sha256={index},1\r\n"
+                               '"numpy/a,b.py",sha256=abc,2\r\n').encode())
+        normalize_runtime(bundle / "_internal")
+        assert (bundle / record).read_bytes() == b'"numpy/a,b.py",sha256=abc,2\r\n'
+        hashes.append(sha256(archive))
+        subprocess.run([sys.executable, "-I", "-c",
+                        "import sys; sys.path.insert(0, sys.argv[1]); import sample; assert sample.answer == 42",
+                        archive], check=True)
+        output = tmp_path / f"release-{index}"
+        write(bundle, APP, bytes([index]))
+        build_release(bundle, output, f"0.3.{index + 2}", "", BASE)
+        # 0.3.0 和 0.3.1 共用这一版协议 1 解析器，基础库必须仍在 runtime。
+        data = parse_manifest((output / "manifest.json").read_bytes(), BASE + "/manifest.json")
+        assert data["schema"] == 1
+        assert set(data["layers"]["runtime"]["files"]) == {DLL, "_internal/base_library.zip", record}
+        releases.append(data["layers"])
+    assert hashes[0] == hashes[1]
+    assert releases[0]["runtime"] == releases[1]["runtime"]
+    assert releases[0]["app"] != releases[1]["app"]
+
+
+@pytest.mark.parametrize("fault", ["short", "reset", "incomplete", "timeout", "ssl_eof"])
+def test_retry_only_failed_layer(bundle, site, monkeypatch, fault):
+    from http.client import IncompleteRead
+    from ssl import SSLEOFError
+    from update import check_update, stage_update
+    from urllib.request import OpenerDirector
+
+    _, data, requests = site
+    write(bundle, APP, b"old")
+    write(bundle, DLL, b"old")
+    plan = check_update(bundle, current_version="1")
+    write(bundle, "user-data/settings.ini", b"new settings")
+    write(bundle, "user-data/update.log", b"previous failure")
+    write(bundle, "extra.txt", b"unmanaged")
+    (bundle / DOCUMENT).touch()
+    runtime = data["layers"]["runtime"]["url"]
+    original = OpenerDirector.open
+
+    def fetch(self, url, **kwargs):
+        response = original(self, url, **kwargs)
+        if url == runtime and requests.count(url) == 1:
+            if fault == "short":
+                response.truncate(10)
+            else:
+                def fail(size):
+                    raise {"reset": ConnectionResetError(), "timeout": TimeoutError(), "ssl_eof": SSLEOFError(),
+                           "incomplete": IncompleteRead(b"partial")}[fault]
+                response.read = fail
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    progress = []
+    stage = stage_update(plan, progress=lambda phase, size: progress.append((phase, size)))
+    assert requests[2:] == [data["layers"]["app"]["url"], runtime, runtime]
+    assert sum(count for phase, count in progress if phase == "downloading") == plan.size
+    assert (stage.directory / "files" / DLL).read_bytes() == DLL.encode()
+    stage.discard()
+
+
+def test_cancel_before_retry(bundle, site):
+    from concurrent.futures import CancelledError
+    from update import check_update, stage_update
+
+    output, data, requests = site
+    layer = data["layers"]["app"]
+    write(bundle, APP, b"old")
+    plan = check_update(bundle, current_version="1")
+    (output / layer["url"].split("/")[-1]).write_bytes(b"short")
+
+    def cancel(phase, count):
+        if phase == "downloading" and count < 0:
+            raise CancelledError
+
+    with pytest.raises(CancelledError):
+        stage_update(plan, progress=cancel)
+    assert requests.count(layer["url"]) == 1
+    assert not list(bundle.parent.glob(".gridstruct-update-*"))
+
+
+@pytest.mark.parametrize("fault", ["short", "sha", "tls", "changed", "address"])
+def test_update_error_and_private_log(bundle, site, monkeypatch, fault, caplog):
+    from ssl import SSLCertVerificationError
+    from urllib.error import URLError
+    from urllib.request import OpenerDirector
+    from settings.dialog import _UpdateJob
+    from update import check_update
+
+    output, data, requests = site
+    layer = data["layers"]["app"]
+    archive = output / layer["url"].split("/")[-1]
+    write(bundle, APP, b"old")
+    plan = check_update(bundle, current_version="1")
+    url = plan.url
+    log = bundle / "user-data/update.log"
+    log.write_bytes(b"x" * (256 * 1024) + b"\nprevious\n")
+    if fault == "short":
+        archive.write_bytes(b"short")
+        expected = "下载中断，文件不完整，请检查网络后重试"
+        detail = f"downloading DownloadIncomplete 下载不完整，收到 5/{layer['size']}"
+    elif fault == "sha":
+        archive.write_bytes(bytes(layer["size"]))
+        expected = "下载文件不完整或校验未通过"
+        detail = "downloading ValueError 更新文件 SHA-256 不符"
+    elif fault == "tls":
+        original = OpenerDirector.open
+
+        def fetch(self, url, **kwargs):
+            if url == layer["url"]:
+                requests.append(url)
+                raise URLError(SSLCertVerificationError("https://proxy/?token=private-key"))
+            return original(self, url, **kwargs)
+        monkeypatch.setattr(OpenerDirector, "open", fetch)
+        expected = "无法建立安全连接"
+        detail = "downloading URLError SSLCertVerificationError"
+    elif fault == "changed":
+        write(bundle, APP, b"another edit")
+        expected = "本机文件或更新清单已变化"
+        detail = "checking UpdateChanged"
+    else:
+        plan = None
+        url = "http://invalid/?token=private-key"
+        expected = "更新地址格式不正确"
+        detail = "checking InvalidUpdateAddress"
+
+    message = _UpdateJob(bundle, url, plan).future.result(timeout=5)
+    assert expected in message
+    assert requests.count(layer["url"]) == {"short": 3, "sha": 1, "tls": 1}.get(fault, 0)
+    assert log.stat().st_size <= 256 * 1024
+    text = log.read_text(encoding="utf-8")
+    assert text.startswith("previous\n") and detail in text
+    assert "private-key" not in text + message + caplog.text
+    assert not list(bundle.parent.glob(".gridstruct-update-*"))
+
+
+def test_update_log_does_not_overwrite_linked_files(bundle):
+    from settings.update_errors import report_update_error
+
+    path = bundle / "user-data/update.log"
+    path.hardlink_to(bundle / APP)
+    assert "网络" in report_update_error(bundle, "checking", TimeoutError())
+    assert (bundle / APP).read_bytes() == APP.encode()
+
+
 def test_release_cli(bundle, tmp_path):
     output = tmp_path / "release"
     data = build(bundle, output)

@@ -25,6 +25,22 @@ from .manifest import (
 from .transaction import RECEIPT, locked_install
 
 MANIFEST_URL = f"{GITHUB_RELEASES}/latest/download/manifest.json"
+NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
+
+
+class UpdateChanged(ValueError):
+    """安装或已确认的更新计划已变化。"""
+
+
+class InvalidUpdateAddress(ValueError):
+    """请求开始前发现更新地址不合法。"""
+
+
+class DownloadIncomplete(ValueError):
+    def __init__(self, received, expected):
+        super().__init__(f"更新文件下载不完整，收到 {received}/{expected} 字节")
+        self.received = received
+        self.expected = expected
 
 
 def manifest_url():
@@ -33,7 +49,10 @@ def manifest_url():
 
 class _Redirect(HTTPRedirectHandler):
     def __init__(self, url):
-        host = origin(url)
+        try:
+            host = origin(url)
+        except ValueError as error:
+            raise InvalidUpdateAddress("更新地址格式不正确") from error
         self.hops = 0
         self.hosts = GITHUB_HOSTS if host == "github.com" and url.startswith(GITHUB_RELEASES + "/") else {host}
         self.asset = url.rsplit("/", 1)[-1]
@@ -80,6 +99,9 @@ def _fallback(url, error, progress):
 def _manifest(url):
     with _get(url) as response:
         raw = response.read(MAX_MANIFEST + 1)
+        # HTTPResponse.read(n) 遇到提前断流时也可能正常返回短数据。
+        if len(raw) <= MAX_MANIFEST and getattr(response, "length", None):
+            raise IncompleteRead(raw, response.length)
     return raw, parse_manifest(raw, url)
 
 
@@ -94,7 +116,7 @@ def inspect_install(root, data, current_version, progress=None):
         previous = previous["files"]
     target = version_key(data["version"])
     if target < minimum:
-        raise ValueError("禁止安装较旧版本")
+        raise UpdateChanged("禁止安装较旧版本")
 
     files = {path for layer in data["layers"].values() for path in layer["files"]}
     installed = {}
@@ -105,7 +127,7 @@ def inspect_install(root, data, current_version, progress=None):
         file = checked_path(root, path)
         if file.exists():
             if not file.is_file():
-                raise ValueError(f"目标不是普通文件 {file}")
+                raise UpdateChanged(f"目标不是普通文件 {file}")
             with file.open("rb") as stream:
                 installed[path] = describe(stream)
     # 只能删除旧收据中仍与安装时完全相同的下架文件。
@@ -118,7 +140,7 @@ def inspect_install(root, data, current_version, progress=None):
         if content_hash(local) != layer["content_sha256"]:
             changed.add(name)
     if changed and target == minimum:
-        raise ValueError("禁止同版本覆盖安装")
+        raise UpdateChanged("禁止同版本覆盖安装")
     baseline = content_hash({"receipt": hashlib.sha256(raw).hexdigest(), "files": installed})
     return tuple(name for name in LAYERS if name in changed), baseline, removed
 
@@ -158,7 +180,7 @@ def check_update(root, url=None, *, current_version, progress=None):
     with locked_install(root):
         try:
             raw, data = _manifest(url)
-        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+        except NETWORK_ERRORS as error:
             _fallback(url, error, progress)
             url = MANIFEST_URL
             raw, data = _manifest(url)
@@ -166,18 +188,40 @@ def check_update(root, url=None, *, current_version, progress=None):
 
 
 def verify(stream, expected, dest=None, on_chunk=None):
-    if describe(stream, dest, limit=expected["size"], on_chunk=on_chunk) != {
-        "size": expected["size"], "sha256": expected["sha256"]
-    }:
-        raise ValueError("更新文件大小或 SHA-256 不符")
+    actual = describe(stream, dest, limit=expected["size"], on_chunk=on_chunk)
+    if actual["size"] < expected["size"]:
+        raise DownloadIncomplete(actual["size"], expected["size"])
+    if actual["sha256"] != expected["sha256"]:
+        raise ValueError("更新文件 SHA-256 不符")
+
+
+def _fetch_archive(layer, archive, progress):
+    on_chunk = partial(progress, "downloading") if progress else None
+    for attempt in range(3):
+        if progress:
+            progress("downloading", 0)
+        with archive.open("xb") as dest:
+            try:
+                with _get(layer["url"]) as response:
+                    verify(response, layer, dest, on_chunk)
+                return
+            except (*NETWORK_ERRORS, ssl.SSLEOFError, DownloadIncomplete) as error:
+                reason = error.reason if isinstance(error, URLError) else error
+                if (attempt == 2 or isinstance(reason, ssl.SSLError) and not isinstance(reason, ssl.SSLEOFError)
+                        or isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504)):
+                    raise
+                if isinstance(error, HTTPError):
+                    error.close()
+                received = dest.tell()
+        archive.unlink()
+        if progress:
+            # 进度是累计字节数，只扣掉本次失败的部分，保留之前已验完的层。
+            progress("downloading", -received)
 
 
 def _download(layer, directory, progress):
     archive = directory / "layer.zip"
-    if progress:
-        progress("downloading", 0)
-    with _get(layer["url"]) as response, archive.open("xb") as dest:
-        verify(response, layer, dest, partial(progress, "downloading") if progress else None)
+    _fetch_archive(layer, archive, progress)
     if progress:
         progress("verifying", 0)
     files = layer["files"]
@@ -220,7 +264,7 @@ def stage_update(plan: UpdatePlan, *, progress=None):
     """只接受用户确认过的计划。复核失败时不下载任何 ZIP，必须重新确认。"""
     try:
         return _stage(plan, plan.url, progress)
-    except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+    except NETWORK_ERRORS as error:
         _fallback(plan.url, error, progress)
         return _stage(plan, MANIFEST_URL, progress)
 
@@ -233,7 +277,7 @@ def _stage(plan, url, progress):
         if url != plan.url:
             plan = replace(plan, url=url, digest=hashlib.sha256(raw).hexdigest())
         if _plan(plan.root, url, plan.current_version, raw, data, progress) != plan:
-            raise ValueError("发布清单或本机安装已变化，请重新确认")
+            raise UpdateChanged("发布清单或本机安装已变化，请重新确认")
     directory = Path(tempfile.mkdtemp(prefix=".gridstruct-update-", dir=plan.root.parent))
     try:
         for name in plan.layers:
