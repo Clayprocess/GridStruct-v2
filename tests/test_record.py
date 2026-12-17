@@ -1,11 +1,13 @@
 import ctypes as c
 import os
+from pathlib import Path
 from struct import pack
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt, QUrl
+from PySide6.QtCore import QObject, QPoint, QRect, QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QMenu, QPushButton
@@ -164,6 +166,40 @@ def test_record_copy_and_save(recording, qapp, tmp_path, monkeypatch, ext):
         assert not source.parent.exists()
     finally:
         clipboard.clear()
+
+
+@pytest.mark.parametrize("retry", ["begin", "quit"])
+def test_record_copy_cleanup_retries_after_unlock(qapp, monkeypatch, retry):
+    class App(QObject):
+        aboutToQuit = Signal()
+
+    app = App()
+    flow = RecordFlow(app, Mock())
+    monkeypatch.setattr("record.flow.exclude", Mock())
+    monkeypatch.setattr(Recorder, "start", Mock())
+    region = QRect(40, 40, 320, 200)
+    folder = TemporaryDirectory()
+    source = Path(folder.name) / "录制.mp4"
+    source.write_bytes(b"video")
+    flow.copied_folders.append(folder)
+    try:
+        with monkeypatch.context() as locked:
+            locked.setattr(folder, "cleanup", Mock(side_effect=PermissionError("文件被占用")))
+            flow.start_region(region)
+            flow.begin()
+            assert flow.recorder and source.exists()
+        flow.cancel()
+        assert source.exists()
+        if retry == "begin":
+            flow.start_region(region)
+            flow.begin()
+        else:
+            app.aboutToQuit.emit()
+        assert not source.parent.exists()
+        assert not flow.copied_folders
+    finally:
+        flow.cancel()
+        folder.cleanup()
 
 
 def test_record_copy_rejected(qapp, tmp_path, monkeypatch):

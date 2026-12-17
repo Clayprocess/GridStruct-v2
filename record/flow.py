@@ -21,7 +21,8 @@ class RecordFlow(QObject):
     def __init__(self, app, keys):
         super().__init__(app)
         self.keys = keys
-        self.copied_folder = None
+        self.copied_folders = []
+        app.aboutToQuit.connect(self._clean_copies)
         self.escape = None
         self.selector = self.picker = self.bar = self.preview = self.recorder = self.folder = None
         self.timer = QTimer(self)
@@ -172,14 +173,19 @@ class RecordFlow(QObject):
             else:
                 self.begin()
 
-    def begin(self):
-        if self.copied_folder:
+    def _clean_copies(self):
+        pending = []
+        for folder in self.copied_folders:
             try:
-                self.copied_folder.cleanup()
+                folder.cleanup()
             except OSError:
-                # 接收方仍占用文件时，不能阻止用户开始新录制。
+                # 接收方可能仍占用文件，留到下次录制或退出时重试。
                 logging.warning("无法清理上次复制的录制文件", exc_info=True)
-            self.copied_folder = None
+                pending.append(folder)
+        self.copied_folders = pending
+
+    def begin(self):
+        self._clean_copies()
         try:
             self.folder = TemporaryDirectory(prefix="gridstruct-record-")
         except OSError as exc:
@@ -242,7 +248,8 @@ class RecordFlow(QObject):
     def _clean(self):
         # 粘贴时接收方才打开文件，保留到下一次开始录制。
         if self.preview and self.preview.copied:
-            self.copied_folder, self.folder = self.folder, None
+            self.copied_folders.append(self.folder)
+            self.folder = None
         self.preview = None
         if self.folder:
             self.folder.cleanup()
