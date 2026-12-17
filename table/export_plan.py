@@ -43,9 +43,14 @@ class ExportPlan:
         # 选择框内也在识别。等待取最新结果，部分导出保留按钮承诺的页数并补报新失败页。
         if choice == "wait":
             return ("wait" if latest.waiting else latest.strategy), latest
-        failed = latest.failed
-        partial = replace(self, failed=failed, waiting=tuple(i for i in self.waiting if i not in failed))
-        return ("confirm" if failed else "export"), partial
+        selected = set(self.completed)
+        partial = replace(
+            latest,
+            completed=tuple(i for i in latest.completed if i in selected),
+            table_pages=tuple(i for i in latest.table_pages if i in selected),
+            waiting=tuple(sorted((set(self.waiting) | set(latest.waiting)) - set(latest.failed))),
+        )
+        return ("confirm" if partial.failed else "export"), partial
 
     @property
     def count(self):

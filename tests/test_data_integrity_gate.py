@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 from xlsxwriter.utility import xl_rowcol_to_cell
 
@@ -255,6 +256,23 @@ def test_range_frozen_across_late_results(multipage, tmp_path):
         assert "部分" in name and "1 页还在分析" in note
 
 
+def test_failure_while_choosing_path_blocks_write(multipage, tmp_path):
+    path = tmp_path / "result.xlsx"
+
+    def choose_path(*args):
+        multipage.show_error("识别失败", 1)
+        return str(path), ""
+
+    with patch.object(multipage, "_choose_export", return_value="partial"), \
+            patch("table.dialog.QFileDialog.getSaveFileName", side_effect=choose_path), \
+            patch("table.dialog.ask_confirmation", return_value=False) as confirm, \
+            patch("table.dialog.show_toast"), patch("settings.get_settings") as settings:
+        settings.return_value.value.return_value = str(tmp_path)
+        multipage._export_file()
+    assert "第 2 页识别失败" in confirm.call_args.args[2]
+    assert not path.exists()
+
+
 def test_plan_excludes_incomplete_tables_and_lists_failures():
     ready = continuation_page(document(("甲", "12.00")))
     pending = _PageState(tokens=(), tables=[ready.table, _TableState()])
@@ -266,6 +284,9 @@ def test_plan_excludes_incomplete_tables_and_lists_failures():
     strategy, partial = plan.resolve("partial", ExportPlan.evaluate(states))
     assert strategy == "confirm" and partial.waiting == (1,)
     assert "第 3、5 页识别失败" in partial.failure_warning
+    states[0].error = "重算失败"
+    _, partial = plan.resolve("partial", ExportPlan.evaluate(states))
+    assert partial.completed == (3,) and not partial.table_pages
 
 
 def test_wait_before_first_result(qapp):
@@ -319,11 +340,50 @@ def test_failure_confirmed_before_save(multipage, tmp_path):
         assert "部分" in name and "1 页识别失败" in note
 
 
+@pytest.mark.parametrize("choice", ["wait", "partial", "already_waiting"])
+def test_reanalysis_failed_during_choice(multipage, tmp_path, choice):
+    original = multipage._current
+    original.review.edit(1, 0, "旧表人工改字")
+    multipage._states[1] = continuation_page(document(("乙", "24.00")))
+    bounds = QRect(0, 0, 190, 120)
+    multipage._resize_table_bounds(bounds)
+    multipage.show_page(1)
+
+    def fail_during_choice(plan, can_export):
+        assert plan.waiting == (0,) and can_export
+        if choice == "already_waiting":
+            return "wait"
+        multipage.show_error("重算失败", 0)
+        return choice
+
+    with patch.object(multipage, "_choose_export", side_effect=fail_during_choice), \
+            patch("table.dialog.ask_confirmation", return_value=False) as confirm, \
+            patch("table.dialog.QFileDialog.getSaveFileName", return_value=("", "")) as save:
+        multipage._export_file()
+        if choice == "already_waiting":
+            assert multipage._pending_export
+            multipage.show_error("重算失败", 0)
+        confirm.assert_called_once()
+        assert "第 1 页识别失败" in confirm.call_args.args[2]
+        save.assert_not_called()
+    with patch("table.dialog.ask_confirmation", return_value=True):
+        name, content, _ = save_workbook(multipage, tmp_path, ((("乙", "24.00"),),))
+        assert "部分" in name and "旧表人工改字" not in content
+    multipage.show_page(0)
+    assert multipage._current is original and original.review.document.rows[1][0] == "旧表人工改字"
+    multipage._resize_table_bounds(bounds)
+    assert ExportPlan.evaluate(multipage._states).waiting == (0,)
+    tokens = multipage._state.tokens
+    multipage.apply_analysis(tokens, [TableResult(bounds, tokens, original.suggestion)])
+    assert ExportPlan.evaluate(multipage._states).completed == (0, 1)
+
+
 # 7. HTML 和 XLSX 用文本类型，纯文本粘贴及 CSV 用单引号保护。
-FORMULAS = ("=1+2", "=SUM(A1:A2)", "+1+2", "@SUM(1)", "-1+2", "  =1+2")
+FORMULAS = ("=1+2", "=SUM(A1:A2)", "+1+2", "@SUM(1)", "-1+2", "  =1+2",
+            "+USD1", "-CNY2", "-A1", "+usd123")
 
 
-@pytest.mark.parametrize("values", [FORMULAS[:2], FORMULAS[2:4], FORMULAS[4:]])
+@pytest.mark.parametrize("values", [FORMULAS[i:i + 2] for i in range(0, len(FORMULAS), 2)])
 def test_formula_text(workbench, qapp, tmp_path, values):
     assert_xlsx_text(tmp_path, *values)
     for c, formula in enumerate(values):
@@ -372,7 +432,8 @@ def test_csv_formula(tmp_path, value):
     assert cell == "'" + value
 
 
-@pytest.mark.parametrize("value", ["-1,234.56", "-500.00", "-¥1,234.56", "(1,234.56)", "001234", "1234567890123456789"])
+@pytest.mark.parametrize("value", ["-1,234.56", "-500.00", "-¥1,234.56", "(1,234.56)", "001234",
+                                   "1234567890123456789", "+500.00", "-¥100", "-CNY 200", "+USD 1", "-1\u202f234.56"])
 def test_copy_and_csv_keep_values(workbench, qapp, tmp_path, value):
     workbench._review.edit(1, 0, value)
     assert copy_whole(workbench, qapp).text().splitlines()[1].split("\t")[0] == value

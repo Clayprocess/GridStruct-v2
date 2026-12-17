@@ -1310,6 +1310,8 @@ class TableDialog(BaseDialog):
     def show_error(self, message, page=None):
         index = self._index if page is None else page
         state = self._states[index]
+        # 旧表只供继续校对，恢复它不能把本次失败变成可导出的成功页。
+        state.error = message
         if state.regions is not None:
             # 改框后的重新分析失败：整页回到改框前（被挪动的表连同改字一起回来），
             # 没动过的表是同一个对象，失败前正在改的字也在。
@@ -1336,12 +1338,7 @@ class TableDialog(BaseDialog):
             elif index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
                 self._refresh_findings()
                 self._sync_join_label()
-            if self._pending_export:
-                self._cancel_export()
-                show_toast("重新分析失败，已恢复原表并取消自动导出")
-            return
-        state.error = message
-        if self.mode == "table" and index == self._index and not _ready(self._current):
+        elif self.mode == "table" and index == self._index and not _ready(self._current):
             self._show_table_status()
         self._update_progress()
         if self.mode == "text" and index == self._index and self.text_pane is None:
@@ -1730,6 +1727,7 @@ class TableDialog(BaseDialog):
         state.tables = tables
         state.current = next((index for index, table in enumerate(tables) if table is current or table.resized_from is current), 0)
         if pending:
+            state.error = ""
             state.regions = pending
             state.restore = previous
             state.queued = False
@@ -2073,6 +2071,15 @@ class TableDialog(BaseDialog):
             return None
         return plan
 
+    def _recheck_export(self, plan):
+        # 保存框也会处理后台回调。不能写入已失效的快照，也不能把新完成的页追加进来。
+        latest = ExportPlan.evaluate(self._states)
+        if not set(plan.completed).issubset(latest.completed):
+            show_message(self, "导出范围已变化", latest.failure_warning + "请重新选择导出范围。")
+            return False
+        return latest.failed == plan.failed or ask_confirmation(
+            self, "部分页面识别失败", latest.failure_warning, confirm_text=f"仍导出 {plan.count} 页")
+
     def _word_page(self, index):
         state, page = self._states[index], self.pages[index]
         pane = self._text_panes.get(index)
@@ -2151,7 +2158,7 @@ class TableDialog(BaseDialog):
                 confirm_text="按版式导出"):
             return
         path = self._word_path(scope)
-        if not path:
+        if not path or (not translated and not self._recheck_export(plan)):
             return
         try:
             if Path(path).suffix.lower() != ".docx":
@@ -2190,7 +2197,7 @@ class TableDialog(BaseDialog):
         # 接续表共用一个工作表，表头取第一段的设置。
         frozen = {name: self._states[p].tables[i].frozen for name, _, members in sheets for p, i in members[:1]}
         path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
-        if not path:
+        if not path or not self._recheck_export(plan):
             return
         if not Path(path).suffix:
             path += "." + chosen.split("*.")[1].rstrip(")")

@@ -12,7 +12,7 @@ from math import ceil
 from unicodedata import east_asian_width
 
 from styles import tokens as T
-from .amounts import clean_excel_amount, excel_value
+from .amounts import clean_excel_amount
 from .continuation import stack as stack
 from .review import join_lines
 from .model import CellMerge, GridSpec, TableCell, TableDocument
@@ -26,7 +26,12 @@ DEFAULT_ROW_HEIGHT = 22.0
 MAXIMUM_ROW_HEIGHT = 110.0
 
 _EXCEL_INTEGER = re.compile(r"[+-]?([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)")
-_SIGNED_NUMBER = re.compile(r"[+-] *(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?|\.[0-9]+)")
+# 货币代码紧贴数字时可能是单元格引用（+USD1），不能沿用金额清洗的宽松规则。
+_SIGNED_NUMBER = re.compile(
+    r"[+-] *(?:[¥￥$€£] *|(?:RMB|CNY|USD|HKD|EUR) +)?"
+    r"(?:(?:[0-9]+|[0-9]{1,3}(?:(?: *, *[0-9]{3})+|(?: +[0-9]{3})+))(?:\.[0-9]+)?|\.[0-9]+)",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def single_line(text):
@@ -54,8 +59,7 @@ def selection_document(document, selected, *, clean=False):
 def _formula(value):
     text = re.sub(r"^[\s\ufeff]+", "", value).rstrip()
     if text.startswith(("+", "-")) and len(text) > 1:
-        # 带符号的千分位整数可能有多种金额解释，但无需改写，也不会执行公式。
-        return not _SIGNED_NUMBER.fullmatch(text) and excel_value(text) is None
+        return not _SIGNED_NUMBER.fullmatch(re.sub(r"[\u00a0\u202f\u3000]", " ", text))
     return text.startswith(("=", "@", "{=", "＝", "＠"))
 
 
