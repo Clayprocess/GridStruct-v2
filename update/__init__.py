@@ -12,13 +12,13 @@ from .client import (
 )
 from .client import _get as open_update_url
 from .manifest import (
-    GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, checked_path, content_hash,
+    EXES, UPDATER, GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, checked_path, content_hash,
     describe, layer_for, origin, parse_manifest, validate_path, version_key,
 )
 
 __all__ = [
     "recover_update", "apply_staged_update", "handoff", "StagedUpdate", "UpdatePlan", "check_update",
-    "GITHUB_HOSTS", "GITHUB_RELEASES", "manifest_url", "stage_update", "LAYERS", "MAX_MANIFEST",
+    "EXES", "UPDATER", "GITHUB_HOSTS", "GITHUB_RELEASES", "manifest_url", "stage_update", "LAYERS", "MAX_MANIFEST",
     "checked_path", "content_hash",
     "describe", "layer_for", "origin", "parse_manifest", "validate_path", "version_key",
     "open_update_url", "DownloadIncomplete", "InvalidUpdateAddress", "UpdateChanged",

@@ -9,7 +9,8 @@ import stat
 from urllib.parse import urlsplit
 
 LAYERS = ("app", "models", "runtime")
-EXES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe")
+UPDATER = "GridStruct-Updater.exe"
+EXES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe", UPDATER)
 MODELS = {
     "_internal/assets/models/" + name + ".onnx"
     for name in ("PP-OCRv6_rec_small", "PP-OCRv6_det_small", "slanet-plus")

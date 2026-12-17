@@ -21,6 +21,7 @@ from update.transaction import COMPLETE, PENDING, RECEIPT
 URL = "https://updates.example.org/manifest.json"
 APP = "GridStruct-V2.exe"
 DOC = "GridStruct-V2 识别文档.exe"
+UPDATER = "GridStruct-Updater.exe"
 MODELS = [
     f"_internal/assets/models/{name}.onnx"
     for name in ("PP-OCRv6_rec_small", "PP-OCRv6_det_small", "slanet-plus")
@@ -37,7 +38,7 @@ def info(content):
 
 def manifest(files):
     layers = {}
-    for name, paths in (("app", [APP, DOC, NEW]), ("models", MODELS), ("runtime", [DLL])):
+    for name, paths in (("app", [APP, DOC, UPDATER, NEW]), ("models", MODELS), ("runtime", [DLL])):
         entries = {path: info(files[path]) for path in paths}
         layers[name] = dict(
             info(b"zip"),
@@ -106,7 +107,7 @@ def test_reject_unsafe_path(path, upper):
         validate_path(path)
     with pytest.raises(ValueError):
         layer_for(path)
-    data = manifest(dict.fromkeys([APP, DOC, NEW, *MODELS, DLL], b"ok"))
+    data = manifest(dict.fromkeys([APP, DOC, UPDATER, NEW, *MODELS, DLL], b"ok"))
     layer = data["layers"]["runtime"]
     layer["files"][path] = layer["files"].pop(DLL)
     layer["content_sha256"] = content_hash(layer["files"])
@@ -121,7 +122,7 @@ def test_reject_unsafe_path(path, upper):
 )
 @example("engine", 0, "runtime")
 def test_layer_and_manifest_integrity(stem, index, name):
-    data = manifest(dict.fromkeys([APP, DOC, NEW, *MODELS, DLL], b"ok"))
+    data = manifest(dict.fromkeys([APP, DOC, UPDATER, NEW, *MODELS, DLL], b"ok"))
     path = f"_internal/lib-{stem}.dll"
     runtime = data["layers"]["runtime"]
     runtime["files"][path] = info(b"lib")
@@ -170,7 +171,7 @@ def snapshot(root):
 
 def prepare(tmp, modified):
     root, stage = tmp / "app", tmp / ".gridstruct-update-test"
-    previous = {path: path.encode() for path in (APP, DOC, OLD, *MODELS, DLL)}
+    previous = {path: path.encode() for path in (APP, DOC, UPDATER, OLD, *MODELS, DLL)}
     for name, content in previous.items():
         write(root / name, content)
     write(root / RECEIPT, encode({name: info(data) for name, data in previous.items()}))
@@ -243,9 +244,9 @@ faults = ["copy", "external", "missing", "damaged", "foreign"]
 
 
 @given(
-    st.sets(st.sampled_from([DOC, DLL, *MODELS])),
-    st.integers(0, 10),
-    st.integers(0, 10),
+    st.sets(st.sampled_from([DOC, UPDATER, DLL, *MODELS])),
+    st.integers(0, 11),
+    st.integers(0, 11),
     st.sampled_from(["rollback", "committed", *faults]),
 )
 @example(set(), 0, 0, "rollback")

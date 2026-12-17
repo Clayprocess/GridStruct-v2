@@ -24,12 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.icon_checks import check_icon_files, check_icon_references
+from update import EXES as EXECUTABLES, UPDATER
 
 BOOTLOADER = Path("PyInstaller/bootloader/Windows-64bit-intel/runw.exe")
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onnx")
 DICTIONARY = "assets/app/dictionary/core.zdict"
 DICTIONARY_LICENSE = "licenses/ECDICT.txt"
-EXECUTABLES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe")
 RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter")
 
 
@@ -266,6 +266,15 @@ def main():
         check=True,
     )
     bundle = output / "GridStruct-V2"
+    # 单独分析，避免把更新器的 Python 运行库并入两个主入口共用的 _internal。
+    subprocess.run(
+        [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
+         "--name", Path(UPDATER).stem, "--icon", ROOT / "assets/app/gridstruct.ico",
+         "--paths", ROOT, "--specpath", work, "--workpath", work, "--distpath", bundle,
+         ROOT / "update/restart.py"],
+        cwd=ROOT,
+        check=True,
+    )
     normalize_runtime(bundle / "_internal")
     hashes = verify_bundle(bundle)
     copy_licenses(bundle)
@@ -285,6 +294,7 @@ def main():
         "解压整个 GridStruct-V2 文件夹到可写目录，双击 GridStruct-V2.exe。\n"
         "应用常驻系统托盘；新装默认 Alt+1 截图，Alt+2 剪贴板贴图。\n"
         "“GridStruct-V2 识别文档.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
+        "更新中断且主程序无法启动时，关闭所有入口，在本目录运行 .\\GridStruct-Updater.exe --recover . 离线恢复。\n"
         "_internal 目录包含程序依赖、图标与本地 OCR 模型，请勿单独移动 EXE。\n"
         "配置和历史保存于同目录 user-data；移动整个文件夹可一并迁移。\n"
         "本包已检查资源完整性，尚需在目标 Windows 电脑验证截图、OCR 和贴图。\n",

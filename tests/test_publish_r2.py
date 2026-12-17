@@ -10,7 +10,7 @@ from urllib.request import HTTPSHandler
 
 import pytest
 
-from tests.test_update_manifest import APP, DLL, DOCUMENT, MODELS, write
+from tests.test_update_manifest import APP, DLL, DOCUMENT, MODELS, UPDATER, write
 from tools.publish_r2 import main
 
 BASE = "https://updates.example.org/stable"
@@ -57,7 +57,7 @@ def response(status, body=b"", **headers):
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     bundle = tmp_path / "便携版"
-    for path in (APP, DOCUMENT, DLL, *MODELS):
+    for path in (APP, DOCUMENT, UPDATER, DLL, *MODELS):
         write(bundle, path, path.encode())
     monkeypatch.setenv("R2_ACCOUNT_ID", ACCOUNT)
     monkeypatch.setenv("R2_BUCKET", "test-bucket")

@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://updates.example.org/releases"
 APP = "GridStruct-V2.exe"
 DOCUMENT = "GridStruct-V2 识别文档.exe"
+UPDATER = "GridStruct-Updater.exe"
 QML = "_internal/qml/Settings.qml"
 MODELS = [
     f"_internal/assets/models/{name}.onnx"
@@ -31,7 +32,7 @@ def write(root, name, content):
 @pytest.fixture
 def bundle(tmp_path):
     root = tmp_path / "便携版"
-    for name in (APP, DOCUMENT, QML, *MODELS, DLL, USER, "user-data/settings.ini"):
+    for name in (APP, DOCUMENT, UPDATER, QML, *MODELS, DLL, USER, "user-data/settings.ini"):
         write(root, name, name.encode())
     return root
 
@@ -84,7 +85,7 @@ def test_reproducible_base_library_and_legacy_layers(bundle, tmp_path):
         output = tmp_path / f"release-{index}"
         write(bundle, APP, bytes([index]))
         build_release(bundle, output, f"0.3.{index + 2}", "", BASE)
-        # 0.3.0 和 0.3.1 共用这一版协议 1 解析器，基础库必须仍在 runtime。
+        # 增加应用入口后仍沿用协议 1 的分层规则，基础库必须留在 runtime。
         data = parse_manifest((output / "manifest.json").read_bytes(), BASE + "/manifest.json")
         assert data["schema"] == 1
         assert set(data["layers"]["runtime"]["files"]) == {DLL, "_internal/base_library.zip", record}
@@ -221,7 +222,7 @@ def test_release_cli(bundle, tmp_path):
     output = tmp_path / "release"
     data = build(bundle, output)
     assert (data["version"], data["notes"]) == ("2.1.0", "修订识别")
-    expected = {"app": {APP, DOCUMENT, QML}, "models": set(MODELS), "runtime": {DLL}}
+    expected = {"app": {APP, DOCUMENT, UPDATER, QML}, "models": set(MODELS), "runtime": {DLL}}
     assert data["layers"].keys() == expected.keys()
     for name, paths in expected.items():
         layer = data["layers"][name]
@@ -236,6 +237,31 @@ def test_release_cli(bundle, tmp_path):
                 assert layer["files"][path] == {
                     "size": len(content), "sha256": hashlib.sha256(content).hexdigest()
                 }
+
+
+def test_missing_updater_rejected(bundle, site, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tools import build_portable
+    from tools.build_release_manifest import build_release
+    from update import content_hash, layer_for, parse_manifest
+
+    assert layer_for(UPDATER) == "app"
+    (bundle / UPDATER).unlink()
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.win32.winresource",
+                        SimpleNamespace(get_resources=lambda *args, **kwargs: {}))
+    monkeypatch.setattr(build_portable, "verify_exe_icon", lambda *args: None)
+    with pytest.raises(RuntimeError, match=UPDATER):
+        build_portable.verify_bundle(bundle)
+    with pytest.raises(ValueError, match=UPDATER):
+        build_release(bundle, tmp_path / "bad", "3.0", "", BASE)
+    assert not (tmp_path / "bad").exists()
+
+    data = site[1]
+    app = data["layers"]["app"]
+    del app["files"][UPDATER]
+    app["content_sha256"] = content_hash(app["files"])
+    with pytest.raises(ValueError, match="缺少"):
+        parse_manifest(json.dumps(data).encode(), BASE + "/manifest.json")
 
 
 def test_portable_licenses_in_release(bundle, tmp_path, monkeypatch):
@@ -294,7 +320,7 @@ def site(bundle, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("modified, expected", [
-    ([], []), ([APP], ["app"]), ([MODELS[1]], ["models"]), ([DLL], ["runtime"]),
+    ([], []), ([APP], ["app"]), ([UPDATER], ["app"]), ([MODELS[1]], ["models"]), ([DLL], ["runtime"]),
     ([APP, MODELS[0], DLL], ["app", "models", "runtime"]),
 ])
 def test_delta(bundle, site, modified, expected):
@@ -428,6 +454,84 @@ def test_recheck_on_handoff(bundle, site):
         apply_staged_update(stage)
     assert snapshot(bundle) == before
     assert not stage.directory.exists()
+
+
+def test_frozen_handoff_and_restart(bundle, site, monkeypatch):
+    import os
+    from unittest.mock import Mock
+    from update import apply_staged_update, handoff
+
+    for name in (APP, UPDATER, DLL):
+        write(bundle, name, b"old")
+    stage = stage_site(bundle)
+    launch = Mock()
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    cleanup = Mock()
+    monkeypatch.setattr("update.apply._cleanup_runner", cleanup)
+    worker = handoff(stage, helper=bundle / UPDATER)
+    args = launch.call_args.args[0]
+    runner = args[0]
+    assert runner.parent.parent == bundle.parent and runner.parent not in (bundle, stage.directory)
+    assert runner.read_bytes() == b"old" and not runner.samefile(bundle / UPDATER)
+    assert launch.call_args.kwargs["cwd"] == runner.parent
+    assert launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert args[1:] == [str(os.getpid()), bundle, stage.directory, stage.url, stage.digest,
+                        stage.baseline, stage.current_version, *stage.layers]
+    cleanup.assert_called_once_with(runner, worker.pid)
+    apply_staged_update(stage, restart=True)
+    assert launch.call_args.args[0] == [bundle / APP]
+    assert launch.call_args.kwargs["cwd"] == bundle
+    assert launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    assert not stage.directory.exists() and runner.read_bytes() == b"old"
+    for name in (APP, UPDATER, DLL):
+        assert (bundle / name).read_bytes() == name.encode()
+
+
+def test_handoff_launch_failure_keeps_stage(bundle, site, monkeypatch):
+    from unittest.mock import Mock
+    from update import handoff
+
+    write(bundle, APP, b"old")
+    stage = stage_site(bundle)
+    before = snapshot(bundle.parent)
+    monkeypatch.setattr(subprocess, "Popen", Mock(side_effect=PermissionError("locked")))
+    with pytest.raises(PermissionError, match="locked"):
+        handoff(stage, helper=bundle / UPDATER)
+    assert snapshot(bundle.parent) == before
+    stage.discard()
+
+
+def test_recover_from_installed_updater(bundle, site, monkeypatch):
+    import os
+    import runpy
+    from unittest.mock import Mock
+
+    for name in (APP, UPDATER, DLL):
+        write(bundle, name, b"old")
+    before = snapshot(bundle)
+    stage = stage_site(bundle)
+    crash_update(stage, "after_receipt")
+    assert (bundle / UPDATER).read_bytes() == UPDATER.encode()
+
+    helper = bundle / UPDATER
+    launch = Mock()
+    monkeypatch.setattr("update.apply.launch_helper", launch)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(helper))
+    monkeypatch.setattr(sys, "argv", [str(helper), "--recover", str(bundle)])
+    with pytest.raises(SystemExit) as result:
+        runpy.run_module("update.restart", run_name="__main__")
+    assert result.value.code == 0
+    launch.assert_called_once_with(helper, ["--recover-after", str(os.getppid()), bundle])
+    assert stage.directory.exists()
+    monkeypatch.undo()
+    parent = subprocess.Popen([sys.executable, "-c", "pass"])
+    parent.wait(timeout=10)
+    subprocess.run([sys.executable, "-m", "update.restart", "--recover-after", str(parent.pid), bundle],
+                   cwd=ROOT, check=True, timeout=15)
+    assert snapshot(bundle) == before and not stage.directory.exists()
+
 
 def test_restart_handoff(bundle, site, tmp_path):
     """独立进程只在父进程退出后替换。用不能执行的 EXE 验证启动失败也会回滚。"""
@@ -774,7 +878,7 @@ def test_crash_recovery_then_retry(bundle, site, tmp_path, point):
     apply_staged_update(stage_site(local))
     before = snapshot(local)
     original = (local / USER).stat()
-    for path in (APP, DOCUMENT, DLL, "_internal/qml/new/Page.qml"):
+    for path in (APP, DOCUMENT, UPDATER, DLL, "_internal/qml/new/Page.qml"):
         write(bundle, path, b"v3")
     (bundle / QML).unlink()
     publish_next(bundle, site, "3.0")
@@ -808,7 +912,7 @@ recover_update(sys.argv[1])
         assert snapshot(local) == before
         apply_staged_update(retry)
     assert stage_site(local) is None
-    assert (local / APP).read_bytes() == (local / DOCUMENT).read_bytes() == b"v3"
+    assert (local / APP).read_bytes() == (local / DOCUMENT).read_bytes() == (local / UPDATER).read_bytes() == b"v3"
     assert not (local / QML).exists()
     assert (local / USER).read_bytes() == b"mine"
     after = (local / USER).stat()

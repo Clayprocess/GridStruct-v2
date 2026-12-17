@@ -2,28 +2,68 @@
 
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from .client import StagedUpdate, inspect_install
 from .transaction import RECEIPT, begin, finish, locked_install, recover_locked
 from .manifest import EXES, checked_path, parse_manifest
 
 
+def _cleanup_runner(runner, pid):
+    # onefile 的引导进程比 Python 子进程更晚退出。只删除本次副本，路径不拼进命令。
+    if os.name != "nt":
+        runner.unlink()
+        runner.parent.rmdir()
+        return
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        subprocess.Popen(
+            [powershell, "-NoProfile", "-NonInteractive", "-Command",
+             f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue; "
+             "[IO.File]::Delete($env:GRIDSTRUCT_RUNNER); "
+             "[IO.Directory]::Delete([IO.Path]::GetDirectoryName($env:GRIDSTRUCT_RUNNER))"],
+            env=dict(os.environ, GRIDSTRUCT_RUNNER=str(runner)), cwd=powershell.parent,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except OSError:
+        # 交接已生效，不能让设置窗口再次提交或清掉待安装的文件。
+        logging.exception("无法安排清理更新程序副本")
+
+
+def launch_helper(helper, args):
+    # 事务目录在更新器退出前就要删除，运行副本需另放在安装目录旁。
+    directory = Path(tempfile.mkdtemp(prefix=".gridstruct-runner-", dir=helper.parent.parent))
+    runner = directory / helper.name
+    try:
+        shutil.copy(helper, runner)
+        worker = subprocess.Popen(
+            [runner, *args], cwd=directory,
+            env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
+        )
+    except OSError:
+        shutil.rmtree(directory)
+        raise
+    _cleanup_runner(runner, worker.pid)
+    return worker
+
+
 def handoff(stage: StagedUpdate, *, helper=None):
-    """启动独立应用器，返回后主程序可正常退出。便携版传入独立打包的辅助 EXE。"""
+    """启动独立应用器，返回后主程序可正常退出。"""
+    args = [str(os.getpid()), stage.root, stage.directory, stage.url,
+            stage.digest, stage.baseline, stage.current_version, *stage.layers]
     if helper is not None:
-        command = [helper]
-    elif getattr(sys, "frozen", False):
+        return launch_helper(helper, args)
+    if getattr(sys, "frozen", False):
         raise ValueError("便携版更新需要独立应用器")
-    else:
-        command = [sys.executable, "-m", "update.restart"]
     return subprocess.Popen(
-        [*command, str(os.getpid()), stage.root, stage.directory, stage.url,
-         stage.digest, stage.baseline, stage.current_version, *stage.layers],
-        cwd=Path(__file__).resolve().parents[1] if helper is None else stage.root,
+        [sys.executable, "-m", "update.restart", *args],
+        cwd=Path(__file__).resolve().parents[1],
         env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
     )
 

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.icon_checks import check_icon_files
 from update import (
-    LAYERS, checked_path, content_hash, describe, layer_for, origin, parse_manifest, validate_path,
+    EXES, LAYERS, checked_path, content_hash, describe, layer_for, origin, parse_manifest, validate_path,
 )
 
 
@@ -59,6 +59,9 @@ def build_release(bundle, output, version, notes, base_url, translation_zip=None
         raise ValueError("请使用无查询参数的基础地址和便携目录外的新输出目录")
     groups = {name: [] for name in LAYERS}
     collect(bundle, bundle, groups)
+    for name in EXES:
+        if name not in groups["app"]:
+            raise ValueError(f"缺少便携版入口 {name}")
     if (bundle / "_internal/assets/icons").exists():
         check_icon_files(bundle / "_internal")
     output.mkdir(parents=True)
@@ -84,5 +87,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     release = build_release(**vars(args))
     for layer, entry in release["layers"].items():
-        print(f"{layer}  {entry['size']:,} B  {entry['url']}")
+        print(f"{layer}  {len(entry['files'])} 个文件  {entry['size']:,} B  {entry['url']}")
     print(args.output / "manifest.json")
