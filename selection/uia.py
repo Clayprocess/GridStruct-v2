@@ -97,7 +97,9 @@ class CopyTarget:
     runtime_id: tuple[int, ...]
 
 
-_EXCLUDED = frozenset("""
+# 会议客户端连直接取词也跳过。共享的 WebView2 由前台宿主决定，不能全局屏蔽。
+_MEETING_APPS = frozenset(("ms-teams", "teams", "zoom", "cpthost", "zwebview2agent", "zcefagent"))
+_EXCLUDED = _MEETING_APPS | frozenset("""
     windowsterminal windowsterminalpreview openconsole cmd powershell powershell_ise pwsh
     conhost mintty wezterm wezterm-gui alacritty kitty wt hyper tabby conemu conemu64
     code cursor pycharm pycharm64 idea idea64 devenv sublime_text rider64 webstorm64
@@ -319,7 +321,7 @@ def _allowed_image(pid, *, copying):
         if not _kernel.QueryFullProcessImageNameW(process, 0, image, byref(size)):
             return None
         name = PureWindowsPath(image.value).stem.casefold()
-        if name.startswith("gridstruct"):
+        if name in _MEETING_APPS or name.startswith("gridstruct"):
             return None
         if copying and not copy_allowed(image.value):
             return None

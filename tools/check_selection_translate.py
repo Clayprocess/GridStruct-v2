@@ -85,10 +85,12 @@ def check_gestures():
 def check_copy_guard():
     for name in ("WindowsTerminal cmd powershell pwsh conhost mintty wezterm wezterm-gui alacritty kitty "
                  "Code cursor pycharm pycharm64 idea idea64 devenv sublime_text 1Password Bitwarden KeePass "
-                 "KeePassXC GridStruct-V2").split():
+                 "KeePassXC GridStruct-V2 ms-teams Teams Zoom CptHost zWebView2Agent zCefAgent").split():
         assert not uia.copy_allowed("C:\\Apps\\" + name.swapcase() + ".EXE")
     assert not uia.copy_allowed("GridStruct-V2 识别文档.exe")
-    assert uia.copy_allowed("WeChat.exe") and not uia.copy_allowed("")
+    for name in ("WeChat", "chrome", "msedgewebview2", "WINWORD", "AcroRd32", "notepad"):
+        assert uia.copy_allowed(name + ".exe")
+    assert not uia.copy_allowed("")
     fallback = Mock(return_value="允许复制")
     with patch.object(uia, "_ranges", return_value=None), patch.object(uia, "_integer") as password:
         password.return_value = 1
