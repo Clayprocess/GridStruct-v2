@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://updates.example.org/releases"
 APP = "GridStruct-V2.exe"
-DOCUMENT = "GridStruct-V2 识别文档.exe"
+DOCUMENT = "GridStruct-Doc.exe"
 UPDATER = "GridStruct-Updater.exe"
 QML = "_internal/qml/Settings.qml"
 MODELS = [

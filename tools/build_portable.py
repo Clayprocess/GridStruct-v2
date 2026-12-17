@@ -7,6 +7,7 @@
 
 import argparse
 import csv
+import ctypes
 from datetime import datetime
 import hashlib
 from importlib import metadata, util
@@ -14,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -32,6 +34,65 @@ MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onn
 DICTIONARY = "assets/app/dictionary/core.zdict"
 DICTIONARY_LICENSE = "licenses/ECDICT.txt"
 RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter", "pypdfium2")
+
+
+def write_version_files(directory, version):
+    numbers = (*map(int, version.split(".")), 0)
+    descriptions = ("截图与文字识别", "识别文档", "更新器")
+    for filename, description in zip(EXECUTABLES, descriptions, strict=True):
+        stem = Path(filename).stem
+        fields = {
+            "CompanyName": "Clayprocess",
+            "FileDescription": f"GridStruct V2 {description}",
+            "FileVersion": version,
+            "InternalName": stem,
+            "LegalCopyright": "Copyright © 2026 Clayprocess",
+            "OriginalFilename": filename,
+            "ProductName": "GridStruct V2",
+            "ProductVersion": version,
+        }
+        strings = ",\n".join(f"StringStruct({key!r}, {value!r})" for key, value in fields.items())
+        (directory / f"{stem}.txt").write_text(
+            f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}), kids=[\n"
+            f"StringFileInfo([StringTable('080404B0', [{strings}])]),\n"
+            "VarFileInfo([VarStruct('Translation', [0x0804, 1200])])])\n", encoding="utf-8")
+
+
+def read_version_fields(path):
+    dll = ctypes.WinDLL("version", use_last_error=True)
+    size_of = dll.GetFileVersionInfoSizeW
+    size_of.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+    size_of.restype = ctypes.c_uint32
+    load = dll.GetFileVersionInfoW
+    load.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    query = dll.VerQueryValueW
+    query.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p),
+                      ctypes.POINTER(ctypes.c_uint)]
+    size = size_of(str(path), None)
+    if not size:
+        raise RuntimeError(f"{path} 缺少版本资源或文件不可读")
+    buffer = ctypes.create_string_buffer(size)
+    if not load(str(path), 0, size, buffer):
+        raise RuntimeError(f"{path} 读取版本资源失败")
+    fields = {}
+    for key in ("ProductName", "ProductVersion", "FileVersion", "OriginalFilename"):
+        value = ctypes.c_void_p()
+        length = ctypes.c_uint()
+        if not query(buffer, rf"\StringFileInfo\080404B0\{key}", ctypes.byref(value), ctypes.byref(length)):
+            raise RuntimeError(f"{path} 缺少版本字段 {key}")
+        fields[key] = ctypes.wstring_at(value, length.value - 1)
+    return fields
+
+
+def verify_versions(bundle, version):
+    for filename in EXECUTABLES:
+        fields = read_version_fields(bundle / filename)
+        expected = {"ProductName": "GridStruct V2", "ProductVersion": version,
+                    "FileVersion": version, "OriginalFilename": filename}
+        for key, value in expected.items():
+            if fields.get(key) != value:
+                raise RuntimeError(f"{filename} 的 {key} 应为 {value!r}，实际为 {fields.get(key)!r}")
+        print(f"{filename} 版本资源核验通过：{version}")
 
 
 def check_requirements():
@@ -270,9 +331,12 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     work = ROOT / "build" / f"portable-{stamp}"
     work.mkdir(parents=True, exist_ok=False)
+    settings = (ROOT / "settings/dialog.py").read_text(encoding="utf-8")
+    version = re.search(r'^_VERSION = "(.+)"', settings, re.MULTILINE).group(1)
+    write_version_files(work, version)
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", "--distpath", str(output),
-         "--workpath", str(work), str(ROOT / "gridstruct-v2.spec")],
+         "--workpath", str(work), str(ROOT / "gridstruct-v2.spec"), "--", str(work)],
         cwd=ROOT,
         check=True,
     )
@@ -281,11 +345,13 @@ def main():
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
          "--name", Path(UPDATER).stem, "--icon", ROOT / "assets/app/gridstruct.ico",
+         "--version-file", work / f"{Path(UPDATER).stem}.txt",
          "--paths", ROOT, "--specpath", work, "--workpath", work, "--distpath", bundle,
          ROOT / "update/restart.py"],
         cwd=ROOT,
         check=True,
     )
+    verify_versions(bundle, version)
     normalize_runtime(bundle / "_internal")
     hashes = verify_bundle(bundle)
     write_feedback(bundle)
@@ -305,7 +371,7 @@ def main():
     (bundle / "使用说明.txt").write_text(
         "解压整个 GridStruct-V2 文件夹到可写目录，双击 GridStruct-V2.exe。\n"
         "应用常驻系统托盘；新装默认 Alt+1 截图，Alt+2 剪贴板贴图。\n"
-        "“GridStruct-V2 识别文档.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
+        "“GridStruct-Doc.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
         "更新中断且主程序无法启动时，关闭所有入口，在本目录运行 .\\GridStruct-Updater.exe --recover . 离线恢复。\n"
         "_internal 目录包含程序依赖、图标与本地 OCR 模型，请勿单独移动 EXE。\n"
         "配置和历史保存于同目录 user-data；移动整个文件夹可一并迁移。\n"
