@@ -92,24 +92,44 @@ def _result(rect, text, chars, index):
                      polygon=tuple((p.x(), p.y()) for p in points))
 
 
-def _visible_glyphs(gray, glyphs):
-    # 只在字框内看局部反差，兼容反白和浅灰字。纯色覆盖下的原文绝不交给复核或导出。
-    visible = []
-    for glyph in glyphs:
-        x, y, w, h = glyph[1].toAlignedRect().getRect()
-        if np.ptp(gray[y:y+h, x:x+w]) >= 6:
-            visible.append(glyph)
-    return visible
+def _trusted_text(gray, glyphs):
+    """反白叠字能给下层原文制造反差。重叠或纯色覆盖的行，只能从最终像素读取。"""
+    rows = np.zeros(gray.shape[0], dtype=bool)
+    boxes = [box.toAlignedRect() for _, box, _ in glyphs]
+    active = []
+    for box in sorted(boxes, key=QRect.top):
+        x, y, w, h = box.getRect()
+        if np.ptp(gray[y:y+h, x:x+w]) < 6:
+            rows[y:y+h] = True
+        # 只比较纵向仍相交的字框。按较小字框算占比，避免窄数字藏在宽字中。
+        active = [other for other in active if other.bottom() >= y]
+        for other in active:
+            overlap = box.intersected(other)
+            if (overlap.width() > .35 * min(w, other.width())
+                    and overlap.height() > .4 * min(h, other.height())):
+                rows[other.top():max(y + h, other.bottom() + 1)] = True
+        active.append(box)
+    visible = [glyph for glyph, box in zip(glyphs, boxes) if not rows[box.top():box.bottom() + 1].any()]
+    return visible, rows
 
 
-def _image_regions(rgba, gray, glyphs):
+def _image_regions(rgba, gray, glyphs, hidden_rows):
     """消去彩色图形、直线和已解释的字形，把剩余笔画聚成局部识别区。"""
     import cv2
     height = max(10, round(median(box.height() for _, box, _ in glyphs)))
     ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
     r, g, b, _ = cv2.split(rgba)
     saturation = cv2.max(cv2.max(b, g), r) - cv2.min(cv2.min(b, g), r)
-    ink[saturation > 45] = 0
+    # 深色彩字也有高饱和度。仅消去明显大于正文的紧凑图形，保留章旁的独立字形。
+    colored = cv2.inRange(saturation, 46, 255)
+    ink[colored != 0] = 0
+    colored[gray >= 180] = 0
+    contours, _ = cv2.findContours(colored, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        _, _, w, h = cv2.boundingRect(contour)
+        if h > 1.5 * height and .8 * h <= w <= 1.25 * h and cv2.contourArea(contour) > .4 * w * h:
+            cv2.drawContours(colored, [contour], -1, 0, cv2.FILLED)
+    ink |= colored
     size = max(60, height * 3) | 1
     for shape in ((1, size), (size, 1)):
         ink -= cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
@@ -119,6 +139,7 @@ def _image_regions(rgba, gray, glyphs):
 
     # 成行的小字也保留。独立图形须有字形尺度和笔画，不能漏掉孤立的位图数字。
     marks = np.zeros_like(ink)
+    marks[hidden_rows] = 255
     for x, y, w, h, area in cv2.connectedComponentsWithStats(ink)[2][1:].tolist():
         if w < 2 or h < 5 or area < 12 or w > 4*h or h > 10*w or area >= .72*w*h:
             continue
@@ -178,8 +199,8 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None):
     rgba = image.convertToFormat(QImage.Format_RGBA8888)
     pixels = np.frombuffer(rgba.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
     gray = cv2.cvtColor(pixels, cv2.COLOR_RGBA2GRAY)
-    visible = _visible_glyphs(gray, glyphs)
-    if len(visible) < .95 * len(glyphs):
+    visible, hidden_rows = _trusted_text(gray, glyphs)
+    if not visible:
         return None
-    regions = _image_regions(pixels, gray, visible)
+    regions = _image_regions(pixels, gray, glyphs, hidden_rows)
     return _supplement(image, regions, _lines(visible, expected), on_stage)

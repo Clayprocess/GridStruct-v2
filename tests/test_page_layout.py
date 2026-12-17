@@ -167,11 +167,12 @@ def pdf_pages(tmp_path, qapp, *streams):
     return pages
 
 
-def raster(text):
+def raster(text, color=None):
     import cv2
-    pixels = np.full((100, 300), 255, np.uint8)
-    cv2.putText(pixels, text, (50, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.4, 0, 3)
-    return ("q 180 0 0 60 50 652 cm BI /W 300 /H 100 /CS /G /BPC 8 /F /AHx ID\n"
+    pixels = np.full((100, 300, 3) if color else (100, 300), 255, np.uint8)
+    cv2.putText(pixels, text, (50, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.4, color or 0, 3)
+    space = "RGB" if color else "G"
+    return (f"q 180 0 0 60 50 652 cm BI /W 300 /H 100 /CS /{space} /BPC 8 /F /AHx ID\n"
             f"{pixels.tobytes().hex()}>\nEI Q")
 
 
@@ -247,12 +248,48 @@ def test_unreliable_pdf_layer_uses_only_visible_ocr(qapp, tmp_path, monkeypatch,
     assert [v for row in review.document.rows for v in row if v] == expected
 
 
-@pytest.mark.parametrize("digits", ["7", "42", "123"])
-def test_pdf_local_digits(qapp, tmp_path, monkeypatch, digits):
-    stream = "BT /F 24 Tf 50 752 Td (Alpha 123) Tj ET " + raster(digits)
+@pytest.mark.parametrize("secret", ["12345678901", "12345678"])
+def test_pdf_overlay_uses_only_visible_pixels(qapp, tmp_path, monkeypatch, secret):
+    title = "BT /F 14 Tf 50 752 Td (Title) Tj ET "
+    hidden = f"BT /F 14 Tf 50 700 Td ({secret}) Tj ET "
+    overlay = "0 g 45 695 120 25 re f 1 g BT /F 14 Tf 50 700 Td (REDACTED) Tj ET"
+    page, reference = pdf_pages(tmp_path, qapp, title + hidden + overlay, title + overlay)
+    image = page.render()
+    reference_image = reference.render()
+    assert image == reference_image and secret in page.pdf_source()[2]
+    recognize = Mock(return_value=(word("REDACTED", 140, 30, 200, 30),))
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    worker = controller._Worker()
+    received, finished = [], []
+    worker.recognized.connect(lambda req, results: received.append(results))
+    worker.finished.connect(lambda req, result, error: finished.append((result, error)))
+    worker.run(controller._Request(image, None, None, pdf_source=page.pdf_source()))
+    page.source.close()
+    ((tokens, (table,)), error), = finished
+    assert not error
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    assert [text for row in review.document.rows for text in row if text] == ["Title", "REDACTED"]
+    assert [(r.text, r.pdf_text) for r in received[0]] == [("Title", True), ("REDACTED", False)]
+    assert table.text_source == "hybrid"
+    assert [token.text for token in tokens] == ["Title", "REDACTED"]
+    recognize.assert_called_once()
+    crop = recognize.call_args.args[0]
+    assert crop.height() < image.height() / 2
+    assert crop == reference_image.copy(0, received[0][1].box.top() - 30, crop.width(), crop.height())
+
+
+@pytest.mark.parametrize(("digits", "color"), [
+    ("7", None), ("42", None), ("123", None), ("12345", (0, 0, 160)), ("12345", (160, 0, 0)),
+    ("7", (0, 0, 160)),
+])
+def test_pdf_local_digits(qapp, tmp_path, monkeypatch, digits, color):
+    title = "Title" if color else "Alpha 123"
+    size = 14 if color else 24
+    stream = f"BT /F {size} Tf 50 752 Td ({title}) Tj ET " + raster(digits, color)
     page, = pdf_pages(tmp_path, qapp, stream)
     image = page.render()
-    local = word(digits, 8, 9, 12, 20, polygon=((8, 9), (20, 9), (20, 29), (8, 29)),
+    width = 4 * len(digits)
+    local = word(digits, 8, 9, width, 20, polygon=((8, 9), (8+width, 9), (8+width, 29), (8, 29)),
                  chars=tuple((ch, 8 + i*4, 12 + i*4) for i, ch in enumerate(digits)))
     recognize = Mock(return_value=[local])
     monkeypatch.setattr(OCREngine, "recognize_image", recognize)
@@ -266,19 +303,22 @@ def test_pdf_local_digits(qapp, tmp_path, monkeypatch, digits):
     crop = recognize.call_args.args[0]
     assert crop.width() < image.width() / 2 and crop.height() < image.height() / 2
     (native, extra) = request.results
-    assert native.text == "Alpha 123" and extra.text == digits
+    assert native.text == title and extra.text == digits
     assert extra.box.x() > 100 and extra.box.y() > 300
     assert extra.polygon[0] == extra.box.topLeft().toTuple()
     assert extra.chars[0][1] == extra.box.x()
     ((tokens, (table,)), error), = finished
     assert not error and table.text_source == "hybrid"
-    assert [t.text for t in tokens] == ["Alpha 123", digits]
+    assert [t.text for t in tokens] == [title, digits]
     assert [v for row in TableReview(table.tokens, table.suggestion.selected.grid).document.rows
-            for v in row if v] == ["Alpha 123", digits]
+            for v in row if v] == [title, digits]
 
 
 def test_decorated_pdf(qapp, tmp_path):
     stream = ("q 1 0 0 RG 3 w 200 720 30 30 re S 0 0 1 rg 50 720 40 30 re f Q "
+              "q 0 0.4 0.9 rg 400 710 m 435 710 l 418 745 l h f Q "
+              "q 0 0 0.63 RG 2 w 100 730 m 100 750 130 750 130 730 c 130 710 100 710 100 730 c S Q "
+              "q 0.63 0 0 RG 2 w 300 730 m 300 750 330 750 330 730 c 330 710 300 710 300 730 c S Q "
               "0 g 45 620 300 30 re f 1 g BT /F 12 Tf 50 630 Td (Title) Tj ET "
               "0.91 g BT /F 10 Tf 50 50 Td (Note) Tj ET "
               "0 G 0.5 w 50 575 10 10 re S [3 2] 0 d 40 540 m 340 540 l S "
@@ -323,12 +363,17 @@ def test_format_controls_and_corrupted_pdf():
         assert [(ch, pos) for ch, box, pos in glyphs] == ([] if suffix else [("A", 0), ("B", 4)])
 
 
-def test_isolated_hidden_letter_is_not_exported(qapp, tmp_path):
+def test_isolated_hidden_letter_is_not_exported(qapp, tmp_path, monkeypatch):
     stream = ("BT /F 14 Tf 50 752 Td (Visible text 0123456789) Tj ET "
               "BT /F 14 Tf 50 700 Td (Z) Tj ET 0 g 45 695 20 25 re f")
     page, = pdf_pages(tmp_path, qapp, stream)
     assert "Z" in page.pdf_source()[2]
-    results = controller.read_pdf_text(*page.pdf_source(), page.render())
+    recognize = Mock(return_value=())
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    image = page.render()
+    results = controller.read_pdf_text(*page.pdf_source(), image)
+    recognize.assert_called_once()
+    assert recognize.call_args.args[0].height() < image.height() / 2
     assert "".join(r.text for r in results).replace(" ", "") == "Visibletext0123456789"
     page.source.close()
 
