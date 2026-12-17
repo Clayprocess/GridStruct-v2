@@ -50,7 +50,7 @@ class ColumnGroup:
 def _revision(page, reviews, draft):
     # 文件页未必有 OCRDocument.image，不能用空图的 image_key 判断是否过期。
     evidence = None if page.results is None else tuple(r.item_id for r in page.results)
-    return (page.rotation, page.correction, evidence,
+    return (page.rotation, page.correction, page.stamp_removal, evidence,
             tuple((r.region_id, r.revision) for r in reviews), draft)
 
 

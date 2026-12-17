@@ -65,7 +65,7 @@ def check_footers(dialog, image):
             bar = dialog.space.image_tools
             if bar.isVisible():
                 assert bar.y() == bottom + T.SPACE_1 and bar.height() == T.WORKBENCH_PILL_HEIGHT
-                assert bar.deskew.geometry().right() < bar.slider.x() < bar.level.x()
+                assert bar.deskew.geometry().right() < bar.stamp.x() < bar.slider.x() < bar.level.x()
                 assert abs(bar.slider.geometry().center().x() - bar.rect().center().x()) <= T.SPACE_1
                 controls = [*bar.findChildren(AppButton), bar.level, bar.slider]
                 for i, control in enumerate(controls):
@@ -346,7 +346,7 @@ def check_page_tools(image, result):
         prompts.append([label.text() for label in modal.findChildren(QLabel)])
         QTest.keyClick(modal, Qt.Key_Escape)
 
-    for i, action in enumerate((bar.left, bar.right, bar.deskew)):
+    for i, action in enumerate((bar.left, bar.right, bar.deskew, bar.stamp)):
         QTimer.singleShot(0, cancel)
         top_click(action)
         assert len(prompts) == i + 1 and any("未导出的手动修改" in text for text in prompts[-1])
@@ -505,7 +505,7 @@ def check_pdf_rotation(pdf):
     flush(app)
 
 
-def check_deskew_zoom(image):
+def check_deskew_zoom(image, result):
     tilted = image.transformed(QTransform().rotate(3), Qt.SmoothTransformation)
     dialog = open_table(tilted)
     dialog.resize(1120, 640)
@@ -518,7 +518,17 @@ def check_deskew_zoom(image):
         # 透明角在白纸上合成，不能变成黑色楔形。
         assert all(corrected.pixelColor(x, 35) == QColor(T.PAPER_BACKGROUND) for x in range(corrected.width()))
         assert "还原" in bar.deskew.toolTip()
-        capture(dialog, "corrected")
+        top_click(bar.stamp)
+        assert bar.stamp.isChecked()
+        controller._Service._finished(None, controller._active[dialog], (result.tokens, (result,)), "")
+        flush(app)
+        with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
+            dialog.space.switches.button("reference").click()
+            assert len(dialog.space.cards) == 3
+            dialog.space.panel.cancel.click()
+            capture(dialog, "corrected")
+        top_click(bar.stamp)
+        assert not bar.stamp.isChecked()
         top_click(bar.deskew)
         assert controller._active[dialog].image == tilted
     top_click(bar.level)
@@ -600,7 +610,7 @@ def check(folder, mode):
         flush(app)
     check_pdf_progress(pdf, result)
     check_pdf_rotation(pdf)
-    check_deskew_zoom(image)
+    check_deskew_zoom(image, result)
     check_text_rotation()
     settings.clear()
     check_paste(image, png, pdf, wrong, bad)

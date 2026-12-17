@@ -8,6 +8,19 @@ from styles import tokens as T
 from ui import AppButton, AppDropdown
 
 
+class _ImageAction(AppButton):
+    def __init__(self, label, icon, shortcut=""):
+        super().__init__(label, kind="icon", icon=icon, shortcut=shortcut)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setFixedWidth(self.sizeHint().width())
+
+    def sizeHint(self):
+        # 四个操作共用原先三个按钮的宽度，三卡最窄时仍让缩放条居中。
+        size = super().sizeHint()
+        size.setWidth(T.WORKBENCH_PILL_HEIGHT - T.SPACE_2)
+        return size
+
+
 class _ZoomLevel(AppDropdown):
     def sizeHint(self):
         size = super().sizeHint()
@@ -30,8 +43,7 @@ class ImageTools(QWidget):
         layout.addLayout(zoom)
 
         def action(label, icon, key, degrees):
-            b = AppButton(label, kind="icon", icon=icon, shortcut=key)
-            b.setFocusPolicy(Qt.TabFocus)
+            b = _ImageAction(label, icon, key)
             b.clicked.connect(lambda: space.host.transform_page(degrees))
             QShortcut(key, b, b.click).setAutoRepeat(False)
             actions.addWidget(b)
@@ -40,6 +52,10 @@ class ImageTools(QWidget):
         self.left = action("左转 90°", "rotate-ccw", "Ctrl+Alt+Left", -90)
         self.right = action("右转 90°", "rotate-cw", "Ctrl+Alt+Right", 90)
         self.deskew = action("纠偏", "scan", "Ctrl+Alt+D", 0)
+        self.stamp = _ImageAction("去印章（红/蓝彩章）", "eraser")
+        self.stamp.setCheckable(True)
+        self.stamp.clicked.connect(self._toggle_stamp)
+        actions.addWidget(self.stamp)
         actions.addStretch()
         right = QHBoxLayout()
         layout.addLayout(right, 1)
@@ -63,6 +79,7 @@ class ImageTools(QWidget):
         plus = AppButton("放大", kind="icon", icon="plus", shortcut="Ctrl++")
         plus.clicked.connect(lambda: space.set_scale(space.scale * 1.08))
         zoom.addWidget(plus)
+        self._zoom_controls = (minus, self.slider, plus, self.level)
         # 空窗仍绘制底栏分隔线，保留工具条占位，避免最近文件列表越过分隔线。
         policy = self.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
@@ -70,10 +87,19 @@ class ImageTools(QWidget):
         self.setEnabled(False)
         self.hide()
 
-    def set_page(self, page, editing_regions):
+    def _toggle_stamp(self):
+        host = self.space.host
+        host.transform_page(None)
+        self.stamp.setChecked(host.pages[host._index].stamp_removal)
+
+    def set_page(self, page, editing_regions, has_view):
+        self.stamp.setChecked(page.stamp_removal)
         self.deskew.set_symbol("还原纠偏" if page.correction else "纠偏", "undo-2" if page.correction else "scan")
+        self.stamp.setEnabled(not editing_regions)
         for button in (self.left, self.right, self.deskew):
-            button.setEnabled(not editing_regions)
+            button.setEnabled(has_view and not editing_regions)
+        for control in self._zoom_controls:
+            control.setEnabled(has_view)
 
     def _select(self, percent):
         if percent:

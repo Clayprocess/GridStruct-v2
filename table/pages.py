@@ -14,6 +14,7 @@ from PySide6.QtPdf import QPdfDocument
 
 from styles import tokens as T
 from .deskew import straighten
+from .stamps import remove_stamps
 
 # 扫描件 OCR 的常用分辨率；再高检测会先缩小，只是更慢。
 PDF_DPI = 200
@@ -33,13 +34,16 @@ class _Page:
     page_id: str = field(default_factory=lambda: uuid4().hex, init=False, compare=False)
     rotation: int = 0
     correction: float = 0.
+    stamp_removal: bool = False
 
     def render(self):
         # 始终从原始像素计算，避免翻页、连续旋转或还原纠偏时累积插值损失。
         image = self._original()
         if self.rotation:
             image = image.transformed(QTransform().rotate(self.rotation))
-        return straighten(image, self.correction) if self.correction else image
+        if self.correction:
+            image = straighten(image, self.correction)
+        return remove_stamps(image) if self.stamp_removal else image
 
 
 @dataclass
@@ -63,7 +67,7 @@ class FilePage(_Page):
 
     def pdf_source(self):
         # 变换后字形已经不在 PDF 原坐标上，不能沿用旧框。
-        if isinstance(self.source, QPdfDocument) and not self.rotation and not self.correction:
+        if isinstance(self.source, QPdfDocument) and not self.rotation and not self.correction and not self.stamp_removal:
             text = self.source.getAllText(self.index).text()
             if text.strip():
                 return self.path, self.index, text

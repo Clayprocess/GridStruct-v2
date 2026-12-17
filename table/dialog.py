@@ -127,6 +127,7 @@ class TableDialog(BaseDialog):
         super().__init__(parent)
         self.pages = [ImagePage(source)] if isinstance(source, QImage) else list(source)
         self._states = [_PageState() for _page in self.pages]
+        self._stamp_alternates = {}
         self._index = 0
         # 识别文档的工作表按“第N页-表M”命名；截图、贴图只有一张图，按“表M”。
         self._file_document = (isinstance(self.pages[0], FilePage) if self.pages else text_document is None)
@@ -558,17 +559,22 @@ class TableDialog(BaseDialog):
         page = self.pages[self._index] if self.pages else None
         document = self.entry_document if self._index == 0 else None
         pane = self._text_panes.get(self._index)
-        if page is not None and document is None and page.results is None:
-            state = self._state
-            self._show_wait(self._failure_message() if state.error else state.stage)
+        waiting = page is not None and document is None and page.results is None
+        if waiting and (self._state.error or not page.stamp_removal):
+            self._show_wait(self._failure_message() if self._state.error else self._state.stage)
             return
         pixmap = None
         if page is not None:
             try:
-                pixmap = QPixmap.fromImage(image if image is not None else page.render())
+                if image is None:
+                    image = page.render()
             except ValueError as exc:
                 self._show_wait(f"无法打开本页原图：{exc}")
                 return
+            if waiting:
+                self._show_wait(self._state.stage, image)
+                return
+            pixmap = QPixmap.fromImage(image)
         if pane is not None:
             document = pane._document
         elif document is None:
@@ -690,10 +696,12 @@ class TableDialog(BaseDialog):
         self.set_mode("table")
         self._select_table(next(i for i, t in enumerate(self._state.tables) if t.review.region_id == region_id))
 
-    def _show_wait(self, message):
+    def _show_wait(self, message, image=None):
         self.text_pane = None
         self._wait_label.setText(self._page_prefix() + message)
         self._stack.setCurrentWidget(self._waiting)
+        self.space.waiting.image = image
+        self.space.waiting.update()
         self.space.set_preview(self.space.waiting, None)
 
     def apply_text_results(self, results, page, image):
@@ -1398,12 +1406,14 @@ class TableDialog(BaseDialog):
         return False
 
     def transform_page(self, degrees):
+        """正负角度旋转，0 切换纠偏，None 切换彩章过滤。"""
         if self.space.composing:
             return
         if self.mode == "table":
             self._commit_editor()
-        if self._has_page_edits() and not ask_confirmation(
-                self, "重新识别当前页", "旋转/纠偏将按新图像重新识别当前页，未导出的手动修改会被清空，是否继续？",
+        edited = self._has_page_edits()
+        if edited and not ask_confirmation(
+                self, "重新识别当前页", "调整原图将按新图像重新识别当前页，未导出的手动修改会被清空，是否继续？",
                 confirm_text="继续", destructive=True):
             return
         page = self.pages[self._index]
@@ -1412,7 +1422,9 @@ class TableDialog(BaseDialog):
         except ValueError as exc:
             show_toast(str(exc))
             return
-        if degrees:
+        if degrees is None:
+            page.stamp_removal = not page.stamp_removal
+        elif degrees:
             page.rotation = (page.rotation + degrees) % 360
         elif page.correction:
             page.correction = 0.
@@ -1425,13 +1437,21 @@ class TableDialog(BaseDialog):
             page.correction = angle
             show_toast(f"已自动纠偏 {abs(angle):.1f}°")
 
-        self._recognize_new_image(page)
+        # 每页只留同一旋转、纠偏角度的另一份结果。未完成的任务不能作为已排队状态恢复。
+        alternate = self._stamp_alternates.pop(self._index, (None, _PageState()))
+        if degrees is None:
+            state = self._state
+            complete = state.analyzed and state.regions is None and not edited
+            self._stamp_alternates[self._index] = (page.results, state if complete else _PageState())
+            page.results, self._states[self._index] = alternate
+        else:
+            page.results = None
+            self._states[self._index] = _PageState()
+        self._recognize_new_image()
 
-    def _recognize_new_image(self, page):
+    def _recognize_new_image(self):
         self.space.dismiss()
         self.space.stop()
-        page.results = None
-        self._states[self._index] = _PageState()
         if self._index == 0:
             self.entry_document = None
         if self._index in self._text_panes:
