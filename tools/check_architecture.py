@@ -16,6 +16,12 @@ UI_MODULES = {
     *(f"table.{name}" for name in TABLE_UI),
     "ocr.dialog", "ocr.editor", "ocr.card", "ocr.layer",
 }
+# 包入口也导出纯数据，按原始符号拦截界面依赖，不能只看控件名后缀。
+UI_EXPORTS = {
+    "table": {"*", "TableDialog", "SelectionSummary", "CaptureReference",
+              "open_table", "open_document", "open_text_workbench"},
+    "ocr": {"*", "OCRResultDialog", "OCRReviewPane", "OCRTextEdit", "add_text_layer"},
+}
 # 只删不增。截图复制与图片保存仍操作剪贴板，spatial 仍包含工作台控件。
 LEGACY = {
     ("table/capture.py", "PySide6.QtWidgets"),
@@ -61,10 +67,9 @@ def forbidden(path, target, symbol):
         return False
     if target in UI_MODULES or target.startswith(("ui.", "qml.", "PySide6.QtWidgets.")):
         return True
-    # 包公开接口也会重导出窗口类型，例如 from table import TableDialog。
     return (target.split(".")[-1] in {"dialog", "window", "widgets"}
             or symbol.endswith(("Dialog", "Window", "Widget", "Pane", "View"))
-            or target == "table" and symbol in {"*", "open_table", "open_document", "open_text_workbench"})
+            or symbol in UI_EXPORTS.get(target, ()))
 
 
 def sources(root):

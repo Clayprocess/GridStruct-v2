@@ -87,3 +87,34 @@ def test_private_input_boundaries(tmp_path):
     answer.write_text('{"rows":[[123]]}', encoding="utf-8")
     with pytest.raises(ValueError, match="字符串"):
         bench.read_answer(answer)
+
+
+def test_answer_format_changes_fingerprint(tmp_path):
+    (tmp_path / "sample.png").touch()
+    answer = tmp_path / "sample.json"
+    answer.write_text('{"rows":[["1.00"]]}', encoding="utf-8")
+    _, original = bench.private_files(tmp_path)
+    assert bench.read_answer(answer).amounts == {(0, 0)}
+    # 仅更换扩展名，相同字节会被 TSV 当作一格普通文本。
+    renamed = answer.rename(tmp_path / "sample.tsv")
+    _, changed = bench.private_files(tmp_path)
+    assert not bench.read_answer(renamed).amounts
+    with pytest.raises(ValueError, match="不一致"):
+        bench.compare({"dataset": changed, "metrics": {}}, {"dataset": original, "metrics": {}})
+
+
+@pytest.mark.parametrize("span", [
+    [-1, 0, 1, 2], [0, -1, 1, 2], [0, 0, 3, 2], [0, 0, 2, 3],
+    [1, 0, 1, 2], [0, 1, 2, 0], [0, 0, 1.5, 2],
+])
+def test_invalid_answer_merge(tmp_path, span):
+    path = tmp_path / "answer.json"
+    path.write_text(json.dumps({"rows": [["A", ""], ["B", ""]], "merges": [span]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="合并单元格"):
+        bench.read_answer(path)
+
+
+def test_answer_merge_can_end_at_table_edge(tmp_path):
+    path = tmp_path / "answer.json"
+    path.write_text('{"rows":[["A",""]],"merges":[[0,0,1,2]]}', encoding="utf-8")
+    assert bench.read_answer(path).merges == (CellMerge(0, 0, 1, 2),)

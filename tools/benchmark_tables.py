@@ -42,7 +42,7 @@ from styles import tokens as T
 from table.amounts import total_warnings
 from table.analysis import analyze
 from table.export import stack
-from table.model import PENDING, CellMerge
+from table.model import PENDING, CellMerge, GridSpec
 from table.pages import FILE_SUFFIXES, collect_pages
 from table.pdf_text import read_pdf_text
 from table.review import build_document
@@ -137,7 +137,13 @@ def read_answer(path):
     warnings = frozenset(map(tuple, data.get("warnings", [])))
     if not (amounts | warnings) <= values.keys():
         raise ValueError("答案坐标越界")
-    merges = tuple(CellMerge(*span) for span in data.get("merges", []))
+    spans = data.get("merges", [])
+    if not all(isinstance(span, list) and len(span) == 4 and all(type(v) is int for v in span)
+               for span in spans):
+        raise ValueError("合并单元格坐标须为四个整数")
+    merges = tuple(CellMerge(*span) for span in spans)
+    # 复用业务网格的半开区间、边界和重叠校验。
+    GridSpec(tuple(range(len(rows) + 1)), tuple(range(len(rows[0]) + 1)), merges)
     return Answer(tuple(map(tuple, rows)), amounts, warnings, merges)
 
 
@@ -155,6 +161,8 @@ def private_files(directory):
             raise ValueError("每份样本需要唯一同名 JSON 或 TSV 答案")
         pairs.append((path, answers[0]))
         for file in pairs[-1]:
+            # 相同字节按 JSON 和 TSV 解析会得到不同答案，文件边界也须参与比对。
+            digest.update(f"{file.suffix.lower()}:{file.stat().st_size}:".encode("ascii"))
             with file.open("rb") as stream:
                 while chunk := stream.read(1024 * 1024):
                     digest.update(chunk)

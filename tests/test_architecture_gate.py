@@ -30,6 +30,21 @@ def test_local_imports(tmp_path, path, statement, target):
     assert check(tmp_path, set()) == [f"{path}:2 禁止依赖 {target}"]
 
 
+@pytest.mark.parametrize("package, symbol", [
+    ("table", "SelectionSummary"), ("table", "CaptureReference"), ("ocr", "OCRTextEdit"),
+])
+@pytest.mark.parametrize("prefix, line", [("", 1), ("def later():\n    ", 2)])
+def test_public_widget_imports(tmp_path, package, symbol, prefix, line):
+    path = "table/analysis.py"
+    write(tmp_path, path, f"{prefix}from {package} import {symbol} as Control")
+    assert check(tmp_path, set()) == [f"{path}:{line} 禁止依赖 {package}"]
+
+
+def test_public_data_imports(tmp_path):
+    write(tmp_path, "table/analysis.py", "from table import SourceSpan\nfrom ocr import OCRResult, OCREngine")
+    assert not check(tmp_path, set())
+
+
 def test_direction_and_ratchet(tmp_path):
     path = "table/capture.py"
     legacy = {(path, "PySide6.QtWidgets")}

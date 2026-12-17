@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 import pytest
 from PySide6.QtGui import QImage
+from xlsxwriter.utility import xl_rowcol_to_cell
 
 from table import TableDialog, copy_capture_table, export
 from table.amounts import total_warnings
@@ -17,6 +18,8 @@ from table.grid import STRUCTURE, Candidate, Suggestion
 from table.model import CORRECTED, GridSpec, Rect, TableCell, TableDocument, Token
 from table.pages import ImagePage
 from table.review import TableReview
+
+FIRST_PAGE = (("项目", "金额"), ("甲", "12.00"), ("合计", "13.00"))
 
 
 class KnownGap(AssertionError):
@@ -28,16 +31,29 @@ def document(*rows):
     return TableDocument(grid, tuple(tuple(TableCell(v) for v in row) for row in rows))
 
 
+def assert_sheet_text(book, rows):
+    # 共享字符串表可能仍留有已丢失的内容，必须按工作表的实际单元格引用回读。
+    sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    assert sheet.find(".//{*}f") is None
+    cells = sheet.findall("{*}sheetData/{*}row/{*}c")
+    expected = {xl_rowcol_to_cell(r, c): value
+                for r, row in enumerate(rows) for c, value in enumerate(row)}
+    assert len(cells) == len(expected)
+    strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
+    actual = {}
+    for cell in cells:
+        assert cell.get("t") == "s"
+        index = int(cell.findtext("{*}v"))
+        assert 0 <= index < len(strings)
+        actual[cell.get("r")] = strings[index].findtext("{*}t")
+    assert actual == expected
+
+
 def assert_xlsx_text(tmp_path, *values):
     path = tmp_path / "table.xlsx"
     export.save(document(values), str(path))
     with ZipFile(path) as book:
-        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
-        strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
-        cells = sheet.findall(".//{*}c")
-        assert sheet.find(".//{*}f") is None
-        assert all(cell.get("t") == "s" for cell in cells)
-        assert tuple(strings[int(cell.findtext("{*}v"))].findtext("{*}t") for cell in cells) == values
+        assert_sheet_text(book, (values,))
 
 
 @pytest.fixture
@@ -46,9 +62,8 @@ def workbench(qapp):
     image = QImage(200, 120, QImage.Format_RGB32)
     image.fill(0)
     dialog = TableDialog(image)
-    rows = (("项目", "金额"), ("甲", "12.00"), ("合计", "13.00"))
     tokens = tuple(Token(text, 1, Rect(c * 100 + 5, r * 40 + 5, c * 100 + 75, r * 40 + 25))
-                   for r, row in enumerate(rows) for c, text in enumerate(row))
+                   for r, row in enumerate(FIRST_PAGE) for c, text in enumerate(row))
     grid = GridSpec((0, 40, 80, 120), (0, 100, 200))
     suggestion = Suggestion(Candidate(grid, STRUCTURE, 1), (), "")
     dialog.apply_analysis(tokens, [TableResult(None, tokens, suggestion)])
@@ -105,9 +120,12 @@ def test_incompatible_continuation(multipage, header, row):
     review.document = doc
     multipage._states[1] = _PageState(tokens=(), tables=[_TableState(review=review, joined=True)])
     sheets = multipage._sheets()
-    if len(sheets) == 1 and sheets[0][1].rows[-1] == row:
+    if len(sheets) == 1:
+        # 当前拼接只允许首段右侧补空格，丢行、改值、错位均不能算预期失败。
+        padded = tuple(values + ("",) * (len(header) - len(values)) for values in FIRST_PAGE)
+        assert sheets[0][1].rows == padded + (header, row)
         raise KnownGap("不兼容的续表仍按原列序直接接在上一页下方")
-    assert len(sheets) == 2 and sheets[1][1].rows == (header, row)
+    assert [sheet.rows for _, sheet, _ in sheets] == [FIRST_PAGE, (header, row)]
 
 
 # 5. 新证据冲突时保留人工值，同时确认相邻格确实重识别了。
@@ -129,6 +147,7 @@ def save_workbook(dialog, tmp_path):
         settings.return_value.value.return_value = str(tmp_path)
         dialog._export_file()
     with ZipFile(path) as book:
+        assert_sheet_text(book, FIRST_PAGE)
         content = "".join(book.read(p).decode() for p in book.namelist() if p.endswith(".xml"))
     return Path(chooser.call_args.args[2]).name, content, toast.call_args.args[0]
 
