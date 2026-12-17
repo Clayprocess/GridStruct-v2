@@ -71,6 +71,9 @@ class FakeWin32Clipboard:
 
 
 @pytest.mark.parametrize("host, writer, event", [
+    ("ms-teams", "msedgewebview2", "mixed"),
+    ("ms-teams", "msedgewebview2", "private"),
+    ("ms-teams", "msedgewebview2", "busy"),
     ("ms-teams", "msedgewebview2", "ok"), ("zoom", "zoom", "ok"),
     ("ms-teams", "msedgewebview2", "input"), ("ms-teams", "msedgewebview2", "changed"),
     ("ms-teams", "msedgewebview2", "empty"), ("ms-teams", "unrelated", "foreign"),
@@ -89,7 +92,7 @@ def test_renderer_copy(monkeypatch, host, writer, event):
     def tick(delay):
         nonlocal now
         now += delay
-        if sent and win.sequence == 100 and now - sent[0] >= .7:
+        if sent and win.sequence == sent[0][1] and now - sent[0][0] >= .7:
             win.advance()
         elif win.sequence == 101 and event == "changed":
             win.advance()
@@ -101,10 +104,37 @@ def test_renderer_copy(monkeypatch, host, writer, event):
 
     monkeypatch.setattr(clipboard, "_user", win, raising=False)
     monkeypatch.setattr(clipboard, "_kernel", win, raising=False)
-    monkeypatch.setattr(clipboard, "_snapshot", lambda saved: saved.update(win.backup) or True)
+    if event == "busy":
+        win.OpenClipboard = lambda window: False
+    if event in ("mixed", "private"):
+        formats = [0xc001, 2, 8, 17, 7, 16]
+        win.backup = {16: 1016}
+        if event == "mixed":
+            for fmt in (13, 15, 0xc002, 0xc003, 0xc004):
+                formats.append(fmt)
+                win.backup[fmt] = 1000 + fmt
+        names = {0xc001: "Teams private", 0xc002: "HTML Format", 0xc003: "Rich Text Format", 0xc004: "PNG"}
+        win.CountClipboardFormats = lambda: len(formats)
+        iterator = iter(formats)
+        win.EnumClipboardFormats = lambda fmt: next(iterator)
+        win.GetClipboardFormatNameW = lambda fmt, buf, size: setattr(buf, "value", names[fmt])
+
+        def get(fmt):
+            assert fmt not in (2, 0xc001)
+            if fmt == 8:
+                win.advance()  # 持锁请求延迟渲染也可能改变序号。
+                return None
+            return fmt
+
+        win.GetClipboardData = get
+        win.GlobalSize = lambda h: {17: 70 << 20}.get(h.value, 32)
+        monkeypatch.setattr(clipboard, "_duplicate", lambda h, fmt, flags: 0 if fmt == 7 else win.backup[fmt],
+                            raising=False)
+    else:
+        monkeypatch.setattr(clipboard, "_snapshot", lambda saved: saved.update(win.backup) or True)
     monkeypatch.setattr(clipboard, "_keys_held", lambda: now < .5)
     monkeypatch.setattr(clipboard, "_last_input", win.GetTickCount)
-    monkeypatch.setattr(clipboard, "_send_copy", lambda: sent.append(now) or True)
+    monkeypatch.setattr(clipboard, "_send_copy", lambda: sent.append((now, win.sequence)) or True)
     monkeypatch.setattr(clipboard, "_read_text", lambda: None if event == "empty" else uia.Selection("选区"))
     monkeypatch.setattr(clipboard, "sleep", tick)
     monkeypatch.setattr(clipboard, "monotonic", lambda: now)
@@ -117,8 +147,14 @@ def test_renderer_copy(monkeypatch, host, writer, event):
     monkeypatch.setattr(uia, "_allowed_image", lambda pid, **kw: host if pid == 41 else writer, raising=False)
     result = clipboard.copy_selection(target, 30, lambda: False, recheck,
                                       lambda tick=None: bool(sent) and event == "input")
+    if event == "busy":
+        assert not sent and result is clipboard.CLIPBOARD_UNAVAILABLE
+        return
     assert len(sent) == 1
-    if event == "ok":
+    if event == "private":
+        assert win.freed == [1016]
+        assert result == uia.Selection("选区") and not win.empties and win.data == {13: "选区"}
+    elif event in ("ok", "mixed"):
         assert result == uia.Selection("选区") and win.data == win.backup and win.empties == 1
     elif event in ("foreign", "otherTree", "unknownTree", "otherWindow"):
         assert result is None and win.empties == 0 and win.data == {13: "选区"}

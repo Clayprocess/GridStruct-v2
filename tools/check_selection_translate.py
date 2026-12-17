@@ -158,7 +158,7 @@ def check_clipboard(app):
     from selection import clipboard
 
     target = uia.CopyTarget(10, 11, frozenset({19}), (19, 1))
-    original = {13: "原内容".encode("utf-16-le"), 0xc100: b"<b>HTML</b>", 8: bytes(range(256))}
+    original = {13: "原内容".encode("utf-16-le"), 0xc100: b"<b>HTML</b>", 15: b"files", 8: bytes(range(256))}
     memory = {}
 
     def allocate(value):
@@ -302,7 +302,7 @@ def check_clipboard(app):
             if case == "empty":
                 data.clear()
             if case == "unknown":
-                data[15] = allocate(b"files")
+                data[0x200] = allocate(b"private")
             formats = iter(data)
             now, sequence = 0, 1
             user_input = Event()
@@ -318,9 +318,9 @@ def check_clipboard(app):
                 return case == "cancel" or case == "after" and sequence > 1
 
             result = clipboard.copy_selection(target, 100, cancelled, recheck, lambda locked_at=None: user_input.is_set())
-            if case in ("changed", "focus", "unknown", "cancel", "timeout"):
+            if case in ("changed", "focus", "cancel", "timeout"):
                 user.SendInput.assert_not_called()
-                assert result is (clipboard.UNSAFE_SNAPSHOT if case == "unknown" else None)
+                assert result is None
                 continue
             user.SendInput.assert_called_once()
             if case in ("newBeforeReturn", "newSameTick", "newBeforeSample", "newAtLock", "input"):
@@ -365,7 +365,10 @@ def check_clipboard(app):
             else:
                 empty_result = case in ("nontext", "busy", "error", "after")
                 assert result == (None if empty_result else uia.Selection("选" * 3000, None, True)), case
-            assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == ({} if case == "empty" else original)
+            if case == "empty":
+                user.EmptyClipboard.assert_not_called()
+                continue
+            assert {fmt: memory[h].raw[:-1] for fmt, h in data.items()} == original
 
         # 模拟已清空且首次写回全部失败。覆盖工作线程退避与主线程接收之间的两处取消。
         def confirm(*args, **kwargs):
