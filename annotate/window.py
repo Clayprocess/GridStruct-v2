@@ -47,10 +47,11 @@ class AnnotationWindow(QWidget):
     finished = Signal(QPixmap)
     cancelled = Signal()
     longshotRequested = Signal(QRect)
+    recordRequested = Signal(QRect)
 
     def __init__(self, pixmap: QPixmap, pos: QPoint, theme_mode: str = "light", *,
                  scrollable: bool = False, capture_region: QRect | None = None,
-                 toolbar_pos: QPoint | None = None, longshot: bool = True):
+                 toolbar_pos: QPoint | None = None, longshot: bool = True, record: bool = False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self._mode = theme_mode
         self._capture_position = QPoint(pos)
@@ -76,8 +77,8 @@ class AnnotationWindow(QWidget):
         self.resize(pixmap.deviceIndependentSize().toSize() + QSize(2 * _FRAME, 2 * _FRAME))
         self.move(pos - QPoint(_FRAME, _FRAME))
 
-        self._toolbar = FloatPanel(mode=theme_mode, parent=self)
-        # 框选阶段拖动过工具条，进入标注后留在同一位置。
+        self._toolbar = FloatPanel(mode=theme_mode, parent=self, record=record)
+        # 显示前就沿用框选主条的位置，二级面板单独布局。
         self._toolbar.set_manual_position(toolbar_pos)
         if not longshot:
             # 贴图上标注：贴图不对应屏幕上可滚动的区域，长截图无从谈起。
@@ -356,6 +357,9 @@ class AnnotationWindow(QWidget):
             else:
                 open_table(pixmap, None)
             self.close()
+        elif action == "record":
+            if self.confirm_discard("改为录制区域", "丢弃并开始录制"):
+                self.recordRequested.emit(QRect(self._capture_region))
         elif action == "longshot" and self._toolbar._overflow["longshot"].isVisible():
             # 改做长截图会关掉当前截图，和 Esc 同一条确认规则。
             if self.confirm_discard("改做长截图", "丢弃并开始长截图"):
@@ -389,7 +393,7 @@ class AnnotationWindow(QWidget):
             self.close()
 
     def confirm_discard(self, question="退出截图", confirm_text="丢弃并退出"):
-        """用户主动丢弃这张截图（Esc、工具条关闭/取消、托盘退出、改做长截图）先经过这里：
+        """用户主动丢弃这张截图（Esc、工具条关闭/取消、托盘退出、改做长截图或录制）先经过这里：
         有未复制/保存的标注或已修改的识别文字时确认，没有就直接通过。
         复制、贴图、转表格等已把内容交出去的出口直接 close()，不经过这里。"""
         self._canvas.finish_editing()
@@ -450,6 +454,8 @@ class AnnotationWindow(QWidget):
         if isinstance(obj, QAbstractSpinBox) or (isinstance(obj, QComboBox) and obj.isEditable()):
             return False
         action = shortcut_action(event)
+        if event.key() == Qt.Key_R and event.modifiers() == Qt.ShiftModifier and "record" in self._toolbar._buttons:
+            action = "record"
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             if isinstance(obj, (AppDropdown, AppButton)):
                 return False

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QToolButton, QToolTip
 
 from annotate import FloatPanel
 from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
+from ocr import OCRState
 from styles import apply_theme
 from styles import tokens as T
 
@@ -46,6 +47,63 @@ def first_hover(editor, panel, group):
     assert QToolTip.isVisible() and QToolTip.text() == button.toolTip(), (
         button.toolTip(), QToolTip.text(), button.underMouse(), QCursor.pos(), location)
     assert QApplication.activeWindow() is editor, "工具提示抢走了画布焦点"
+
+
+def check_record_handoff(app):
+    def geometry(panel):
+        def bounds(widget):
+            return QRect(widget.mapToGlobal(QPoint()), widget.size())
+
+        return bounds(panel._button_row), [(key, bounds(button)) for key, button in panel._buttons.items()
+                                           if not button.isHidden()]
+
+    region = QRect(120, 65, 320, 150)
+    for enabled, action in product((True, False), ("ocr", "geo")):
+        flow = ScreenshotFlow(app)
+        with patch.object(app, "record_flow", create=True) as recorder, \
+                patch("annotate.window.OCRController.start") as start:
+            if not enabled:
+                app.record_flow = None
+            try:
+                flow.start()
+                flow._win._set_selection(region, region)
+                old = flow._panel
+                before = geometry(old)
+                assert ("record" in old._buttons) == enabled
+                original_show = FloatPanel.show
+                first = []
+
+                def show(panel):
+                    first.append(geometry(panel))
+                    original_show(panel)
+
+                with patch.object(FloatPanel, "show", show):
+                    QTest.mouseClick(old._buttons[action], Qt.LeftButton)
+                assert first == [before], first
+                ann = flow._ann
+                panel = ann._toolbar
+                assert geometry(panel) == before, (before, geometry(panel))
+                if action == "ocr":
+                    start.assert_called_once()
+                    ann._ocr._set_state(OCRState.RECOGNIZING, "正在识别")
+                QTest.qWait(T.MOTION_BASE + 20)
+                assert geometry(panel) == before, (before, geometry(panel))
+                print("PASS handoff", enabled, action, before[0], dict(before[1])["ocr"], dict(before[1])["confirm"])
+                if enabled:
+                    if action == "geo":
+                        ann._canvas._undo.resetClean()
+                    with patch.object(ann, "_ocr_edited", return_value=action == "ocr"), \
+                            patch("annotate.window._confirm_exit", side_effect=[False, True]) as confirm:
+                        panel._buttons["record"].click()
+                        recorder.start_region.assert_not_called()
+                        assert ann.isVisible() and panel.isVisible()
+                        panel._buttons["record"].click()
+                        assert confirm.call_count == 2
+                    assert flow.idle and not panel.isVisible()
+                    recorder.start_region.assert_called_once_with(region, region)
+            finally:
+                flow.cancel()
+                app.processEvents()
 
 
 def check_fast_handoff(app, screen):
@@ -84,7 +142,7 @@ def check_fast_handoff(app, screen):
 
 
 def check_save_handoff(app, folder):
-    # 正式入口在框选条多放一个录制按钮。弹出文件对话框时旧条若只排队销毁，右端会露出第二枚复制图标。
+    # 弹出文件对话框时旧条若只排队销毁，右端会露出第二枚复制图标。
     output = Path(__file__).resolve().parents[1] / ".scratch" / "capture_ocr_polish"
     output.mkdir(parents=True, exist_ok=True)
     path = Path(folder) / "capture.png"
@@ -113,6 +171,7 @@ def check_save_handoff(app, folder):
                 old = flow._panel
                 assert old._buttons["record"].isVisible()
                 old_width = old.width()
+                copy_origin = old._buttons["confirm"].mapToGlobal(QPoint())
                 frames.clear()
                 # 和桌面一样从外层事件循环分发点击，保存对话框再进入内层循环。
                 dispatch = QEventLoop()
@@ -131,11 +190,13 @@ def check_save_handoff(app, folder):
                 path.unlink()
                 assert all([w for w, _, _ in frame] == [panel] for frame in frames), [
                     [rect for _, rect, _ in frame] for frame in frames]
-                assert flow._panel is None and old_width > panel.width()
+                assert flow._panel is None and old_width == panel.width()
                 assert all(frame[0][1] == panel.geometry() for frame in frames)
                 row = panel._row_rect(panel._button_row)
                 end = panel._row_rect(panel._buttons["confirm"])
-                assert end.right() == row.right() - T.OVERLAY_PAD
+                assert panel.mapToGlobal(end.topLeft()) == copy_origin
+                if row.height() == T.OVERLAY_HEIGHT:
+                    assert end.right() == row.right() - T.OVERLAY_PAD
                 assert panel._row_rect(panel._buttons["cancel"]).right() < end.left()
                 image = frames[-1][0][2]
                 tail = QRect(end.topLeft() * image.devicePixelRatio(), end.size() * image.devicePixelRatio())
@@ -361,6 +422,7 @@ def main():
         with patch("capture.flow.capture_virtual_desktop", return_value=capture):
             flow = ScreenshotFlow(app)
             try:
+                check_record_handoff(app)
                 check_save_handoff(app, folder)
                 check_fast_handoff(app, screen)
                 flow.start()

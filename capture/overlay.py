@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QPlainTextEdit, 
 from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion, QKeyEvent
 from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QSize, Signal, QObject, QTimer, QEvent
 from styles import tokens as T
-from ui import floating_window_type, show_toast, tinted_icon
+from ui import floating_window_type, show_toast
 from ui.motion import tween
 from settings import get_settings
 from annotate import shortcut_action, shortcut_tool
@@ -226,16 +226,8 @@ class ScreenShotWindow(QObject):
     def route_keyboard(self, window):
         self._keyboard_windows.append(window)
         window._buttons["undo"].setToolTip("撤销去白边 (Ctrl+Z)")
-        # 只给框选期主条加入口。进入标注后不能绕过未保存内容确认。
-        if getattr(QApplication.instance(), "record_flow", None):
-            button = window._make_button("record", "录制区域", "record")
-            button.setIcon(tinted_icon("record", T.GEMINI[window._mode]["text"], T.TOOLBAR_ICON_SIZE))
-            button.setToolTip("录制区域 (Shift+R)")
-            button.clicked.connect(self._record)
-            actions = window._button_row.layout().itemAt(1).layout()
-            actions.insertWidget(actions.indexOf(window._buttons["longshot"]) + 1, button)
 
-    def _record(self):
+    def record(self):
         if self._sel.isEmpty() or self.dragging() or self._closed or self._frozen:
             return
         region, pixels = QRect(self._sel), self.selection_pixels
@@ -547,10 +539,6 @@ class ScreenShotWindow(QObject):
         for window in self._windows:
             window.loupe.hide()
         self.update()
-        # 标注主条少一个录制按钮。沿用拖动后的交接方式，避免重新居中让按钮从指针下移走。
-        for panel in self._keyboard_windows:
-            if panel.isVisible() and "record" in panel._buttons:
-                panel.keep_position()
         self.regionSelected.emit(QRect(self._sel))
         if not self._keep_open:
             self.close()
@@ -576,7 +564,7 @@ class ScreenShotWindow(QObject):
             self._copy_color()
         elif (key == Qt.Key_R and modifiers == Qt.ShiftModifier and self._keep_open
               and getattr(QApplication.instance(), "record_flow", None)):
-            self._record()
+            self.record()
         elif key == Qt.Key_R and not modifiers:
             if (self._last_region and self._sel.isEmpty() and self._drag_mode is None
                     and self._pending_snap.isEmpty() and not event.isAutoRepeat()):
