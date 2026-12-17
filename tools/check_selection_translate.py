@@ -1906,6 +1906,131 @@ def check_dictionary(app):
     card.deleteLater()
 
 
+def check_selection_wakeup(app):
+    import main as entry
+    from selection import gesture
+    from tools import check_translation_service as fixture
+    from translation import TranslationService, host
+
+    with TemporaryDirectory() as folder, ExitStack() as stack:
+        data = Path(folder)
+        config = QSettings(str(data / "settings.ini"), QSettings.IniFormat)
+        config.setValue("hint/tray_intro_shown", True)
+        config.setValue("selection/auto", True)
+        stack.enter_context(patch("settings.data_directory", return_value=data))
+        stack.enter_context(patch("settings.dialog.get_settings", return_value=config))
+        stack.enter_context(patch.object(gesture, "register", return_value=True))
+        stack.enter_context(patch.object(uia, "foreground", return_value=10))
+        stack.enter_context(patch.object(gesture, "_external", return_value=(10, 0, 0, 800, 800)))
+        # 走托盘真实的可用性判断和 Alt+T 注册回调，替代系统注册、UIA 提供程序与事件循环入口。
+        keys = Mock()
+        with patch.multiple(entry, QApplication=Mock(return_value=app), get_settings=lambda: config,
+                            GlobalHotkey=lambda app: keys, create_tray=Mock(), _ensure_single_instance=Mock(),
+                            restore_pins=Mock(), save_pins=Mock(), sys=SimpleNamespace(argv=[], platform="win32")), \
+                patch.object(app, "exec", return_value=0):
+            entry.main()
+        hotkey, = [call.args[1] for call in keys.register.call_args_list if call.args[0] == "Alt+T"]
+        ctrl = app.apply_selection.__self__
+        ctrl.worker = Mock()
+        ctrl.worker.is_alive.return_value = False
+        ctrl.pipe, child = Pipe()
+        stack.callback(child.close)
+        stack.callback(ctrl.shutdown)
+        monitor = ctrl.monitor
+        settings = SettingsDialog(apply_hotkeys=app.apply_hotkeys)
+        stack.callback(settings.deleteLater)
+        stack.callback(settings.close)
+        settings.show_translation()
+        settings.setModal(True)
+        settings.show()
+        QTest.qWait(40)
+        assert app.activeModalWidget() is settings
+        with patch.object(settings, "isActiveWindow", return_value=True):
+            hotkey()
+            assert not child.poll()
+        stack.enter_context(patch.object(settings, "isActiveWindow", return_value=False))
+        confirmation = SettingsDialog.about_dialog("test")
+        confirmation.setModal(True)
+        confirmation.show()
+        hotkey()
+        ctrl.probe(10, ((20, 20), (90, 20)))
+        assert not child.poll()
+        confirmation.close()
+
+        def select(text, badge):
+            if badge:
+                monitor.input("down", (20, 20), 100)
+                monitor.input("up", (90, 20), 200)
+                monitor.delay.stop()
+                monitor._probe()
+            else:
+                hotkey()
+            assert child.poll(), "未发出取词请求"
+            hwnd, _, options = child.recv()
+            assert hwnd == 10 and bool(options["points"]) == badge
+            child.send(uia.Selection(text))
+            ctrl._poll()
+            if badge:
+                assert ctrl.badge.isVisible() and ctrl.badge.size() == QSize(28, 28)
+                QTest.qWait(30)
+                QTest.mouseClick(ctrl.badge.windowHandle(), Qt.LeftButton)
+            assert ctrl.card and ctrl.card.isVisible()
+            return ctrl.card.root
+
+        prompt = "Please check the invoice."
+        assert select(prompt, False).property("missing")
+        with patch.object(SettingsDialog, "exec") as nested:
+            ctrl.card.root.openSettings.emit()
+            nested.assert_not_called()
+        label = ctrl.card.root.findChild(QQuickItem, "waitLabel")
+        messages = []
+        label.messageChanged.connect(lambda: messages.append(label.property("message")))
+        fixture.simulate(stack, fixture.sample(data))
+        service = TranslationService(data)
+        stack.callback(service.shutdown)
+        pool = stack.enter_context(ThreadPoolExecutor(2))
+
+        def connect(name, start, cancel):
+            local, remote = Pipe()
+            pool.submit(host._serve, remote, service)
+            return local
+
+        stack.enter_context(patch.object(host, "_endpoint", return_value="test"))
+        stack.enter_context(patch.object(host, "_open_pipe", connect))
+        session = settings._session
+        stack.callback(session.shutdown)
+        assert session.idle.interval() == 300_000 and service.idle_seconds == 300
+        for state, badge in (("首次", False), ("手动", True), ("空闲", False), ("手动", False), ("空闲", True)):
+            if state == "手动":
+                settings._release.click()
+                wait(app, lambda: session.active is None, "手动释放未完成")
+                assert session.package_success and "已释放" in session.package_message
+            if state == "空闲":
+                wait(app, lambda: service._server is None, "空闲服务未回收")
+                session.idle.start(1)
+                wait(app, lambda: session.client._pipe is None, "空闲连接未断开")
+                session.idle.setInterval(300_000)
+                if badge:
+                    settings.close()
+            assert ctrl.monitor is monitor and service._server is None
+            assert "发票" in select("invoice", True).property("result")
+            ctrl.dismiss()
+            assert service._server is None
+            # 只压缩空闲时钟。真实启动回环 SSE 子进程，检查加载期间浮卡和进度。
+            service.idle_seconds = .2 if state == "手动" else 300
+            messages.clear()
+            root = select(prompt, badge)
+            assert root.property("running") and not root.property("missing")
+            assert label.isVisible()
+            wait(app, lambda: not root.property("running"), "冷启动未完成")
+            assert any("正在启动离线翻译" in text for text in messages), messages
+            assert root.property("result") == "译文", (state, root.property("status"))
+            ctrl.dismiss()
+        ctrl.card.deleteLater()
+        ctrl.badge.deleteLater()
+    print("PASS 首次翻译、手动释放和空闲回收后，词典、圆标与 Alt+T 可用")
+
+
 def main():
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
@@ -1938,6 +2063,7 @@ def main():
         check_conflict(app, config)
         check_position()
         check_keys(config)
+        check_selection_wakeup(app)
         try:
             with patch.object(uia, "foreground", return_value=10):
                 check_card(app, config)

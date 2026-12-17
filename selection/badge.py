@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from qml import GeminiView
 from styles import tokens as T
-from .card import _anchor, placement
+from .card import _anchor, _prepare_window, placement
 
 
 class SelectionBadge(GeminiView):
@@ -38,8 +38,7 @@ class SelectionBadge(GeminiView):
 
     def present(self, selection, point):
         screen, anchor = _anchor((*point, 1, 1))
-        self.winId()
-        self.windowHandle().setScreen(screen)
+        _prepare_window(self, screen)
         if QApplication.platformName() == "windows":
             user = C.windll.user32
             hwnd = W.HWND(int(self.winId()))

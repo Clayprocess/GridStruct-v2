@@ -230,16 +230,17 @@ Rectangle {
             id: waitLabel
             objectName: "waitLabel"
             property real phase
+            readonly property string message: root.running && root.status ? root.status : "正在翻译…"
             opacity: 0
-            visible: opacity > 0
+            visible: root.running && !root.result && opacity > 0
             Repeater {
-                model: ["正", "在", "翻", "译", "…"]
+                model: waitLabel.message.split("")
                 delegate: GeminiText {
                     required property int index
                     required property string modelData
                     text: modelData
                     font: output.font
-                    opacity: 0.45 + 0.5 * Math.max(0, 1 - Math.abs(index + 2.5 - waitLabel.phase * 9) / 2)
+                    opacity: 0.45 + 0.5 * Math.max(0, 1 - Math.abs(index + 2.5 - waitLabel.phase * (waitLabel.message.length + 4)) / 2)
                 }
             }
         }
