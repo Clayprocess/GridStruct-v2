@@ -4,11 +4,11 @@
 from enum import Enum, auto
 import logging
 
-from PySide6.QtCore import QObject, QRect, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRect, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from .qrcode import QRActions, QRScan
-from .screen import capture_virtual_desktop
+from .qrcode import QRActions, scan_qr
+from .screen import ScreenManager, capture_virtual_desktop
 from .overlay import ScreenShotWindow
 from annotate import AnnotationWindow, FloatPanel
 from ui import show_message, show_toast
@@ -120,14 +120,15 @@ class ScreenshotFlow(QObject):
         if revision != self._qr_revision:
             return
         image = self._win.capture.crop(rect, self._win.selection_pixels).toImage()
-        scan = QRScan(revision, image)
-        scan.result.ready.connect(self._show_qr)
-        QThreadPool.globalInstance().start(scan)
+        scan_qr(image, self._show_qr, revision)
 
-    @Slot(int, str)
-    def _show_qr(self, revision, text):
+    @Slot(int, str, QRect)
+    def _show_qr(self, revision, text, bounds):
         if revision == self._qr_revision and text:
-            self._qr_actions = QRActions(self._panel, self._qr_region, text)
+            crop = self._win.capture.pixel_bounds(self._qr_region, self._win.selection_pixels)
+            anchor = ScreenManager.instance().physical_rect_to_logical(bounds.translated(crop.topLeft()))
+            self._qr_actions = QRActions(self._panel, text, avoid_panel=True)
+            self._qr_actions.place(self._qr_region if anchor.isEmpty() else anchor)
             self._qr_actions.finished.connect(self._cleanup)
             self._qr_actions.show()
 
