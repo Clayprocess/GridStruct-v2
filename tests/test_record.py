@@ -1,9 +1,11 @@
 import ctypes as c
-from struct import pack, unpack
+import os
+from struct import pack
+import subprocess
 import sys
 from unittest.mock import Mock
 
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt
+from PySide6.QtCore import QPoint, QRect, QSettings, Qt, QUrl
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QMenu, QPushButton
@@ -13,7 +15,7 @@ from capture import DesktopCapture, ScreenFrame, ScreenManager
 from main import _bind_hotkeys
 from record import RecordFlow
 from record.capture import Recorder, _clip_parts, _draw_cursor, aligned_region, capture_regions
-from record.preview import file_mime, save_file
+from record.preview import Preview, save_file
 from tray import HOTKEY_DEFAULTS, parse_hotkey
 
 
@@ -120,15 +122,90 @@ def test_record_defers_to_existing_shortcut_and_rollback(tmp_path, old):
     assert settings.value("hotkey/pin") == old
 
 
-def test_virtual_file_survives_close(tmp_path):
+@pytest.mark.parametrize("ext", [".gif", ".mp4"])
+def test_record_copy_and_save(recording, qapp, tmp_path, monkeypatch, ext):
+    toast = Mock()
+    monkeypatch.setattr("record.preview.show_toast", toast)
+    monkeypatch.setattr("record.preview.frames", lambda _: (x for x in ()))
+    monkeypatch.setattr("record.gif_writer.frames",
+                        lambda _: (x for x in [(0, 1000000, (2, 2), bytes(16))]))
+    flow = recording
+    region = QRect(40, 40, 320, 200)
+    flow.start_region(region)
+    flow.begin()
+    flow.path.write_bytes(b"video")
+    flow.recorder.duration = 1
+    flow.stop()
+    flow.recorder.finished.emit()
+    preview = flow.preview
+    preview.timer.stop()
+    if ext == ".gif":
+        preview.gif.click()
+    preview.copy.click()
+    if ext == ".gif":
+        assert preview.job.wait(5000)
+        qapp.processEvents()
+    source = flow.path.with_suffix(ext)
+    clipboard = qapp.clipboard()
+    try:
+        mime = clipboard.mimeData()
+        assert mime.urls() == [QUrl.fromLocalFile(str(source))]
+        assert mime.data('application/x-qt-windows-mime;value="Preferred DropEffect"').data() == pack("<I", 1)
+        toast.assert_called_once()
+        target = tmp_path / ("保存 录制" + ext)
+        monkeypatch.setattr("record.preview.QFileDialog.getSaveFileName", lambda *_: (str(target), ""))
+        preview.save.click()
+        preview.dismiss.click()
+        qapp.processEvents()
+        assert flow.idle and clipboard.mimeData().urls() == [QUrl.fromLocalFile(str(source))]
+        assert source.read_bytes() == target.read_bytes() != b""
+        flow.start_region(region)
+        flow.begin()
+        assert not source.parent.exists()
+    finally:
+        clipboard.clear()
+
+
+def test_record_copy_rejected(qapp, tmp_path, monkeypatch):
     source = tmp_path / "录制.mp4"
     source.write_bytes(b"video")
-    mime = file_mime(source)
-    source.unlink()
-    descriptor = mime.data('application/x-qt-windows-mime;value="FileGroupDescriptorW"')
-    count, length, name = unpack("<I68xI520s", descriptor.data())
-    assert (count, length, name.decode("utf-16-le").rstrip("\0")) == (1, 5, source.name)
-    assert mime.data('application/x-qt-windows-mime;value="FileContents"').data() == b"video"
+    clipboard, message, toast = Mock(), Mock(), Mock()
+    clipboard.mimeData.return_value = None
+    monkeypatch.setattr("record.preview.QApplication", Mock(clipboard=lambda: clipboard))
+    monkeypatch.setattr("record.preview.show_message", message)
+    monkeypatch.setattr("record.preview.show_toast", toast)
+    preview = Preview(source, QRect(0, 0, 320, 200).size(), 1)
+    preview.copy.click()
+    assert not preview.copied
+    toast.assert_not_called()
+    message.assert_called_once()
+    assert "剪贴板" in message.call_args.args[-1]
+    preview.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not os.getenv("GITHUB_ACTIONS"),
+                    reason="仅在 Windows CI 中覆盖系统剪贴板")
+def test_native_record_clipboard(tmp_path):
+    # 主测试进程使用 offscreen，子进程加载 Windows 平台插件验证原生格式。
+    script = """
+import ctypes as c
+from pathlib import Path
+import sys
+from PySide6.QtWidgets import QApplication
+from record.preview import copy_file
+
+app = QApplication([])
+user = c.windll.user32
+for ext in (".gif", ".mp4"):
+    path = Path(sys.argv[1]) / ("录制 文件" + ext)
+    path.write_bytes(b"video")
+    copy_file(path)
+    assert user.IsClipboardFormatAvailable(15)  # CF_HDROP
+    assert user.IsClipboardFormatAvailable(user.RegisterClipboardFormatW("Preferred DropEffect"))
+    app.clipboard().clear()
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=30,
+                   env={**os.environ, "QT_QPA_PLATFORM": "windows"})
 
 
 def test_save_failure_preserves_existing_file(tmp_path):

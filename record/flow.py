@@ -1,5 +1,6 @@
 """选区 → 倒计时 → 录制 → 预览。每次会话独占一个临时目录。"""
 from datetime import datetime
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,6 +21,7 @@ class RecordFlow(QObject):
     def __init__(self, app, keys):
         super().__init__(app)
         self.keys = keys
+        self.copied_folder = None
         self.escape = None
         self.selector = self.picker = self.bar = self.preview = self.recorder = self.folder = None
         self.timer = QTimer(self)
@@ -171,6 +173,13 @@ class RecordFlow(QObject):
                 self.begin()
 
     def begin(self):
+        if self.copied_folder:
+            try:
+                self.copied_folder.cleanup()
+            except OSError:
+                # 接收方仍占用文件时，不能阻止用户开始新录制。
+                logging.warning("无法清理上次复制的录制文件", exc_info=True)
+            self.copied_folder = None
         try:
             self.folder = TemporaryDirectory(prefix="gridstruct-record-")
         except OSError as exc:
@@ -231,6 +240,9 @@ class RecordFlow(QObject):
         self.preview.activateWindow()
 
     def _clean(self):
+        # 粘贴时接收方才打开文件，保留到下一次开始录制。
+        if self.preview and self.preview.copied:
+            self.copied_folder, self.folder = self.folder, None
         self.preview = None
         if self.folder:
             self.folder.cleanup()
