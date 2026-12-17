@@ -174,15 +174,22 @@ def test_headerless_subset_keeps_manual_edit(multipage, qapp, tmp_path, tail):
     assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in expected]
 
 
-def test_headerless_same_width_stays_joined(multipage, qapp, tmp_path):
-    rows = (("上海", "张三"), ("上海", "李四"))
-    multipage._review.document = document(rows[0])
-    multipage._states[1] = continuation_page(document(rows[1]))
+@pytest.mark.parametrize("first, second", [
+    ((("上海", "张三"),), (("上海", "李四"),)),
+    ((("上海", "2000", "2100"), ("深圳", "2500", "3000")),
+     (("上海", "2000", "2100"), ("北京", "2400", "2600"))),
+])
+def test_headerless_same_width_stays_joined(multipage, qapp, tmp_path, first, second):
+    multipage._review.document = document(*first)
+    multipage._states[1] = continuation_page(document(*second))
+    rows = first + second
     save_workbook(multipage, tmp_path, (rows,))
-    assert copy_whole(multipage, qapp).text().splitlines() == ["上海\t张三", "上海\t李四"]
+    assert copy_whole(multipage, qapp).text().splitlines() == ["\t".join(row) for row in rows]
 
 
 @pytest.mark.parametrize("first, second", [
+    ((("上海", "华东", "2000", "2100"), ("深圳", "华南", "2500", "3000")),
+     (("上海", "2000", "2100"), ("北京", "2400", "2600"))),
     ((("项目", "2024年", "2025年"), ("A", "100", "200")), (("项目", "2025年", "2024年"), ("B", "300", "400"))),
     ((("上海", "华东", "张三"), ("深圳", "华南", "-")), (("上海", "张三"), ("北京", "-"))),
     ((("项目", "金额"), ("A", "100")), (("部门", "负责人"), ("销售部", "李四"))),

@@ -8,7 +8,8 @@ from .model import CellMerge, GridSpec, TableCell, TableDocument
 
 _FIELDS = HEADER_FIELDS | {"部门", "负责人", "期初", "期末", "余额", "编号", "科目", "本期", "上期"}
 _PERIOD = re.compile(
-    r"Q[1-4]|(?:19|20|21)[0-9]{2}(?:年度?|[-/](?:0?[1-9]|1[0-2])|[- ]?Q[1-4])?", re.I
+    r"Q[1-4]|FY(?:19|20|21)?[0-9]{2}|"
+    r"(?:19|20|21)[0-9]{2}(?:年度?|[-/.](?:0?[1-9]|1[0-2])|[- ]?Q[1-4])?", re.I
 )
 
 
@@ -49,9 +50,9 @@ def _header_evidence(document, labels):
     periods = {name for name in names if _PERIOD.fullmatch(name)}
     if len(known) >= 2 or (known and periods):
         return True
-    # 缺少字段名时，单个四位数可能只是金额，不能凭它删除整行。
+    # 没有明确字段名时，多个四位数也可能都是金额，不能凭它们删除整行。
     if periods:
-        return len(periods) >= 2 and has_numeric_column(document)
+        return not any(period.isdigit() for period in periods) and has_numeric_column(document)
     return not any(ch.isdigit() for name in names for ch in name) and has_numeric_column(document)
 
 

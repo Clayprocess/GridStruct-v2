@@ -125,6 +125,7 @@ def test_incompatible_equal_width_headers(first, page):
 
 @pytest.mark.parametrize("earlier, later", [
     ("2024年", "2025年"), ("2024", "2025"), ("Q1", "Q2"), ("2025-11", "2025-12"),
+    ("FY24", "FY25"), ("2025.11", "2025.12"),
 ])
 def test_period_headers(earlier, later):
     first = document(("项目", earlier, later), ("A", "100", "200"), ("C", "120", "220"))
