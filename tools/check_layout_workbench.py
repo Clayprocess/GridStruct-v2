@@ -48,7 +48,7 @@ def sample():
             word(title, 54, top - 60, 570)
             for r, row in enumerate([("Item name", "Unit count", "Delivery date"),
                                      (item, "0034", "2026-06-07"),
-                                     ("Plant pots", "0012", "2026-06-10")]):
+                                     ("Plant pots", "0012", "Next week")]):
                 for c, text in enumerate(row):
                     x, y = 54 + 286 * c, top + 78 * r
                     painter.setPen(QPen(QColor(T.LIGHT["foreground"]), 2))
@@ -131,6 +131,12 @@ def check(app, folder, mode):
                 task = panel.task
                 task.execute()
                 wait(app, lambda: panel.task is not task, "翻译队列未前进")
+                if panel.completed == 4 and panel.task:
+                    QTest.qWait(400)
+                    assert panel.output.views[0].toPlainText() == "田野指南"
+                    assert panel.status.text() == "翻译中 4/18 段", panel.status.text()
+                    assert panel._waiting.isHidden()
+                    capture("translating")
 
         with patch("translation.TranslationClient.translate", side_effect=translate):
             finish()

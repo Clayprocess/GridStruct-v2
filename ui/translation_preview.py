@@ -647,10 +647,10 @@ class TranslationPreview(QFrame):
             detail = message.removesuffix("正在翻译…").removesuffix(" · ")
             self.status.setText(self._progress_text() + (f" · {detail}" if detail else ""))
 
-    def _begin_stream(self):
+    def _begin_stream(self, *, wait=True):
         self._result = None
         # 逐格任务共用一个译文区，已有译文时不在首格上方重复扫光。
-        self._stream.start(wait=not self.cells or not self.copy.isEnabled())
+        self._stream.start(wait=wait and (not self.cells or not self.copy.isEnabled()))
         self._state(self._progress_text())
 
     @Slot(int, str)

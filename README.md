@@ -51,7 +51,7 @@ python -m venv .venv
 - 预览下拉支持方向键、Enter/Space 和 Esc；选项操作、数值提交、菜单收起及撤销后，焦点返回画布。各工具默认样式、最近工具选择沿用；对象选中状态、OCR 选字、菜单和手动拖动的工具条位置仅属于当前会话。
 - 表格结果先定位首个待核对格子，`F8` 跳到下一处，`Ctrl+Enter` 提交改字或确认后继续。复制或导出不拦截，完成提示里带上尚未核对的数量；xlsx 中待核对格子标黄，批注署名为 GridStruct-V2，仅说明核对原因，不包含识别分数。
 
-运行依赖为 PySide6、RapidOCR、onnxruntime 和 XlsxWriter（表格导出 xlsx）。安装依赖需要对应安装源；安装完成且本地模型齐全后，OCR 推理不需要联网。以下文件必须位于 `assets/models/`：
+运行依赖为 PySide6、pypdfium2（读取 PDF 逐字坐标）、RapidOCR、onnxruntime 和 XlsxWriter（表格导出 xlsx）。安装依赖需要对应安装源；安装完成且本地模型齐全后，OCR 推理不需要联网。以下文件必须位于 `assets/models/`：
 
 ```text
 PP-OCRv6_det_small.onnx

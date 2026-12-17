@@ -36,6 +36,8 @@ datas += [(str(path), str(path.parent.relative_to(root))) for path in (root / "q
 # RapidOCR 懒加载入口和 YAML 配置不在静态 import 链中；模型只打包仓库版本。
 datas += collect_data_files("rapidocr", excludes=["models/**"])
 datas += copy_metadata("rapidocr")
+for package in ("pypdfium2", "pypdfium2_raw"):
+    datas += collect_data_files(package, includes=["version.json"])
 hiddenimports = collect_submodules(
     "rapidocr", filter=lambda name: not name.startswith(optional_engines)
 )
@@ -47,7 +49,7 @@ def analysis(script):
     return Analysis(
         [str(root / script)],
         pathex=[str(root)],
-        binaries=collect_dynamic_libs("onnxruntime"),
+        binaries=collect_dynamic_libs("onnxruntime") + collect_dynamic_libs("pypdfium2_raw"),
         datas=datas,
         hiddenimports=hiddenimports,
         hookspath=[str(root / "tools" / "hooks")],

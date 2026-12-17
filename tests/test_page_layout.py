@@ -136,7 +136,7 @@ def test_multiple_boundaries_and_repeated_text():
     assert [t.document.rows for t in reviews] == [(("aa",),), (("aa",),)]
 
 
-def pdf_pages(tmp_path, qapp, *streams):
+def pdf_pages(tmp_path, qapp, *streams, rotate=0):
     # Windows 离屏环境下 QPdfWriter 可能只写轮廓。直接写 PDF 文字指令确保存在可提取的文字层。
     kids = " ".join(f"{6 + 2*i} 0 R" for i in range(len(streams)))
     objects = [
@@ -148,7 +148,7 @@ def pdf_pages(tmp_path, qapp, *streams):
         "/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>",
     ]
     for stream in streams:
-        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate {rotate} "
                        "/Resources << /Font << /F 3 0 R /C 4 0 R >> >> "
                        f"/Contents {len(objects) + 2} 0 R >>")
         objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
@@ -165,6 +165,50 @@ def pdf_pages(tmp_path, qapp, *streams):
     pages, problems = collect_pages([str(path)], qapp)
     assert not problems and len(pages) == len(streams)
     return pages
+
+
+def test_dense_pdf_reads_one_text_page(qapp, tmp_path, monkeypatch):
+    import pypdfium2 as pdfium
+
+    stream = "0.5 w " + " ".join(
+        f"{x} {y} 80 22 re S BT /F 12 Tf {x + 8} {y + 6} Td (XZYXZY) Tj ET"
+        for y in range(760, 56, -22) for x in range(50, 530, 80))
+    page, = pdf_pages(tmp_path, qapp, stream)
+    source = page.pdf_source()
+    assert len(page.source.getAllText(0).bounds()) < 32 * 36
+    monkeypatch.setattr(pdf_text.QPdfDocument, "getSelectionAtIndex", Mock(side_effect=AssertionError("逐字取框")))
+    load = Mock(wraps=pdfium.raw.FPDFText_LoadPage)
+    monkeypatch.setattr(pdfium.raw, "FPDFText_LoadPage", load)
+    results = controller.read_pdf_text(*source, page.render())
+    load.assert_called_once()
+    assert [r.text for r in results] == ["XZYXZY"] * 192
+    assert all(r.pdf_text and len(r.chars) == 6 for r in results)
+    page.source.close()
+
+
+@pytest.mark.parametrize("qt_only", [False, True])
+@pytest.mark.parametrize("amount", ["12.30", "-123.45"])
+def test_rotated_pdf_amount_falls_back_to_ocr(qapp, tmp_path, monkeypatch, amount, qt_only):
+    if qt_only:
+        monkeypatch.setattr(pdf_text, "_page_boxes", lambda *args: None)
+    stream = f"BT /F 12 Tf 50 750 Td ({amount}) Tj ET"
+    page, = pdf_pages(tmp_path, qapp, stream, rotate=180)
+    source = page.pdf_source()
+    assert source[2] == amount
+    # 倒置页按横坐标排序会将金额倒读，必须交给整页 OCR。
+    assert controller.read_pdf_text(*source, page.render()) is None
+    page.source.close()
+
+
+def test_pdf_char_index_mismatch_uses_qt(qapp, tmp_path, monkeypatch):
+    import pypdfium2 as pdfium
+
+    page, = pdf_pages(tmp_path, qapp, "BT /F 12 Tf 50 750 Td (XZY) Tj ET")
+    monkeypatch.setattr(pdfium.raw, "FPDFText_GetUnicode", lambda layer, pos: ord("Q"))
+    monkeypatch.setattr(pdfium.PdfTextPage, "get_charbox", Mock(side_effect=AssertionError("错位字框")))
+    results = controller.read_pdf_text(*page.pdf_source(), page.render())
+    assert [r.text for r in results] == ["XZY"]
+    page.source.close()
 
 
 def raster(text, color=None):
@@ -369,7 +413,8 @@ def test_decorated_pdf(qapp, tmp_path):
     page.source.close()
 
 
-def test_format_controls_and_corrupted_pdf():
+def test_format_controls_and_corrupted_pdf(monkeypatch):
+    monkeypatch.setattr(pdf_text, "_page_boxes", lambda *args: None)
     pdf, selection = Mock(), Mock()
     pdf.pagePointSize.return_value = QSizeF(100, 100)
     image = QImage(100, 100, QImage.Format_RGB32)
@@ -385,7 +430,7 @@ def test_format_controls_and_corrupted_pdf():
             return value
 
         pdf.getSelectionAtIndex.side_effect = glyph
-        glyphs = pdf_text._glyphs(pdf, 0, selection, image)
+        glyphs = pdf_text._glyphs(pdf, 0, selection, image, "generated.pdf")
         assert [(ch, pos) for ch, box, pos in glyphs] == ([] if suffix else [("A", 0), ("B", 4)])
 
 

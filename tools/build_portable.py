@@ -31,13 +31,14 @@ BOOTLOADER = Path("PyInstaller/bootloader/Windows-64bit-intel/runw.exe")
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onnx")
 DICTIONARY = "assets/app/dictionary/core.zdict"
 DICTIONARY_LICENSE = "licenses/ECDICT.txt"
-RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter")
+RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter", "pypdfium2")
 
 
 def check_requirements():
     if sys.platform != "win32":
         raise RuntimeError("Windows 便携包必须在 Windows 上构建。")
-    missing = [name for name in ("PyInstaller", "PySide6", "onnxruntime", "rapidocr", "xlsxwriter") if util.find_spec(name) is None]
+    missing = [name for name in ("PyInstaller", "PySide6", "onnxruntime", "rapidocr", "xlsxwriter", "pypdfium2")
+               if util.find_spec(name) is None]
     if missing:
         raise RuntimeError(f"缺少构建依赖：{', '.join(missing)}。PyInstaller 不会自动安装；请先在此虚拟环境中安装 PyInstaller 6.x。")
     if metadata.version("pyinstaller").split(".", 1)[0] != "6":
@@ -189,6 +190,9 @@ def verify_bundle(bundle):
     if not packaged_platform.is_file() or sha256(packaged_platform) != expected:
         raise RuntimeError("Qt Windows 平台插件缺失或哈希不一致。")
     hashes[platform_path.as_posix()] = expected
+    for name in ("pypdfium2/version.json", "pypdfium2_raw/version.json", "pypdfium2_raw/pdfium.dll"):
+        if not (runtime / name).is_file():
+            raise RuntimeError(f"便携包缺少 PDF 文字层组件：{name}")
     # 独立进程加载包内原生 DLL，捕获缺失导出符号；不创建 QApplication 或窗口。
     subprocess.run(
         [sys.executable, "-c", "\n".join((
@@ -198,6 +202,7 @@ def verify_bundle(bundle):
             "handles = [os.add_dll_directory(str(root / part)) for part in ('', 'PySide6', 'shiboken6')]",
             "names = ('Core', 'Gui', 'Widgets', 'Qml', 'Quick', 'QuickWidgets', 'QuickControls2')",
             "loaded = [ctypes.WinDLL(str(root / 'PySide6' / f'Qt6{name}.dll')) for name in names]",
+            "ctypes.CDLL(str(root / 'pypdfium2_raw' / 'pdfium.dll')).FPDFText_GetCharBox",
         )), str(runtime)],
         check=True,
     )

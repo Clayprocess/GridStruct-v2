@@ -1,11 +1,12 @@
 """在分析线程独立打开 PDF，QtPdf 的选择坐标以页面左上角为原点，单位为点。"""
 
+from ctypes import c_int
 from dataclasses import replace
 from statistics import median
 from unicodedata import category
 
 import numpy as np
-from PySide6.QtCore import QRect, QRectF
+from PySide6.QtCore import QPointF, QRect, QRectF, QSizeF
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtPdf import QPdfDocument
 
@@ -13,13 +14,47 @@ from ocr import OCREngine, OCRResult
 from styles import tokens as T
 
 
-def _glyphs(pdf, index, selection, image):
+def _page_boxes(path, index, text, size):
+    """QtPdf 的逐字选择会反复解析整页。只在串行分析线程里复用一个 PDFium 文字页。"""
+    import pypdfium2 as pdfium
+
+    def point(x, y):
+        # 与 QtPdf 一样按整数页尺寸转换，包含裁切原点和旋转。
+        px, py = c_int(), c_int()
+        if not pdfium.raw.FPDF_PageToDevice(page, 0, 0, width, height, 0, x, y, px, py):
+            raise pdfium.PdfiumError("无法转换字框坐标")
+        return QPointF(px.value, py.value)
+
+    width, height = size.toSize().toTuple()
+    try:
+        with pdfium.PdfDocument(path) as doc:
+            if index >= len(doc):
+                return None
+            page = doc[index]
+            layer = page.get_textpage()
+            # 两个 PDFium 版本的字符索引可能不同，不能把错位字框用于遮盖判断。
+            if QSizeF(*page.get_size()) != size or layer.count_chars() != len(text):
+                return None
+            boxes = {}
+            for pos, ch in enumerate(text):
+                if pdfium.raw.FPDFText_GetUnicode(layer, pos) != ord(ch):
+                    return None
+                if not ch.isspace() and category(ch) not in ("Cf", "Cc"):
+                    left, bottom, right, top = layer.get_charbox(pos)
+                    boxes[pos] = QRectF(point(left, top), point(right, bottom))
+            return boxes
+    except (OSError, pdfium.PdfiumError):
+        return None
+
+
+def _glyphs(pdf, index, selection, image, path):
     size = pdf.pagePointSize(index)
     sx, sy = image.width() / size.width(), image.height() / size.height()
     text = selection.text()
     bounds = selection.bounds()
     # PDFium 可能合并同一行的框。只有一字一框时才可直接按次序配对。
     individual = len(bounds) == sum(not ch.isspace() for ch in text)
+    boxes = None if individual else _page_boxes(path, index, text, size)
     bound_index = 0
     glyphs = []
     for pos, ch in enumerate(text):
@@ -33,6 +68,8 @@ def _glyphs(pdf, index, selection, image):
         if individual:
             rect = bounds[bound_index].boundingRect()
             bound_index += 1
+        elif boxes is not None:
+            rect = boxes[pos]
         else:
             part = pdf.getSelectionAtIndex(index, pos, 1)
             if part.text() != ch:
@@ -43,6 +80,9 @@ def _glyphs(pdf, index, selection, image):
             rect = rect.adjusted(-.5, 0, .5, 0)
         elif rect.height() == 0 and rect.width() > 0:
             rect = rect.adjusted(0, -.5, 0, .5)
+        # intersected 会把倒置字框转为正宽高，必须先拒绝，否则按横坐标排序会倒读金额。
+        if rect.isEmpty():
+            return ()
         box = QRectF(rect.x() * sx, rect.y() * sy, rect.width() * sx, rect.height() * sy)
         box = box.intersected(QRectF(image.rect()))
         if box.isEmpty():
@@ -200,7 +240,7 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None):
     # 文件可能在渲染后被替换，不把另一版文字套到旧图上。
     if selection.text() != expected:
         return None
-    glyphs = _glyphs(pdf, index, selection, image)
+    glyphs = _glyphs(pdf, index, selection, image, path)
     if not glyphs:
         return None
     rgba = image.convertToFormat(QImage.Format_RGBA8888)

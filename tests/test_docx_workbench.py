@@ -7,6 +7,7 @@ from zipfile import ZipFile
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QInputMethodEvent, QPainter
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QTextEdit
 
 from table import TableDialog, TextBlock
@@ -131,6 +132,12 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
     while panel.task:
         assert meter.isVisible()
         assert meter.accessibleName() == panel.status.text() == f"翻译中 {panel.completed}/{panel.total} 段"
+        if panel.completed == 4:
+            # 第五段首字尚未到达，等过扫光延迟，首段仍应清晰可见。
+            QTest.qWait(400)
+            assert meter.accessibleName() == "翻译中 4/18 段"
+            assert panel.output.views[0].toPlainText() == "译文"
+            assert panel._waiting.isHidden()
         task = panel.task
         task.execute()
         wait(qapp, lambda: panel.task is not task, "离线队列未前进")
