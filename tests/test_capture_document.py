@@ -344,6 +344,31 @@ def test_paired_list(qapp, panel):
     assert doc.draft and "Added" in doc.draft and not editor.isReadOnly()
 
 
+@pytest.mark.parametrize("value", ["ID-735", "2031年3月15日", "4705"])
+def test_column_values_survive_translation(qapp, panel, value):
+    from dataclasses import replace
+    from table import CaptureReference
+    from tools.check_recognition_workbench import wait
+
+    image, records = paired_list()
+    doc = prepare(image, [records[0], replace(records[1], text=value)])
+    assert isinstance(doc.preview.blocks[0], ColumnGroup) and not doc.capture.tables
+    present(panel, doc, qapp)
+    with patch("translation.is_installed", return_value=True), \
+            patch("translation.TranslationClient.translate", return_value="蓝色砖") as model:
+        panel.show_translation("")
+        ref = panel.findChild(CaptureReference)
+        for direction in (None, ("en", "zh")):
+            ref.direction.set_current_value(direction)
+            wait(qapp, ref.copy.isEnabled, "分栏翻译未完成")
+            assert [call.args[0] for call in model.call_args_list] == ["Blue tiles"]
+            assert ref.output.views[1].toPlainText() == value
+            ref.copy.click()
+            data = qapp.clipboard().mimeData()
+            assert data.text() == f"蓝色砖\n\n{value}"
+            assert f"<p>{value}</p>" in data.html()
+
+
 def mixed_page():
     from dataclasses import replace
     image, raw = sheet(4)

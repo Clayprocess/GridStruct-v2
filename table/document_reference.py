@@ -41,7 +41,7 @@ class _DocumentTranslation(WorkbenchReference):
         queue = []
         self.warnings = 0
         for address, text in _units(self.page):
-            if not text.strip() or (address[1] is not None and skip_reason(text)):
+            if skip_reason(text):
                 self._store(address, text)
                 continue
             try:
