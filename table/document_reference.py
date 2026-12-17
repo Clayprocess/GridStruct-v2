@@ -35,13 +35,14 @@ class _DocumentTranslation(WorkbenchReference):
         super().__init__(owner, text=page_text(page), output=BlockView(page, readonly=True), compact=compact)
 
     def _translate(self):
-        from translation import detect_direction, skip_reason, TranslationError
+        from translation import detect_direction, is_value_block, skip_reason, TranslationError
 
         self.results = {}
         queue = []
         self.warnings = 0
         for address, text in _units(self.page):
-            if skip_reason(text):
+            skip = is_value_block(text) if address[1] is None else skip_reason(text)
+            if skip:
                 self._store(address, text)
                 continue
             try:

@@ -57,6 +57,32 @@ _DATE = (
     rf"|{_MONTH}\s+{_EN_DAY},?\s+{_YEAR}|{_EN_DAY}\s+{_MONTH}\s+{_YEAR})"
     r"(?![A-Za-z\d_/.-]))"
 )
+_CURRENCY = r"(?:CNY|RMB|CNH|USD|EUR|GBP|HKD|TWD|JPY|KRW|SGD|AUD|CAD|CHF|INR|NZD)"
+_AMOUNT = re.compile(
+    rf"(?P<bracket>\()?[+−-]?(?:{_CURRENCY}|人民币)?[¥$€£]?[+−-]?\d[\d,]*(?:\.\d+)?"
+    rf"(?:{_CURRENCY}|[万亿美港日欧]?元|英镑)?(?(bracket)\))"
+)
+_PERIOD = r"\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?|第?[1-4]季度)?|\d{4}Q[1-4]|Q[1-4]\d{4}"
+_PERIOD_RANGE = re.compile(rf"(?:{_PERIOD})(?:[-–—~至](?:{_PERIOD}))?")
+_CODE = re.compile(r"[A-Z0-9]+(?:[-_/.][A-Z0-9]+)*")
+
+
+def is_value_block(text):
+    """正文只保护整个字段。含数字的句子和单词标题仍需要翻译。"""
+    value = unicodedata.normalize("NFKC", text).strip()
+    if not any(c.isalpha() for c in value):
+        return True
+    compact = re.sub(r"[ \t]+", "", value)
+    if (re.fullmatch(_DATE, value) or _CN_DATE.fullmatch(compact) or _PERIOD_RANGE.fullmatch(compact)
+            or _CN_AMOUNT.fullmatch(compact) or _AMOUNT.fullmatch(compact)
+            or re.fullmatch(_CURRENCY, value)):
+        return True
+    # 编号保留空格和大小写差异，避免把 Year 2、3-year 和普通大写标题当成代码。
+    if any(c.isdigit() for c in value):
+        return bool(_CODE.fullmatch(value) or re.fullmatch(r"[A-Za-z]{1,3}[-_/]?\d+(?:[-/.]\d+)*", value))
+    return bool(re.fullmatch(r"[A-Z]{1,3}(?:[-_/][A-Z]{1,3})+", value))
+
+
 _ID_PREFIX = re.compile(rf"(?:{_IDENTIFIER.pattern}|(?:编号|编码|单号)为|\b(?:number|reference)\b)[\s.:#]*$", re.I)
 # 仅在匹配时用 ¤ 代表任意货币符号，比对时仍取原币种。
 _FIELDS = re.compile(

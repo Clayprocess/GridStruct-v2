@@ -344,29 +344,45 @@ def test_paired_list(qapp, panel):
     assert doc.draft and "Added" in doc.draft and not editor.isReadOnly()
 
 
-@pytest.mark.parametrize("value", ["ID-735", "2031年3月15日", "4705"])
-def test_column_values_survive_translation(qapp, panel, value):
+@pytest.mark.parametrize(("source", "translated", "value"), [
+    ("Blue tiles", "蓝色砖", "ID-735"),
+    ("Summary", "摘要", "2031年3月15日"),
+    ("Minimum Units in year 3 (2032) Points", "第 3 年 (2032) 最低积分", "4705"),
+    ("In 2027, revenue grew by 15%.", "2027 年收入增长了 15%。", "28.5/20"),
+    ("Annual report", "年度报告", "-1,234.56"),
+    ("Overview", "概览", "2026-09-30"),
+    ("Fiscal period", "财务期间", "2025.01-2025.12"),
+    ("Invoice number", "发票号码", "INV-2026-01"),
+    ("Currency", "币种", "CNY"),
+    ("Year 2", "第 2 年", "USD 1,234.56"),
+    ("SUMMARY", "摘要", "2031年3月至2031年6月"),
+    ("Total cost", "总成本", "AB-CD"),
+    ("3-year", "3 年期", "id-735"),
+    ("Revenue-2027", "收入-2027", "CNY 235.00"),
+])
+def test_column_values_survive_translation(qapp, panel, source, translated, value):
     from dataclasses import replace
     from table import CaptureReference
     from tools.check_recognition_workbench import wait
 
     image, records = paired_list()
-    doc = prepare(image, [records[0], replace(records[1], text=value)])
+    doc = prepare(image, [replace(records[0], text=source), replace(records[1], text=value)])
     assert isinstance(doc.preview.blocks[0], ColumnGroup) and not doc.capture.tables
     present(panel, doc, qapp)
     with patch("translation.is_installed", return_value=True), \
-            patch("translation.TranslationClient.translate", return_value="蓝色砖") as model:
+            patch("translation.TranslationClient.translate", return_value=translated) as model:
         panel.show_translation("")
         ref = panel.findChild(CaptureReference)
         for direction in (None, ("en", "zh")):
             ref.direction.set_current_value(direction)
             wait(qapp, ref.copy.isEnabled, "分栏翻译未完成")
-            assert [call.args[0] for call in model.call_args_list] == ["Blue tiles"]
+            assert [call.args[0] for call in model.call_args_list] == [source]
+            assert ref.output.views[0].toPlainText() == translated
             assert ref.output.views[1].toPlainText() == value
             ref.copy.click()
             data = qapp.clipboard().mimeData()
-            assert data.text() == f"蓝色砖\n\n{value}"
-            assert f"<p>{value}</p>" in data.html()
+            assert data.text() == f"{translated}\n\n{value}"
+            assert f"<p>{translated}</p>" in data.html() and f"<p>{value}</p>" in data.html()
 
 
 def mixed_page():
@@ -374,7 +390,7 @@ def mixed_page():
     image, raw = sheet(4)
     raw[:1] = [OCRResult(QRect(x, 5, 190, 20), text, .99)
                for x, text in ((20, "Blue tiles"), (300, "Green tiles"))]
-    values = ["Item name", "Unit count", "Due date", "Net cost",
+    values = ["Item name", "Unit count", "Due date", "Cost",
               "Wood blocks", "12", "2031-03-15", "$23.80",
               "Paper bags", "34", "ID-735", "$16.00"]
     raw[2:-1] = [replace(item, text=text) for item, text in zip(raw[2:-1], values)]
@@ -393,7 +409,7 @@ def test_document_translation(qapp, panel, tmp_path, mode):
     assert isinstance(doc.preview.blocks[0], ColumnGroup)
     assert editor.isReadOnly()
     translations = {"Blue tiles": "蓝色砖", "Green tiles": "绿色砖", "Item name": "名称",
-                    "Unit count": "数量", "Due date": "到期日", "Net cost": "成本",
+                    "Unit count": "数量", "Due date": "到期日",
                     "Wood blocks": "木块", "Paper bags": "纸袋", "Closing notes": "附注"}
 
     def translate(text, *args, on_delta, **kwargs):
@@ -418,6 +434,7 @@ def test_document_translation(qapp, panel, tmp_path, mode):
     assert left.toPlainText() == "蓝色砖" and right.toPlainText() == "绿色砖"
     assert left.x() < right.x() and left.y() == right.y()
     assert isinstance(grid, QTableWidget) and grid.item(1, 0).text() == "木块"
+    assert grid.item(0, 3).text() == "Cost"
     assert grid.item(1, 2).text() == "2031-03-15" and notes.toPlainText() == "附注"
     assert ref.output.viewport().graphicsEffect() is None
     assert QRect(0, 0, 1200, 820).contains(panel.geometry())
