@@ -8,7 +8,7 @@ from time import monotonic, sleep
 
 from . import uia
 
-UNSAFE_SNAPSHOT = object()
+CLIPBOARD_UNAVAILABLE = object()
 
 
 class _Keyboard(C.Structure):
@@ -65,39 +65,39 @@ if sys.platform == "win32":
 
 def _snapshot(saved):
     # 仅复制可独立恢复的全局内存格式。位图由 DIB 还原，不重放 OLE 进程内指针。
-    C.set_last_error(0)
     count = _user.CountClipboardFormats()
-    if not count and C.get_last_error():
-        return False
     fmt = 0
     budget = 64 * 1024 * 1024
-    bitmap = False
+    content = False
     for _ in range(count):
         fmt = _user.EnumClipboardFormats(fmt)
-        if fmt == 2:
-            bitmap = True
-            continue
+        if not fmt:
+            break
+        payload = fmt != 16
         if fmt >= 0xc000:
             name = C.create_unicode_buffer(256)
             _user.GetClipboardFormatNameW(fmt, name, len(name))
-            if name.value in ("DataObject", "Ole Private Data"):
+            payload = name.value in ("HTML Format", "Rich Text Format", "PNG", "image/png", "text/html")
+            if not payload and name.value not in ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard",
+                                                  "ExcludeClipboardContentFromMonitorProcessing"):
                 continue
-            if name.value not in ("HTML Format", "Rich Text Format", "PNG", "image/png", "text/html",
-                                  "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard",
-                                  "ExcludeClipboardContentFromMonitorProcessing"):
-                return False
-        elif fmt not in (1, 7, 8, 13, 16, 17):  # 文本、DIB、Unicode、区域、DIBV5
-            return False
+        elif fmt not in (1, 7, 8, 13, 15, 16, 17):  # 文本、DIB、Unicode、文件列表、区域、DIBV5
+            continue
         original = W.HANDLE(_user.GetClipboardData(fmt))
-        size = _kernel.GlobalSize(original)
-        budget -= size
-        if not size or budget < 0:
-            return False
+        size = _kernel.GlobalSize(original) if original else 0
+        if not size or size > budget:
+            continue
         handle = _duplicate(original, fmt, 2)
         if not handle:
-            return False
+            continue
+        budget -= size
         saved[fmt] = handle
-    return (not count or bool(saved)) and (not bitmap or 8 in saved or 17 in saved)
+        content |= payload
+    # 只有区域或剪贴板策略标记时，写回会把实际内容清空。
+    if not content:
+        for handle in saved.values():
+            _kernel.GlobalFree(W.HANDLE(handle))
+        saved.clear()
 
 
 def _send_copy():
@@ -177,6 +177,8 @@ class Recovery:
     def restore(self, *, confirmed=False):
         if (self.uncertain and not confirmed) or not self.matches():
             return False
+        if not self.saved:
+            return True
         if not self.emptied:
             if not _user.EmptyClipboard():
                 return False
@@ -306,14 +308,16 @@ def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda locked_at
         deadline = monotonic() + .8
         if os.getpid() in target.pids or not all(uia._allowed(p, copying=True) for p in target.pids):
             return None
-        if cancelled() or not _user.OpenClipboard(window):
+        if cancelled():
             return None
+        if not _user.OpenClipboard(window):
+            return CLIPBOARD_UNAVAILABLE
         try:
+            _snapshot(saved)
+            # 持锁读取延迟渲染格式可能更新序号，解锁之后的变化仍须拦截。
             before = _user.GetClipboardSequenceNumber()
             if not before:
                 return None
-            if not _snapshot(saved):
-                return UNSAFE_SNAPSHOT
         finally:
             _user.CloseClipboard()
         if (cancelled() or monotonic() >= deadline or not recheck(target) or monotonic() >= deadline
@@ -340,9 +344,11 @@ def copy_selection(target, hwnd, cancelled, recheck, user_input=lambda locked_at
                 return current != stamp or (stamp != prior and ((stamp - sent_at) & 0xffffffff) > 16)
 
             pending = _collect(recovery, before, cancelled, interrupted, user_input)
+            if isinstance(pending, Recovery) and not saved:
+                return None
             return pending
     except OSError:
-        if recovery and recovery.sequence:
+        if recovery and recovery.sequence and saved:
             pending = recovery
         return pending
     finally:
