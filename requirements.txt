@@ -1,4 +1,6 @@
 PySide6>=6.7,<7
+# QtPdf 合并字框时，复用同一 PDFium 文字页读取逐字坐标。
+pypdfium2>=5.15.2,<6
 
 # P0-C 需要（PP-OCRv6 small，onnxruntime 引擎）
 # 注意：rapidocr-onnxruntime 是旧包（停在 1.4.4），3.9+ 统一用 rapidocr

@@ -70,7 +70,8 @@ class _DocumentTranslation(WorkbenchReference):
                 self.task.updated.connect(self._update)
                 self.task.progress.connect(self._progress)
                 self.task.finished.connect(self._unit_finished)
-                self._begin_stream()
+                # 译文区可能已有缓存段落、数字或表格，等待提示只用底栏进度。
+                self._begin_stream(wait=False)
                 self.task.start()
                 return
             result, hint = self.cache[self.key]
