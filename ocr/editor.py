@@ -110,7 +110,8 @@ class OCRTextEdit(QTextEdit):
                 confirm_text="重新排版", destructive=True):
             return False
         from settings import get_settings
-        get_settings().setValue("ocr/layout", mode)
+        if mode != "document":
+            get_settings().setValue("ocr/layout", mode)
         document.set_layout(mode)
         return True
 

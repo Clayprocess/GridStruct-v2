@@ -40,6 +40,9 @@ def _parse(text):
         return None
     if percent and any(symbol in prefix for symbol in "¥￥$€£"):
         return None
+    # 裸括号年份常是期间注释，保留带币种、分组、小数或百分号的明确数值。
+    if accounting and not prefix and not percent and re.fullmatch(r"(?:19|20)[0-9]{2}", value):
+        return None
     negative = accounting or "-" in prefix or "−" in prefix
     return Decimal(("-" if negative else "") + value.replace(",", "")), percent
 

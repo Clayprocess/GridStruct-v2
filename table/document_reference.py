@@ -2,15 +2,18 @@
 
 from dataclasses import replace
 from hashlib import sha256
+from html import escape
 
-from PySide6.QtCore import QTimer, Slot
+from PySide6.QtCore import QMimeData, QTimer, Slot
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMenu
 
-from ui import TranslationTask
+from ui import AppButton, TranslationTask
+from .capture import copy_capture_table
 from .document import page_text, with_blocks
 from .document_view import BlockView, word_button
-from .layout import TextBlock
+from .export import to_html
+from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import WorkbenchReference, _chunks
 
 
@@ -25,37 +28,11 @@ def _units(page):
                         yield (i, (r, c)), text
 
 
-class DocumentReference(WorkbenchReference):
-    def __init__(self, pane):
-        self.pane = pane
-        self.debounce = QTimer(pane, singleShot=True, interval=450)
-        super().__init__(pane, text=page_text(pane.layout_page), output=BlockView(pane.layout_page, readonly=True))
-        self.word = word_button(self._actions, self.markdown, "仅导出当前页译文为 Word 文档", self.copy)
-        self.changed.connect(self._sync_word)
-        self._sync_word()
-        self.debounce.setParent(self)
-        self.debounce.timeout.connect(self._start)
-        self.dismissed.connect(self.debounce.stop)
-        self.output.activated.connect(pane.locate)
-        pane.changed.connect(self._edited)
-
-    def _sync_word(self):
-        self.word.setVisible(not self.markdown.isHidden())
-
-    def _edited(self):
-        self._cancel()
-        self.copy.setEnabled(False)
-        self.markdown.hide()
-        self.word.hide()
-        self.debounce.start()
-
-    def _start(self):
-        self.debounce.stop()
-        self.page = self.pane.layout_page
-        self.texts = (page_text(self.page),)
-        if not self.texts[0].strip():
-            self.output.clear()
-        super()._start()
+class _DocumentTranslation(WorkbenchReference):
+    def __init__(self, owner, page, cache, *, compact=False):
+        self.page = page
+        self.cache = cache
+        super().__init__(owner, text=page_text(page), output=BlockView(page, readonly=True), compact=compact)
 
     def _translate(self):
         from translation import detect_direction, skip_reason, TranslationError
@@ -73,8 +50,8 @@ class DocumentReference(WorkbenchReference):
                 self._store(address, text)
                 continue
             key = direction, sha256(text.encode()).digest()
-            if key in self.pane.cache:
-                result, hint = self.pane.cache[key]
+            if key in self.cache:
+                result, hint = self.cache[key]
                 self._store(address, result)
                 self.warnings += int(hint)
             else:
@@ -86,7 +63,7 @@ class DocumentReference(WorkbenchReference):
 
     def _next(self):
         for self.address, text, self.key in self.remaining:
-            if self.key not in self.pane.cache:
+            if self.key not in self.cache:
                 self.task = TranslationTask.for_text(text, self.key[0], tuple(_chunks(text)))
                 self.task.streamed.connect(self._delta)
                 self.task.updated.connect(self._update)
@@ -95,7 +72,7 @@ class DocumentReference(WorkbenchReference):
                 self._begin_stream()
                 self.task.start()
                 return
-            result, hint = self.pane.cache[self.key]
+            result, hint = self.cache[self.key]
             self._store(self.address, result)
             self.warnings += int(hint)
             self.completed += 1
@@ -135,15 +112,12 @@ class DocumentReference(WorkbenchReference):
             super()._finished(message, success)
             return
         result, _, hint = self._result
-        self.pane.cache[self.key] = result, hint
+        self.cache[self.key] = result, hint
         self.results[self.address] = result
         self.warnings += int(hint)
         self.completed += 1
         # 同一服务在 finished 的后续槽里释放当前任务。
         QTimer.singleShot(0, self, lambda: self._drain(self._next) if self.task is task else None)
-
-    def _copy_markdown(self):
-        self._copy(True)
 
     def snapshot(self):
         blocks = []
@@ -156,6 +130,87 @@ class DocumentReference(WorkbenchReference):
                 blocks.append(replace(block, document=replace(block.document, cells=cells)))
         return with_blocks(self.page, blocks)
 
+
+class DocumentReference(_DocumentTranslation):
+    def __init__(self, pane):
+        self.pane = pane
+        self.debounce = QTimer(pane, singleShot=True, interval=450)
+        super().__init__(pane, pane.layout_page, pane.cache)
+        self.word = word_button(self._actions, self.markdown, "仅导出当前页译文为 Word 文档", self.copy)
+        self.changed.connect(self._sync_word)
+        self._sync_word()
+        self.debounce.setParent(self)
+        self.debounce.timeout.connect(self._start)
+        self.dismissed.connect(self.debounce.stop)
+        self.output.activated.connect(pane.locate)
+        pane.changed.connect(self._edited)
+
+    def _sync_word(self):
+        self.word.setVisible(not self.markdown.isHidden())
+
+    def _edited(self):
+        self._cancel()
+        self.copy.setEnabled(False)
+        self.markdown.hide()
+        self.word.hide()
+        self.debounce.start()
+
+    def _start(self):
+        self.debounce.stop()
+        self.page = self.pane.layout_page
+        self.texts = (page_text(self.page),)
+        if not self.texts[0].strip():
+            self.output.clear()
+        super()._start()
+
+    def _copy_markdown(self):
+        self._copy(True)
+
     def _copy(self, markdown=False):
         text = page_text(self.snapshot(), markdown=markdown, source=self.page)
         QApplication.clipboard().setText(text)
+
+
+class CaptureReference(_DocumentTranslation):
+    """只翻译本次截图快照，不订阅工作台的编辑、联动和导出。"""
+
+    def __init__(self, owner, document):
+        super().__init__(owner, document.preview, {}, compact=True)
+        document.changed.connect(self.close)
+        if document.capture.tables:
+            self.copy_table = AppButton("复制译表", icon="copy")
+            self.copy_table.clicked.connect(self._choose_table)
+            self._actions.insertWidget(self._actions.indexOf(self.copy), self.copy_table)
+            self.progressChanged.connect(self._sync_table)
+            self._sync_table()
+
+    def _sync_table(self):
+        self.copy_table.setVisible(self.copy.isEnabled())
+
+    def _copy(self):
+        page = self.snapshot()
+        data = QMimeData()
+        data.setText(page_text(page))
+        data.setHtml("".join(_block_html(block) for block in page.blocks))
+        QApplication.clipboard().setMimeData(data)
+
+    def _choose_table(self):
+        tables = [block.document for block in self.snapshot().reading_order() if isinstance(block, TableBlock)]
+        if len(tables) == 1:
+            copy_capture_table(tables[0])
+            return
+        menu = QMenu(self)
+        for i, table in enumerate(tables, 1):
+            action = menu.addAction(f"复制第 {i} 张译表")
+            action.triggered.connect(lambda checked=False, t=table: copy_capture_table(t))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.copy_table.mapToGlobal(self.copy_table.rect().bottomLeft()))
+
+
+def _block_html(block):
+    if isinstance(block, ColumnGroup):
+        columns = ["".join(_block_html(b) for b in col.blocks) for col in block.columns]
+        return "<table><tr>" + "".join(f'<td valign="top">{col}</td>' for col in columns) + "</tr></table>"
+    if isinstance(block, TableBlock):
+        return to_html(block.document, excel_clipboard=True, literal_formulas=True)
+    return "<p>" + escape(block.text).replace("\n", "<br>") + "</p>"

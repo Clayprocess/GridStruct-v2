@@ -21,7 +21,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QRegion
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QStyle, QStyleOptionToolButton,
+    QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QStyle, QStyleOptionToolButton,
     QStylePainter, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -715,6 +715,7 @@ class FloatPanel(QWidget):
         if document is not None and not document:
             document = None
         if document is not self.ocr_document:
+            TranslationPreview.dismiss(self._ocr_feedback)
             self._ocr_size = None
             if self.ocr_document is not None:
                 self.ocr_document.changed.disconnect(self._ocr_text_changed)
@@ -722,9 +723,9 @@ class FloatPanel(QWidget):
                 self._ocr_progress.hide()
                 choices = list(self._ocr_layouts)
                 tip = "智能分段会合并段内换行，也可保留原样或合并为一行"
-                if document.preview is not None:
-                    tip = "文档版式为只读预览，切换到原样换行或合并为一行可编辑文字"
-                    choices[0] = ("文档版式", "paragraph")
+                if document.capture and document.capture.page is not None:
+                    tip = "文档版式为只读预览，切换到其他排版可编辑文字"
+                    choices.insert(0, ("文档版式", "document"))
                 self._ocr_layout.setToolTip(tip)
                 self._ocr_layout.set_items(choices)
             self.ocr_editor.set_document(document)
@@ -756,7 +757,11 @@ class FloatPanel(QWidget):
 
     def show_translation(self, selected):
         card = self._ocr_feedback
-        panel = TranslationPreview.from_editor(card, self.ocr_editor, selected, compact=True)
+        if self.ocr_document.preview is not None:
+            from table import CaptureReference
+            panel = CaptureReference(card, self.ocr_document)
+        else:
+            panel = TranslationPreview.from_editor(card, self.ocr_editor, selected, compact=True)
         panel.output.ensurePolished()
         panel.output.setFixedHeight(self._translation_minimum(panel))
         card.layout().addWidget(panel)
@@ -764,11 +769,16 @@ class FloatPanel(QWidget):
         panel.compactLayoutChanged.connect(self._fit_translation)
         panel.show()
         self._fit_translation()
-        fade_in(panel)
+        if self.ocr_document.preview is not None:
+            motion.unfold_result(panel.output)
+        else:
+            fade_in(panel)
 
     @staticmethod
     def _translation_minimum(panel):
         output = panel.output
+        if isinstance(output, QScrollArea):
+            return T.TRANSLATION_TABLE_MIN_HEIGHT
         return round(output.fontMetrics().lineSpacing() * T.OCR_TARGET_LINES
                      + 2 * output.document().documentMargin() + T.SPACE_1)
 
@@ -800,15 +810,19 @@ class FloatPanel(QWidget):
         required = self._ocr_minimum + minimum
         body = max(required, room + target.height())
         if self._ocr_size is None:
-            body = min(body, max(required, T.OCR_BODY_MAX))
+            limit = 2 * T.OCR_BODY_MAX if isinstance(target, QScrollArea) else T.OCR_BODY_MAX
+            body = min(body, max(required, limit))
         height = min(body - minimum, max(self._ocr_minimum, round(body * T.OCR_SOURCE_SHARE)))
         if self._ocr_size is None:
             height = min(height, self._ocr_preferred_height)
         target_height = body - height
         if self._ocr_size is None and not panel.task:
             # 流式追加不重排，结束后把短译文空出的高度还给原文。
-            natural = (target.document().lineCount() * target.fontMetrics().lineSpacing()
-                       + 2 * target.document().documentMargin() + T.SPACE_1)
+            if isinstance(target, QScrollArea):
+                natural = target.widget().sizeHint().height()
+            else:
+                natural = (target.document().lineCount() * target.fontMetrics().lineSpacing()
+                           + 2 * target.document().documentMargin() + T.SPACE_1)
             target_height = min(target_height, max(minimum, round(natural)))
             height = min(self._ocr_preferred_height, body - target_height)
         if full_room + target.height() < required:
@@ -839,6 +853,8 @@ class FloatPanel(QWidget):
         if fitted == self._ocr_fitted:
             return
         self._ocr_fitted = fitted
+        self._translate.setToolTip("按文档版式翻译全文" if self.ocr_document.preview is not None
+                                   else "离线翻译选中文字，未选中时翻译全文")
         editor = self.ocr_editor
         # 第一次识别出结果时卡片还没显示过，样式表里的字号尚未生效，先套上样式再量。
         editor.ensurePolished()

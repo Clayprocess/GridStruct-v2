@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 from annotate import AnnotationWindow, FloatPanel
 from ocr import OCRDocument, OCREngine, OCRResult, OCRState, controller
 from styles import apply_theme, tokens as T
-from table import TableBlock, capture_layout
+from table import ColumnGroup, TableBlock, capture_layout
 from tools.check_ocr_capture_card import flush
 
 
@@ -80,7 +80,7 @@ def hover(panel, word, meaning):
     panel.word_popup.dismiss()
 
 
-def test_columns_are_editable(qapp, panel):
+def test_columns_can_switch_to_editable_text(qapp, panel):
     image = QImage(830, 300, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
     raw = [OCRResult(QRect(x, y, w, h), text, .99) for text, x, y, w, h in [
@@ -94,12 +94,15 @@ def test_columns_are_editable(qapp, panel):
         doc = prepare(image, raw)
         model.assert_not_called()
     editor = present(panel, doc, qapp)
-    assert not editor.isReadOnly() and doc.preview is None
-    assert panel._ocr_feedback.width() == panel._button_row.width()
+    assert editor.isReadOnly() and doc.preview and not doc.capture.tables
+    assert panel._button_row.width() < panel._ocr_feedback.width() <= 1200 * .8
+    assert panel._ocr_layout.current_value == "document"
     assert doc.text().split() == "Company Branch location District Address No. A Left 12 34 Right End".split()
     hover(panel, "location", "位置")
     editor.setTextCursor(editor.document().find("12 34"))
     assert editor._footer.total.text() == "求和 46"
+    panel._choose_ocr_layout("paragraph")
+    assert not editor.isReadOnly() and editor.toPlainText() == doc.text()
     panel._choose_ocr_layout("single")
     assert "\n" not in editor.toPlainText()
     editor.insertPlainText("Edited")
@@ -127,8 +130,12 @@ def test_three_prose_columns_are_not_a_borderless_table(qapp, panel):
         doc = prepare(image, raw)
         model.assert_not_called()
     editor = present(panel, doc, qapp)
-    assert doc.preview is None and not editor.isReadOnly()
-    assert panel._ocr_feedback.width() == panel._button_row.width()
+    group, = doc.preview.blocks
+    assert isinstance(group, ColumnGroup) and len(group.columns) == 3
+    assert editor.isReadOnly() and not doc.capture.tables
+    assert panel._ocr_feedback.width() > panel._button_row.width()
+    panel._choose_ocr_layout("paragraph")
+    assert not editor.isReadOnly()
     assert editor.toPlainText() == doc.capture_text() == "\n".join(" ".join(col) for col in columns)
     panel._choose_ocr_layout("lines")
     assert editor.toPlainText() == doc.capture_text() == "\n\n".join("\n".join(col) for col in columns)
@@ -156,7 +163,7 @@ def test_long_columns_with_and_without_table_evidence(evidence):
                 raw.append(OCRResult(QRect(x+10, y+10, 260, 22), text, .99))
     doc = prepare(image, raw)
     if evidence == "prose":
-        assert doc.preview is None
+        assert isinstance(doc.preview.blocks[0], ColumnGroup) and not doc.capture.tables
         assert [item.text for item in doc.results] == [text for col in zip(*rows) for text in col]
     else:
         block, = doc.preview.reading_order()
@@ -240,7 +247,7 @@ def test_card(qapp, panel, tmp_path, mode):
     assert card.width() < 900 and not doc.draft
     panel._choose_ocr_layout("lines")
     assert not editor.isReadOnly() and not editor._tables
-    panel._choose_ocr_layout("paragraph")
+    panel._choose_ocr_layout("document")
     assert editor.isReadOnly() and len(editor._tables) == 1
     panel.set_ocr_document(None, False)
     assert not editor._tables and not editor.viewportMargins().right()
@@ -307,3 +314,138 @@ def test_capture_worker_and_copy(qapp, tmp_path, monkeypatch):
         service.shutdown()
         window.close()
         flush(qapp)
+
+
+def paired_list():
+    image = QImage(620, 120, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    records = [OCRResult(QRect(x, 10 + 40*r, 210, 18), value, .99)
+               for r, row in enumerate((("Blue tiles", "47"), ("Green tiles", "58")))
+               for x, value in zip((20, 360), row)]
+    return image, records
+
+
+def test_paired_list(qapp, panel):
+    doc = prepare(*paired_list())
+    editor = present(panel, doc, qapp)
+    assert editor.isReadOnly() and not doc.capture.tables
+    assert panel._button_row.width() < panel._ocr_feedback.width() <= 1200 * .8
+    left, right = (editor.cursorRect(editor.document().find(text)) for text in ("Blue tiles", "47"))
+    assert left.y() == right.y() and right.x() > editor.viewport().width() // 2
+    assert editor._footer.total.text() == "求和 105"
+    editor.selectAll()
+    editor.copy()
+    assert qapp.clipboard().text() == doc.capture_text()
+    panel._choose_ocr_layout("paragraph")
+    assert not editor.isReadOnly() and editor.isUndoRedoEnabled()
+    editor.insertPlainText("Added")
+    with patch("ocr.editor.ask_confirmation", return_value=False):
+        panel._choose_ocr_layout("document")
+    assert doc.draft and "Added" in doc.draft and not editor.isReadOnly()
+
+
+def mixed_page():
+    from dataclasses import replace
+    image, raw = sheet(4)
+    raw[:1] = [OCRResult(QRect(x, 5, 190, 20), text, .99)
+               for x, text in ((20, "Blue tiles"), (300, "Green tiles"))]
+    values = ["Item name", "Unit count", "Due date", "Net cost",
+              "Wood blocks", "12", "2031-03-15", "$23.80",
+              "Paper bags", "34", "ID-735", "$16.00"]
+    raw[2:-1] = [replace(item, text=text) for item, text in zip(raw[2:-1], values)]
+    return prepare(image, raw)
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_document_translation(qapp, panel, tmp_path, mode):
+    from PySide6.QtWidgets import QTableWidget
+    from table import CaptureReference
+
+    apply_theme(qapp, mode)
+    panel.refresh_icons(mode)
+    doc = mixed_page()
+    editor = present(panel, doc, qapp)
+    assert isinstance(doc.preview.blocks[0], ColumnGroup)
+    assert editor.isReadOnly()
+    translations = {"Blue tiles": "蓝色砖", "Green tiles": "绿色砖", "Item name": "名称",
+                    "Unit count": "数量", "Due date": "到期日", "Net cost": "成本",
+                    "Wood blocks": "木块", "Paper bags": "纸袋", "Closing notes": "附注"}
+
+    def translate(text, *args, on_delta, **kwargs):
+        value = translations[text]
+        on_delta(value[:1])
+        on_delta(value[1:])
+        return value
+
+    panel.actionTriggered.connect(lambda key: panel.show_translation("") if key == "ocr_translate" else None)
+    with patch("translation.is_installed", return_value=True), \
+            patch("translation.TranslationClient.translate", side_effect=translate) as model:
+        QTest.mouseClick(panel._translate, Qt.LeftButton)
+        ref = panel.findChild(CaptureReference)
+        anim = ref.output.viewport().graphicsEffect().findChild(QVariantAnimation)
+        assert anim.duration() == 250
+        deadline = monotonic() + 8
+        while ref.task and monotonic() < deadline:
+            QTest.qWait(15)
+        assert ref.copy.isEnabled() and ref.copy_table.isVisible()
+        assert [call.args[0] for call in model.call_args_list] == list(translations)
+    left, right, grid, notes = ref.output.views
+    assert left.toPlainText() == "蓝色砖" and right.toPlainText() == "绿色砖"
+    assert left.x() < right.x() and left.y() == right.y()
+    assert isinstance(grid, QTableWidget) and grid.item(1, 0).text() == "木块"
+    assert grid.item(1, 2).text() == "2031-03-15" and notes.toPlainText() == "附注"
+    assert ref.output.viewport().graphicsEffect() is None
+    assert QRect(0, 0, 1200, 820).contains(panel.geometry())
+    assert panel.grab().save(str(tmp_path / f"formatted-{mode}.png"))
+    ref.copy_table.click()
+    data = qapp.clipboard().mimeData()
+    assert data.html().count("<td") == 12 and "<td>纸袋</td>" in data.html()
+    assert data.text().splitlines()[1] == "木块\t12\t2031-03-15\t$23.80"
+    ref.copy.click()
+    assert qapp.clipboard().mimeData().html().count("<table>") == 2
+    assert qapp.clipboard().text().startswith("蓝色砖\n\n绿色砖\n\n名称\t数量")
+    panel._choose_ocr_layout("single")
+    assert not ref.isVisible() and not editor.isReadOnly()
+
+
+def test_layout_switch_cancels_translation(qapp, panel):
+    from table import CaptureReference
+    present(panel, mixed_page(), qapp)
+    with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
+        panel.show_translation("")
+        ref = panel.findChild(CaptureReference)
+        task = ref.task
+        panel._choose_ocr_layout("lines")
+        assert task.cancel.is_set() and not ref.isVisible()
+
+
+def test_side_by_side_tables(qapp, panel):
+    image = QImage(1200, 220, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    records = []
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        for offset in (10, 650):
+            for r in range(3):
+                for c in range(3):
+                    x, y = offset + c * 140, 20 + r * 50
+                    painter.drawRect(x, y, 140, 50)
+                    records.append(OCRResult(QRect(x+4, y+10, 118, 20), f"R{r} C{c}", .99))
+    editor = present(panel, prepare(image, records), qapp)
+    (left, first, _), (right, second, _) = editor._tables
+    bounds = editor.document().documentLayout().frameBoundingRect
+    assert bounds(left).right() < bounds(right).left() and bounds(left).top() == bounds(right).top()
+    assert first.isVisible() and second.isVisible() and not first.geometry().intersects(second.geometry())
+
+
+def test_missing_translation_package(qapp, panel):
+    from table import CaptureReference
+
+    present(panel, mixed_page(), qapp)
+    with patch("translation.is_installed", return_value=False):
+        panel.show_translation("")
+        ref = panel.findChild(CaptureReference)
+        assert ref.settings.isVisible() and ref.task is None
+        assert not ref.copy.isEnabled() and not ref.copy_table.isVisible()
+        assert not ref.output.views[0].toPlainText()
+        assert not ref.output.views[2].item(1, 0).text()

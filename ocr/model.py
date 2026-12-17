@@ -51,7 +51,7 @@ class OCRDocument(QObject):
         self._raw = tuple(replace(item, box=QRect(item.box)) for item in results)
         self._capture = capture
         self._layout = self._arrange() if capture is None else capture.ordered
-        self._mode = "paragraph"
+        self._mode = "document" if capture and capture.page is not None else "paragraph"
         self._draft = None
         # 改过的全文里每条识别文字的位置；None 表示还没算（读回的会话数据），用时按文字比对补上。
         self._spans = None
@@ -110,7 +110,7 @@ class OCRDocument(QObject):
 
     def recognized_text(self):
         """按当前排版整理的识别结果，即没改过时的全文。"""
-        return format_text(self._layout, self._mode)
+        return format_text(self._layout, self._text_layout)
 
     def text(self):
         """复制、贴出去的文字：改过就是改过的全文，否则按当前排版整理识别结果。"""
@@ -124,8 +124,13 @@ class OCRDocument(QObject):
     @property
     def preview(self):
         # 仅截图卡片展示派生版式，不写入贴图或工作台的可编辑全文。
-        if self._capture and self._mode == "paragraph" and self._draft is None:
+        if self._capture and self._mode == "document" and self._draft is None:
             return self._capture.page
+
+    @property
+    def _text_layout(self):
+        # 贴图会话只持久化可编辑全文，不保存截图预览树。
+        return "paragraph" if self._mode == "document" else self._mode
 
     def capture_text(self):
         return self._capture.text if self.preview is not None else self.text()
@@ -140,7 +145,10 @@ class OCRDocument(QObject):
 
     def set_layout(self, mode):
         """换排版就是重新整理识别结果，手动改过的全文随之丢弃（界面先确认）。"""
-        if mode not in {key for key, _label, _tip in LAYOUTS}:
+        if mode == "document":
+            if not self._capture or self._capture.page is None:
+                raise ValueError("没有可预览的版式")
+        elif mode not in {key for key, _label, _tip in LAYOUTS}:
             raise ValueError("未知排版")
         if mode != self._mode or self._draft is not None:
             self._mode, self._draft, self._spans = mode, None, None
@@ -160,6 +168,7 @@ class OCRDocument(QObject):
         if draft == self._draft:
             return
         old, spans = self.text(), self.spans()
+        self._mode = self._text_layout
         self._draft, self._spans = draft, None
         if draft is not None and edit is not None:
             start, removed, added = edit
@@ -180,7 +189,7 @@ class OCRDocument(QObject):
                      "raw_index": item.raw_index,
                      "chars": [[text, left, right] for text, left, right in item.chars]} for item in self._raw],
             "layout": [{"id": item.item_id, "paragraph": item.paragraph, "line": item.line} for item in self._layout],
-            "mode": self._mode, "draft": self._draft,
+            "mode": self._text_layout, "draft": self._draft,
             # 改过的全文里各条的位置是跟着每次改动算出来的，读回时不能靠文字比对重猜（重复文字会认错）。
             "spans": None if self._draft is None else [[begin, end, item.item_id] for begin, end, item in self.spans()],
         }

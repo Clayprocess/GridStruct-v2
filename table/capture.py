@@ -1,10 +1,14 @@
-"""截图复用文档的分栏与分格，只为有明确证据的表生成预览。"""
+"""截图复用文档的分栏与分格，为表格和并排栏组生成预览。"""
 
 from dataclasses import dataclass, replace
 
+from PySide6.QtCore import QMimeData
+from PySide6.QtWidgets import QApplication
+
 from .analysis import _auto_regions, analyze_region, image_to_bgr, tokens_from_results
 from .document import has_header, page_text
-from .layout import PageLayout, TableBlock, build_page_layout
+from .export import to_html, to_tsv
+from .layout import ColumnGroup, PageLayout, TableBlock, build_page_layout
 from .pages import ImagePage
 from .review import TableReview
 
@@ -18,6 +22,13 @@ class CaptureLayout:
     @property
     def tables(self):
         return _table_blocks(self.page) if self.page else ()
+
+
+def copy_capture_table(document):
+    data = QMimeData()
+    data.setText(to_tsv(document))
+    data.setHtml(to_html(document, excel_clipboard=True, literal_formulas=True))
+    QApplication.clipboard().setMimeData(data)
 
 
 def _table_blocks(page):
@@ -109,4 +120,6 @@ def capture_layout(image, results, cancelled):
         return None
     page = build_page_layout(ImagePage(image, results), image.size().toTuple(), tokens, reviews)
     ordered = tuple(_ordered(page, results))
-    return CaptureLayout(ordered, page if reviews else None, page_text(page) if reviews else "")
+    if any(isinstance(block, (ColumnGroup, TableBlock)) for block in page.blocks):
+        return CaptureLayout(ordered, page, page_text(page))
+    return CaptureLayout(ordered, None, "")

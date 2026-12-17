@@ -64,7 +64,7 @@ class WorkbenchReference(TranslationPreview):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        if not self.cells:
+        if not self.cells and not self.compact:
             self.markdown = markdown_button(self._copy_markdown)
             self._actions.insertWidget(self._actions.indexOf(self.copy), self.markdown)
             self.changed.connect(self._sync_markdown)
