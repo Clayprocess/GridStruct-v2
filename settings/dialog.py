@@ -25,7 +25,7 @@ from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
 
-_VERSION = "0.2.4"
+_VERSION = "0.3.0"
 _FEEDBACK_TEMPLATE = (
     f"【GridStruct-V2 反馈】\n版本：{_VERSION}\n"
     "问题类型：功能异常 / 界面 / 识别效果 / 建议（保留一项）\n"
