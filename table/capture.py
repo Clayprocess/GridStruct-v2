@@ -27,7 +27,7 @@ class CaptureLayout:
 def copy_capture_table(document):
     data = QMimeData()
     data.setText(to_tsv(document))
-    data.setHtml(to_html(document, excel_clipboard=True, literal_formulas=True))
+    data.setHtml(to_html(document, excel_clipboard=True))
     QApplication.clipboard().setMimeData(data)
 
 

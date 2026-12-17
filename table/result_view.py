@@ -313,12 +313,16 @@ class ResultTable(QTableWidget):
         grid = GridSpec(tuple(range(height + 1)), tuple(range(width + 1)), spans)
         document = TableDocument(grid, tuple(map(tuple, cells)))
         data = QMimeData()
-        # 只复制当前单格时保留原生纯文本。范围选区（含取消行列后的剩余选区）走 TSV。
+        # 单格内的制表符和换行也须转义，否则粘贴时可能在下一格开出公式。
         if width == height == 1 and (top, left) == (self.currentRow(), self.currentColumn()):
-            data.setText(self.currentItem().text())
+            value = self.currentItem().text()
+            if any(c in value for c in "\t\r\n"):
+                data.setText(export.to_tsv(document).removesuffix("\r\n"))
+            else:
+                data.setText(export.spreadsheet_text(value))
         else:
             data.setText(export.to_tsv(document))
-        data.setHtml(export.to_html(document, excel_clipboard=True, literal_formulas=True))
+        data.setHtml(export.to_html(document, excel_clipboard=True))
         QApplication.clipboard().setMimeData(data)
 
     def set_placeholder(self, text):

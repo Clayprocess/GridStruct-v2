@@ -238,8 +238,9 @@ class _Translate(TranslationTask):
 
 
 def _tsv(grid):
+    from table import spreadsheet_text
     stream = StringIO(newline="")
-    csv.writer(stream, delimiter="\t", lineterminator="\r\n").writerows(grid)
+    csv.writer(stream, delimiter="\t", lineterminator="\r\n").writerows(map(spreadsheet_text, row) for row in grid)
     return stream.getvalue()
 
 
@@ -322,7 +323,8 @@ class _Comparison(QTableWidget):
         values = [item.text() for item in self.entries if item.isSelected()]
         if not any(value.strip() for value in values):
             return ""
-        return values[0] if len(values) == 1 else _tsv([[value] for value in values])
+        text = _tsv([[value] for value in values])
+        return text.removesuffix("\r\n") if len(values) == 1 else text
 
     def _copy_selection(self):
         if text := self._selected_text():

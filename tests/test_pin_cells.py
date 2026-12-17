@@ -131,6 +131,18 @@ def test_summary_follows_pin_and_avoids_qr(make_pin, qapp):
     assert not bar.isVisible()
 
 
+def test_formula_selection(make_pin, qapp):
+    from dataclasses import replace
+
+    image, records = sheet()
+    records[3] = replace(records[3], text="+1+2")
+    records[4] = replace(records[4], text="-500.00")
+    pin = make_pin(image, records)
+    drag(pin._content.viewport(), QPoint(60, 100), QPoint(175, 100))
+    assert copy(pin, qapp) == "'+1+2\t-500.00"
+    assert r"""<td style="mso-number-format:'\@'">+1+2</td><td>-500.00</td>""" in qapp.clipboard().mimeData().html()
+
+
 def test_copy_unwrap_and_clean_menu(make_pin, qapp):
     from dataclasses import replace
     from PySide6.QtCore import QTimer

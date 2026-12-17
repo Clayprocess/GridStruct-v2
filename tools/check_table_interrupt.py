@@ -16,10 +16,10 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 from styles import tokens as T
 
 
@@ -155,6 +155,33 @@ def check_export_note_snapshot(app):
             dialog.apply_analysis((), (result(QRect(0, 0, 100, 40), "p2"),), page=1)
             return destination, "Excel 工作簿 (*.xlsx)"
 
+        sizes = []
+
+        def click_choice(label):
+            modal = app.activeModalWidget()
+            button = next((b for b in modal.findChildren(QPushButton) if b.text() == label), None)
+            if button:
+                sizes.append((button.height(), button.width(), button.fontMetrics().horizontalAdvance(label)))
+                button.click()
+            else:
+                modal.reject()
+
+        with patch("table.dialog.QFileDialog.getSaveFileName") as save:
+            for cancel in ("escape", "page"):
+                QTimer.singleShot(0, lambda: click_choice("导出全部（等待识别完成）"))
+                dialog._export_file()
+                assert dialog._pending_export
+                height, width, text_width = sizes[-1]
+                assert height == T.GEMINI_METRICS["control"] and width >= text_width
+                if cancel == "escape":
+                    QTest.keyClick(dialog, Qt.Key_Escape)
+                else:
+                    dialog.show_page(1)
+                    dialog.show_page(0)
+                assert not dialog._pending_export
+            save.assert_not_called()
+
+        QTimer.singleShot(0, lambda: click_choice("导出已完成部分（1/2 页）"))
         with patch("table.dialog.QFileDialog.getSaveFileName", side_effect=choose), \
                 patch("table.dialog.show_toast") as toast:
             dialog._export_file()

@@ -169,7 +169,7 @@ class DocumentReference(_DocumentTranslation):
         self._copy(True)
 
     def _copy(self, markdown=False):
-        text = page_text(self.snapshot(), markdown=markdown, source=self.page)
+        text = page_text(self.snapshot(), markdown=markdown, source=self.page, clipboard=True)
         QApplication.clipboard().setText(text)
 
 
@@ -192,7 +192,7 @@ class CaptureReference(_DocumentTranslation):
     def _copy(self):
         page = self.snapshot()
         data = QMimeData()
-        data.setText(page_text(page))
+        data.setText(page_text(page, clipboard=True))
         data.setHtml("".join(_block_html(block) for block in page.blocks))
         QApplication.clipboard().setMimeData(data)
 
@@ -214,5 +214,5 @@ def _block_html(block):
         columns = ["".join(_block_html(b) for b in col.blocks) for col in block.columns]
         return "<table><tr>" + "".join(f'<td valign="top">{col}</td>' for col in columns) + "</tr></table>"
     if isinstance(block, TableBlock):
-        return to_html(block.document, excel_clipboard=True, literal_formulas=True)
+        return to_html(block.document, excel_clipboard=True)
     return "<p>" + escape(block.text).replace("\n", "<br>") + "</p>"

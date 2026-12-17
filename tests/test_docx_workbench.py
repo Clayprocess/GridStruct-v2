@@ -56,7 +56,7 @@ def title_editor(pane):
 
 
 def test_whole_document_waits_and_freezes_edits(workbench, qapp, tmp_path):
-    from table.dialog import show_message, show_toast
+    from table.dialog import show_toast
 
     dialog = workbench
     table = dialog._table
@@ -71,8 +71,8 @@ def test_whole_document_waits_and_freezes_edits(workbench, qapp, tmp_path):
     cell.setPlainText("000987")
     dialog.set_mode("text")
     pane = dialog.text_pane
-    pane.word.click()
-    assert "第 2 页" in show_message.call_args.args[2]
+    with patch.object(dialog, "_choose_export", return_value="cancel"):
+        pane.word.click()
     dialog._word_path.assert_not_called()
     other = dialog.pages[1]
     dialog.apply_analysis(*analyze(other.image, other.results), page=1)
@@ -158,3 +158,45 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
     show_toast.assert_not_called()
     title_editor(pane).setPlainText("Changed")
     assert panel.word.isHidden()
+
+
+@pytest.mark.parametrize("choice", ["partial", "wait", "failed"])
+def test_export_scope(workbench, tmp_path, choice):
+    dialog = workbench
+    dialog.set_mode("text")
+    if choice == "failed":
+        dialog.show_error("识别失败", 1)
+        with patch("table.dialog.ask_confirmation", return_value=False) as confirm:
+            dialog.text_pane.word.click()
+            assert "第 2 页识别失败" in confirm.call_args.args[2]
+            dialog._word_path.assert_not_called()
+    with patch.object(dialog, "_choose_export", return_value=choice), \
+            patch("table.dialog.ask_confirmation", return_value=True):
+        dialog.text_pane.word.click()
+        if choice == "wait":
+            dialog._word_path.assert_not_called()
+            other = dialog.pages[1]
+            dialog.apply_analysis(*analyze(other.image, other.results), page=1)
+    dialog._word_path.assert_called_once()
+    assert ("部分" in dialog._word_path.call_args.args[0]) == (choice != "wait")
+    assert exported_text(tmp_path).count("Field Notes") == (2 if choice == "wait" else 1)
+
+
+def test_auto_export_waits_for_composition(workbench, qapp, tmp_path):
+    dialog = workbench
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    with patch.object(dialog, "_choose_export", return_value="wait"):
+        pane.word.click()
+    editor = title_editor(pane)
+    editor.setFocus()
+    qapp.sendEvent(editor, QInputMethodEvent("draft", []))
+    other = dialog.pages[1]
+    dialog.apply_analysis(*analyze(other.image, other.results), page=1)
+    dialog._word_path.assert_not_called()
+    commit = QInputMethodEvent()
+    commit.setCommitString("Saved")
+    qapp.sendEvent(editor, commit)
+    flush(qapp)
+    dialog._word_path.assert_called_once()
+    assert "Saved" in exported_text(tmp_path)[0]

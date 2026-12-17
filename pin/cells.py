@@ -109,7 +109,7 @@ class CellSelection:
         document = selection_document(self.block.document, self.selected, clean=clean)
         mime = QMimeData()
         mime.setText(to_tsv(document).removesuffix("\r\n"))
-        mime.setHtml(to_html(document, excel_clipboard=True, literal_formulas=True))
+        mime.setHtml(to_html(document, excel_clipboard=True))
         QApplication.clipboard().setMimeData(mime)
 
 

@@ -317,7 +317,7 @@ class DocumentPane(QWidget):
 
     def copy_page(self, markdown=False):
         if not self.window().space.composing:
-            QApplication.clipboard().setText(page_text(self.layout_page, markdown=markdown))
+            QApplication.clipboard().setText(page_text(self.layout_page, markdown=markdown, clipboard=True))
             show_toast("已复制当前页")
 
     def cancel_selection(self):
