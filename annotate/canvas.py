@@ -582,7 +582,7 @@ class AnnotationCanvas(QGraphicsView):
                 targets = [hit]
             if targets:
                 menu = _DeleteMenu(self)
-                label = "删除此标注" if selectable else "删除选中标注\tDelete / Backspace"
+                label = "删除此标注" if selectable else "删除选中标注\tDelete"
                 delete = menu.addAction(menu_icon("trash"), label)
                 if menu.exec(e.globalPosition().toPoint()) is delete:
                     self._delete_marks(targets)
@@ -705,11 +705,10 @@ class AnnotationCanvas(QGraphicsView):
         if e.matches(QKeySequence.Undo):
             self.undo()
             return
-        if e.matches(QKeySequence.Redo) or (
-                e.key() == Qt.Key_Z and e.modifiers() == (Qt.ControlModifier | Qt.ShiftModifier)):
+        if e.key() == Qt.Key_Y and e.modifiers() == Qt.ControlModifier:
             self.redo()
             return
-        if e.matches(QKeySequence.Delete) or (e.key() == Qt.Key_Backspace and not e.modifiers()):
+        if e.key() == Qt.Key_Delete and not e.modifiers():
             self._finish_drag()
             sel = self._scene.selectedItems()
             if sel:

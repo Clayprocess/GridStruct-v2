@@ -100,7 +100,7 @@ def test_record_defers_to_existing_shortcut_and_rollback(tmp_path, old):
     settings.setValue("hotkey/pin", old)
     manager, tray = Mock(), Mock()
     shortcuts = {}
-    callbacks = {key: Mock() for key in (*HOTKEY_DEFAULTS, "record")}
+    callbacks = {key: Mock() for key in HOTKEY_DEFAULTS}
 
     def register(text, callback, **kwargs):
         key = parse_hotkey(text)

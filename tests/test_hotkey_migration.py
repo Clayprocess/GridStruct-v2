@@ -24,7 +24,7 @@ def test_new_install(legacy):
     settings = get_settings()
     assert settings.value("config_version", type=int) == 2
     assert stored_hotkeys(settings) == HOTKEY_DEFAULTS == {
-        "screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2"}
+        "screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}
     assert not settings.contains("hotkey/screenshot")
 
 
@@ -40,9 +40,7 @@ def test_upgrade(tmp_path, legacy, source, custom):
     for name, key in custom.items():
         old.setValue("hotkey/" + name, key)
     old.sync()
-    expected = {"screenshot": "Ctrl+1", "document": "", "selection": "Alt+Q", "pin": "Alt+2"}
-    if custom.get("document") == "Alt+Q":
-        expected["selection"] = ""
+    expected = HOTKEY_DEFAULTS.copy()
     if any(key in ("Alt+2", "Alt+Num+2") for key in custom.values()):
         expected["pin"] = ""
     expected.update(custom)
@@ -51,6 +49,6 @@ def test_upgrade(tmp_path, legacy, source, custom):
         assert current.value("theme") == "dark"
         assert current.value("config_version", type=int) == 2
         assert stored_hotkeys(current) == expected
-        for name, key in expected.items():
+        for name, key in custom.items():
             assert current.value("hotkey/" + name) == key
     assert not legacy.contains("config_version")

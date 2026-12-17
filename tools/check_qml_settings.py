@@ -180,7 +180,7 @@ def check_narrow_pages(app, output):
     assert dialog.size() == QSize(352, 352)
     scroll = dialog._item("scroll")
     pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
-             "ocrCopy ocrPin", "screenshot pin document selection reset",
+             "ocrCopy ocrPin", "screenshot pin record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
              "help teams copy update updateSource")
     for mode in ("light", "dark"):
@@ -192,7 +192,7 @@ def check_narrow_pages(app, output):
             if index == 4:
                 clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
                          and c.property("glyph") == "trash"]
-                assert len(clear) == 3
+                assert len(clear) == 4
                 controls.extend(clear)
             for control in controls:
                 control.forceActiveFocus(Qt.TabFocusReason)
@@ -1054,6 +1054,42 @@ def click_setting(dialog, item):
     click(dialog, item)
 
 
+def check_shortcut_guide(app, config):
+    output = Path(".scratch/shortcut-guide")
+    output.mkdir(parents=True, exist_ok=True)
+    register = Mock(return_value=None)
+    dialog = SettingsDialog(apply_hotkeys=register)
+    dialog._root.navigate(4)
+    dialog.show()
+    QTest.qWait(50)
+    button = dialog._item("shortcutGuide")
+    scroll = dialog._item("scroll")
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        for label in ("展开", "收起"):
+            QTest.qWait(60)
+            assert button.property("text") == label
+            scroll.setProperty("contentY", max(0, scroll.property("contentHeight") - scroll.height()))
+            QTest.qWait(40)
+            assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-{label}.png"))
+            if mode == "light":
+                click_setting(dialog, button)
+            else:
+                click(dialog, button.parentItem().parentItem())
+            assert button.property("text") != label
+    register.assert_not_called()
+    assert len(dialog._hotkeys) == 5
+    record = dialog._hotkeys["record"]
+    assert record.property("sequence") == "Alt+4"
+    click_setting(dialog, record)
+    QTest.keyClick(dialog._view, Qt.Key_5, Qt.AltModifier)
+    assert config.value("hotkey/record") == register.call_args.args[0]["record"] == "Alt+5"
+    record.setKeySequence("Alt+1")
+    assert record.property("sequence") == config.value("hotkey/record") == "Alt+5"
+    dialog.reject()
+    dialog.deleteLater()
+
+
 def check_keypad(config, write):
     register = Mock(return_value=None)
     with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
@@ -1069,7 +1105,7 @@ def check_keypad(config, write):
         assert dialog._root.property("hotkeyField") == "document"
         assert "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
-        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2"}
+        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}
         edit.setKeySequence("Alt+Num+1")
         assert dialog.isVisible() and "相同的快捷键" in dialog._root.property("hotkeyError")
         assert not edit.property("sequence")
@@ -1199,6 +1235,8 @@ def main():
         check_surfaces(app)
         config.clear()
         check_keypad(config, write)
+        check_shortcut_guide(app, config)
+        config.clear()
         check_recording_escape(app, config)
         config.clear()
         check_text_save_error(app, config, "return")

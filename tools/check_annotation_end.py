@@ -299,8 +299,7 @@ def check_next_stroke(app, canvas, at_corner, switch_to):
     old_area = QRect(38, 86, 28, 8)
 
     def history(redo, expected):
-        modifiers = Qt.ControlModifier | Qt.ShiftModifier if redo else Qt.ControlModifier
-        QTest.keyClick(canvas, Qt.Key_Z, modifiers)
+        QTest.keyClick(canvas, Qt.Key_Y if redo else Qt.Key_Z, Qt.ControlModifier)
         flush(app)
         assert canvas.render_to_pixmap().toImage() == expected
 
@@ -389,7 +388,7 @@ def check_restored_masks(app, folder):
         if tool == "fill":
             QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
             window.select_tool("mosaic")
-            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+            QTest.keyClick(canvas, Qt.Key_Y, Qt.ControlModifier)
         else:
             QTest.keyClick(canvas, Qt.Key_Delete)
             if tool == "brush":
@@ -410,7 +409,7 @@ def check_restored_masks(app, folder):
         assert both != masked and both.copy(area) == masked.copy(area)
         QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
         assert canvas.render_to_pixmap().toImage() == masked
-        QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        QTest.keyClick(canvas, Qt.Key_Y, Qt.ControlModifier)
         assert not canvas.selection_count and canvas.render_to_pixmap().toImage() == both
         app.clipboard().setText("before save")
         with patch("export.image.QFileDialog.getSaveFileName", return_value=(str(path), "PNG (*.png)")) as save:
@@ -484,10 +483,10 @@ def check_active_selection(app):
         QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, b)
         QTimer.singleShot(0, lambda: menu(delete))
         QTest.mouseClick(view, Qt.RightButton, pos=QPoint(180, 200))
-        assert labels.pop() == "删除选中标注\tDelete / Backspace"
+        assert labels.pop() == "删除选中标注\tDelete"
         if not delete:
             assert set(canvas._selected_marks()) == {first, second}
-            QTest.keyClick(canvas, Qt.Key_Backspace)
+            QTest.keyClick(canvas, Qt.Key_Delete)
         assert first.scene() is None and second.scene() is None
         canvas.undo()
         assert first.scene() is scene and second.scene() is scene and not canvas.selection_count

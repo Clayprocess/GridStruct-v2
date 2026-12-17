@@ -52,16 +52,11 @@ _TOOL_INFO = {tool[0]: tool[1:] for _group, tools in TOOL_GROUPS for tool in too
 
 def shortcut_tool(event, current_tool=None):
     """按屏上组序切换工具：进组时沿用上次所选；在组内再按一次选下一项。"""
-    if event.modifiers() != Qt.ShiftModifier:
+    if event.modifiers() != Qt.NoModifier:
         return None
-    # Shift 让数字键产生的字符随键盘布局变化；Windows 虚拟键码 0x31～0x39 与布局无关，优先用它。
-    vk, key = event.nativeVirtualKey(), event.key()
-    if 0x30 <= vk <= 0x39:
-        index = vk - 0x31
-    elif Qt.Key_0 <= key <= Qt.Key_9:
-        index = key - Qt.Key_1
-    else:
-        index = "!@#$%^&*(".find(chr(key)) if 0 <= key < 128 else -1
+    # Windows 上不同布局的数字行可能产生其他字符。
+    vk = event.nativeVirtualKey()
+    index = vk - 0x31 if 0x30 <= vk <= 0x39 else event.key() - Qt.Key_1
     if not 0 <= index < len(TOOL_GROUPS):
         return None
     group, tools = TOOL_GROUPS[index]
@@ -91,17 +86,17 @@ _OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "
 
 
 def shortcut_action(event):
-    if event.modifiers() == Qt.ShiftModifier:
+    if event.modifiers() == Qt.NoModifier:
         return _OUTPUT_KEYS.get(event.key())
     if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_S:
         return "save"
 
 
 _SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S",
-              **{action: f"Shift+{chr(key)}" for key, action in _OUTPUT_KEYS.items()},
+              **{action: chr(key) for key, action in _OUTPUT_KEYS.items()},
               CONFIRM_ID: "Ctrl+C / Enter", CANCEL_ID: "Esc"}
 _SHORTCUTS.update({
-    tool_id: f"Shift+{number}" + (" 循环切换" if len(tools) > 1 else "")
+    tool_id: str(number) + (" 循环切换" if len(tools) > 1 else "")
     for number, (_group, tools) in enumerate(TOOL_GROUPS, 1)
     for tool_id, _label, _icon in tools
 })
@@ -380,7 +375,7 @@ class FloatPanel(QWidget):
         undo = self._make_button(*UNDO_ACTION)
         undo.setEnabled(False)
         # 同 PixPin 默认工具条只放撤销；重做没有按钮，在提示里写上快捷键。
-        undo.setToolTip("撤销 (Ctrl+Z)，重做 (Ctrl+Y / Ctrl+Shift+Z)")
+        undo.setToolTip("撤销 (Ctrl+Z)，重做 (Ctrl+Y)")
         undo.clicked.connect(lambda: self.actionTriggered.emit("undo"))
         layout.addWidget(undo)
         layout.addWidget(self._make_separator())
@@ -465,7 +460,7 @@ class FloatPanel(QWidget):
         self._ocr_buttons = {}
         for action_id, text, tip in (("ocr_next", "下一处 (F8)", "跳到下一处待核对文字 (F8)"),
                                      ("ocr_cancel", "取消识别", "停止等待这次识别，保留截图"),
-                                     ("ocr", "重试", "重新识别当前截图 (Shift+O)")):
+                                     ("ocr", "重试", "重新识别当前截图 (O)")):
             button = AppButton(text, kind="secondary")
             button.setToolTip(tip)
             (tools if action_id == "ocr_next" else header).addWidget(button)

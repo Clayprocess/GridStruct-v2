@@ -586,7 +586,7 @@ class GridCanvas(QWidget):
             self.merge_selected()
         elif not modifiers and key == Qt.Key_U and self.can_split:
             self.split_selected()
-        elif key in (Qt.Key_Delete, Qt.Key_Backspace) and self._keyboard_line is not None:
+        elif key == Qt.Key_Delete and self._keyboard_line is not None:
             self._remove_line(*self._keyboard_line)
         elif key in ARROWS and modifiers & Qt.ControlModifier:
             self._select_line(key)

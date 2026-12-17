@@ -1269,7 +1269,9 @@ def check_conflict(app, config):
         user.RegisterHotKey.side_effect = lambda h, i, m, key: key not in (ord("T"), ord("W"))
         with patch.object(ctypes, "get_last_error", return_value=1409, create=True):
             apply, _ = _bind_hotkeys(manager, dict.fromkeys(HOTKEY_DEFAULTS), config, Mock())
-        assert user.RegisterHotKey.call_args_list[-2].args[2:] == (MOD_ALT | MOD_NOREPEAT, ord("T"))
+        assert [call.args[2:] for call in user.RegisterHotKey.call_args_list] == [
+            (MOD_ALT | MOD_NOREPEAT, ord(key)) for key in ("1", "T", "2", "4")
+        ]
         detail = conflict.call_args.args[2]
         assert "Alt+T" in detail and "设置 → 快捷键" in detail and "托盘菜单" in detail and "热键" not in detail
         calls = user.RegisterHotKey.call_count
@@ -1287,11 +1289,14 @@ def check_conflict(app, config):
         assert "冲突未生效" in dialog._hotkeys["selection"].property("text")
         warning.assert_not_called()
         dialog.deleteLater()
+        user.RegisterHotKey.reset_mock()
         user.RegisterHotKey.side_effect = [False, True]
         with patch("tray.hotkey.sys") as system, patch.object(ctypes, "get_last_error", return_value=87, create=True):
             system.platform = "win32"
             assert manager.register("Alt+T", Mock(), no_repeat=True)
-        assert user.RegisterHotKey.call_args.args[2] == MOD_ALT
+        assert [call.args[2:] for call in user.RegisterHotKey.call_args_list] == [
+            (MOD_ALT | MOD_NOREPEAT, ord("T")), (MOD_ALT, ord("T"))
+        ]
         manager.unregister()
     config.clear()
     apply_theme(app, "light")

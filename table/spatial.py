@@ -219,16 +219,14 @@ class WorkbenchSplit(QWidget):
         return {k: QRect(w.mapTo(self, QPoint()), w.size()) for k, w in self.panes.items() if not w.isHidden()}
 
     def _sync_cards(self):
-        for key, card in self.panes.items():
+        for number, (key, card) in enumerate(self.panes.items(), 1):
             present = key == "result" or (self.host.has_source if key == "source" else self.panel is not None)
             card.setVisible(bool(present) and key not in self.folded)
             button = self.switches.button(key)
             button.setChecked(not card.isHidden())
             tip = ("收起" if button.isChecked() else "展开") + _LABELS[key]
-            if key == "source":
-                tip = tip + " (Ctrl+\\)" if present else "当前记录不含原图"
             if key != "reference" or self.panel:
-                button.setToolTip(tip)
+                button.setToolTip(f"{tip} (Ctrl+{number})" if present else "当前记录不含原图")
         empty = all(card.isHidden() for card in self.panes.values())
         self.empty.setVisible(empty)
         self.splitter.setVisible(not empty)
@@ -294,7 +292,7 @@ class WorkbenchSplit(QWidget):
         panel.layout().removeItem(panel._header)
         card.header.addWidget(panel.collapse)
         panel.layout().setContentsMargins(0, 0, 0, 0)
-        panel.collapse.setToolTip("关闭译文 (Ctrl+Shift+T / Esc)")
+        panel.collapse.setToolTip("关闭译文 (Esc)")
         panel.collapse.setAccessibleName("关闭译文")
         panel.dismissed.connect(self._dismiss)
         if not isinstance(self.host.text_pane, DocumentPane):

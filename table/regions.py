@@ -281,12 +281,12 @@ class RegionCanvas(QWidget):
         self.selected = index
         self.update()
         menu = QMenu(self)
-        menu.addAction(menu_icon("trash"), "删除这个框\tDelete / Backspace", self.remove_selected)
+        menu.addAction(menu_icon("trash"), "删除这个框\tDelete", self.remove_selected)
         menu.exec(event.globalPos())
         menu.deleteLater()
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+        if event.key() == Qt.Key_Delete:
             self.remove_selected()
         elif event.key() == Qt.Key_Tab and self.regions:
             self.finish_drag()

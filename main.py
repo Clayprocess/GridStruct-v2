@@ -75,17 +75,8 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
             unavailable.pop(name, None)
         tray_icon.set_hotkey(name, text if hid is not None else "")
 
-    record_key = stored_hotkeys(config, {"record": "Alt+4"})["record"] if "record" in callbacks else ""
-
-    def with_record(texts):
-        if "record" not in callbacks:
-            return texts
-        # 设置页不编辑录制键。启动和保存时都先让用户自定义的键认领，包含小键盘等价键。
-        used = {parse_hotkey(text) for text in texts.values() if text}
-        return texts | {"record": record_key if record_key and parse_hotkey(record_key) not in used else ""}
-
-    for name, text in with_record(stored_hotkeys(config)).items():
-        set_binding(name, register(name, text, name != "record") if text else None, text)
+    for name, text in stored_hotkeys(config).items():
+        set_binding(name, register(name, text, True) if text else None, text)
 
     def replace(targets, *, rollback=False):
         # 恢复默认时 Alt+2 可能正分配给截图。直接转交本进程持有的键，避免与自己冲突。
@@ -101,9 +92,6 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
             if hid is None:
                 hid = register(name, text, False)
                 if hid is None:
-                    if name == "record" and not rollback:
-                        updated[name] = (None, text)
-                        continue
                     if rollback:
                         failed.append(name)
                         continue
@@ -134,7 +122,7 @@ def _bind_hotkeys(hotkey, callbacks, config, tray_icon):
 
     def _apply_hotkeys(texts):
         # 启动时冲突的可选键不能阻止保存其他设置。
-        return replace({name: (bool(text), text) for name, text in with_record(texts).items()
+        return replace({name: (bool(text), text) for name, text in texts.items()
                         if text != bound[name][1] or (name == "screenshot" and bound[name][0] is None)})
 
     _apply_hotkeys.unavailable = unavailable

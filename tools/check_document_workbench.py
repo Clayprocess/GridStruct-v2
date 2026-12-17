@@ -416,7 +416,7 @@ def check_pdf_progress(pdf, result):
         assert panel.task is None and translation.isHidden() and ocr.value() == 1
         dialog.show_page(0)
         dialog.set_mode("table")
-        QTest.keyClick(dialog._table, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+        QTest.keyClick(dialog._table, Qt.Key_3, Qt.ControlModifier)
         panel = dialog.space.panel
         assert panel.isVisible() and panel.task and translation.isVisible() and panel.status.text().endswith(" 格")
         panel.task.updated.emit(0, "商品名称", "已翻译", False)

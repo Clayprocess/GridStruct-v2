@@ -366,7 +366,7 @@ def main():
                 flow.start()
                 overlay = flow._win
                 overlay._set_selection(QRect(frame.topLeft() + QPoint(90, 55), QSize(320, 150)))
-                assert flow._panel._buttons["longshot"].toolTip() == "长截图 (Shift+L)"
+                assert flow._panel._buttons["longshot"].toolTip() == "长截图 (L)"
                 hints = overlay._windows[0].loupe._hints
                 assert "C 复制颜色" in hints and "Ctrl+C 复制截图" in hints
                 first_hover(overlay._windows[0], flow._panel, "geo")

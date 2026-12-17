@@ -2,7 +2,7 @@
 import ctypes
 import time
 import numpy as np
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QPlainTextEdit, QTextEdit
 from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion, QKeyEvent
 from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QSize, Signal, QObject, QTimer, QEvent
 from styles import tokens as T
@@ -246,7 +246,10 @@ class ScreenShotWindow(QObject):
         if (not self._frozen and not self._closed and isinstance(watched, QWidget)
                 and watched.window() in self._windows + self._keyboard_windows):
             if event.type() == QEvent.KeyPress:
-                # 同 PixPin 按 Shift 切换颜色格式；但 Shift 也用于 1:1、收边和切工具，
+                editors = (QLineEdit, QTextEdit, QPlainTextEdit)
+                if isinstance(watched, editors) or isinstance(watched.window().focusWidget(), editors):
+                    return False
+                # 同 PixPin 按 Shift 切换颜色格式；但 Shift 也用于 1:1、收边和录制，
                 # 所以只在单独按下又松开、中间没有别的键或拖拽时才切换。
                 if event.key() == Qt.Key_Shift:
                     self._shift_alone = self._shift_alone or not event.isAutoRepeat()
@@ -255,9 +258,9 @@ class ScreenShotWindow(QObject):
                 # Tab 在 QWidget.event 中先于 keyPressEvent 遍历焦点，必须在这里拦截。
                 if event.key() in (Qt.Key_Tab, Qt.Key_Backtab):
                     return True
-                if event.key() in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter,
-                                   Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
-                                   Qt.Key_A, Qt.Key_C, Qt.Key_R, Qt.Key_S, Qt.Key_O, Qt.Key_Z) or event.modifiers() == Qt.ShiftModifier:
+                if shortcut_tool(event) or shortcut_action(event) or event.key() in (
+                        Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Left, Qt.Key_Right, Qt.Key_Up,
+                        Qt.Key_Down, Qt.Key_A, Qt.Key_C, Qt.Key_R, Qt.Key_Z):
                     self.key_press(event, watched.window())
                     return True
             elif event.type() == QEvent.KeyRelease and event.key() == Qt.Key_Shift and not event.isAutoRepeat():
