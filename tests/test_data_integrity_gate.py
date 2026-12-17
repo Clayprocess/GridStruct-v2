@@ -18,6 +18,8 @@ from table.grid import STRUCTURE, Candidate, Suggestion
 from table.model import CORRECTED, GridSpec, Rect, TableCell, TableDocument, Token
 from table.pages import ImagePage
 from table.review import TableReview
+from table.validation import Severity
+from table.workbench import SEVERITY_ROLE
 
 FIRST_PAGE = (("项目", "金额"), ("甲", "12.00"), ("合计", "13.00"))
 
@@ -253,6 +255,7 @@ def test_formula_text(workbench, qapp, tmp_path):
     for c, formula in enumerate(FORMULAS):
         workbench._review.edit(1, c, formula)
     workbench._refresh()
+    workbench._table.clearSelection()
     workbench._table.selectRow(1)
     workbench._table.copy_selection()
     for capture in (False, True):
@@ -291,9 +294,48 @@ def test_warning_detected(workbench):
     assert set(total_warnings(workbench._review.document.rows)) == {(2, 1)}
 
 
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="合计校验异常尚未写入 Excel")
 def test_warning_exported(workbench, tmp_path):
     assert (2, 1) in total_warnings(workbench._review.document.rows)
     _, content, _ = save_workbook(workbench, tmp_path)
-    if not any(word in content for word in ("明细之和", "合计异常", "合计不符", "合计差异")):
-        raise KnownGap("工作簿只留下异常金额，缺少校验记录")
+    assert "合计不符：上方明细合计 12.00，当前值 13.00，差额 +1.00" in content
+    with ZipFile(tmp_path / "result.xlsx") as book:
+        comment = ET.fromstring(book.read("xl/comments1.xml")).find(".//{*}comment[@ref='B3']")
+        assert "合计不符" in "".join(comment.itertext())
+
+
+@pytest.mark.parametrize("label,total,delta", [
+    ("本页小计", "300", "+100"), ("页小计", "200", ""),
+    ("合计", "300", ""), ("总计", "310", "+10"),
+])
+def test_joined_scope_and_confirmation(multipage, tmp_path, label, total, delta):
+    header = ("项目", "金额")
+    first = (header, ("甲", "60"), ("乙", "40"))
+    second = (header, ("丙", "200"), (label, total))
+    multipage._review.document = document(*first)
+    multipage._states[1] = continuation_page(document(*second))
+    multipage._states[1].table.joined = False
+    multipage.show_page(1)
+    multipage._join.click()
+    cell = multipage._table.item(2, 1)
+    assert multipage._pending.text() == f"待核对 {int(bool(delta))} 处"
+    path = tmp_path / "result.xlsx"
+    combined = (*first, *second[1:])
+    if delta:
+        assert cell.data(SEVERITY_ROLE) == Severity.ERROR and f"差额 {delta}" in cell.toolTip()
+        multipage._table.setCurrentCell(2, 1)
+        multipage._confirm()
+        assert "已确认" in cell.toolTip() and not cell.data(SEVERITY_ROLE)
+    else:
+        assert not cell.data(SEVERITY_ROLE) and not cell.toolTip()
+    _, _, note = save_workbook(multipage, tmp_path, (combined,))
+    assert "待核对" not in note
+    with ZipFile(path) as book:
+        if delta:
+            comments = ET.fromstring(book.read("xl/comments1.xml"))
+            item, = comments.findall(".//{*}comment[@ref='B5']")
+            assert "".join(item.itertext()) == cell.toolTip()
+        else:
+            assert "xl/comments1.xml" not in book.namelist()
+    multipage._join.click()
+    if label == "合计":
+        assert "差额 +100" in cell.toolTip()

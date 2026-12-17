@@ -1,19 +1,33 @@
 """结果表的独立滚动视口；保留原生表格编辑、选区与委托。"""
 
 from PySide6.QtCore import (
-    QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, Signal,
+    QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, QSignalBlocker, Signal,
     QPoint, QPointF, Qt, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QLabel, QStyleOptionViewItem, QTableWidget,
+    QAbstractItemView, QApplication, QFrame, QLabel, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
 
 from styles import tokens as T
 from ui import subscribe_theme
 from . import export
 from .freeze import Divider, FrozenPanes
-from .model import CellMerge, GridSpec, TableCell, TableDocument
+from .model import CORRECTED, CellMerge, GridSpec, TableCell, TableDocument
+from .validation import severity
+from .workbench import SEVERITY_ROLE
+
+
+def cell_tip(cell, items):
+    lines = []
+    for item in items:
+        if item.is_total:
+            lines.append(item.message)
+        elif item.pending:
+            lines.append(f"待核对：{item.message}，请核对内容。")
+    if cell.status == CORRECTED:
+        lines.append(f"已修改（原识别：{cell.original_text or '（空）'}）")
+    return "\n".join(lines)
 
 
 def _header_cursor(horizontal, mode):
@@ -86,6 +100,33 @@ class ResultTable(QTableWidget):
         self.row_divider = Divider(self, True)
         self.column_divider = Divider(self, False)
         subscribe_theme(self._refresh_cursors)
+
+    def set_review_cell(self, row, column, cell, covered, items):
+        item = self.item(row, column)
+        if item is None:
+            item = QTableWidgetItem()
+            self.setItem(row, column, item)
+        item.setText(cell.text)
+        item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignRight if column > 0 else Qt.AlignLeft))
+        item.setFlags(Qt.NoItemFlags if covered else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+        self._set_findings(item, cell, items)
+
+    def refresh_findings(self, document, before, after):
+        # Qt 收到 dataChanged 即用旧值重置编辑器，即使只改底色也要阻断模型信号。
+        with QSignalBlocker(self.model()):
+            for pos in before.keys() | after.keys():
+                if before.get(pos) != after.get(pos):
+                    self._set_findings(self.item(*pos), document.cell(*pos), after.get(pos, ()))
+        self.viewport().update()
+        if self.panes:
+            for view in self.panes.views:
+                view.viewport().update()
+
+    @staticmethod
+    def _set_findings(item, cell, items):
+        pending = [finding for finding in items if finding.pending]
+        item.setData(SEVERITY_ROLE, severity(pending) if pending else None)
+        item.setToolTip(cell_tip(cell, items))
 
     def set_frozen(self, rows, columns):
         self.apply_freeze(self.grid, (rows, columns))

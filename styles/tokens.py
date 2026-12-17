@@ -34,7 +34,7 @@ LIGHT = {
     "border":            "#dcdfe6",
     "input":             "#e4e4e7",  # --input
     "ring":              "#18181b",  # --ring（focus 环）
-    # OCR 文字标记用的浅底，同时是 XLSX 待核底色。界面表格单独用 table_pending。
+    # OCR 文字标记用的浅底，表格和 XLSX 共用 table_pending 与 table_error。
     "pending":           "#fef3c7",
     # 文字识别全文里低置信度文字的波浪线（amber-700）。
     "pending_line":      "#b45309",
@@ -75,12 +75,14 @@ LIGHT.update({
     "table_control": "#f5f6f8", "table_selection": "#e7f0eb", "table_tint": "#1c217346", "table_header": "#cfeadb",
     "table_grid": "#aeb6c1", "table_header_edge": "#a4abb5",
     "table_pending": "#fff6d9", "table_pending_foreground": "#735000",
+    "table_error": "#fce5e5", "table_error_foreground": "#902b30",
     "table_hover": "#eeeeef", "table_focus": "#246fd1", "table_green": "#107c41",
 })
 DARK.update({
     "table_control": "#2a2d34", "table_selection": "#1f362f", "table_tint": "#2c4cc38a", "table_header": "#214638",
     "table_grid": "#606a77", "table_header_edge": "#69737f",
     "table_pending": "#382f20", "table_pending_foreground": "#ffdc91",
+    "table_error": "#48292d", "table_error_foreground": "#ffbaba",
     "table_hover": "#373d47", "table_focus": "#8abbff", "table_green": "#58d69b",
 })
 for palette in (LIGHT, DARK):

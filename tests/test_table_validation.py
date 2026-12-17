@@ -1,0 +1,204 @@
+"""用真实识别格和 XLSX 单元格验证复核状态、底色和批注。"""
+
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
+from styles import tokens as T
+from table import export
+from table.model import GridSpec, Rect, Token
+from table.review import TableReview
+from table.validation import Kind, Severity, Status
+from table.workbench import SEVERITY_ROLE
+from tools.check_table_clipboard import merged_dialog
+
+ROWS = (("甲", "100"), ("乙", "200"), ("合计", "310"))
+
+
+def review_for(rows=ROWS, low=()):
+    grid = GridSpec(tuple(range(0, 40 * len(rows) + 1, 40)), tuple(range(0, 100 * len(rows[0]) + 1, 100)))
+    tokens = [Token(value, .5 if (r, c) in low else 1,
+                    Rect(c * 100 + 5, r * 40 + 5, c * 100 + 65, r * 40 + 25))
+              for r, row in enumerate(rows) for c, value in enumerate(row) if value]
+    return TableReview(tokens, grid)
+
+
+def exported(document, path, ref, color):
+    export.save(document, str(path))
+    with ZipFile(path) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        cell = sheet.find(f".//{{*}}c[@r='{ref}']")
+        assert cell.get("t") == "s" and cell.find("{*}f") is None
+        strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
+        value = strings[int(cell.findtext("{*}v"))].findtext("{*}t")
+        styles = ET.fromstring(book.read("xl/styles.xml"))
+        style = styles.find("{*}cellXfs")[int(cell.get("s"))]
+        fill = styles.find("{*}fills")[int(style.get("fillId"))]
+        assert fill.find(".//{*}fgColor").get("rgb") == "FF" + T.LIGHT[color][1:].upper()
+        comments = ET.fromstring(book.read("xl/comments1.xml"))
+        comment, = comments.findall(f".//{{*}}comment[@ref='{ref}']")
+        return value, "".join(comment.itertext())
+
+
+def test_confirm_original_total(tmp_path):
+    review = review_for()
+    original = review.document
+    item, = original.findings[2, 1]
+    assert item.kind == Kind.TOTAL_MISMATCH and item.severity == Severity.ERROR
+    assert item.location == (2, 1) and item.pending
+    assert review.pending_cells() == [(2, 1)] and original.pending_count == 1
+    message = "合计不符：上方明细合计 300，当前值 310，差额 +10"
+    path = tmp_path / "result.xlsx"
+    assert exported(original, path, "B3", "table_error") == ("310", message)
+    assert review.confirm(2, 1) and not review.confirm(2, 1)
+    confirmed = review.document
+    assert confirmed.rows == ROWS and confirmed.cell(2, 1).original_text == "310"
+    assert confirmed.pending_count == 0 and not review.pending_cells()
+    assert confirmed.findings[2, 1][0].status == Status.CONFIRMED
+    assert exported(confirmed, path, "B3", "table_error") == ("310", "已确认原凭证" + message)
+    review.undo()
+    assert review.document == original
+    review.redo()
+    assert review.document == confirmed
+    # 合计未动、明细之和也未动，但参与验算的两笔金额已变。
+    review.edit_many([(0, 1, "110"), (1, 1, "190")], manual=True)
+    assert review.pending_cells() == [(2, 1)]
+    review.edit(2, 1, "300")
+    assert not review.document.findings
+    export.save(review.document, str(path))
+    with ZipFile(path) as book:
+        assert "xl/comments1.xml" not in book.namelist()
+
+
+@pytest.mark.parametrize("amounts", [("", "100", "200"), ("100", "", "200"), ("100", "200", ""),
+                                     ("100", "  ", "210"), ("", "", "")])
+def test_missing_amount_is_not_a_mismatch(tmp_path, amounts):
+    rows = tuple(zip("甲乙丙", amounts)) + (("合计", "310"),)
+    review = review_for(rows)
+    item, = review.document.findings[3, 1]
+    assert item.kind == Kind.INCOMPLETE and item.severity == Severity.WARNING
+    assert review.pending_cells() == [(3, 1)]
+    value, note = exported(review.document, tmp_path / "incomplete.xlsx", "B4", "table_pending")
+    assert value == "310" and "无法完整验算" in note and "合计不符" not in note and "差额" not in note
+    assert review.confirm(3, 1) and review.document.rows == tuple((a, b.strip()) for a, b in rows)
+    assert not review.pending_cells()
+
+
+def test_confirmation_survives_regrid_only_for_same_amounts():
+    review = review_for()
+    review.confirm(2, 1)
+    grid = GridSpec((0, 40, 80, 120), (0, 95, 200))
+    review.set_grid(grid, final=False)
+    assert not review.pending_cells()
+    review.replace_source(review._tokens, grid, (1, 1))
+    assert review.document.findings[2, 1][0].status == Status.CONFIRMED
+    changed = (Token("120", 1, Rect(105, 5, 165, 25)),)
+    review.replace_source(tuple(t for t in review._tokens if t.text != "100") + changed, grid, (1, 1))
+    assert review.pending_cells() == [(2, 1)]
+    review.undo()
+    assert not review.pending_cells()
+
+
+def test_overlap_and_correction(tmp_path):
+    review = review_for(low={(2, 1)})
+    assert review.document.pending_count == 1
+    assert {f.kind for f in review.document.findings[2, 1]} == {Kind.LOW_CONFIDENCE, Kind.TOTAL_MISMATCH}
+    path = tmp_path / "overlap.xlsx"
+    _, note = exported(review.document, path, "B3", "table_error")
+    assert "合计不符" in note and "识别把握较低" in note and "置信度" not in note
+    review.confirm(2, 1)
+    assert not review.pending_cells()
+    _, note = exported(review.document, path, "B3", "table_error")
+    assert "已确认原凭证合计不符" in note and "识别" not in note
+    review.edit(2, 1, "309")
+    mismatch, ocr = review.document.findings[2, 1]
+    assert mismatch.pending and ocr.status == Status.CORRECTED
+    assert review.pending_cells() == [(2, 1)]
+
+
+def test_workbench_navigation(qapp):
+    dialog = merged_dialog(qapp, (("甲", "100", "10"), ("乙", "200", ""), ("合计", "310", "12")), ())
+    table = dialog._table
+    try:
+        assert dialog._pending.text() == "待核对 2 处"
+        assert table.item(2, 1).data(SEVERITY_ROLE) == Severity.ERROR
+        assert table.item(2, 2).data(SEVERITY_ROLE) == Severity.WARNING
+        QTest.keyClick(table, Qt.Key_F8)
+        assert table.currentItem() is table.item(2, 1)
+        table.editItem(table.currentItem())
+        qapp.processEvents()
+        editor = dialog.cell_editor()
+        editor.setPlainText("311")
+        QTest.keyClick(editor, Qt.Key_Return, Qt.ControlModifier)
+        assert dialog._review.document.pending_count == 2
+        assert table.currentItem() is table.item(2, 2)
+        QTest.keyClick(table, Qt.Key_F8)
+        assert table.currentItem() is table.item(2, 1)
+        QTest.keyClick(table, Qt.Key_Return, Qt.ControlModifier)
+        assert table.item(2, 1).text() == "311" and "已确认" in table.item(2, 1).toolTip()
+        assert not table.item(2, 1).data(SEVERITY_ROLE)
+        assert table.currentItem() is table.item(2, 2)
+        assert table.selectedItems() == [table.item(2, 2)]
+        dialog._confirm_button.click()
+        assert dialog._pending.isHidden() and dialog._next.isHidden() and dialog._confirm_button.isHidden()
+        assert not dialog._next_shortcut.isEnabled()
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("raw", ["1,234", "1.234", "1O34", "待补", "—"])
+def test_unreadable_amount_is_not_a_boundary(tmp_path, raw):
+    rows = (("项目", "金额"), ("甲", raw), ("乙", "200"), ("合计", "1434"))
+    review = review_for(rows)
+    item, = review.document.findings[3, 1]
+    assert item.kind == Kind.INCOMPLETE and item.severity == Severity.WARNING
+    assert item.evidence == (raw, "200", "1434")
+    value, note = exported(review.document, tmp_path / "dirty.xlsx", "B4", "table_pending")
+    assert value == "1434" and "无法完整验算" in note and "空白" not in note and "差额" not in note
+    review.confirm(3, 1)
+    review.edit(1, 1, "1234")
+    assert not review.document.findings
+
+
+@pytest.mark.parametrize("periods", [("2024", "2025"), ("2024.12", "2025.12"), ("FY24", "FY25")])
+def test_period_headers_are_not_amounts(tmp_path, periods):
+    doc = review_for((("项目", *periods), ("甲", "100", "200"), ("乙", "50", "60"), ("合计", "150", "260"))).document
+    assert not doc.findings
+    path = tmp_path / "periods.xlsx"
+    export.save(doc, str(path))
+    with ZipFile(path) as book:
+        assert "xl/comments1.xml" not in book.namelist()
+    review = review_for((("上海", "2024"), ("北京", "200"), ("合计", "2224")))
+    assert not review.document.findings
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_subtotals_are_not_details_in_cross_page_total(remove, tmp_path):
+    header = ("项目", "金额")
+    first = review_for((header, ("甲", "100"), ("本页小计", "100")))
+    second = review_for((header, ("乙", "200"), ("本页小计", "200"), ("跨页总计", "310")))
+    combined = export.stack([first.document, second.document], remove)
+    item, = combined.findings[len(combined.cells) - 1, 1]
+    assert item.evidence == ("100", "200", "310")
+    ref = f"B{len(combined.cells)}"
+    value, note = exported(combined, tmp_path / "joined.xlsx", ref, "table_error")
+    assert value == "310" and "差额 +10" in note
+
+
+def test_first_detail_after_header_removal_is_not_a_second_header():
+    header = ("摘要", "金额（元）")
+    first = review_for((header, ("甲", "100")))
+    second = review_for((header, ("项目", "2024"), ("乙", "200"), ("本页小计", "2224")))
+    assert not second.document.findings
+    combined = export.stack([first.document, second.document], True)
+    assert combined.rows == first.document.rows + second.document.rows[1:]
+    assert not combined.findings
+
+
+def test_first_unreadable_amount_is_not_a_header():
+    page = review_for((("甲", "错误金额"), ("乙", "200"), ("合计", "1434")))
+    item, = page.document.findings[2, 1]
+    assert item.kind == Kind.INCOMPLETE and item.evidence[0] == "错误金额"

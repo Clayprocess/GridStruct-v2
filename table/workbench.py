@@ -2,8 +2,8 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen, QPolygon
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
@@ -11,10 +11,10 @@ from PySide6.QtWidgets import (
 from styles import tokens as T
 from ui import AppButton, MultilineDelegate, show_toast
 from .reference import draw_link_frame, link_color
+from .validation import Severity
 
 AMOUNT_ROLE = Qt.UserRole + 17
-PENDING_ROLE = Qt.UserRole + 18
-TOTAL_WARNING_ROLE = Qt.UserRole + 19
+SEVERITY_ROLE = Qt.UserRole + 18
 
 
 class _SelectionTotal(AppButton):
@@ -292,18 +292,20 @@ class AmountDelegate(MultilineDelegate):
         if preview is None or preview.status not in ("changed", "ambiguous"):
             foreground = colors["table_foreground"]
             linked = any(area.contains(index.column(), index.row()) for area in self.linked)
-            if not selected and linked:
-                painter.fillRect(option.rect, link_color())
-            elif index.data(PENDING_ROLE):
-                painter.fillRect(option.rect, QColor(colors["table_pending"]))
-                foreground = colors["table_pending_foreground"]
+            severity = index.data(SEVERITY_ROLE)
+            if severity:
+                token = "table_error" if severity == Severity.ERROR else "table_pending"
+                painter.fillRect(option.rect, QColor(colors[token]))
+                foreground = colors[token + "_foreground"]
                 # 让选区透出待核底色，避免选中后误以为已经核对。
                 if selected:
                     painter.fillRect(option.rect, QColor(colors["table_tint"]))
+            elif not selected and linked:
+                painter.fillRect(option.rect, link_color())
             painter.setPen(QColor(foreground))
             painter.setFont(opt.font)
             painter.drawText(option.rect.adjusted(T.SPACE_2, 2, -T.SPACE_2, -2), int(opt.displayAlignment) | int(Qt.TextWrapAnywhere), text)
-            if selected and linked:
+            if linked and (selected or severity):
                 draw_link_frame(painter, option.rect)
         else:
             ambiguous = preview.status == "ambiguous"
@@ -324,11 +326,4 @@ class AmountDelegate(MultilineDelegate):
             painter.setPen(QPen(QColor(colors["table_green"]), T.GEMINI_METRICS["ring"]))
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(option.rect.adjusted(1, 1, -1, -1))
-        if preview is None and index.data(TOTAL_WARNING_ROLE):
-            corner = option.rect.topRight() + QPoint(-2, 2)
-            color = QColor(colors["table_pending_foreground"])
-            color.setAlphaF(0.75)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(color)
-            painter.drawPolygon(QPolygon([corner, corner + QPoint(-T.SPACE_2, 0), corner + QPoint(0, T.SPACE_2)]))
         painter.restore()
