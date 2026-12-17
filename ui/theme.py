@@ -1,16 +1,32 @@
 """应用完成调色板和 QSS 切换后，通知持有位图或自绘内容的控件。"""
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtGui import QGuiApplication, QPlatformSurfaceEvent, QWindow
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from .icons import app_icon
 from .menu import prepare_menu
+from .taskbar import sync_taskbar
 
 
 class _ThemeUpdates(QObject):
     changed = Signal(str)
 
     def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Show and isinstance(watched, QWidget)
+                and watched.windowType() in (Qt.Window, Qt.Dialog)):
+            if not watched.testAttribute(Qt.WA_SetWindowIcon):
+                watched.setWindowIcon(self.parent().windowIcon())
+            if (QGuiApplication.platformName() == "windows" and not watched.parentWidget()
+                    and not watched.windowHandle().property("taskbarHwnd")):
+                hwnd = int(watched.winId())
+                watched.windowHandle().setProperty("taskbarHwnd", hwnd)
+                sync_taskbar(hwnd)
+        if (event.type() == QEvent.PlatformSurface and isinstance(watched, QWindow)
+                and event.surfaceEventType() == QPlatformSurfaceEvent.SurfaceAboutToBeDestroyed
+                and (hwnd := watched.property("taskbarHwnd"))):
+            sync_taskbar(hwnd, clear=True)
+            watched.setProperty("taskbarHwnd", None)
         if event.type() == QEvent.Polish and isinstance(watched, QMenu):
             prepare_menu(watched)
         if (event.type() == QEvent.DynamicPropertyChange and watched is self.parent()
@@ -26,7 +42,7 @@ class _ThemeUpdates(QObject):
         app.setWindowIcon(icon)
         # 显式交给任务栏的窗口图标不会继承 QApplication 的变化。
         for window in app.topLevelWidgets():
-            if window.windowType() == Qt.Window and window.testAttribute(Qt.WA_SetWindowIcon):
+            if window.windowType() in (Qt.Window, Qt.Dialog) and window.testAttribute(Qt.WA_SetWindowIcon):
                 window.setWindowIcon(icon)
         for tray in app.findChildren(QSystemTrayIcon):
             tray.setIcon(icon)

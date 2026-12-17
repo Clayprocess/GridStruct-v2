@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from ocr import OCRController, OCRDocument, OCREngine, OCRResult, OCRResultDialog
 from styles import apply_theme, tokens as T
@@ -22,13 +22,39 @@ from table.grid import Candidate, Suggestion
 from table.model import GridSpec
 from table.pages import ImagePage
 from tray import create_tray
-from ui import app_icon_pixmap, install_theme_updates, set_taskbar_app_id
+from ui import APP_ICON_SIZES, app_icon_pixmap, install_theme_updates, set_taskbar_app_id
 
 
 def flush(app):
     app.processEvents()
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     app.processEvents()
+
+
+def check_taskbar_group(window):
+    # 直接读回 Shell 保存的分组图标和 ID，WM_GETICON 只能证明缩略图有图标。
+    import ctypes
+    from uuid import UUID
+
+    store = ctypes.c_void_p()
+    iid = UUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99").bytes_le
+    hwnd = ctypes.c_void_p(int(window.winId()))
+    ctypes.oledll.shell32.SHGetPropertyStoreForWindow(hwnd, iid, ctypes.byref(store))
+    methods = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    get_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(methods[5])
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(methods[2])
+    try:
+        for pid, expected in ((3, "gridstruct.ico,0"), (5, "Clayprocess.GridStructV2")):
+            key = UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le + pid.to_bytes(4, "little")
+            value = ctypes.create_string_buffer(24)
+            get_value(store, key, value)
+            try:
+                assert ctypes.c_ushort.from_buffer(value).value == 31  # VT_LPWSTR
+                assert ctypes.c_wchar_p.from_buffer(value, 8).value.endswith(expected)
+            finally:
+                ctypes.oledll.ole32.PropVariantClear(value)
+    finally:
+        release(store)
 
 
 def check_icons(app, image):
@@ -43,7 +69,7 @@ def check_icons(app, image):
 
     apply_theme(app, "light")
     tray = create_tray(app, {})
-    windows = [OCRResultDialog([], pixmap=QPixmap.fromImage(image)), TableDialog(image)]
+    windows = [OCRResultDialog([], pixmap=QPixmap.fromImage(image)), TableDialog(image), QDialog()]
     for window in windows:
         window.show()
 
@@ -58,6 +84,7 @@ def check_icons(app, image):
             if app.platformName() == "windows":
                 import ctypes
                 from ctypes import wintypes
+                check_taskbar_group(window)
                 send = ctypes.windll.user32.SendMessageW
                 send.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
                 send.restype = ctypes.c_ssize_t
@@ -65,6 +92,7 @@ def check_icons(app, image):
                 for kind in (0, 1):
                     assert send(int(window.winId()), 0x007F, kind, 0), (window.windowTitle(), kind)
         for icon in icons:
+            assert {size.width() for size in icon.availableSizes()} == set(APP_ICON_SIZES)
             assert icon.pixmap(QSize(16, 16), 1.0).toImage() == expected, mode
 
     try:

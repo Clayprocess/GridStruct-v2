@@ -3,8 +3,11 @@ import QtQuick
 import QtQuick.Controls.Basic
 import "../components"
 
-Item {
+Rectangle {
     id: root
+    color: g.canvas
+    property bool rounded: false
+    radius: rounded ? g.cardRadius : 0
     property int scrollExtent
     property int scrollMin
     property string hotkeyField
@@ -63,14 +66,16 @@ Item {
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) dismiss() }
     Shortcut { sequences: [StandardKey.Find]; onActivated: { search.forceActiveFocus(); search.selectAll() } }
 
-    // 外沿只由窗口底板或 DWM 绘制，避免分数缩放时两套圆角的像素覆盖不一致。
-    Item {
+    // Windows 11 由 DWM 裁整窗，只有自绘阴影时才给左侧留圆角。
+    Rectangle {
+        color: g.sidebar
+        radius: root.radius
         width: root.sidebarWidth
         height: parent.height
         Rectangle {
-            width: parent.width
-            y: g.cardRadius
-            height: parent.height - 2 * y
+            anchors.right: parent.right
+            width: parent.radius
+            height: parent.height
             color: g.sidebar
         }
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: g.line }

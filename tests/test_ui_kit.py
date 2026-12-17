@@ -477,3 +477,16 @@ def test_toast(window, qapp):
     short.destroyed.connect(lambda: closed.append(True))
     QTest.qWait(60)
     assert closed
+
+
+@pytest.mark.parametrize("mode,minimum", [("light", 2), ("dark", 3)])
+def test_table_grid_contrast(mode, minimum):
+    def luminance(value):
+        def linear(c):
+            return c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4
+        return .05 + sum(w * linear(c) for w, c in zip((.2126, .7152, .0722), QColor(value).getRgbF()))
+
+    grid = luminance(T.THEMES[mode]["table_grid"])
+    for role, threshold in (("sheet", minimum), ("selected", 1.5)):
+        surface = luminance(T.GEMINI[mode][role])
+        assert max(grid, surface) / min(grid, surface) >= threshold

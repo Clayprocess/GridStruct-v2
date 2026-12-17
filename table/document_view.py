@@ -89,7 +89,9 @@ class _Table(QTableWidget):
         else:
             self.resizeRowToContents(row)
         bar = self.horizontalScrollBar()
-        self.setFixedHeight(self.verticalHeader().length() + (bar.sizeHint().height() if bar.maximum() else 0))
+        # Qt 只画单元格右边和下边，样式表补的上边框也要计入高度。
+        height = self.contentsMargins().top() + self.verticalHeader().length()
+        self.setFixedHeight(height + (bar.sizeHint().height() if bar.maximum() else 0))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

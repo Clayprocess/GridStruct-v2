@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -112,10 +113,31 @@ def copy_licenses(bundle):
         shutil.copyfile(runtime.locate_file(f"onnxruntime/{name}"), destination / name)
 
 
+def verify_exe_icon(path, resources):
+    # PyInstaller 将 ICO 拆成图标组和各尺寸的 PNG，任务栏按资源 ID 1 取整组。
+    ico = (ROOT / "assets/app/gridstruct.ico").read_bytes()
+    groups = resources.get(14, {}).get(1, {})  # RT_GROUP_ICON
+    count = int.from_bytes(ico[4:6], "little")
+    group = ico[:6]
+    for index in range(count):
+        entry = 6 + index * 16
+        length, offset = struct.unpack_from("<II", ico, entry + 8)
+        icon_id = index + 1
+        group += ico[entry:entry + 12] + struct.pack("<H", icon_id)
+        images = resources.get(3, {}).get(icon_id, {})  # RT_ICON
+        if ico[offset:offset + length] not in images.values():
+            raise RuntimeError(f"{path.name} 图标资源 {icon_id} 缺失或不一致。")
+    if group not in groups.values():
+        raise RuntimeError(f"{path.name} 缺少完整的应用图标组。")
+
+
 def verify_bundle(bundle):
+    from PyInstaller.utils.win32.winresource import get_resources
+
     for name in EXECUTABLES:
         if not (bundle / name).is_file():
             raise RuntimeError(f"构建未输出 {name}。")
+        verify_exe_icon(bundle / name, get_resources(str(bundle / name), types=[3, 14]))
     runtime = bundle / "_internal"
     if any(runtime.rglob("icuuc.dll")):
         raise RuntimeError("包内第三方 icuuc.dll 会遮蔽 Qt 所需的 Windows 系统 ICU。")

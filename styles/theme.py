@@ -736,6 +736,12 @@ QWidget#TableWorkbench QTableWidget#DocumentGrid[linked="true"] {{
 }}
 QWidget#TableWorkbench QTableWidget#DocumentGrid,
 QWidget#TableWorkbench QTableWidget#ReferenceOutput {{ font-size: {m['bodySize']}px; }}
+QWidget#TableWorkbench QTableWidget#DocumentGrid {{
+    gridline-color: {t['table_grid']};
+    border-radius: 0;
+    border-top: {T.HAIRLINE}px solid {t['table_grid']};
+    border-left: {T.HAIRLINE}px solid {t['table_grid']};
+}}
 QWidget#TableWorkbench QTableWidget#DocumentGrid::item {{ padding: 4px 6px; }}
 QWidget#TableWorkbench QProgressBar {{
     border: none; background: transparent;

@@ -258,6 +258,24 @@ def window_buttons(dialog):
     return buttons
 
 
+def check_settings_surface(dialog, mode):
+    # 整窗截图会把透明像素与底层 QWidget 合成，必须同时检查 Qt Quick 自身的帧。
+    view = dialog._view
+    colors = T.GEMINI[mode]
+    assert dialog._root.property("color") == QColor(colors["canvas"])
+    frame = view.grabFramebuffer()
+    for x, role in ((48, "sidebar"), (view.width() - 20, "canvas")):
+        for y in (1, view.height() - 2):
+            assert frame.pixelColor(QPoint(x, y) * view.devicePixelRatioF()) == QColor(colors[role])
+    assert frame.pixelColor(frame.width() - 12, frame.height() // 2) == QColor(colors["canvas"])
+    if dialog.contentsMargins().isNull():
+        assert not view.testAttribute(Qt.WA_TranslucentBackground)
+        assert view.quickWindow().color() == QColor(colors["canvas"])
+        for x in (0, frame.width() - 1):
+            for y in (0, frame.height() - 1):
+                assert frame.pixelColor(x, y).alpha() == 255
+
+
 def check_caption(app):
     win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
     with patch.object(QApplication, "platformName", return_value="windows"), \
@@ -276,6 +294,7 @@ def check_caption(app):
         dialog.show()
         app.processEvents()
         assert not dialog.testAttribute(Qt.WA_TranslucentBackground) and dialog.contentsMargins().isNull()
+        check_settings_surface(dialog, "light")
         assert dll.user32.SetWindowLongW.call_args.args[2] & 0x00040000
         dwm = dll.dwmapi.DwmSetWindowAttribute
         assert dwm.call_args.args[1] == 33 and dwm.call_args.args[2]._obj.value == 2
@@ -300,6 +319,7 @@ def check_caption(app):
         assert app.property("theme_mode") == "light"
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
         assert app.property("theme_mode") == "dark"
+        check_settings_surface(dialog, "dark")
         if hasattr(Qt, "ExpandedClientAreaHint"):
             scheme.assert_called_with(Qt.ColorScheme.Dark)
         QTest.mouseClick(buttons["关闭"], Qt.LeftButton)
@@ -345,6 +365,7 @@ def check_windows(app):
             shot = dialog.grab().toImage()
             assert shot.save(str(output / f"{mode}-{name}.png"))
             check_corners(dialog)
+            check_settings_surface(dialog, mode)
             for x, role in ((48, "sidebar"), (460, "canvas")):
                 column = round(x * shot.devicePixelRatio())
                 top = dialog.contentsMargins().top()

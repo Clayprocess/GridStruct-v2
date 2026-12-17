@@ -2,7 +2,6 @@
 
 from functools import cache, lru_cache
 import os
-import sys
 
 from PySide6.QtCore import QLibraryInfo, QRectF, QSize, Qt
 from PySide6.QtGui import QIcon, QIconEngine, QImage, QPainter, QPixmap
@@ -126,16 +125,6 @@ def workbench_icon(name: str, mode: str) -> QIcon:
 
 APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "app"))
 APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-
-
-def set_taskbar_app_id() -> None:
-    """两个入口共用任务栏分组，源码运行时也能与其他 Python 应用区分。"""
-    if sys.platform == "win32":
-        import ctypes
-        try:
-            ctypes.oledll.shell32.SetCurrentProcessExplicitAppUserModelID("Clayprocess.GridStructV2")
-        except OSError as error:
-            print(f"[GridStruct-V2] Windows 任务栏分组设置失败：{error}", file=sys.stderr)
 
 
 def _app_variant(size: int) -> str:
