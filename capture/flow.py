@@ -87,7 +87,8 @@ class ScreenshotFlow(QObject):
     def _prepare_panel(self):
         if self._phase is not Phase.SELECTING or self._panel is not None:
             return
-        self._panel = FloatPanel(self._app.property("theme_mode") or self._mode)
+        self._panel = FloatPanel(self._app.property("theme_mode") or self._mode,
+                                 record=bool(getattr(self._app, "record_flow", None)))
         self._win.route_keyboard(self._panel)
         self._panel.toolSelected.connect(self._select_tool)
         self._panel.actionTriggered.connect(self._trigger_action)
@@ -153,6 +154,9 @@ class ScreenshotFlow(QObject):
         if action == "cancel":
             # 与 Esc 一致：框选阶段直接退出，不先转成标注窗口再问。
             self._win.close()
+            return
+        if action == "record":
+            self._win.record()
             return
         if action == "longshot":
             # confirm() 同步发出 regionSelected，_on_region 按这个阶段改走长截图。
@@ -266,9 +270,10 @@ class ScreenshotFlow(QObject):
         crosses_screens = sum(frame.geometry.intersects(rect) for frame in capture.frames) > 1
 
         panel, self._panel = self._panel, None
-        toolbar_pos = panel.manual_position() if panel is not None else None
+        # 跨屏标注会重新裁定视口，交接时沿用屏幕上实际显示的主条锚点。
+        toolbar_pos = panel.main_position() if panel is not None and panel.isVisible() else None
         if panel is not None:
-            # 保存对话框会进入嵌套事件循环，deleteLater 要等外层点击返回；框选条还多一个录制按钮。
+            # 保存对话框会进入嵌套事件循环，deleteLater 要等外层点击返回。
             panel.hide()
             panel.deleteLater()
         self._shot = None
@@ -278,7 +283,9 @@ class ScreenshotFlow(QObject):
         mode = self._app.property("theme_mode") or self._mode
         # 跨屏导出保留各屏原生像素，单个标注视口不能再假定统一的屏幕 DPR。
         self._ann = AnnotationWindow(cropped, position, mode, scrollable=crosses_screens,
-                                     capture_region=rect, toolbar_pos=toolbar_pos)
+                                     capture_region=rect, toolbar_pos=toolbar_pos,
+                                     record=bool(getattr(self._app, "record_flow", None)))
+        self._ann.recordRequested.connect(self._record_region)
         self._ann.finished.connect(self._on_finished)
         self._ann.cancelled.connect(self._cleanup)
         self._ann.longshotRequested.connect(self.start_longshot)
@@ -286,6 +293,11 @@ class ScreenshotFlow(QObject):
         self._ann.show()
         self._ann.raise_()
         self._ann.activateWindow()
+
+    def _record_region(self, region):
+        pixels = self._win.selection_pixels
+        self._cleanup()
+        self._app.record_flow.start_region(region, pixels)
 
     def _on_finished(self, pixmap):
         QApplication.clipboard().setPixmap(pixmap)

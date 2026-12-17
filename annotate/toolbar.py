@@ -69,6 +69,7 @@ def shortcut_tool(event, current_tool=None):
 UNDO_ACTION = ("undo", "撤销", "undo-2")
 ACTIONS: list[tuple[str, str, str]] = [
     ("longshot", "长截图", "longshot"),
+    ("record", "录制区域", "record"),
     ("ocr", "文字识别", "scan-text"),
     ("table", "表格识别", "table"),
     ("pin", "贴图", "pin"),
@@ -92,7 +93,7 @@ def shortcut_action(event):
         return "save"
 
 
-_SHORTCUTS = {"undo": "Ctrl+Z", "save": "Ctrl+S",
+_SHORTCUTS = {"record": "Shift+R", "undo": "Ctrl+Z", "save": "Ctrl+S",
               **{action: chr(key) for key, action in _OUTPUT_KEYS.items()},
               CONFIRM_ID: "Ctrl+C / Enter", CANCEL_ID: "Esc"}
 _SHORTCUTS.update({
@@ -289,7 +290,7 @@ class FloatPanel(QWidget):
     toolSelected = Signal(str)     # 标注工具被选中 -> 工具 id
     actionTriggered = Signal(str)  # 操作按钮被点击 -> 操作 id（含 confirm / cancel）
 
-    def __init__(self, mode: str = "light", parent=None):
+    def __init__(self, mode: str = "light", parent=None, *, record=False):
         super().__init__(
             parent,
             Qt.FramelessWindowHint | floating_window_type() | Qt.WindowStaysOnTopHint,
@@ -390,6 +391,8 @@ class FloatPanel(QWidget):
         self._more.hide()
         self._overflow = {}
         for action_id, label, icon_name in ACTIONS + _END_BUTTONS:
+            if action_id == "record" and not record:
+                continue
             if action_id == CANCEL_ID:
                 layout.addWidget(self._more)
             btn = self._make_button(action_id, label, icon_name)
@@ -980,10 +983,13 @@ class FloatPanel(QWidget):
     def set_manual_position(self, pos: QPoint | None) -> None:
         self._manual = pos
 
+    def main_position(self) -> QPoint:
+        row = self._button_row.mapToGlobal(QPoint())
+        return QPoint(row.x() - self._root_layout.contentsMargins().left(), row.y())
+
     def keep_position(self) -> None:
         """拖动结束：记下主条位置，再按新位置重新决定二级面板放在哪一侧。"""
-        row = self._button_row.mapToGlobal(QPoint())
-        self._manual = QPoint(row.x() - self._root_layout.contentsMargins().left(), row.y())
+        self._manual = self.main_position()
         self.set_position_near(self._near)
 
     def reset_position(self) -> None:
