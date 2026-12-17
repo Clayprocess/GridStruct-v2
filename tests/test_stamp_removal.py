@@ -103,3 +103,30 @@ def test_other_colors_and_alpha():
     assert np.array_equal(actual[..., 3], pixels[..., 3])
     assert not np.ptp(actual[:, 3:, :3], axis=2).any()
     assert pixels[0, 3, 1] == 37
+
+
+def translucent_stamp(ink, opacity, text):
+    paper = np.full((120, 320), 255, np.uint8)
+    cv2.putText(paper, "12345", (40, 77), cv2.FONT_HERSHEY_SIMPLEX, 1.6, 0, 3, cv2.LINE_AA)
+    paper[paper <= 128] = text
+    paper[paper > 128] = 255
+    cv2.line(paper, (10, 27), (300, 27), 162, 1)
+    seal = np.zeros_like(paper)
+    cv2.circle(seal, (120, 60), 50, 255, 10)
+    cv2.line(seal, (72, 60), (168, 60), 255, 16)
+    rgb = cv2.cvtColor(paper, cv2.COLOR_GRAY2RGB)
+    overlay = np.full_like(rgb, ink)
+    covered = seal == 255
+    rgb[covered] = cv2.addWeighted(rgb, 1 - opacity, overlay, opacity, 0)[covered]
+    return QImage(rgb.data, 320, 120, rgb.strides[0], QImage.Format_RGB888).copy(), paper, covered
+
+
+@pytest.mark.parametrize("ink, opacity, text", [((62, 41, 212), .55, 0), ((235, 27, 26), .45, 25)])
+def test_translucent_stamp(ink, opacity, text):
+    image, paper, covered = translucent_stamp(ink, opacity, text)
+    result = remove_stamps(image)
+    rgb = np.frombuffer(result.constBits(), np.uint8).reshape(120, 320, 3)
+    assert rgb[covered & (paper == text)].max() < 140
+    assert rgb[covered & (paper == 162)].max() < 210
+    assert rgb[covered & (paper == 255)].min() >= 240
+    assert np.ptp(rgb[covered], axis=1).max() == 0

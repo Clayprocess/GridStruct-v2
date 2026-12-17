@@ -30,9 +30,12 @@ def remove_stamps(image):
     # 不用无色纸面作分母，也不放大黑字中的微小色差。
     region = np.s_[y:y + height, x:x + width]
     peak, weight = peak[region], weight[region]
-    kernel = np.ones((9, 9), np.uint8)
+    kernel = np.ones((17, 17), np.uint8)
     strength = dominance[region]
-    core = cv2.compare(strength, cv2.dilate(strength, kernel), cv2.CMP_EQ)
+    # 半透明章覆盖纸面与笔画时，通道各自取整可令暗笔画的色差略大。
+    # 容许一个灰阶的误差，再从相近色差中取亮部，避免用笔画自身作分母。
+    core = cv2.compare(cv2.add(strength, 1), cv2.dilate(strength, kernel), cv2.CMP_GE)
+    core[weight == 0] = 0
     bright = cv2.dilate(cv2.bitwise_and(peak, peak, mask=core), kernel)
     bright[bright < 112] = 255
     target = cv2.max(peak, cv2.divide(peak, bright, scale=246))
