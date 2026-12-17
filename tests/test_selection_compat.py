@@ -154,6 +154,7 @@ def test_slow_uia_initialization_before_ready(qapp, monkeypatch, badge):
         return object()
 
     monkeypatch.setattr(uia, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(uia, "_user", Mock(), raising=False)
     monkeypatch.setattr(uia, "_automation", automation)
     monkeypatch.setattr(uia, "monotonic", lambda: now)
     monkeypatch.setattr(controller, "monotonic", lambda: now)
@@ -292,3 +293,87 @@ def test_windows_hotkey_and_raw_input(qapp, monkeypatch, phase):
         old.close()
         parent.close()
         child.close()
+
+
+@pytest.mark.parametrize("badge", [True, False])
+@pytest.mark.parametrize("case", ["cold", "warm", "focus", "password", "denied", "cancel", "empty", "copy"])
+def test_chromium_selection_before_screenshot(qapp, monkeypatch, badge, case):
+    """模拟 UIA 客户端已就绪，但前台网页仍只有窗口外壳。"""
+    from types import SimpleNamespace
+
+    now = 10.
+    focus = 11
+    user = Mock()
+    user.GetClassNameW.side_effect = lambda hwnd, buf, size: setattr(buf, "value", "Chrome_RenderWidgetHostHWND") or 1
+    monkeypatch.setattr(uia, "_user", user, raising=False)
+    monkeypatch.setattr(uia, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(uia, "foreground", lambda: 10)
+    monkeypatch.setattr(uia, "focused_window", lambda hwnd: focus)
+    monkeypatch.setattr(uia, "window_pid", lambda hwnd: 20)
+    monkeypatch.setattr(uia, "_allowed", lambda pid, **kwargs: case != "denied")
+    monkeypatch.setattr(uia, "_client_area", lambda *args: True)
+    monkeypatch.setattr(uia, "_interface", lambda stack, obj: obj)
+    monkeypatch.setattr(uia, "_integer", lambda obj, slot: 20 if slot == 20 else int(case == "password"))
+    monkeypatch.setattr(gesture, "register", lambda hwnd: True)
+    monkeypatch.setattr(controller, "monotonic", lambda: now)
+    monkeypatch.setattr(controller, "show_toast", Mock())
+    ctrl = controller.SelectionController(qapp)
+    ctrl.configure(True, case == "copy")
+    ctrl.worker = Mock()
+    ctrl.worker.is_alive.return_value = False
+    ctrl.pipe, child = Pipe()
+    ctrl._present = Mock()
+    selection = uia.Selection("invoice", (20, 10, 70, 20))
+    renderer = Mock(value=True)
+    target = uia.CopyTarget(10, 11, frozenset({20}), (1,))
+    queries = []
+
+    def get(obj, slot, *args, **kwargs):
+        nonlocal now, focus
+        if slot == 6:  # ElementFromHandle，只有渲染子窗口能唤醒网页
+            assert args[0].value == 11
+            queries.append("renderer")
+            return renderer
+        if slot == 14:
+            assert obj is renderer and args[0].value == 10014
+            queries.append("pattern")
+            now += .65
+            if case == "focus":
+                focus = 12
+        return Mock(value=True)
+
+    def selected(stack, element, stopped, fallback, points):
+        queries.append("selection")
+        if case == "warm" or "pattern" in queries and case == "cold":
+            return selection
+        if fallback:
+            assert "pattern" in queries
+            return fallback()
+
+    monkeypatch.setattr(uia, "_get", get)
+    monkeypatch.setattr(uia, "_selected", selected)
+    monkeypatch.setattr(uia, "_runtime_id", lambda stack, element: (1,))
+    monkeypatch.setattr(uia, "sleep", lambda delay: None)
+    try:
+        if badge:
+            ctrl.probe(10, ((20, 20), (90, 20)))
+        else:
+            ctrl.trigger(hotkey=True)
+        hwnd, deadline, options = child.recv()
+        result = uia.read(hwnd, lambda: now >= deadline or case == "cancel" and "renderer" in queries,
+                          automation=object(), **options)
+        if case in ("warm", "cold"):
+            assert result == selection
+            assert now < deadline
+            child.send(result)
+            ctrl._poll()
+            ctrl._present.assert_called_once_with(selection)
+        elif case == "copy":
+            assert result == target
+        else:
+            assert result is None
+        assert queries.count("renderer") == int(case not in ("warm", "denied", "password"))
+        assert queries.count("selection") <= (2 if case in ("cold", "empty", "copy") else 1)
+    finally:
+        child.close()
+        ctrl.shutdown()

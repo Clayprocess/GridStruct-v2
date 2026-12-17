@@ -1597,12 +1597,13 @@ def check_stream_buttons(app):
         for name in ("stop", "copy", "close"):
             card.present(uia.Selection("Hello world"))
             task = card.task
-            task.streamed.emit(0, "字" * 42)
+            # 首段与后续增量用不同字符，避免末尾 2000 字的等待条件提前满足。
+            task.streamed.emit(0, "首" * 42)
             QTest.qWait(220)
             app.clipboard().setText("原有内容")
             press_stream_button(card, name)
             if name == "copy":
-                assert app.clipboard().text() == "字" * 2042 and card.task is task
+                assert app.clipboard().text() == "首" * 42 + "字" * 2000 and card.task is task
             else:
                 assert task.cancel.is_set() and card.task is None
             assert card.isVisible() == (name != "close")
@@ -1914,6 +1915,8 @@ def check_selection_wakeup(app):
     from selection import gesture
     from tools import check_translation_service as fixture
     from translation import TranslationService, host
+    from translation.server import Server
+    from ui.translation_preview import _Session
 
     with TemporaryDirectory() as folder, ExitStack() as stack:
         data = Path(folder)
@@ -1938,27 +1941,9 @@ def check_selection_wakeup(app):
         ctrl.worker.is_alive.return_value = False
         ctrl.pipe, child = Pipe()
         stack.callback(child.close)
+        stack.callback(ctrl.deleteLater)
         stack.callback(ctrl.shutdown)
         monitor = ctrl.monitor
-        settings = SettingsDialog(apply_hotkeys=app.apply_hotkeys)
-        stack.callback(settings.deleteLater)
-        stack.callback(settings.close)
-        settings.show_translation()
-        settings.setModal(True)
-        settings.show()
-        QTest.qWait(40)
-        assert app.activeModalWidget() is settings
-        with patch.object(settings, "isActiveWindow", return_value=True):
-            hotkey()
-            assert not child.poll()
-        stack.enter_context(patch.object(settings, "isActiveWindow", return_value=False))
-        confirmation = SettingsDialog.about_dialog("test")
-        confirmation.setModal(True)
-        confirmation.show()
-        hotkey()
-        ctrl.probe(10, ((20, 20), (90, 20)))
-        assert not child.poll()
-        confirmation.close()
 
         def select(text, badge):
             if badge:
@@ -1981,13 +1966,6 @@ def check_selection_wakeup(app):
             return ctrl.card.root
 
         prompt = "Please check the invoice."
-        assert select(prompt, True).property("missing")
-        with patch.object(SettingsDialog, "exec") as nested:
-            ctrl.card.root.openSettings.emit()
-            nested.assert_not_called()
-        label = ctrl.card.root.findChild(QQuickItem, "waitLabel")
-        messages = []
-        label.messageChanged.connect(lambda: messages.append(label.property("message")))
         fixture.simulate(stack, fixture.sample(data))
         service = TranslationService(data)
         stack.callback(service.shutdown)
@@ -2000,11 +1978,67 @@ def check_selection_wakeup(app):
 
         stack.enter_context(patch.object(host, "_endpoint", return_value="test"))
         stack.enter_context(patch.object(host, "_open_pipe", connect))
-        session = settings._session
+        # 不先打开设置、截图工具条或工作台，首次翻译由划词入口创建会话。
+        assert app.findChild(_Session) is None
+        assert "发票" in select("invoice", True).property("result")
+        ctrl.dismiss()
+        assert app.findChild(_Session) is None
+        ready = Server.ready
+        proceed = Event()
+
+        def slow_start(server, request):
+            assert proceed.wait(15)
+            ready(server, request)
+
+        def check_loading(root):
+            wait(app, lambda: "正在启动离线翻译" in root.property("status"), "未显示启动进度")
+            QTest.qWait(3000)
+            assert not ctrl.timer.isActive() and ctrl.card.isVisible() and root.property("running")
+            assert ctrl.card.timeout.isActive() and not ctrl.card.task.cancel.is_set()
+            proceed.set()
+
+        stack.enter_context(patch.object(Server, "ready", slow_start))
+        stack.callback(proceed.set)
+        root = select(prompt, False)
+        session = TranslationTask.session()
         stack.callback(session.shutdown)
+        check_loading(root)
+        wait(app, lambda: not root.property("running"), "首次翻译未完成")
+        assert root.property("result") == "译文"
+        ctrl.dismiss()
+
+        settings = SettingsDialog(apply_hotkeys=app.apply_hotkeys)
+        stack.callback(settings.deleteLater)
+        stack.callback(settings.close)
+        settings.show_translation()
+        settings.setModal(True)
+        settings.show()
+        QTest.qWait(40)
+        assert app.activeModalWidget() is settings
+        with patch.object(settings, "isActiveWindow", return_value=True):
+            hotkey()
+            assert not child.poll()
+        stack.enter_context(patch.object(settings, "isActiveWindow", return_value=False))
+        confirmation = SettingsDialog.about_dialog("test")
+        confirmation.setModal(True)
+        confirmation.show()
+        hotkey()
+        ctrl.probe(10, ((20, 20), (90, 20)))
+        assert not child.poll()
+        confirmation.close()
+
+        with patch("selection.card.translation_installed", return_value=(False, "")):
+            assert select(prompt, True).property("missing")
+        with patch.object(SettingsDialog, "exec") as nested:
+            ctrl.card.root.openSettings.emit()
+            nested.assert_not_called()
+        label = ctrl.card.root.findChild(QQuickItem, "waitLabel")
+        messages = []
+        label.messageChanged.connect(lambda: messages.append(label.property("message")))
+        assert session is settings._session
         assert session.idle.interval() == 300_000 and service.idle_seconds == 300
         settings.close()
-        for state, badge in (("首次", False), ("手动", True), ("空闲", False), ("手动", False), ("空闲", True)):
+        for state, badge in (("手动", True), ("空闲", False), ("手动", False), ("空闲", True)):
             if state == "手动":
                 settings.show()
                 settings._release.click()
@@ -2024,9 +2058,13 @@ def check_selection_wakeup(app):
             # 只压缩空闲时钟。真实启动回环 SSE 子进程，检查加载期间浮卡和进度。
             service.idle_seconds = .2 if state == "手动" else 300
             messages.clear()
+            if state == "手动" and badge:
+                proceed.clear()
             root = select(prompt, badge)
             assert root.property("running") and not root.property("missing")
             assert label.isVisible()
+            if not proceed.is_set():
+                check_loading(root)
             wait(app, lambda: not root.property("running"), "冷启动未完成")
             assert any("正在启动离线翻译" in text for text in messages), messages
             assert root.property("result") == "译文", (state, root.property("status"))
@@ -2044,6 +2082,7 @@ def main():
     STAGE2.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as folder:
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
+        check_selection_wakeup(app)
         check_uia_ranges()
         check_paragraphs(app)
         check_gestures()
@@ -2068,7 +2107,6 @@ def main():
         check_conflict(app, config)
         check_position()
         check_keys(config)
-        check_selection_wakeup(app)
         try:
             with patch.object(uia, "foreground", return_value=10):
                 check_card(app, config)

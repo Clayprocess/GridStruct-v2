@@ -148,18 +148,22 @@ class SelectionController(QObject):
             return
         if not points:
             self.dismiss()
-        if hotkey and self.monitor:
-            self.monitor.expect_hotkey(self._hotkey_vk)
         self.hwnd = uia.foreground()
         self.points = points
         self.manual = hotkey and points is None
+        self.renderer = uia.web_focus(self.hwnd) if hotkey or points else None
+        self.startup_focus = self.renderer
         self.allow_copy = (self.manual or points is not None) and self.clipboard
-        if self.manual and (not self.worker or self.waiting_ready):
+        if self.manual and (not self.worker or self.waiting_ready or self.renderer):
             # 未启用自动圆标时也要监听启动期间的输入，不能对后来切换的控件复制。
             if not self._start_guard():
                 self._hint("无法确认取词期间的输入，请稍后重试。")
                 return
-            self.startup_focus = uia.focused_window(self.hwnd)
+            if not self.renderer:
+                self.startup_focus = uia.focused_window(self.hwnd)
+        monitor = self.monitor or self.copy_guard
+        if hotkey and monitor:
+            monitor.expect_hotkey(self._hotkey_vk)
         self.prepare()
         if not self.worker:
             self._stop_guard()
@@ -174,10 +178,13 @@ class SelectionController(QObject):
     def _request(self):
         # 跨段可能逐个读取多个 UIA 范围，快捷键和普通双击保持原有响应时限。
         timeout = .28 if not self.points else .90 if spans_lines(self.points) else .48
+        if self.renderer:
+            # 与截图吸附的 WebView2 查询同限，等待首次建树时仍可由新输入打断。
+            timeout = 1.5
         self.deadline = monotonic() + timeout
         try:
             self.pipe.send((self.hwnd, self.deadline, dict(
-                points=self.points, clipboard=self.allow_copy, app_pid=os.getpid())))
+                points=self.points, clipboard=self.allow_copy, app_pid=os.getpid(), renderer=self.renderer)))
         except OSError:
             self._reader_failed()
 
@@ -188,8 +195,8 @@ class SelectionController(QObject):
     def _poll(self):
         if not self.timer.isActive():
             return
-        if (self.hwnd != uia.foreground()
-                or self.waiting_ready and self.manual and uia.focused_window(self.hwnd) != self.startup_focus):
+        watch_focus = self.renderer or self.waiting_ready and self.manual
+        if self.hwnd != uia.foreground() or watch_focus and uia.focused_window(self.hwnd) != self.startup_focus:
             self._cancel_request()
             return
         if self.reaper.isActive():
