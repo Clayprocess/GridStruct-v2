@@ -7,6 +7,7 @@ from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 
 from . import grid
+from .borderless import recover_lines, scan_tables
 from .candidates import local_candidates
 from .model import Rect, SourceSpan, Token
 from .review import partition_sources, split_boundary
@@ -85,7 +86,7 @@ def _line_count(mask, axis, extent):
 def table_regions(pixels, masks=None):
     """整页里由表格线围成的表格区域，按阅读顺序；一张都没有返回空，由调用方退回整块内容。
 
-    只认有线表：无线表、三线表的位置靠文字排布猜不准，交给用户框选。
+    这里只认有线表。无框线表另按对齐的文字与墨迹投影判断。
     """
     import cv2
     height, width = pixels.shape[:2]
@@ -192,7 +193,7 @@ def text_source(items):
     return "pdf_text" if all(item.pdf_text for item in items) else "hybrid"
 
 
-def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual"):
+def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     source = text_source(tokens)
     if rect is not None:
@@ -205,39 +206,56 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
     except TableStructureError as exc:
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
-    suggestion = grid.suggest(pixels, tokens, structure, masks=masks, region_source=region_source)
+    suggestion = grid.suggest(pixels, tokens, structure, masks=masks, region_source=region_source,
+                              projected=projected)
     return TableResult(rect, tokens, suggestion, note, source)
+
+
+def _auto_regions(pixels, tokens):
+    masks = grid.rule_masks(pixels)
+    ruled = document_regions(pixels, tokens, masks)
+    if ruled:
+        areas, source = [(rect, None) for rect in ruled], "ruled"
+    elif scanned := scan_tables(pixels, tokens):
+        areas, source = scanned, "borderless"
+    else:
+        areas, source = [(content_rect(tokens, pixels), None)], "fallback"
+    # 二值化依赖图内亮度，形态学核长取决于宽高。只有整页原样分析才可复用。
+    if len(areas) != 1 or areas[0][0] != QRect(0, 0, pixels.shape[1], pixels.shape[0]):
+        masks = None
+    return areas, source, masks
 
 
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None):
     """返回 (整页文字框, 每张表的 TableResult)。
 
-    截图、贴图和识别文档都先在整张图里找有线表格，一张都没有就裁掉空白边当一张表，不把图片边缘当表格边界。
+    先找有线表，再按对齐文字找扫描表。证据不足时裁掉空白边当一张表。
     regions 为用户框选的区域时按框分析；tokens 为这张图已有的文字框时不再识别，
     改框后重新分析只跑结构，不重跑 OCR。on_results 在结构分析前交出完整 OCR 证据，
     不用分格用的轴对齐 Token 反造文字结果，保留旋转四点框与逐字位置。
     """
-    if tokens is None:
-        if results is None:
-            from ocr import OCREngine
-            results = OCREngine().recognize_image(image, on_stage=on_stage)
+    from_results = tokens is None
+    fresh = from_results and results is None
+    if fresh:
+        from ocr import OCREngine
+        results = OCREngine().recognize_image(image, on_stage=on_stage)
+    if from_results:
         results = tuple(results)
-        if on_results is not None:
-            on_results(results)
         tokens = tokens_from_results(results, image)
-    pixels = image_to_bgr(image)
-    masks = None
-    region_source = "manual"
-    if regions is None:
-        masks = grid.rule_masks(pixels)
-        regions = document_regions(pixels, tokens, masks)
-        region_source = "ruled" if regions else "fallback"
-        if not regions:
-            regions = [content_rect(tokens, pixels)]
-        # 二值化依赖图内亮度，形态学核长取决于宽高。只有整页原样分析才可复用。
-        if regions != [QRect(0, 0, pixels.shape[1], pixels.shape[0])]:
-            masks = None
+    try:
+        pixels = image_to_bgr(image)
+        if regions is None:
+            areas, source, masks = _auto_regions(pixels, tokens)
+            if fresh and source == "borderless":
+                results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio())
+                tokens = tokens_from_results(results, image)
+        else:
+            areas, source, masks = [(rect, None) for rect in regions], "manual", None
+    finally:
+        # 即使找框失败也先交付文字，重试复用本页证据。手动改框不能重置全文草稿。
+        if from_results and on_results is not None:
+            on_results(results)
     if on_stage is not None:
         on_stage("structure")
-    return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks, region_source=region_source)
-                         for rect in regions)
+    return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks, region_source=source,
+                                        projected=projected) for rect, projected in areas)
