@@ -10,6 +10,28 @@ import pytest
 from selection import clipboard, controller, gesture, uia
 
 
+@pytest.mark.parametrize("image", ["MS-Teams", "Teams", "Zoom", "CptHost", "zWebView2Agent", "zCefAgent"])
+def test_meeting_apps_skip_selection(monkeypatch, image):
+    kernel = Mock()
+    kernel.OpenProcess.return_value = 1
+    monkeypatch.setattr(uia, "_security", Mock(), raising=False)
+
+    def query_image(process, flags, path, size):
+        path.value = rf"C:\Apps\{image}.EXE"
+        return True
+
+    kernel.QueryFullProcessImageNameW.side_effect = query_image
+    monkeypatch.setattr(uia, "_kernel", kernel, raising=False)
+    monkeypatch.setattr(uia, "foreground", lambda: 10)
+    monkeypatch.setattr(uia, "window_pid", lambda hwnd: 41)
+    automation = Mock()
+    monkeypatch.setattr(uia, "_automation", automation)
+    for points in (None, ((20, 10), (80, 10))):
+        assert uia.read(10, lambda: False, points=points, clipboard=True) is None
+    automation.assert_not_called()
+    assert not uia._allowed(41, copying=True)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="验证 Windows 进程快照结构和父进程字段")
 def test_windows_process_parent():
     assert uia._process_parents()[os.getpid()] == os.getppid()
