@@ -1,7 +1,7 @@
 """结果表的独立滚动视口；保留原生表格编辑、选区与委托。"""
 
 from PySide6.QtCore import (
-    QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, Signal,
+    QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, QSignalBlocker, Signal,
     QPoint, QPointF, Qt, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
@@ -109,6 +109,21 @@ class ResultTable(QTableWidget):
         item.setText(cell.text)
         item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignRight if column > 0 else Qt.AlignLeft))
         item.setFlags(Qt.NoItemFlags if covered else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+        self._set_findings(item, cell, items)
+
+    def refresh_findings(self, document, before, after):
+        # Qt 收到 dataChanged 即用旧值重置编辑器，即使只改底色也要阻断模型信号。
+        with QSignalBlocker(self.model()):
+            for pos in before.keys() | after.keys():
+                if before.get(pos) != after.get(pos):
+                    self._set_findings(self.item(*pos), document.cell(*pos), after.get(pos, ()))
+        self.viewport().update()
+        if self.panes:
+            for view in self.panes.views:
+                view.viewport().update()
+
+    @staticmethod
+    def _set_findings(item, cell, items):
         pending = [finding for finding in items if finding.pending]
         item.setData(SEVERITY_ROLE, severity(pending) if pending else None)
         item.setToolTip(cell_tip(cell, items))

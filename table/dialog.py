@@ -1263,6 +1263,8 @@ class TableDialog(BaseDialog):
             else:
                 self._show_table()
         self._update_progress()
+        if index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
+            self._refresh_findings()
 
     @staticmethod
     def _table_state(result, has_text, resized_from=None):
@@ -1321,6 +1323,9 @@ class TableDialog(BaseDialog):
                 else:
                     self._show_table()
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
+            elif index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
+                self._refresh_findings()
+                self._sync_join_label()
             return
         state.error = message
         if self.mode == "table" and index == self._index and not _ready(self._current):
@@ -1727,7 +1732,24 @@ class TableDialog(BaseDialog):
     def _join_toggled(self, checked):
         if self._current is not None:
             self._current.joined = checked
+            self._refresh_findings()
             self._sync_join_label(notify=checked)
+
+    def _check_continuation(self):
+        previous = []
+        if self._current.joined and self._previous_ready(self._index):
+            position = (self._index, self._state.current)
+            group = next(group for group in self._sheet_groups()[0] if position in group)
+            previous = [self._states[p].tables[i].review.document for p, i in group[:group.index(position)]]
+        self._review.check_continuation(previous)
+
+    def _refresh_findings(self):
+        # 后台刚识别完上页时，不能重建表格或提交正在编辑的文字。
+        review = self._review
+        before = review.findings
+        self._check_continuation()
+        self._table.refresh_findings(review.document, before, review.findings)
+        self._refresh_actions()
 
     # ---- 状态同步 ----
 
@@ -1741,6 +1763,8 @@ class TableDialog(BaseDialog):
 
     def _refresh(self):
         self.space.dismiss()
+        self._check_continuation()
+        findings = self._review.findings
         document = self._review.document
         grid = document.grid
         table = self._table
@@ -1755,7 +1779,7 @@ class TableDialog(BaseDialog):
             for row, values in enumerate(document.cells):
                 for column, cell in enumerate(values):
                     table.set_review_cell(row, column, cell, grid.is_covered(row, column),
-                                          document.findings.get((row, column), ()))
+                                          findings.get((row, column), ()))
             for merge in grid.merges:
                 table.setSpan(merge.top, merge.left, merge.bottom - merge.top, merge.right - merge.left)
             if 0 <= current[0] < grid.row_count and 0 <= current[1] < grid.column_count:
@@ -1778,7 +1802,7 @@ class TableDialog(BaseDialog):
         self._split.setEnabled(review is not None and self._canvas.can_split)
         self._undo_button.setEnabled(review is not None and review.can_undo)
         self._redo_button.setEnabled(review is not None and review.can_redo)
-        count = review.document.pending_count if review is not None else 0
+        count = len(review.pending_cells()) if review is not None else 0
         self._pending.setText(f"待核对 {count} 处")
         self._next_shortcut.setEnabled(count > 0 and not self._amount_preview)
         row, column = self._table.currentRow(), self._table.currentColumn()

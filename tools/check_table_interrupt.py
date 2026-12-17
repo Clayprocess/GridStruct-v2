@@ -101,6 +101,44 @@ def check_canvas_tool_switch(app):
     assert changes == [True], "没在拖线时切工具不发提交"
 
 
+def check_previous_page_during_edit(app):
+    from table.analysis import TableResult
+    from table.dialog import TableDialog
+    from table.grid import Candidate, Suggestion
+    from table.model import GridSpec, Rect, Token
+    from table.pages import ImagePage
+
+    def analyze(page, rows):
+        grid = GridSpec((0, 40, 80, 120), (0, 100, 200))
+        tokens = tuple(Token(value, .99, Rect(c * 100 + 5, r * 40 + 5, c * 100 + 75, r * 40 + 25))
+                       for r, row in enumerate(rows) for c, value in enumerate(row))
+        suggestion = Suggestion(Candidate(grid, "structure", 1), (), "续表")
+        dialog.apply_analysis(tokens, (TableResult(None, tokens, suggestion),), page=page)
+
+    dialog = TableDialog([ImagePage(blank()), ImagePage(blank())])
+    dialog.show()
+    dialog.show_page(1)
+    analyze(1, (("项目", "金额"), ("丙", "200"), ("总计", "300")))
+    dialog._join.click()
+    app.processEvents()
+    table = dialog._table
+    item = table.item(2, 1)
+    assert "差额 +100" in item.toolTip()
+    table.setCurrentCell(2, 1)
+    table.editItem(item)
+    app.processEvents()
+    editor = dialog.cell_editor()
+    editor.setPlainText("310")
+    analyze(0, (("项目", "金额"), ("甲", "60"), ("乙", "40")))
+    app.processEvents()
+    assert not item.toolTip() and not dialog._review.pending_cells()
+    assert editor.toPlainText() == "310" and dialog._review.document.cell(2, 1).text == "300"
+    dialog._commit_editor()
+    assert "差额 +10" in item.toolTip()
+    dialog.close()
+    app.processEvents()
+
+
 def check_export_note_snapshot(app):
     from table.dialog import TableDialog
     from table.pages import ImagePage
@@ -195,6 +233,7 @@ def main():
             check_drag_interrupted()
             check_redo_while_dragging(app)
             check_canvas_tool_switch(app)
+            check_previous_page_during_edit(app)
             check_export_note_snapshot(app)
             check_resize_during_reanalysis(app)
             check_regions_failure_restores(app)
@@ -202,6 +241,7 @@ def main():
             app.aboutToQuit.emit()
     print("PASS: an interrupted line drag never resurrects the pre-drag state over later edits")
     print("PASS: redo while a line drag is unfinished commits the drag, no error, no extra undo step")
+    print("PASS: late results from the previous page update joined totals without resetting the editor")
     print("PASS: export note is computed from the same snapshot as the exported content")
     print("PASS: resizing cannot replace a pending re-analysis or overwrite another table's edits")
     print("PASS: failed re-analysis after editing a frame restores the previous table and its edits")

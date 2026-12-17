@@ -9,7 +9,7 @@ from functools import cached_property
 from itertools import pairwise
 from typing import Literal
 
-from .validation import Status, findings
+from .validation import Status, findings, pending_cells
 
 # 模型置信度只是复核提示，不代表真实正确率；阈值沿用 v1。
 LOW_CONFIDENCE_WEIGHTED = 0.85
@@ -282,6 +282,8 @@ class TableDocument:
     cells: tuple
     # 删行列仍占用原图来源，避免被正文收回或拖线后复活。
     deleted: tuple[Rect, ...] = ()
+    # 续页在输出中的首行、是否已删除重复表头。去重后的首笔明细不能再猜作表头。
+    page_starts: tuple[tuple[int, bool], ...] = ()
 
     @property
     def source(self):
@@ -297,7 +299,7 @@ class TableDocument:
 
     @cached_property
     def pending_cells(self):
-        return tuple(pos for pos, items in self.findings.items() if any(item.pending for item in items))
+        return pending_cells(self.findings)
 
     @property
     def pending_count(self):

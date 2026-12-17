@@ -1,16 +1,9 @@
 """跨页续表按当前工作表的首段定列，后续页不得改变已有列的含义。"""
 
-from dataclasses import dataclass
-import re
+from dataclasses import dataclass, replace
 
-from .headers import HEADER_FIELDS, has_numeric_column
+from .headers import COLUMN_FIELDS, PERIOD, has_numeric_column
 from .model import CellMerge, GridSpec, TableCell, TableDocument
-
-_FIELDS = HEADER_FIELDS | {"部门", "负责人", "期初", "期末", "余额", "编号", "科目", "本期", "上期"}
-_PERIOD = re.compile(
-    r"Q[1-4]|FY(?:19|20|21)?[0-9]{2}|"
-    r"(?:19|20|21)[0-9]{2}(?:年度?|[-/.](?:0?[1-9]|1[0-2])|[- ]?Q[1-4])?", re.I
-)
 
 
 @dataclass(frozen=True)
@@ -29,7 +22,7 @@ def _tall_header(document):
 
 
 def _column_label(value):
-    return any(ch.isalpha() for ch in value) or bool(_PERIOD.fullmatch(value))
+    return any(ch.isalpha() for ch in value) or bool(PERIOD.fullmatch(value))
 
 
 def _same_unique_labels(header, labels):
@@ -43,11 +36,11 @@ def _header_evidence(document, labels):
     names = {label.casefold() for label in labels if label}
     if not all(map(_column_label, names)):
         return False
-    known = names & _FIELDS
+    known = names & COLUMN_FIELDS
     if "" in labels:
         # 横向合并的表头会留下空格，整列缺值本身不算表头证据。
         return bool(known and any(m.top == 0 and m.bottom == 1 for m in document.grid.merges))
-    periods = {name for name in names if _PERIOD.fullmatch(name)}
+    periods = {name for name in names if PERIOD.fullmatch(name)}
     if len(known) >= 2 or (known and periods):
         return True
     # 没有明确字段名时，多个四位数也可能都是金额，不能凭它们删除整行。
@@ -111,12 +104,14 @@ def stack(documents, remove_repeated_headers=False):
     width = first.grid.column_count
     cells = list(first.cells)
     merges = list(first.grid.merges)
+    page_starts = []
     for page in documents[1:]:
         alignment = assess(first, page)
         if alignment.conflict:
             raise ValueError(alignment.conflict)
         columns = alignment.columns
         skip = int(remove_repeated_headers and alignment.repeated)
+        page_starts.append((len(cells), bool(skip)))
         offset = len(cells) - skip
         if len(columns) == width:
             cells.extend(page.cells[skip:])
@@ -130,4 +125,18 @@ def stack(documents, remove_repeated_headers=False):
                       for m in page.grid.merges if m.top >= skip)
     # 合成表只用于输出，网格线取行列序号即可。
     grid = GridSpec(tuple(range(len(cells) + 1)), tuple(range(width + 1)), tuple(merges))
-    return TableDocument(grid, tuple(cells))
+    return TableDocument(grid, tuple(cells), page_starts=tuple(page_starts))
+
+
+def last_page_findings(documents):
+    """把输出工作表中的验算结果映回当前页，原页表头的识别待核仍保留。"""
+    page = documents[-1]
+    sheet = stack(documents, remove_repeated_headers=True)
+    columns = {dest: src for src, dest in enumerate(assess(documents[0], page).columns)}
+    start, skipped = sheet.page_starts[-1]
+    local = {pos: items for pos, items in page.findings.items() if pos[0] == 0} if skipped else {}
+    for (r, c), items in sheet.findings.items():
+        if r >= start and c in columns:
+            pos = (r - start + int(skipped), columns[c])
+            local[pos] = tuple(replace(item, location=pos) for item in items)
+    return dict(sorted(local.items()))

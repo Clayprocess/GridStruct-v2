@@ -12,6 +12,8 @@ from math import isfinite
 from unicodedata import east_asian_width
 from uuid import uuid4
 
+from .continuation import last_page_findings
+from .validation import pending_cells
 from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, Rect, TableCell, TableDocument
 
 
@@ -386,7 +388,16 @@ class TableReview:
     @document.setter
     def document(self, value):
         self._document = value
+        self._joined_findings = None
         self.revision += 1
+
+    def check_continuation(self, previous):
+        # 续表范围由当前分组决定，不能随本页的撤销快照恢复旧的上页金额。
+        self._joined_findings = last_page_findings([*previous, self.document]) if previous else None
+
+    @property
+    def findings(self):
+        return self.document.findings if self._joined_findings is None else self._joined_findings
 
     @property
     def can_undo(self):
@@ -528,7 +539,7 @@ class TableReview:
     def confirm(self, row, column):
         self._settle()
         cell = self.document.cell(row, column)
-        items = self.document.findings.get((row, column), ())
+        items = self.findings.get((row, column), ())
         if not any(item.pending for item in items):
             return False
         self._record(self.document)
@@ -550,7 +561,7 @@ class TableReview:
         return replace(cell, status=CONFIRMED, corrections=corrections, parts=())
 
     def pending_cells(self):
-        return list(self.document.pending_cells)
+        return list(pending_cells(self.findings))
 
     def undo(self):
         self._settle()

@@ -19,7 +19,7 @@ ROWS = (("甲", "100"), ("乙", "200"), ("合计", "310"))
 
 
 def review_for(rows=ROWS, low=()):
-    grid = GridSpec(tuple(range(0, 40 * len(rows) + 1, 40)), (0, 100, 200))
+    grid = GridSpec(tuple(range(0, 40 * len(rows) + 1, 40)), tuple(range(0, 100 * len(rows[0]) + 1, 100)))
     tokens = [Token(value, .5 if (r, c) in low else 1,
                     Rect(c * 100 + 5, r * 40 + 5, c * 100 + 65, r * 40 + 25))
               for r, row in enumerate(rows) for c, value in enumerate(row) if value]
@@ -147,3 +147,58 @@ def test_workbench_navigation(qapp):
         assert not dialog._next_shortcut.isEnabled()
     finally:
         dialog.close()
+
+
+@pytest.mark.parametrize("raw", ["1,234", "1.234", "1O34", "待补", "—"])
+def test_unreadable_amount_is_not_a_boundary(tmp_path, raw):
+    rows = (("项目", "金额"), ("甲", raw), ("乙", "200"), ("合计", "1434"))
+    review = review_for(rows)
+    item, = review.document.findings[3, 1]
+    assert item.kind == Kind.INCOMPLETE and item.severity == Severity.WARNING
+    assert item.evidence == (raw, "200", "1434")
+    value, note = exported(review.document, tmp_path / "dirty.xlsx", "B4", "table_pending")
+    assert value == "1434" and "无法完整验算" in note and "空白" not in note and "差额" not in note
+    review.confirm(3, 1)
+    review.edit(1, 1, "1234")
+    assert not review.document.findings
+
+
+@pytest.mark.parametrize("periods", [("2024", "2025"), ("2024.12", "2025.12"), ("FY24", "FY25")])
+def test_period_headers_are_not_amounts(tmp_path, periods):
+    doc = review_for((("项目", *periods), ("甲", "100", "200"), ("乙", "50", "60"), ("合计", "150", "260"))).document
+    assert not doc.findings
+    path = tmp_path / "periods.xlsx"
+    export.save(doc, str(path))
+    with ZipFile(path) as book:
+        assert "xl/comments1.xml" not in book.namelist()
+    review = review_for((("上海", "2024"), ("北京", "200"), ("合计", "2224")))
+    assert not review.document.findings
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_subtotals_are_not_details_in_cross_page_total(remove, tmp_path):
+    header = ("项目", "金额")
+    first = review_for((header, ("甲", "100"), ("本页小计", "100")))
+    second = review_for((header, ("乙", "200"), ("本页小计", "200"), ("跨页总计", "310")))
+    combined = export.stack([first.document, second.document], remove)
+    item, = combined.findings[len(combined.cells) - 1, 1]
+    assert item.evidence == ("100", "200", "310")
+    ref = f"B{len(combined.cells)}"
+    value, note = exported(combined, tmp_path / "joined.xlsx", ref, "table_error")
+    assert value == "310" and "差额 +10" in note
+
+
+def test_first_detail_after_header_removal_is_not_a_second_header():
+    header = ("摘要", "金额（元）")
+    first = review_for((header, ("甲", "100")))
+    second = review_for((header, ("项目", "2024"), ("乙", "200"), ("本页小计", "2224")))
+    assert not second.document.findings
+    combined = export.stack([first.document, second.document], True)
+    assert combined.rows == first.document.rows + second.document.rows[1:]
+    assert not combined.findings
+
+
+def test_first_unreadable_amount_is_not_a_header():
+    page = review_for((("甲", "错误金额"), ("乙", "200"), ("合计", "1434")))
+    item, = page.document.findings[2, 1]
+    assert item.kind == Kind.INCOMPLETE and item.evidence[0] == "错误金额"
