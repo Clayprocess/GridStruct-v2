@@ -193,13 +193,19 @@ def text_source(items):
     return "pdf_text" if all(item.pdf_text for item in items) else "hybrid"
 
 
-def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None):
+def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None, quick=False):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     source = text_source(tokens)
     if rect is not None:
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
         pixels = pixels[area].copy()
         tokens = tuple(_inside(tokens, rect))
+    if quick:
+        # 完整横竖线和对齐留白已能定格时，避免额外加载结构模型。
+        suggestion = grid.suggest(pixels, tokens, masks=masks, region_source=region_source,
+                                  projected=projected)
+        if suggestion.selected.strategy in (grid.RULES, grid.BORDERLESS) or len(tokens) < 2:
+            return TableResult(rect, tokens, suggestion, text_source=source)
     note = ""
     try:
         structure = SlanetPlus().suggest_grid(pixels)
@@ -211,13 +217,15 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
     return TableResult(rect, tokens, suggestion, note, source)
 
 
-def _auto_regions(pixels, tokens):
+def _auto_regions(pixels, tokens, *, fallback=True):
     masks = grid.rule_masks(pixels)
     ruled = document_regions(pixels, tokens, masks)
     if ruled:
         areas, source = [(rect, None) for rect in ruled], "ruled"
     elif scanned := scan_tables(pixels, tokens):
         areas, source = scanned, "borderless"
+    elif not fallback:
+        return [], None, None
     else:
         areas, source = [(content_rect(tokens, pixels), None)], "fallback"
     # 二值化依赖图内亮度，形态学核长取决于宽高。只有整页原样分析才可复用。

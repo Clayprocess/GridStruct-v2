@@ -421,7 +421,8 @@ class FloatPanel(QWidget):
 
         对照截图核对、改字都在这里完成，不必再开识别窗口；排版和识别窗口共用同一个设置。
         """
-        from ocr import LAYOUTS, OCRTextEdit
+        from ocr import LAYOUTS
+        from .ocr_card import CaptureEditor
         from .word_popup import WordPopup
         card = _OCRCard(self)
         self._ocr_size = None
@@ -476,8 +477,8 @@ class FloatPanel(QWidget):
 
         self._ocr_layout = AppDropdown()
         self._ocr_layout.setAccessibleName("排版")
-        self._ocr_layout.setToolTip("智能分段会合并段内换行，也可保留原样或合并为一行")
-        self._ocr_layout.set_items((label, mode) for mode, label, _ in LAYOUTS)
+        self._ocr_layouts = [(label, mode) for mode, label, _ in LAYOUTS]
+        self._ocr_layout.set_items(self._ocr_layouts)
         self._ocr_layout.value_changed.connect(self._choose_ocr_layout)
         header.addWidget(self._ocr_layout)
         self._translate = AppButton("翻译", icon="languages")
@@ -492,7 +493,7 @@ class FloatPanel(QWidget):
         header.addStretch()
         layout.addWidget(self._ocr_notes)
 
-        self.ocr_editor = OCRTextEdit(self._mode, card)
+        self.ocr_editor = CaptureEditor(self._mode, card)
         self.word_popup = WordPopup(self.ocr_editor)
         # Qt 给滚动条另包了一层 QWidget，透出全局背景会在深色卡片上留下一条黑轨。
         self.ocr_editor.verticalScrollBar().parentWidget().setAttribute(Qt.WA_NoSystemBackground)
@@ -721,6 +722,13 @@ class FloatPanel(QWidget):
                 self.ocr_document.changed.disconnect(self._ocr_text_changed)
             if document is not None:
                 self._ocr_progress.hide()
+                choices = list(self._ocr_layouts)
+                tip = "智能分段会合并段内换行，也可保留原样或合并为一行"
+                if document.preview is not None:
+                    tip = "文档版式为只读预览，切换到原样换行或合并为一行可编辑文字"
+                    choices[0] = ("文档版式", "paragraph")
+                self._ocr_layout.setToolTip(tip)
+                self._ocr_layout.set_items(choices)
             self.ocr_editor.set_document(document)
             if document is not None:
                 document.changed.connect(self._ocr_text_changed)
@@ -845,7 +853,8 @@ class FloatPanel(QWidget):
                  - editor.verticalScrollBar().sizeHint().width())
         minimum = line * T.OCR_SOURCE_LINES + 2 * editor.document().documentMargin()
         self._ocr_minimum = round(minimum + chrome)
-        height = min(max(editor.content_height(width), minimum), line * 8)
+        limit = T.OCR_BODY_MAX if self.ocr_document.preview is not None else line * 8
+        height = min(max(editor.content_height(width), minimum), limit)
         self._ocr_preferred_height = round(height + chrome)
         editor.setFixedHeight(self._ocr_preferred_height)
         if self._near is not None and self.isVisible():
@@ -1009,6 +1018,8 @@ class FloatPanel(QWidget):
         self._button_row.updateGeometry()
         if self._ocr_size is not None:
             width = min(available, max(width, self._ocr_size.width()))
+        elif self.ocr_document is not None and self.ocr_document.preview is not None:
+            width = max(width, min(round(available * .8), self.ocr_editor.preferred_width()))
         self._ocr_feedback.setFixedWidth(width)
         if self._options is not None and not self._options.isHidden():
             self._options.layout().setContentsMargins(T.SPACE_2, pad, T.SPACE_2, pad)
@@ -1089,13 +1100,13 @@ class FloatPanel(QWidget):
             bar_above = bar_y + bar.height() + margins.bottom() > geo.bottom() + 1
             # 识别全文卡片很高：下方连卡片放不下、上方放得下时整条翻到选区上方，卡片不压住截图（Clay 2026-11-05 定）。
             # 二级面板不这样做：换工具时主条跳到另一边太晃。
-            card = 0
+            card_height = 0
             if has_card:
                 # 复位时按未压缩的正文估算，手拖时的限高只适用于原来的锚点。
-                card = (self._ocr_feedback.sizeHint().height() + _CARD_GAP
-                        + self._ocr_preferred_height - self.ocr_editor.height())
-            if card and not bar_above and bar_y + bar.height() + card + margins.bottom() > geo.bottom() + 1:
-                bar_above = above_y - card - margins.top() >= geo.top()
+                card_height = (self._ocr_feedback.sizeHint().height() + _CARD_GAP
+                               + self._ocr_preferred_height - self.ocr_editor.height())
+            if card_height and not bar_above and bar_y + bar.height() + card_height + margins.bottom() > geo.bottom() + 1:
+                bar_above = above_y - card_height - margins.top() >= geo.top()
             if bar_above:
                 bar_y = max(geo.top() + margins.top(), above_y)
         # 二级面板放在主条背向选区的一侧，不遮住截图；那一侧放不下才换到另一侧。

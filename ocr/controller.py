@@ -47,6 +47,8 @@ class OCRState(str, Enum):
 class _Request:
     image: object
     cancelled: Event
+    prepare: object = None
+    capture: object = None
     started_at: float = 0
     stage: OCRState = OCRState.QUEUED
 
@@ -73,6 +75,11 @@ class _Worker(QObject):
                        else "请重试。若反复出现，请重启程序。")
             self.finished.emit(request, [], message)
         else:
+            if request.prepare and results and not request.cancelled.is_set():
+                try:
+                    request.capture = request.prepare(request.image, results, request.cancelled)
+                except Exception:
+                    logging.exception("截图版式分析失败，保留识别原文")
             self.finished.emit(request, results, "")
 
 
@@ -197,8 +204,8 @@ class OCRController(QObject):
     def running(self):
         return self._request is not None
 
-    def start(self, pixmap, *, automatic=False):
-        """automatic：贴图后自动识别，不替用户改剪贴板、不弹复核窗口。"""
+    def start(self, pixmap, *, automatic=False, prepare=None):
+        """automatic 用于贴图静默识别。截图可传 prepare，复用同一后台任务整理版式。"""
         if pixmap.isNull():
             self.invalidate("没有可识别的图片")
             self._set_state(OCRState.FAILED, "识别失败：没有可识别的图片")
@@ -208,7 +215,7 @@ class OCRController(QObject):
         self._document = None
         self._automatic = automatic
         self.recognized.emit([])
-        request = _Request(pixmap.toImage().copy(), Event())
+        request = _Request(pixmap.toImage().copy(), Event(), prepare)
         self._request = request
         # 窗口销毁后，排队任务与迟到结果均作废。
         self.destroyed.connect(lambda _=None, flag=request.cancelled: flag.set())
@@ -289,7 +296,7 @@ class OCRController(QObject):
             self._set_state(OCRState.FAILED, f"识别失败：{error}")
             self.failed.emit(error)
             return
-        self._document = OCRDocument(results, request.image)
+        self._document = OCRDocument(results, request.image, capture=request.capture)
         self.recognized.emit(self._document)
         # 接收窗口可能在挂层前检查图像版本并拒绝这次结果。
         if self._document is None:
@@ -302,8 +309,9 @@ class OCRController(QObject):
         settings = None if self._automatic else get_settings()
         direct_copy = settings is not None and settings.value("ocr/direct_copy", False, type=bool)
         if direct_copy:
-            self._document.set_layout(saved_layout(settings))
-            QApplication.clipboard().setText(self._document.text())
+            if self._document.preview is None:
+                self._document.set_layout(saved_layout(settings))
+            QApplication.clipboard().setText(self._document.capture_text())
             message += " · 已复制全文"
         self._set_state(OCRState.COMPLETED, message, True)
         if not (self._automatic or direct_copy or self._layer_first):
