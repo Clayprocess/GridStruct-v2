@@ -162,12 +162,18 @@ def test_stacked_export(specs):
         build_document([Token(f"<第{i}页>\t文本", 0.9, Rect(0, 0, 4, 4))], grid)
         for i, grid in enumerate(specs)
     ]
-    combined = stack(docs)
-    width = max(g.column_count for g in specs)
-    check_topology(combined.grid, sum(g.row_count for g in specs), width)
-    assert combined.rows == tuple(row + ("",) * (width - len(row)) for d in docs for row in d.rows)
-    assert len(combined.grid.merges) == sum(len(g.merges) for g in specs)
-    for doc in [*docs, combined]:
+    width = specs[0].column_count
+    if any(g.column_count != width for g in specs):
+        # 随机页没有可匹配的表头，不能再要求直接靠左补空。
+        with pytest.raises(ValueError, match="列"):
+            stack(docs)
+    else:
+        combined = stack(docs)
+        check_topology(combined.grid, sum(g.row_count for g in specs), width)
+        assert combined.rows == tuple(row for d in docs for row in d.rows)
+        assert len(combined.grid.merges) == sum(len(g.merges) for g in specs)
+        docs.append(combined)
+    for doc in docs:
         table = ElementTree.fromstring(to_html(doc))
         cells = table.findall("./tr/td")
         assert (

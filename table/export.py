@@ -13,6 +13,7 @@ from unicodedata import east_asian_width
 
 from styles import tokens as T
 from .amounts import clean_excel_amount
+from .continuation import stack as stack
 from .review import join_lines
 from .model import PENDING, CellMerge, GridSpec, TableCell, TableDocument
 
@@ -25,25 +26,6 @@ MAXIMUM_ROW_HEIGHT = 110.0
 
 _EXCEL_INTEGER = re.compile(r"[+-]?([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)")
 _EXCEL_LITERAL = re.compile(r"=[ \t]*(?:[^\W\d_]+[ \t]*[：，。；、][^\r\n]*)?")
-
-
-def stack(documents, remove_repeated_headers=False):
-    """跨页的一张表上下接成一张。列数不足的部分右侧补空格；续表首行与第一段首行一字不差时
-    在 remove_repeated_headers 下视为重复表头去掉（首行有跨行合并的不去，免得拆坏表头）。"""
-    columns = max(document.grid.column_count for document in documents)
-    header = documents[0].rows[0]
-    cells, merges = [], []
-    for index, document in enumerate(documents):
-        tall_header = any(merge.top == 0 and merge.bottom > 1 for merge in document.grid.merges)
-        skip = int(remove_repeated_headers and index > 0 and document.grid.row_count > 1 and document.rows[0] == header
-                   and any(text.strip() for text in header) and not tall_header)
-        offset = len(cells) - skip
-        cells += [(*row, *(TableCell(),) * (columns - len(row))) for row in document.cells[skip:]]
-        merges += [CellMerge(merge.top + offset, merge.left, merge.bottom + offset, merge.right)
-                   for merge in document.grid.merges if merge.top >= skip]
-    # 合成表只用于输出，网格线取行列序号即可。
-    grid = GridSpec(tuple(range(len(cells) + 1)), tuple(range(columns + 1)), tuple(merges))
-    return TableDocument(grid, tuple(cells))
 
 
 def single_line(text):

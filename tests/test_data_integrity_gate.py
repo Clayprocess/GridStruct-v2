@@ -108,24 +108,55 @@ def test_negative(tmp_path, raw):
     assert_xlsx_text(tmp_path, raw, result.cell(0, 0).text)
 
 
-# 4. 从工作台组表入口验证，不能只测负责机械拼接的 stack。
+# 4. 从工作台组表入口验证，覆盖列数增加、等宽换序及漏列。
+def continuation_page(doc):
+    review = TableReview((), doc.grid)
+    review.document = doc
+    return _PageState(tokens=(), tables=[_TableState(review=review, joined=True)])
+
+
 @pytest.mark.parametrize("header, row", [
     (("项目", "数量", "金额"), ("乙", "2", "24.00")),
     (("金额", "项目"), ("24.00", "乙")),
+    (("姓名", "数量"), ("乙", "24.00")),
+    (("乙",), ("24.00",)),
 ])
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="续表目前只判断上一页是否就绪")
 def test_incompatible_continuation(multipage, header, row):
     doc = document(header, row)
-    review = TableReview((), doc.grid)
-    review.document = doc
-    multipage._states[1] = _PageState(tokens=(), tables=[_TableState(review=review, joined=True)])
+    multipage._states[1] = continuation_page(doc)
     sheets = multipage._sheets()
-    if len(sheets) == 1:
-        # 当前拼接只允许首段右侧补空格，丢行、改值、错位均不能算预期失败。
-        padded = tuple(values + ("",) * (len(header) - len(values)) for values in FIRST_PAGE)
-        assert sheets[0][1].rows == padded + (header, row)
-        raise KnownGap("不兼容的续表仍按原列序直接接在上一页下方")
     assert [sheet.rows for _, sheet, _ in sheets] == [FIRST_PAGE, (header, row)]
+    assert sheets[1][1] is doc
+    assert "请检查" in multipage._pending_note(sheets)
+
+
+def test_align_missing_column_and_copy(multipage, qapp, tmp_path):
+    first = document(("项目", "期初", "期末"), ("A", "100", "200"))
+    multipage._review.document = first
+    page = document(("项目", "期末"), ("B", "300"))
+    multipage._states[1] = continuation_page(page)
+    assert copy_whole(multipage, qapp).text().splitlines() == ["项目\t期初\t期末", "A\t100\t200", "B\t\t300"]
+    path = tmp_path / "aligned.xlsx"
+    export.save(multipage._sheets()[0][1], str(path))
+    with ZipFile(path) as book:
+        assert_sheet_text(book, (*first.rows, ("B", "", "300")))
+    assert multipage._states[1].tables[0].review.document is page
+    # 首段修改后映射不再唯一，已勾选的续页也必须恢复独立输出。
+    multipage._review.document = document(("项目", "期末", "期末"), ("A", "100", "200"))
+    sheets = multipage._sheets()
+    assert [sheet.rows for _, sheet, _ in sheets] == [multipage._review.document.rows, page.rows]
+    assert "重复" in multipage._pending_note(sheets)
+
+
+@pytest.mark.parametrize("rows", [(("乙", "24.00"),), (FIRST_PAGE[0], ("乙", "24.00"))])
+def test_compatible_continuation(multipage, rows):
+    multipage._states[1] = continuation_page(document(*rows))
+    review = multipage._states[1].tables[0].review
+    review.edit(len(rows) - 1, 1, "25.00")
+    (_, combined, members), = multipage._sheets()
+    assert members == [(0, 0), (1, 0)]
+    assert combined.rows == FIRST_PAGE + (("乙", "25.00"),)
+    assert combined.cells[-1][1].status == CORRECTED
 
 
 # 5. 新证据冲突时保留人工值，同时确认相邻格确实重识别了。

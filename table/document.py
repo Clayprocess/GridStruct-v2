@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 import re
 
 from . import export
+from .headers import has_header
 from .layout import ColumnGroup, TableBlock, TextBlock
 
 
@@ -66,20 +67,6 @@ def escape_text(text):
     text = re.sub(r"([\\|`*_{}\[\]<>#~!&])", r"\\\1", text)
     return re.sub(r"(?m)^(\s*)([-+]|\d+[.)])(?=\s|$)",
                   lambda m: m[1] + m[2][:-1] + "\\" + m[2][-1], text)
-
-
-def has_header(document):
-    rows = document.rows
-    labels = [s.strip().casefold() for s in rows[0]]
-    if len(rows) < 2 or len(set(labels)) != len(labels) or not all(
-            any(c.isalpha() for c in s) and not any(c.isdigit() for c in s) for s in labels):
-        return False
-    # 首行不像下方数据才视作表头。纯文本列只有明确的字段名才采用管道表。
-    fields = {"name", "item", "description", "quantity", "qty", "price", "date", "amount",
-              "姓名", "名称", "项目", "品名", "数量", "日期", "金额", "单价", "备注", "地址", "单位"}
-    return (sum(s in fields for s in labels) >= 2 or
-            any(all(re.fullmatch(r"[\d.,%+\-/: ]+", s.strip()) for s in column)
-                for column in zip(*rows[1:])))
 
 
 def _table(document, source):
