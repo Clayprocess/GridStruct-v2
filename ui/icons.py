@@ -4,7 +4,7 @@ from functools import cache, lru_cache
 import os
 
 from PySide6.QtCore import QLibraryInfo, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QIconEngine, QImage, QPainter, QPixmap
+from PySide6.QtGui import QIcon, QIconEngine, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QStyleOption
 
@@ -127,41 +127,23 @@ APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets"
 APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def app_icon_pixmap(size: int, mode: str = "light") -> QPixmap:
-    """保留主题参数供现有调用方使用，徽标在所有主题下保持一致。"""
-    # 大尺寸也沿用 32px 的 3×3 矢量点阵，使缩略图与任务栏分组图形一致。
+def app_icon_pixmap(size: int, mode: str = "light", *, color: str | None = None, compact: bool = False) -> QPixmap:
+    """托盘即使请求高分辨率位图，显示空间仍只有小图大小，始终保留八点。"""
     variant = next((limit for limit in (16, 20, 24) if size <= limit), 32)
-    with open(os.path.join(APP_DIR, f"gridstruct-{variant}.svg"), "rb") as f:
-        svg = tint_svg(f.read(), T.APP_ICON_MARK)
-    pm = QPixmap(QSize(size, size))
+    name = f"gridstruct-{variant}.svg" if compact or size < 48 else "gridstruct.svg"
+    with open(os.path.join(APP_DIR, name), "rb") as f:
+        svg = tint_svg(f.read(), color or T.APP_ICON_MARK[mode])
+    pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
-    with QPainter(pm) as p:
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        rect = QRectF(pm.rect())
-        radius = size / 4
-        border = max(1, size / 32)
-        p.setBrush(QColor(T.APP_ICON_BORDER))
-        p.drawRoundedRect(rect, radius, radius)
-        p.setBrush(QColor(T.APP_ICON_BACKGROUND))
-        p.drawRoundedRect(rect.adjusted(border, border, -border, -border), radius - border, radius - border)
-        # 最小两档把 SVG 的 5、6 像素点距分别对齐到 4、5 像素，避免托盘小点发灰。
-        if size in (16, 20):
-            pitch = 4 if size == 16 else 5
-            scale = pitch / (pitch + 1)
-            mark = QRectF(3 - scale, 3 - scale, size * scale, size * scale)
-        else:
-            inset = size / 8
-            mark = rect.adjusted(inset, inset, -inset, -inset)
-        QSvgRenderer(svg).render(p, mark)
+    with QPainter(pm) as painter:
+        QSvgRenderer(svg).render(painter)
     return pm
 
 
-def app_icon(mode: str = "light") -> QIcon:
-    """窗口与系统托盘共用 EXE 徽标。"""
-    if "app" not in _cache:
-        result = QIcon()
-        for size in APP_ICON_SIZES:
-            result.addPixmap(app_icon_pixmap(size))
-        _cache["app"] = result
-    return _cache["app"]
+@cache
+def app_icon(mode: str = "light", *, compact: bool = False) -> QIcon:
+    """按实际背景色选择点阵，应用内展示仍可独立传入应用主题。"""
+    result = QIcon()
+    for size in APP_ICON_SIZES:
+        result.addPixmap(app_icon_pixmap(size, mode, compact=compact))
+    return result

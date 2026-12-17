@@ -3,7 +3,7 @@
 from PySide6.QtCore import Signal, Slot
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
-from ui import app_icon, menu_icon, round_corners, subscribe_theme
+from ui import app_icon, install_theme_updates, menu_icon, round_corners, subscribe_theme
 
 TRAY_TOOLTIP = "GridStruct-V2"
 
@@ -26,7 +26,8 @@ class _TrayIcon(QSystemTrayIcon):
     hotkeyChanged = Signal(str, str)
 
     def __init__(self, app, callbacks):
-        super().__init__(app_icon(app.property("theme_mode")), app)
+        mode = install_theme_updates(app).icon_mode
+        super().__init__(app_icon(mode, compact=True), app)
         self.setToolTip(TRAY_TOOLTIP)
         self._actions = {}
         menu = round_corners(QMenu())

@@ -6,7 +6,7 @@ from .icons import (
     tinted_icon, workbench_icon,
 )
 from .desktop_check import floating_window_type, show_desktop_check
-from .taskbar import set_taskbar_app_id
+from .taskbar import set_taskbar_app_id, taskbar_mode
 from .theme import install_theme_updates, subscribe_theme
 from .toast import AppToast, show_toast
 from .menu import menu_icon, round_corners
@@ -23,7 +23,7 @@ __all__ = [
     "StreamCellDelegate", "StreamEdge", "StreamMotion", "TranslationPreview", "translation_installed", "TranslationTask",
     "install_theme_updates", "subscribe_theme", "workbench_icon",
     "BaseDialog", "MessageDialog", "save_error_hint", "show_message", "ask_confirmation", "standard_window", "topmost_button",
-    "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "icon_image", "set_taskbar_app_id", "tinted_icon", "paint_svg",
+    "APP_ICON_SIZES", "app_icon", "app_icon_pixmap", "icon_image", "set_taskbar_app_id", "taskbar_mode", "tinted_icon", "paint_svg",
     "painted_icon", "floating_window_type", "show_desktop_check", "show_toast", "menu_icon", "round_corners",
     "MultilineDelegate", "FloatingTools", "PreviewZoom", "ZoomBar", "zoom_step", "RecognitionModeBar",
 ]

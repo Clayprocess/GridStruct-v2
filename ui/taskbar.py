@@ -21,13 +21,27 @@ def set_taskbar_app_id() -> None:
             print(f"[GridStruct-V2] Windows 任务栏分组设置失败：{error}", file=sys.stderr)
 
 
+def taskbar_mode(fallback: str) -> str:
+    """Windows 允许任务栏和应用分别选择明暗。"""
+    if sys.platform != "win32":
+        return fallback
+    import winreg
+    path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            value, kind = winreg.QueryValueEx(key, "SystemUsesLightTheme")
+    except OSError:
+        return fallback
+    return {0: "dark", 1: "light"}.get(value, fallback) if kind == winreg.REG_DWORD else fallback
+
+
 class _StringVariant(ctypes.Structure):
     # PROPVARIANT 的联合体在 64 位下占两个指针，字符串用第一个。
     _fields_ = [("vt", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3),
                 ("text", ctypes.c_wchar_p), ("padding", ctypes.c_void_p)]
 
 
-def _group_properties(hwnd, clear):
+def _group_properties(hwnd, mode, clear):
     # 缩略图取 HWND 图标，分组按钮另读窗口属性。先写重启信息，最后写 AppUserModelID。
     iid = UUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99").bytes_le  # IPropertyStore
     fmtid = UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le
@@ -38,10 +52,9 @@ def _group_properties(hwnd, clear):
     set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(methods[6])
     try:
         command = [sys.executable]
-        icon = f"{sys.executable},-1"
+        icon = os.path.join(APP_DIR, f"gridstruct-{mode}.ico") + ",0"
         if not getattr(sys, "frozen", False):
             command.append(os.path.abspath(sys.argv[0]))
-            icon = os.path.join(APP_DIR, "gridstruct.ico") + ",0"
         for pid, text in ((2, list2cmdline(command)), (3, icon), (4, "GridStruct-V2"), (5, APP_ID)):
             key = fmtid + pid.to_bytes(4, "little")
             value = _StringVariant() if clear else _StringVariant(vt=31, text=text)  # VT_EMPTY / VT_LPWSTR
@@ -68,11 +81,11 @@ def _ensure_icons(hwnd):
                 send(hwnd, 0x0080, kind, wintypes.LPARAM(icon))
 
 
-def sync_taskbar(win_id, *, clear=False):
+def sync_taskbar(win_id, *, mode=None, clear=False):
     hwnd = wintypes.HWND(win_id)
     try:
         if not clear and getattr(sys, "frozen", False):
             _ensure_icons(hwnd)
-        _group_properties(hwnd, clear)
+        _group_properties(hwnd, mode, clear)
     except OSError as error:
         print(f"[GridStruct-V2] Windows 任务栏图标设置失败：{error}", file=sys.stderr)

@@ -34,7 +34,7 @@ if __name__ != "__mp_main__":
 
     from styles import apply_theme
     from styles import tokens as T
-    from ui import app_icon, install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
+    from ui import install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
     from ui.motion import enable_menu_effects
     from tray import create_tray, GlobalHotkey, parse_hotkey
     from annotate import confirm_discard_all
@@ -260,7 +260,7 @@ def main() -> int:
     if not config.value("hint/tray_intro_shown", False, type=bool):
         start = f"按 {screenshot_key} 截图" if screenshot_key else "单击托盘图标截图"
         tray_icon.showMessage("GridStruct-V2 已在右下角托盘运行", f"{start}，右键点击托盘图标可打开识别文档、设置等功能。",
-                              app_icon(mode), 8000)
+                              app.windowIcon(), 8000)
         config.setValue("hint/tray_intro_shown", True)
 
     QTimer.singleShot(0, restore_pins)
