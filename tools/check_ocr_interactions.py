@@ -8,7 +8,7 @@ from unittest.mock import patch
 from check_ocr_capture_card import (
     QApplication, QColor, QPainter, QPixmap, QPoint, Qt, QTest, apply_theme, flush, open_window, sample, T,
 )
-from PySide6.QtCore import QPointF, QPropertyAnimation
+from PySide6.QtCore import QPointF, QVariantAnimation
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QLabel, QWidget
 from ui import AppButton, TranslationPreview
@@ -22,13 +22,12 @@ def check_fade(app, enabled):
         try:
             effect = editor.viewport().graphicsEffect()
             if enabled:
-                assert effect and effect.findChild(QPropertyAnimation).duration() == 150
+                assert effect and effect.findChild(QVariantAnimation).duration() == T.OCR_FADE_MS
             else:
                 assert effect is None
             editor.selectAll()
             QTest.keyClick(editor, Qt.Key_C, Qt.ControlModifier)
             assert app.clipboard().text() == document.text()
-            QTest.qWait(220)
             assert editor.viewport().graphicsEffect() is None
         finally:
             window.close()

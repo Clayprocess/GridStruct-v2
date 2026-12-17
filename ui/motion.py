@@ -3,8 +3,8 @@
 import sys
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QWidget
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QTextEdit, QWidget
 
 from styles import tokens as T
 
@@ -46,6 +46,9 @@ def enable_menu_effects(app):
 
 def fade_in(widget, duration=T.MOTION_FAST):
     """控件内容整体淡入；结束后拆掉透明效果，避免子控件一直走离屏绘制。"""
+    if widget.property("unfold"):
+        unfold_result(widget.parentWidget(), duration)
+        return
     if not motion_enabled():
         return
     effect = QGraphicsOpacityEffect(widget)
@@ -56,6 +59,68 @@ def fade_in(widget, duration=T.MOTION_FAST):
     anim.setEndValue(1.0)
     anim.finished.connect(lambda: widget.setGraphicsEffect(None))
     anim.start(QPropertyAnimation.DeleteWhenStopped)
+
+
+def unfold_result(area, duration=T.OCR_FADE_MS):
+    """只遮罩可见正文；滚动条和底部操作始终保持原样。"""
+    if motion_enabled():
+        _Unfold(area, duration)
+
+
+class _Unfold(QGraphicsOpacityEffect):
+    def __init__(self, area, duration):
+        view = area.viewport()
+        super().__init__(view)
+        self.view = view
+        self.setOpacity(1.)
+        self.anim = tween(self, duration)
+        self.anim.setStartValue(0.)
+        self.anim.setEndValue(1.)
+        self.anim.valueChanged.connect(self._paint_mask)
+        self.anim.finished.connect(self.finish)
+        view.setGraphicsEffect(self)
+        for bar in (area.horizontalScrollBar(), area.verticalScrollBar()):
+            bar.valueChanged.connect(self.finish)
+        editors = [area] if isinstance(area, QTextEdit) else area.findChildren(QTextEdit)
+        for editor in editors:
+            editor.selectionChanged.connect(self.finish)
+            editor.textChanged.connect(self.finish)
+        if view.isVisible():
+            self._start()
+        else:
+            view.installEventFilter(self)
+
+    def _start(self):
+        self._paint_mask(0.)
+        # 文档段落、原图和快捷键都能发起交互。效果卸载时 Qt 同步移除过滤器。
+        QApplication.instance().installEventFilter(self)
+        self.anim.start()
+
+    def _paint_mask(self, progress):
+        # 只取透明度，让卡片本身透出，避免混入另一种底色。
+        edge = .42
+        bottom = progress * (1 + edge)
+        mask = QLinearGradient(0, bottom - edge, 0, bottom)
+        mask.setCoordinateMode(QLinearGradient.ObjectBoundingMode)
+        mask.setColorAt(0, Qt.black)
+        mask.setColorAt(1, Qt.transparent)
+        self.setOpacityMask(mask)
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if obj is self.view and kind == QEvent.Show:
+            self.view.removeEventFilter(self)
+            self._start()
+        elif obj is self.view and kind == QEvent.Hide:
+            self.finish()
+        elif kind in (
+            QEvent.MouseButtonPress, QEvent.KeyPress, QEvent.Wheel, QEvent.TouchBegin, QEvent.InputMethod,
+        ) and isinstance(obj, QWidget) and obj.window() is self.view.window():
+            self.finish()
+        return False
+
+    def finish(self):
+        self.view.setGraphicsEffect(None)
 
 
 class SelectionPill(QWidget):

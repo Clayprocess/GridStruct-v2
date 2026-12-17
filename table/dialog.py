@@ -24,6 +24,7 @@ from ui import (
     AppButton, AppDropdown, AppSegmented, BaseDialog, StatusLabel, FramelessChrome, ask_confirmation, topmost_button,
     menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
+from ui.motion import unfold_result
 from . import docx_export, export
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -574,6 +575,7 @@ class TableDialog(BaseDialog):
         page = self.pages[self._index] if self.pages else None
         document = self.entry_document if self._index == 0 else None
         pane = self._text_panes.get(self._index)
+        first_display = pane is None
         waiting = page is not None and document is None and page.results is None
         if waiting and (self._state.error or not page.stamp_removal):
             self._show_wait(self._failure_message() if self._state.error else self._state.stage)
@@ -635,6 +637,8 @@ class TableDialog(BaseDialog):
                 pane._status.setText("草稿无法自动分块，当前保留全文，未套用校对表格")
         self.text_pane = pane
         self._stack.setCurrentWidget(pane)
+        if first_display and document.draft is None and (document or layout):
+            unfold_result(pane.body if layout else pane._text)
         self._resolve.setVisible(conflict is not None)
         self._include.setVisible(bool(layout) and any(t.review.document.source == "fallback"
                                                       and t.review.region_id in layout.pending_regions for t in self._state.tables))
