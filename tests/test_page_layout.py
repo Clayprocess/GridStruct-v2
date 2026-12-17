@@ -248,11 +248,21 @@ def test_unreliable_pdf_layer_uses_only_visible_ocr(qapp, tmp_path, monkeypatch,
     assert [v for row in review.document.rows for v in row if v] == expected
 
 
-@pytest.mark.parametrize("secret", ["12345678901", "12345678"])
-def test_pdf_overlay_uses_only_visible_pixels(qapp, tmp_path, monkeypatch, secret):
+def reverse_bitmap():
+    import cv2
+    pixels = np.zeros((70, 333), np.uint8)
+    cv2.putText(pixels, "REDACTED", (14, 55), cv2.FONT_HERSHEY_SIMPLEX, 1.5, 255, 3)
+    return ("q 120 0 0 25 45 695 cm BI /W 333 /H 70 /CS /G /BPC 8 /F /AHx ID\n"
+            f"{pixels.tobytes().hex()}>\nEI Q")
+
+
+@pytest.mark.parametrize(("secret", "bitmap"), [
+    ("12345678901", False), ("12345678", False), ("12345678901", True),
+])
+def test_pdf_overlay_uses_only_visible_pixels(qapp, tmp_path, monkeypatch, secret, bitmap):
     title = "BT /F 14 Tf 50 752 Td (Title) Tj ET "
     hidden = f"BT /F 14 Tf 50 700 Td ({secret}) Tj ET "
-    overlay = "0 g 45 695 120 25 re f 1 g BT /F 14 Tf 50 700 Td (REDACTED) Tj ET"
+    overlay = reverse_bitmap() if bitmap else "0 g 45 695 120 25 re f 1 g BT /F 14 Tf 50 700 Td (REDACTED) Tj ET"
     page, reference = pdf_pages(tmp_path, qapp, title + hidden + overlay, title + overlay)
     image = page.render()
     reference_image = reference.render()
@@ -275,7 +285,23 @@ def test_pdf_overlay_uses_only_visible_pixels(qapp, tmp_path, monkeypatch, secre
     recognize.assert_called_once()
     crop = recognize.call_args.args[0]
     assert crop.height() < image.height() / 2
-    assert crop == reference_image.copy(0, received[0][1].box.top() - 30, crop.width(), crop.height())
+    origin = received[0][1].box.translated(-140, -30).topLeft()
+    assert crop == reference_image.copy(QRect(origin, crop.size()))
+
+
+def test_reverse_header_is_read_from_pixels(qapp, tmp_path, monkeypatch):
+    stream = ("0 g 45 620 300 30 re f 1 g BT /F 12 Tf 50 630 Td (Title) Tj ET "
+              "0 g BT /F 12 Tf 50 580 Td (Body) Tj ET")
+    page, = pdf_pages(tmp_path, qapp, stream)
+    recognize = Mock(return_value=(word("Title", 140, 30, 80, 25),))
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    image = page.render()
+    results = controller.read_pdf_text(*page.pdf_source(), image)
+    page.source.close()
+    recognize.assert_called_once()
+    crop = recognize.call_args.args[0]
+    assert crop.width() < image.width() and crop.height() < image.height() / 2
+    assert [(r.text, r.pdf_text) for r in results] == [("Body", True), ("Title", False)]
 
 
 @pytest.mark.parametrize(("digits", "color"), [
@@ -319,7 +345,7 @@ def test_decorated_pdf(qapp, tmp_path):
               "q 0 0.4 0.9 rg 400 710 m 435 710 l 418 745 l h f Q "
               "q 0 0 0.63 RG 2 w 100 730 m 100 750 130 750 130 730 c 130 710 100 710 100 730 c S Q "
               "q 0.63 0 0 RG 2 w 300 730 m 300 750 330 750 330 730 c 330 710 300 710 300 730 c S Q "
-              "0 g 45 620 300 30 re f 1 g BT /F 12 Tf 50 630 Td (Title) Tj ET "
+              "0 g BT /F 12 Tf 50 630 Td (Title) Tj ET "
               "0.91 g BT /F 10 Tf 50 50 Td (Note) Tj ET "
               "0 G 0.5 w 50 575 10 10 re S [3 2] 0 d 40 540 m 340 540 l S "
               "0 g 80 580 m 80 586 90 586 90 580 c 90 574 80 574 80 580 c f")

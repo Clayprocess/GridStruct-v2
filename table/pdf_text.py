@@ -93,13 +93,17 @@ def _result(rect, text, chars, index):
 
 
 def _trusted_text(gray, glyphs):
-    """反白叠字能给下层原文制造反差。重叠或纯色覆盖的行，只能从最终像素读取。"""
+    """重叠、纯色遮盖或深底反白的行，只能从最终像素读取。"""
     rows = np.zeros(gray.shape[0], dtype=bool)
     boxes = [box.toAlignedRect() for _, box, _ in glyphs]
     active = []
     for box in sorted(boxes, key=QRect.top):
         x, y, w, h = box.getRect()
-        if np.ptp(gray[y:y+h, x:x+w]) < 6:
+        # 反白位图没有上层字框，却能给被遮住的字制造反差。只在框外一圈判断底色。
+        glyph = gray[y:y+h, x:x+w]
+        pad = max(2, h // 8)
+        patch = gray[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
+        if np.ptp(glyph) < 6 or patch.sum() - glyph.sum() < 150 * (patch.size - glyph.size):
             rows[y:y+h] = True
         # 只比较纵向仍相交的字框。按较小字框算占比，避免窄数字藏在宽字中。
         active = [other for other in active if other.bottom() >= y]
@@ -133,13 +137,16 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
     size = max(60, height * 3) | 1
     for shape in ((1, size), (size, 1)):
         ink -= cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+    marks = np.zeros_like(ink)
+    # 整页宽的裁图会让短表头缩得过小。保留遮盖条实际宽度，兼顾覆盖层比原文长的情况。
+    marks[hidden_rows] = (gray[hidden_rows] < 180) * 255
     for _, box, _ in glyphs:
         x, y, w, h = box.toAlignedRect().getRect()
+        if hidden_rows[y:y+h].any():
+            marks[y:y+h, x:x+w] = 255
         ink[max(0, y-3):y+h+3, max(0, x-3):x+w+3] = 0
 
     # 成行的小字也保留。独立图形须有字形尺度和笔画，不能漏掉孤立的位图数字。
-    marks = np.zeros_like(ink)
-    marks[hidden_rows] = 255
     for x, y, w, h, area in cv2.connectedComponentsWithStats(ink)[2][1:].tolist():
         if w < 2 or h < 5 or area < 12 or w > 4*h or h > 10*w or area >= .72*w*h:
             continue
