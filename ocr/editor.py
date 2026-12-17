@@ -75,7 +75,7 @@ class OCRTextEdit(QTextEdit):
     def document_model(self):
         return self._document
 
-    def set_document(self, document):
+    def set_document(self, document, *, restore_layout=True):
         """换绑另一份识别结果；None 表示清空。没改过的结果按上次选的排版打开，改过的保持改的时候那种。"""
         if self._document is not None:
             self._document.changed.disconnect(self._refresh)
@@ -88,7 +88,7 @@ class OCRTextEdit(QTextEdit):
             self.setExtraSelections([])
             self.marksChanged.emit()
             return
-        if document.draft is None:
+        if document.draft is None and restore_layout:
             from settings import get_settings
             document.set_layout(saved_layout(get_settings()))
         document.changed.connect(self._refresh)
@@ -142,6 +142,10 @@ class OCRTextEdit(QTextEdit):
     @Slot()
     def _refresh(self):
         """文档变了（换排版、别的窗口改了同一份全文）：编辑框跟上，光标尽量留在原处。"""
+        # 保留基类的 Qt 槽连接，避免子类重载槽后，窗口销毁时仍收到转交给贴图的文档信号。
+        self._load_document()
+
+    def _load_document(self):
         text = self._document.text()
         if self.toPlainText() != text:
             position = self.textCursor().position()

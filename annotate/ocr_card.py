@@ -1,0 +1,234 @@
+"""在截图的同一文字视口内排段落和原生表格，保留选字、查词与铺开动画。"""
+
+from PySide6.QtCore import QMimeData, QSignalBlocker
+from PySide6.QtGui import (
+    QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLength, QTextTableFormat,
+)
+from PySide6.QtWidgets import QApplication
+
+from number_summary import summarize, summarize_text
+from ocr import OCRTextEdit
+from styles import tokens as T
+from ui import AppButton, show_toast
+
+_GUTTER = T.WORKBENCH_PILL_HEIGHT + T.SPACE_1
+
+
+def prepare_capture(image, results, cancelled):
+    # 工具条每次截图都创建。推迟到 OCR 后台再加载表格模块与数值库。
+    from table import capture_layout
+    return capture_layout(image, results, cancelled)
+
+
+def _copy_table(document):
+    from table import to_html, to_tsv
+    data = QMimeData()
+    data.setText(to_tsv(document))
+    data.setHtml(to_html(document, excel_clipboard=True, literal_formulas=True))
+    QApplication.clipboard().setMimeData(data)
+    show_toast("已复制表格")
+
+
+class CaptureEditor(OCRTextEdit):
+    def __init__(self, mode, parent):
+        super().__init__(mode, parent)
+        self._tables = []
+        self.verticalScrollBar().valueChanged.connect(self._place_buttons)
+
+    def _clear_tables(self):
+        for _, button, _ in self._tables:
+            button.hide()
+            button.deleteLater()
+        self._tables.clear()
+        self._gutter = 0
+        self.setReadOnly(False)
+
+    def set_document(self, document):
+        if document is None:
+            self._clear_tables()
+        super().set_document(document, restore_layout=document is None or document.preview is None)
+
+    def _load_document(self):
+        page = self.document_model.preview
+        if self._tables:
+            self._clear_tables()
+        if page is None:
+            super()._load_document()
+            return
+        from table import ColumnGroup
+        self.setReadOnly(True)
+        self._gutter = _GUTTER
+        self.ensurePolished()
+        self._loading = True
+        with QSignalBlocker(self):
+            self.clear()
+            self.document().setUndoRedoEnabled(False)
+            self.spans = []
+            items = {item.item_id: item for item in self.document_model.results}
+            cursor = QTextCursor(self.document())
+            cursor.beginEditBlock()
+            for block in page.blocks:
+                if isinstance(block, ColumnGroup):
+                    self._columns(cursor, block, items)
+                else:
+                    self._block(cursor, block, items)
+            cursor.endEditBlock()
+            self.moveCursor(QTextCursor.Start)
+        self._loading = False
+        self._fit_tables()
+        self._paint_marks()
+        self.marksChanged.emit()
+
+    def _columns(self, cursor, group, items):
+        from table import TableBlock
+        # 表格要独占浮卡可读宽度；同带混排时按文档阅读顺序依次展开。
+        if any(isinstance(b, TableBlock) for col in group.columns for b in col.blocks):
+            for column in group.columns:
+                for block in column.blocks:
+                    self._block(cursor, block, items)
+            return
+        fmt = QTextTableFormat()
+        fmt.setBorder(0)
+        fmt.setCellSpacing(T.SPACE_2)
+        fmt.setWidth(QTextLength(QTextLength.PercentageLength, 100))
+        total = sum(c.width for c in group.columns)
+        fmt.setColumnWidthConstraints([QTextLength(QTextLength.PercentageLength, c.width * 100 / total)
+                                       for c in group.columns])
+        row = cursor.insertTable(1, len(group.columns), fmt)
+        for index, column in enumerate(group.columns):
+            target = row.cellAt(0, index).firstCursorPosition()
+            for block in column.blocks:
+                self._block(target, block, items)
+        cursor.movePosition(QTextCursor.End)
+
+    def _block(self, cursor, block, items):
+        from table import TableBlock
+        if isinstance(block, TableBlock):
+            self._add_table(cursor, block.document, items)
+            cursor.movePosition(QTextCursor.End)
+            return
+        if cursor.block().text():
+            cursor.insertBlock()
+        fmt = QTextBlockFormat()
+        fmt.setBottomMargin(T.SPACE_2)
+        cursor.setBlockFormat(fmt)
+        style = QTextCharFormat()
+        if block.role == "heading":
+            style.setFontWeight(QFont.DemiBold)
+        self._insert(cursor, block.text, style, block.sources, items)
+
+    def _insert(self, cursor, text, style, sources, items):
+        start = cursor.position()
+        cursor.insertText(text, style)
+        offset = 0
+        for source in sources:
+            item = items[source.item_id]
+            word = item.text[source.start:source.end].strip()
+            at = text.find(word, offset)
+            if at >= 0:
+                # Qt 以 UTF-16 计数，表格的格界本身也各占一个位置。
+                offset = at + len(word)
+                begin = start + len(text[:at].encode("utf-16-le")) // 2
+                self.spans.append((begin, begin + len(word.encode("utf-16-le")) // 2, item))
+
+    def _add_table(self, cursor, document, items):
+        fmt = QTextTableFormat()
+        fmt.setBorder(T.HAIRLINE)
+        fmt.setBorderStyle(QTextTableFormat.BorderStyle_Solid)
+        fmt.setBorderBrush(QColor(T.THEMES[self._mode]["table_grid"]))
+        fmt.setBorderCollapse(True)
+        fmt.setTopMargin(T.SPACE_1)
+        fmt.setBottomMargin(T.SPACE_1)
+        fmt.setCellPadding(T.SPACE_2)
+        fmt.setCellSpacing(0)
+        grid = document.grid
+        table = cursor.insertTable(grid.row_count, grid.column_count, fmt)
+        for m in grid.merges:
+            table.mergeCells(m.top, m.left, m.bottom - m.top, m.right - m.left)
+        from table import has_header
+        header = has_header(document)
+        widths = [T.OCR_COLUMN_MIN] * grid.column_count
+        for r, row in enumerate(document.cells):
+            style = QTextCharFormat()
+            if not r and header:
+                style.setFontWeight(QFont.Bold)
+            for c, cell in enumerate(row):
+                if not cell.text:
+                    continue
+                target = table.cellAt(r, c)
+                self._insert(target.firstCursorPosition(), cell.text, style,
+                             [t.source for t in cell.tokens], items)
+                width = self.fontMetrics().horizontalAdvance(cell.text) + 2 * T.SPACE_3
+                widths[c] = max(widths[c], min(T.OCR_COLUMN_MAX, width // target.columnSpan()))
+        button = AppButton("复制表格", self, kind="icon", icon="copy")
+        button.clicked.connect(lambda: _copy_table(document))
+        self._tables.append((table, button, widths))
+
+    def preferred_width(self):
+        natural = max(sum(widths) for _, _, widths in self._tables)
+        return (max(natural, T.OCR_TABLE_WIDTH) + _GUTTER + 2 * T.GEMINI_METRICS["rowPadding"]
+                + T.SPACE_3 + T.SCROLL_EXTENT)
+
+    def _fit_tables(self):
+        if not self._tables:
+            return
+        # 缩到最小可读列宽后改为内部滚动，避免多列金额挤成逐字竖排。
+        available = self.viewport().width() - 2 * self.document().documentMargin() - T.SPACE_1
+        self._loading = True
+        with QSignalBlocker(self):
+            for table, _, widths in self._tables:
+                fmt = table.format()
+                floor = T.OCR_COLUMN_FLOOR
+                extra = [w - floor for w in widths]
+                scale = max(0, available - len(widths) * floor) / sum(extra)
+                fmt.setColumnWidthConstraints([QTextLength(QTextLength.FixedLength, floor + int(w * scale))
+                                               for w in extra])
+                table.setFormat(fmt)
+        self._loading = False
+        self._place_buttons()
+
+    def _place_buttons(self):
+        layout = self.document().documentLayout()
+        for table, button, _ in self._tables:
+            rect = layout.frameBoundingRect(table)
+            view = self.viewport().geometry()
+            top = round(rect.top()) - self.verticalScrollBar().value() - T.SPACE_2
+            bottom = top + rect.height()
+            button.setVisible(bottom >= button.height() and top <= view.height() - button.height())
+            button.move(view.right() + T.SPACE_1, view.top() + max(0, top))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self._fit_tables()
+        else:
+            self._place_buttons()
+
+    def set_mode(self, mode):
+        super().set_mode(mode)
+        self._loading = True
+        for table, _, _ in self._tables:
+            fmt = table.format()
+            fmt.setBorderBrush(QColor(T.THEMES[mode]["table_grid"]))
+            table.setFormat(fmt)
+        self._loading = False
+
+    def _numbers(self):
+        if not self._tables:
+            return super()._numbers()
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return summarize_text(cursor.selection().toPlainText())
+        from table import TableBlock
+        # 只汇总整格数值，避免把列名、编号和“250 bps”里的数字混进金额。
+        return summarize(cell.text for block in self.document_model.preview.reading_order()
+                         if isinstance(block, TableBlock) for row in block.document.cells for cell in row)
+
+    def createMimeDataFromSelection(self):
+        cursor = self.textCursor()
+        if (self._tables and cursor.selectionStart() == 0
+                and cursor.selectionEnd() == self.document().characterCount() - 1):
+            data = QMimeData()
+            data.setText(self.document_model.capture_text())
+            return data
+        return super().createMimeDataFromSelection()

@@ -96,13 +96,14 @@ class OCRTextEdit(TextEditor):
         self.status.setObjectName("OCRStatus")
         self.status.hide()
         self._footer = _SummaryBar(self)
+        self._gutter = 0
         self._breaks = [(0, ())]
         self.marksChanged.connect(self._sync_summary)
         self.selectionChanged.connect(self._update_summary)
 
     def _sync_summary(self):
         # 换文档、重排和撤销回原文时，从原始识别框重新取出合行时消失的分界。
-        if not self.document().availableUndoSteps():
+        if not self.isReadOnly() and not self.document().availableUndoSteps():
             spans = self.document_model.spans() if self.document_model is not None else []
             self._breaks = [(0, tuple(b[0] for a, b in zip(spans, spans[1:]) if a[1] == b[0]))]
         doc = self.document_model
@@ -143,8 +144,11 @@ class OCRTextEdit(TextEditor):
         points = [start, *(cut for cut in self._breaks[-1][1] if start < cut < end), end]
         return "\n".join(text[a:b] for a, b in zip(points, points[1:]))
 
+    def _numbers(self):
+        return summarize_text(self._summary_text())
+
     def _update_summary(self):
-        self._footer.display(summarize_text(self._summary_text()))
+        self._footer.display(self._numbers())
         self._fit_summary()
 
     def _footer_height(self, width):
@@ -155,17 +159,18 @@ class OCRTextEdit(TextEditor):
     def _fit_summary(self):
         margin = 0
         if not self.status.isHidden():
-            width = self.viewport().width()
+            width = self.viewport().width() + self.viewportMargins().right()
             height = self._footer_height(width)
-            top = self.height() - height
+            bar = self.horizontalScrollBar()
+            top = self.height() - height - (bar.sizeHint().height() if bar.maximum() else 0)
             self.status.setGeometry(0, top, self.status.sizeHint().width(), height)
             left = self.status.width() + T.SPACE_2
             self._footer.setGeometry(left, top, width - left, height)
             margin = height + T.SPACE_2 + T.HAIRLINE
-        if self.viewportMargins().bottom() != margin:
+        if self.viewportMargins().bottom() != margin or self.viewportMargins().right() != self._gutter:
             # Qt 的竖滚动条独立于正文视口，底部同样要给状态栏让位。
             self.verticalScrollBar().parentWidget().setContentsMargins(0, 0, 0, margin)
-            self.setViewportMargins(0, 0, 0, margin)
+            self.setViewportMargins(0, 0, self._gutter, margin)
             self.window().update()
 
     def resizeEvent(self, event):

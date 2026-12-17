@@ -44,12 +44,13 @@ class OCRDocument(QObject):
     changed = Signal()
     focused = Signal(object)
 
-    def __init__(self, results, image=None):
+    def __init__(self, results, image=None, *, capture=None):
         super().__init__()
         self._image = image.toImage().copy() if isinstance(image, QPixmap) else image.copy() if image is not None else QImage()
         self.image_key = _image_key(self._image)
         self._raw = tuple(replace(item, box=QRect(item.box)) for item in results)
-        self._layout = self._arrange()
+        self._capture = capture
+        self._layout = self._arrange() if capture is None else capture.ordered
         self._mode = "paragraph"
         self._draft = None
         # 改过的全文里每条识别文字的位置；None 表示还没算（读回的会话数据），用时按文字比对补上。
@@ -114,6 +115,15 @@ class OCRDocument(QObject):
     def text(self):
         """复制、贴出去的文字：改过就是改过的全文，否则按当前排版整理识别结果。"""
         return self._draft if self._draft is not None else self.recognized_text()
+
+    @property
+    def preview(self):
+        # 仅截图卡片展示派生版式，不写入贴图或工作台的可编辑全文。
+        if self._capture and self._mode == "paragraph" and self._draft is None:
+            return self._capture.page
+
+    def capture_text(self):
+        return self._capture.text if self.preview is not None else self.text()
 
     def spans(self):
         """每条识别文字在当前全文里的位置 [(起, 止, 条目)]（Python 下标）；改过、删掉的那条不在里面。"""

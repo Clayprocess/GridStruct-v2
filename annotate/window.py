@@ -332,14 +332,15 @@ class AnnotationWindow(QWidget):
                     confirm_text="重新识别", destructive=True):
                 return
             TranslationPreview.dismiss(self)
-            self._ocr.start(self._render())
+            from .ocr_card import prepare_capture
+            self._ocr.start(self._render(), prepare=prepare_capture)
         elif action == "ocr_translate":
             self._toolbar.show_translation(self._ocr_selected_text)
         elif action == "ocr_results":
             self._open_ocr_results()
         elif action == "ocr_copy":
             # 结束截图时不再发图片输出信号，避免覆盖刚复制的全文。
-            QApplication.clipboard().setText(self._toolbar.ocr_document.text())
+            QApplication.clipboard().setText(self._toolbar.ocr_document.capture_text())
             show_toast("已复制全文")
             self.close()
         elif action == "ocr_cancel":
