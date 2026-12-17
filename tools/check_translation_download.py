@@ -607,9 +607,14 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             QTest.keyClick(dialog._view, Qt.Key_Tab)
             self.assertTrue(dialog._import_zip.hasActiveFocus())
             dialog._ocr_copy.toggle()
+            self.reply(404, b"")
             self.reply(body=self.body[:123], pause=True, ETag='"first"')
             dialog._download.click()
             ui.wait(app, lambda: "正在下载" in panel.status.text(), "未显示字节进度")
+            self.assertEqual([(h["Host"], path) for path, h in self.server.requests[-2:]], [
+                ("downloads.clayclay.cc", "/stable/manifest.json"),
+                ("github.com", f"/Clayprocess/GridStruct-v2/releases/download/translation-pack-v2/{tr.PACKAGE_ID}.zip"),
+            ])
             self.assertFalse(dialog._import_zip.isEnabled() or dialog._uninstall.isEnabled())
             self.assertEqual(dialog._download.property("text"), "取消下载")
             self.assertEqual(dialog._package_result.property("text"), panel.status.text())
@@ -641,6 +646,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             self.assertTrue(dialog._package_result.isVisible())
             dialog.show_translation()
             self.clean()
+            self.reply(body=b"invalid manifest")
             self.reply()
             dialog._download.click()
             dialog.reject()

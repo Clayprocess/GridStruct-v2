@@ -47,8 +47,11 @@ def main():
                     app.processEvents()
                     url = urlsplit(bytes(launch.call_args.args[0].toEncoded()).decode("ascii"))
                     assert (url.scheme, url.netloc, url.path) == (
-                        "https", "teams.microsoftonline.cn", "/l/chat/0/0")
-                    assert parse_qs(url.query, strict_parsing=True) == {
+                        "https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
+                    chat, = parse_qs(url.query, strict_parsing=True)["url"]
+                    path, query = chat.split("?")
+                    assert path == "/_/#/l/chat/0/0"
+                    assert parse_qs(query, strict_parsing=True) == {
                         "users": [recipient], "message": [template]}
                     warning.assert_not_called()
                     launch.return_value = False
@@ -68,14 +71,17 @@ def main():
                     app.processEvents()
                     assert not dialog.grab().isNull()
                     dialog._root.navigate(6)
-                    for control in (dialog._item("update"), dialog._item("updateSource"), buttons["使用说明"]):
+                    controls = ["update", "updateSource", "dataFolder", "help"]
+                    if teams.isEnabled():
+                        controls.insert(0, "maintainer")
+                    for control in map(dialog._item, controls):
                         QTest.keyClick(dialog._view, Qt.Key_Tab)
                         assert control.hasActiveFocus(), control.objectName()
                     launch.reset_mock()
                     launch.return_value = True
                     QTest.keyClick(app.focusWidget(), Qt.Key_Return)
                     app.processEvents()
-                    launch.assert_called_once_with(QUrl("https://github.com/Clayprocess/GridStruct-v2#readme"))
+                    launch.assert_called_once_with(QUrl("https://downloads.clayclay.cc/stable/guide.html"))
                     assert dialog.isVisible() and not dialog.result()
                     launch.reset_mock()
                     if teams.isEnabled():

@@ -1285,6 +1285,45 @@ def test_github_rejects_unrelated_layer(site, path):
         parse_manifest(raw, LATEST)
 
 
+@pytest.mark.parametrize("case", ["invalid", "bad_hash", "oversized", "bad_zip"])
+def test_default_translation_manifest(bundle, tmp_path, monkeypatch, case):
+    from tools.build_release_manifest import build_release
+    from tools.check_translation_download import Download
+    from translation import TranslationError, is_installed
+    from update import MAX_MANIFEST, manifest_url
+
+    monkeypatch.delenv("GRIDSTRUCT_UPDATE_URL", raising=False)
+    url = manifest_url()
+    fixture = Download()
+    try:
+        fixture.setUp()
+        source = tmp_path / "offline.zip"
+        source.write_bytes(fixture.body)
+        data = build_release(bundle, tmp_path / "site", "2.0", "更新", url.rsplit("/", 1)[0], source)
+        if case == "bad_hash":
+            data["translation"]["sha256"] = "0" * 64
+        raw = json.dumps(data).encode()
+        if case == "invalid":
+            raw = b"not json"
+        elif case == "oversized":
+            raw += b" " * MAX_MANIFEST
+        fixture.reply(body=raw)
+        if case == "bad_zip":
+            fixture.reply(body=bytes(fixture.size))
+            with pytest.raises(TranslationError):
+                fixture.download(update_url=url)
+            assert not is_installed(fixture.data)
+            assert [h["Host"] for _, h in fixture.server.requests] == ["downloads.clayclay.cc"] * 2
+        else:
+            fixture.reply()
+            fixture.download(update_url=url)
+            assert is_installed(fixture.data)
+            assert [h["Host"] for _, h in fixture.server.requests] == ["downloads.clayclay.cc", "github.com"]
+        fixture.clean()
+    finally:
+        fixture.doCleanups()
+
+
 @pytest.mark.parametrize("case", ["ok", "missing", "offline", "zip503", "timeout", "partial", "redirect", "bad_zip", "bad_hash"])
 def test_translation_sources(bundle, tmp_path, monkeypatch, case):
     from tools.build_release_manifest import build_release

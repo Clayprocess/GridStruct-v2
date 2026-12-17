@@ -7,7 +7,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtQuickWidgets import QQuickWidget
 
 from styles import tokens as T
-from ui import icon_image, subscribe_theme
+from ui import app_icon_pixmap, icon_image, subscribe_theme
 import ui.motion
 
 
@@ -19,6 +19,8 @@ class _Icons(QQuickImageProvider):
         mode, role, name = identifier.split("/")
         size.setWidth(requested.width())
         size.setHeight(requested.height())
+        if name == "gridstruct":
+            return app_icon_pixmap(requested.width()).toImage()
         return icon_image(name, T.GEMINI[mode][role], requested)
 
 

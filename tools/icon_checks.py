@@ -87,6 +87,8 @@ def check_icon_references(root):
             # 直接引用、条件切换的 glyph，以及设置导航的 [标签, 图标]。
             values = re.findall(r"(?<![.\w])(?:name|glyph)\s*:\s*([^;}\n]+)", source)
             keys = {key for value in values for key in re.findall(r"""["']([^"']+)["']""", value)}
+            # 应用点阵标识由托盘与设置共用，不属于动作图标。
+            keys.discard("gridstruct")
             pages = re.search(r"\bpages:\s*\[(.*?)^\s*]", source, re.S | re.M)
             if pages:
                 keys.update(re.findall(r'\["[^"]+",\s*"([\w-]+)"\]', pages[1]))

@@ -11,7 +11,7 @@ import ssl
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
-from update import GITHUB_HOSTS, GITHUB_RELEASES, MAX_MANIFEST, origin, parse_manifest
+from update import DEFAULT_MANIFEST_URL, GITHUB_HOSTS, GITHUB_RELEASES, MAX_MANIFEST, origin, parse_manifest
 
 from . import package, transport
 from .cache import META, PART, open_cache
@@ -127,11 +127,19 @@ def _source(url, cancel):
                 _check(cancel)
                 raw.extend(block)
                 if len(raw) > MAX_MANIFEST:
-                    raise TranslationError(_INVALID)
-        extension = parse_manifest(raw, url).get("translation")
+                    break  # 交给 parse_manifest 拒绝超限清单，不再读取后续内容。
+        # 默认站点的清单只用于发现镜像。拒绝后仅使用内置 GitHub 地址，不沿用清单中的链接。
+        try:
+            extension = parse_manifest(raw, url).get("translation")
+        except ValueError:
+            if url != DEFAULT_MANIFEST_URL:
+                raise
+            return None
         if extension is None:
             return None
-        if (extension["sha256"] != package.ARCHIVE_SHA256 or extension["size"] != package.ARCHIVE_BYTES):
+        if extension["sha256"] != package.ARCHIVE_SHA256 or extension["size"] != package.ARCHIVE_BYTES:
+            if url == DEFAULT_MANIFEST_URL:
+                return None
             raise TranslationError("翻译包大小或 SHA-256 与内置版本不符。")
         return extension["url"], {host}
 

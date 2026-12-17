@@ -606,14 +606,65 @@ Rectangle {
                 }
                 Section {
                     category: 6
+                    keywords: "关于 GridStruct-V2 版本 维护者 Clay 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
+                    Column {
+                        readonly property bool matches: parent.filterText
+                            ? parent.groupText.toLowerCase().includes(parent.filterText) : parent.activeGroup
+                        visible: matches
+                        x: g.inset
+                        width: parent.width - 2 * x
+                        topPadding: g.rowPadding
+                        bottomPadding: g.rowPadding
+                        spacing: g.small
+                        Row {
+                            spacing: g.medium
+                            GeminiIcon { name: "gridstruct"; width: g.control; anchors.verticalCenter: parent.verticalCenter }
+                            Column {
+                                width: parent.parent.width - g.control - g.medium
+                                GeminiText { text: "GridStruct-V2"; font.pixelSize: g.titleSize; width: parent.width }
+                                GeminiText {
+                                    objectName: "identityVersion"
+                                    text: "v" + root.version + " · Windows 便携版"
+                                    note: true
+                                    width: parent.width
+                                }
+                            }
+                        }
+                        GeminiText { width: parent.width; text: "离线截图、文档表格识别、贴图录屏与划词翻译" }
+                        Row {
+                            spacing: g.tiny
+                            GeminiText { text: "维护者"; note: true }
+                            GeminiText { text: "Clay"; note: true; visible: !root.feedback }
+                            AbstractButton {
+                                objectName: "maintainer"
+                                visible: root.feedback
+                                text: "Clay"
+                                hoverEnabled: true
+                                contentItem: GeminiText {
+                                    text: parent.text
+                                    note: true
+                                    color: g.accent
+                                    font.underline: parent.hovered
+                                }
+                                GeminiFocus {}
+                            }
+                        }
+                        GeminiText {
+                            width: parent.width
+                            note: true
+                            text: "所有识别与翻译均在本机离线完成，不上传截图或文档"
+                        }
+                    }
+                }
+                Section {
+                    category: 6
                     keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 更新源地址"
                     GeminiRow {
                         id: updateRow
                         objectName: "updateRow"
                         title: "应用更新"
                         height: implicitHeight + (updateProgress.visible ? g.large : 0)
-                        hint: "GridStruct-V2  " + root.version + " · Windows 便携版"
-                              + (root.updateInfo.message ? "\n" + root.updateInfo.message : "")
+                        hint: root.updateInfo.message || ""
                         keywords: "当前版本 下载并更新 立即重启更新"
                         GeminiPillButton {
                             objectName: "update"
@@ -649,7 +700,7 @@ Rectangle {
                     GeminiRow {
                         id: sourceRow
                         title: "更新源地址"
-                        hint: root.sourceError || "留空从 GitHub 检查更新和下载翻译包。填写后优先使用自有源，无法连接时自动切换到 GitHub。"
+                        hint: root.sourceError || "默认从自有源检查更新和下载翻译包。可改用其他 HTTPS 清单，清空或连接失败时使用 GitHub。"
                         keywords: "HTTPS manifest.json Cloudflare"
                         stacked: true
                         TextField {
@@ -675,15 +726,15 @@ Rectangle {
                     category: 6
                     GeminiRow {
                         title: "帮助"
-                        hint: "截图、贴图、文字与表格识别均在本机离线处理，不上传数据。"
-                        keywords: "使用说明"
+                        keywords: "使用说明 打开数据目录 user-data"
+                        GeminiPillButton { objectName: "dataFolder"; text: "打开数据目录" }
                         GeminiPillButton { objectName: "help"; text: "使用说明" }
                     }
                     GeminiRow {
                         objectName: "feedbackRow"
                         title: "反馈问题"
                         keywords: "复制反馈模板 打开 Teams"
-                        hint: root.feedback ? "在公司 Teams 中编辑并发送。无法登录时，可复制模板另行反馈。" : "未配置 Teams 接收人，可复制模板后发送给工具维护人。"
+                        hint: root.feedback ? "在 Teams 中编辑后自行发送。" : "未配置 Teams 接收人，可复制模板反馈。"
                         stacked: true
                         GeminiPillButton { objectName: "teams"; text: "打开 Teams"; enabled: root.feedback }
                         GeminiPillButton { objectName: "copy"; text: "复制反馈模板" }

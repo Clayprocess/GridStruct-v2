@@ -12,6 +12,7 @@ on:
       - gridstruct-v2.spec
       - qml/**
       - tools/hooks/**
+      - tools/build_guide.py
       - tools/build_portable.py
       - tools/build_release_manifest.py
       - tools/check_update_flow.py
@@ -91,6 +92,8 @@ jobs:
           "publish=$env:PUBLISH" >> $env:GITHUB_OUTPUT
 
       - name: 构建便携包
+        env:
+          FEEDBACK_TEAMS_EMAIL: ${{ github.event_name != 'pull_request' && secrets.FEEDBACK_TEAMS_EMAIL || '' }}
         run: |
           python tools/build_portable.py --output dist/release
           Move-Item dist/release/GridStruct-V2-portable.zip "dist/GridStruct-V2-$env:TAG-portable.zip"
@@ -165,4 +168,6 @@ jobs:
           $zip = "dist/GridStruct-V2-v$env:VERSION-portable.zip"
           python -m zipfile -e $zip dist/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/v$env:VERSION.md" --portable-zip $zip
+          python tools/build_guide.py dist/guide.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/v$env:VERSION.md" --portable-zip $zip --guide dist/guide.html

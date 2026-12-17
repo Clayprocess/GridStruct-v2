@@ -349,6 +349,7 @@ def check_immediate(app, folder):
         assert warning.call_count == 2
         dialog._root.navigate(6)
         dialog._source.forceActiveFocus()
+        dialog._source.selectAll()
         url = "https://dl.example.com/manifest.json"
         QTest.keyClicks(dialog._view, url)
         assert not config.contains("update/url")

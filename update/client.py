@@ -24,6 +24,7 @@ from .manifest import (
 
 from .transaction import RECEIPT, locked_install
 
+DEFAULT_MANIFEST_URL = "https://downloads.clayclay.cc/stable/manifest.json"
 MANIFEST_URL = f"{GITHUB_RELEASES}/latest/download/manifest.json"
 NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
 
@@ -43,8 +44,9 @@ class DownloadIncomplete(ValueError):
         self.expected = expected
 
 
-def manifest_url():
-    return os.environ.get("GRIDSTRUCT_UPDATE_URL", MANIFEST_URL)
+def manifest_url(*, cleared=False):
+    default = MANIFEST_URL if cleared else DEFAULT_MANIFEST_URL
+    return os.environ.get("GRIDSTRUCT_UPDATE_URL", default)
 
 
 class _Redirect(HTTPRedirectHandler):
@@ -174,7 +176,7 @@ def _plan(root, url, current_version, raw, data, progress):
 def check_update(root, url=None, *, current_version, progress=None):
     """以当前运行版本为最低版本。向用户展示返回计划的版本、说明、分层及总字节数。"""
     root = Path(root).absolute()
-    url = url or manifest_url()
+    url = url or manifest_url(cleared=url == "")
     if progress:
         progress("checking", 0)
     with locked_install(root):
