@@ -1,0 +1,81 @@
+"""离屏检查选格、汇总与二维码同屏，覆盖拖选中断和贴图关闭。"""
+
+import os
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QThreadPool
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from ocr import OCRDocument, OCRResult
+from pin import PinWindow
+from styles import apply_theme, tokens as T
+
+
+def sheet():
+    image = QImage(400, 220, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    records = []
+    rows = [("项目", "金额", "数量"), ("甲", "USD 1 200", "5"), ("乙", "(20)", "8")]
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row):
+                x, y = 20 + 120*c, 30 + 50*r
+                painter.drawRect(x, y, 120, 50)
+                box = QRect(x+10, y+10, 90, 22)
+                painter.drawText(box, Qt.AlignLeft, text)
+                records.append(OCRResult(box, text, .99))
+    return image, records
+
+
+def render(app, mode):
+    apply_theme(app, mode)
+    image, records = sheet()
+    pin = PinWindow(QPixmap.fromImage(image), OCRDocument(records, image))
+    pin._allow_close = True
+    pin.move(50, 50)
+    pin.show()
+    assert QThreadPool.globalInstance().waitForDone(5000)
+    app.processEvents()
+    pin._set_qr_text(0, "Demo QR", QRect(150, 180, 100, 40))
+    view = pin._content.viewport()
+    start, end = QPoint(175, 100), QPoint(175, 150)
+    QTest.mousePress(view, Qt.LeftButton, Qt.ShiftModifier, start)
+    QTest.mouseMove(view, end)
+    app.processEvents()
+    qr, bar = pin._qr_actions, pin._summary
+    assert bar.isVisible() and bar.row.average.isVisible()
+    assert not bar.geometry().intersects(qr.geometry())
+    bounds = pin.geometry().united(qr.geometry()).united(bar.geometry()).adjusted(-8, -8, 8, 8)
+    dpr = pin.devicePixelRatioF()
+    shot = QPixmap(bounds.size() * dpr)
+    shot.setDevicePixelRatio(dpr)
+    shot.fill(QColor(T.THEMES[mode]["background"]))
+    with QPainter(shot) as painter:
+        for widget in (pin, qr, bar):
+            painter.drawPixmap(widget.pos() - bounds.topLeft(), widget.grab())
+    output = ROOT / ".scratch" / "pin-cells"
+    output.mkdir(parents=True, exist_ok=True)
+    assert shot.save(str(output / f"{mode}-{dpr:g}.png"))
+    QTest.keyClick(view, Qt.Key_Escape)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, end)
+    assert pin.isVisible() and not bar.isVisible()
+    pin.close()
+    assert not qr.isVisible()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    print(f"PASS {mode} {dpr:.0%}")
+
+
+if __name__ == "__main__":
+    app = QApplication([])
+    with patch("ocr.controller._get_service"), patch("ui.motion.motion_enabled", return_value=False):
+        for mode in ("light", "dark"):
+            render(app, mode)

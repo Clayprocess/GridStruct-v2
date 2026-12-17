@@ -15,6 +15,14 @@ class CaptureLayout:
     page: PageLayout | None
     text: str
 
+    @property
+    def tables(self):
+        return _table_blocks(self.page) if self.page else ()
+
+
+def _table_blocks(page):
+    return tuple(block for block in page.reading_order() if isinstance(block, TableBlock))
+
 
 def _rows(block):
     if isinstance(block, TableBlock):
@@ -40,10 +48,12 @@ def _ordered(page, results):
 
 
 def _prose_line(text):
-    # 英文按单词和字母判断，排除分组长号码。中日韩正文通常没有词间空格。
+    # 窄栏中文常在十个字左右折行，不能依赖空格分词。放宽到十字时保留带编号的字段。
     letters = [c for c in text if c.isalpha()]
+    cjk = sum(ord(c) >= 0x2E80 for c in letters)
     return (len(letters) >= 16 and len(text.split()) >= 4
-            or sum(ord(c) >= 0x2E80 for c in letters) >= 12)
+            or cjk >= 12
+            or cjk >= 10 and not any(c.isdigit() for c in text))
 
 
 def _prose_columns(document):
@@ -59,8 +69,7 @@ def _prose_columns(document):
     return True
 
 
-def capture_layout(image, results, cancelled):
-    tokens = tokens_from_results(results, image)
+def _reviews(image, tokens, cancelled):
     reviews = []
     if len(tokens) >= 2:
         pixels = image_to_bgr(image)
@@ -80,6 +89,24 @@ def capture_layout(image, results, cancelled):
                         for c, text in enumerate(row) if text.strip()]
             if len({r for r, _ in occupied}) >= 2 and len({c for _, c in occupied}) >= 2:
                 reviews.append(review)
+    return reviews
+
+
+def capture_tables(image, results, cancelled):
+    """贴图仅需分格；无表时跳过正文排版，也无需再生成一份全文。"""
+    tokens = tokens_from_results(results, image)
+    reviews = _reviews(image, tokens, cancelled)
+    if not reviews or cancelled.is_set():
+        return ()
+    page = build_page_layout(ImagePage(image, results), image.size().toTuple(), tokens, reviews)
+    return _table_blocks(page)
+
+
+def capture_layout(image, results, cancelled):
+    tokens = tokens_from_results(results, image)
+    reviews = _reviews(image, tokens, cancelled)
+    if reviews is None:
+        return None
     page = build_page_layout(ImagePage(image, results), image.size().toTuple(), tokens, reviews)
     ordered = tuple(_ordered(page, results))
     return CaptureLayout(ordered, page if reviews else None, page_text(page) if reviews else "")

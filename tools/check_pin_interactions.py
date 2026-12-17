@@ -115,9 +115,9 @@ def menu_action(window, label, point=QPoint(3, 3)):
                     groups.append([])
                 else:
                     groups[-1].append(action.text())
-            close_keys = "Ctrl+W" if label == "完成编辑" else "Esc / Ctrl+W"
+            close_label = "关闭贴图" if label == "完成编辑" else "关闭贴图\tEsc"
             if (len(groups) != 4 or "保存为文件" not in groups[0] or "锁定" not in groups[2]
-                    or groups[-1] != [f"关闭贴图\t{close_keys}"] or "鼠标穿透" not in groups[2]
+                    or groups[-1] != [close_label] or "鼠标穿透" not in groups[2]
                     or "不透明度" not in groups[2]):
                 errors.append(f"贴图菜单分组或恢复入口错误：{groups}")
             if window.kind == "image" and window._document and "打开识别工作台" not in groups[1]:
@@ -363,6 +363,10 @@ def check_reduced_motion(app):
             closed = []
             window.closed.connect(closed.append)
             window.show()
+            with patch("pin.window._ConfirmDialog.exec") as confirm:
+                key(window, Qt.Key_W, Qt.ControlModifier)
+                confirm.assert_not_called()
+                assert window.isVisible()
             window.set_opacity(.6)
             window.hide()
             flush(app)
@@ -585,7 +589,7 @@ def main():
 
                 confirm.side_effect = None
                 confirm.return_value = 1
-                for route in ("Esc", "Ctrl+W", "context", "window"):
+                for route in ("Esc", "context", "window"):
                     source = sample()
                     window = pin.show_pin(source, document=OCRDocument(results(), source.toImage()))
                     QTest.mouseClick(window._content.viewport(), Qt.LeftButton, pos=check_alignment(window))
@@ -593,8 +597,6 @@ def main():
                     window.closed.connect(closed.append)
                     if route == "Esc":
                         key(window, Qt.Key_Escape)
-                    elif route == "Ctrl+W":
-                        key(window, Qt.Key_W, Qt.ControlModifier)
                     elif route == "context":
                         menu_action(window, "关闭贴图")
                     else:
@@ -602,9 +604,9 @@ def main():
                     flush(app, 180)
                     assert len(closed) == 1, route
                 assert not any(mock.called for mock in (pin_message, window_message, pin_toast, text_toast))
-                assert confirm.call_count == 4
+                assert confirm.call_count == 3
                 confirm.side_effect = AssertionError("空白双击不应弹确认")
-                checks.append("Esc/Ctrl+W, context menu and QWidget.close preserve confirmation")
+                checks.append("Esc, context menu and QWidget.close preserve confirmation")
 
                 source = sample(1.5)
                 document = OCRDocument(results(), source.toImage())
