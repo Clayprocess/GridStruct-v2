@@ -21,6 +21,7 @@ from ui import (
     show_toast, zoom_step,
 )
 
+from .cells import CellSelection, SummaryBar, hit_table, scan_tables
 from .layout import grid, snap
 
 _MIN_SCALE = 0.2
@@ -418,9 +419,13 @@ class _PinBase(QWidget):
         menu = QMenu(self)
         menu.setObjectName("ActionChecks")
         editing = self.kind == "text" and not self._content.isReadOnly()
-        selected = self._content.selected_text() if self.kind == "image" else ""
+        cells = self._content.cells if self.kind == "image" else None
+        selected = self._content.selected_text() if self.kind == "image" and not cells else ""
+        if cells:
+            menu.addAction(menu_icon("copy"), "复制选中单元格（去折行）", "Ctrl+C", cells.copy)
+            menu.addAction(menu_icon("table"), "清洗为 Excel 数字并复制", lambda: cells.copy(clean=True))
         menu.addAction(menu_icon("copy"), "复制图片" if self.kind == "image" else "复制全部文字",
-                       "Ctrl+C" if self.kind == "image" and not selected else "", self.copy)
+                       "Ctrl+C" if self.kind == "image" and not (selected or cells) else "", self.copy)
         if selected:
             menu.addAction(menu_icon("copy"), "复制选中文字", "Ctrl+C",
                            lambda: QApplication.clipboard().setText(selected))
@@ -487,7 +492,7 @@ class _PinBase(QWidget):
             action.setChecked(round(self._opacity * 100) == percent)
             action.triggered.connect(lambda checked=False, value=percent: self.set_opacity(value / 100))
         menu.addSeparator()
-        keys = "Ctrl+W" if editing else "Esc / Ctrl+W"
+        keys = "Ctrl+W" if editing or cells else "Esc / Ctrl+W"
         menu.addAction(menu_icon("x"), f"关闭贴图\t{keys}", self.close)
         return menu
 
@@ -548,6 +553,8 @@ class _PinImageView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.NoAnchor)
         self._press_on_text = False
         self._anchor = None
+        self.tables = ()
+        self.cells = None
 
     def _on_text(self, pos):
         return isinstance(self.itemAt(pos), QGraphicsTextItem)
@@ -608,13 +615,54 @@ class _PinImageView(QGraphicsView):
                 continue
             item.setTextCursor(cursor)
 
+    def drawForeground(self, painter, rect):
+        if self.cells:
+            self.cells.paint(painter, self.parentWidget()._base.devicePixelRatio(), _theme())
+
+    def clear_cells(self):
+        if self.cells:
+            self.cells = None
+            self._cells_changed()
+
+    def _cells_changed(self):
+        self.viewport().update()
+        self.parentWidget()._update_summary()
+
+    def _pixel(self, event):
+        return self.mapToScene(event.position().toPoint()) * self.parentWidget()._base.devicePixelRatio()
+
+    def _begin_cells(self, event):
+        if not self.tables or self.parentWidget()._expanded_pos is not None:
+            return False
+        if event.modifiers() not in (Qt.ShiftModifier, Qt.ControlModifier):
+            return False
+        point = self._pixel(event)
+        block = hit_table(self.tables, point)
+        if block is None:
+            return False
+        self._anchor = None
+        self._press_on_text = False
+        self.scene().setFocusItem(None)
+        self.parentWidget()._document.focus(())
+        if self.cells is None or self.cells.block is not block:
+            self.cells = CellSelection(block)
+        self.cells.begin(point, event.modifiers() == Qt.ControlModifier)
+        if not self.cells.selected:
+            self.cells = None
+        self._cells_changed()
+        return True
+
     def mousePressEvent(self, event):
         pin = self.parentWidget()
         if event.button() == Qt.MiddleButton:
             pin.mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
-            target = self.itemAt(event.position().toPoint())
+            pos = event.position().toPoint()
             self._clear_selection()
+            if self._begin_cells(event):
+                return
+            self.clear_cells()
+            target = self.itemAt(pos)
             self._press_on_text = isinstance(target, QGraphicsTextItem)
             if self._press_on_text:
                 super().mousePressEvent(event)
@@ -634,6 +682,9 @@ class _PinImageView(QGraphicsView):
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton and event.modifiers() == Qt.ShiftModifier:
             self.parentWidget()._toggle_thumbnail()
+            event.accept()
+        # 快速 Ctrl 连点同一格时，Qt 把第二次按下改发为双击，不能当空白关闭。
+        elif event.button() == Qt.LeftButton and event.modifiers() == Qt.ControlModifier and self._begin_cells(event):
             event.accept()
         elif self._on_text(event.position().toPoint()):
             self._anchor = None
@@ -660,7 +711,10 @@ class _PinImageView(QGraphicsView):
             self.parentWidget().keyPressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._anchor is not None:
+        if self.cells and self.cells.press is not None:
+            if self.cells.drag(self._pixel(event)):
+                self._cells_changed()
+        elif self._anchor is not None:
             self._select_to(event.position().toPoint())
         elif self.parentWidget()._drag_off is not None:
             self.parentWidget().mouseMoveEvent(event)
@@ -668,6 +722,11 @@ class _PinImageView(QGraphicsView):
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self.cells and event.button() == Qt.LeftButton:
+            if self.cells.press is not None:
+                self.mouseMoveEvent(event)
+                self.cells.press = None
+            return
         if self.parentWidget()._drag_off is not None:
             self.parentWidget().mouseReleaseEvent(event)
             if not self._press_on_text:
@@ -683,7 +742,7 @@ class _PinImageView(QGraphicsView):
     def contextMenuEvent(self, event):
         item = self.itemAt(event.pos())
         pin = self.parentWidget()
-        if isinstance(item, QGraphicsTextItem) and pin._expanded_pos is None:
+        if not self.cells and isinstance(item, QGraphicsTextItem) and pin._expanded_pos is None:
             selected = self.selected_text()
             if selected == item.textCursor().selectedText():
                 row = pin._document.results[self._rows().index(item)]
@@ -712,6 +771,8 @@ class PinWindow(_PinBase):
         super().__init__()
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
+        self._table_scan = None
+        self._summary = None
         self._qr_text = ""
         self._qr_transform = QTransform()
         self._qr_actions = None
@@ -753,6 +814,33 @@ class PinWindow(_PinBase):
         anchor = view.viewportTransform().mapRect(rect).toAlignedRect()
         self._qr_actions.place(anchor.translated(view.viewport().mapToGlobal(QPoint())))
         self._qr_actions.show()
+        self._place_summary()
+
+    def _update_summary(self):
+        from table import summarize_selection
+        cells = self._content.cells
+        numbers = summarize_selection(cells.block.document, cells.selected) if cells else None
+        if numbers is None:
+            self._remove_summary()
+            return
+        if self._summary is None:
+            self._summary = SummaryBar(self)
+            self.stateChanged.connect(self._place_summary)
+        self._summary.display(numbers, _screen_for(self.geometry()).availableGeometry())
+        self._place_summary()
+
+    def _place_summary(self):
+        if self._summary is not None:
+            area = _screen_for(self.geometry()).availableGeometry()
+            qr = self._qr_actions.geometry() if self._qr_actions else QRect()
+            self._summary.place(area, self.geometry(), qr)
+
+    def _remove_summary(self):
+        if self._summary is not None:
+            self.stateChanged.disconnect(self._place_summary)
+            self._summary.hide()
+            self._summary.deleteLater()
+            self._summary = None
 
     def _remove_qr(self):
         if self._qr_actions is not None:
@@ -764,8 +852,11 @@ class PinWindow(_PinBase):
         super().showEvent(event)
         if self._qr_text:
             self._sync_qr()
+        if self._content.cells and not self._click_through:
+            self._update_summary()
 
     def hideEvent(self, event):
+        self._remove_summary()
         self._remove_qr()
         super().hideEvent(event)
 
@@ -777,6 +868,16 @@ class PinWindow(_PinBase):
         url = web_url(self._qr_text)
         if url:
             menu.addAction(menu_icon("open-wb"), "打开二维码链接", lambda: QDesktopServices.openUrl(url))
+
+    def _end_drag(self):
+        super()._end_drag()
+        if self._content.cells:
+            self._content.cells.press = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._content.clear_cells()
+        super().mousePressEvent(event)
 
     def _update_hint(self):
         if self._expanded_pos is not None:
@@ -810,6 +911,7 @@ class PinWindow(_PinBase):
         view._anchor = None
         view._press_on_text = False
         view._clear_selection()
+        view.clear_cells()
         if self._expanded_pos is None:
             screen = _screen_for(self.geometry())
             self._expanded_pos = self.pos()
@@ -857,7 +959,12 @@ class PinWindow(_PinBase):
 
     def keyPressEvent(self, event):
         key, modifiers = event.key(), event.modifiers() & ~Qt.KeypadModifier
-        if key == Qt.Key_C and modifiers == Qt.ControlModifier:
+        if key == Qt.Key_Escape and self._content.cells:
+            self._content.clear_cells()
+        elif key == Qt.Key_C and modifiers == Qt.ControlModifier:
+            if self._content.cells:
+                self._content.cells.copy()
+                return
             selected = self._content.selected_text()
             if selected:
                 QGuiApplication.clipboard().setText(selected)
@@ -1003,11 +1110,25 @@ class PinWindow(_PinBase):
         if document is not None:
             document.changed.connect(self.stateChanged.emit)
 
+    @Slot(object, object)
+    def _tables_ready(self, cancelled, blocks):
+        if cancelled is self._table_scan:
+            self._table_scan = None
+            self._content.tables = blocks
+
+    def _reset_tables(self):
+        if self._table_scan is not None:
+            self._table_scan.set()
+            self._table_scan = None
+        self._content.tables = ()
+        self._content.clear_cells()
+
     def _show_text_layer(self, document):
         if self._closing or self._closed:
             return
         from ocr import OCRDocument, add_text_layer
         document = document if isinstance(document, OCRDocument) else None
+        self._reset_tables()
         self._set_document(document)
         scene = self._content.scene()
         if self._text_layer is not None:
@@ -1019,6 +1140,10 @@ class PinWindow(_PinBase):
             mode = QApplication.instance().property("theme_mode") or "light"
             self._text_layer = add_text_layer(
                 scene, document, mode, on_show_results=self._ocr_controller.show_results, toast_anchor=self)
+            if document.capture is not None:
+                self._content.tables = document.capture.tables
+            elif len(document) >= 2:
+                self._table_scan = scan_tables(document, self._tables_ready)
         self._content.setFocus()
         self.stateChanged.emit()
 
@@ -1027,6 +1152,7 @@ class PinWindow(_PinBase):
         super().closeEvent(event)
         if not was_closed and (self._closing or self._closed):
             self._remove_qr()
+            self._reset_tables()
             if self._ocr_controller is not None:
                 self._ocr_controller.cancel()
 
