@@ -5,12 +5,12 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QRect, QRectF, QSizeF
 from PySide6.QtGui import QColor, QImage
 
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
-from table import ColumnGroup, TableBlock, analysis, build_page_layout, controller
+from table import ColumnGroup, TableBlock, TableDialog, analysis, build_page_layout, controller, pdf_text
 from table.model import GridSpec
 from table.pages import ImagePage, collect_pages
 from table.review import TableReview
@@ -138,15 +138,18 @@ def test_multiple_boundaries_and_repeated_text():
 
 def pdf_pages(tmp_path, qapp, *streams):
     # Windows 离屏环境下 QPdfWriter 可能只写轮廓。直接写 PDF 文字指令确保存在可提取的文字层。
-    kids = " ".join(f"{4 + 2*i} 0 R" for i in range(len(streams)))
+    kids = " ".join(f"{6 + 2*i} 0 R" for i in range(len(streams)))
     objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         f"<< /Type /Pages /Kids [{kids}] /Count {len(streams)} >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [5 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light "
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>",
     ]
     for stream in streams:
         objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-                       "/Resources << /Font << /F 3 0 R >> >> "
+                       "/Resources << /Font << /F 3 0 R /C 4 0 R >> >> "
                        f"/Contents {len(objects) + 2} 0 R >>")
         objects.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
     pdf = bytearray(b"%PDF-1.4\n")
@@ -164,11 +167,12 @@ def pdf_pages(tmp_path, qapp, *streams):
     return pages
 
 
-def raster(text):
+def raster(text, color=None):
     import cv2
-    pixels = np.full((100, 300), 255, np.uint8)
-    cv2.putText(pixels, text, (50, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.4, 0, 3)
-    return ("q 180 0 0 60 50 652 cm BI /W 300 /H 100 /CS /G /BPC 8 /F /AHx ID\n"
+    pixels = np.full((100, 300, 3) if color else (100, 300), 255, np.uint8)
+    cv2.putText(pixels, text, (50, 70), cv2.FONT_HERSHEY_SIMPLEX, 1.4, color or 0, 3)
+    space = "RGB" if color else "G"
+    return (f"q 180 0 0 60 50 652 cm BI /W 300 /H 100 /CS /{space} /BPC 8 /F /AHx ID\n"
             f"{pixels.tobytes().hex()}>\nEI Q")
 
 
@@ -198,19 +202,20 @@ def test_worker_pdf_native_and_scan(qapp, tmp_path, monkeypatch, size):
             assert len(a.polygon) == 4
             page.rotation = 90
             assert page.pdf_source() is None
-        else:
+        elif i == 1:
             assert received[i][0].text == "scan"
+            assert recognize.call_args.args[0].size() == image.size()
+        else:
+            assert [r.text for r in received[i]] == ["Footer", "scan"]
+            assert recognize.call_args.args[0].width() < image.width() / 2
     pages[0].source.close()
 
 
-@pytest.mark.parametrize("case", ["black", "partial", "narrow", "white", "7", "42", "123"])
+@pytest.mark.parametrize("case", ["black", "partial", "narrow", "white"])
 def test_unreliable_pdf_layer_uses_only_visible_ocr(qapp, tmp_path, monkeypatch, case):
     size = 9 if case == "narrow" else 24
     stream = f"BT /F {size} Tf 50 752 Td (Alpha 123) Tj ET "
-    if case.isdigit():
-        stream += raster(case)
-        visible = (word("Alpha 123", 140, 200, 280, 50), word(case, 220, 430, 40, 50))
-    elif case == "narrow":
+    if case == "narrow":
         # 小写 l 的字框宽度在整点坐标下为零，恢复取整范围后仍须识别黑色遮盖。
         stream += "0 g 56 750 2 12 re f"
         visible = (word("A pha 123", 140, 230, 110, 20),)
@@ -241,3 +246,206 @@ def test_unreliable_pdf_layer_uses_only_visible_ocr(qapp, tmp_path, monkeypatch,
     expected = [r.text for r in visible]
     assert [b.text for b in layout.reading_order()] == expected
     assert [v for row in review.document.rows for v in row if v] == expected
+
+
+def reverse_bitmap():
+    import cv2
+    pixels = np.zeros((70, 333), np.uint8)
+    cv2.putText(pixels, "REDACTED", (14, 55), cv2.FONT_HERSHEY_SIMPLEX, 1.5, 255, 3)
+    return ("q 120 0 0 25 45 695 cm BI /W 333 /H 70 /CS /G /BPC 8 /F /AHx ID\n"
+            f"{pixels.tobytes().hex()}>\nEI Q")
+
+
+@pytest.mark.parametrize(("secret", "bitmap"), [
+    ("12345678901", False), ("12345678", False), ("12345678901", True),
+])
+def test_pdf_overlay_uses_only_visible_pixels(qapp, tmp_path, monkeypatch, secret, bitmap):
+    title = "BT /F 14 Tf 50 752 Td (Title) Tj ET "
+    hidden = f"BT /F 14 Tf 50 700 Td ({secret}) Tj ET "
+    overlay = reverse_bitmap() if bitmap else "0 g 45 695 120 25 re f 1 g BT /F 14 Tf 50 700 Td (REDACTED) Tj ET"
+    page, reference = pdf_pages(tmp_path, qapp, title + hidden + overlay, title + overlay)
+    image = page.render()
+    reference_image = reference.render()
+    assert image == reference_image and secret in page.pdf_source()[2]
+    recognize = Mock(return_value=(word("REDACTED", 140, 30, 200, 30),))
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    worker = controller._Worker()
+    received, finished = [], []
+    worker.recognized.connect(lambda req, results: received.append(results))
+    worker.finished.connect(lambda req, result, error: finished.append((result, error)))
+    worker.run(controller._Request(image, None, None, pdf_source=page.pdf_source()))
+    page.source.close()
+    ((tokens, (table,)), error), = finished
+    assert not error
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    assert [text for row in review.document.rows for text in row if text] == ["Title", "REDACTED"]
+    assert [(r.text, r.pdf_text) for r in received[0]] == [("Title", True), ("REDACTED", False)]
+    assert table.text_source == "hybrid"
+    assert [token.text for token in tokens] == ["Title", "REDACTED"]
+    recognize.assert_called_once()
+    crop = recognize.call_args.args[0]
+    assert crop.height() < image.height() / 2
+    origin = received[0][1].box.translated(-140, -30).topLeft()
+    assert crop == reference_image.copy(QRect(origin, crop.size()))
+
+
+def test_reverse_header_is_read_from_pixels(qapp, tmp_path, monkeypatch):
+    stream = ("0 g 45 620 300 30 re f 1 g BT /F 12 Tf 50 630 Td (Title) Tj ET "
+              "0 g BT /F 12 Tf 50 580 Td (Body) Tj ET")
+    page, = pdf_pages(tmp_path, qapp, stream)
+    recognize = Mock(return_value=(word("Title", 140, 30, 80, 25),))
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    image = page.render()
+    results = controller.read_pdf_text(*page.pdf_source(), image)
+    page.source.close()
+    recognize.assert_called_once()
+    crop = recognize.call_args.args[0]
+    assert crop.width() < image.width() and crop.height() < image.height() / 2
+    assert [(r.text, r.pdf_text) for r in results] == [("Body", True), ("Title", False)]
+
+
+@pytest.mark.parametrize(("digits", "color"), [
+    ("7", None), ("42", None), ("123", None), ("12345", (0, 0, 160)), ("12345", (160, 0, 0)),
+    ("7", (0, 0, 160)),
+])
+def test_pdf_local_digits(qapp, tmp_path, monkeypatch, digits, color):
+    title = "Title" if color else "Alpha 123"
+    size = 14 if color else 24
+    stream = f"BT /F {size} Tf 50 752 Td ({title}) Tj ET " + raster(digits, color)
+    page, = pdf_pages(tmp_path, qapp, stream)
+    image = page.render()
+    width = 4 * len(digits)
+    local = word(digits, 8, 9, width, 20, polygon=((8, 9), (8+width, 9), (8+width, 29), (8, 29)),
+                 chars=tuple((ch, 8 + i*4, 12 + i*4) for i, ch in enumerate(digits)))
+    recognize = Mock(return_value=[local])
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    worker = controller._Worker()
+    finished = []
+    worker.finished.connect(lambda req, result, error: finished.append((result, error)))
+    request = controller._Request(image, None, None, pdf_source=page.pdf_source())
+    worker.run(request)
+    page.source.close()
+    recognize.assert_called_once()
+    crop = recognize.call_args.args[0]
+    assert crop.width() < image.width() / 2 and crop.height() < image.height() / 2
+    (native, extra) = request.results
+    assert native.text == title and extra.text == digits
+    assert extra.box.x() > 100 and extra.box.y() > 300
+    assert extra.polygon[0] == extra.box.topLeft().toTuple()
+    assert extra.chars[0][1] == extra.box.x()
+    ((tokens, (table,)), error), = finished
+    assert not error and table.text_source == "hybrid"
+    assert [t.text for t in tokens] == [title, digits]
+    assert [v for row in TableReview(table.tokens, table.suggestion.selected.grid).document.rows
+            for v in row if v] == [title, digits]
+
+
+def test_decorated_pdf(qapp, tmp_path):
+    stream = ("q 1 0 0 RG 3 w 200 720 30 30 re S 0 0 1 rg 50 720 40 30 re f Q "
+              "q 0 0.4 0.9 rg 400 710 m 435 710 l 418 745 l h f Q "
+              "q 0 0 0.63 RG 2 w 100 730 m 100 750 130 750 130 730 c 130 710 100 710 100 730 c S Q "
+              "q 0.63 0 0 RG 2 w 300 730 m 300 750 330 750 330 730 c 330 710 300 710 300 730 c S Q "
+              "0 g BT /F 12 Tf 50 630 Td (Title) Tj ET "
+              "0.91 g BT /F 10 Tf 50 50 Td (Note) Tj ET "
+              "0 G 0.5 w 50 575 10 10 re S [3 2] 0 d 40 540 m 340 540 l S "
+              "0 g 80 580 m 80 586 90 586 90 580 c 90 574 80 574 80 580 c f")
+    page, = pdf_pages(tmp_path, qapp, stream)
+    results = controller.read_pdf_text(*page.pdf_source(), page.render())
+    assert [r.text for r in results] == ["Title", "Note"]
+    page.correction = 1.2
+    assert page.pdf_source() is None
+    page.correction = 0
+    page.results = results
+    dialog = TableDialog([page])
+    dialog.apply_analysis(*analysis.analyze(page.render(), results))
+    assert dialog._text_source.text() == "PDF 文字层"
+    dialog.transform_page(None)
+    assert page.pdf_source() is None and not dialog._text_source.text()
+    dialog.apply_text_results((word("scan", 5, 5),), 0, page.render())
+    assert dialog._text_source.text() == "图像识别"
+    dialog.transform_page(None)
+    assert page.results == results and dialog._text_source.text() == "PDF 文字层"
+    dialog.close()
+    page.source.close()
+
+
+def test_format_controls_and_corrupted_pdf():
+    pdf, selection = Mock(), Mock()
+    pdf.pagePointSize.return_value = QSizeF(100, 100)
+    image = QImage(100, 100, QImage.Format_RGB32)
+    for suffix in ("", "\ufffd"):
+        text = "A\u00ad\u200b\ufeffB" + suffix
+        selection.text.return_value = text
+        selection.bounds.return_value = []
+
+        def glyph(index, pos, length):
+            value = Mock()
+            value.text.return_value = text[pos]
+            value.boundingRectangle.return_value = QRectF(10 + pos, 50, 6, 10)
+            return value
+
+        pdf.getSelectionAtIndex.side_effect = glyph
+        glyphs = pdf_text._glyphs(pdf, 0, selection, image)
+        assert [(ch, pos) for ch, box, pos in glyphs] == ([] if suffix else [("A", 0), ("B", 4)])
+
+
+def test_isolated_hidden_letter_is_not_exported(qapp, tmp_path, monkeypatch):
+    stream = ("BT /F 14 Tf 50 752 Td (Visible text 0123456789) Tj ET "
+              "BT /F 14 Tf 50 700 Td (Z) Tj ET 0 g 45 695 20 25 re f")
+    page, = pdf_pages(tmp_path, qapp, stream)
+    assert "Z" in page.pdf_source()[2]
+    recognize = Mock(return_value=())
+    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
+    image = page.render()
+    results = controller.read_pdf_text(*page.pdf_source(), image)
+    recognize.assert_called_once()
+    assert recognize.call_args.args[0].height() < image.height() / 2
+    assert "".join(r.text for r in results).replace(" ", "") == "Visibletext0123456789"
+    page.source.close()
+
+
+@pytest.mark.parametrize("rules", ["full", "none", "horizontal"])
+def test_narrow_pdf_table(qapp, tmp_path, rules):
+    def text(value, x, y):
+        font, data = ("F", f"({value})") if value.isascii() else ("C", f"<{value.encode('utf-16-be').hex()}>")
+        return f"BT /{font} 10 Tf {x} {y} Td {data} Tj ET "
+
+    title = "匿名合成测试明细汇总表"
+    stream = ("q 1 0 0 RG 3 w 200 740 30 30 re S 0 0 1 rg 50 740 40 30 re f Q "
+              + text(title, 78, 705))
+    if rules == "full":
+        stream += "0.5 w " + "".join(f"{x} 330 m {x} 690 l S " for x in (48, 91, 161, 198, 242))
+    if rules != "none":
+        stream += "".join(f"48 {y} m 242 {y} l S " for y in (330, 510, 690))
+    expected = []
+    for i, top in enumerate((675, 495)):
+        names = [f"类别{ch}" for ch in "甲乙丙丁"]
+        notes = [f"备注字{ch}" for ch in "甲乙丙丁戊己庚辛壬癸子丑寅卯"]
+        number = f"{i}12345678901"
+        # 故意交错写入，两列靠得很近，换行后左边缘有轻微缩进。
+        for j in (1, 0, *range(2, 14)):
+            y = top - 12*j
+            stream += text(notes[j], 199 + (j == 0), y)
+            if j < 4:
+                stream += text(names[j], 50 + (j == 0), y)
+            if j == 0:
+                stream += text(number, 93, y) + text("2026-", 163, y)
+            elif j == 1:
+                stream += text("01-02", 163, y)
+        expected.append(("".join(names), number, "2026-01-02", "".join(notes)))
+    page, = pdf_pages(tmp_path, qapp, stream)
+    image = page.render()
+    results = controller.read_pdf_text(*page.pdf_source(), image)
+    page.source.close()
+    assert results
+    _, (table,) = analysis.analyze(image, results)
+    assert table.text_source == "pdf_text"
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    assert review.document.rows[-2:] == tuple(expected)
+    if rules != "full":
+        assert review.document.rows[0] == (title, "", "", "")
+        assert review.document.grid.merges
+    original = review.document.grid
+    review.set_grid(GridSpec((0, original.horizontal_lines[-1]), original.vertical_lines))
+    review.set_grid(original)
+    assert review.document.rows[-2:] == tuple(expected)

@@ -29,7 +29,7 @@ from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
 from .model import CORRECTED, PENDING, CellMerge, GridSpec
-from .analysis import reading_order
+from .analysis import reading_order, text_source
 from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .review import TableReview
@@ -56,6 +56,7 @@ STAGES = {
     "recognizing": "正在识别文字…",
     "structure": "正在分析表格结构…",
 }
+TEXT_SOURCES = {"pdf_text": "PDF 文字层", "ocr": "图像识别", "hybrid": "PDF 文字层 + 局部识别"}
 EXPORT_FILTERS = "Excel 工作簿 (*.xlsx);;CSV (*.csv);;网页 (*.html)"
 MULTI_EXPORT_FILTERS = "Excel 工作簿 (*.xlsx);;网页 (*.html)"
 REGION_HINT = "可连续画框或调整边界，Delete 删除，再点「框选表格」或 Esc 完成。"
@@ -93,6 +94,7 @@ class _PageState:
     regions: list | None = None  # 等着按新框重新分析的区域
     restore: list | None = None  # 与 regions 同时有值：改框前的表格，重新分析失败时原样恢复
     included: str | None = None  # 用户明确选择按表格展示的兜底区域。
+    text_source: str = ""
 
     @property
     def table(self):
@@ -227,6 +229,8 @@ class TableDialog(BaseDialog):
         self._translation_progress = self.space.panes["reference"].progress
         self._page_count = StatusLabel()
         self._page_count.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._text_source = StatusLabel()
+        self._text_source.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._stack.currentChanged.connect(self._sync_result_actions)
         self._sync_result_actions()
         self.finished.connect(self._progress.hide)
@@ -278,7 +282,15 @@ class TableDialog(BaseDialog):
         self._include.hide()
         self._resolve.hide()
         pane.notice.insertWidget(0, self._page_count)
+        pane.notice.insertWidget(2 if pane is self._table_pane else 1, self._text_source)
         self._page_count.setVisible(not self._progress.isHidden())
+        self._sync_text_source()
+
+    def _sync_text_source(self):
+        source = self._state.text_source if self.pages else ""
+        self._text_source.setText(TEXT_SOURCES.get(source, ""))
+        summarizing = self._stack.currentWidget() is self._table_pane and not self._summary.isHidden()
+        self._text_source.setVisible(bool(source) and not summarizing)
 
     def _show_upload(self):
         self._mode_bar.setEnabled(False)
@@ -367,6 +379,9 @@ class TableDialog(BaseDialog):
 
     def _setup_pages(self):
         self._multi_pdf = any(_is_multi_pdf(page) for page in self.pages)
+        for page, state in zip(self.pages, self._states):
+            if page.results is not None:
+                state.text_source = text_source(page.results)
         source = self.space.panes["source"].header
         if self._file_document:
             button = self._tool_button("打开新文件", "folder-open", self._choose_file)
@@ -593,7 +608,7 @@ class TableDialog(BaseDialog):
         if pane is None:
             prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
             if layout:
-                pane = DocumentPane(document, pixmap, layout)
+                pane = DocumentPane(document, pixmap, layout, compact=self._state.text_source == "hybrid")
                 pane.word.clicked.connect(self._export_word)
                 pane.openTable.connect(self._open_block)
                 if document is self.entry_document:
@@ -707,6 +722,9 @@ class TableDialog(BaseDialog):
     def apply_text_results(self, results, page, image):
         """只在正在等文字的那一页创建编辑器，迟到或重试的回调不能覆盖草稿。"""
         self.pages[page].results = results
+        self._states[page].text_source = text_source(results)
+        if page == self._index:
+            self._sync_text_source()
         if self.mode == "text" and page == self._index and self.text_pane is None:
             self._show_text_page(image)
 
@@ -868,7 +886,7 @@ class TableDialog(BaseDialog):
     def _fit_table_tools(self):
         # 留足选区求和与复制操作的宽度，多表时优先折叠标签。
         reserve = self._summary.fontMetrics().horizontalAdvance("求和 18,450.00") + 6 * T.SPACE_1
-        for button in (self._copy_button, self._export, self._page_count):
+        for button in (self._copy_button, self._export, self._page_count, self._text_source):
             if not button.isHidden():
                 reserve += button.sizeHint().width()
         self._table_picker.available = self._table.width() - reserve
@@ -904,6 +922,7 @@ class TableDialog(BaseDialog):
     def _show_summary(self, summary):
         self._status.setVisible(summary is None)
         self._summary.display(summary)
+        self._sync_text_source()
 
     def _selected_cells(self):
         grid = self._review.document.grid
@@ -1225,6 +1244,9 @@ class TableDialog(BaseDialog):
             ]
             state.regions = state.restore = None
         state.tokens = tokens
+        state.text_source = tables[0].text_source if tables else text_source(tokens)
+        if index == self._index:
+            self._sync_text_source()
         state.error = ""
         if index == self._index and self.mode == "text":
             self._table_dirty = True
@@ -1452,6 +1474,7 @@ class TableDialog(BaseDialog):
     def _recognize_new_image(self):
         self.space.dismiss()
         self.space.stop()
+        self._sync_text_source()
         if self._index == 0:
             self.entry_document = None
         if self._index in self._text_panes:
@@ -1478,6 +1501,7 @@ class TableDialog(BaseDialog):
             self.text_pane = None
         self.space.dismiss()
         self._index = index
+        self._sync_text_source()
         page = self.pages[index]
         if isinstance(page, FilePage):
             name = page.label.removesuffix(f" 第 {page.index + 1} 页")

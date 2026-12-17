@@ -25,6 +25,7 @@ class OCRResult:
     polygon: tuple = ()
     raw_index: int = -1
     chars: tuple = ()
+    pdf_text: bool = False
 
 
 def _image_key(image):

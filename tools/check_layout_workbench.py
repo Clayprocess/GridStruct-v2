@@ -1,5 +1,6 @@
 """匿名分栏双表，覆盖编辑打断、翻译迟到、缓存与整窗渲染。"""
 
+from dataclasses import replace
 import os
 from pathlib import Path
 import sys
@@ -167,6 +168,38 @@ def check(app, folder, mode):
     flush(app)
 
 
+def check_sources(app, folder, mode):
+    apply_theme(app, mode)
+    page = sample()
+    pages = [replace(page, results=tuple(replace(r, pdf_text=i < count)
+                                         for i, r in enumerate(page.results)))
+             for count in (0, len(page.results), len(page.results)-1)]
+    dialog = TableDialog(pages)
+    dialog.resize(1120, 640)
+    dialog.show()
+    with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
+        for index, (item, label) in enumerate(zip(pages, ("图像识别", "PDF 文字层", "PDF 文字层 + 局部识别"))):
+            dialog.apply_analysis(*analyze(item.image, item.results), page=index)
+            dialog.show_page(index)
+            for view in ("table", "text"):
+                dialog.set_mode(view)
+                if not dialog.space.panel:
+                    dialog.space.switches.button("reference").click()
+                flush(app)
+                assert len(dialog.space.cards) == 3 and dialog.size().toTuple() == (1120, 640)
+                source = dialog._text_source
+                assert source.isVisible() and source.text() == label
+                assert source.width() >= source.fontMetrics().horizontalAdvance(label), (
+                    view, label, source.width(), source.fontMetrics().horizontalAdvance(label))
+                assert source.font().pixelSize() < T.GEMINI_METRICS["bodySize"]
+                image = dialog.grab()
+                check_footers(dialog, image)
+                if index == 2:
+                    assert image.save(str(folder / f"{mode}-{dialog.devicePixelRatioF():g}-{view}-source.png"))
+    dialog.close()
+    flush(app)
+
+
 def check_conflict(app):
     page = sample()
     shared = OCRDocument(page.results, page.image)
@@ -284,6 +317,7 @@ if __name__ == "__main__":
     folder.mkdir(parents=True, exist_ok=True)
     for mode in ("light", "dark"):
         check(app, folder, mode)
+        check_sources(app, folder, mode)
     check_conflict(app)
     check_shared_projection(app)
     check_queue(app)

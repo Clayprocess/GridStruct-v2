@@ -166,6 +166,28 @@ def test_cell_line_join():
     assert review.document.rows[0][0] == "Net\namount"
 
 
+def test_overlapping_wraps_and_subpixel_split():
+    # 上下行相压且首行缩进。
+    tokens = (
+        Token("乙行", .99, Rect(4, 15, 39, 35)),
+        Token("甲行17", .99, Rect(8, 4, 70, 24),
+              (("甲", 8, 22), ("行", 24, 38), ("1", 49.6, 50.2), ("7", 53, 66))),
+    )
+    grid = GridSpec((0, 45), (0, 50, 80))
+    review = TableReview(tokens, grid)
+    assert review.document.rows == (("甲行1乙行", "7"),)
+    review.set_grid(GridSpec((0, 20, 45), grid.vertical_lines))
+    assert review.document.rows == (("甲行1", "7"), ("乙行", ""))
+    review.set_grid(grid)
+    assert review.document.rows == (("甲行1乙行", "7"),)
+
+    # 左列只剩一个窄字。左沿四舍五入到列线时，中心仍在左边。
+    token = Token("17", .99, Rect(49, 4, 70, 24), (("1", 49.6, 50.2), ("7", 53, 66)))
+    review = TableReview((token,), grid)
+    assert review.document.rows == (("1", "7"),)
+    assert review.document.cell(0, 0).tokens[0].box.width == 1
+
+
 def _cross_column_sample():
     grid = GridSpec((0, 30), (0, 49, 100))
     joined = Token(

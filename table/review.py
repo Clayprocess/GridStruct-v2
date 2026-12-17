@@ -19,10 +19,15 @@ def visual_rows(tokens):
     """同一格内的文字按行聚类，行内从左到右。"""
     if not tokens:
         return ()
-    threshold = max(2.0, median(token.box.height for token in tokens) * 0.6)
+    height = median(token.box.height for token in tokens)
+    threshold = max(2.0, height * 0.6)
     rows, centers = [], []
     for token in sorted(tokens, key=lambda item: (item.box.center_y, item.box.left)):
-        if not rows or abs(token.box.center_y - centers[-1]) > threshold:
+        # 紧密折行的框会上下相压。两段占据同一列且中心错开时，不能按缩进重排。
+        if (not rows or abs(token.box.center_y - centers[-1]) > threshold
+                or (token.box.center_y - centers[-1] > .3 * height and any(
+                    min(t.box.right, token.box.right) - max(t.box.left, token.box.left)
+                    > .5 * min(t.box.width, token.box.width) for t in rows[-1]))):
             rows.append([token])
             centers.append(token.box.center_y)
             continue
@@ -84,6 +89,7 @@ def split_boundary(token, edges):
             left = max(left, edges[group - 1])
         if group < len(edges):
             right = min(right, edges[group])
+            left = min(left, edges[group] - 1)
         if left >= right:
             return (token,)
         box = Rect(left, token.box.top, right, token.box.bottom)
@@ -180,6 +186,9 @@ def split_at_columns(token, grid):
         # 字框可能横跨切线；落格区域限制在已按字中心选定的列内，不能再次按框中心串列。
         left = max(cuts[group - 1] if group else token.box.left,
                    round(min(left for _, left, _ in glyphs)))
+        # 亚像素窄字左缘取整可能恰好落在线上，零宽框的中心会被再次算进右列。
+        if group < len(cuts):
+            left = min(left, cuts[group] - 1)
         right = min(cuts[group] if group < len(cuts) else token.box.right,
                     max(left + 1, round(max(right for _, _, right in glyphs))))
         box = Rect(left, token.box.top, right, token.box.bottom)
