@@ -1,7 +1,4 @@
-"""独立更新进程。源码用 python -m update.restart，Windows 便携版可单独构建：
-
-python -m PyInstaller --onefile --paths . --name GridStruct-Updater update/restart.py
-由调用方从安装目录外启动该工具，避免占用正在替换的 EXE 和 Python DLL。
+"""独立更新进程。便携版由 tools/build_portable.py 构建，源码用 python -m update.restart。
 主程序无法启动时可独立运行 GridStruct-Updater.exe --recover <便携目录> 离线恢复。
 """
 
@@ -12,6 +9,7 @@ import sys
 import time
 
 from update import LAYERS, StagedUpdate, apply_staged_update, recover_update
+from update.apply import launch_helper
 
 
 def wait_for_exit(pid):
@@ -38,8 +36,18 @@ def wait_for_exit(pid):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--recover-after":
+        wait_for_exit(int(sys.argv[2]))
+        recover_update(sys.argv[3])
+        sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--recover":
-        recover_update(sys.argv[2])
+        root = Path(sys.argv[2]).absolute()
+        helper = Path(sys.executable)
+        if getattr(sys, "frozen", False) and helper.parent.samefile(root):
+            # 回滚也可能需要替换本工具。等原 onefile 引导进程释放 EXE 后再恢复。
+            launch_helper(helper, ["--recover-after", str(os.getppid()), root])
+        else:
+            recover_update(root)
         sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("parent", type=int)

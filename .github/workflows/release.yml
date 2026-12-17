@@ -14,6 +14,8 @@ on:
       - tools/hooks/**
       - tools/build_portable.py
       - tools/build_release_manifest.py
+      - tools/check_update_flow.py
+      - update/**
       - tools/publish_r2.py
       - tests/test_publish_r2.py
       - requirements.txt
@@ -99,6 +101,18 @@ jobs:
           python tools/build_release_manifest.py dist/release/GridStruct-V2
           --version $env:VERSION --notes "PR" --output dist/layers
           --base-url https://example.invalid/stable
+
+      - name: 实测单文件更新器自替换、重启与离线恢复
+        if: github.event_name == 'pull_request'
+        shell: powershell
+        run: |
+          # 用只写启动标记的窗口程序代替托盘，避免在 runner 注册快捷键、留驻后台。
+          Add-Type -OutputAssembly dist/probe.exe -OutputType WindowsApplication -TypeDefinition @'
+          public class Probe {
+              public static void Main() { System.IO.File.WriteAllText("started", "ok"); }
+          }
+          '@
+          python tools/check_update_flow.py dist/release/GridStruct-V2/GridStruct-Updater.exe dist/probe.exe
 
       - uses: actions/upload-artifact@v5
         with:

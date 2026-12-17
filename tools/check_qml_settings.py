@@ -831,11 +831,14 @@ def check_app_updates(app, config):
                     click_setting(dialog, action)
                     handoff.assert_not_called()
                 with patch.object(sys, "frozen", True, create=True), patch("subprocess.Popen") as launch, \
+                        patch("update.apply._cleanup_runner"), \
                         patch.object(QApplication, "exit") as exit_app:
                     click_setting(dialog, action)
                     exit_app.assert_called_once_with(0)
                     args = launch.call_args.args[0]
-                    assert args[:3] == [root / "GridStruct-Updater.exe", str(os.getpid()), root]
+                    runner = args[0]
+                    assert runner.name == "GridStruct-Updater.exe" and runner.parent != root
+                    assert args[1:3] == [str(os.getpid()), root]
                     assert args[4] == url and args[-1] == "app"
                     assert args[3].exists() and dialog._stage is None
                     assert args[3] == ready.directory

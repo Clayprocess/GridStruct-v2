@@ -656,7 +656,7 @@ class SettingsDialog(BaseDialog):
             return
         try:
             if getattr(sys, "frozen", False):
-                helper = update.checked_path(stage.root, "GridStruct-Updater.exe")
+                helper = update.checked_path(stage.root, update.UPDATER)
                 update.handoff(stage, helper=helper)
             else:
                 update.handoff(stage)
