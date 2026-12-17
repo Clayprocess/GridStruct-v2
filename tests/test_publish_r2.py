@@ -11,7 +11,8 @@ from urllib.request import HTTPSHandler
 import pytest
 
 from tests.test_update_manifest import APP, DLL, DOCUMENT, MODELS, UPDATER, write
-from tools.publish_r2 import main
+from tools.publish_r2 import main, verify_public
+from update import content_hash, parse_manifest
 
 BASE = "https://updates.example.org/stable"
 ACCOUNT = "a" * 32
@@ -131,6 +132,39 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     assert [name for _, method, name, _ in requests if method == "PUT"] == [MANIFEST]
     assert [name for host, method, name, _ in requests if (host, method) == ("r2", "HEAD")] == names
     assert next(req for _, m, _, req in requests if m == "PUT").get_header("If-match") == '"previous"'
+
+
+def test_upgrade_from_manifest_without_updater(site, tmp_path, monkeypatch):
+    args, objects, requests, _ = site
+    source = tmp_path / "离线包.zip"
+    source.write_bytes(b"old")
+    args[2] = "0.3.1"
+    main([*args, "--translation-zip", str(source)])
+    previous = json.loads(objects[MANIFEST])
+    app = previous["layers"]["app"]
+    del app["files"][UPDATER]
+    app["content_sha256"] = content_hash(app["files"])
+    objects[MANIFEST] = json.dumps(previous).encode()
+    with pytest.raises(ValueError, match="缺少便携版入口"):
+        verify_public(f"{BASE}/{MANIFEST}", previous)
+
+    requests.clear()
+    args[2] = "0.3.2"
+    main(args)
+    current = parse_manifest(objects[MANIFEST], f"{BASE}/{MANIFEST}")
+    assert current["version"] == "0.3.2"
+    assert UPDATER in current["layers"]["app"]["files"]
+    assert current["translation"] == previous["translation"]
+    put = next(req for _, m, n, req in requests if m == "PUT" and n == MANIFEST)
+    assert put.get_header("If-match") == '"previous"'
+
+    # 模拟构建产物也缺少更新器，必须在首次写入前拒绝。
+    requests.clear()
+    previous["version"] = "0.3.2"
+    monkeypatch.setattr("tools.publish_r2.build_release", lambda *args: previous)
+    with pytest.raises(SystemExit):
+        main(args)
+    assert [r[:3] for r in requests] == [("r2", "GET", MANIFEST)]
 
 
 def test_translation_preserved_and_replaced(site, tmp_path):
