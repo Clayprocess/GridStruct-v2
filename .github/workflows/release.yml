@@ -91,11 +91,12 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "publish=$env:PUBLISH" >> $env:GITHUB_OUTPUT
 
-      - name: 构建便携包
+      - name: 构建便携包并逐一核验三个 EXE 的 Windows 版本资源
         env:
           FEEDBACK_TEAMS_EMAIL: ${{ github.event_name != 'pull_request' && secrets.FEEDBACK_TEAMS_EMAIL || '' }}
         run: |
           python tools/build_portable.py --output dist/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item dist/release/GridStruct-V2-portable.zip "dist/GridStruct-V2-$env:TAG-portable.zip"
 
       - name: 离线验证实际便携包能生成三层清单

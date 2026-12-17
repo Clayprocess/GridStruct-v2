@@ -23,6 +23,8 @@ kbd { font: inherit; border: thin solid; border-radius: .35rem; padding: .1rem .
 <body>
 <main>
 <h1>GridStruct-V2 使用说明</h1>
+<p>用于 Windows 截图、标注、贴图、录屏、图片与 PDF 文字识别、表格导出和离线翻译。</p>
+<p><a href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md">代码签名与隐私/卸载政策（Code Signing Policy）</a></p>
 <p>将便携包完整解压到可写目录，运行 GridStruct-V2.exe。右键点击系统托盘图标可打开设置。</p>
 <h2>默认快捷键</h2>
 <p><kbd>Alt+1</kbd> 框选截图，再选择标注、长截图、识别文字或转表格。</p>
@@ -31,7 +33,7 @@ kbd { font: inherit; border: thin solid; border-radius: .35rem; padding: .1rem .
 <p><kbd>Alt+T</kbd> 选中文字后翻译。按键冲突时可在「设置 → 快捷键」中修改。</p>
 <h2>识别文档与表格</h2>
 <p>从托盘选择「识别文档」，打开图片或 PDF。对照原文校正识别结果，调整表格行列后导出 Excel。
-此功能默认没有快捷键，也可以把文件拖到「GridStruct-V2 识别文档.exe」上。</p>
+此功能默认没有快捷键，也可以把文件拖到「GridStruct-Doc.exe」上。</p>
 <h2>离线翻译</h2>
 <p>在「设置 → 离线翻译」下载并安装翻译包，或从本机导入 ZIP。
 安装后，识别与翻译均在本机完成，不上传截图或文档。</p>
@@ -40,6 +42,17 @@ kbd { font: inherit; border: thin solid; border-radius: .35rem; padding: .1rem .
 只下载有变化的应用、OCR 模型或运行时，保留个人配置和离线翻译包。</p>
 <p>默认使用自有更新源，清空地址或连接失败时使用 GitHub。校验失败时请停止安装并核对来源。</p>
 <p>迁移前可从「关于」打开数据目录。退出程序后备份整个 user-data 文件夹。</p>
+<p>旧版若使用中文文件名的文档入口，请关闭自启并退出，将完整包解压到新目录，迁移 user-data 后重新设置自启和快捷方式。</p>
+<h2>隐私与联网</h2>
+<p>截图、文档以及识别与翻译内容全部在本机离线处理，不上传。仅在主动检查或下载更新、下载可选离线翻译包、打开使用说明或反馈等链接时联网。
+默认下载源为 downloads.clayclay.cc 或 GitHub，也可自行指定更新源。反馈链接会将收件人和预填模板传给 Microsoft Teams 启动页。</p>
+<h2>卸载</h2>
+<ol>
+<li>在「设置 → 常规」关闭开机自启并保存。</li>
+<li>保存工作，关闭独立文档窗口，右键点击系统托盘图标退出程序。</li>
+<li>要保留设置、历史和翻译包，请先将 user-data 移到程序目录外。无需保留时可一并删除。</li>
+<li>删除便携程序目录。</li>
+</ol>
 </main>
 </body>
 </html>

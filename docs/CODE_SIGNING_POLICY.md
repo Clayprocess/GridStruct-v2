@@ -1,0 +1,59 @@
+# GridStruct V2 代码签名、隐私与卸载政策
+
+**计划接入 SignPath Foundation 免费开源代码签名，当前已发布版本尚未由该服务签名。**
+
+SignPath Foundation signing is planned. No current release has been signed by this service.
+
+## Code Signing Policy & Team Roles · 签名政策与团队职责
+
+本项目由一人维护，以下职责均由同一人承担，没有独立的第二位批准者。
+
+| 职责 Role | GitHub |
+| --- | --- |
+| 唯一作者 Author | [@Clayprocess](https://github.com/Clayprocess) |
+| 代码审查者 Reviewer | [@Clayprocess](https://github.com/Clayprocess) |
+| 签名批准者 Approver | [@Clayprocess](https://github.com/Clayprocess) |
+
+所有维护者的 GitHub 和 SignPath 账号均须启用多因素认证（MFA）。非受信任外部贡献者的改动须经维护者审查后方可合入和申请签名。
+
+One maintainer holds all three roles. MFA is required for all maintainer GitHub and SignPath accounts. The maintainer must review changes from untrusted external contributors before merging or requesting a signature.
+
+## Build & Signing Scope · 构建与签名范围
+
+仅以下由受信任的公开 [GitHub Actions 发布工作流](../.github/workflows/release.yml) 从本仓库源码构建的自有程序可申请正式签名。第三方 DLL、可选翻译引擎和外部提交的二进制文件均不在范围内。获批并实际启用签名后再添加官方署名与链接。
+
+Only these project executables built by the trusted public GitHub Actions release workflow are eligible. Third-party DLLs, optional translation engines and externally supplied binaries are excluded.
+
+- `GridStruct-V2.exe` — 截图与托盘主程序 / main application
+- `GridStruct-Doc.exe` — 识别文档 / document recognition
+- `GridStruct-Updater.exe` — 更新与恢复 / updater and recovery
+
+## Privacy & Network Disclosure · 隐私与联网
+
+截图、文档以及识别与翻译内容全部在本机离线处理，不上传。仅在用户主动执行以下操作时访问外部服务。
+
+- 检查更新、确认下载更新或下载可选离线翻译包时，默认访问自有更新源 `downloads.clayclay.cc` 或 GitHub Releases。自行配置更新源时也会访问指定站点。
+- 打开使用说明时，浏览器访问上述自有域名。打开项目或政策链接会访问 GitHub。
+- 若配置了反馈入口，打开反馈链接会将收件人和预填模板传给 Microsoft Teams 启动页，用户自行编辑、发送。请勿在反馈中附上敏感内容。
+
+站点可能收到 IP 地址、请求路径等连接信息。GitHub、Teams 或自定义更新源对访问记录和主动提交内容的处理分别适用 [GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft 隐私声明](https://privacy.microsoft.com/privacystatement) 或相应运营方的政策。
+
+Screenshots, documents, OCR and translation content are processed offline and never uploaded by the app. User-initiated updates, optional downloads and links contact the project download site, GitHub or a configured source. Opening feedback passes a recipient and template to Teams. External services apply their own privacy policies.
+
+## System Changes & Uninstallation · 系统变更与卸载
+
+程序不会修改系统文件。启用开机自启会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入名为 `PixShot` 的字符串值，指向主程序。关闭时仅删除该值。
+
+1. 在「设置 → 常规」关闭开机自启并保存。
+2. 保存工作，关闭所有独立文档窗口，从系统托盘右键菜单退出程序。
+3. 如需保留设置、历史和翻译包，先把便携程序目录内的 `user-data` 移到目录外。无需保留时可将其一并删除。
+4. 删除便携程序目录。另存到其他位置的文件不会随之删除。
+
+No system files are modified. Disable startup and save to remove the current user's `PixShot` Run value. Close document windows and quit from the system tray. Move `user-data` out first if you want to keep it, then delete the portable folder.
+
+## Licensing Transparency · 许可说明
+
+- 自有代码采用 [MIT 许可](../LICENSE)。Qt/PySide6 使用开源许可和动态链接的 Qt 库。PyInstaller 将主程序和文档入口打为共享运行库的目录包，将更新器打为单文件，适用其引导程序例外条款。上游 OCR 模型、RapidOCR、ONNX Runtime 等分别遵循各自许可，详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+- 可选离线翻译包独立分发。HY-MT3 模型、llama.cpp 引擎及 OpenMP 运行库的使用与再分发须分别核对包内的 `LICENSE-MODEL.txt`、`LICENSE-RUNTIME.txt`、`LICENSE-LLVM-OpenMP` 和 `SOURCES.json`。主项目 MIT 许可不覆盖这些组件。
+
+MIT applies to project code. Qt/PySide6, PyInstaller, OCR models and libraries retain their own licenses. The optional translation pack is distributed separately under its component licenses.

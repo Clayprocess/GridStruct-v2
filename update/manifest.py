@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 LAYERS = ("app", "models", "runtime")
 UPDATER = "GridStruct-Updater.exe"
-EXES = ("GridStruct-V2.exe", "GridStruct-V2 识别文档.exe", UPDATER)
+EXES = ("GridStruct-V2.exe", "GridStruct-Doc.exe", UPDATER)
 MODELS = {
     "_internal/assets/models/" + name + ".onnx"
     for name in ("PP-OCRv6_rec_small", "PP-OCRv6_det_small", "slanet-plus")
@@ -163,7 +163,9 @@ def _parse_manifest(raw, url, required_exes):
             if not files or content_hash(files) != layer["content_sha256"]:
                 raise ValueError(f"{name} 内容清单校验失败")
             for path, entry in files.items():
-                if (layer_for(path) != name or path.casefold() in seen
+                # 仅发布工具读取上一份清单时允许旧文档入口，新包仍严格限定三个文件名。
+                previous_doc = not required_exes and path == "GridStruct-V2 识别文档.exe"
+                if (("app" if previous_doc else layer_for(path)) != name or path.casefold() in seen
                         or set(entry) != {"size", "sha256"}):
                     raise ValueError(f"文件归属或路径冲突 {path}")
                 seen.add(path.casefold())

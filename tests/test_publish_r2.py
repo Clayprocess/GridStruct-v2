@@ -143,9 +143,10 @@ def test_upgrade_from_manifest_without_updater(site, tmp_path, monkeypatch):
     previous = json.loads(objects[MANIFEST])
     app = previous["layers"]["app"]
     del app["files"][UPDATER]
+    app["files"]["GridStruct-V2 识别文档.exe"] = app["files"].pop(DOCUMENT)
     app["content_sha256"] = content_hash(app["files"])
     objects[MANIFEST] = json.dumps(previous).encode()
-    with pytest.raises(ValueError, match="缺少便携版入口"):
+    with pytest.raises(ValueError, match="不属于便携版的文件"):
         verify_public(f"{BASE}/{MANIFEST}", previous)
 
     requests.clear()
@@ -273,6 +274,8 @@ def test_guide(site, tmp_path):
     build_guide(guide)
     main([*args, "--guide", str(guide)])
     html = objects["guide.html"].decode()
+    assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
+    assert all(word in html for word in ("卸载", "关闭开机自启", "系统托盘", "删除便携程序目录", "user-data", "不上传"))
     assert all(word in html for word in ("light dark", "Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档"))
     puts = {name: req for _, method, name, req in requests if method == "PUT"}
     assert puts["guide.html"].get_header("Content-type") == "text/html; charset=utf-8"
