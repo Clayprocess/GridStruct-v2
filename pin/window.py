@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QDesktopServices, QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
 from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Signal, Slot
 
-from capture import scan_qr, web_url
+from capture import QRActions, scan_qr, web_url
 from styles import tokens as T
 from ui import (
     floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
@@ -713,7 +713,7 @@ class PinWindow(_PinBase):
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
         self._qr_text = ""
-        scan_qr(self._base.toImage(), self._set_qr_text)
+        self._qr_actions = None
         self._expanded_pos = None
         self._rotation = 0
         self._ocr_controller = None
@@ -726,9 +726,45 @@ class PinWindow(_PinBase):
             self._ensure_ocr_controller()
             self._ocr_controller.adopt_document(document, self._base)
 
-    @Slot(int, str)
-    def _set_qr_text(self, _revision, text):
+        scan_qr(self._base.toImage(), self._set_qr_text)
+
+    @Slot(int, str, QRect)
+    def _set_qr_text(self, _revision, text, bounds):
+        if not text or self._closing or self._closed:
+            return
         self._qr_text = text
+        ratio = 1 / self._base.devicePixelRatio()
+        self._qr_rect = QTransform.fromScale(ratio, ratio).mapRect(QRectF(bounds))
+        self.stateChanged.connect(self._sync_qr)
+        self._sync_qr()
+
+    def _sync_qr(self):
+        if (not self.isVisible() or self._closing or self._closed or self._click_through
+                or self._expanded_pos is not None):
+            self._remove_qr()
+            return
+        if self._qr_actions is None:
+            self._qr_actions = QRActions(self, self._qr_text)
+        view = self._content
+        rect = self._qr_rect if not self._qr_rect.isEmpty() else view.sceneRect()
+        anchor = view.viewportTransform().mapRect(rect).toAlignedRect()
+        self._qr_actions.place(anchor.translated(view.viewport().mapToGlobal(QPoint())))
+        self._qr_actions.show()
+
+    def _remove_qr(self):
+        if self._qr_actions is not None:
+            self._qr_actions.hide()
+            self._qr_actions.deleteLater()
+            self._qr_actions = None
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._qr_text:
+            self._sync_qr()
+
+    def hideEvent(self, event):
+        self._remove_qr()
+        super().hideEvent(event)
 
     def _add_qr_actions(self, menu):
         if not self._qr_text:
@@ -786,6 +822,8 @@ class PinWindow(_PinBase):
             self._resize_content()
             self.move(pos)
         self._update_hint()
+        if self._qr_text:
+            self._sync_qr()
         if motion.motion_enabled():
             self.setWindowOpacity(self._shown_opacity() * .65)
             self._animate_opacity(self._shown_opacity())
@@ -981,8 +1019,10 @@ class PinWindow(_PinBase):
     def closeEvent(self, event):
         was_closed = self._closed
         super().closeEvent(event)
-        if not was_closed and (self._closing or self._closed) and self._ocr_controller is not None:
-            self._ocr_controller.cancel()
+        if not was_closed and (self._closing or self._closed):
+            self._remove_qr()
+            if self._ocr_controller is not None:
+                self._ocr_controller.cancel()
 
     def state(self):
         state = {**super().state(), "dpr": self._base.devicePixelRatio(), "rotation": self._rotation}

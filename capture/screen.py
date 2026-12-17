@@ -339,12 +339,15 @@ class DesktopCapture:
                 parts.append((frame, pixels, frame.physical_origin + pixels.topLeft()))
         return parts
 
-    def pixel_size(self, rect, physical_rect=None):
+    def pixel_bounds(self, rect, physical_rect=None):
         parts = self._parts(rect, physical_rect)
         bounds = QRect()
         for frame, pixels, position in parts:
             bounds = bounds.united(QRect(position, pixels.size()))
-        return bounds.size()
+        return bounds
+
+    def pixel_size(self, rect, physical_rect=None):
+        return self.pixel_bounds(rect, physical_rect).size()
 
     def crop(self, rect, physical_rect=None):
         parts = self._parts(rect, physical_rect)

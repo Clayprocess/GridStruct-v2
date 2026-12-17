@@ -4,13 +4,14 @@ from threading import Event
 
 import cv2
 import pytest
-from PySide6.QtCore import QEvent, QRect, Qt, QThreadPool
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QThreadPool
 from PySide6.QtGui import QDesktopServices, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
 
 from capture import DesktopCapture, ScreenFrame, ScreenManager, ScreenshotFlow
 from capture.qrcode import decode_qr, web_url
 from pin import PinWindow
+from styles import apply_theme, tokens as T
 from tools.check_capture_overlay import Detector
 from ui import AppButton
 
@@ -25,7 +26,7 @@ def qr_image(text, scale=7, tight=False):
 
 @pytest.mark.parametrize("text", ["https://example.org/?a=1&b=2", "你好，离线识别", "   "])
 def test_decode(text):
-    assert decode_qr(qr_image(text)) == text.strip()
+    assert decode_qr(qr_image(text))[0] == text.strip()
 
 
 @pytest.mark.parametrize("text", [
@@ -74,14 +75,18 @@ def selection(qapp, monkeypatch):
     assert screen.geometry().isValid()
 
 
-def test_copy(selection, qapp):
-    text = "file:///tmp/<img src='x'>"
+@pytest.mark.parametrize("text", ["纯文本", "file:///tmp/<img src='x'>", "javascript:alert(1)", "cmd://run"])
+def test_copy(selection, qapp, monkeypatch, text):
+    opened, notices = [], []
+    monkeypatch.setattr(QDesktopServices, "openUrl", opened.append)
+    monkeypatch.setattr("capture.qrcode.show_toast", lambda message, **kw: notices.append(message))
     flow = selection(text)
     copy, = flow._qr_actions.findChildren(AppButton)
-    assert "&lt;img" in copy.toolTip()
+    if "<img" in text:
+        assert "&lt;img" in copy.toolTip()
     QTest.mouseClick(copy, Qt.LeftButton)
     assert qapp.clipboard().text() == text
-    assert flow.idle
+    assert flow.idle and not opened and notices == ["已复制二维码内容"]
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
@@ -91,7 +96,7 @@ def test_click_to_open(selection, monkeypatch, scheme):
     text = f"{scheme}://example.org/test"
     flow = selection(text)
     assert not opened
-    copy, link = flow._qr_actions.findChildren(AppButton)
+    link, = flow._qr_actions.findChildren(AppButton)
     QTest.mouseClick(link, Qt.LeftButton)
     assert [url.toString() for url in opened] == [text]
     assert flow.idle
@@ -101,9 +106,9 @@ def test_blank_and_stale_result(selection):
     flow = selection("纯文本")
     revision = flow._qr_revision
     blank = QRect(390, 10, 300, 300)
-    assert decode_qr(flow._win.capture.crop(blank).toImage()) == ""
+    assert decode_qr(flow._win.capture.crop(blank).toImage()) == ("", QRect())
     flow._win._set_selection(blank)
-    flow._show_qr(revision, "过期")
+    flow._show_qr(revision, "过期", QRect())
     assert flow._qr_actions is None
     QTest.qWait(300)
     assert flow._qr_actions is None
@@ -117,6 +122,10 @@ def test_tight_selection(selection, scale, inverted):
         image.invertPixels()
     flow = selection(text, image)
     assert flow._qr_actions._text == text
+    _, bounds = decode_qr(image)
+    assert abs(bounds.width() - image.width()) <= 2
+    assert bounds.topLeft().manhattanLength() <= 2
+    assert flow._qr_actions.y() > flow._panel.geometry().bottom()
 
 
 @pytest.mark.parametrize("text", ["", "cmd://run", "javascript:alert(1)", "file:///tmp/a",
@@ -139,6 +148,16 @@ def test_pin_menu(qapp, monkeypatch, text):
         actions = {a.text(): a for a in menu.actions() if "二维码" in a.text()}
         assert not opened
         assert ("复制二维码内容" in actions) == bool(text)
+        assert bool(pin._qr_actions) == bool(text)
+        if text:
+            preview, = pin._qr_actions.findChildren(AppButton)
+            QTest.mouseClick(preview, Qt.LeftButton)
+            assert pin.isVisible()
+            if text.startswith(("https://", "http://")):
+                assert [url.toString() for url in opened] == [text]
+                opened.clear()
+            else:
+                assert not opened and qapp.clipboard().text() == text
         if text:
             actions["复制二维码内容"].trigger()
             assert qapp.clipboard().text() == text
@@ -160,7 +179,7 @@ def test_close_during_decode(selection, qapp, monkeypatch, capture):
     def delayed(image):
         started.set()
         resume.wait(3)
-        return "late"
+        return "late", QRect()
 
     monkeypatch.setattr("capture.qrcode.decode_qr", delayed)
     monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
@@ -188,3 +207,57 @@ def test_result_deleted_before_emit(qapp):
     scan.result.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     scan.run()
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_preview_position(selection, qapp, mode):
+    apply_theme(qapp, mode)
+    flow = selection("hello")
+    bar = flow._qr_actions
+    # 码左上为 30 + 2 个模块的静区，正文 21 个模块，每模块 7 像素。
+    assert abs(bar.geometry().center().x() - (44 + 73)) <= 2
+    assert abs(bar.y() - (44 + 147 + T.SPACE_1)) <= 2
+    assert flow._panel._button_row.size().toTuple() == (622, 44)
+    flow._panel.move(bar.pos())
+    assert not bar.geometry().intersects(flow._panel.geometry())
+
+
+def test_pin_preview_tracks_view(qapp, monkeypatch):
+    from shiboken6 import isValid
+
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    image = QPixmap(600, 420)
+    image.fill(Qt.white)
+    text = "long preview <img> & more\n" + "w" * 40
+    with QPainter(image) as painter:
+        painter.drawImage(60, 30, qr_image(text, 5, tight=True))
+    image.setDevicePixelRatio(1.5)
+    pin = PinWindow(image)
+    pin.move(120, 80)
+    pin.show()
+    try:
+        assert QThreadPool.globalInstance().waitForDone(3000)
+        qapp.processEvents()
+        bar = pin._qr_actions
+        button, = bar.findChildren(AppButton)
+        assert "…" in button.text() and "\n" not in button.text()
+        assert "&lt;img&gt;" in button.toolTip() and "&amp;" in button.toolTip()
+        start = bar.pos()
+        pin.move(pin.pos() + QPoint(30, 15))
+        assert bar.pos() == start + QPoint(30, 15)
+        pin.zoom(1.2)
+        pin._rotate(90)
+        # 顺时针旋转后下边对应原图的右边。
+        origin = pin._content.viewport().mapToGlobal(QPoint())
+        side = qr_image(text, 5, tight=True).width()
+        assert abs(bar.y() - origin.y() - (60 + side) * 1.2 / 1.5 - T.SPACE_1) <= 2
+        pin._toggle_thumbnail()
+        assert not bar.isVisible() and pin._qr_actions is None
+        pin._toggle_thumbnail()
+        bar = pin._qr_actions
+        assert bar.isVisible()
+    finally:
+        pin._allow_close = True
+        pin.close()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert not isValid(bar)
