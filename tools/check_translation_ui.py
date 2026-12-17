@@ -1077,11 +1077,11 @@ def check_table(base):
     assert all("跳过" in panel.output.entries[i].data(Qt.UserRole) for i in (1, 2, 3))
     assert snapshot() == original and app.clipboard().text() == "原剪贴板"
     panel.copy.click()
-    assert app.clipboard().text().splitlines() == ["译文\tAB-CD", "=SUM(A1)\t1,234.56"]
+    assert app.clipboard().text().splitlines() == ["译文\tAB-CD", "'=SUM(A1)\t1,234.56"]
     app.clipboard().setText("原剪贴板")
     panel.output.clearSelection()
     copy_selection(panel.output, "原剪贴板")
-    copied(panel, "译文\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
+    copied(panel, "译文\tAB-CD\r\n'=SUM(A1)\t1,234.56\r\n")
     table.setCurrentCell(0, 0)
     copy_selection(table, "Item name")
     table.clearSelection()
@@ -1099,7 +1099,7 @@ def check_table(base):
     flush(app)
     assert dialog.space.cards["reference"].left() > dialog.space.cards["result"].right()
     themes(dialog, "table-narrow")
-    copied(panel, "金额 100\tAB-CD\r\n=SUM(A1)\t1,234.56\r\n")
+    copied(panel, "金额 100\tAB-CD\r\n'=SUM(A1)\t1,234.56\r\n")
     assert snapshot() == original
     client.result = "host-error"
     panel.retry.click()

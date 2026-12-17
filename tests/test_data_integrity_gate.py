@@ -1,4 +1,4 @@
-"""八条永久数据红线。只放行已复现的业务缺口，准备数据、写文件等错误仍须失败。"""
+"""八条永久数据红线，所有场景必须通过。"""
 
 import csv
 from pathlib import Path
@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 from xlsxwriter.utility import xl_rowcol_to_cell
 
@@ -14,6 +15,7 @@ from table import TableDialog, copy_capture_table, export
 from table.amounts import total_warnings
 from table.analysis import TableResult
 from table.dialog import _PageState, _TableState
+from table.export_plan import ExportPlan
 from table.grid import STRUCTURE, Candidate, Suggestion
 from table.model import CORRECTED, GridSpec, Rect, TableCell, TableDocument, Token
 from table.pages import ImagePage
@@ -22,10 +24,6 @@ from table.validation import Severity
 from table.workbench import SEVERITY_ROLE
 
 FIRST_PAGE = (("项目", "金额"), ("甲", "12.00"), ("合计", "13.00"))
-
-
-class KnownGap(AssertionError):
-    """只有明确观察到当前错误输出时，才算预期失败。"""
 
 
 def document(*rows):
@@ -233,26 +231,162 @@ def save_workbook(dialog, tmp_path, expected=(FIRST_PAGE,)):
     return Path(chooser.call_args.args[2]).name, content, toast.call_args.args[0]
 
 
-# 6. 现有事后提示必须保留，另锁定保存时与成品的区分。
+# 6. 必须先选范围，默认文件名和事后提示都能识别部分导出。
 def test_partial_export_notice(multipage, tmp_path):
-    _, _, note = save_workbook(multipage, tmp_path)
+    with patch.object(multipage, "_choose_export", return_value="partial") as choose:
+        _, _, note = save_workbook(multipage, tmp_path)
+    assert choose.call_args.args[0].count == "1/2"
     assert "1 页还在分析，未包含" in note
 
 
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="未完成导出仅有事后提示，文件与默认名均无标记")
 def test_partial_export_identifiable(multipage, tmp_path):
-    name, content, _ = save_workbook(multipage, tmp_path)
-    if not any(word in name + content for word in ("部分", "未完成", "未包含", "仅已识别", "不完整")):
-        raise KnownGap("缺页导出无法与完整文件区分")
+    with patch.object(multipage, "_choose_export", return_value="partial"):
+        name, _, _ = save_workbook(multipage, tmp_path)
+    assert "部分" in name and "1页，共2页" in name
 
 
-# 7. 选区、截图与工作台整表复制走不同路径。CSV 没有 XLSX 的文本类型。
-FORMULAS = ("=1+2", "=SUM(A1:A2)")
+def test_range_frozen_across_late_results(multipage, tmp_path):
+    def choose(plan, can_export):
+        assert plan.count == "1/2" and can_export
+        multipage._states[1] = continuation_page(document(("乙", "24.00")))
+        return "partial"
+
+    with patch.object(multipage, "_choose_export", side_effect=choose):
+        name, _, note = save_workbook(multipage, tmp_path)
+        assert "部分" in name and "1 页还在分析" in note
 
 
-def test_formula_text(workbench, qapp, tmp_path):
-    assert_xlsx_text(tmp_path, *FORMULAS)
-    for c, formula in enumerate(FORMULAS):
+def test_failure_while_choosing_path_blocks_write(multipage, tmp_path):
+    path = tmp_path / "result.xlsx"
+
+    def choose_path(*args):
+        multipage.show_error("识别失败", 1)
+        return str(path), ""
+
+    with patch.object(multipage, "_choose_export", return_value="partial"), \
+            patch("table.dialog.QFileDialog.getSaveFileName", side_effect=choose_path), \
+            patch("table.dialog.ask_confirmation", return_value=False) as confirm, \
+            patch("table.dialog.show_toast"), patch("settings.get_settings") as settings:
+        settings.return_value.value.return_value = str(tmp_path)
+        multipage._export_file()
+    assert "第 2 页识别失败" in confirm.call_args.args[2]
+    assert not path.exists()
+
+
+def test_plan_excludes_incomplete_tables_and_lists_failures():
+    ready = continuation_page(document(("甲", "12.00")))
+    pending = _PageState(tokens=(), tables=[ready.table, _TableState()])
+    states = [ready, pending, _PageState(error="失败"), _PageState(tokens=()), _PageState()]
+    plan = ExportPlan.evaluate(states)
+    assert plan.completed == (0, 3) and plan.table_pages == (0,)
+    assert plan.waiting == (1, 4) and plan.waiting_tables == 1 and plan.failed == (2,)
+    states[4].error = "失败"
+    strategy, partial = plan.resolve("partial", ExportPlan.evaluate(states))
+    assert strategy == "confirm" and partial.waiting == (1,)
+    assert "第 3、5 页识别失败" in partial.failure_warning
+    states[0].error = "重算失败"
+    _, partial = plan.resolve("partial", ExportPlan.evaluate(states))
+    assert partial.completed == (3,) and not partial.table_pages
+
+
+def test_wait_before_first_result(qapp):
+    image = QImage(200, 120, QImage.Format_RGB32)
+    image.fill(0)
+    dialog = TableDialog([ImagePage(image), ImagePage(image)])
+    with patch.object(dialog, "_choose_export", return_value="wait") as choose, \
+            patch("table.dialog.show_toast"), patch("table.dialog.show_message") as message, \
+            patch("table.dialog.QFileDialog.getSaveFileName") as save:
+        dialog._export.click()
+        plan, can_export = choose.call_args.args
+        assert plan.count == "0/2" and not can_export
+        dialog.show_error("失败", 0)
+        assert dialog._pending_export
+        dialog.show_error("失败", 1)
+        assert "第 1、2 页识别失败" in message.call_args.args[2]
+        assert not dialog._pending_export
+        save.assert_not_called()
+    dialog.close()
+
+
+def test_wait_then_export_once(multipage, tmp_path):
+    path = tmp_path / "all.xlsx"
+    with patch.object(multipage, "_choose_export", return_value="wait") as choose, \
+            patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")) as save, \
+            patch("settings.get_settings") as settings, patch("table.dialog.show_toast"):
+        settings.return_value.value.return_value = str(tmp_path)
+        multipage._export_file()
+        save.assert_not_called()
+        result = TableResult(None, multipage._state.tokens, multipage._current.suggestion)
+        multipage.apply_analysis(result.tokens, [result], page=1)
+        choose.assert_called_once()
+        save.assert_called_once()
+        assert not multipage._pending_export and "部分" not in save.call_args.args[2]
+    with ZipFile(path) as book:
+        assert_sheet_text(book, FIRST_PAGE, 2)
+
+
+def test_failure_confirmed_before_save(multipage, tmp_path):
+    with patch.object(multipage, "_choose_export", return_value="wait"), \
+            patch("table.dialog.show_toast"), patch("table.dialog.ask_confirmation", return_value=False) as confirm, \
+            patch("table.dialog.QFileDialog.getSaveFileName") as save:
+        multipage._export_file()
+        multipage.show_error("失败", 1)
+        assert "第 2 页识别失败" in confirm.call_args.args[2]
+        save.assert_not_called()
+        assert not multipage._pending_export
+    with patch("table.dialog.ask_confirmation", return_value=True) as confirm:
+        name, _, note = save_workbook(multipage, tmp_path)
+        confirm.assert_called_once()
+        assert "部分" in name and "1 页识别失败" in note
+
+
+@pytest.mark.parametrize("choice", ["wait", "partial", "already_waiting"])
+def test_reanalysis_failed_during_choice(multipage, tmp_path, choice):
+    original = multipage._current
+    original.review.edit(1, 0, "旧表人工改字")
+    multipage._states[1] = continuation_page(document(("乙", "24.00")))
+    bounds = QRect(0, 0, 190, 120)
+    multipage._resize_table_bounds(bounds)
+    multipage.show_page(1)
+
+    def fail_during_choice(plan, can_export):
+        assert plan.waiting == (0,) and can_export
+        if choice == "already_waiting":
+            return "wait"
+        multipage.show_error("重算失败", 0)
+        return choice
+
+    with patch.object(multipage, "_choose_export", side_effect=fail_during_choice), \
+            patch("table.dialog.ask_confirmation", return_value=False) as confirm, \
+            patch("table.dialog.QFileDialog.getSaveFileName", return_value=("", "")) as save:
+        multipage._export_file()
+        if choice == "already_waiting":
+            assert multipage._pending_export
+            multipage.show_error("重算失败", 0)
+        confirm.assert_called_once()
+        assert "第 1 页识别失败" in confirm.call_args.args[2]
+        save.assert_not_called()
+    with patch("table.dialog.ask_confirmation", return_value=True):
+        name, content, _ = save_workbook(multipage, tmp_path, ((("乙", "24.00"),),))
+        assert "部分" in name and "旧表人工改字" not in content
+    multipage.show_page(0)
+    assert multipage._current is original and original.review.document.rows[1][0] == "旧表人工改字"
+    multipage._resize_table_bounds(bounds)
+    assert ExportPlan.evaluate(multipage._states).waiting == (0,)
+    tokens = multipage._state.tokens
+    multipage.apply_analysis(tokens, [TableResult(bounds, tokens, original.suggestion)])
+    assert ExportPlan.evaluate(multipage._states).completed == (0, 1)
+
+
+# 7. HTML 和 XLSX 用文本类型，纯文本粘贴及 CSV 用单引号保护。
+FORMULAS = ("=1+2", "=SUM(A1:A2)", "+1+2", "@SUM(1)", "-1+2", "  =1+2",
+            "+USD1", "-CNY2", "-A1", "+usd123")
+
+
+@pytest.mark.parametrize("values", [FORMULAS[i:i + 2] for i in range(0, len(FORMULAS), 2)])
+def test_formula_text(workbench, qapp, tmp_path, values):
+    assert_xlsx_text(tmp_path, *values)
+    for c, formula in enumerate(values):
         workbench._review.edit(1, c, formula)
     workbench._refresh()
     workbench._table.clearSelection()
@@ -260,33 +394,59 @@ def test_formula_text(workbench, qapp, tmp_path):
     workbench._table.copy_selection()
     for capture in (False, True):
         if capture:
-            copy_capture_table(document(FORMULAS))
+            copy_capture_table(document(values))
         mime = qapp.clipboard().mimeData()
-        assert mime.text().splitlines() == ["\t".join(FORMULAS)]
-        for value in FORMULAS:
+        assert mime.text().splitlines() == ["\t".join("'" + value for value in values)]
+        for value in values:
             assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in mime.html()
 
 
 @pytest.mark.parametrize("value", FORMULAS)
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="整表复制未给公式设置 Excel 文本格式")
 def test_whole_clipboard_formula(workbench, qapp, value):
     workbench._review.edit(1, 0, value)
-    html = copy_whole(workbench, qapp).html()
-    if f"<td>{value}</td>" in html:
-        raise KnownGap("整表复制仍可能执行公式")
-    assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in html
+    mime = copy_whole(workbench, qapp)
+    assert mime.text().splitlines()[1].split("\t")[0] == "'" + value
+    assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in mime.html()
+    workbench._refresh()
+    workbench._table.clearSelection()
+    workbench._table.setCurrentCell(1, 0)
+    workbench._table.copy_selection()
+    assert qapp.clipboard().text() == "'" + value
 
 
-@pytest.mark.parametrize("value", FORMULAS)
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="CSV 仍裸写公式")
+def test_single_cell_does_not_split_out_formula(workbench, qapp):
+    workbench._review.edit(1, 0, "项目\t=1+2")
+    workbench._refresh()
+    workbench._table.clearSelection()
+    workbench._table.setCurrentCell(1, 0)
+    workbench._table.copy_selection()
+    assert qapp.clipboard().text() == '"项目\t=1+2"'
+
+
+@pytest.mark.parametrize("value", FORMULAS + ("\t=SUM(1)", "\r\n+1+2", "\ufeff =1+2"))
 def test_csv_formula(tmp_path, value):
     path = tmp_path / "result.csv"
     export.save(document((value,)), str(path))
     with path.open(encoding="utf-8-sig", newline="") as stream:
         [[cell]] = list(csv.reader(stream))
-    if cell == value:
-        raise KnownGap("CSV 打开时仍可能执行公式")
-    assert cell.endswith(value) and not cell.lstrip().startswith("=")
+    assert cell == "'" + value
+
+
+@pytest.mark.parametrize("value", ["-1,234.56", "-500.00", "-¥1,234.56", "(1,234.56)", "001234",
+                                   "1234567890123456789", "+500.00", "-¥100", "-CNY 200", "+USD 1", "-1\u202f234.56"])
+def test_copy_and_csv_keep_values(workbench, qapp, tmp_path, value):
+    workbench._review.edit(1, 0, value)
+    assert copy_whole(workbench, qapp).text().splitlines()[1].split("\t")[0] == value
+    workbench._refresh()
+    workbench._table.clearSelection()
+    workbench._table.setCurrentCell(1, 0)
+    workbench._table.copy_selection()
+    assert qapp.clipboard().text() == value
+    path = tmp_path / "result.csv"
+    export.save(document((value,)), str(path))
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        assert list(csv.reader(stream)) == [[value]]
+    assert_xlsx_text(tmp_path, value)
 
 
 # 8. 合计本身的文字不算异常记录。

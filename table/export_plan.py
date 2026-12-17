@@ -1,0 +1,109 @@
+"""按识别状态冻结本次导出范围。页索引从零开始，面向用户的页码从一开始。"""
+
+from dataclasses import dataclass, replace
+
+from . import continuation
+
+
+@dataclass(frozen=True)
+class ExportPlan:
+    total: int
+    completed: tuple[int, ...]
+    table_pages: tuple[int, ...]
+    waiting: tuple[int, ...]
+    failed: tuple[int, ...]
+    waiting_tables: int
+
+    @classmethod
+    def evaluate(cls, states):
+        completed, tables, waiting, failed = [], [], [], []
+        waiting_tables = 0
+        for page, state in enumerate(states):
+            if state.error:
+                failed.append(page)
+                continue
+            pending = sum(table.review is None for table in state.tables)
+            # 一个框重算时即使同页已有可用表，也不能把半页当成整页导出。
+            if not state.analyzed or state.regions is not None or pending:
+                waiting.append(page)
+                waiting_tables += pending
+            else:
+                completed.append(page)
+                if state.tables:
+                    tables.append(page)
+        return cls(len(states), tuple(completed), tuple(tables), tuple(waiting), tuple(failed), waiting_tables)
+
+    @property
+    def strategy(self):
+        if self.waiting:
+            return "choose"
+        return "confirm" if self.failed else "export"
+
+    def resolve(self, choice, latest):
+        # 选择框内也在识别。等待取最新结果，部分导出保留按钮承诺的页数并补报新失败页。
+        if choice == "wait":
+            return ("wait" if latest.waiting else latest.strategy), latest
+        selected = set(self.completed)
+        partial = replace(
+            latest,
+            completed=tuple(i for i in latest.completed if i in selected),
+            table_pages=tuple(i for i in latest.table_pages if i in selected),
+            waiting=tuple(sorted((set(self.waiting) | set(latest.waiting)) - set(latest.failed))),
+        )
+        return ("confirm" if partial.failed else "export"), partial
+
+    @property
+    def count(self):
+        return f"{len(self.completed)}/{self.total}"
+
+    @property
+    def partial_label(self):
+        # 文件名不能用斜杠。
+        return f"部分（已完成{len(self.completed)}页，共{self.total}页）" if self.waiting or self.failed else ""
+
+    @property
+    def failure_warning(self):
+        if not self.failed:
+            return ""
+        numbers = "、".join(str(i + 1) for i in self.failed)
+        return f"第 {numbers} 页识别失败，导出结果将不包含这些页面。"
+
+    @property
+    def note(self):
+        text = ""
+        if self.waiting:
+            text += f"；{len(self.waiting)} 页还在分析，未包含"
+        if self.waiting_tables:
+            text += f"；{self.waiting_tables} 张表还在分析，未包含"
+        if self.failed:
+            text += f"；{len(self.failed)} 页识别失败，未包含"
+        return text
+
+
+def previous_ready(states, page):
+    if page == 0:
+        return False
+    previous = states[page - 1]
+    return (previous.analyzed and not previous.error and previous.regions is None
+            and bool(previous.tables) and previous.tables[-1].review is not None)
+
+
+def sheet_groups(states, pages=None):
+    """复制允许取当前可用表。导出仅取选定页，跨过缺页时不能接到更早的表。"""
+    groups, conflicts = [], {}
+    for page in range(len(states)) if pages is None else pages:
+        for index, table in enumerate(states[page].tables):
+            if table.review is None:
+                continue
+            if (table.joined and index == 0 and previous_ready(states, page)
+                    and groups and groups[-1][-1][0] == page - 1):
+                # 连续多页始终按组首定列，不能让漏列的中间页改变后续页的列序。
+                start, table_index = groups[-1][0]
+                first = states[start].tables[table_index].review.document
+                alignment = continuation.assess(first, table.review.document)
+                if not alignment.conflict:
+                    groups[-1].append((page, index))
+                    continue
+                conflicts[page] = alignment.conflict
+            groups.append([(page, index)])
+    return groups, conflicts

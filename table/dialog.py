@@ -21,11 +21,12 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import (
-    AppButton, AppDropdown, AppSegmented, BaseDialog, StatusLabel, FramelessChrome, ask_confirmation, topmost_button,
+    AppButton, AppDropdown, AppSegmented, BaseDialog, MessageDialog, StatusLabel, FramelessChrome, ask_confirmation, topmost_button,
     menu_icon, save_error_hint, tinted_icon, show_message, show_toast, standard_window, subscribe_theme, workbench_icon,
 )
 from ui.motion import unfold_result
-from . import continuation, docx_export, export
+from . import docx_export, export
+from .export_plan import ExportPlan, previous_ready, sheet_groups
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
@@ -130,6 +131,8 @@ class TableDialog(BaseDialog):
         super().__init__(parent)
         self.pages = [ImagePage(source)] if isinstance(source, QImage) else list(source)
         self._states = [_PageState() for _page in self.pages]
+        self._pending_export = None
+        self.finished.connect(self._cancel_export)
         self._stamp_alternates = {}
         self._index = 0
         # 识别文档的工作表按“第N页-表M”命名；截图、贴图只有一张图，按“表M”。
@@ -374,6 +377,7 @@ class TableDialog(BaseDialog):
         self.space.panes["source"].setMinimumHeight(self._source_min_height)
         self._mode_bar.setEnabled(True)
         self.pages = pages
+        self._cancel_export()
         self._states = [_PageState() for _page in pages]
         self._setup_pages()
         self.analysisRequested.emit()
@@ -543,7 +547,9 @@ class TableDialog(BaseDialog):
         event.accept()
         if self.space.dismiss() or (self._file_document and not self.pages):
             return
-        if self.mode == "text":
+        if self._pending_export:
+            self._cancel_export()
+        elif self.mode == "text":
             if self.text_pane is not None:
                 self.text_pane.cancel_selection()
         elif self._amount_preview:
@@ -692,6 +698,7 @@ class TableDialog(BaseDialog):
             self._show_text_page()
 
     def _remove_pane(self):
+        self._cancel_export()
         pane = self._text_panes.pop(self._index)
         self.space.dismiss()
         self._stack.removeWidget(pane)
@@ -734,6 +741,7 @@ class TableDialog(BaseDialog):
         if self.space.composing or mode == self.mode or mode not in ("text", "table") or not self.pages:
             self._mode_bar.button(self.mode).setChecked(True)
             return
+        self._cancel_export()
         self.space.remember_center()
         if self.mode == "table":
             self._settle_table()
@@ -1149,6 +1157,7 @@ class TableDialog(BaseDialog):
         show_toast(f"已清洗 {len(changes)} 处可计算数值")
 
     def _preview_amounts(self):
+        self._cancel_export()
         self.space.dismiss()
         self._canvas.set_tool(SELECT)
         self._sync_tool_buttons()
@@ -1265,6 +1274,7 @@ class TableDialog(BaseDialog):
         self._update_progress()
         if index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
             self._refresh_findings()
+        self._resume_export()
 
     @staticmethod
     def _table_state(result, has_text, resized_from=None):
@@ -1300,6 +1310,8 @@ class TableDialog(BaseDialog):
     def show_error(self, message, page=None):
         index = self._index if page is None else page
         state = self._states[index]
+        # 旧表只供继续校对，恢复它不能把本次失败变成可导出的成功页。
+        state.error = message
         if state.regions is not None:
             # 改框后的重新分析失败：整页回到改框前（被挪动的表连同改字一起回来），
             # 没动过的表是同一个对象，失败前正在改的字也在。
@@ -1326,13 +1338,12 @@ class TableDialog(BaseDialog):
             elif index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
                 self._refresh_findings()
                 self._sync_join_label()
-            return
-        state.error = message
-        if self.mode == "table" and index == self._index and not _ready(self._current):
+        elif self.mode == "table" and index == self._index and not _ready(self._current):
             self._show_table_status()
         self._update_progress()
         if self.mode == "text" and index == self._index and self.text_pane is None:
             self._wait_label.setText(self._page_prefix() + self._failure_message())
+        self._resume_export()
 
     def take_next_page(self):
         """后台逐页分析：从当前页往后排，翻到哪页哪页先出结果。"""
@@ -1349,8 +1360,9 @@ class TableDialog(BaseDialog):
             self._show_summary(None)
         for widget in (*self._tool_buttons.values(), self._schemes, self._table):
             widget.setEnabled(enabled)
-        # 多页时已出结果的页就能先复制、导出，不等其余页。
-        ready = any(_ready(table) for state in self._states for table in state.tables)
+        # 多页文档尚未出第一张表时，也可以先选择等待全部完成。
+        plan = ExportPlan.evaluate(self._states)
+        ready = bool(plan.table_pages) or (plan.total > 1 and bool(plan.waiting))
         self._export.setEnabled(ready and not self._regions_mode)
         self._copy_button.setEnabled(enabled)
         self._review_tools.setVisible(enabled and self.mode == "table")
@@ -1375,23 +1387,13 @@ class TableDialog(BaseDialog):
         if self._amount_preview:
             self._lock_amount_preview(True)
 
-    def _previous_ready(self, page):
-        """第 page 页的第一张表能否接上一页：紧挨着的上一页已分析完、最后一张表可用。
-
-        上一页识别失败、框全删了或末表还在重算时不能接，免得跨过它接到更早的表上。
-        """
-        if page == 0:
-            return False
-        previous = self._states[page - 1]
-        return previous.analyzed and previous.regions is None and _ready(previous.tables[-1] if previous.tables else None)
-
     def _sync_join_label(self, *, notify=False):
         joined = bool(self._state.tables) and self._state.tables[0].joined
         tip = "接到上一页最后一张表，导出为同一个工作表"
         if joined:
-            if not self._previous_ready(self._index):
+            if not previous_ready(self._states, self._index):
                 tip = "上一页暂无可接的表，将单独导出"
-            elif reason := self._sheet_groups()[1].get(self._index):
+            elif reason := sheet_groups(self._states)[1].get(self._index):
                 tip = _conflict_note(self._index, reason)
                 if notify:
                     show_toast(tip)
@@ -1489,6 +1491,7 @@ class TableDialog(BaseDialog):
         self._recognize_new_image()
 
     def _recognize_new_image(self):
+        self._cancel_export()
         self.space.dismiss()
         self.space.stop()
         self._sync_text_source()
@@ -1510,6 +1513,7 @@ class TableDialog(BaseDialog):
             return
         if index == self._index and (self._canvas is not None or self.text_pane is not None):
             return
+        self._cancel_export()
         if self.mode == "table" and self._canvas is not None:
             self._settle_table()
         elif self.text_pane is not None:
@@ -1683,6 +1687,7 @@ class TableDialog(BaseDialog):
     # ---- 框选表格 ----
 
     def _toggle_regions(self, checked):
+        self._cancel_export()
         if checked:
             self.space.dismiss()
             self._save_position()
@@ -1722,6 +1727,7 @@ class TableDialog(BaseDialog):
         state.tables = tables
         state.current = next((index for index, table in enumerate(tables) if table is current or table.resized_from is current), 0)
         if pending:
+            state.error = ""
             state.regions = pending
             state.restore = previous
             state.queued = False
@@ -1737,9 +1743,9 @@ class TableDialog(BaseDialog):
 
     def _check_continuation(self):
         previous = []
-        if self._current.joined and self._previous_ready(self._index):
+        if self._current.joined and previous_ready(self._states, self._index):
             position = (self._index, self._state.current)
-            group = next(group for group in self._sheet_groups()[0] if position in group)
+            group = next(group for group in sheet_groups(self._states)[0] if position in group)
             previous = [self._states[p].tables[i].review.document for p, i in group[:group.index(position)]]
         self._review.check_continuation(previous)
 
@@ -1956,27 +1962,9 @@ class TableDialog(BaseDialog):
             else:
                 self._table.focus_table()
 
-    def _sheet_groups(self):
-        groups, conflicts = [], {}
-        for page, state in enumerate(self._states):
-            for index, table in enumerate(state.tables):
-                if table.review is None:
-                    continue
-                if table.joined and index == 0 and self._previous_ready(page):
-                    # 连续多页始终按组首定列，不能让漏列的中间页改变后续页的列序。
-                    start, table_index = groups[-1][0]
-                    first = self._states[start].tables[table_index].review.document
-                    alignment = continuation.assess(first, table.review.document)
-                    if not alignment.conflict:
-                        groups[-1].append((page, index))
-                        continue
-                    conflicts[page] = alignment.conflict
-                groups.append([(page, index)])
-        return groups, conflicts
-
-    def _sheets(self):
+    def _sheets(self, pages=None):
         """已分析的表按页序排成工作表，保留每张表对应的原始页和表号。"""
-        groups, _ = self._sheet_groups()
+        groups, _ = sheet_groups(self._states, pages)
         sheets = []
         for members in groups:
             page, index = members[0]
@@ -1989,11 +1977,11 @@ class TableDialog(BaseDialog):
             sheets.append((name, document, members))
         return sheets
 
-    def _pending_note(self, sheets, whole=True):
+    def _pending_note(self, sheets, whole=True, plan=None):
         # 不拦输出：xlsx 会按异常级别着色并加批注，复制和其他格式只在提示里带上剩余数量。
         count = sum(document.pending_count for _name, document, _members in sheets)
         note = f"（尚有 {count} 处待核对）" if count else ""
-        _, conflicts = self._sheet_groups()
+        _, conflicts = sheet_groups(self._states, plan.table_pages if plan else None)
         copied = {member for _, _, members in sheets for member in members}
         for page, reason in conflicts.items():
             previous = (page - 1, len(self._states[page - 1].tables) - 1)
@@ -2001,19 +1989,12 @@ class TableDialog(BaseDialog):
                 note += "；" + _conflict_note(page, reason)
         if not whole:
             return note
-        waiting = sum(not state.analyzed and not state.error for state in self._states)
-        waiting_tables = sum(table.review is None for state in self._states for table in state.tables)
-        failed = sum(bool(state.error) for state in self._states)
-        if waiting:
-            note += f"；{waiting} 页还在分析，未包含"
-        if waiting_tables:
-            note += f"；{waiting_tables} 张表还在分析，未包含"
-        if failed:
-            note += f"；{failed} 页识别失败，未包含"
-        unjoined = [page + 1 for page, state in enumerate(self._states)
-                    if state.tables and state.tables[0].joined and not self._previous_ready(page)]
+        note += (plan or ExportPlan.evaluate(self._states)).note
+        unjoined = [page + 1 for page, index in copied
+                    if index == 0 and self._states[page].tables[0].joined
+                    and not previous_ready(self._states, page)]
         if unjoined:
-            note += f"；第 {'、'.join(map(str, unjoined))} 页未找到可衔接的上一页表格，已单独导出"
+            note += f"；第 {'、'.join(map(str, sorted(unjoined)))} 页未找到可衔接的上一页表格，已单独导出"
         return note
 
     def _copy(self):
@@ -2032,12 +2013,77 @@ class TableDialog(BaseDialog):
         scope = f"「{name}」（含续表，共 {len(members)} 张）" if len(members) > 1 else f"当前表「{name}」"
         show_toast(f"已复制{scope}，可粘贴到 Excel / WPS" + self._pending_note([sheet], whole=False))
 
+    def _choose_export(self, plan, can_export):
+        dialog = MessageDialog(
+            self, "选择导出范围",
+            f"已完成 {plan.count} 页。切页或按 Esc 可取消等待。"
+            + plan.failure_warning,
+            confirm_text="导出全部（等待识别完成）", cancel_text="取消",
+            alternate_text=f"导出已完成部分（{plan.count} 页）" if can_export else None)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        result = dialog.exec()
+        if result == MessageDialog.Accepted:
+            return "wait"
+        return "partial" if result == MessageDialog.Alternate else "cancel"
+
+    def _cancel_export(self):
+        if self._pending_export:
+            _, toast = self._pending_export
+            self._pending_export = None
+            toast.close()
+
+    def _resume_export(self):
+        if not self._pending_export or ExportPlan.evaluate(self._states).waiting:
+            return
+        if self.space.composing:
+            # 组字结束信号在编辑器写回前发出，等本次输入事件处理完再取导出快照。
+            self.space.compositionEnded.connect(
+                self._resume_export, Qt.ConnectionType(Qt.QueuedConnection.value | Qt.SingleShotConnection.value))
+            return
+        action, _ = self._pending_export
+        self._cancel_export()
+        if action == self._export_file:
+            self._review_command(action)
+        else:
+            action()
+
+    def _export_plan(self, action):
+        self._cancel_export()
+        plan = ExportPlan.evaluate(self._states)
+        strategy = plan.strategy
+        if strategy == "choose":
+            tables = action == self._export_file
+            choice = self._choose_export(plan, bool(plan.table_pages if tables else plan.completed))
+            if choice == "cancel":
+                return None
+            strategy, plan = plan.resolve(choice, ExportPlan.evaluate(self._states))
+            if strategy == "wait":
+                anchor = self._export if tables else self.text_pane.word
+                toast = show_toast("识别完成后自动导出", ("取消", self._cancel_export),
+                                   anchor=anchor, duration=0)
+                self._pending_export = action, toast
+                return None
+        if not plan.completed:
+            show_message(self, "没有可导出的页面", plan.failure_warning)
+            return None
+        if strategy == "confirm" and not ask_confirmation(
+                self, "部分页面识别失败", plan.failure_warning, confirm_text=f"仍导出 {plan.count} 页"):
+            return None
+        return plan
+
+    def _recheck_export(self, plan):
+        # 保存框也会处理后台回调。不能写入已失效的快照，也不能把新完成的页追加进来。
+        latest = ExportPlan.evaluate(self._states)
+        if not set(plan.completed).issubset(latest.completed):
+            show_message(self, "导出范围已变化", latest.failure_warning + "请重新选择导出范围。")
+            return False
+        return latest.failed == plan.failed or ask_confirmation(
+            self, "部分页面识别失败", latest.failure_warning, confirm_text=f"仍导出 {plan.count} 页")
+
     def _word_page(self, index):
         state, page = self._states[index], self.pages[index]
         pane = self._text_panes.get(index)
         number = index + 1
-        if state.error or not state.analyzed or state.regions is not None or not all(map(_ready, state.tables)):
-            raise ValueError(f"第 {number} 页识别或表格分析尚未完成，请完成后再导出。")
         reviews = [table.review for table in state.tables]
         previous = pane.layout_page if isinstance(pane, DocumentPane) else None
         if previous and previous.is_current(page, reviews):
@@ -2066,6 +2112,7 @@ class TableDialog(BaseDialog):
         return path
 
     def export_text(self):
+        self._cancel_export()
         if self.space.composing:
             show_toast("请先完成输入法组字")
             return
@@ -2088,15 +2135,21 @@ class TableDialog(BaseDialog):
         # 两个入口都在文字模式，离开表格时 set_mode 已通过 _settle_table 结束拖线和编辑。
         try:
             if translated:
+                self._cancel_export()
                 panel = self.space.panel
+                if self._index not in ExportPlan.evaluate(self._states).completed:
+                    raise ValueError("请等当前页识别完成后再导出。")
                 source = self._word_page(self._index)
                 if panel.task is not None or not panel.copy.isEnabled() or panel.page != source:
                     raise ValueError("请等当前页译文更新完成后再导出。")
                 pages = [panel.snapshot()]
                 scope = f"第 {self._index + 1} 页译文"
             else:
-                pages = [self._word_page(i) for i in range(len(self.pages))]
-                scope = f"整份原文（共 {len(pages)} 页）"
+                plan = self._export_plan(self._export_word)
+                if not plan:
+                    return
+                pages = [self._word_page(i) for i in plan.completed]
+                scope = "原文" + plan.partial_label if plan.partial_label else f"整份原文（共 {len(pages)} 页）"
         except ValueError as exc:
             show_message(self, "暂时无法导出 Word", str(exc))
             return
@@ -2105,7 +2158,7 @@ class TableDialog(BaseDialog):
                 confirm_text="按版式导出"):
             return
         path = self._word_path(scope)
-        if not path:
+        if not path or (not translated and not self._recheck_export(plan)):
             return
         try:
             if Path(path).suffix.lower() != ".docx":
@@ -2124,23 +2177,27 @@ class TableDialog(BaseDialog):
         if self._amount_preview:
             return
         self._commit_editor()
-        sheets = self._sheets()
+        plan = self._export_plan(self._export_file)
+        if not plan:
+            return
+        sheets = self._sheets(plan.table_pages)
         if not sheets:
+            show_toast("没有可导出的表格")
             return
         from settings import get_settings
         settings = get_settings()
         directory = settings.value("table/export_dir", "") or QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
-        filename = f"表格_{QDateTime.currentDateTime().toString('yyyy-MM-dd_HH-mm-ss')}.xlsx"
+        filename = f"表格{plan.partial_label}_{QDateTime.currentDateTime().toString('yyyy-MM-dd_HH-mm-ss')}.xlsx"
         # 多张表时不给 CSV：一个 CSV 只装得下一张表。
         filters = EXPORT_FILTERS if len(sheets) == 1 else MULTI_EXPORT_FILTERS
         # 选保存位置时后台可能又分析完几页；提示必须和上面定下的导出内容同一时刻算。
-        note = self._pending_note(sheets)
+        note = self._pending_note(sheets, plan=plan)
         tables = (self._states[page].tables[index] for _, _, members in sheets for page, index in members)
         snapshots = [(table, table.review.document) for table in tables]
         # 接续表共用一个工作表，表头取第一段的设置。
         frozen = {name: self._states[p].tables[i].frozen for name, _, members in sheets for p, i in members[:1]}
         path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
-        if not path:
+        if not path or not self._recheck_export(plan):
             return
         if not Path(path).suffix:
             path += "." + chosen.split("*.")[1].rstrip(")")

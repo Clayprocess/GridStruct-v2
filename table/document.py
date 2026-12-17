@@ -78,12 +78,12 @@ def _table(document, source):
     return "\n".join(lines)
 
 
-def page_text(page, *, markdown=False, source=None):
+def page_text(page, *, markdown=False, source=None, clipboard=False):
     parts = []
     for block, original in zip(page.reading_order(), (source or page).reading_order()):
         if isinstance(block, TableBlock):
             parts.append(_table(block.document, original.document) if markdown
-                         else export.to_tsv(block.document).removesuffix("\r\n"))
+                         else export.to_tsv(block.document, excel_clipboard=clipboard).removesuffix("\r\n"))
         elif markdown:
             prefix = "# " if block.role == "heading" else ""
             parts.append(prefix + escape_text(block.text).replace("\n", "  \n"))

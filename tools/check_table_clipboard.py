@@ -153,7 +153,7 @@ def check_selection(app, dialog, text_style):
     table.setRangeSelected(QTableWidgetSelectionRange(2, 1, 2, 1), True)
     table.setRangeSelected(QTableWidgetSelectionRange(3, 3, 3, 3), True)
     mime = copy(table)
-    assert mime.text() == "123456789012\t\t\r\n\t\t=SUM(A1:B2)\r\n"
+    assert mime.text() == "123456789012\t\t\r\n\t\t'=SUM(A1:B2)\r\n"
     assert mime.html() == (
         f"<table><tr><td{text_style}>123456789012</td><td></td><td></td></tr>"
         f"<tr><td></td><td></td><td{text_style}>=SUM(A1:B2)</td></tr></table>"
@@ -174,7 +174,7 @@ def check_selection(app, dialog, text_style):
     table.clearSelection()
     table.setRangeSelected(QTableWidgetSelectionRange(2, 2, 3, 3), True)
     mime = copy(table)
-    assert mime.text() == '=备注：<核对>\tA&B\r\n"核对\n""备注"""\t=SUM(A1:B2)\r\n'
+    assert mime.text() == '\'=备注：<核对>\tA&B\r\n"核对\n""备注"""\t\'=SUM(A1:B2)\r\n'
     assert f"<td{text_style}>=备注：&lt;核对&gt;</td><td>A&amp;B</td>" in mime.html()
     assert f"<td>核对<br>&quot;备注&quot;</td><td{text_style}>=SUM(A1:B2)</td>" in mime.html()
 
@@ -232,7 +232,7 @@ def main():
         dialog._copy_button.click()
     mime = clipboard.mimeData()
     assert set(mime.formats()) == {"text/plain", "text/html"}
-    assert mime.text() == "".join("\t".join(row) + "\r\n" for row in rows)
+    assert mime.text() == "".join("\t".join(row) + "\r\n" for row in rows).replace("=备注", "'=备注")
 
     markup = mime.html()
     text_style = r''' style="mso-number-format:'\@'"'''

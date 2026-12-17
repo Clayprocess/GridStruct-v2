@@ -928,6 +928,7 @@ QDialog#MessageDialog QPlainTextEdit {{
     border-radius: {m['cardRadius']}px; padding: {m['medium']}px;
 }}
 QDialog#MessageDialog QPushButton {{
+    min-height: {m["control"] - 2*T.HAIRLINE}px;
     border-radius: {m['control']//2}px; min-width: {m['buttonMin'] - 2*m['buttonPadding']}px;
     padding: 0 {m['buttonPadding']}px; border: 1px solid transparent;
     font-size: {m['buttonSize']}px;

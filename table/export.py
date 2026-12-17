@@ -26,7 +26,12 @@ DEFAULT_ROW_HEIGHT = 22.0
 MAXIMUM_ROW_HEIGHT = 110.0
 
 _EXCEL_INTEGER = re.compile(r"[+-]?([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)")
-_EXCEL_LITERAL = re.compile(r"=[ \t]*(?:[^\W\d_]+[ \t]*[：，。；、][^\r\n]*)?")
+# 货币代码紧贴数字时可能是单元格引用（+USD1），不能沿用金额清洗的宽松规则。
+_SIGNED_NUMBER = re.compile(
+    r"[+-] *(?:[¥￥$€£] *|(?:RMB|CNY|USD|HKD|EUR) +)?"
+    r"(?:(?:[0-9]+|[0-9]{1,3}(?:(?: *, *[0-9]{3})+|(?: +[0-9]{3})+))(?:\.[0-9]+)?|\.[0-9]+)",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def single_line(text):
@@ -51,31 +56,43 @@ def selection_document(document, selected, *, clean=False):
     return TableDocument(grid, tuple(map(tuple, cells)))
 
 
-def to_tsv(document):
-    """Excel/WPS 粘贴用；格内换行、制表符按 CSV 规则加引号，不会把一格拆成多行。"""
+def _formula(value):
+    text = re.sub(r"^[\s\ufeff]+", "", value).rstrip()
+    if text.startswith(("+", "-")) and len(text) > 1:
+        return not _SIGNED_NUMBER.fullmatch(re.sub(r"[\u00a0\u202f\u3000]", " ", text))
+    return text.startswith(("=", "@", "{=", "＝", "＠"))
+
+
+def spreadsheet_text(value):
+    """纯文本无法携带 Excel 单元格类型，公式前加单引号。"""
+    return "'" + value if _formula(value) else value
+
+
+def _delimited(rows, delimiter, protect):
     output = StringIO(newline="")
-    csv.writer(output, delimiter="\t", lineterminator="\r\n").writerows(document.rows)
+    writer = csv.writer(output, delimiter=delimiter, lineterminator="\r\n")
+    for row in rows:
+        writer.writerow(map(spreadsheet_text, row) if protect else row)
     return output.getvalue()
+
+
+def to_tsv(document, *, excel_clipboard=True):
+    """剪贴板防公式执行，文档草稿投影仍保留原文。"""
+    return _delimited(document.rows, "\t", excel_clipboard)
 
 
 def to_csv(document):
-    output = StringIO(newline="")
-    csv.writer(output, lineterminator="\r\n").writerows(document.rows)
-    return output.getvalue()
+    return _delimited(document.rows, ",", True)
 
 
-def _excel_text(value, literal_formulas):
-    text = value.strip()
-    if match := _EXCEL_INTEGER.fullmatch(text):
+def _excel_text(value):
+    if match := _EXCEL_INTEGER.fullmatch(value.strip()):
         digits = match[1].replace(",", "")
         return len(digits) >= 12 or (len(digits) > 1 and digits.startswith("0"))
-    # 选区按识别原文粘贴，整表沿用只标记空等号或带全角标点说明的规则。
-    if literal_formulas:
-        return text.startswith("=")
-    return bool(_EXCEL_LITERAL.fullmatch(text))
+    return _formula(value)
 
 
-def to_html(document, *, excel_clipboard=False, literal_formulas=False):
+def to_html(document, *, excel_clipboard=False):
     """合并格保留行列跨度；Excel 文本标记只用于剪贴板，不写入网页导出。"""
     grid, rows = document.grid, []
     for row, values in enumerate(document.rows):
@@ -89,7 +106,7 @@ def to_html(document, *, excel_clipboard=False, literal_formulas=False):
                 attributes += f' rowspan="{merge.bottom - merge.top}"'
             if merge is not None and merge.right - merge.left > 1:
                 attributes += f' colspan="{merge.right - merge.left}"'
-            if excel_clipboard and _excel_text(value, literal_formulas):
+            if excel_clipboard and _excel_text(value):
                 attributes += r''' style="mso-number-format:'\@'"'''
             cells.append(f"<td{attributes}>{escape(value).replace(chr(10), '<br>')}</td>")
         rows.append(f"<tr>{''.join(cells)}</tr>")

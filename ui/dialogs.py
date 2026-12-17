@@ -74,8 +74,10 @@ class _DialogButton(QPushButton):
 
 
 class MessageDialog(BaseDialog):
+    Alternate = 2
+
     def __init__(self, parent, title, text, *, confirm_text="确定",
-                 cancel_text=None, checkbox_text=None, destructive=False):
+                 cancel_text=None, checkbox_text=None, destructive=False, alternate_text=None):
         super().__init__(parent)
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
@@ -134,13 +136,21 @@ class MessageDialog(BaseDialog):
         layout.addStretch()
         actions = QHBoxLayout()
         actions.setSpacing(T.SPACE_2)
-        actions.addStretch()
+        # 三个操作并排时，Qt 在高缩放的小屏上会截掉区分选项的文字。
+        if alternate_text:
+            actions.setDirection(QHBoxLayout.BottomToTop)
+        else:
+            actions.addStretch()
         if destructive and not cancel_text:
             cancel_text = "取消"
         if cancel_text:
             cancel = _DialogButton(cancel_text, "secondary")
             cancel.clicked.connect(self.reject)
             actions.addWidget(cancel)
+        if alternate_text:
+            alternate = _DialogButton(alternate_text, "secondary")
+            alternate.clicked.connect(lambda: self.done(self.Alternate))
+            actions.addWidget(alternate)
         if destructive:
             # 危险操作保留红色警示，不能呈现为蓝色推荐按钮。
             confirm = QPushButton(confirm_text)
