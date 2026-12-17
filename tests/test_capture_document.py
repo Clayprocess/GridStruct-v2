@@ -106,13 +106,72 @@ def test_columns_are_editable(qapp, panel):
     assert doc.draft and "Edited" in doc.draft
 
 
-@pytest.mark.parametrize("ruled", [False, True])
-def test_table_evidence(ruled):
+def test_three_prose_columns_are_not_a_borderless_table(qapp, panel):
+    image = QImage(1360, 340, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    columns = [
+        ("The path through the old garden", "follows the river to the north",
+         "before turning into the woods", "where the morning light shines",
+         "through the leaves overhead."),
+        ("Every spring the local school", "opens its doors to the public",
+         "and the children show visitors", "how they grow fresh vegetables",
+         "in the small courtyard behind it."),
+        ("On the far side of the valley", "the first train of the morning",
+         "climbs towards the quiet town", "and stops at the old station",
+         "just as the sun begins to rise."),
+    ]
+    # 模拟 Arial 21px 样本的十五个识别框，按横行交错输入，不能依赖引擎的返回顺序。
+    raw = [OCRResult(QRect(x, 20 + 30*r, 300, 23), text, .99)
+           for r, row in enumerate(zip(*columns)) for x, text in zip((20, 470, 920), row)]
     with patch("table.analysis.SlanetPlus") as model:
-        doc = prepare(*sheet(ruled=ruled))
+        doc = prepare(image, raw)
+        model.assert_not_called()
+    editor = present(panel, doc, qapp)
+    assert doc.preview is None and not editor.isReadOnly()
+    assert panel._ocr_feedback.width() == panel._button_row.width()
+    assert editor.toPlainText() == doc.capture_text() == "\n".join(" ".join(col) for col in columns)
+    panel._choose_ocr_layout("lines")
+    assert editor.toPlainText() == doc.capture_text() == "\n\n".join("\n".join(col) for col in columns)
+
+
+@pytest.mark.parametrize("evidence", ["prose", "header", "number", "ruled"])
+def test_long_columns_with_and_without_table_evidence(evidence):
+    image = QImage(960, 210, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    rows = [["雨停后我们沿着河岸继续往前走", "花园里的树木已经长出了新叶", "远处的山坡渐渐被夕阳照亮"]
+            for _ in range(4)]
+    if evidence == "header":
+        rows[0] = ["名称", "地址", "备注"]
+    if evidence == "number":
+        for i, row in enumerate(rows):
+            row[0] = f"ID-{i:04}"
+    raw = []
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row):
+                x, y = 15 + 310*c, 15 + 42*r
+                if evidence == "ruled":
+                    painter.drawRect(x, y, 310, 42)
+                raw.append(OCRResult(QRect(x+10, y+10, 260, 22), text, .99))
+    doc = prepare(image, raw)
+    if evidence == "prose":
+        assert doc.preview is None
+        assert [item.text for item in doc.results] == [text for col in zip(*rows) for text in col]
+    else:
+        block, = doc.preview.reading_order()
+        assert block.document.rows == tuple(map(tuple, rows))
+
+
+@pytest.mark.parametrize("columns", [4, 9])
+@pytest.mark.parametrize("ruled", [False, True])
+def test_table_evidence(ruled, columns):
+    with patch("table.analysis.SlanetPlus") as model:
+        doc = prepare(*sheet(columns, ruled=ruled))
         model.assert_not_called()
     table, = [b for b in doc.preview.reading_order() if isinstance(b, TableBlock)]
     assert table.document.source == ("ruled" if ruled else "borderless")
+    assert table.document.grid.column_count == columns
     assert table.document.rows[1][:3] == ("location", "12", "250 bps")
     assert doc.capture_text().startswith("Quarterly report\n\nItem\tAmount\tRate")
     assert doc.capture_text().endswith("\n\nClosing notes")

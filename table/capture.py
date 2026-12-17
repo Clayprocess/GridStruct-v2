@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 
 from .analysis import _auto_regions, analyze_region, image_to_bgr, tokens_from_results
-from .document import page_text
+from .document import has_header, page_text
 from .layout import PageLayout, TableBlock, build_page_layout
 from .pages import ImagePage
 from .review import TableReview
@@ -39,6 +39,26 @@ def _ordered(page, results):
         paragraph += 1
 
 
+def _prose_line(text):
+    # 英文按单词和字母判断，排除分组长号码。中日韩正文通常没有词间空格。
+    letters = [c for c in text if c.isalpha()]
+    return (len(letters) >= 16 and len(text.split()) >= 4
+            or sum(ord(c) >= 0x2E80 for c in letters) >= 12)
+
+
+def _prose_columns(document):
+    # 并排正文也有贯通的列缝和对齐的基线。每栏都以长句为主才退回分栏，
+    # 允许段尾有短行，同时保留带表头或独立短字段列的长备注表。
+    if has_header(document):
+        return False
+    for column in zip(*document.rows):
+        lines = [text for text in column if text.strip()]
+        long_lines = sum(map(_prose_line, lines))
+        if long_lines < 2 or long_lines * 2 <= len(lines):
+            return False
+    return True
+
+
 def capture_layout(image, results, cancelled):
     tokens = tokens_from_results(results, image)
     reviews = []
@@ -54,6 +74,8 @@ def capture_layout(image, results, cancelled):
             if grid.row_count < 2 or grid.column_count < 2:
                 continue
             review = TableReview(result.tokens, grid, rect.topLeft().toTuple())
+            if source == "borderless" and _prose_columns(review.document):
+                continue
             occupied = [(r, c) for r, row in enumerate(review.document.rows)
                         for c, text in enumerate(row) if text.strip()]
             if len({r for r, _ in occupied}) >= 2 and len({c for _, c in occupied}) >= 2:
