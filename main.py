@@ -43,7 +43,7 @@ if __name__ != "__mp_main__":
 
     from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
     from selection import SelectionController
-    from settings import stored_hotkeys, SettingsDialog, VERSION, get_settings, check_updates, translation_warmup_enabled
+    from settings import stored_hotkeys, SettingsDialog, get_settings, check_updates, translation_warmup_enabled
 
 APP_NAME = "GridStruct-V2"
 # 显示名称变化时仍与旧包共享单实例锁，避免争抢全局热键。
@@ -212,19 +212,11 @@ def main() -> int:
         from table import open_document
         open_document()
 
-    def _open_settings():
-        dialog = SettingsDialog(apply_hotkeys=_apply_hotkeys)
-        dialog.exec()
-        dialog.deleteLater()
-
     def _exit():
         # 贴图标注、长截图结果标注不盖住任务栏，托盘可点：先按 Esc 的规则确认未保存的标注。
         if confirm_discard_all() and shutdown_pins():
             flow.cancel()
             app.quit()
-
-    def _about():
-        SettingsDialog.about_dialog(VERSION).exec()
 
     callbacks = {
         "screenshot": lambda: recording.idle and flow.start(),
@@ -233,9 +225,9 @@ def main() -> int:
         "longshot": lambda: recording.idle and flow.start_longshot(),
         "document": _open_document,
         "selection": _select_text,
-        "settings": _open_settings,
+        "settings": lambda: SettingsDialog.open_from_tray(_apply_hotkeys),
         "update": check_updates,
-        "about": _about,
+        "about": lambda: SettingsDialog.open_from_tray(_apply_hotkeys, about=True),
         "exit": _exit,
         "restore_pin_input": disable_click_through,
     }

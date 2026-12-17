@@ -182,7 +182,7 @@ def check_narrow_pages(app, output):
     pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
              "ocrCopy ocrPin", "screenshot pin record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
-             "help teams copy update updateSource")
+             "maintainer help dataFolder teams copy update updateSource")
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         for index, names in enumerate(pages):
@@ -345,8 +345,6 @@ def check_corners(dialog):
 
 
 def check_windows(app):
-    from settings import VERSION
-
     output = Path(__file__).resolve().parents[1] / ".scratch" / "settings_frameless"
     output.mkdir(parents=True, exist_ok=True)
     with patch("settings.dialog.sys", SimpleNamespace(platform="win32")), \
@@ -371,7 +369,6 @@ def check_windows(app):
                 top = dialog.contentsMargins().top()
                 assert shot.pixelColor(column, round((top + 2) * shot.devicePixelRatio())) == QColor(colors[role])
         for name, message in (
-            ("tray-about", SettingsDialog.about_dialog(VERSION)),
             ("confirm", MessageDialog(None, "退出截图", "未保存的标注将丢失。",
                                       confirm_text="丢弃标注", destructive=True, checkbox_text="不再提醒")),
             ("notice", MessageDialog(None, "无法保存设置", "请检查文件夹权限。")),
@@ -383,7 +380,7 @@ def check_windows(app):
             heading = next(w for w in message.findChildren(QLabel) if w.property("class") == "title")
             assert heading.geometry().right() < buttons["最小化"].x()
             assert message.grab().save(str(output / f"{mode}-{name}.png"))
-            if name == "tray-about":
+            if name == "notice":
                 QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
                 app.processEvents()
                 assert message.isMaximized() and heading.y() == 0
@@ -490,6 +487,7 @@ def check_surfaces(app):
     with patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=""), patch("settings.dialog.show_message") as notice:
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         dialog._root.navigate(6)
+        dialog._source.setProperty("text", "")
         dialog._item("update").click()
         dialog.reject()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -677,6 +675,8 @@ def check_app_updates(app, config):
 
         def fetch(opener, address, **kwargs):
             requests.append(address)
+            if address == "https://downloads.clayclay.cc/stable/manifest.json":
+                raise TimeoutError
             if address == github:
                 raw = (site / "manifest.json").read_bytes()
                 return Response(raw.replace(base.encode(), github.rsplit("/", 1)[0].encode()))
@@ -698,7 +698,7 @@ def check_app_updates(app, config):
         address = dialog._item("updateSource")
         row = dialog._item("updateRow")
         assert address.isVisible() and address.height() == action.height() == 32
-        assert VERSION in row.property("hint") and not requests
+        assert VERSION in dialog._item("identityVersion").property("text") and not requests
 
         def capture(state):
             for mode in ("light", "dark"):
@@ -715,7 +715,7 @@ def check_app_updates(app, config):
         capture("idle")
         click_setting(dialog, action)
         until("当前已是最新版本")
-        assert requests == [github]
+        assert requests == ["https://downloads.clayclay.cc/stable/manifest.json", github]
         requests.clear()
         address.setProperty("text", "http://dl.example.com/manifest.json")
         click_setting(dialog, action)

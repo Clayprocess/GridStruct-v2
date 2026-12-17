@@ -229,3 +229,17 @@ def test_public_failure_exits(site, fault):
         main(args)
     assert error.value.code == 1 and MANIFEST in objects
     assert all(req.host in {HOST, "updates.example.org"} for *_, req in requests)
+
+
+def test_guide(site, tmp_path):
+    from tools.build_guide import build_guide
+
+    args, objects, requests, _ = site
+    guide = tmp_path / "guide.html"
+    build_guide(guide)
+    main([*args, "--guide", str(guide)])
+    html = objects["guide.html"].decode()
+    assert all(word in html for word in ("light dark", "Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档"))
+    puts = {name: req for _, method, name, req in requests if method == "PUT"}
+    assert puts["guide.html"].get_header("Content-type") == "text/html; charset=utf-8"
+    assert puts["guide.html"].get_header("Cache-control") == puts[MANIFEST].get_header("Cache-control")

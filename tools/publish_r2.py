@@ -111,14 +111,14 @@ class R2:
         with path.open("rb") as source, self.request("PUT", name, source, entry["sha256"], headers):
             print(f"已上传 {name}")
 
-    def upload_manifest(self, raw, condition):
+    def upload_page(self, name, raw, content_type, **condition):
         headers = {
-            "content-type": "application/json; charset=utf-8",
+            "content-type": content_type + "; charset=utf-8",
             "cache-control": REVALIDATE,
             **condition,
         }
-        with self.request("PUT", MANIFEST, raw, sha256(raw).hexdigest(), headers):
-            print("已发布 stable/manifest.json")
+        with self.request("PUT", name, raw, sha256(raw).hexdigest(), headers):
+            print(f"已发布 stable/{name}")
 
 
 def verify_public(url, expected):
@@ -136,7 +136,7 @@ def verify_public(url, expected):
     print(f"公开清单及 {len(entries)} 个下载地址验证通过")
 
 
-def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None):
+def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None, guide=None):
     base = base_url.rstrip("/")
     url = f"{base}/{MANIFEST}"
     r2 = R2()
@@ -165,7 +165,9 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
             with portable_zip.open("rb") as source:
                 entry = describe(source)
             r2.upload_zip(portable_zip, PORTABLE, entry)
-        r2.upload_manifest(raw, condition)
+        if guide:
+            r2.upload_page("guide.html", guide.read_bytes(), "text/html")
+        r2.upload_page(MANIFEST, raw, "application/json", **condition)
     verify_public(url, data)
 
 
@@ -179,10 +181,11 @@ def main(argv=None):
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--translation-zip", type=Path)
     parser.add_argument("--portable-zip", type=Path)
+    parser.add_argument("--guide", type=Path)
     args = parser.parse_args(argv)
     try:
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
-        publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip)
+        publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide)
     except (KeyError, OSError, HTTPException, ValueError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 

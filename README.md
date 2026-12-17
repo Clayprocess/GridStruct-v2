@@ -67,7 +67,7 @@ slanet-plus.onnx
 
 配置保存为 `user-data/settings.ini`：源码运行时位于项目根目录，打包后位于 `GridStruct-V2.exe` 所在目录。首次创建 INI 时会迁移旧的 `GridStruct/GridStruct` 注册表配置，不删除原配置。
 
-在设置的“关于”页可复制带版本号的反馈模板。要直接打开公司 Teams 中国区聊天，在本机 INI 的 `[feedback]` 段将 `email` 设为收件人的企业邮箱，再打开设置即可。聊天打开后可编辑并自行发送。
+在设置的“关于”页可复制带版本号的反馈模板。打开 Teams 中国区聊天时，优先使用本机 INI 的 `[feedback]` 段中的 `email`，留空则使用构建时的默认地址。正式构建从 Actions Secret `FEEDBACK_TEAMS_EMAIL` 注入，未配置时仅支持复制模板。地址随应用层明文分发，请只使用可公开的反馈地址。聊天打开后可编辑并自行发送。
 
 未关闭贴图的会话与图片保存在 `user-data/pins/`。将整个应用目录连同 `user-data/` 一起移动可保留配置和贴图；这是当前会话恢复，不是可浏览的贴图历史库。应用目录需要可写。 OCR 原始结果、布局、排版和改过的全文保存在 session.json 的有版本字段中（第 1 版的逐行校正恢复时并进全文），与原始 PNG 内容及 DPR 绑定。旧会话仍可恢复。个别记录损坏（缺图、字段损坏、OCR 损坏）时只隔离这几条，其余贴图照常恢复；原会话先完整备份为 `session-backup-时间.json`，再由用户选择继续自动保存或暂停以便修复后重试。
 
@@ -87,7 +87,7 @@ ZIP 包含运行依赖、图标与本地模型，不带本机 `user-data/`。使
 
 构建还会在独立进程加载包内 Qt 原生 DLL，避免仅有文件但不能导入的情况；通过后记录 `native_dependency_load_verified=true`。已修复构建环境误收第三方 ICU 导致 QtWidgets 无法导入的问题，构建进程的依赖搜索路径与用户系统配置隔离。
 
-「设置 → 关于 → 更新源地址」供手动检查更新和下载翻译包共用。留空时从 GitHub Releases 获取最新的 `manifest.json` 或固定的 `translation-pack-v2` 翻译包。也可填写自有 HTTPS 清单完整地址，网络或 HTTP 服务不可用时自动切换至 GitHub。自有清单未提供 `translation` 时直接使用 GitHub 翻译包。证书、来源或完整性校验失败会终止操作。换源后仍须匹配已确认的更新内容或内置的翻译包大小和 SHA-256。
+「设置 → 关于 → 更新源地址」供手动检查更新和下载翻译包共用，默认是 `https://downloads.clayclay.cc/stable/manifest.json`。启用 R2 发布时同步生成并上传[使用说明](https://downloads.clayclay.cc/stable/guide.html)。留空时从 GitHub Releases 获取最新的 `manifest.json` 或固定的 `translation-pack-v2` 翻译包。也可填写自有 HTTPS 清单完整地址，网络或 HTTP 服务不可用时自动切换至 GitHub。自有清单未提供 `translation` 时直接使用 GitHub 翻译包。证书、来源或完整性校验失败会终止操作。换源后仍须匹配已确认的更新内容或内置的翻译包大小和 SHA-256。
 
 发布走 GitHub Releases：先把 `settings/dialog.py` 的 `_VERSION` 改成新版本，并在 `docs/releases/v<版本>.md` 写好发布说明，一起合入 master。然后在 Actions 页手动运行 `release` 工作流，或推送同名标签（如 `git push origin v0.1.0`）。`.github/workflows/release.yml` 在 Windows runner 上执行上面的构建，把 `GridStruct-V2-v<版本>-portable.zip` 挂到 Release。标签与 `_VERSION` 不一致、或缺少发布说明时构建直接失败。
 

@@ -11,6 +11,7 @@ from datetime import datetime
 import hashlib
 from importlib import metadata, util
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -97,6 +98,11 @@ def check_bootloader(wheel):
     print(f"官方引导程序 {stock}\n当前引导程序 {current}")
     if current == stock:
         raise RuntimeError("PyInstaller 仍在使用官方预编译引导程序；请设置 PYINSTALLER_COMPILE_BOOTLOADER=1 并用 --no-binary pyinstaller 重装。")
+
+
+def write_feedback(bundle):
+    recipient = os.environ.get("FEEDBACK_TEAMS_EMAIL", "").strip()
+    (bundle / "_internal/assets/app/feedback.txt").write_text(recipient, encoding="utf-8")
 
 
 def copy_licenses(bundle):
@@ -277,6 +283,7 @@ def main():
     )
     normalize_runtime(bundle / "_internal")
     hashes = verify_bundle(bundle)
+    write_feedback(bundle)
     copy_licenses(bundle)
     manifest = {
         "format": "Windows onedir portable",

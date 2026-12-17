@@ -8,9 +8,10 @@ import re
 from subprocess import list2cmdline
 import sys
 from threading import Event
+from urllib.parse import quote, urlencode
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, QUrlQuery, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QColor, QCursor, QDesktopServices
 from PySide6.QtQuick import QQuickItem
 
@@ -24,6 +25,7 @@ from .storage import data_directory, stored_hotkeys, get_settings, translation_w
 from .update_errors import INVALID_ADDRESS, report_update_error
 
 _VERSION = "0.3.1"
+_FEEDBACK_FILE = Path(__file__).resolve().parents[1] / "assets/app/feedback.txt"
 _FEEDBACK_TEMPLATE = (
     f"【GridStruct-V2 反馈】\n版本：{_VERSION}\n"
     "问题类型：功能异常 / 界面 / 识别效果 / 建议（保留一项）\n"
@@ -32,6 +34,23 @@ _FEEDBACK_TEMPLATE = (
 # 保留旧版内部标识，避免升级后自启项失联或重复。
 _AUTOSTART_VALUE = "PixShot"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _feedback_recipient(config):
+    recipient = config.value("feedback/email", "", type=str).strip()
+    if not recipient:
+        try:
+            recipient = _FEEDBACK_FILE.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            return ""
+    return recipient if re.fullmatch(r"[^@\s,;]+@[^@\s,;]+", recipient) else ""
+
+
+def _teams_url(recipient, message):
+    # 启动页和聊天页分别解码一层，保留地址中的加号及正文里的换行。
+    chat = "/_/#/l/chat/0/0?" + urlencode({"users": recipient, "message": message}, quote_via=quote)
+    return QUrl("https://teams.microsoftonline.cn/dl/launcher/launcher.html?url="
+                + quote(chat, safe="") + "&type=chat&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true")
 
 
 def check_updates(parent=None):
@@ -184,11 +203,20 @@ class _PackageTask(TranslationTask):
 
 
 class SettingsDialog(BaseDialog):
-    @staticmethod
-    def about_dialog(version):
-        return MessageDialog(None, "关于 GridStruct-V2", f"GridStruct-V2 {version}\n"
-                             "离线截图、标注、贴图、文字与表格识别。\n"
-                             "设置和贴图记录位于程序目录下的 user-data。")
+    @classmethod
+    def open_from_tray(cls, apply_hotkeys, *, about=False):
+        existing = next((w for w in QApplication.topLevelWidgets() if isinstance(w, cls) and w.isVisible()), None)
+        dialog = existing or cls(apply_hotkeys=apply_hotkeys)
+        if about:
+            dialog._root.navigate(6)
+        if existing:
+            if dialog.isMinimized():
+                dialog.showNormal()
+            dialog.raise_()
+            dialog.activateWindow()
+        else:
+            dialog.exec()
+            dialog.deleteLater()
 
     def __init__(self, parent=None, apply_hotkeys=None):
         """apply_hotkeys(texts) 在录入时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
@@ -275,16 +303,19 @@ class SettingsDialog(BaseDialog):
         self._session.packageChanged.connect(self._refresh_package)
         self._refresh_package()
 
-        recipient = self._s.value("feedback/email", "", type=str).strip()
-        self._root.setProperty("feedback", bool(re.fullmatch(r"[^@\s,;]+@[^@\s,;]+", recipient)))
+        recipient = _feedback_recipient(self._s)
+        self._root.setProperty("feedback", bool(recipient))
         self._item("help").clicked.connect(partial(self._defer_modal, self._open_help))
-        self._item("teams").clicked.connect(partial(self._defer_modal, lambda: self._open_feedback(recipient)))
+        self._item("dataFolder").clicked.connect(partial(self._defer_modal, self._open_data))
+        if recipient:
+            for name, text in (("teams", _FEEDBACK_TEMPLATE), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{_VERSION}：")):
+                self._item(name).clicked.connect(partial(self._defer_modal, partial(self._open_feedback, recipient, text)))
         self._item("copy").clicked.connect(self._copy_template)
         self._job = self._plan = self._stage = None
         self._update_timer = QTimer(self, interval=50)
         self._update_timer.timeout.connect(self._poll_update)
         self._source = self._item("updateSource")
-        self._source.setProperty("text", self._s.value("update/url", "", type=str))
+        self._source.setProperty("text", self._s.value("update/url", update.manifest_url(), type=str))
         self._source.editingFinished.connect(self._save_source)
         self._source.textChanged.connect(self._interrupt_modal)
         self._source.textChanged.connect(self._reset_update)
@@ -565,7 +596,7 @@ class SettingsDialog(BaseDialog):
         source = self._source.property("text").strip()
         if source and not self._valid_source(source):
             return False
-        before = self._s.value("update/url", "", type=str)
+        before = self._s.value("update/url", update.manifest_url(), type=str)
         return source == before or self._save({"update/url": source})
 
     @Slot()
@@ -579,7 +610,7 @@ class SettingsDialog(BaseDialog):
         if not self._save_source():
             self._source.forceActiveFocus()
             return
-        url = self._plan.url if self._plan else self._source.property("text").strip() or update.manifest_url()
+        url = self._plan.url if self._plan else self._source.property("text").strip() or update.manifest_url(cleared=True)
         if not url:
             message = "请在「更新源地址」中填写维护人提供的链接，再检查更新。"
             self._root.setProperty("updateInfo", {"message": "尚未填写更新源地址"})
@@ -675,18 +706,20 @@ class SettingsDialog(BaseDialog):
         show_toast("已复制反馈模板")
 
     def _open_help(self):
-        url = QUrl("https://github.com/Clayprocess/GridStruct-v2#readme")
+        url = QUrl("https://downloads.clayclay.cc/stable/guide.html")
         if not QDesktopServices.openUrl(url):
             show_message(self, "无法打开使用说明", "请检查默认浏览器设置。")
 
-    def _open_feedback(self, recipient):
-        url = QUrl("https://teams.microsoftonline.cn/l/chat/0/0")
-        query = QUrlQuery()
-        # QUrlQuery 会保留字面上的加号；Teams 按表单解码时会把它当成空格。
-        for key, value in (("users", recipient), ("message", _FEEDBACK_TEMPLATE)):
-            query.addQueryItem(key, bytes(QUrl.toPercentEncoding(value)).decode("ascii"))
-        url.setQuery(query)
-        if not QDesktopServices.openUrl(url):
+    def _open_data(self):
+        try:
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_directory()))):
+                return
+        except OSError as error:
+            logging.warning("无法访问数据目录：%s", error)
+        show_message(self, "无法打开数据目录", "请检查 user-data 目录和访问权限。")
+
+    def _open_feedback(self, recipient, message):
+        if not QDesktopServices.openUrl(_teams_url(recipient, message)):
             show_message(self, "无法打开 Teams", "请检查默认浏览器设置，或点击“复制反馈模板”另行反馈。")
 
     # ---------- 保存 ----------
@@ -724,7 +757,7 @@ class SettingsDialog(BaseDialog):
                     problem += "\n未能恢复配置文件，请检查目录写入权限。"
             # 更新源变化会关闭旧确认框，先回填再显示本次错误。
             if "update/url" in values:
-                self._source.setProperty("text", before.get("update/url", ""))
+                self._source.setProperty("text", before.get("update/url", update.manifest_url()))
             message = problem
             if restore_hotkeys:
                 error = restore_hotkeys()

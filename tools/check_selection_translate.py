@@ -2024,7 +2024,8 @@ def check_selection_wakeup(app):
             hotkey()
             assert not child.poll()
         stack.enter_context(patch.object(settings, "isActiveWindow", return_value=False))
-        confirmation = SettingsDialog.about_dialog("test")
+        from ui import MessageDialog
+        confirmation = MessageDialog(None, "提示", "测试")
         confirmation.setModal(True)
         confirmation.show()
         hotkey()
