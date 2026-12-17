@@ -213,12 +213,12 @@ class TableDialog(BaseDialog):
         self._waiting.notice.addStrut(T.WORKBENCH_PILL_HEIGHT)
         waiting.addLayout(self._waiting.notice)
         self._stack.addWidget(self._waiting)
-        QShortcut("Ctrl+Shift+T", self, self.translate).setAutoRepeat(False)
+        for number, key in enumerate(self.space.panes, 1):
+            QShortcut(f"Ctrl+{number}", self, self.space.switches.button(key).click).setAutoRepeat(False)
         QShortcut(QKeySequence("Ctrl+0"), self, self.space.reset)
         if self.has_source:
             QShortcut("Ctrl+Tab", self, lambda: self._mode_bar.button(
                 "text" if self.mode == "table" else "table").click())
-            QShortcut("Ctrl+\\", self, lambda: self.space.toggle("source"))
         if self._file_document:
             self.setAcceptDrops(True)
             self._drop_hint = QLabel(self)
@@ -389,8 +389,8 @@ class TableDialog(BaseDialog):
             source.insertWidget(0, button)
         if len(self.pages) > 1:
             self._page_tools = ToolRow(self.space)
-            self._previous_page = self._tool_button("上一页 (Alt+← / Ctrl+PgUp)", "chevron-left", lambda: self.show_page(self._index - 1))
-            self._next_page = self._tool_button("下一页 (Alt+→ / Ctrl+PgDown)", "chevron-right", lambda: self.show_page(self._index + 1))
+            self._previous_page = self._tool_button("上一页 (Alt+←)", "chevron-left", lambda: self.show_page(self._index - 1))
+            self._next_page = self._tool_button("下一页 (Alt+→)", "chevron-right", lambda: self.show_page(self._index + 1))
             self._page_input = QLineEdit()
             self._page_input.setFixedWidth(44)
             source.insertWidget(source.indexOf(self._source_name) + 1, self._page_tools)
@@ -403,8 +403,7 @@ class TableDialog(BaseDialog):
             self._page_tools.group(self._previous_page, self._page_input, self._page_total, self._next_page)
             QShortcut("Alt+Left", self, self._previous_page.click)
             QShortcut("Alt+Right", self, self._next_page.click)
-            QShortcut(QKeySequence("Ctrl+PgUp"), self, self._previous_page.click)
-            QShortcut(QKeySequence("Ctrl+PgDown"), self, self._next_page.click)
+
         self.show_page(0)
 
     def hideEvent(self, event):
@@ -488,8 +487,7 @@ class TableDialog(BaseDialog):
         body.addLayout(self._build_footer())
 
         for sequence, slot in ((QKeySequence.Undo, self._undo), ("Ctrl+Y", self._redo),
-                               ("Ctrl+Shift+Z", self._redo), ("Ctrl+Return", self._confirm),
-                               ("Ctrl+Enter", self._confirm)):
+                               ("Ctrl+Return", self._confirm), ("Ctrl+Enter", self._confirm)):
             shortcut = QShortcut(sequence, self._table_pane, lambda action=slot: self._review_command(action))
             shortcut.setAutoRepeat(False)
         for sequence, button in (("Ctrl+S", self._export), ("Ctrl+Shift+C", self._copy_button)):
@@ -819,7 +817,7 @@ class TableDialog(BaseDialog):
         self._split = self._tool_button("取消合并 (U)", "table-cells-split", lambda: self._canvas.split_selected())
         self._source_tools.group(self._merge, self._split)
         self._undo_button = self._tool_button("撤销 (Ctrl+Z)", "undo-2", self._undo)
-        self._redo_button = self._tool_button("重做 (Ctrl+Y / Ctrl+Shift+Z)", "redo-2", self._redo)
+        self._redo_button = self._tool_button("重做 (Ctrl+Y)", "redo-2", self._redo)
         self._source_tools.group(self._undo_button, self._redo_button)
         self._source_tools.group(self._schemes)
         for button in self._source_tools.findChildren(AppButton):
@@ -965,7 +963,7 @@ class TableDialog(BaseDialog):
         ready = pane is not self._waiting and (pane is not self._table_pane or self._table.isEnabled())
         button.setEnabled(ready and not editing)
         if not self.space.panel:
-            button.setToolTip("请先完成或取消当前单元格编辑" if editing else "展开译文 · 离线翻译 (Ctrl+Shift+T)")
+            button.setToolTip("请先完成或取消当前单元格编辑" if editing else "展开译文 · 离线翻译 (Ctrl+3)")
 
     def translate(self):
         if self.space.composing or not self.space.switches.button("reference").isEnabled():

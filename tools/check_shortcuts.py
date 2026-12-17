@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QToolTip
+from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit, QToolTip
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
 from capture.longshot import LongShotBar
@@ -32,11 +32,14 @@ def check_capture(app):
     signals = []
     overlay.actionRequested.connect(signals.append)
     for key in OUTPUTS:
-        QTest.keyClick(overlay._windows[0], key, SHIFT)
+        QTest.keyClick(overlay._windows[0], key)
     assert not signals
     overlay._set_selection(QRect(5, 5, 300, 160))
     for key in OUTPUTS:
         QTest.keyClick(overlay._windows[0], key, SHIFT)
+    assert not signals
+    for key in OUTPUTS:
+        QTest.keyClick(overlay._windows[0], key)
     assert signals == list(OUTPUTS.values()), signals
     overlay.close()
     flush(app)
@@ -48,13 +51,25 @@ def check_capture(app):
     button.setFocus()
     flush(app)
     assert button.hasFocus()
-    with patch.object(window, "_on_action") as action:
+    with patch.object(window, "_on_action") as action, patch.object(window, "select_tool") as select:
+        for editor_type in (QLineEdit, QTextEdit, QPlainTextEdit):
+            edit = editor_type(bar)
+            edit.show()
+            edit.setFocus()
+            assert edit.hasFocus()
+            QTest.keyClicks(edit, "otplrc12345678")
+            QTest.keyClick(edit, Qt.Key_Backspace)
+            assert (edit.text() if isinstance(edit, QLineEdit) else edit.toPlainText()) == "otplrc1234567"
+            edit.hide()
+        action.assert_not_called()
+        select.assert_not_called()
+        button.setFocus()
         for key, name in OUTPUTS.items():
-            hint = "Shift+" + chr(key)
-            assert hint in bar._buttons[name].toolTip()
+            hint = chr(key)
+            assert f"({hint})" in bar._buttons[name].toolTip()
             if name != "ocr":
                 assert hint in bar._overflow[name].text()
-            QTest.keyClick(button, key, SHIFT)
+            QTest.keyClick(button, key)
             action.assert_called_once_with(name)
             action.reset_mock()
         QTest.keyClick(button, Qt.Key_S, CTRL)
@@ -62,7 +77,7 @@ def check_capture(app):
         action.reset_mock()
         QTest.keyClick(button, Qt.Key_Return)
         action.assert_called_once_with("confirm")
-    assert "Ctrl+Shift+Z" in bar._buttons["undo"].toolTip()
+    assert "(Ctrl+Y)" in bar._buttons["undo"].toolTip()
     draw_rect(app, window)
     canvas = window._canvas
     mark = next(i for i in canvas.scene().items() if getattr(i, "tool_id", "") == "rect")
@@ -70,17 +85,21 @@ def check_capture(app):
     canvas.restore_focus()
     flush(app)
     QTest.keyClick(canvas, Qt.Key_Backspace)
+    assert mark.scene() is canvas.scene()
+    QTest.keyClick(canvas, Qt.Key_Delete)
     assert mark.scene() is None
     QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
     QTest.keyClick(canvas, Qt.Key_Z, CTRL | SHIFT)
+    assert mark.scene() is canvas.scene()
+    QTest.keyClick(canvas, Qt.Key_Y, CTRL)
     assert mark.scene() is None
     close(app, window)
 
     window = open_window(app, longshot=False)
     calls = []
     window.longshotRequested.connect(calls.append)
-    QTest.keyClick(window._canvas, Qt.Key_L, SHIFT)
+    QTest.keyClick(window._canvas, Qt.Key_L)
     assert not calls
     close(app, window)
 
@@ -110,9 +129,9 @@ def check_reference_hint(app, dialog):
     flush(app)
     space.show_card("reference")
     flush(app)
-    # 顶栏折叠保留任务，卡片右侧关闭才对应两种关闭快捷键。
-    hints = [(space.switches.button("reference"), "收起译文"),
-             (panel.collapse, "关闭译文 (Ctrl+Shift+T / Esc)")]
+    # 顶栏折叠保留任务，Esc 关闭译文卡。
+    hints = [(space.switches.button("reference"), "收起译文 (Ctrl+3)"),
+             (panel.collapse, "关闭译文 (Esc)")]
     if dialog.mode == "table":
         hints.append((panel.copy, "复制译文表格，可直接粘贴到 Excel / WPS"))
     for button, expected in hints:
@@ -134,7 +153,7 @@ def check_workbench(app):
     assert "Alt+←" in dialog._previous_page.toolTip() and "Alt+→" in dialog._next_page.toolTip()
     assert "Ctrl+Tab" in dialog._mode_bar.button("text").toolTip()
     assert "(M)" in dialog._merge.toolTip() and "(U)" in dialog._split.toolTip()
-    assert "Ctrl+Shift+Z" in dialog._redo_button.toolTip()
+    assert "(Ctrl+Y)" in dialog._redo_button.toolTip()
     canvas = dialog._canvas
     canvas.setFocus()
     canvas.select_cell(0, 0)
@@ -147,6 +166,8 @@ def check_workbench(app):
     QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert canvas.grid.merge_at(0, 0)
     QTest.keyClick(canvas, Qt.Key_Z, CTRL | SHIFT)
+    assert canvas.grid.merge_at(0, 0)
+    QTest.keyClick(canvas, Qt.Key_Y, CTRL)
     assert not canvas.grid.merge_at(0, 0)
     for mode in ("table", "text"):
         assert dialog.mode == mode
@@ -158,7 +179,7 @@ def check_workbench(app):
         app.clipboard().setText("保留")
         QTest.keyClick(editor, Qt.Key_C, CTRL)
         assert app.clipboard().text() == "保留"
-        assert "Ctrl+Shift+T" in dialog.space.switches.button("reference").toolTip()
+        assert "Ctrl+3" in dialog.space.switches.button("reference").toolTip()
         if mode == "table":
             assert "Ctrl+S" in dialog._export.toolTip()
         with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=("", "")) as save:
@@ -172,12 +193,20 @@ def check_workbench(app):
             assert abs(dialog.space.scale - scale) < .001
         for _ in range(2):
             hidden = dialog.space.hidden
-            assert "Ctrl+\\" in dialog.space.switches.button("source").toolTip()
+            assert "Ctrl+1" in dialog.space.switches.button("source").toolTip()
             QTest.keyClick(editor, Qt.Key_Backslash, CTRL)
+            assert dialog.space.hidden == hidden
+            QTest.keyClick(editor, Qt.Key_1, CTRL)
             assert dialog.space.hidden != hidden
-        with patch("table.reference.WorkbenchReference._start"):
+        for visible in (False, True):
+            QTest.keyClick(dialog, Qt.Key_2, CTRL)
+            assert dialog.space.result_interactive == visible
+        with patch("table.reference.WorkbenchReference._start") as start:
             QTest.keyClick(editor, Qt.Key_T, CTRL | SHIFT)
+            assert dialog.space.panel is None
+            QTest.keyClick(editor, Qt.Key_3, CTRL)
             flush(app)
+            assert start.called
             check_reference_hint(app, dialog)
             switch = dialog.space.switches.button("reference")
             point = switch.mapTo(dialog, switch.rect().center())
@@ -199,11 +228,11 @@ def check_workbench(app):
             app.clipboard().setText("保留")
             QTest.keyClick(output, Qt.Key_C, CTRL)
             assert app.clipboard().text() == "保留"
-            QTest.keyClick(output, Qt.Key_T, CTRL | SHIFT)
+            QTest.keyClick(output, Qt.Key_3, CTRL)
             flush(app)
-            assert dialog.space.panel is None
+            assert dialog.space.panel is panel and not panel.isVisible()
             editor.setFocus()
-            QTest.keyClick(editor, Qt.Key_T, CTRL | SHIFT)
+            QTest.keyClick(editor, Qt.Key_3, CTRL)
             flush(app)
             assert dialog.space.panel is not None
             output = dialog.space.panel.output
@@ -224,8 +253,8 @@ def check_workbench(app):
             menu.close()
             dialog.activateWindow()
             flush(app)
-        for key, mod, index in ((Qt.Key_Right, ALT, 1), (Qt.Key_Left, ALT, 0),
-                                (Qt.Key_PageDown, CTRL, 1), (Qt.Key_PageUp, CTRL, 0)):
+        for key, mod, index in ((Qt.Key_PageDown, CTRL, 0), (Qt.Key_Right, ALT, 1),
+                                (Qt.Key_PageUp, CTRL, 1), (Qt.Key_Left, ALT, 0)):
             editor = dialog._table if mode == "table" else dialog.text_pane._text
             editor.setFocus()
             QTest.keyClick(editor, key, mod)
@@ -242,7 +271,7 @@ def check_workbench(app):
     table.item(0, 0).setSelected(True)
     dialog._preview_amounts()
     assert dialog._amount_preview and not dialog.space.switches.isEnabled()
-    for key, mod in ((Qt.Key_Tab, CTRL), (Qt.Key_T, CTRL | SHIFT), (Qt.Key_Right, ALT)):
+    for key, mod in ((Qt.Key_Tab, CTRL), (Qt.Key_3, CTRL), (Qt.Key_Right, ALT)):
         QTest.keyClick(table, key, mod)
     assert dialog.mode == "table" and dialog.space.panel is None and dialog._index == 0
     dialog._cancel_amounts()
@@ -252,7 +281,7 @@ def check_workbench(app):
     assert not dialog.space.switches.button("reference").isEnabled()
     QTest.keyClicks(edit, "mu")
     assert edit.toPlainText() == "mu"
-    QTest.keyClick(edit, Qt.Key_T, CTRL | SHIFT)
+    QTest.keyClick(edit, Qt.Key_3, CTRL)
     assert dialog.space.panel is None and edit.hasFocus()
     QTest.keyClick(edit, Qt.Key_Tab, CTRL)
     flush(app)

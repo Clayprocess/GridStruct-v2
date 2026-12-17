@@ -103,7 +103,7 @@ def check(app, folder, mode):
         check_footers(dialog, image)
 
     with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
-        QTest.keyClick(editor, Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier)
+        QTest.keyClick(editor, Qt.Key_3, Qt.ControlModifier)
         panel = dialog.space.panel
         assert panel.isVisible() and panel.task
         stale = panel.task

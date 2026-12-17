@@ -450,6 +450,18 @@ Rectangle {
                         GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!pinKey.sequence; onClicked: pinKey.clear() }
                     }
                     GeminiRow {
+                        title: "录制区域"
+                        hint: shortcuts.hintFor("record")
+                        keywords: "清除 录屏"
+                        Hotkey {
+                            id: recordKey
+                            objectName: "record"
+                            Accessible.name: "录制区域快捷键"
+                            onCancelled: shortcuts.exitRecording()
+                        }
+                        GeminiPillButton { glyph: "trash"; text: "清除"; enabled: !!recordKey.sequence; onClicked: recordKey.clear() }
+                    }
+                    GeminiRow {
                         title: "识别文档"
                         hint: shortcuts.hintFor("document", "推荐 Ctrl+Alt+D")
                         keywords: "清除"
@@ -479,6 +491,41 @@ Rectangle {
                         hint: !root.tray ? root.trayHint : shortcuts.hintFor("reset", "点击按键框后按下新快捷键。立即生效，冲突时保留原设置。")
                         stacked: true
                         GeminiPillButton { objectName: "reset"; text: "恢复默认" }
+                    }
+                }
+                Section {
+                    category: 4
+                    GeminiRow {
+                        id: guide
+                        title: "窗口内快捷键速查"
+                        keywords: "截图 贴图 识别工作台 划词"
+                        property bool expanded: false
+                        MouseArea {
+                            parent: guide
+                            anchors.fill: parent
+                            z: -1
+                            onClicked: guide.expanded = !guide.expanded
+                        }
+                        GeminiPillButton {
+                            objectName: "shortcutGuide"
+                            text: guide.expanded ? "收起" : "展开"
+                            Accessible.name: text + guide.title
+                            onClicked: guide.expanded = !guide.expanded
+                        }
+                    }
+                    Repeater {
+                        model: guide.expanded ? [
+                            ["截图", "1–7 选工具，连按循环 · O 识字 · T 识表 · P 贴图 · L 长截图\nR 重复选区 · C 取色 · Shift 切换格式 · Shift+R 录制选区\nCtrl+C / Enter 复制 · Ctrl+S 保存 · Esc 退出\nCtrl+Z 撤销 · Ctrl+Y 重做 · Delete 删除标注"],
+                            ["贴图", "T 置顶 · L 锁定 · Space 标注 · 1 / 2 左旋 / 右旋\nCtrl+C 复制 · Ctrl+S 保存 · Ctrl+0 原始大小 · Esc 关闭"],
+                            ["识别工作台", "Ctrl+1 原图 · Ctrl+2 结果 · Ctrl+3 译文 · Ctrl+Tab 切换模式\nAlt+← 上一页 · Alt+→ 下一页 · Ctrl+O 打开 · Ctrl+S 导出\nCtrl+Z 撤销 · Ctrl+Y 重做 · Delete 删除表格线或框"],
+                            ["划词", "Ctrl+C 复制选中文字 · Esc 关闭译文卡"]
+                        ] : []
+                        delegate: GeminiRow {
+                            required property var modelData
+                            title: modelData[0]
+                            hint: modelData[1]
+                            visible: guide.matches
+                        }
                     }
                 }
                 Section {

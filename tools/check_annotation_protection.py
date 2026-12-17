@@ -116,7 +116,7 @@ def check_drag_boundary(app, ratio, mode, raw, effect):
             QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier)
             assert (stack.index(), stack.count()) == (0, 1)
             mouse(view, QEvent.MouseButtonRelease, QPoint(100, 100), Qt.NoButton)
-            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+            QTest.keyClick(canvas, Qt.Key_Y, Qt.ControlModifier)
         elif action != "save":
             mouse(view, QEvent.MouseButtonRelease, end, Qt.NoButton)
         expected = masked(raw, effect, ratio, (60, 60, 460 if action == "back" else 480, 62))
@@ -165,7 +165,7 @@ def check_window_mask(app, ratio, mode, raw, effect):
             box = (*box[:2], 471, 289)
             expected = masked(raw, effect, ratio, box)
             compare(expected, "expanded", True)
-        QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+        QTest.keyClick(canvas, Qt.Key_2)
         assert not canvas.selection_count
         compare(expected, ("deselected", box))
         check_outputs(app, flow, expected)
@@ -176,7 +176,7 @@ def check_window_mask(app, ratio, mode, raw, effect):
     for start, end in (((61, 62), (-1, -1)), ((401, 63), (481, -1)),
                        ((62, 241), (-1, 301)), ((402, 242), (481, 301))):
         drag(canvas.viewport(), QPoint(*start), QPoint(*end))
-    QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+    QTest.keyClick(canvas, Qt.Key_2)
     assert canvas._undo.count() == 4 and not canvas.selection_count
     expected = masked(raw, effect, ratio, *boxes)
     compare(expected, "corners")
@@ -206,7 +206,7 @@ def check_scrolled_mask(app, ratio, mode):
     flush(app)
     canvas.verticalScrollBar().setValue(147)
     drag(view, QPoint(61, 54), QPoint(302, 135))
-    QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+    QTest.keyClick(canvas, Qt.Key_2)
     assert not canvas.selection_count
     expected = masked(raw, filtered(raw, mode), ratio, (61, 201, 302, 282))
     for scroll in (147, 148, 149, 150):
@@ -254,9 +254,9 @@ def check_thin_masks(app, ratio, mode, raw, effect):
             assert stack.index() == 0 and stack.count() == int(not empty), case
             mouse(view, QEvent.MouseButtonRelease, QPoint(100, 100), Qt.NoButton)
             assert np.array_equal(pixels(canvas.render_to_pixmap().toImage()), raw)
-            QTest.keyClick(canvas, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+            QTest.keyClick(canvas, Qt.Key_Y, Qt.ControlModifier)
         elif vertical:
-            QTest.keyClick(canvas, Qt.Key_2, Qt.ShiftModifier)
+            QTest.keyClick(canvas, Qt.Key_2)
             assert not canvas._drawing
             mouse(view, QEvent.MouseButtonRelease, QPoint(100, 100), Qt.NoButton)
         elif outside:
@@ -456,11 +456,8 @@ def check_held_strokes(app, ratio, mode, raw, effect):
                     stack.resetClean()
                 QTest.keyClick(canvas, Qt.Key_Escape)
                 confirm.assert_called_once()
-        elif action == "redo" and mode == "pixel":
-            QTest.keyClick(canvas, Qt.Key_Y, Qt.ControlModifier)
         else:
-            mods = Qt.ControlModifier | Qt.ShiftModifier if action == "redo" else Qt.ControlModifier
-            QTest.keyClick(canvas, Qt.Key_Z, mods)
+            QTest.keyClick(canvas, Qt.Key_Y if action == "redo" else Qt.Key_Z, Qt.ControlModifier)
         count = 2 if valid and action != "undo" else 1
         for released in (False, True):
             if released:
@@ -555,8 +552,7 @@ def check_menu_release(app, ratio, mode, raw, effect):
             images.update({2: expected, 3: masked(expected, effect, ratio, (350, 235, 398, 262))})
         for index in (3, 2, 1, 0, 1, 2, 3):
             if stack.index() != index:
-                mods = Qt.ControlModifier if index < stack.index() else Qt.ControlModifier | Qt.ShiftModifier
-                QTest.keyClick(canvas, Qt.Key_Z, mods)
+                QTest.keyClick(canvas, Qt.Key_Z if index < stack.index() else Qt.Key_Y, Qt.ControlModifier)
             assert (stack.index(), stack.count(), stack.isClean()) == (index, 3, index == 1)
             assert marks() == order[:index]
             image = pixels(canvas.render_to_pixmap().toImage())
@@ -625,8 +621,7 @@ def check_pending_deletion(app, ratio, mode, raw, effect):
         for _ in range(2):
             for index in (*range(count, -1, -1), *range(1, count + 1)):
                 if index != stack.index():
-                    modifiers = Qt.ControlModifier if index < stack.index() else Qt.ControlModifier | Qt.ShiftModifier
-                    QTest.keyClick(canvas, Qt.Key_Z, modifiers)
+                    QTest.keyClick(canvas, Qt.Key_Z if index < stack.index() else Qt.Key_Y, Qt.ControlModifier)
                 assert (stack.index(), stack.count(), stack.isClean()) == (index, count, index == 1)
                 assert marks() == states[index], (tool, target, index)
                 image = pixels(canvas.render_to_pixmap().toImage())

@@ -917,7 +917,7 @@ def capture_settings_defaults():
             dialog = SettingsDialog(apply_hotkeys=lambda _: None)
             assert dialog._guides.isChecked() == saved and dialog._confirm_exit.isChecked() == saved
             assert dialog._snap_only.isChecked() == saved and dialog._same_color.isChecked() != saved
-            assert dialog._hotkey_texts()["screenshot"] == ("Ctrl+Alt+S" if saved else "Ctrl+1")
+            assert dialog._hotkey_texts()["screenshot"] == ("Ctrl+Alt+S" if saved else "Alt+1")
             overlay = ScreenShotWindow(shot)
             assert overlay._guides == saved and overlay._snap._only_window == saved
             overlay.close()
@@ -1071,7 +1071,7 @@ def toolbar_group_shortcuts():
                 flow.start()
                 flow._win._sel = QRect(0, 0, 600, 300)
                 # 框选时还没有画布，首按必须记住用户上次选的放大镜。
-                QTest.keyClick(flow._win._windows[0], Qt.Key_1, Qt.ShiftModifier)
+                QTest.keyClick(flow._win._windows[0], Qt.Key_1, Qt.NoModifier)
                 window = flow._ann
                 canvas, panel = window._canvas, window._toolbar
                 assert canvas.tool_id == "magnifier"
@@ -1081,30 +1081,30 @@ def toolbar_group_shortcuts():
                 for number, (group, members) in enumerate(groups, 1):
                     key = Qt.Key(Qt.Key_0 + number)
                     for tool in (*members, members[0]):
-                        QTest.keyClick(canvas.viewport(), key, Qt.ShiftModifier)
+                        QTest.keyClick(canvas.viewport(), key, Qt.NoModifier)
                         assert canvas.tool_id == panel.selected_tool() == tool, (number, tool, canvas.tool_id)
-                        assert f"Shift+{number}" in panel._buttons[group].toolTip()
+                        assert str(number) in panel._buttons[group].toolTip()
                     if len(members) > 1:
                         actions = panel._carets[number - 1].menu().actions()
-                        assert all(f"Shift+{number}" in action.text() for action in actions)
+                        assert all(str(number) in action.text() for action in actions)
                 # 菜单和快捷键共用所选成员；切走再回来先选回折线，再按才轮到箭头。
                 panel._carets[2].menu().actions()[2].trigger()
-                QTest.keyClick(panel, Qt.Key_5, Qt.ShiftModifier)
-                QTest.keyClick(panel, Qt.Key_NumberSign, Qt.ShiftModifier)
+                QTest.keyClick(panel, Qt.Key_5, Qt.NoModifier)
+                QTest.keyClick(panel, Qt.Key_3, Qt.NoModifier)
                 assert canvas.tool_id == "polyline"
-                QTest.keyClick(panel, Qt.Key_3, Qt.ShiftModifier)
+                QTest.keyClick(panel, Qt.Key_3, Qt.NoModifier)
                 assert canvas.tool_id == "arrow"
                 for key in (Qt.Key_8, Qt.Key_9):
-                    QTest.keyClick(canvas.viewport(), key, Qt.ShiftModifier)
+                    QTest.keyClick(canvas.viewport(), key, Qt.NoModifier)
                     assert canvas.tool_id == "arrow"
                 # Windows 键盘布局可能给数字键不同字符，优先采用物理数字键对应的虚拟键码。
-                event = QKeyEvent(QEvent.KeyPress, Qt.Key_Ampersand, Qt.ShiftModifier, 0, 0x32, 0, "&")
+                event = QKeyEvent(QEvent.KeyPress, Qt.Key_Ampersand, Qt.NoModifier, 0, 0x32, 0, "&")
                 QApplication.sendEvent(canvas.viewport(), event)
                 assert canvas.tool_id == "pencil"
-                QTest.keyClick(canvas.viewport(), Qt.Key_5, Qt.ShiftModifier)
+                QTest.keyClick(canvas.viewport(), Qt.Key_5, Qt.NoModifier)
                 QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=canvas.mapFromScene(QPointF(40, 40)))
-                QTest.keyClick(canvas.viewport(), Qt.Key_Exclam, Qt.ShiftModifier)
-                assert canvas.tool_id == "text" and canvas.scene().focusItem().toPlainText() == "!"
+                QTest.keyClicks(canvas.viewport(), "otplrc1234567!")
+                assert canvas.tool_id == "text" and canvas.scene().focusItem().toPlainText() == "otplrc1234567!"
             finally:
                 flow.cancel()
                 flow.deleteLater()
@@ -1168,13 +1168,13 @@ def drawing_interaction():
         options = window._options
         controls = {b.toolTip(): b for b in options.findChildren(QToolButton)}
         width = next(b for b in options.findChildren(QSpinBox) if b.toolTip() == "粗细")
-        row = [controls["当前颜色，点击自定义"], width, controls["椭圆 (Shift+1 循环切换)"], controls["更多选项"]]
+        row = [controls["当前颜色，点击自定义"], width, controls["椭圆 (1 循环切换)"], controls["更多选项"]]
         x = [widget.mapTo(options, QPoint()).x() for widget in row]
         assert all(a < b for a, b in zip(x, x[1:])), x
         window._toolbar.activateWindow()
-        controls["椭圆 (Shift+1 循环切换)"].setFocus()
+        controls["椭圆 (1 循环切换)"].setFocus()
         flush()
-        QTest.mouseClick(controls["椭圆 (Shift+1 循环切换)"], Qt.LeftButton)
+        QTest.mouseClick(controls["椭圆 (1 循环切换)"], Qt.LeftButton)
         flush()
         assert canvas.tool_id == "ellipse" and canvas.hasFocus() and app.activeWindow() is window
 

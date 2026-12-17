@@ -116,7 +116,7 @@ def render_settings():
                 assert message.grab().save(str(output / f"{mode}-{name}.png"))
                 message.close()
             tray = create_tray(app, dict.fromkeys(
-                ("screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
+                ("screenshot", "record", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit"),
                 lambda: None))
             for name, key in HOTKEY_DEFAULTS.items():
                 tray.set_hotkey(name, key)

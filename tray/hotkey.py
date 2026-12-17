@@ -35,8 +35,7 @@ WM_HOTKEY = 0x0312
 
 # 默认快捷键，存于设置 hotkey/<名称>，格式为 QKeySequence 的 PortableText。
 # 默认为空的是可选快捷键：不设就不注册，只走托盘。
-# 设置页管理这四项。录制区域单独认领 Alt+4，始终让位给设置页已有绑定。
-HOTKEY_DEFAULTS = {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2"}
+HOTKEY_DEFAULTS = {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}
 
 _QT_MODIFIERS = (
     (Qt.ControlModifier, MOD_CONTROL),

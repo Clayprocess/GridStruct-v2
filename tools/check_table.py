@@ -440,6 +440,9 @@ def check_selection_after_grid_change(app):
     dialog._undo()
     canvas.select_cell(1, 1)
     QTest.keyClick(canvas, Qt.Key_Right, Qt.ControlModifier)
+    before = canvas.grid
+    QTest.keyClick(canvas, Qt.Key_Backspace)
+    assert canvas.grid == before
     QTest.keyClick(canvas, Qt.Key_Delete)
     QTest.keyClick(canvas, Qt.Key_Right, Qt.ShiftModifier)
     QTest.keyClick(canvas, Qt.Key_Down, Qt.ShiftModifier)
@@ -797,7 +800,10 @@ def check_document(app, mode):
     canvas = dialog._canvas
     assert len(canvas.regions) == 2 and not dialog._copy_button.isEnabled()
     canvas.selected = 1
-    canvas.remove_selected()
+    QTest.keyClick(canvas, Qt.Key_Backspace)
+    assert len(canvas.regions) == 2
+    QTest.keyClick(canvas, Qt.Key_Delete)
+    assert len(canvas.regions) == 1
     scale = canvas.scale
     # PDF 里整页图画在 (120, 160)：说明文字的基线在 (160, 1760)。
     start, end = QPoint(round(140 * scale), round(1715 * scale)), QPoint(round(720 * scale), round(1790 * scale))

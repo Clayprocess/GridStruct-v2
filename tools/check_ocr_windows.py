@@ -153,7 +153,7 @@ def check_pan(app, image):
         QTest.mousePress(receiver, Qt.MiddleButton, Qt.NoModifier, QPoint(80, 80))
         assert dialog._zoom._press is not None
         if action == "page":
-            QTest.keyClick(canvas, Qt.Key_PageDown, Qt.ControlModifier)
+            QTest.keyClick(canvas, Qt.Key_Right, Qt.AltModifier)
         elif action == "regions":
             QTest.keyClick(canvas, Qt.Key_R)
         else:

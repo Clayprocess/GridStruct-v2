@@ -48,7 +48,7 @@ def check_sync_failure(folder, original, enable):
         assert warning.call_count == 3 and "不可写" in warning.call_args.args[2]
         assert dialog._theme.currentData() == "light" and dialog._autostart.isChecked() != enable
         assert dialog._hotkey_texts() == HOTKEY_DEFAULTS
-        assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+T", "pin": "Alt+2"}, HOTKEY_DEFAULTS], \
+        assert applied == [{"screenshot": "Ctrl+Shift+B", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}, HOTKEY_DEFAULTS], \
             f"写配置失败后快捷键必须换回原来的：{applied}"
         assert registry == [enable, original], \
             f"写配置失败后注册表里的自启项必须原样恢复：{registry}"
@@ -111,7 +111,7 @@ def check_frozen_entries(folder):
         tray._hotkeys["screenshot"].setKeySequence("F5")
         apply.reset_mock()
         tray._hotkeys["screenshot"].setKeySequence("F4")
-        apply.assert_called_once_with({"screenshot": "F4", "document": "", "selection": "Alt+T", "pin": "Alt+2"})
+        apply.assert_called_once_with({"screenshot": "F4", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"})
         assert writes == [_autostart_command()] and writes[0].strip('"') == str(main)
         tray.deleteLater()
 
@@ -137,46 +137,47 @@ def check_tray(app, folder):
     settings = _UnwritableSettings(str(Path(folder) / "hotkeys.ini"), QSettings.IniFormat)
     settings.setValue("hotkey/document", "F2")
     callbacks = {key: Mock() for key in (
-        "screenshot", "document", "selection", "pin", "restore_pin_input", "settings", "update", "about", "exit")}
+        "screenshot", "document", "selection", "pin", "record", "restore_pin_input", "settings", "update", "about", "exit")}
     tray = create_tray(app, callbacks)
     actions = tray.contextMenu().actions()
     assert [a.text() if not a.isSeparator() else "|" for a in actions] == [
-        "截图", "识别文档…", "划词翻译", "|", "贴出剪贴板内容", "取消所有贴图鼠标穿透", "|",
+        "截图", "录制区域", "识别文档…", "划词翻译", "|", "贴出剪贴板内容", "取消所有贴图鼠标穿透", "|",
         "设置", "检查更新", "关于", "|", "退出"]
     tray.activated.emit(QSystemTrayIcon.Trigger)
     callbacks["screenshot"].assert_called_once_with()
-    actions[5].trigger()
+    actions[6].trigger()
     callbacks["restore_pin_input"].assert_called_once_with()
 
     hotkey = Mock()
-    hotkey.register.side_effect = [1, None, 7, 8]
+    hotkey.register.side_effect = [1, None, 7, 8, 9]
     apply, intro = _bind_hotkeys(hotkey, callbacks, settings, tray)
-    shot, doc = actions[:2]
-    assert actions[4].text() == "贴出剪贴板内容\tAlt+2"
+    shot, record, doc = actions[:3]
+    assert record.text() == "录制区域\tAlt+4"
+    assert actions[5].text() == "贴出剪贴板内容\tAlt+2"
     assert "Alt+1" in tray.toolTip()
-    hotkey.register.call_args.args[1]()
+    hotkey.register.call_args_list[-2].args[1]()
     callbacks["pin"].assert_called_once_with()
-    assert actions[2].text() == "划词翻译\tAlt+T"
+    assert actions[3].text() == "划词翻译\tAlt+T"
     assert intro == "Alt+1" and shot.text() == "截图\tAlt+1" and doc.text() == "识别文档…"
     assert shot.shortcut().isEmpty() and doc.shortcut().isEmpty()
     # 原组合没有生效时允许保存其他项，明确修改的组合仍要验证并回滚。
-    assert apply({"screenshot": "Alt+1", "document": "F2", "selection": "Alt+T", "pin": "Alt+2"}) is None
-    assert hotkey.register.call_count == 4 and doc.text() == "识别文档…"
+    assert apply({"screenshot": "Alt+1", "document": "F2", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}) is None
+    assert hotkey.register.call_count == 5 and doc.text() == "识别文档…"
     hotkey.register.side_effect = [2, None, 3]
-    assert apply({"screenshot": "F3", "document": "F6", "selection": "Alt+T", "pin": "Alt+2"})
+    assert apply({"screenshot": "F3", "document": "F6", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"})
     hotkey.release.assert_called_once_with(2)
     assert shot.text() == "截图\tAlt+1" and doc.text() == "识别文档…"
-    assert apply({"screenshot": "Alt+1", "document": "F6", "selection": "Alt+T", "pin": "Alt+2"}) is None
+    assert apply({"screenshot": "Alt+1", "document": "F6", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}) is None
     assert doc.text() == "识别文档…\tF6"
-    assert apply({"screenshot": "Alt+1", "document": "F6", "selection": "Alt+T", "pin": "Alt+2"}) is None
-    assert hotkey.register.call_count == 7
+    assert apply({"screenshot": "Alt+1", "document": "F6", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}) is None
+    assert hotkey.register.call_count == 8
 
     restore = apply.snapshot()
     assert apply({"pin": "Alt+1", "screenshot": "Alt+2"}) is None
-    assert actions[4].text().endswith("Alt+1") and "Alt+2" in tray.toolTip()
+    assert actions[5].text().endswith("Alt+1") and "Alt+2" in tray.toolTip()
     hotkey.set_callback.assert_any_call(1, callbacks["pin"])
     assert not restore()
-    assert actions[4].text().endswith("Alt+2") and "Alt+1" in tray.toolTip()
+    assert actions[5].text().endswith("Alt+2") and "Alt+1" in tray.toolTip()
     settings.setValue("hotkey/document", "F6")
     # 配置写失败时按实际恢复结果更新菜单，并保留两种恢复错误。
     with patch("settings.dialog.get_settings", return_value=settings), \
@@ -196,9 +197,9 @@ def check_tray(app, folder):
         dialog._autostart.setChecked(True)
         assert all(word in warning.call_args.args[2] for word in ("不可写", "未能恢复原来的开机自启设置"))
         assert not dialog._autostart.isChecked() and shot.text() == "截图\tF5"
-        assert apply({"screenshot": "F5", "document": "", "selection": "Alt+T", "pin": "Alt+2"}) is None
+        assert apply({"screenshot": "F5", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}) is None
         assert not apply({"pin": ""})
-        assert actions[4].text() == "贴出剪贴板内容"
+        assert actions[5].text() == "贴出剪贴板内容"
         assert doc.text() == "识别文档…"
         dialog.deleteLater()
     tray.deleteLater()
@@ -237,7 +238,7 @@ def check_restore_defaults(app, folder):
         settings = get_settings()
         apply, _ = _bind_hotkeys(manager, callbacks, settings, tray)
         dialog = SettingsDialog(apply_hotkeys=apply)
-        assert dialog._hotkey_texts() == {"screenshot": "Ctrl+1", "document": "Alt+2", "selection": "Alt+Q", "pin": ""}
+        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "Alt+2", "selection": "Alt+T", "pin": "", "record": "Alt+4"}
         assert stored_hotkeys(settings)["pin"] == ""
         manager._on_hotkey(active[parse_hotkey("Alt+2")])
         callbacks["document"].assert_called_once_with()
@@ -294,7 +295,7 @@ def check_unavailable_rollback(app, folder, registry_failure):
         assert not dialog.result() and warning.called
         assert parse_hotkey("Alt+T") not in attempts, attempts
         assert "快捷键恢复失败" not in warning.call_args.args[2]
-        assert set(active.values()) == {parse_hotkey("Alt+1"), parse_hotkey("Alt+2")}
+        assert set(active.values()) == {parse_hotkey("Alt+1"), parse_hotkey("Alt+2"), parse_hotkey("Alt+4")}
         assert apply.unavailable == {"selection": "Alt+T"} and stored_hotkeys(settings) == HOTKEY_DEFAULTS
         dialog.deleteLater()
         warning.reset_mock()

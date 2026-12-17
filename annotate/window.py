@@ -1,6 +1,7 @@
 """截图画布与浮动工具配置，输出与识别通过模块公开接口调用。"""
 
 from PySide6.QtWidgets import (
+    QPlainTextEdit, QTextEdit,
     QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QAbstractButton, QToolButton,
 )
 from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
@@ -429,14 +430,15 @@ class AnnotationWindow(QWidget):
             if any(panel.isVisible() and (panel.isAncestorOf(focus) or panel.isAncestorOf(obj) or obj is panel)
                    for panel in self._toolbar.findChildren(TranslationPreview)):
                 return False
-        if obj is self._toolbar.ocr_editor or self._toolbar.ocr_editor.hasFocus():
-            # 在识别全文里打字：Enter 换行，字母、Shift+数字、Ctrl+Z、Ctrl+C 都归编辑框，不切工具、不撤销标注。
+        # 未处理的按键会冒泡到父控件，判断实际焦点才能让输入框独占这些按键。
+        editors = (QLineEdit, QTextEdit, QPlainTextEdit)
+        if isinstance(obj, editors) or isinstance(obj.window().focusWidget(), editors):
             return False
         text = self._canvas.scene().focusItem()
         if (isinstance(text, QGraphicsTextItem) and text.textInteractionFlags() & Qt.TextEditable
                 and (obj is self._canvas or obj is self._canvas.viewport())):
             return False
-        if event.matches(QKeySequence.Copy) and not isinstance(obj, (QLineEdit, QAbstractSpinBox, QComboBox, AppDropdown)):
+        if event.matches(QKeySequence.Copy) and not isinstance(obj, (QAbstractSpinBox, QComboBox, AppDropdown)):
             if self._ocr_selected_text:
                 # 原图选字时 Ctrl+C 只复制文字、留在截图里，可以接着选下一段。
                 QApplication.clipboard().setText(self._ocr_selected_text)
@@ -445,7 +447,7 @@ class AnnotationWindow(QWidget):
                 self._on_action("copy")
             event.accept()
             return True
-        if isinstance(obj, (QLineEdit, QAbstractSpinBox)) or (isinstance(obj, QComboBox) and obj.isEditable()):
+        if isinstance(obj, QAbstractSpinBox) or (isinstance(obj, QComboBox) and obj.isEditable()):
             return False
         action = shortcut_action(event)
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -466,8 +468,7 @@ class AnnotationWindow(QWidget):
                 self.select_tool(tool)
         elif event.matches(QKeySequence.Undo):
             self._on_action("undo")
-        elif event.matches(QKeySequence.Redo) or (
-                event.key() == Qt.Key_Z and event.modifiers() == (Qt.ControlModifier | Qt.ShiftModifier)):
+        elif event.key() == Qt.Key_Y and event.modifiers() == Qt.ControlModifier:
             self._on_action("redo")
         else:
             return False
