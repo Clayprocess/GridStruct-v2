@@ -2,7 +2,7 @@
 # FloatPanel 浮动工具条：截图窗口的标注工具切换 + 操作按钮。
 #
 # 布局（从左到右）：
-#   [几何▾ 画笔▾ 线条▾ 马赛克▾] | [文字 序号 橡皮擦] | [撤销] | [长截图 文字识别 表格识别 贴图 保存 关闭 复制]
+#   [几何▾ 画笔▾ 线条▾ 马赛克▾] | [文字 序号 橡皮擦] | [撤销] | [长截图 快捷识别 工作台 贴图 保存 关闭 复制]
 #
 # 约束（AGENTS.md）：
 # - 样式全部走 styles/theme.py，本文件不写任何 setStyleSheet；
@@ -70,8 +70,8 @@ UNDO_ACTION = ("undo", "撤销", "undo-2")
 ACTIONS: list[tuple[str, str, str]] = [
     ("longshot", "长截图", "longshot"),
     ("record", "录制区域", "record"),
-    ("ocr", "文字识别", "scan-text"),
-    ("table", "表格识别", "table"),
+    ("ocr", "快捷识别", "scan-text"),
+    ("table", "工作台", "sidebar"),
     ("pin", "贴图", "pin"),
     ("save", "保存", "save-as"),
 ]
@@ -83,7 +83,7 @@ _END_BUTTONS: list[tuple[str, str, str]] = [
     (CANCEL_ID, "退出截图", "x"),
     (CONFIRM_ID, "复制截图", "copy"),
 ]
-_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
+_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_W: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
 
 
 def shortcut_action(event):
@@ -505,7 +505,7 @@ class FloatPanel(QWidget):
         self._copy_full.setToolTip("复制全部文字并结束截图")
         self._copy_full.clicked.connect(lambda: self.actionTriggered.emit("ocr_copy"))
         self._collapse = AppButton("收起识别卡片", kind="icon", icon="collapse")
-        self._collapse.setToolTip("收起文字卡片（再次点击「文字识别」可重新展开）")
+        self._collapse.setToolTip("收起文字卡片（再次点击「快捷识别」可重新展开）")
         self._collapse.clicked.connect(self._collapse_ocr)
         actions.addWidget(self._open_workbench)
         actions.addWidget(self._copy_full)
@@ -646,7 +646,7 @@ class FloatPanel(QWidget):
     ) -> QToolButton:
         btn = QToolButton(self)
         btn.setToolTip(_tip(btn_id, label))
-        btn.setAccessibleName(label)
+        btn.setAccessibleName(btn.toolTip() if btn_id in ("ocr", "table") else label)
         btn.setCheckable(checkable)
         btn.setAutoRaise(True)
         control = T.GEMINI_METRICS["control"]

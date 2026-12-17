@@ -1103,8 +1103,8 @@ def toolbar_group_shortcuts():
                 assert canvas.tool_id == "pencil"
                 QTest.keyClick(canvas.viewport(), Qt.Key_5, Qt.NoModifier)
                 QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=canvas.mapFromScene(QPointF(40, 40)))
-                QTest.keyClicks(canvas.viewport(), "otplrc1234567!")
-                assert canvas.tool_id == "text" and canvas.scene().focusItem().toPlainText() == "otplrc1234567!"
+                QTest.keyClicks(canvas.viewport(), "owtplrc1234567!")
+                assert canvas.tool_id == "text" and canvas.scene().focusItem().toPlainText() == "owtplrc1234567!"
             finally:
                 flow.cancel()
                 flow.deleteLater()

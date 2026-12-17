@@ -296,8 +296,8 @@ def check_card(app):
     # 在全文里打字：字母和数字不触发截图命令，Enter 换行不结束截图，Ctrl+Z 撤销的是文字。
     cursor.movePosition(cursor.MoveOperation.End)
     editor.setTextCursor(cursor)
-    QTest.keyClicks(editor, "otplrc1234567!")
-    assert editor.toPlainText().endswith("otplrc1234567!")
+    QTest.keyClicks(editor, "owtplrc1234567!")
+    assert editor.toPlainText().endswith("owtplrc1234567!")
     assert panel.selected_tool() is None and window._canvas.tool_id in ("", None), window._canvas.tool_id
     QTest.keyClick(editor, Qt.Key_Return)
     QTest.keyClicks(editor, "ok")

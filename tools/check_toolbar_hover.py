@@ -49,6 +49,13 @@ def first_hover(editor, panel, group):
     assert QApplication.activeWindow() is editor, "工具提示抢走了画布焦点"
 
 
+def check_recognition_buttons(panel):
+    for key, hint, icon in (("ocr", "快捷识别 (O)", "scan-text"), ("table", "工作台 (W)", "sidebar")):
+        button = panel._buttons[key]
+        assert button.toolTip() == button.accessibleName() == hint
+        assert panel._icon_names[key] == icon and not button.icon().isNull()
+
+
 def check_record_handoff(app):
     def geometry(panel):
         def bounds(widget):
@@ -429,6 +436,7 @@ def main():
                 overlay = flow._win
                 overlay._set_selection(QRect(frame.topLeft() + QPoint(90, 55), QSize(320, 150)))
                 assert flow._panel._buttons["longshot"].toolTip() == "长截图 (L)"
+                check_recognition_buttons(flow._panel)
                 hints = overlay._windows[0].loupe._hints
                 assert "C 复制颜色" in hints and "Ctrl+C 复制截图" in hints
                 first_hover(overlay._windows[0], flow._panel, "geo")
@@ -437,6 +445,7 @@ def main():
                 origin = flow._panel._button_row.mapToGlobal(QPoint())
                 flow._panel._buttons["geo"].click()
                 toolbar = flow._ann._toolbar
+                check_recognition_buttons(toolbar)
                 for delay in (0, 20, 60, T.MOTION_BASE):
                     if delay:
                         QTest.qWait(delay)

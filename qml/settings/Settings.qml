@@ -515,7 +515,7 @@ Rectangle {
                     }
                     Repeater {
                         model: guide.expanded ? [
-                            ["截图", "1–7 选工具，连按循环 · O 识字 · T 识表 · P 贴图 · L 长截图\nR 重复选区 · C 取色 · Shift 切换格式 · Shift+R 录制选区\nCtrl+C / Enter 复制 · Ctrl+S 保存 · Esc 退出\nCtrl+Z 撤销 · Ctrl+Y 重做 · Delete 删除标注"],
+                            ["截图", "1–7 选工具，连按循环 · O 快捷识别 · W 工作台 · P 贴图 · L 长截图\nR 重复选区 · C 取色 · Shift 切换格式 · Shift+R 录制选区\nCtrl+C / Enter 复制 · Ctrl+S 保存 · Esc 退出\nCtrl+Z 撤销 · Ctrl+Y 重做 · Delete 删除标注"],
                             ["贴图", "T 置顶 · L 锁定 · Space 标注 · 1 / 2 左旋 / 右旋\nCtrl+C 复制 · Ctrl+S 保存 · Ctrl+0 原始大小 · Esc 关闭"],
                             ["识别工作台", "Ctrl+1 原图 · Ctrl+2 结果 · Ctrl+3 译文 · Ctrl+Tab 切换模式\nAlt+← 上一页 · Alt+→ 下一页 · Ctrl+O 打开 · Ctrl+S 导出\nCtrl+Z 撤销 · Ctrl+Y 重做 · Delete 删除表格线或框"],
                             ["划词", "Ctrl+C 复制选中文字 · Esc 关闭译文卡"]
