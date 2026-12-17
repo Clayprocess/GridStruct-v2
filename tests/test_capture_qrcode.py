@@ -261,3 +261,58 @@ def test_pin_preview_tracks_view(qapp, monkeypatch):
         pin.close()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     assert not isValid(bar)
+
+
+def test_long_link_width(selection, qapp, monkeypatch):
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    text = "https://example.org/".ljust(150, "w")
+    image = qr_image(text, 5)
+    flow = selection(text, image)
+    pin = PinWindow(QPixmap.fromImage(image))
+    pin.show()
+    try:
+        assert QThreadPool.globalInstance().waitForDone(3000)
+        qapp.processEvents()
+        for bar in (flow._qr_actions, pin._qr_actions):
+            button, = bar.findChildren(AppButton)
+            assert bar.width() <= 280
+            assert "…" in button.text() and text in button.toolTip()
+    finally:
+        pin._allow_close = True
+        pin.close()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_pin_qr_after_rotated_ocr(qapp, monkeypatch, late):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    image = QPixmap(600, 420)
+    image.fill(Qt.white)
+    with QPainter(image) as painter:
+        painter.drawImage(60, 30, qr_image("hello", 5, tight=True))
+    image.setDevicePixelRatio(1.5)
+    pin = PinWindow(image)
+    pin.move(120, 80)
+    pin.show()
+    try:
+        pin._rotate(90)
+        if not late:
+            assert QThreadPool.globalInstance().waitForDone(3000)
+            qapp.processEvents()
+        pin._ocr_controller = Mock(running=False)
+        pin._ocr_controller.start.side_effect = lambda _: pin._show_text_layer(None)
+        menu = pin._build_menu()
+        next(a for a in menu.actions() if a.text() == "文字识别").trigger()
+        assert pin._rotation == 0
+        assert QThreadPool.globalInstance().waitForDone(3000)
+        qapp.processEvents()
+        origin = pin._content.viewport().mapToGlobal(QPoint())
+        bar = pin._qr_actions.geometry()
+        assert abs(bar.center().x() - origin.x() - (420 - 30 - 52.5) / 1.5) <= 2
+        assert abs(bar.y() - origin.y() - (60 + 105) / 1.5 - T.SPACE_1) <= 2
+    finally:
+        pin._allow_close = True
+        pin.close()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)

@@ -713,6 +713,7 @@ class PinWindow(_PinBase):
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
         self._qr_text = ""
+        self._qr_transform = QTransform()
         self._qr_actions = None
         self._expanded_pos = None
         self._rotation = 0
@@ -733,8 +734,7 @@ class PinWindow(_PinBase):
         if not text or self._closing or self._closed:
             return
         self._qr_text = text
-        ratio = 1 / self._base.devicePixelRatio()
-        self._qr_rect = QTransform.fromScale(ratio, ratio).mapRect(QRectF(bounds))
+        self._qr_rect = QRectF(bounds)
         self.stateChanged.connect(self._sync_qr)
         self._sync_qr()
 
@@ -746,7 +746,10 @@ class PinWindow(_PinBase):
         if self._qr_actions is None:
             self._qr_actions = QRActions(self, self._qr_text)
         view = self._content
-        rect = self._qr_rect if not self._qr_rect.isEmpty() else view.sceneRect()
+        ratio = 1 / self._base.devicePixelRatio()
+        rect = (self._qr_transform * QTransform.fromScale(ratio, ratio)).mapRect(self._qr_rect)
+        if rect.isEmpty():
+            rect = view.sceneRect()
         anchor = view.viewportTransform().mapRect(rect).toAlignedRect()
         self._qr_actions.place(anchor.translated(view.viewport().mapToGlobal(QPoint())))
         self._qr_actions.show()
@@ -948,6 +951,9 @@ class PinWindow(_PinBase):
 
     def _start_manual_ocr(self):
         if self._rotation:
+            # 扫码始终返回初始底图的像素坐标，累计底图变换也适用于尚未返回的结果。
+            self._qr_transform *= QPixmap.trueMatrix(
+                QTransform().rotate(self._rotation), self._base.width(), self._base.height())
             self._base = self.image()
             self._rotation = 0
             # 会话只为新 ID 写 PNG，旧图保留到新会话成功提交。

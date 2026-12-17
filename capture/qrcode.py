@@ -113,7 +113,8 @@ class QRActions(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         button = AppButton("", icon="open-wb" if self._url else "mode-text")
         preview = " ".join(text.split())
-        button.setText(button.fontMetrics().elidedText(preview, Qt.ElideRight, T.QR_PREVIEW_WIDTH))
+        text_width = T.QR_PREVIEW_MAX_WIDTH - button.sizeHint().width()
+        button.setText(button.fontMetrics().elidedText(preview, Qt.ElideRight, text_width))
         button.setCursor(Qt.PointingHandCursor)
         # Qt 会自动识别富文本，不能把码里的标签当作图片等资源加载。
         tip = escape(text).replace("\n", "<br>")
