@@ -24,7 +24,7 @@ from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
 from .update_errors import INVALID_ADDRESS, report_update_error
 
-_VERSION = "0.3.2"
+_VERSION = "0.3.3"
 _FEEDBACK_FILE = Path(__file__).resolve().parents[1] / "assets/app/feedback.txt"
 _FEEDBACK_TEMPLATE = (
     f"【GridStruct-V2 反馈】\n版本：{_VERSION}\n"
