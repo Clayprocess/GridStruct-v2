@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt
-from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QWheelEvent
+from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QPixmap, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
@@ -244,8 +244,13 @@ def check_fade_input(dialog):
 
 def window_buttons(dialog):
     flags = dialog.windowFlags()
-    assert flags & Qt.FramelessWindowHint and flags & Qt.WindowStaysOnTopHint
-    assert not flags & Qt.WindowTitleHint
+    assert flags & Qt.FramelessWindowHint
+    if isinstance(dialog, SettingsDialog):
+        assert dialog.windowType() == Qt.Window and not flags & Qt.WindowStaysOnTopHint
+        hints = Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint
+        assert flags & hints == hints
+    else:
+        assert flags & Qt.WindowStaysOnTopHint and not flags & Qt.WindowTitleHint
     if hasattr(Qt, "ExpandedClientAreaHint"):
         assert not flags & (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint)
     chrome, = dialog.findChildren(FramelessChrome, options=Qt.FindDirectChildrenOnly)
@@ -270,10 +275,21 @@ def check_settings_surface(dialog, mode):
     assert frame.pixelColor(frame.width() - 12, frame.height() // 2) == QColor(colors["canvas"])
     if dialog.contentsMargins().isNull():
         assert not view.testAttribute(Qt.WA_TranslucentBackground)
+        assert not dialog._root.property("rounded") and dialog._root.property("radius") == 0
         assert view.quickWindow().color() == QColor(colors["canvas"])
-        for x in (0, frame.width() - 1):
-            for y in (0, frame.height() - 1):
-                assert frame.pixelColor(x, y).alpha() == 255
+        # 只画窗口自身，避免 Quick 和底板遮住 QDialog 默认的卡片色。
+        background = QPixmap(dialog.size() * dialog.devicePixelRatioF())
+        background.setDevicePixelRatio(dialog.devicePixelRatioF())
+        background.fill(Qt.transparent)
+        dialog.render(background, renderFlags=QDialog.DrawWindowBackground)
+        layers = (background.toImage(), dialog._chrome._surface.grab().toImage(), frame, dialog.grab().toImage())
+        for layer, shot in enumerate(layers):
+            for dx in range(6):
+                for dy in range(6):
+                    for x, role in ((dx, "sidebar"), (shot.width() - 1 - dx, "canvas")):
+                        for y in (dy, shot.height() - 1 - dy):
+                            pixel = shot.pixelColor(x, y)
+                            assert pixel == QColor(colors[role]), (mode, layer, x, y, role, pixel.name())
 
 
 def check_caption(app):
@@ -294,6 +310,8 @@ def check_caption(app):
         dialog.show()
         app.processEvents()
         assert not dialog.testAttribute(Qt.WA_TranslucentBackground) and dialog.contentsMargins().isNull()
+        dialog.resize(817, 577)
+        app.processEvents()
         check_settings_surface(dialog, "light")
         assert dll.user32.SetWindowLongW.call_args.args[2] & 0x00040000
         dwm = dll.dwmapi.DwmSetWindowAttribute
@@ -310,6 +328,7 @@ def check_caption(app):
             assert dialog.pos() == before + delta
         QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
         app.processEvents()
+        assert not dialog._root.property("rounded")
         assert dialog.isMaximized() and dwm.call_args.args[2]._obj.value == 1
         QTest.mouseClick(window_buttons(dialog)["还原"], Qt.LeftButton)
         app.processEvents()
@@ -319,6 +338,7 @@ def check_caption(app):
         assert app.property("theme_mode") == "light"
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
         assert app.property("theme_mode") == "dark"
+        QTest.qWait(40)
         check_settings_surface(dialog, "dark")
         if hasattr(Qt, "ExpandedClientAreaHint"):
             scheme.assert_called_with(Qt.ColorScheme.Dark)
@@ -504,9 +524,33 @@ def check_surfaces(app):
         notice.assert_not_called()
 
 
+def check_shared_settings(app, config):
+    from table import TableDialog
+    from tools.check_table_interrupt import blank
+
+    workbench = TableDialog(blank())
+    workbench.show()
+    gear = next(b for b in workbench.findChildren(AppButton) if b.toolTip().startswith("设置"))
+    with patch.object(app, "apply_hotkeys", return_value=None, create=True) as apply:
+        dialog = SettingsDialog.open_from_tray(apply)
+        QTest.mouseClick(gear, Qt.LeftButton)
+        assert [w for w in app.topLevelWidgets() if isinstance(w, SettingsDialog) and w.isVisible()] == [dialog]
+        dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+B")
+        dialog.close()
+        QTest.mouseClick(gear, Qt.LeftButton)
+        reopened = SettingsDialog._standalone
+        assert SettingsDialog.open_from_tray(apply, about=True) is reopened
+        assert reopened._root.property("page") == 6 and not reopened.isModal()
+        reopened._hotkeys["record"].setKeySequence("Ctrl+Shift+R")
+        assert config.value("hotkey/screenshot") == apply.call_args.args[0]["screenshot"] == "Ctrl+Shift+B"
+        assert config.value("hotkey/record") == "Ctrl+Shift+R"
+        reopened.close()
+    workbench.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 def check_workbench_restart(app, output, entry):
     """两条真实入口共用安装包，只有最后的交接和退出由测试截住。"""
-    from PySide6.QtCore import QTimer
     from settings import check_updates
     from table import TableDialog
     from tools.check_table_interrupt import blank, result
@@ -534,9 +578,10 @@ def check_workbench_restart(app, output, entry):
         return message
 
     def exercise():
-        dialog = app.activeModalWidget()
+        dialog = SettingsDialog._standalone
         try:
             assert isinstance(dialog, SettingsDialog)
+            assert not dialog.isModal() and app.activeModalWidget() is None
             action = dialog._item("update")
             if entry == "gear":
                 dialog._root.navigate(6)
@@ -574,10 +619,9 @@ def check_workbench_restart(app, output, entry):
         else:
             workbench.showMinimized()
             tray = create_tray(app, {"update": check_updates})
-            QTimer.singleShot(0, exercise)
             tray.contextMenu().actions()[0].trigger()
+            exercise()
             tray.deleteLater()
-        # Qt 定时器内抛出的断言不会传给调用方，回到托盘事件循环外再核对结果。
         assert len(completed) == 1, (entry, handoff.call_count, exit_app.call_count)
         handoff.assert_called_once_with(completed[0])
         exit_app.assert_called_once_with(0)
@@ -1083,6 +1127,8 @@ def check_shortcut_guide(app, config):
             QTest.qWait(60)
             assert button.property("text") == label
             scroll.setProperty("contentY", max(0, scroll.property("contentHeight") - scroll.height()))
+            # 高缩放小屏上，展开后的说明比视口高，滚到底会把收起按钮移出视口。
+            dialog._root.ensureVisible(button)
             QTest.qWait(40)
             assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-{label}.png"))
             if mode == "light":
@@ -1093,6 +1139,7 @@ def check_shortcut_guide(app, config):
     register.assert_not_called()
     assert len(dialog._hotkeys) == 5
     record = dialog._hotkeys["record"]
+    dialog._root.ensureVisible(record)
     assert record.property("sequence") == "Alt+4"
     click_setting(dialog, record)
     QTest.keyClick(dialog._view, Qt.Key_5, Qt.AltModifier)
@@ -1240,6 +1287,8 @@ def main():
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_shared_settings(app, config)
+        config.clear()
         check_caption(app)
         check_windows(app)
         check_short_navigation()

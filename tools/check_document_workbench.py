@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton,
 from shiboken6 import isValid
 
 from ocr import OCRDocument
+from settings import SettingsDialog
 from styles import apply_theme, tokens as T
 from table import TableDialog, open_document, open_table, open_text_workbench
 from table import controller
@@ -637,9 +638,17 @@ def check(folder, mode):
         assert (upload.geometry().center() - upload.parentWidget().rect().center()).manhattanLength() <= 2
         center = upload.mapTo(dialog.space.waiting, upload.rect().center())
         assert (center - dialog.space.waiting.rect().center()).manhattanLength() <= 2
-        with patch("settings.SettingsDialog") as preferences:
-            top_click(button(dialog, "设置 · 右键置顶"))
-            preferences.return_value.open.assert_called_once()
+        with patch("settings.dialog.get_settings", return_value=settings):
+            gear = button(dialog, "设置 · 右键置顶")
+            top_click(gear)
+            preferences = SettingsDialog._standalone
+            assert preferences.isVisible() and not preferences.isModal()
+            top_click(gear)
+            assert SettingsDialog._standalone is preferences
+            preferences.close()
+            # 离屏平台不会自动把键盘焦点还给前一个独立窗口。
+            dialog.activateWindow()
+            flush(app)
         for key in ("source", "result"):
             top_click(dialog.space.switches.button(key))
             assert key not in dialog.space.cards

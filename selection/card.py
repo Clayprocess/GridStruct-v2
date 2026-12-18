@@ -90,7 +90,6 @@ def _prepare_window(widget, screen):
     widget.winId()
     window = widget.windowHandle()
     window.setScreen(screen)
-    # 独立设置使用 exec()。只把本次划词浮窗挂到它下面，否则 Qt 会吞掉点击。
     modal = QApplication.activeModalWidget()
     window.setTransientParent(modal.windowHandle() if modal else None)
 
@@ -241,18 +240,8 @@ class SelectionCard(GeminiView):
     @Slot()
     def _settings(self):
         self.close()
-        current = QApplication.activeModalWidget()
-        if isinstance(current, SettingsDialog):
-            current.show_translation()
-            if current.isMinimized():
-                current.showNormal()
-            current.raise_()
-            current.activateWindow()
-            return
-        dialog = SettingsDialog(apply_hotkeys=getattr(QApplication.instance(), "apply_hotkeys", None))
+        dialog = SettingsDialog.open_from_tray(getattr(QApplication.instance(), "apply_hotkeys", None))
         dialog.show_translation()
-        dialog.exec()
-        dialog.deleteLater()
 
     @Slot()
     def _copy(self, selected=""):

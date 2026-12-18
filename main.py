@@ -179,12 +179,14 @@ def main() -> int:
     recording = RecordFlow(app, hotkey)
     app.record_flow = recording
 
+    def _editing_hotkey():
+        active = app.activeWindow()
+        return isinstance(active, SettingsDialog) and active.recording_hotkey()
+
     def _selection_available():
-        # 独立设置在切到其他应用后仍是模态窗口。确认框、截图和录制期间继续禁止取词。
         modal = app.activeModalWidget()
-        background_settings = (isinstance(modal, SettingsDialog) and modal.parentWidget() is None
-                               and not modal.isActiveWindow())
-        return flow.idle and recording.idle and (modal is None or background_settings)
+        return (flow.idle and recording.idle and not _editing_hotkey()
+                and (modal is None or isinstance(modal, SettingsDialog)))
 
     selection = SelectionController(app, _selection_available)
     flow.beforeCapture.connect(selection.dismiss)
@@ -242,7 +244,14 @@ def main() -> int:
     print("[GridStruct-V2] 托盘已创建")
 
     # 托盘菜单和桌面检查沿用零剪贴板入口，只有已注册的划词热键能申请兼容复制。
-    bindings = dict(callbacks, selection=lambda: _select_text(hotkey=True))
+    def guarded(callback):
+        def invoke():
+            if not _editing_hotkey():
+                callback()
+        return invoke
+
+    bindings = {name: guarded(callback) for name, callback in callbacks.items()}
+    bindings["selection"] = lambda: _select_text(hotkey=True)
     _apply_hotkeys, screenshot_key = _bind_hotkeys(hotkey, bindings, config, tray_icon)
 
     # 翻译预览也能打开完整设置页，保存时仍需同步托盘热键。

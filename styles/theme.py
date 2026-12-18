@@ -274,6 +274,7 @@ QProgressBar::chunk {{
 QDialog {{
     background-color: {t['card']};
 }}
+QDialog#SettingsWindow {{ background-color: {g['canvas']}; }}
 
 /* ===== 复选 / 单选 ===== */
 QCheckBox, QRadioButton {{

@@ -1821,17 +1821,18 @@ def check_card(app, config):
             wait(app, lambda: not session.active, "关闭后任务未结束")
             assert not root.property("result")
 
-    pages = []
     with patch("selection.card.translation_installed", return_value=(False, "")), \
-            patch("settings.dialog.get_settings", return_value=config), \
-            patch.object(SettingsDialog, "exec", lambda d: pages.append(d._root.property("page"))):
+            patch("settings.dialog.get_settings", return_value=config):
         card.present(uia.Selection("Hello world"))
         QTest.qWait(50)
         assert item("settings").isVisible()
         assert card.grabFramebuffer().save(str(OUTPUT / "install.png"))
         click(card, item("settings"))
         assert not card.isVisible()
-        assert pages == [5]
+        dialog = SettingsDialog._standalone
+        assert dialog.isVisible() and not dialog.isModal() and dialog._root.property("page") == 5
+        dialog.close()
+        assert SettingsDialog._standalone is None
     card.deleteLater()
 
 
@@ -2014,7 +2015,41 @@ def check_selection_wakeup(app):
         assert root.property("result") == "译文"
         ctrl.dismiss()
 
-        settings = SettingsDialog(apply_hotkeys=app.apply_hotkeys)
+        tray = SettingsDialog.open_from_tray(app.apply_hotkeys)
+        assert not tray.isModal() and app.activeModalWidget() is None
+        registered = {call.args[0]: call.args[1] for call in keys.register.call_args_list}
+        tray._root.navigate(4)
+        tray._hotkeys["screenshot"].forceActiveFocus()
+        QTest.qWait(40)
+        assert tray._hotkeys["screenshot"].hasActiveFocus()
+        with patch.object(entry.ScreenshotFlow, "start") as capture, patch.object(app.record_flow, "start") as record, \
+                patch.object(entry, "show_pin_from_clipboard") as pin:
+            def fire(count):
+                for key in ("Alt+1", "Alt+4", "Alt+2"):
+                    registered[key]()
+                assert capture.call_count == record.call_count == pin.call_count == count
+
+            fire(0)
+            hotkey()
+            assert not child.poll()
+            with patch.object(app, "activeWindow", return_value=None):
+                fire(1)
+            QTest.keyClick(tray._view, Qt.Key_Escape)
+            fire(2)
+            tray.showMaximized()
+            tray.showMinimized()
+            for badge in (True, False):
+                assert "发票" in select("invoice", badge).property("result")
+                ctrl.dismiss()
+            assert SettingsDialog.open_from_tray(app.apply_hotkeys) is tray
+            assert tray.isMaximized() and not tray.isMinimized()
+            tray.close()
+            assert SettingsDialog._standalone is None
+            fire(3)
+
+        owner = QWidget()
+        stack.callback(owner.deleteLater)
+        settings = SettingsDialog(owner, apply_hotkeys=app.apply_hotkeys)
         stack.callback(settings.deleteLater)
         stack.callback(settings.close)
         settings.show_translation()
@@ -2022,12 +2057,14 @@ def check_selection_wakeup(app):
         settings.show()
         QTest.qWait(40)
         assert app.activeModalWidget() is settings
-        with patch.object(settings, "isActiveWindow", return_value=True):
-            hotkey()
-            assert not child.poll()
-        stack.enter_context(patch.object(settings, "isActiveWindow", return_value=False))
+        stack.enter_context(patch.object(app, "activeWindow", return_value=None))
+        for badge in (True, False):
+            assert "发票" in select("invoice", badge).property("result")
+            ctrl.dismiss()
+            settings.showMinimized()
+        settings.showNormal()
         from ui import MessageDialog
-        confirmation = MessageDialog(None, "提示", "测试")
+        confirmation = MessageDialog(settings, "提示", "测试")
         confirmation.setModal(True)
         confirmation.show()
         hotkey()

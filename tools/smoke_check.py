@@ -325,7 +325,7 @@ def immediate_settings():
             flush()
             view = dialog._view
             nav = view.quickWindow().activeFocusItem()
-            assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
+            assert dialog.windowType() == Qt.Window and not dialog.windowFlags() & Qt.WindowStaysOnTopHint
             assert nav.objectName() == "nav0"
             QTest.keyClick(view, Qt.Key_Tab)
             assert dialog._theme.hasActiveFocus()
