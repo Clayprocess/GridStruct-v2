@@ -95,6 +95,7 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
                               "enableMobilePage": ["true"]}
             _, query = chat.split("?")
             assert parse_qs(query) == {"users": [recipient], "message": [message]}
+            assert qapp.clipboard().text() == message
     finally:
         window.close()
         window.deleteLater()
@@ -189,3 +190,4 @@ def test_feedback_four_displays(qapp, monkeypatch):
         chat, = parse_qs(urlsplit(encoded.decode()).query)["url"]
         message, = parse_qs(chat.split("?")[1])["message"]
         assert summary in message and message.endswith("问题类型：\n复现步骤：\n实际结果：\n期望结果：")
+    assert qapp.clipboard().text() == template

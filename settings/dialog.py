@@ -753,6 +753,10 @@ class SettingsDialog(BaseDialog):
             url = _teams_url(recipient, compact)
         if len(url.toEncoded()) >= 2048 or not QDesktopServices.openUrl(url):
             show_message(self, "无法打开 Teams", "请检查默认浏览器设置，或点击“复制反馈模板”另行反馈。")
+            return
+        # 新版 Teams 桌面端不支持链接里的 message 预填，自动复制正文供聊天框粘贴。
+        QApplication.clipboard().setText(message)
+        show_toast("已复制消息，Teams 未预填时按 Ctrl+V 粘贴")
 
     # ---------- 保存 ----------
 

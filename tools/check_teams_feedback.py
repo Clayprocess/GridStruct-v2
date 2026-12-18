@@ -61,6 +61,7 @@ def main():
                     assert path == "/_#/l/chat/0/0"
                     assert parse_qs(query, strict_parsing=True) == {
                         "users": [recipient], "message": [template]}
+                    assert app.clipboard().text() == template
                     warning.assert_not_called()
                     launch.return_value = False
                     teams.click()
