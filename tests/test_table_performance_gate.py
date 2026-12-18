@@ -8,6 +8,7 @@ from PySide6.QtTest import QTest
 
 from table import validation
 from table.model import TableDocument
+from tools.check_table_clipboard import focus_table
 from tools.table_latency import edit_p95, large_workbench
 
 
@@ -53,6 +54,10 @@ def test_local_work(desk, qapp):
         check(action, {(250, 1), (499, 1)}, {(499, 1)})
     for mode in ("number", "text", "auto"):
         check(lambda: desk._set_export_type([(250, 1)], mode), {(250, 1)}, set())
+    # 键盘粘贴须经过真实可见区域检查，滚动与聚焦不计入局部写入量。
+    focus_table(qapp, desk)
+    table.scrollToItem(table.currentItem(), table.ScrollHint.PositionAtCenter)
+    qapp.processEvents()
     qapp.clipboard().setText("3\t4\r\n5\t6\r\n")
     check(lambda: QTest.keySequence(table, QKeySequence(QKeySequence.Paste)),
           {(r, c) for r in (250, 251, 499) for c in (1, 2)}, {(499, 1), (499, 2)})

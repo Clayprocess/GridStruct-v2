@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QItemSelectionModel, QSize, QRect, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShortcut
+from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
@@ -850,8 +850,8 @@ class TableDialog(BaseDialog):
         self._merge = self._tool_button("合并单元格 (M)", "table-cells-merge", lambda: self._canvas.merge_selected())
         self._split = self._tool_button("取消合并 (U)", "table-cells-split", lambda: self._canvas.split_selected())
         self._source_tools.group(self._merge, self._split)
-        self._undo_button = self._tool_button("撤销 (Ctrl+Z)", "undo-2", self._undo)
-        self._redo_button = self._tool_button("重做 (Ctrl+Y)", "redo-2", self._redo)
+        self._undo_button = self._review_button("撤销", "undo-2", self._undo, "撤销 (Ctrl+Z)")
+        self._redo_button = self._review_button("重做", "redo-2", self._redo, "重做 (Ctrl+Y)")
         self._source_tools.group(self._undo_button, self._redo_button)
         self._source_tools.group(self._schemes)
         for button in self._source_tools.findChildren(AppButton):
@@ -1192,10 +1192,12 @@ class TableDialog(BaseDialog):
             show_toast("请粘贴行列完整且不超出表格的区域")
             return
         changes = [(r, c, value) for r, row in enumerate(rows, top) for c, value in enumerate(row, left)]
-        if len(changes) > 1 and any(grid.merge_at(r, c) for r, c, _ in changes):
+        # 点列头后，当前格可能是 selectedItems() 中没有的禁用覆盖格。
+        if grid.is_covered(top, left) or (len(changes) > 1 and any(grid.merge_at(r, c) for r, c, _ in changes)):
             show_toast("粘贴区域包含合并单元格，请先拆分")
             return
-        self._edit_cells(changes, manual=True)
+        if self.space.prepare_write(table, cells=[(r, c) for r, c, _ in changes], paste=True):
+            self._edit_cells(changes, manual=True)
 
     def _edit_cells(self, changes, *, manual=False):
         self._refresh_cells(self._review.edit_many(changes, manual=manual))
@@ -1955,32 +1957,23 @@ class TableDialog(BaseDialog):
         panel = self.space.panel
         if review is None or (not clicked and panel and panel.isAncestorOf(self.focusWidget())):
             return
-        if editor:
-            if self.space.prepare_write(editor, whole=True):
-                action()
-            elif output:
+        if editor and not self.space.prepare_write(editor, whole=True):
+            if output:
                 show_toast("请先核对正在编辑的单元格，再复制或导出")
             return
         if action not in (self._undo, self._redo):
             # 没有草稿时「下一处」只导航到待核格，不能先把视口带回旧格。
-            if action in (self._preview_amounts, self._next_pending) or self.space.prepare_write(table):
+            if editor or action in (self._preview_amounts, self._next_pending) or self.space.prepare_write(table):
                 action()
             return
         history = review._undo if action == self._undo else review._redo
         if not history:
             return
-        if self.space._layout.isActive():
-            self.space.arrange()
         positions = history[-1][3]
-        if not positions:
-            target = QRegion(table.viewport().rect())
-        else:
-            target = QRegion()
-            for row, column in positions:
-                if target.isEmpty() and table.reveal_covered(table.model().index(row, column)):
-                    return
-                target |= table.visualItemRect(table.item(row, column))
-        if self.space.prepare_write(table, target=target):
+        # 原图菜单在结果折叠时仍允许撤销画线和单格编辑，批量写入必须能核对目标。
+        if clicked and (not positions or (len(positions) == 1 and not self.space.result_interactive)):
+            action()
+        elif self.space.prepare_write(table, cells=positions, from_menu=clicked):
             action()
 
     def _undo(self):

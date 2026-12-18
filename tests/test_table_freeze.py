@@ -295,3 +295,97 @@ def test_partly_covered_editor_hit_area(desk, qapp):
     qapp.processEvents()
     assert desk.cell_editor() is editor and editor.toPlainText() == "保留草稿"
     assert desk.childAt(editor.mapTo(desk, QPoint(8, 8))) is editor.viewport()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("buttons", [False, True])
+def test_paste_history_reveals_all_frozen_targets(desk, qapp, partial, buttons):
+    table, review = desk._table, desk._review
+    table.setCurrentCell(0, 0)
+    table.set_frozen(1, 1)
+    qapp.processEvents()
+    original = review.document
+    qapp.clipboard().setText("甲\t乙\n丙\t丁")
+
+    def trigger(command):
+        if buttons and command != QKeySequence.Paste:
+            button = desk._undo_button if command == QKeySequence.Undo else desk._redo_button
+            QTest.mouseClick(desk._grid_button, Qt.LeftButton)
+            qapp.processEvents()
+            assert button.isVisible()
+            QTest.mouseClick(button, Qt.LeftButton)
+            desk.activateWindow()
+            qapp.processEvents()
+        else:
+            QTest.keySequence(table, QKeySequence(command))
+
+    try:
+        for command in (QKeySequence.Paste, QKeySequence.Undo, "Ctrl+Y"):
+            # 半格滚动时四个目标都在视口内，但 B1、A2 和 B2 与冻结层重叠。
+            x = table.columnWidth(0) // 2 if partial else table.horizontalHeader().sectionPosition(3)
+            y = table.rowHeight(0) // 2 if partial else table.verticalHeader().sectionPosition(5)
+            table.horizontalScrollBar().setValue(x)
+            table.verticalScrollBar().setValue(y)
+            qapp.processEvents()
+            assert table.horizontalScrollBar().value() and table.verticalScrollBar().value()
+            before = review.document, len(review._undo), len(review._redo)
+            trigger(command)
+            qapp.processEvents()
+            assert (review.document, len(review._undo), len(review._redo)) == before
+            for r in range(2):
+                for c in range(2):
+                    rect = table.visualItemRect(table.item(r, c))
+                    assert table.viewport().rect().contains(rect)
+                    assert table.indexAt(rect.topLeft()) == table.model().index(r, c)
+            trigger(command)
+            if command == QKeySequence.Undo:
+                assert review.document is original
+            else:
+                assert tuple(row[:2] for row in review.document.rows[:2]) == (("甲", "乙"), ("丙", "丁"))
+    finally:
+        qapp.clipboard().clear()
+
+
+def test_paste_reveals_bottom_right_before_writing(desk, qapp):
+    table, review = desk._table, desk._review
+    last = table.indexAt(table.viewport().rect().bottomRight())
+    r, c = last.row() - 1, last.column() - 1
+    table.setCurrentCell(r, c)
+    qapp.processEvents()
+    assert table.viewport().rect().contains(table.visualItemRect(table.item(r, c)))
+    assert not table.viewport().rect().contains(table.visualItemRect(table.item(r + 2, c + 2)))
+    original = review.document
+    qapp.clipboard().setText("1\t2\t3\n4\t5\t6\n7\t8\t9")
+    try:
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+        assert review.document is original and not review.can_undo
+        assert table.viewport().rect().contains(table.visualItemRect(table.item(r + 2, c + 2)))
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+        assert review.document.cell(r + 2, c + 2).text == "9"
+    finally:
+        qapp.clipboard().clear()
+
+
+def test_oversized_paste_and_history_after_resize(desk, qapp):
+    table, review = desk._table, desk._review
+    original = review.document
+    table.setCurrentCell(0, 0)
+    qapp.clipboard().setText("\n".join(["甲\t乙"] * table.rowCount()))
+    try:
+        with patch("table.spatial.show_toast") as toast:
+            QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+            toast.assert_called_once()
+        assert review.document is original and not review.can_undo
+        qapp.clipboard().setText("甲\t乙")
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+        edited = review.document
+        assert edited.rows[0][:2] == ("甲", "乙")
+        table.setColumnWidth(1, table.viewport().width())
+        qapp.processEvents()
+        with patch("table.spatial.ask_confirmation", side_effect=[False, True]) as confirm:
+            QTest.keySequence(table, QKeySequence(QKeySequence.Undo))
+            assert review.document is edited
+            QTest.keySequence(table, QKeySequence(QKeySequence.Undo))
+            assert review.document is original and confirm.call_count == 2
+    finally:
+        qapp.clipboard().clear()
