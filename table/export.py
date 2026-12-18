@@ -211,7 +211,7 @@ def _write_sheet(sheet, document, style, audit, sources):
         sheet.set_row(row, height)
     types = column_types(document)
     starts = [0, *(row for row, _ in document.page_starts)]
-    if document.page_starts and not sources:
+    if not sources:
         sources = range(1, len(starts) + 1)
     page_at = dict(zip(starts, sources))
     page = None

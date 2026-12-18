@@ -271,37 +271,92 @@ def _cell_corrections(document, row, column):
                            whole_merge=grid.merge_at(row, column) is not None),)
 
 
+def _export_marks(cell, corrections, masked):
+    if cell.export_marks:
+        return cell.export_marks
+    # 人工改字跟随校正框，原文跟随实际字位。跨线拆开的两段也各自保留指定类型。
+    marks = [(part.box.center_x, part.box.center_y, cell.export_type) for part in corrections]
+    if corrections and not cell.corrections:
+        return tuple(marks)
+    # 旧文字可能留在校正框相邻的格子里，不能让它以另一种类型再次参与归属。
+    for token in unreplaced_tokens(cell.tokens, masked):
+        for char, span in zip(token.text, _char_spans(token)):
+            if not char.isspace():
+                marks.append((sum(span) / 2, token.box.center_y, cell.export_type))
+    return tuple(marks)
+
+
+def _combined_type(modes):
+    # 冲突时先保留原文，避免后到的数值覆盖前面的编号。
+    return next(iter(modes)) if len(modes) == 1 else "text"
+
+
+def _with_export_type(cell, mode):
+    # 合并后显式指定的类型也适用于拆分和部分删除后的留存格。
+    parts = tuple(tuple(_with_export_type(part, mode) for part in row) for row in cell.parts)
+    return replace(cell, export_type=mode, export_marks=(), parts=parts)
+
+
+def _type_locations(base, grid, offset):
+    if not any(cell.export_type != "auto" for row in base.cells for cell in row):
+        return {}, {}
+    masked = tuple(p for row in base.cells for cell in row for p in cell.corrections)
+    marks, empty = defaultdict(list), {}
+    for r, row in enumerate(base.cells):
+        for c, cell in enumerate(row):
+            if base.grid.is_covered(r, c):
+                continue
+            sources = _export_marks(cell, _cell_corrections(base, r, c), masked)
+            if not sources and cell.export_type != "auto":
+                # 整列设置也包括空格。无文字定位时不能把类型带到相邻的非空格。
+                empty[r, c] = cell.export_type
+            for x, y, mode in sources:
+                x, y = x + offset[0], y + offset[1]
+                if 0 <= x < grid.vertical_lines[-1] and 0 <= y < grid.horizontal_lines[-1]:
+                    marks[grid.anchor(*grid.cell_at(x, y))].append((x, y, mode))
+    return marks, empty
+
+
 def carry_over(base, recognized, offset=(0, 0)):
     """校正按原区域落格；合并只改变展示，拆分时仍使用各条校正的原位置。"""
-    grouped, confirmed, types = {}, {}, {}
+    grouped, confirmed = {}, {}
+    dx, dy = offset
+    marks, empty_types = _type_locations(base, recognized.grid, offset)
     grid = recognized.grid
     for row, values in enumerate(base.cells):
         for column, cell in enumerate(values):
             if base.grid.is_covered(row, column):
                 continue
-            if cell.confirmed_total or cell.export_type != "auto":
+            if cell.confirmed_total:
                 # 合计确认只随原图位置移动，不能像改字那样覆盖新识别的金额。
                 rect = base.grid.cell_rect(row, column)
-                x, y = rect.center_x + offset[0], rect.center_y + offset[1]
+                x, y = rect.center_x + dx, rect.center_y + dy
                 if 0 <= x < grid.vertical_lines[-1] and 0 <= y < grid.horizontal_lines[-1]:
-                    pos = grid.anchor(*grid.cell_at(x, y))
-                    if cell.confirmed_total:
-                        confirmed[pos] = cell.confirmed_total
-                    if cell.export_type != "auto":
-                        types[pos] = cell.export_type
+                    confirmed[grid.anchor(*grid.cell_at(x, y))] = cell.confirmed_total
             for correction in _cell_corrections(base, row, column):
-                rect = correction.box
-                target = recognized.grid.anchor(*recognized.grid.cell_at(rect.center_x, rect.center_y))
-                grouped.setdefault(target, []).append(correction)
-    if not grouped and not confirmed and not types:
+                box = correction.box
+                x, y = box.center_x + dx, box.center_y + dy
+                # 裁出外框的校正只留在撤销快照，不能被 cell_at 夹到边缘格。
+                if 0 <= x < grid.vertical_lines[-1] and 0 <= y < grid.horizontal_lines[-1]:
+                    if dx or dy:
+                        correction = replace(correction, box=Rect(box.left + dx, box.top + dy,
+                                                                  box.right + dx, box.bottom + dy))
+                    grouped.setdefault(grid.anchor(*grid.cell_at(x, y)), []).append(correction)
+    if not grouped and not confirmed and not marks and not empty_types:
         return recognized
     all_corrections = tuple(part for parts in grouped.values() for part in parts)
     cells = []
     for row, values in enumerate(recognized.cells):
         updated = []
         for column, fresh in enumerate(values):
-            if (row, column) in types:
-                fresh = replace(fresh, export_type=types[row, column])
+            if sources := marks.get((row, column)):
+                modes = {m for _, _, m in sources}
+                if modes != {"auto"}:
+                    fresh = replace(fresh, export_type=_combined_type(modes),
+                                    export_marks=tuple(sources) if len(modes) > 1 else ())
+            elif ((row, column) in empty_types and not fresh.text and (row, column) not in grouped
+                  and not grid.is_covered(row, column)):
+                fresh = replace(fresh, export_type=empty_types[row, column])
             if (row, column) in confirmed:
                 fresh = replace(fresh, confirmed_total=confirmed[row, column])
             if not grouped:
@@ -339,19 +394,26 @@ def _change_merges(base, tokens, grid, *, rewrites=()):
         parts = base.cell(m.top, m.left).parts
         for r in range(m.top, m.bottom):
             cells[r][m.left:m.right] = parts[r - m.top] if parts else flat.cells[r][m.left:m.right]
+    if added:
+        masked = tuple(p for row in cells for cell in row for p in cell.corrections)
     for m in added:
         parts = tuple(tuple(row[m.left:m.right]) for row in cells[m.top:m.bottom])
         values = [cell for row in parts for cell in row]
         corrections = []
+        modes = {v.export_type for v in values if v.text} or {v.export_type for v in values}
+        mixed = len(modes) > 1 or any(v.export_marks for v in values)
+        marks = []
         for r in range(m.top, m.bottom):
             for c in range(m.left, m.right):
                 cell = cells[r][c]
-                if cell.human and not cell.corrections:
+                pieces = cell.corrections
+                if cell.human and not pieces:
                     box = Rect(grid.vertical_lines[c], grid.horizontal_lines[r],
                                grid.vertical_lines[c + 1], grid.horizontal_lines[r + 1])
-                    corrections.append(CellCorrection(box, cell.text, cell.status))
-                else:
-                    corrections.extend(cell.corrections)
+                    pieces = (CellCorrection(box, cell.text, cell.status),)
+                corrections.extend(pieces)
+                if mixed:
+                    marks.extend(_export_marks(cell, pieces, masked))
                 cells[r][c] = TableCell()
         statuses = {cell.status for cell in values}
         status = next((s for s in (PENDING, CORRECTED, CONFIRMED) if s in statuses), "")
@@ -359,10 +421,11 @@ def _change_merges(base, tokens, grid, *, rewrites=()):
             " ".join(cell.text for cell in values if cell.text.strip()),
             " ".join(cell.original_text for cell in values if cell.original_text.strip()),
             tuple(token for cell in values for token in cell.tokens), status, tuple(corrections), parts,
-            export_type=values[0].export_type)
+            export_type=_combined_type(modes), export_marks=tuple(marks))
     # 部分删行列时，整格改写跟随留存主格。原文证据取自留存格，后续拖线按新格范围屏蔽旧原文。
-    for r, c, text in rewrites:
-        cells[r][c] = replace(cells[r][c], text=text, status=CORRECTED, corrections=(), parts=())
+    for r, c, text, mode in rewrites:
+        cells[r][c] = replace(cells[r][c], text=text, status=CORRECTED, corrections=(), parts=(),
+                              export_type=mode, export_marks=())
     return replace(base, grid=grid, cells=tuple(map(tuple, cells)))
 
 
@@ -471,7 +534,7 @@ class TableReview:
                 parts = _cell_corrections(base, m.top, m.left)
                 if (cell.status == CORRECTED and not cell.parts and len(parts) == 1
                         and parts[0].whole_merge and parts[0].text == cell.text):
-                    rewrites.append((moved.top, moved.left, cell.text))
+                    rewrites.append((moved.top, moved.left, cell.text, cell.export_type))
             if (moved.bottom - moved.top) * (moved.right - moved.left) > 1:
                 merges.append(moved)
         flat = _change_merges(base, self._tokens, replace(grid, merges=tuple(intact)))
@@ -490,23 +553,8 @@ class TableReview:
         self._settle()
         tokens, origin = tuple(tokens), tuple(origin)
         dx, dy = self.origin[0] - origin[0], self.origin[1] - origin[1]
-        cells = []
-        for row, values in enumerate(self.document.cells):
-            updated = []
-            for column, cell in enumerate(values):
-                corrections = _cell_corrections(self.document, row, column)
-                moved = tuple(replace(part, box=Rect(part.box.left + dx, part.box.top + dy,
-                                                    part.box.right + dx, part.box.bottom + dy))
-                              for part in corrections)
-                # 裁出新外框的校正仅留在撤销快照，不能被 cell_at 夹到边缘格。
-                moved = tuple(part for part in moved
-                              if 0 <= part.box.center_x < grid.vertical_lines[-1]
-                              and 0 <= part.box.center_y < grid.horizontal_lines[-1])
-                # 全被裁出后清掉临时基底的人工状态，避免 carry_over 再按旧格生成校正。
-                updated.append(replace(cell, corrections=moved, status=cell.status if moved else ""))
-            cells.append(tuple(updated))
         deleted = tuple(Rect(b.left + dx, b.top + dy, b.right + dx, b.bottom + dy) for b in self.document.deleted)
-        base = replace(self.document, cells=tuple(cells), deleted=deleted)
+        base = replace(self.document, deleted=deleted)
         document = _regrid(base, tokens, grid, (dx, dy))
         if (document != self.document or document.source != self.document.source
                 or tokens != self._tokens or origin != self.origin):
@@ -537,7 +585,8 @@ class TableReview:
                 status = CORRECTED
             else:
                 status = CONFIRMED if cell.human else ""
-            cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=(), confirmed_total=())
+            cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=(), confirmed_total=(),
+                                         export_marks=())
         document = replace(document, cells=tuple(map(tuple, cells)))
         if document != self.document:
             self._record(self.document)
@@ -547,7 +596,7 @@ class TableReview:
         self._settle()
         cells = [list(row) for row in self.document.cells]
         for row, column in positions:
-            cells[row][column] = replace(cells[row][column], export_type=mode)
+            cells[row][column] = _with_export_type(cells[row][column], mode)
         document = replace(self.document, cells=tuple(map(tuple, cells)))
         if document != self.document:
             self._record(self.document)

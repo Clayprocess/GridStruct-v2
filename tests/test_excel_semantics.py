@@ -177,8 +177,8 @@ def test_openpyxl_roundtrip(tmp_path):
         assert cell.value == expected and cell.number_format == pattern
         assert cell.data_type == ("s" if isinstance(expected, str) else "n")
         assert isinstance(cell.value, str if pattern == "@" else (float, int))
-    assert sheet["B3"].comment.text == "识别原值：-2.00 → 修改为：-8.00"
-    assert sheet["B2"].comment is None
+    assert sheet["B3"].comment.text == "来源：第 1 页｜识别原值：-2.00 → 修改为：-8.00"
+    assert sheet["B2"].comment.text == "来源：第 1 页"
     export.save(export.stack([doc, review.document], True), str(path), audit=True)
     sheet = openpyxl.load_workbook(path).active
     assert sheet["B5"].comment.text == "来源：第 2 页｜识别原值：-2.00 → 修改为：-8.00"

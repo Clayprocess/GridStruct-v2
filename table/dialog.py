@@ -2263,7 +2263,7 @@ class TableDialog(BaseDialog):
             path += "." + chosen.split("*.")[1].rstrip(")")
         audit = chosen == AUDIT_FILTER
         pages = None
-        if audit and plan.total > 1:
+        if audit:
             pages = {name: [p + 1 for p, _ in members] for name, _, members in sheets}
         try:
             export.save([(name, document) for name, document, _members in sheets], path, frozen=frozen,

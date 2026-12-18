@@ -82,6 +82,7 @@ def excel_value(raw: str, *, allow_long=False) -> str | None:
     sign, prefix, inner, number, suffix = match.groups("")
     if (prefix and suffix) or (sign and inner) or (accounting and (sign or inner)):
         return None
+    number = re.sub(r" *, *", ",", number)
     if not (prefix or suffix):
         if accounting and re.fullmatch(r"(?:19|20)[0-9]{2}\.(?:0?[1-9]|1[0-2])", number):
             return None

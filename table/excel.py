@@ -4,6 +4,7 @@ from decimal import Decimal
 import re
 
 from .amounts import excel_value
+from .headers import PERIOD
 
 _TEXT_HEADER = re.compile(
     r"科目(?:代码|编号|编码|号|$)|代码|编码|编号|序号|单号|单据号|发票号|票号|凭证号|流水号|账号|帐号|账户号|卡号|税号|识别号|"
@@ -17,15 +18,37 @@ _IDENTIFIER = re.compile(r"0[0-9]+|[0-9]{12,}|1[3-9][0-9]{9}|[A-Za-z]+-?[0-9]+|[
 _SIGNED_REFERENCE = re.compile(r"[+-]\s*(?:RMB|CNY|USD|HKD|EUR)[0-9]", re.I)
 
 
-def _column_type(column):
-    samples = [cell.text.strip() for cell in column if cell.text.strip()]
-    if not samples:
-        return "auto"
-    header = re.sub(r"(?<=[一-龥])\s+(?=[一-龥])", "", samples[0])
-    if _TEXT_HEADER.search(header):
-        return "text"
-    if _NUMBER_HEADER.search(header):
-        return "number"
+def _header_type(label):
+    label = re.sub(r"(?<=[一-龥])\s+(?=[一-龥])", "", label)
+    # “本年度金额”和“金额发生日期”都由最后一个字段词决定。
+    matches = ((match.end(), mode) for pattern, mode in ((_TEXT_HEADER, "text"), (_NUMBER_HEADER, "number"))
+               for match in pattern.finditer(label))
+    return max(matches, default=(0, "auto"))[1]
+
+
+def _header_rows(document):
+    headers = []
+    for r, row in enumerate(document.cells):
+        filled = [c for c, cell in enumerate(row) if cell.text.strip()]
+        if not filled:
+            continue
+        if not headers and len(filled) == 1:
+            span = document.grid.merge_at(r, filled[0])
+            if span and span.right - span.left > 1:
+                continue
+        # 遇到明细即止，防止第二行合计等数据标签抢走真正的列名。
+        labels = [row[c].text.strip() for c in filled]
+        if not any(ch.isalpha() for label in labels for ch in label) and not all(map(PERIOD.fullmatch, labels)):
+            break
+        if headers and any(not PERIOD.fullmatch(label) and excel_value(label) is not None for label in labels):
+            break
+        headers.append(r)
+        if len(headers) == 2:
+            break
+    return headers
+
+
+def _column_type(samples):
     # 无明确列名时，只在同列还有相似编号的情况下扩大保护范围。
     digits = [s for s in samples if s.isascii() and s.isdigit()]
     tagged = [s for s in samples if any(c.isdigit() for c in s)]
@@ -39,7 +62,18 @@ def _column_type(column):
 
 
 def column_types(document):
-    return tuple(_column_type(column) for column in zip(*document.cells))
+    headers = _header_rows(document)
+    types = []
+    for c, column in enumerate(zip(*document.cells)):
+        for r in reversed(headers):
+            label = document.cell(*document.grid.anchor(r, c)).text.strip()
+            mode = _header_type(label)
+            if mode != "auto":
+                break
+        else:
+            mode = _column_type([cell.text.strip() for cell in column if cell.text.strip()])
+        types.append(mode)
+    return tuple(types)
 
 
 def output_type(cell, column_type):

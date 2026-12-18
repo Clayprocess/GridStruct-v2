@@ -246,6 +246,8 @@ class TableCell:
     parts: tuple = ()
     confirmed_total: tuple[str, ...] = ()
     export_type: Literal["auto", "number", "text"] = "auto"
+    # 多格挤到一格后保留各自的文字位置，拆开时不能把合并后的类型套给所有文字。
+    export_marks: tuple[tuple[float, float, str], ...] = ()
 
     @property
     def weighted_confidence(self):
