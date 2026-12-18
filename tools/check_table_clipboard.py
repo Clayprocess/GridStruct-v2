@@ -143,7 +143,7 @@ def check_selection(app, dialog, text_style):
     assert set(mime.formats()) == {"text/plain", "text/html"}
     assert mime.html() == (
         f"<table><tr><td{text_style}>000123</td><td{text_style}>123456789012</td></tr>"
-        "<tr><td>0</td><td>12,34,567,890,123</td></tr></table>"
+        f"<tr><td{text_style}>0</td><td{text_style}>12,34,567,890,123</td></tr></table>"
     )
 
     dialog._review.edit(3, 2, '核对\n"备注"')
@@ -236,14 +236,18 @@ def main():
 
     markup = mime.html()
     text_style = r''' style="mso-number-format:'\@'"'''
-    assert markup.count(text_style) == len(marked)
-    for value in marked:
+    # A 列有前导零和长账号，单独的 0 也随整列保护。两种歧义分组均不交给 Excel 猜测。
+    protected = (*marked, "0", "12,34,567,890,123", "1,200")
+    assert markup.count(text_style) == len(protected)
+    for value in protected:
         assert f"{text_style}>{escape(value)}</td>" in markup, value
-    for value in unmarked:
+    for value in ("12345678901", "A&B"):
         assert f"<td>{escape(value)}</td>" in markup, value
     assert f'<td rowspan="2" colspan="2"{text_style}>{marked[0]}</td>' in markup
 
-    normal_markup = markup.replace(text_style, "")
+    assert 'x:num="1200.50"' in markup
+    normal_markup = export.to_html(document)
+    assert "mso-number-format" not in normal_markup and "x:num" not in normal_markup
     with TemporaryDirectory() as folder:
         for name, tables, expected in (
             ("single", document, normal_markup),

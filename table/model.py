@@ -245,6 +245,9 @@ class TableCell:
     # 手工合并前各格的原值、状态和证据，整格改写后失效。
     parts: tuple = ()
     confirmed_total: tuple[str, ...] = ()
+    export_type: Literal["auto", "number", "text"] = "auto"
+    # 多格挤到一格后保留各自的文字位置，拆开时不能把合并后的类型套给所有文字。
+    export_marks: tuple[tuple[float, float, str], ...] = ()
 
     @property
     def weighted_confidence(self):

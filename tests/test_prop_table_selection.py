@@ -8,6 +8,8 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QTableWidgetItem
 
+from table.export import selection_document
+from table.model import CellMerge, GridSpec, TableCell, TableDocument
 from table.result_view import ResultTable
 
 
@@ -40,7 +42,7 @@ def test_cancel_copied_header(qapp, column, span, depth, count, cycles):
     def cell(across, along):
         return (across, along) if column else (along, across)
 
-    table = ResultTable()
+    table = ResultTable(lambda selected: selection_document(document, selected))
     try:
         rows, columns = cell(count * depth + 1, span + 1)
         table.setRowCount(rows)
@@ -62,6 +64,10 @@ def test_cancel_copied_header(qapp, column, span, depth, count, cycles):
                 table.setItem(*pos, item)
         for pos in set(product(range(rows), range(columns))) - merged:
             table.setItem(*pos, QTableWidgetItem("保留" if pos == keep else "普通"))
+        grid = GridSpec(tuple(range(rows + 1)), tuple(range(columns + 1)),
+                        tuple(CellMerge(*cell(i * depth, 1), *cell((i + 1) * depth, span + 1)) for i in range(count)))
+        document = TableDocument(grid, tuple(tuple(TableCell(table.item(r, c).text()) for c in range(columns))
+                                             for r in range(rows)))
         table.show()
         qapp.processEvents()
         clipboard = qapp.clipboard()

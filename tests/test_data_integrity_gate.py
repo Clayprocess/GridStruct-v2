@@ -1,6 +1,8 @@
 """八条永久数据红线，所有场景必须通过。"""
 
 import csv
+from decimal import Decimal
+import re
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -31,7 +33,7 @@ def document(*rows):
     return TableDocument(grid, tuple(tuple(TableCell(v) for v in row) for row in rows))
 
 
-def assert_sheet_text(book, rows, number=1):
+def assert_sheet(book, rows, number=1):
     # 共享字符串表可能仍留有已丢失的内容，必须按工作表的实际单元格引用回读。
     sheet = ET.fromstring(book.read(f"xl/worksheets/sheet{number}.xml"))
     assert sheet.find(".//{*}f") is None
@@ -39,9 +41,12 @@ def assert_sheet_text(book, rows, number=1):
     expected = {xl_rowcol_to_cell(r, c): value
                 for r, row in enumerate(rows) for c, value in enumerate(row)}
     assert len(cells) == len(expected)
-    strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
+    strings = ET.fromstring(book.read("xl/sharedStrings.xml")) if "xl/sharedStrings.xml" in book.namelist() else ()
     actual = {}
     for cell in cells:
+        if cell.get("t", "n") == "n":
+            actual[cell.get("r")] = Decimal(cell.findtext("{*}v"))
+            continue
         assert cell.get("t") == "s"
         index = int(cell.findtext("{*}v"))
         assert 0 <= index < len(strings)
@@ -49,11 +54,11 @@ def assert_sheet_text(book, rows, number=1):
     assert actual == expected
 
 
-def assert_xlsx_text(tmp_path, *values):
+def assert_xlsx(tmp_path, *values, expected=None):
     path = tmp_path / "table.xlsx"
     export.save(document(values), str(path))
     with ZipFile(path) as book:
-        assert_sheet_text(book, (values,))
+        assert_sheet(book, (expected or values,))
 
 
 def _workbench(qapp, page_count):
@@ -99,7 +104,7 @@ def test_identifiers(workbench, qapp, tmp_path, value):
     assert mime.text().splitlines()[1].split("\t")[0] == value
     assert rf"""<td style="mso-number-format:'\@'">{value}</td>""" in mime.html()
     assert export.selection_document(document((value,)), {(0, 0)}, clean=True).rows == ((value,),)
-    assert_xlsx_text(tmp_path, value)
+    assert_xlsx(tmp_path, value)
 
 
 # 3. 原文和清洗后的数值分别验证。
@@ -107,7 +112,7 @@ def test_identifiers(workbench, qapp, tmp_path, value):
 def test_negative(tmp_path, raw):
     result = export.selection_document(document((raw,)), {(0, 0)}, clean=True)
     assert export.to_tsv(result) == "-1234.56\r\n"
-    assert_xlsx_text(tmp_path, raw, result.cell(0, 0).text)
+    assert_xlsx(tmp_path, raw, result.cell(0, 0).text, expected=(Decimal("-1234.56"),) * 2)
 
 
 # 4. 从工作台组表入口验证，覆盖列数增加、等宽换序及漏列。
@@ -217,6 +222,17 @@ def test_manual_correction_survives():
     assert review.document.cell(0, 0).status == CORRECTED
 
 
+def assert_sample_sheet(book, rows, number):
+    # 这些续表样本中的 2000 和 2100 也可能是年份，其他短整数和两位小数是金额。
+    def expected(value):
+        if value not in {"2000", "2100"} and re.fullmatch(r"[1-9][0-9]{0,3}(?:[.]00)?", value):
+            return Decimal(value)
+        return value
+
+    values = tuple(tuple(map(expected, row)) for row in rows)
+    assert_sheet(book, values, number)
+
+
 def save_workbook(dialog, tmp_path, expected=(FIRST_PAGE,)):
     path = tmp_path / "result.xlsx"
     with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")) as chooser, \
@@ -226,7 +242,7 @@ def save_workbook(dialog, tmp_path, expected=(FIRST_PAGE,)):
     with ZipFile(path) as book:
         assert len(ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")) == len(expected)
         for number, rows in enumerate(expected, 1):
-            assert_sheet_text(book, rows, number)
+            assert_sample_sheet(book, rows, number)
         content = "".join(book.read(p).decode() for p in book.namelist() if p.endswith(".xml"))
     return Path(chooser.call_args.args[2]).name, content, toast.call_args.args[0]
 
@@ -322,7 +338,7 @@ def test_wait_then_export_once(multipage, tmp_path):
         save.assert_called_once()
         assert not multipage._pending_export and "部分" not in save.call_args.args[2]
     with ZipFile(path) as book:
-        assert_sheet_text(book, FIRST_PAGE, 2)
+        assert_sample_sheet(book, FIRST_PAGE, 2)
 
 
 def test_failure_confirmed_before_save(multipage, tmp_path):
@@ -385,7 +401,7 @@ FORMULAS = ("=1+2", "=SUM(A1:A2)", "+1+2", "@SUM(1)", "-1+2", "  =1+2",
 
 @pytest.mark.parametrize("values", [FORMULAS[i:i + 2] for i in range(0, len(FORMULAS), 2)])
 def test_formula_text(workbench, qapp, tmp_path, values):
-    assert_xlsx_text(tmp_path, *values)
+    assert_xlsx(tmp_path, *values)
     for c, formula in enumerate(values):
         workbench._review.edit(1, c, formula)
     workbench._refresh()
@@ -432,9 +448,14 @@ def test_csv_formula(tmp_path, value):
     assert cell == "'" + value
 
 
-@pytest.mark.parametrize("value", ["-1,234.56", "-500.00", "-¥1,234.56", "(1,234.56)", "001234",
-                                   "1234567890123456789", "+500.00", "-¥100", "-CNY 200", "+USD 1", "-1\u202f234.56"])
-def test_copy_and_csv_keep_values(workbench, qapp, tmp_path, value):
+@pytest.mark.parametrize("value, expected", [
+    ("-1,234.56", Decimal("-1234.56")), ("-500.00", -500), ("-¥1,234.56", Decimal("-1234.56")),
+    ("(1,234.56)", Decimal("-1234.56")), ("001234", "001234"),
+    ("1234567890123456789", "1234567890123456789"), ("+500.00", 500), ("-¥100", -100),
+    ("-CNY 200", -200), ("+USD 1", 1), ("-1\u202f234.56", Decimal("-1234.56")),
+    ("1,234", "1,234"), ("1.234", "1.234"),
+])
+def test_copy_and_csv_keep_values(workbench, qapp, tmp_path, value, expected):
     workbench._review.edit(1, 0, value)
     assert copy_whole(workbench, qapp).text().splitlines()[1].split("\t")[0] == value
     workbench._refresh()
@@ -446,7 +467,7 @@ def test_copy_and_csv_keep_values(workbench, qapp, tmp_path, value):
     export.save(document((value,)), str(path))
     with path.open(encoding="utf-8-sig", newline="") as stream:
         assert list(csv.reader(stream)) == [[value]]
-    assert_xlsx_text(tmp_path, value)
+    assert_xlsx(tmp_path, value, expected=(expected,))
 
 
 # 8. 合计本身的文字不算异常记录。

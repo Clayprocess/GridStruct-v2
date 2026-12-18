@@ -31,9 +31,8 @@ def exported(document, path, ref, color):
     with ZipFile(path) as book:
         sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
         cell = sheet.find(f".//{{*}}c[@r='{ref}']")
-        assert cell.get("t") == "s" and cell.find("{*}f") is None
-        strings = ET.fromstring(book.read("xl/sharedStrings.xml"))
-        value = strings[int(cell.findtext("{*}v"))].findtext("{*}t")
+        assert cell.get("t", "n") == "n" and cell.find("{*}f") is None
+        value = cell.findtext("{*}v")
         styles = ET.fromstring(book.read("xl/styles.xml"))
         style = styles.find("{*}cellXfs")[int(cell.get("s"))]
         fill = styles.find("{*}fills")[int(style.get("fillId"))]
