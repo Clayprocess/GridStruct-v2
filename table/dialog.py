@@ -1196,7 +1196,7 @@ class TableDialog(BaseDialog):
         if grid.is_covered(top, left) or (len(changes) > 1 and any(grid.merge_at(r, c) for r, c, _ in changes)):
             show_toast("粘贴区域包含合并单元格，请先拆分")
             return
-        if self.space.prepare_write(table, cells=[(r, c) for r, c, _ in changes], paste=True):
+        if self.space.prepare_write(table, cells=[(r, c) for r, c, _ in changes]):
             self._edit_cells(changes, manual=True)
 
     def _edit_cells(self, changes, *, manual=False):
@@ -1973,8 +1973,24 @@ class TableDialog(BaseDialog):
         # 原图菜单在结果折叠时仍允许撤销画线和单格编辑，批量写入必须能核对目标。
         if clicked and (not positions or (len(positions) == 1 and not self.space.result_interactive)):
             action()
-        elif self.space.prepare_write(table, cells=positions, from_menu=clicked):
+        elif self.space.prepare_write(table, cells=positions, history_action=action, from_menu=clicked):
             action()
+
+    def confirm_history(self, action, count):
+        review = self._review
+        revision = review.revision
+        label = "撤销" if action == self._undo else "重做"
+
+        def apply():
+            # 异步确认只授权打开提示时的那一步，换表或历史变化后不再执行。
+            if self._review is review and review.revision == revision:
+                action()
+
+        dialog = MessageDialog(self, "核对跨屏修改", f"本次{label}涉及 {count} 格，无法同时显示。是否继续？",
+                               confirm_text=label, cancel_text="取消")
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.accepted.connect(apply)
+        dialog.open()
 
     def _undo(self):
         if self._amount_preview:

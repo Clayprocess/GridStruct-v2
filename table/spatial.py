@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import AppSegmented, ask_confirmation, menu_icon, show_toast, zoom_step
+from ui import AppSegmented, menu_icon, show_toast, zoom_step
 from ui.motion import tween
 from .reference import ComparisonLink
 from .document_view import DocumentPane
@@ -494,7 +494,7 @@ class WorkbenchSplit(QWidget):
             return view.cursorRect()
         return rect
 
-    def _prepare_cells(self, table, cells, paste):
+    def _prepare_cells(self, table, cells, history_action):
         viewport = table.viewport()
         frozen_rows, frozen_columns = table.frozen
         # 冻结区和被它遮住的正文坐标重叠，合成可见区域之前必须分轴检查正文。
@@ -510,13 +510,13 @@ class WorkbenchSplit(QWidget):
         left = table.horizontalHeader().sectionPosition(frozen_columns)
         top = table.verticalHeader().sectionPosition(frozen_rows)
         if (horizontal.width() > viewport.width() - left or vertical.height() > viewport.height() - top):
-            if paste:
+            if history_action is None:
                 show_toast("粘贴区域无法完整显示，请扩大窗口或分批粘贴")
-                return False
-            # 整列修改或改字后行高增加，不能让跨屏历史永久无法撤销。
-            table.scrollToItem(table.item(*cells[0]))
-            return ask_confirmation(self.host, "核对跨屏修改",
-                                    f"本次操作涉及 {len(cells)} 格，无法同时显示。是否继续？")
+            else:
+                # 整列修改或改字后行高增加，不能让跨屏历史永久无法撤销。
+                table.scrollToItem(table.item(*cells[0]))
+                self.host.confirm_history(history_action, len(cells))
+            return False
         moved = False
         for bar, span, start, end, edge, extent in (
             (table.horizontalScrollBar(), horizontal, horizontal.left(), horizontal.right(), left, viewport.width()),
@@ -544,7 +544,7 @@ class WorkbenchSplit(QWidget):
             visible &= cell.translated(-viewport.mapTo(table.viewport(), QPoint()))
         return (target - visible).isEmpty()
 
-    def prepare_write(self, view, *, whole=False, cells=None, paste=False, event=None, from_menu=False):
+    def prepare_write(self, view, *, whole=False, cells=None, history_action=None, event=None, from_menu=False):
         """只定位首次不可见的目标，不重放写入事件。"""
         if not self.result_interactive or not view.isVisible():
             return False
@@ -561,7 +561,7 @@ class WorkbenchSplit(QWidget):
             if self._layout.isActive():
                 self.arrange()
             if cells:
-                return self._prepare_cells(view, cells, paste)
+                return self._prepare_cells(view, cells, history_action)
             # 结构撤销作用于整张表。
             target = QRegion(viewport.rect())
         else:
