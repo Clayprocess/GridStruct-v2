@@ -9,6 +9,11 @@ from .items import MosaicMarkItem, RectMarkItem
 
 
 class AnnotationScene(QGraphicsScene):
+    def masks_in(self, rect):
+        # Qt 按边界框查询会漏掉与查询矩形完全重合的遮罩，放大镜不能依赖该查询。
+        return [item for item in self.items(Qt.AscendingOrder) if isinstance(item, MosaicMarkItem)
+                and item.isVisible() and item.sceneBoundingRect().intersects(rect)]
+
     def drawForeground(self, painter, rect):
         # 多个聚光灯叠加时，任意一处高亮区域都不应被另一层压暗。
         holes = QPainterPath()
@@ -20,6 +25,13 @@ class AnnotationScene(QGraphicsScene):
             shade = QPainterPath()
             shade.addRect(rect)
             painter.fillPath(shade.subtracted(holes), QColor(*T.CAPTURE_MASK))
+        # 纯色必须盖住后添加的标注和聚光灯暗幕，保持输出像素一致。
+        for item in self.masks_in(rect):
+            if item.style.solid_redaction:
+                painter.save()
+                painter.setTransform(item.sceneTransform(), True)
+                item.paint(painter, None, None)
+                painter.restore()
 
 
 class SpotlightMarkItem(RectMarkItem):
@@ -96,11 +108,12 @@ class MagnifierMarkItem(RectMarkItem):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.drawPixmap(QPointF(), self._source)
         # 放大镜和遮罩的添加顺序不固定。每次按当前遮罩重绘，撤销或重做后也不会露出原文。
-        for item in self.scene().items(self.mapRectToScene(area), Qt.IntersectsItemBoundingRect, Qt.AscendingOrder):
-            if isinstance(item, MosaicMarkItem):
-                painter.save()
-                painter.setTransform(item.sceneTransform(), True)
-                item.paint(painter, option, widget)
-                painter.restore()
+        masks = self.scene().masks_in(self.mapRectToScene(area))
+        # 恢复旧遮罩后两种模式可能重叠，放大镜也必须让纯色盖在最上层。
+        for item in sorted(masks, key=lambda mask: mask.style.solid_redaction):
+            painter.save()
+            painter.setTransform(item.sceneTransform(), True)
+            item.paint(painter, option, widget)
+            painter.restore()
         painter.restore()
         painter.drawRect(target)

@@ -38,6 +38,26 @@ def _handles(item):
     return rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()
 
 
+class _RedactionMode(QUndoCommand):
+    def __init__(self, canvas, changed, solid):
+        super().__init__("切换整张截图的脱敏方式")
+        self.canvas = canvas
+        self.changed = changed
+        self.solid = solid
+        self.previous = canvas.styles["mosaic"].solid_redaction
+
+    def redo(self):
+        for item in self.changed:
+            item.style.solid_redaction = self.solid
+        self.canvas._apply_redaction_mode(self.solid)
+
+    def undo(self):
+        # 只回退确实变过的遮罩。恢复历史时，旧遮罩和下一笔的偏好可能不同。
+        for item in self.changed:
+            item.style.solid_redaction = not self.solid
+        self.canvas._apply_redaction_mode(self.previous)
+
+
 class _ResizeMark(QUndoCommand):
     """每帧都从按下时的几何重算，拖回原点和撤销不累计缩放误差。"""
 
@@ -147,6 +167,7 @@ class AnnotationCanvas(QGraphicsView):
         self._undo = QUndoStack(self)
 
         self._scene = AnnotationScene(self)
+        self.styles["mosaic"].solid_redaction = self._settings.value("annotation/mosaic/solid", False, type=bool)
         self.setScene(self._scene)
         self._scene.selectionChanged.connect(self._selection_changed)
         self._undo.indexChanged.connect(self._undo_index_changed)
@@ -258,6 +279,24 @@ class AnnotationCanvas(QGraphicsView):
     @property
     def tool_id(self):
         return self._tool_id
+
+    def redactions(self):
+        return [item for item in self._scene.items() if isinstance(item, MosaicMarkItem)]
+
+    def set_redaction_mode(self, solid):
+        self._finish_tool()
+        changed = [item for item in self.redactions() if item.style.solid_redaction != solid]
+        if changed:
+            self._undo.push(_RedactionMode(self, changed, solid))
+        else:
+            # 尚未打码时只改偏好，不让空截图触发放弃确认。
+            self._apply_redaction_mode(solid)
+            self.optionsChanged.emit(self.options_tool_id)
+
+    def _apply_redaction_mode(self, solid):
+        self.styles["mosaic"].solid_redaction = solid
+        self._settings.setValue("annotation/mosaic/solid", solid)
+        self._scene.update()
 
     def update_style(self, key, value):
         selected = self._selected_marks()
@@ -731,7 +770,7 @@ class AnnotationCanvas(QGraphicsView):
             "text": ("font_size", 6, 96), "serial": ("serial_size", 12, 96),
             "mosaic": mosaic, "eraser": ("eraser_size", 4, 120),
         }.get(self.options_tool_id, ("width", 1, 30))
-        if not self.style_key_enabled(key):
+        if not self.style_key_enabled(key) or key == "mosaic_strength" and self.style.solid_redaction:
             event.ignore()
             return
         step = 1 if event.angleDelta().y() > 0 else -1
