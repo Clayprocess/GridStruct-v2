@@ -46,9 +46,10 @@ def _feedback_recipient(config):
 def _teams_url(recipient, message):
     # 启动页和聊天页分别解码一层，保留地址中的加号及正文里的换行。
     chat = "/_#/l/chat/0/0?" + urlencode({"users": recipient, "message": message}, quote_via=quote, safe="")
+    # suppressPrompt=true 会让 Teams 启动页禁止自动拉起客户端，不能带这个参数。
     return QUrl("https://teams.microsoftonline.cn/dl/launcher/launcher.html?url="
                 + quote(chat, safe="") + f"&type=chat&deeplinkId={uuid4()}"
-                "&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true")
+                "&directDl=true&msLaunch=true&enableMobilePage=true")
 
 
 def check_updates(parent=None):

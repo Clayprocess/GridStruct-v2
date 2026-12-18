@@ -54,7 +54,9 @@ def main():
                     url = urlsplit(bytes(launch.call_args.args[0].toEncoded()).decode("ascii"))
                     assert (url.scheme, url.netloc, url.path) == (
                         "https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
-                    chat, = parse_qs(url.query, strict_parsing=True)["url"]
+                    outer = parse_qs(url.query, strict_parsing=True)
+                    assert "suppressPrompt" not in outer
+                    chat, = outer["url"]
                     path, query = chat.split("?")
                     assert path == "/_#/l/chat/0/0"
                     assert parse_qs(query, strict_parsing=True) == {
