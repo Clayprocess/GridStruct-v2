@@ -40,6 +40,11 @@ def main():
                     "复现步骤：", "实际结果：", "期望结果：",
                 ]
                 teams = buttons["打开 Teams"]
+                developer = dialog._item("maintainer")
+                label = dialog._item("developerName")
+                assert developer.property("text") == label.property("text") == "Clay Bai"
+                assert developer.isVisible() == (address == recipient)
+                assert label.isVisible() == (address != recipient)
                 if address == recipient:
                     assert teams.isEnabled()
                     launch.return_value = True
@@ -50,7 +55,7 @@ def main():
                         "https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
                     chat, = parse_qs(url.query, strict_parsing=True)["url"]
                     path, query = chat.split("?")
-                    assert path == "/_/#/l/chat/0/0"
+                    assert path == "/_#/l/chat/0/0"
                     assert parse_qs(query, strict_parsing=True) == {
                         "users": [recipient], "message": [template]}
                     warning.assert_not_called()

@@ -9,6 +9,7 @@ from subprocess import list2cmdline
 import sys
 from threading import Event
 from urllib.parse import quote, urlencode
+from uuid import uuid4
 
 from PySide6.QtWidgets import QDialog, QFileDialog, QApplication, QPushButton, QVBoxLayout
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl, Slot
@@ -48,9 +49,10 @@ def _feedback_recipient(config):
 
 def _teams_url(recipient, message):
     # 启动页和聊天页分别解码一层，保留地址中的加号及正文里的换行。
-    chat = "/_/#/l/chat/0/0?" + urlencode({"users": recipient, "message": message}, quote_via=quote)
+    chat = "/_#/l/chat/0/0?" + urlencode({"users": recipient, "message": message}, quote_via=quote, safe="")
     return QUrl("https://teams.microsoftonline.cn/dl/launcher/launcher.html?url="
-                + quote(chat, safe="") + "&type=chat&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true")
+                + quote(chat, safe="") + f"&type=chat&deeplinkId={uuid4()}"
+                "&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true")
 
 
 def check_updates(parent=None):

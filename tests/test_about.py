@@ -1,7 +1,8 @@
 """通过真实设置窗口验证关于入口，外部启动由测试截住。"""
 
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
+from uuid import UUID
 
 from PySide6.QtCore import QSettings
 from PySide6.QtTest import QTest
@@ -69,12 +70,19 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
         for name, message in (("teams", dialog._FEEDBACK_TEMPLATE), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{VERSION}：")):
             url = urlsplit(bytes(launch(name).toEncoded()).decode())
             assert (url.scheme, url.netloc, url.path) == ("https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
-            params = parse_qs(url.query)
-            chat = params.pop("url")[0]
+            params = parse_qs(url.query, strict_parsing=True)
+            chat, = params.pop("url")
+            expected = f"/_#/l/chat/0/0?users=support%2Btest%40example.invalid&message={quote(message, safe='')}"
+            assert chat == expected and VERSION in message
+            link_id, = params.pop("deeplinkId")
+            assert UUID(link_id).version == 4
+            assert url.query == (
+                f"url={quote(expected, safe='')}&type=chat&deeplinkId={link_id}"
+                "&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true"
+            )
             assert params == {"type": ["chat"], "directDl": ["true"], "msLaunch": ["true"],
                               "enableMobilePage": ["true"], "suppressPrompt": ["true"]}
-            path, query = chat.split("?")
-            assert path == "/_/#/l/chat/0/0" and VERSION in message
+            _, query = chat.split("?")
             assert parse_qs(query) == {"users": [recipient], "message": [message]}
     finally:
         window.close()

@@ -606,7 +606,7 @@ Rectangle {
                 }
                 Section {
                     category: 6
-                    keywords: "关于 GridStruct-V2 版本 维护者 Clay 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
+                    keywords: "关于 GridStruct-V2 版本 开发者 Clay Bai 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
                     Column {
                         readonly property bool matches: parent.filterText
                             ? parent.groupText.toLowerCase().includes(parent.filterText) : parent.activeGroup
@@ -618,7 +618,7 @@ Rectangle {
                         spacing: g.small
                         Row {
                             spacing: g.medium
-                            GeminiIcon { name: "gridstruct"; width: g.control; anchors.verticalCenter: parent.verticalCenter }
+                            GeminiIcon { objectName: "aboutIcon"; name: "gridstruct"; width: g.control; anchors.verticalCenter: parent.verticalCenter }
                             Column {
                                 width: parent.parent.width - g.control - g.medium
                                 GeminiText { text: "GridStruct-V2"; font.pixelSize: g.titleSize; width: parent.width }
@@ -633,12 +633,12 @@ Rectangle {
                         GeminiText { width: parent.width; text: "离线截图、文档表格识别、贴图录屏与划词翻译" }
                         Row {
                             spacing: g.tiny
-                            GeminiText { text: "维护者"; note: true }
-                            GeminiText { text: "Clay"; note: true; visible: !root.feedback }
+                            GeminiText { text: "开发者"; note: true }
+                            GeminiText { objectName: "developerName"; text: "Clay Bai"; note: true; visible: !root.feedback }
                             AbstractButton {
                                 objectName: "maintainer"
                                 visible: root.feedback
-                                text: "Clay"
+                                text: "Clay Bai"
                                 hoverEnabled: true
                                 contentItem: GeminiText {
                                     text: parent.text
