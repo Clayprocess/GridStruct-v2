@@ -104,8 +104,9 @@ class _UpdateJob:
     def run(self, root, url, plan):
         try:
             if plan is None:
-                return update.check_update(root, url, current_version=_VERSION, progress=self.progress)
-            return update.stage_update(plan, progress=self.progress)
+                return update.check_update(root, url, current_version=_VERSION,
+                                           progress=self.progress, cancelled=self.cancelled)
+            return update.stage_update(plan, progress=self.progress, cancelled=self.cancelled)
         except CancelledError:
             return None
         except Exception as error:

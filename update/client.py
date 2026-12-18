@@ -1,6 +1,6 @@
 """只在显式调用时访问分发站。暂存区位于安装目录旁，保证替换不跨卷。"""
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from functools import partial
 import hashlib
@@ -14,7 +14,7 @@ import shutil
 import ssl
 import stat
 import tempfile
-import time
+from threading import Event
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -63,8 +63,14 @@ def manifest_url(*, cleared=False):
     return os.environ.get("GRIDSTRUCT_UPDATE_URL", default)
 
 
+def _check_cancelled(events):
+    if any(event.is_set() for event in events):
+        raise CancelledError
+
+
 class _Redirect(HTTPRedirectHandler):
-    def __init__(self, url):
+    def __init__(self, url, events=()):
+        self.events = events
         try:
             host = origin(url)
         except ValueError as error:
@@ -72,6 +78,11 @@ class _Redirect(HTTPRedirectHandler):
         self.hops = 0
         self.hosts = GITHUB_HOSTS if host == "github.com" and url.startswith(GITHUB_RELEASES + "/") else {host}
         self.asset = url.rsplit("/", 1)[-1]
+
+    def https_request(self, request):
+        # urllib 在重定向时会先读完旧响应，再通过同一 opener 发起新请求。
+        _check_cancelled(self.events)
+        return request
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         self.hops += 1
@@ -93,11 +104,16 @@ class _Redirect(HTTPRedirectHandler):
         return redirected
 
 
-def _get(url, *, head=False, headers=None, timeout=30, partial_content=False):
+def _get(url, *, head=False, headers=None, timeout=30, partial_content=False, events=()):
     # Cloudflare 会把默认 Python-urllib UA 当作自动化流量拦截（1010），需使用应用标识。
     fields = {"User-Agent": "GridStruct-V2", **(headers or {})}
     request = Request(url, method="HEAD" if head else "GET", headers=fields)
-    response = build_opener(_Redirect(url)).open(request, timeout=timeout)
+    opener = build_opener(_Redirect(url, events))
+    _check_cancelled(events)
+    response = opener.open(request, timeout=timeout)
+    if any(event.is_set() for event in events):
+        response.close()
+        raise CancelledError
     allowed = (200, 206) if partial_content else (200,)
     if response.status not in allowed:
         status = response.status
@@ -115,31 +131,42 @@ def _retryable(error):
     return isinstance(error, (*NETWORK_ERRORS, ssl.SSLEOFError, DownloadIncomplete, RangeMismatch))
 
 
-def _retry(action, attempts):
+def _retry(action, attempts, events):
     for attempt in range(attempts):
         try:
-            return action(attempt)
+            _check_cancelled(events)
+            result = action(attempt)
+            _check_cancelled(events)
+            return result
         except Exception as error:
             if attempt + 1 >= attempts or not _retryable(error):
                 raise
             if isinstance(error, HTTPError):
                 error.close()
-            time.sleep(0.5 * (attempt + 1))
+            _check_cancelled(events)
+            # 分块在本轮结束时也须唤醒，不能只等待用户取消。
+            events[-1].wait(0.5 * (attempt + 1))
 
 
-def _read_range(url, start, end):
+def _read_range(url, start, end, size, events):
     headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
-    with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True) as response:
+    with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True, events=events) as response:
         if response.status != 206:
             raise ValueError("更新服务不支持分段下载")
-        return _read_range_body(response, start, end)
+        return _read_range_body(response, start, end, size)
 
 
-def _fetch_chunk(url, start, end):
-    def read(attempt):
-        return _read_range(_retry_url(url, attempt, "chunk_retry"), start, end)
+def _fetch_chunk(url, start, end, size, events, first_attempt):
+    # 只给失败块切换整层重试地址，已写盘的块不再请求。
+    def fetch(attempt):
+        target = _retry_url(url, first_attempt + attempt)
 
-    return _retry(read, 3)
+        def read(chunk_attempt):
+            return _read_range(_retry_url(target, chunk_attempt, "chunk_retry"), start, end, size, events)
+
+        return _retry(read, 3, events)
+
+    return _retry(fetch, 3 - first_attempt, events)
 
 
 def _retry_url(url, attempt, key="retry"):
@@ -152,20 +179,34 @@ def _retry_url(url, attempt, key="retry"):
     return parts._replace(query="&".join(fields)).geturl()
 
 
-def _download_ranges(url, size, dest, start, report):
-    chunks = [(offset, min(size, offset + CHUNK_SIZE) - 1) for offset in range(start, size, CHUNK_SIZE)]
+def _download_ranges(layer, dest, start, report, cancelled, attempt):
+    size = layer["size"]
+    offsets = iter(range(start, size, CHUNK_SIZE))
+    stop = Event()
     executor = ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS, thread_name_prefix="update-download")
-    futures = {executor.submit(_fetch_chunk, url, first, last): first for first, last in chunks}
+    pending = {}
     try:
-        for future in as_completed(futures):
-            offset = futures[future]
-            data = future.result()
-            dest.seek(offset)
-            dest.write(data)
-            report(len(data))
+        while True:
+            _check_cancelled((cancelled,))
+            while len(pending) < DOWNLOAD_WORKERS * 2:
+                first = next(offsets, None)
+                if first is None:
+                    break
+                last = min(size, first + CHUNK_SIZE) - 1
+                future = executor.submit(_fetch_chunk, layer["url"], first, last, size, (cancelled, stop), attempt)
+                pending[future] = first
+            if not pending:
+                return
+            # 所有连接都阻塞时也能及时结束任务，唤醒正在退避的线程。
+            done, _ = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+            while done:
+                future = done.pop()
+                dest.seek(pending.pop(future))
+                data = future.result()
+                dest.write(data)
+                report(len(data))
     finally:
-        for future in futures:
-            future.cancel()
+        stop.set()
         executor.shutdown(wait=False, cancel_futures=True)
 
 
@@ -179,15 +220,15 @@ def _fallback(url, error, progress):
         progress("fallback", 0)
 
 
-def _manifest(url, attempts=1):
+def _manifest(url, cancelled, attempts=1):
     def read(_attempt):
-        with _get(url, timeout=MANIFEST_TIMEOUT) as response:
+        with _get(url, timeout=MANIFEST_TIMEOUT, events=(cancelled,)) as response:
             raw = response.read(MAX_MANIFEST + 1)
             # HTTPResponse.read(n) 遇到提前断流时也可能正常返回短数据。
             if len(raw) <= MAX_MANIFEST and getattr(response, "length", None):
                 raise IncompleteRead(raw, response.length)
         return raw, parse_manifest(raw, url)
-    return _retry(read, attempts)
+    return _retry(read, attempts, (cancelled,))
 
 
 def inspect_install(root, data, current_version, progress=None):
@@ -256,19 +297,20 @@ def _plan(root, url, current_version, raw, data, progress):
                       hashlib.sha256(raw).hexdigest(), baseline, content_hash(payload))
 
 
-def check_update(root, url=None, *, current_version, progress=None):
+def check_update(root, url=None, *, current_version, progress=None, cancelled=None):
     """以当前运行版本为最低版本。向用户展示返回计划的版本、说明、分层及总字节数。"""
+    cancelled = cancelled or Event()
     root = Path(root).absolute()
     url = url or manifest_url(cleared=url == "")
     if progress:
         progress("checking", 0)
     with locked_install(root):
         try:
-            raw, data = _manifest(url, CHECK_ATTEMPTS)
+            raw, data = _manifest(url, cancelled, CHECK_ATTEMPTS)
         except NETWORK_ERRORS as error:
             _fallback(url, error, progress)
             url = MANIFEST_URL
-            raw, data = _manifest(url)
+            raw, data = _manifest(url, cancelled)
         return _plan(root, url, current_version, raw, data, progress)
 
 
@@ -280,54 +322,54 @@ def verify(stream, expected, dest=None, on_chunk=None):
         raise ValueError("更新文件 SHA-256 不符")
 
 
-def _fetch_archive(layer, archive, progress):
-    for attempt in range(3):
+def _fetch_archive(layer, archive, progress, cancelled=None):
+    cancelled = cancelled or Event()
+    size = layer["size"]
+    first_end = min(CHUNK_SIZE, size) - 1
+    headers = {"Range": f"bytes=0-{first_end}", "Accept-Encoding": "identity"}
+    reported = 0
+
+    def report(count):
+        nonlocal reported
+        reported += count
         if progress:
-            progress("downloading", 0)
-        reported = 0
+            progress("downloading", count)
 
-        def report(count):
-            nonlocal reported
-            reported += count
-            if progress:
-                progress("downloading", count)
-
-        on_chunk = report if progress else None
+    def first_request(attempt):
+        # 仅未分段的响应可能在中途断流后需要回退进度。
+        if attempt:
+            dest.seek(0)
+            dest.truncate()
+            report(-reported)
+        report(0)
         url = _retry_url(layer["url"], attempt)
-        with archive.open("xb") as dest:
-            try:
-                first_end = min(CHUNK_SIZE, layer["size"]) - 1
-                headers = {"Range": f"bytes=0-{first_end}", "Accept-Encoding": "identity"}
-                with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True) as response:
-                    if response.status == 200:
-                        verify(response, layer, dest, on_chunk)
-                        return
-                    first = _read_range_body(response, 0, first_end)
-                    dest.write(first)
-                    report(len(first))
-                    if first_end + 1 < layer["size"]:
-                        _download_ranges(url, layer["size"], dest, first_end + 1, report)
-            except (*NETWORK_ERRORS, ssl.SSLEOFError, DownloadIncomplete, RangeMismatch) as error:
-                reason = error.reason if isinstance(error, URLError) else error
-                if (attempt == 2 or isinstance(reason, ssl.SSLError) and not isinstance(reason, ssl.SSLEOFError)
-                        or isinstance(error, HTTPError) and error.code not in RETRY_HTTP_CODES):
-                    raise
-                if isinstance(error, HTTPError):
-                    error.close()
-        if reported == layer["size"]:
+        with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True, events=(cancelled,)) as response:
+            if response.status == 200:
+                verify(response, layer, dest, report)
+                return None
+            first = _read_range_body(response, 0, first_end, size)
+        dest.write(first)
+        report(len(first))
+        return attempt
+
+    dest = archive.open("xb")
+    try:
+        with dest:
+            attempt = _retry(first_request, 3, (cancelled,))
+            if attempt is not None and first_end + 1 < size:
+                _download_ranges(layer, dest, first_end + 1, report, cancelled, attempt)
+        if attempt is not None:
             with archive.open("rb") as stream:
                 verify(stream, layer)
-            return
+    except BaseException:
         archive.unlink()
-        if progress:
-            # 进度是累计字节数，只扣掉本次失败的部分，保留之前已验完的层。
-            progress("downloading", -reported)
+        raise
 
 
-def _read_range_body(response, start, end):
+def _read_range_body(response, start, end, size):
     content_range = getattr(response, "headers", {}).get("Content-Range")
     if content_range is not None and not re.fullmatch(
-        rf"bytes {start}-{end}/(?:[0-9]+|\*)", content_range, re.IGNORECASE
+        rf"bytes {start}-{end}/{size}", content_range, re.IGNORECASE
     ):
         raise RangeMismatch("更新服务返回的字节范围与请求不符")
     length = end - start + 1
@@ -337,9 +379,9 @@ def _read_range_body(response, start, end):
     return data
 
 
-def _download(layer, directory, progress):
+def _download(layer, directory, progress, cancelled):
     archive = directory / "layer.zip"
-    _fetch_archive(layer, archive, progress)
+    _fetch_archive(layer, archive, progress, cancelled)
     if progress:
         progress("verifying", 0)
     files = layer["files"]
@@ -378,20 +420,21 @@ class StagedUpdate:
         shutil.rmtree(self.directory)
 
 
-def stage_update(plan: UpdatePlan, *, progress=None):
+def stage_update(plan: UpdatePlan, *, progress=None, cancelled=None):
     """只接受用户确认过的计划。复核失败时不下载任何 ZIP，必须重新确认。"""
+    cancelled = cancelled or Event()
     try:
-        return _stage(plan, plan.url, progress)
+        return _stage(plan, plan.url, progress, cancelled)
     except NETWORK_ERRORS as error:
         _fallback(plan.url, error, progress)
-        return _stage(plan, MANIFEST_URL, progress)
+        return _stage(plan, MANIFEST_URL, progress, cancelled)
 
 
-def _stage(plan, url, progress):
+def _stage(plan, url, progress, cancelled):
     if progress:
         progress("checking", 0)
     with locked_install(plan.root):
-        raw, data = _manifest(url, CHECK_ATTEMPTS if url != MANIFEST_URL else 1)
+        raw, data = _manifest(url, cancelled, CHECK_ATTEMPTS if url != MANIFEST_URL else 1)
         if url != plan.url:
             plan = replace(plan, url=url, digest=hashlib.sha256(raw).hexdigest())
         if _plan(plan.root, url, plan.current_version, raw, data, progress) != plan:
@@ -399,7 +442,7 @@ def _stage(plan, url, progress):
     directory = Path(tempfile.mkdtemp(prefix=".gridstruct-update-", dir=plan.root.parent))
     try:
         for name in plan.layers:
-            _download(data["layers"][name], directory, progress)
+            _download(data["layers"][name], directory, progress, cancelled)
         (directory / "manifest.json").write_bytes(raw)
         return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
                             plan.baseline, plan.current_version)
