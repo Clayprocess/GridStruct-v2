@@ -799,6 +799,7 @@ def check_image_entries(image, result, png):
             flush(app)
             assert "source" not in dialog.space.cards
         editor = dialog.text_pane._text
+        original = editor.toPlainText()
         # 贴图或截图已关闭，编辑共享草稿不能再调用已销毁窗口的信号。
         with patch.object(sys, "excepthook") as errors:
             editor.insertPlainText("人工修改")
@@ -827,6 +828,12 @@ def check_image_entries(image, result, png):
             assert dialog.mode == "text" and dialog._review is not None
             dialog.activateWindow()
             flush(app)
+            assert dialog.text_pane._text is editor
+            editor.setFocus()
+            QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
+            assert editor.toPlainText() == original
+            QTest.keyClick(editor, Qt.Key_Y, Qt.ControlModifier)
+            assert editor.toPlainText() == draft
             QTest.keyClick(dialog, Qt.Key_Tab, Qt.ControlModifier)
             flush(app)
             assert dialog.mode == "table"

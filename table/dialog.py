@@ -579,7 +579,7 @@ class TableDialog(BaseDialog):
         self._stack.setCurrentWidget(self._table_pane)
         self.space.schedule()
 
-    def _show_text_page(self, image=None):
+    def _show_text_page(self, image=None, *, chosen_layout=None):
         from ocr import OCRDocument
         page = self.pages[self._index] if self.pages else None
         document = self.entry_document if self._index == 0 else None
@@ -608,7 +608,7 @@ class TableDialog(BaseDialog):
         if page is not None and self._state.regions is not None:
             self._show_wait(STAGES["structure"])
             return
-        layout, conflict = self._page_layout(page, pixmap, document, pane)
+        layout, pending = (chosen_layout, None) if chosen_layout else self._page_layout(page, pixmap, document, pane)
         # 只更新仍对应本窗旧版式的共享草稿，不能覆盖其他窗口的全文修改。
         refresh_draft = (document is self.entry_document and isinstance(pane, DocumentPane)
                          and document.draft is not None and document.draft == page_text(pane.layout_page))
@@ -620,12 +620,12 @@ class TableDialog(BaseDialog):
             prefix = f"第 {self._index + 1} 页 · " if len(self.pages) > 1 else ""
             if layout:
                 pane = DocumentPane(document, pixmap, layout, compact=self._state.text_source == "hybrid")
-                pane.word.clicked.connect(self._export_word)
                 pane.openTable.connect(self._open_block)
                 if document is self.entry_document:
                     pane.changed.connect(self._share_edits)
             else:
                 pane = TextPane(document, pixmap, page_prefix=prefix)
+            pane.word.clicked.connect(self._export_word)
             QShortcut("Ctrl+S", pane, self.export_text).setAutoRepeat(False)
             self._text_panes[self._index] = pane
             self._stack.addWidget(pane)
@@ -641,14 +641,15 @@ class TableDialog(BaseDialog):
             if refresh_draft:
                 document.set_draft(page_text(layout))
         else:
-            pane.conflict = conflict
-            if conflict:
+            pane.pending_layout = pending
+            pane.word.setVisible(pending is not None and pane.has_history)
+            if pending and not pane.has_history:
                 pane._status.setText("草稿无法自动分块，当前保留全文，未套用校对表格")
         self.text_pane = pane
         self._stack.setCurrentWidget(pane)
         if first_display and document.draft is None and (document or layout):
             unfold_result(pane.body if layout else pane._text)
-        self._resolve.setVisible(conflict is not None)
+        self._resolve.setVisible(pending is not None)
         self._include.setVisible(bool(layout) and any(t.review.document.source == "fallback"
                                                       and t.review.region_id in layout.pending_regions for t in self._state.tables))
         self.space.set_preview(pane.preview if pixmap else self.space.waiting, pane.preview if pixmap else None)
@@ -672,7 +673,7 @@ class TableDialog(BaseDialog):
         self._show_text_page()
 
     def _page_layout(self, page, pixmap, document, pane):
-        """返回可直接编辑的版式，或需要与原草稿比对的冲突版式。"""
+        """返回可直接展示的版式，或保留全文编辑器、等待用户选择的原始版式。"""
         if page is None or not self._state.analyzed:
             return None, None
         reviews = [t.review for t in self._state.tables]
@@ -692,6 +693,9 @@ class TableDialog(BaseDialog):
         if not layout.blocks or (document is self.entry_document and not layout.pending_regions and not any(
                 isinstance(b, (ColumnGroup, TableBlock)) for b in layout.blocks)):
             return None, None
+        # 分块会销毁全文编辑器。即使已撤销回原文，Qt 仍可能持有重做记录。
+        if pane and pane.has_history:
+            return None, layout
         if document.draft is not None:
             updated = import_draft(layout, document)
             return (updated, None) if updated else (None, layout)
@@ -715,11 +719,20 @@ class TableDialog(BaseDialog):
 
     def _resolve_draft(self):
         pane = self.text_pane
-        if ask_confirmation(self, "改用文档版式",
-                            f"将清除全文草稿并使用校对表格。\n\n草稿\n{pane._document.text()}\n\n文档\n{page_text(pane.conflict)}",
-                            confirm_text="改用文档", destructive=True):
-            pane._document.set_layout(pane._document.layout)
-            self._show_text_page()
+        document = pane._document
+        # 分析完成后用户可能继续改字或撤销，按点击时的全文重新匹配。
+        layout = pane.pending_layout if document.draft is None else import_draft(pane.pending_layout, document)
+        if layout is None:
+            message = (f"将清除全文草稿并使用校对表格。\n\n草稿\n{document.text()}\n\n文档\n"
+                       f"{page_text(pane.pending_layout)}")
+        else:
+            message = "将保留正文修改并按文档版式显示。切换后无法撤销或重做之前的全文编辑。"
+        if not ask_confirmation(self, "改用文档版式", message, confirm_text="改用文档", destructive=True):
+            return
+        if layout is None:
+            document.set_layout(document.layout)
+            layout = pane.pending_layout
+        self._show_text_page(chosen_layout=layout)
 
     def _open_block(self, region_id):
         self.set_mode("table")

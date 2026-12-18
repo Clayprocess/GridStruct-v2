@@ -8,6 +8,7 @@ from ocr import OCRReviewPane, LAYOUTS
 from styles import tokens as T
 from ui import AppButton, AppDropdown, tinted_icon
 from .document import escape_text
+from .document_view import word_button
 from .reference import markdown_button
 
 
@@ -144,7 +145,14 @@ class TextPane(OCRReviewPane):
         row.addWidget(self._status, 1)
         row.addWidget(self.markdown)
         row.addWidget(self._copy)
+        self.word = word_button(row, self.markdown, "导出整份原文为 Word 文档（全部页）", self._copy)
+        self.word.hide()
         layout.addLayout(row)
+
+    @property
+    def has_history(self):
+        document = self._text.document()
+        return document.isUndoAvailable() or document.isRedoAvailable()
 
     def _button(self, text, icon, tip, button_type=None):
         if icon == "eraser":
