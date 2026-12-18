@@ -18,8 +18,8 @@ from PySide6.QtQuick import QQuickItem
 
 import update
 from qml import GeminiView
-from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, show_message,
-                show_toast, subscribe_theme, translation_installed)
+from ui import (AppButton, BaseDialog, FramelessChrome, MessageDialog, TranslationTask, ask_confirmation,
+                show_message, show_toast, standard_window, subscribe_theme, translation_installed)
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .feedback import feedback_template
@@ -53,11 +53,17 @@ def _teams_url(recipient, message):
 
 def check_updates(parent=None):
     """托盘的手动检查与设置页共用同一入口。"""
-    dialog = SettingsDialog(parent, getattr(QApplication.instance(), "apply_hotkeys", None))
-    dialog._root.navigate(6)
-    QTimer.singleShot(0, dialog, dialog._update_action)
-    dialog.exec()
-    dialog.deleteLater()
+    apply = getattr(QApplication.instance(), "apply_hotkeys", None)
+    if parent is None:
+        dialog = SettingsDialog.open_from_tray(apply, about=True)
+    else:
+        dialog = SettingsDialog(parent, apply)
+        dialog._root.navigate(6)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+    # 复用窗口时，已有的下载或重启按钮不能当作“检查更新”点击。
+    if not (dialog._job or dialog._plan or dialog._stage):
+        dialog._update_action()
 
 
 _UPDATE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="app-update")
@@ -201,6 +207,9 @@ class _PackageTask(TranslationTask):
 
 
 class SettingsDialog(BaseDialog):
+    # 独立窗口没有父对象，非模态 show() 返回后仍需持有它。
+    _standalone = None
+
     @classmethod
     def open_from_tray(cls, apply_hotkeys, *, about=False):
         existing = next((w for w in QApplication.topLevelWidgets() if isinstance(w, cls) and w.isVisible()), None)
@@ -213,12 +222,20 @@ class SettingsDialog(BaseDialog):
             dialog.raise_()
             dialog.activateWindow()
         else:
-            dialog.exec()
-            dialog.deleteLater()
+            cls._standalone = dialog
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.finished.connect(cls._release_window)
+            dialog.show()
+        return dialog
+
+    @classmethod
+    def _release_window(cls):
+        cls._standalone = None
 
     def __init__(self, parent=None, apply_hotkeys=None):
         """apply_hotkeys(texts) 在录入时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
         super().__init__(parent)
+        standard_window(self)
         self._apply_hotkeys = apply_hotkeys
         self.setWindowTitle("设置")
         center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
@@ -322,7 +339,9 @@ class SettingsDialog(BaseDialog):
         self._root.queryChanged.connect(self._reset_update)
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
-        self._install_chrome(rounded=True)
+        self._chrome = FramelessChrome(self, rounded=True)
+        for button in self._chrome.findChildren(AppButton):
+            button.setFocusPolicy(Qt.NoFocus)
         if self.testAttribute(Qt.WA_TranslucentBackground):
             # 自绘阴影只允许圆角外侧透出底板。
             self._root.setProperty("rounded", True)
@@ -331,6 +350,8 @@ class SettingsDialog(BaseDialog):
         else:
             # 原生圆角不能依赖透明的 Quick 帧与下层 QWidget 合成。
             self._fade.setDuration(0)
+            # 默认 QDialog 用卡片色，分数缩放下 Quick 与底板未覆盖的边缘会露白。
+            self.setObjectName("SettingsWindow")
             subscribe_theme(self._clear_canvas)
 
     @Slot(str)

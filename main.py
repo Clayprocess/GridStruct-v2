@@ -180,11 +180,12 @@ def main() -> int:
     app.record_flow = recording
 
     def _selection_available():
-        # 独立设置在切到其他应用后仍是模态窗口。确认框、截图和录制期间继续禁止取词。
+        # 设置前台录入快捷键时不取词，切到其他应用后允许划词和 Alt+T。
         modal = app.activeModalWidget()
         background_settings = (isinstance(modal, SettingsDialog) and modal.parentWidget() is None
                                and not modal.isActiveWindow())
-        return flow.idle and recording.idle and (modal is None or background_settings)
+        available = not isinstance(app.activeWindow(), SettingsDialog) if modal is None else background_settings
+        return flow.idle and recording.idle and available
 
     selection = SelectionController(app, _selection_available)
     flow.beforeCapture.connect(selection.dismiss)

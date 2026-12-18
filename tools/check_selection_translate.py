@@ -1821,17 +1821,18 @@ def check_card(app, config):
             wait(app, lambda: not session.active, "关闭后任务未结束")
             assert not root.property("result")
 
-    pages = []
     with patch("selection.card.translation_installed", return_value=(False, "")), \
-            patch("settings.dialog.get_settings", return_value=config), \
-            patch.object(SettingsDialog, "exec", lambda d: pages.append(d._root.property("page"))):
+            patch("settings.dialog.get_settings", return_value=config):
         card.present(uia.Selection("Hello world"))
         QTest.qWait(50)
         assert item("settings").isVisible()
         assert card.grabFramebuffer().save(str(OUTPUT / "install.png"))
         click(card, item("settings"))
         assert not card.isVisible()
-        assert pages == [5]
+        dialog = SettingsDialog._standalone
+        assert dialog.isVisible() and not dialog.isModal() and dialog._root.property("page") == 5
+        dialog.close()
+        assert SettingsDialog._standalone is None
     card.deleteLater()
 
 
@@ -2013,6 +2014,20 @@ def check_selection_wakeup(app):
         wait(app, lambda: not root.property("running"), "首次翻译未完成")
         assert root.property("result") == "译文"
         ctrl.dismiss()
+
+        tray = SettingsDialog.open_from_tray(app.apply_hotkeys)
+        assert not tray.isModal() and app.activeModalWidget() is None
+        with patch.object(app, "activeWindow", return_value=tray):
+            hotkey()
+            assert not child.poll()
+        tray.showMinimized()
+        with patch.object(app, "activeWindow", return_value=None):
+            for badge in (True, False):
+                assert "发票" in select("invoice", badge).property("result")
+                ctrl.dismiss()
+        assert SettingsDialog.open_from_tray(app.apply_hotkeys) is tray and not tray.isMinimized()
+        tray.close()
+        assert SettingsDialog._standalone is None
 
         settings = SettingsDialog(apply_hotkeys=app.apply_hotkeys)
         stack.callback(settings.deleteLater)
