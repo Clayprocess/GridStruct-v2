@@ -529,7 +529,9 @@ class TableDialog(BaseDialog):
                 self.analysisRequested.emit()
             # 此时原生窗口已创建，可从目标屏的工作区扣除真实标题栏和边框。
             if self.size() == QSize(*T.WORKBENCH_MAX_SIZE):
-                bounds = self.screen().availableGeometry()
+                # QWidget.screen() 会让 PySide6 在关窗时一并释放截图和录屏共用的屏幕包装对象。
+                screen = QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+                bounds = screen.availableGeometry()
                 margins = self.windowHandle().frameMargins()
                 self.resize((bounds.size() * .8).boundedTo(bounds.size().shrunkBy(margins)))
                 frame = self.frameGeometry()

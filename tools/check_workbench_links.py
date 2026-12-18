@@ -37,7 +37,7 @@ def screenshot(dialog, name):
 def check_size():
     for bounds in (QRect(2560, 0, 2560, 1400), QRect(0, 0, 800, 600)):
         dialog = TableDialog(sample()[0])
-        with patch.object(dialog.screen(), "availableGeometry", return_value=bounds):
+        with patch.object(app.primaryScreen(), "availableGeometry", return_value=bounds):
             dialog.show()
             flush(app)
         assert dialog.size() == (bounds.size() * .8).expandedTo(dialog.minimumSize()), dialog.size()

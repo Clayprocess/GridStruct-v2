@@ -505,7 +505,8 @@ def check_escape_and_size(app):
     dialog = TableDialog([ImagePage(image, records)], initial_mode="table")
     dialog.show()
     flush(app)
-    assert dialog.screen().availableGeometry().contains(dialog.frameGeometry()), dialog.frameGeometry()
+    frame = dialog.frameGeometry()
+    assert app.screenAt(frame.center()).availableGeometry().contains(frame), frame
     assert dialog.windowTitle() == "GridStruct-V2"
     QTest.keyClick(dialog, Qt.Key_Escape)
     assert dialog.isVisible()

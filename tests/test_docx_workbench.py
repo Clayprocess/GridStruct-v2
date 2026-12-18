@@ -35,7 +35,7 @@ def workbench(qapp, tmp_path, pages):
     first, second = pages
     dialog = TableDialog([first, second])
     dialog._word_path = Mock(return_value=str(tmp_path / "result.docx"))
-    # 覆盖三卡窄窗，同时避免离屏 Qt 自动调整窗口时接管共享的 QScreen。
+    # 覆盖三卡窄窗。
     dialog.resize(1080, 780)
     dialog.show()
     dialog.activateWindow()
@@ -59,6 +59,20 @@ def title_editor(pane):
     editor = pane.body.views[0]
     assert isinstance(editor, QTextEdit) and editor.toPlainText() == first.text
     return editor
+
+
+def test_close_workbench_keeps_recording_screens(qapp, tmp_path, monkeypatch):
+    from capture import ScreenManager
+
+    settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat)
+    monkeypatch.setattr("settings.get_settings", lambda: settings)
+    # 先启动截图，再让工作台按屏幕自动定尺寸，关闭后录屏仍要使用原来的屏幕对象。
+    screens = ScreenManager.instance().screens
+    before = [screen.geometry() for screen in screens]
+    dialog = open_document()
+    dialog.close()
+    flush(qapp)
+    assert [screen.geometry() for screen in screens] == before
 
 
 @pytest.mark.parametrize("entry", ["file", "capture", "draft", "redo"])
