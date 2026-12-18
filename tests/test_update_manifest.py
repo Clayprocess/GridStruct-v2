@@ -23,6 +23,10 @@ DLL = "_internal/PySide6/Qt6Core.dll"
 USER = "user-data/translation/pack/model.gguf"
 
 
+def request_url(url):
+    return url.full_url if hasattr(url, "full_url") else url
+
+
 def write(root, name, content):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +119,7 @@ def test_retry_only_failed_layer(bundle, site, monkeypatch, fault):
 
     def fetch(self, url, **kwargs):
         response = original(self, url, **kwargs)
+        url = request_url(url)
         if url == runtime and requests.count(url) == 1:
             if fault == "short":
                 response.truncate(10)
@@ -128,10 +133,294 @@ def test_retry_only_failed_layer(bundle, site, monkeypatch, fault):
     monkeypatch.setattr(OpenerDirector, "open", fetch)
     progress = []
     stage = stage_update(plan, progress=lambda phase, size: progress.append((phase, size)))
-    assert requests[2:] == [data["layers"]["app"]["url"], runtime, runtime]
+    assert requests[2:] == [data["layers"]["app"]["url"], runtime, runtime + "?retry=1"]
     assert sum(count for phase, count in progress if phase == "downloading") == plan.size
     assert (stage.directory / "files" / DLL).read_bytes() == DLL.encode()
     stage.discard()
+
+
+def test_manifest_retry_recovers_before_fallback(bundle, site, monkeypatch):
+    from urllib.request import OpenerDirector
+    from update import check_update
+    from update.client import MANIFEST_TIMEOUT
+
+    _, _, requests = site
+    custom = BASE + "/manifest.json"
+    original = OpenerDirector.open
+    failures = []
+    timeouts = []
+
+    def fetch(self, url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        target = request_url(url)
+        if target == custom and not failures:
+            failures.append(target)
+            raise TimeoutError
+        return original(self, url, **kwargs)
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    write(bundle, APP, b"old")
+    plan = check_update(bundle, custom, current_version="1")
+    assert plan.url == custom and failures == [custom] and requests == [custom]
+    assert timeouts == [MANIFEST_TIMEOUT] * 2
+    assert 0 < MANIFEST_TIMEOUT <= 15
+
+
+def test_retry_closes_http_error_before_next_request(monkeypatch):
+    from io import BytesIO
+    from urllib.error import HTTPError
+    from update import client
+
+    body = BytesIO()
+    error = HTTPError(BASE, 503, "busy", {}, body)
+    event = client.Event()
+    monkeypatch.setattr(event, "wait", lambda seconds: False)
+
+    def fetch(attempt):
+        if not attempt:
+            raise error
+        assert body.closed
+
+    client._retry(fetch, 2, (event,))
+
+
+@pytest.mark.parametrize("host", ["updates.example.org", "github.com", "release-assets.githubusercontent.com"])
+def test_chunk_retry_url(monkeypatch, host):
+    from update import client
+
+    urls = []
+
+    def read(url, start, end, size, events):
+        urls.append(url)
+        if len(urls) < 3:
+            raise TimeoutError
+        return b"ok"
+
+    monkeypatch.setattr(client, "_read_range", read)
+    event = client.Event()
+    monkeypatch.setattr(event, "wait", lambda seconds: False)
+    url = client._retry_url(f"https://{host}/layer.zip", 1)
+    assert client._fetch_chunk(url, 2, 3, 4, (event,), 0) == b"ok"
+    if host == "updates.example.org":
+        assert url.endswith("?retry=1")
+        assert urls == [url, url + "&chunk_retry=1", url + "&chunk_retry=2"]
+    else:
+        assert urls == [f"https://{host}/layer.zip"] * 3
+
+
+@pytest.mark.parametrize("fault, offset", [("reset", 8), ("short", 8), ("range", 8), ("range", 0), ("total", 0), ("total", 8)])
+def test_ranged_download_retries_chunk(bundle, site, monkeypatch, fault, offset):
+    from io import BytesIO
+    from urllib.request import OpenerDirector
+    from update import check_update, stage_update
+    from update import client as update_client
+
+    output, data, _ = site
+    monkeypatch.setenv("GRIDSTRUCT_UPDATE_URL", BASE + "/manifest.json")
+    monkeypatch.setattr(update_client, "CHUNK_SIZE", 8)
+    monkeypatch.setattr(update_client, "DOWNLOAD_WORKERS", 2)
+    write(bundle, APP, b"old")
+    archive_body = (output / data["layers"]["app"]["url"].split("/")[-1]).read_bytes()
+    ranges = []
+    failed = set()
+    original = OpenerDirector.open
+
+    def fetch(self, url, **kwargs):
+        target = request_url(url)
+        if target == BASE + "/manifest.json":
+            return original(self, url, **kwargs)
+        assert any(key.lower() == "user-agent" and value == "GridStruct-V2" for key, value in url.headers.items())
+        header = url.headers.get("Range")
+        first, last = map(int, header.removeprefix("bytes=").split("-"))
+        ranges.append((first, last))
+        body = archive_body[first:last + 1]
+        response = BytesIO(body)
+        response.status = 206
+        if fault == "range":
+            response.headers = {"Content-Range": f"bytes {first}-{last}/{len(archive_body)}"}
+        if first == offset and first not in failed:
+            failed.add(first)
+            if fault == "reset":
+                raise ConnectionResetError
+            if fault == "short":
+                response.truncate(len(body) - 1)
+            if fault == "total":
+                response.headers = {"Content-Range": f"bytes {first}-{last}/{len(archive_body) + 1}"}
+                response.read = lambda size: pytest.fail("总长错误不应读取正文")
+            if fault == "range":
+                response.headers["Content-Range"] = f"bytes {first + 1}-{last + 1}/{len(archive_body)}"
+                response.read = lambda size: pytest.fail("错误范围不应读取正文")
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    plan = check_update(bundle, current_version="1")
+    progress = []
+    stage = stage_update(plan, progress=lambda phase, size: progress.append((phase, size)))
+    assert ranges.count((offset, offset + 7)) == 2
+    assert len(ranges) == len(set(ranges)) + 1
+    assert {first for first, _ in ranges} == set(range(0, plan.size, 8))
+    assert all(last == min(plan.size, first + 8) - 1 for first, last in ranges)
+    assert stage.directory.joinpath("files", APP).read_bytes() == APP.encode()
+    assert sum(size for phase, size in progress if phase == "downloading") == plan.size
+    stage.discard()
+
+
+def test_cancel_during_backoff(monkeypatch):
+    from concurrent.futures import CancelledError
+    from threading import Event
+    from update import client
+
+    cancelled = Event()
+    calls = []
+
+    def fail(attempt):
+        calls.append(attempt)
+        raise TimeoutError
+
+    def cancel(seconds):
+        cancelled.set()
+        return True
+
+    monkeypatch.setattr(cancelled, "wait", cancel)
+    with pytest.raises(CancelledError):
+        client._retry(fail, 3, (cancelled,))
+    assert calls == [0]
+
+
+def test_cancel_manifest_job_stops_retries(bundle, monkeypatch):
+    from threading import Event
+    from urllib.request import OpenerDirector
+    from settings.dialog import _UpdateJob
+
+    started, release = Event(), Event()
+    requests = []
+
+    def fetch(self, request, **kwargs):
+        requests.append(request.full_url)
+        started.set()
+        assert release.wait(5)
+        raise TimeoutError
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    job = _UpdateJob(bundle, BASE + "/manifest.json", None)
+    assert started.wait(5)
+    job.cancel()
+    release.set()
+    assert job.future.result(timeout=5) is None
+    assert requests == [BASE + "/manifest.json"]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_job_exit_stops_blocked_chunk(bundle, site, monkeypatch, cancel):
+    from io import BytesIO
+    from threading import Event
+    from urllib.request import OpenerDirector
+    from settings.dialog import _UpdateJob
+    from update import client
+
+    output, data, _ = site
+    layer = data["layers"]["app"]
+    body = (output / layer["url"].split("/")[-1]).read_bytes()
+    write(bundle, APP, b"old")
+    plan = client.check_update(bundle, current_version="1")
+    width = (len(body) + 2) // 3
+    monkeypatch.setattr(client, "CHUNK_SIZE", width)
+    original = OpenerDirector.open
+    blocked, third, release, finish = (Event() for _ in range(4))
+    urls = []
+    futures = []
+    submit = client.ThreadPoolExecutor.submit
+
+    def track(pool, *args):
+        future = submit(pool, *args)
+        futures.append(future)
+        return future
+
+    def fetch(self, request, **kwargs):
+        if request.full_url == plan.url:
+            return original(self, request, **kwargs)
+        urls.append(request.full_url)
+        start = int(request.headers["Range"].split("=")[1].split("-")[0])
+        if start == width:
+            blocked.set()
+            assert release.wait(5)
+            raise TimeoutError
+        if start:
+            third.set()
+            assert finish.wait(5)
+            if not cancel:
+                raise ValueError("分块响应无效")
+        response = BytesIO(body[start:start + width])
+        response.status = 206
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    monkeypatch.setattr(client.ThreadPoolExecutor, "submit", track)
+    job = _UpdateJob(bundle, plan.url, plan)
+    try:
+        assert blocked.wait(5) and third.wait(5)
+        if cancel:
+            job.cancel()
+        finish.set()
+        result = job.future.result(timeout=3)
+        assert result is None if cancel else isinstance(result, str)
+    finally:
+        release.set()
+        finish.set()
+    for future in futures:
+        if not future.cancelled():
+            future.exception(timeout=5)
+    assert urls == [layer["url"]] * 3
+    assert not list(bundle.parent.glob(".gridstruct-update-*"))
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
+    from io import BytesIO
+    from urllib.request import OpenerDirector
+    from update import client
+
+    body = bytes(range(64))
+    layer = dict(size=len(body), sha256=hashlib.sha256(body).hexdigest(), url=BASE + "/app.zip")
+    archive = tmp_path / "layer.zip"
+    monkeypatch.setattr(client, "CHUNK_SIZE", 1)
+    monkeypatch.setattr(client, "DOWNLOAD_WORKERS", 2)
+    submit = client.ThreadPoolExecutor.submit
+    pending = peak = 0
+    requests = []
+
+    def track(pool, *args):
+        nonlocal pending, peak
+        pending += 1
+        peak = max(peak, pending)
+        return submit(pool, *args)
+
+    def progress(phase, count):
+        nonlocal pending
+        if count and pending:
+            pending -= 1
+
+    def fetch(self, request, **kwargs):
+        start = int(request.headers["Range"].split("=")[1].split("-")[0])
+        requests.append((start, request.full_url))
+        if start == 1 and "?retry=1" not in request.full_url:
+            raise TimeoutError
+        response = BytesIO(b"x" if corrupt and start == 2 else body[start:start + 1])
+        response.status = 206
+        return response
+
+    monkeypatch.setattr(client.ThreadPoolExecutor, "submit", track)
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    if corrupt:
+        with pytest.raises(ValueError, match="SHA-256"):
+            client._fetch_archive(layer, archive, progress)
+        assert not archive.exists()
+    else:
+        client._fetch_archive(layer, archive, progress)
+        assert archive.read_bytes() == body
+    assert 1 <= peak <= 4
+    assert sorted(start for start, _ in requests) == sorted([*range(64), 1, 1, 1])
+    assert (1, layer["url"] + "?retry=1") in requests
 
 
 def test_cancel_before_retry(bundle, site):
@@ -182,8 +471,8 @@ def test_update_error_and_private_log(bundle, site, monkeypatch, fault, caplog):
         original = OpenerDirector.open
 
         def fetch(self, url, **kwargs):
-            if url == layer["url"]:
-                requests.append(url)
+            if request_url(url) == layer["url"]:
+                requests.append(layer["url"])
                 raise URLError(SSLCertVerificationError("https://proxy/?token=private-key"))
             return original(self, url, **kwargs)
         monkeypatch.setattr(OpenerDirector, "open", fetch)
@@ -201,7 +490,8 @@ def test_update_error_and_private_log(bundle, site, monkeypatch, fault, caplog):
 
     message = _UpdateJob(bundle, url, plan).future.result(timeout=5)
     assert expected in message
-    assert requests.count(layer["url"]) == {"short": 3, "sha": 1, "tls": 1}.get(fault, 0)
+    attempts = [url for url in requests if url.split("?", 1)[0] == layer["url"]]
+    assert len(attempts) == {"short": 3, "sha": 1, "tls": 1}.get(fault, 0)
     assert log.stat().st_size <= 256 * 1024
     text = log.read_text(encoding="utf-8")
     assert text.startswith("previous\n") and detail in text
@@ -308,8 +598,9 @@ def site(bundle, tmp_path, monkeypatch):
     requests = []
 
     def fetch(self, url, **kwargs):
+        url = request_url(url)
         requests.append(url)
-        body = (output / url.removeprefix(BASE + "/")).read_bytes()
+        body = (output / url.removeprefix(BASE + "/").split("?", 1)[0]).read_bytes()
         response = BytesIO(body)
         response.status = 200
         return response
@@ -1211,6 +1502,7 @@ def test_default_and_fallback(bundle, site, monkeypatch, failure):
     github = json.dumps(data).replace(BASE, TAG).encode()
 
     def fetch(self, url, **kwargs):
+        url = request_url(url)
         requests.append(url)
         if url == custom:
             if failure == "tls":
@@ -1229,7 +1521,9 @@ def test_default_and_fallback(bundle, site, monkeypatch, failure):
         assert requests == [custom]
         return
     plan = check_update(bundle, custom, current_version="1")
-    assert plan.url == LATEST and requests == ([custom] if custom else []) + [LATEST]
+    retries = 3 if failure in {"timeout", "http"} else 1
+    expected = ([custom] * retries if custom else []) + [LATEST]
+    assert plan.url == LATEST and requests == expected
     stage_update(plan).discard()
     assert requests[-2:] == [LATEST, data["layers"]["app"]["url"].replace(BASE, TAG)]
 
@@ -1397,10 +1691,12 @@ def test_stage_fallback_binds_confirmed_layers(bundle, site, monkeypatch, failur
     custom_fetch = OpenerDirector.open
 
     def fetch(self, url, **kwargs):
+        original_url = url
+        url = request_url(url)
         if url.startswith(BASE):
-            if failure == "manifest" or url == custom_zip and failure != "tampered":
+            if failure == "manifest" or url.split("?", 1)[0] == custom_zip and failure != "tampered":
                 raise TimeoutError
-            response = custom_fetch(self, url, **kwargs)
+            response = custom_fetch(self, original_url, **kwargs)
             if url == custom_zip:
                 response.write(b"bad")
                 response.seek(0)
