@@ -56,6 +56,12 @@ def test_clean_selection_history_and_copy(qapp):
     dialog = merged_dialog(qapp, rows, ())
     table = dialog._table
     try:
+        # 这里验证可见选区的一步撤销，不依赖离屏平台的默认窗口和字体宽度。
+        dialog.resize(1200, 720)
+        for c in range(2):
+            table.setColumnWidth(c, 180)
+        qapp.processEvents()
+        assert all(table.viewport().rect().contains(table.visualItemRect(table.item(0, c))) for c in range(2))
         table.selectRow(0)
         review = dialog._review
         original = review.document

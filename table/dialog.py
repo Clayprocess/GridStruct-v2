@@ -6,12 +6,14 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 每张表单独改网格，导出时一张表一个工作表，跨页续表由用户勾“接上一页”接到上一页最后一张表后面。
 """
 
+import csv
 from dataclasses import dataclass, field
+from io import StringIO
 import logging
 from pathlib import Path
 
 from PySide6.QtCore import QDateTime, QItemSelectionModel, QSize, QRect, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShortcut
+from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
@@ -471,6 +473,7 @@ class TableDialog(BaseDialog):
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._cell_menu)
         self._table.batchEdit.connect(self._batch_edit)
+        self._table.pasteCells.connect(self._paste_cells)
         self._table.freezeChanged.connect(self._remember_freeze)
         self._table.headerMenu.connect(self._header_menu)
         delegate = AmountDelegate(self._table)
@@ -847,8 +850,8 @@ class TableDialog(BaseDialog):
         self._merge = self._tool_button("合并单元格 (M)", "table-cells-merge", lambda: self._canvas.merge_selected())
         self._split = self._tool_button("取消合并 (U)", "table-cells-split", lambda: self._canvas.split_selected())
         self._source_tools.group(self._merge, self._split)
-        self._undo_button = self._tool_button("撤销 (Ctrl+Z)", "undo-2", self._undo)
-        self._redo_button = self._tool_button("重做 (Ctrl+Y)", "redo-2", self._redo)
+        self._undo_button = self._review_button("撤销", "undo-2", self._undo, "撤销 (Ctrl+Z)")
+        self._redo_button = self._review_button("重做", "redo-2", self._redo, "重做 (Ctrl+Y)")
         self._source_tools.group(self._undo_button, self._redo_button)
         self._source_tools.group(self._schemes)
         for button in self._source_tools.findChildren(AppButton):
@@ -1074,8 +1077,7 @@ class TableDialog(BaseDialog):
     def _set_export_type(self, positions, mode):
         if self._can_edit_selection():
             self._commit_editor()
-            self._review.set_export_type(positions, mode)
-            self._refresh()
+            self._refresh_cells(self._review.set_export_type(positions, mode), text_changed=False)
             if mode == "number":
                 cells = (self._review.document.cell(*pos) for pos in positions)
                 kept = sum(any(c.isdigit() for c in cell.text) and excel_cell(cell, mode)[1] == "@" for cell in cells)
@@ -1172,6 +1174,34 @@ class TableDialog(BaseDialog):
         self._show_structure(min(min(sections), grid.row_count - 1) if rows else 0,
                              0 if rows else min(min(sections), grid.column_count - 1))
 
+    def _paste_cells(self):
+        table = self._table
+        if not self._can_edit_selection() or table.currentRow() < 0:
+            return
+        try:
+            rows = list(csv.reader(StringIO(QApplication.clipboard().text()), delimiter="\t", strict=True))
+        except csv.Error:
+            show_toast("剪贴板内容无法按表格读取")
+            return
+        if not rows:
+            return
+        top, left = table.currentRow(), table.currentColumn()
+        grid = self._review.document.grid
+        if (not rows[0] or any(len(row) != len(rows[0]) for row in rows)
+                or top + len(rows) > grid.row_count or left + len(rows[0]) > grid.column_count):
+            show_toast("请粘贴行列完整且不超出表格的区域")
+            return
+        changes = [(r, c, value) for r, row in enumerate(rows, top) for c, value in enumerate(row, left)]
+        # 点列头后，当前格可能是 selectedItems() 中没有的禁用覆盖格。
+        if grid.is_covered(top, left) or (len(changes) > 1 and any(grid.merge_at(r, c) for r, c, _ in changes)):
+            show_toast("粘贴区域包含合并单元格，请先拆分")
+            return
+        if self.space.prepare_write(table, cells=[(r, c) for r, c, _ in changes]):
+            self._edit_cells(changes, manual=True)
+
+    def _edit_cells(self, changes, *, manual=False):
+        self._refresh_cells(self._review.edit_many(changes, manual=manual))
+
     def _batch_edit(self, fill):
         if not self._can_edit_selection():
             return
@@ -1185,8 +1215,7 @@ class TableDialog(BaseDialog):
                 changes.append((r, c, text))
         if not changes:
             return
-        self._review.edit_many(changes, manual=True)
-        self._refresh()
+        self._edit_cells(changes, manual=True)
 
     def _clean_excel_selection(self):
         if not self._can_edit_selection():
@@ -1202,8 +1231,7 @@ class TableDialog(BaseDialog):
         if not changes:
             show_toast("选区无需清洗")
             return
-        self._review.edit_many(changes)
-        self._refresh()
+        self._edit_cells(changes)
         show_toast(f"已清洗 {len(changes)} 处可计算数值")
 
     def _preview_amounts(self):
@@ -1254,7 +1282,7 @@ class TableDialog(BaseDialog):
         self._export.setEnabled(not locked)
         self.space.schedule()
 
-    def _cancel_amounts(self):
+    def _cancel_amounts(self, *, affected=()):
         if not self._amount_preview:
             return
         with QSignalBlocker(self._table):
@@ -1262,14 +1290,14 @@ class TableDialog(BaseDialog):
                 self._table.item(row, column).setData(AMOUNT_ROLE, None)
         cells, self._amount_preview = self._amount_preview, {}
         self._lock_amount_preview(False)
-        self._refresh()
+        self._table.end_preview()
+        self._refresh_cells(set(cells).union(affected))
         self._set_enabled(True)
         self.space.reveal_amounts(cells)
 
     def _apply_amounts(self):
         changes = [(r, c, p.after) for (r, c), p in self._amount_preview.items() if p.status == "changed"]
-        self._review.edit_many(changes)
-        self._cancel_amounts()
+        self._cancel_amounts(affected=self._review.edit_many(changes))
 
     # ---- 分析结果 ----
 
@@ -1818,6 +1846,23 @@ class TableDialog(BaseDialog):
         self._review.set_grid(grid, final=final)
         self._refresh()
 
+    def _refresh_cells(self, positions, *, text_changed=True):
+        if not positions:
+            return
+        self.space.dismiss()
+        review = self._review
+        if text_changed and self._current.joined:
+            before = review.findings
+            self._check_continuation()
+            after = review.findings
+            if before is not after:
+                positions.update(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+            self._sync_join_label()
+        self._table.refresh_cells(review.document, positions, review.findings, text_changed)
+        self._refresh_actions()
+        if text_changed:
+            self._selection_changed()
+
     def _refresh(self):
         self.space.dismiss()
         self._check_continuation()
@@ -1859,7 +1904,7 @@ class TableDialog(BaseDialog):
         self._split.setEnabled(review is not None and self._canvas.can_split)
         self._undo_button.setEnabled(review is not None and review.can_undo)
         self._redo_button.setEnabled(review is not None and review.can_redo)
-        count = len(review.pending_cells()) if review is not None else 0
+        count = review.pending_count if review is not None else 0
         self._pending.setText(f"待核对 {count} 处")
         self._next_shortcut.setEnabled(count > 0 and not self._amount_preview)
         row, column = self._table.currentRow(), self._table.currentColumn()
@@ -1871,8 +1916,7 @@ class TableDialog(BaseDialog):
     def _item_changed(self, item):
         if self._syncing:
             return
-        self._review.edit(item.row(), item.column(), item.text())
-        self._refresh()
+        self._refresh_cells(self._review.edit(item.row(), item.column(), item.text()))
 
     def _table_cell_changed(self, row, column, _previous_row, _previous_column):
         if not self._syncing and row >= 0 and self._review is not None:
@@ -1913,51 +1957,59 @@ class TableDialog(BaseDialog):
         panel = self.space.panel
         if review is None or (not clicked and panel and panel.isAncestorOf(self.focusWidget())):
             return
-        if editor:
-            if self.space.prepare_write(editor, whole=True):
-                action()
-            elif output:
+        if editor and not self.space.prepare_write(editor, whole=True):
+            if output:
                 show_toast("请先核对正在编辑的单元格，再复制或导出")
             return
         if action not in (self._undo, self._redo):
             # 没有草稿时「下一处」只导航到待核格，不能先把视口带回旧格。
-            if action in (self._preview_amounts, self._next_pending) or self.space.prepare_write(table):
+            if editor or action in (self._preview_amounts, self._next_pending) or self.space.prepare_write(table):
                 action()
             return
         history = review._undo if action == self._undo else review._redo
         if not history:
             return
-        if self.space._layout.isActive():
-            self.space.arrange()
-        previous, _, origin = history[-1]
-        if previous.grid != review.document.grid or origin != review.origin:
-            target = QRegion(table.viewport().rect())
-        else:
-            target = QRegion()
-            for row, values in enumerate(review.document.cells):
-                for column, value in enumerate(values):
-                    if value != previous.cell(row, column):
-                        if target.isEmpty() and table.reveal_covered(table.model().index(row, column)):
-                            return
-                        target |= table.visualItemRect(table.item(row, column))
-        if self.space.prepare_write(table, target=target):
+        positions = history[-1][3]
+        # 原图菜单在结果折叠时仍允许撤销画线和单格编辑，批量写入必须能核对目标。
+        if clicked and (not positions or (len(positions) == 1 and not self.space.result_interactive)):
             action()
+        elif self.space.prepare_write(table, cells=positions, history_action=action, from_menu=clicked):
+            action()
+
+    def confirm_history(self, action, count):
+        review = self._review
+        revision = review.revision
+        label = "撤销" if action == self._undo else "重做"
+
+        def apply():
+            # 异步确认只授权打开提示时的那一步，换表或历史变化后不再执行。
+            if self._review is review and review.revision == revision:
+                action()
+
+        dialog = MessageDialog(self, "核对跨屏修改", f"本次{label}涉及 {count} 格，无法同时显示。是否继续？",
+                               confirm_text=label, cancel_text="取消")
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.accepted.connect(apply)
+        dialog.open()
 
     def _undo(self):
         if self._amount_preview:
             self._cancel_amounts()
             return
         if self._review is not None and self._review.can_undo:
-            self._review.undo()
-            self._restore_review_geometry()
-            self._refresh()
+            self._restore_review(self._review.undo())
 
     def _redo(self):
         if self._amount_preview:
             self._cancel_amounts()
             return
         if self._review is not None and self._review.can_redo:
-            self._review.redo()
+            self._restore_review(self._review.redo())
+
+    def _restore_review(self, positions):
+        if positions is not None:
+            self._refresh_cells(positions)
+        else:
             self._restore_review_geometry()
             self._refresh()
 
@@ -2007,7 +2059,7 @@ class TableDialog(BaseDialog):
             self._commit_editor()
             # 提交改字时若仍不平，必须让用户看过新差额后再单独确认。
             if before == self._review.document.cell(row, column).text and self._review.confirm(row, column):
-                self._refresh()
+                self._refresh_cells({(row, column)}, text_changed=False)
             if self._review.pending_cells():
                 self._next_pending()
             else:

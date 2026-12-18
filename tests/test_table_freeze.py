@@ -8,13 +8,14 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMenu, QTableWidgetSelectionRange
+from PySide6.QtWidgets import QMenu, QPushButton, QTableWidgetSelectionRange
 
 from table.dialog import _TableState
 from table.review import TableReview
 from tools.preview_table_workbench import create_preview
 
 from tools.check_table_clipboard import merged_dialog
+from ui import MessageDialog
 
 
 @pytest.fixture
@@ -295,3 +296,133 @@ def test_partly_covered_editor_hit_area(desk, qapp):
     qapp.processEvents()
     assert desk.cell_editor() is editor and editor.toPlainText() == "保留草稿"
     assert desk.childAt(editor.mapTo(desk, QPoint(8, 8))) is editor.viewport()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("buttons", [False, True])
+def test_paste_history_reveals_all_frozen_targets(desk, qapp, partial, buttons):
+    table, review = desk._table, desk._review
+    table.setCurrentCell(0, 0)
+    table.set_frozen(1, 1)
+    qapp.processEvents()
+    original = review.document
+    qapp.clipboard().setText("甲\t乙\n丙\t丁")
+
+    def trigger(command):
+        if buttons and command != QKeySequence.Paste:
+            button = desk._undo_button if command == QKeySequence.Undo else desk._redo_button
+            with patch.object(QMenu, "exec") as blocking:
+                QTest.mouseClick(desk._grid_button, Qt.LeftButton)
+                blocking.assert_not_called()
+            qapp.processEvents()
+            assert button.isVisible()
+            QTest.mouseClick(button, Qt.LeftButton)
+            desk.activateWindow()
+            qapp.processEvents()
+        else:
+            QTest.keySequence(table, QKeySequence(command))
+
+    try:
+        for command in (QKeySequence.Paste, QKeySequence.Undo, "Ctrl+Y"):
+            # 半格滚动时四个目标都在视口内，但 B1、A2 和 B2 与冻结层重叠。
+            x = table.columnWidth(0) // 2 if partial else table.horizontalHeader().sectionPosition(3)
+            y = table.rowHeight(0) // 2 if partial else table.verticalHeader().sectionPosition(5)
+            table.horizontalScrollBar().setValue(x)
+            table.verticalScrollBar().setValue(y)
+            qapp.processEvents()
+            assert table.horizontalScrollBar().value() and table.verticalScrollBar().value()
+            before = review.document, len(review._undo), len(review._redo)
+            trigger(command)
+            qapp.processEvents()
+            assert (review.document, len(review._undo), len(review._redo)) == before
+            for r in range(2):
+                for c in range(2):
+                    rect = table.visualItemRect(table.item(r, c))
+                    assert table.viewport().rect().contains(rect)
+                    assert table.indexAt(rect.topLeft()) == table.model().index(r, c)
+            trigger(command)
+            if command == QKeySequence.Undo:
+                assert review.document is original
+            else:
+                assert tuple(row[:2] for row in review.document.rows[:2]) == (("甲", "乙"), ("丙", "丁"))
+    finally:
+        qapp.clipboard().clear()
+
+
+def test_paste_reveals_bottom_right_before_writing(desk, qapp):
+    table, review = desk._table, desk._review
+    last = table.indexAt(table.viewport().rect().bottomRight())
+    r, c = last.row() - 1, last.column() - 1
+    table.setCurrentCell(r, c)
+    qapp.processEvents()
+    assert table.viewport().rect().contains(table.visualItemRect(table.item(r, c)))
+    assert not table.viewport().rect().contains(table.visualItemRect(table.item(r + 2, c + 2)))
+    original = review.document
+    qapp.clipboard().setText("1\t2\t3\n4\t5\t6\n7\t8\t9")
+    try:
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+        assert review.document is original and not review.can_undo
+        assert table.viewport().rect().contains(table.visualItemRect(table.item(r + 2, c + 2)))
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+        assert review.document.cell(r + 2, c + 2).text == "9"
+    finally:
+        qapp.clipboard().clear()
+
+
+def history_prompt(desk, qapp, command):
+    desk.activateWindow()
+    desk._table.setFocus()
+    qapp.processEvents()
+    # 若退回同步弹窗，直接失败，不让离屏 CI 永久等待点击。
+    with patch.object(MessageDialog, "exec", return_value=MessageDialog.Rejected) as blocking:
+        QTest.keySequence(desk._table, QKeySequence(command))
+        blocking.assert_not_called()
+    prompt = qapp.activeModalWidget()
+    assert isinstance(prompt, MessageDialog) and prompt.isVisible()
+    return prompt
+
+
+def test_oversized_paste_and_history_after_resize(desk, qapp):
+    table, review = desk._table, desk._review
+    original = review.document
+    table.setCurrentCell(0, 0)
+    qapp.clipboard().setText("\n".join(["甲\t乙"] * table.rowCount()))
+    try:
+        with patch("table.spatial.show_toast") as toast:
+            QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+            toast.assert_called_once()
+        assert review.document is original and not review.can_undo
+        qapp.clipboard().setText("甲\t乙")
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+        edited = review.document
+        assert edited.rows[0][:2] == ("甲", "乙")
+        table.setColumnWidth(1, table.viewport().width())
+        qapp.processEvents()
+        prompt = history_prompt(desk, qapp, QKeySequence.Undo)
+        assert review.document is edited
+        QTest.keyClick(prompt, Qt.Key_Escape)
+        assert review.document is edited and not review.can_redo
+        for command, label, before, after in (
+            (QKeySequence.Undo, "撤销", edited, original),
+            ("Ctrl+Y", "重做", original, edited),
+        ):
+            prompt = history_prompt(desk, qapp, command)
+            assert review.document is before
+            button = next(b for b in prompt.findChildren(QPushButton) if b.text() == label)
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert review.document is after
+    finally:
+        qapp.clipboard().clear()
+
+
+def test_whole_column_history_confirmation_expires_on_edit(desk, qapp):
+    table, review = desk._table, desk._review
+    table.selectColumn(0)
+    QTest.keyClick(table, Qt.Key_Delete)
+    assert all(row[0] == "" for row in review.document.rows)
+    prompt = history_prompt(desk, qapp, QKeySequence.Undo)
+    desk._edit_cells([(0, 1, "新值")], manual=True)
+    latest = review.document
+    prompt.accept()
+    assert review.document is latest and not review.can_redo
+    assert review.document.rows[0][:2] == ("", "新值")

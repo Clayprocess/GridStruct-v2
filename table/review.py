@@ -12,8 +12,8 @@ from math import isfinite
 from unicodedata import east_asian_width
 from uuid import uuid4
 
-from .continuation import last_page_findings
-from .validation import pending_cells
+from .continuation import assess, stack
+from .validation import ReviewChecks
 from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, Rect, TableCell, TableDocument
 
 
@@ -458,16 +458,36 @@ class TableReview:
     @document.setter
     def document(self, value):
         self._document = value
-        self._joined_findings = None
+        self._checks = None
+        self._previous = ()
+        self._alignment = None
         self.revision += 1
 
     def check_continuation(self, previous):
         # 续表范围由当前分组决定，不能随本页的撤销快照恢复旧的上页金额。
-        self._joined_findings = last_page_findings([*previous, self.document]) if previous else None
+        alignment = assess(previous[0], self.document) if previous else None
+        if (alignment == self._alignment and len(previous) == len(self._previous)
+                and all(a is b for a, b in zip(previous, self._previous))):
+            return
+        self._previous = tuple(previous)
+        self._alignment = alignment
+        self._checks = None
+
+    @property
+    def _validation(self):
+        if self._checks is None:
+            if self._previous:
+                sheet = stack([*self._previous, self.document], remove_repeated_headers=True)
+                columns = self._alignment.columns
+            else:
+                sheet = self.document
+                columns = tuple(range(sheet.grid.column_count))
+            self._checks = ReviewChecks(self.document, sheet, columns)
+        return self._checks
 
     @property
     def findings(self):
-        return self.document.findings if self._joined_findings is None else self._joined_findings
+        return self._validation.findings
 
     @property
     def can_undo(self):
@@ -562,15 +582,15 @@ class TableReview:
             self.document, self._tokens, self.origin = document, tokens, origin
 
     def edit(self, row, column, text):
-        self.edit_many([(row, column, text)], manual=True)
+        return self.edit_many([(row, column, text)], manual=True)
 
     def edit_many(self, changes, *, manual=False):
         """整批只入栈一次。清空、填充与手工改字一致，格式化则保留待核对。"""
         self._settle()
         document = self.document
-        cells = [list(row) for row in document.cells]
+        updates = {}
         for row, column, text in changes:
-            cell = cells[row][column]
+            cell = updates.get((row, column), document.cell(row, column))
             if text == cell.text:
                 continue
             corrections = ()
@@ -585,22 +605,33 @@ class TableReview:
                 status = CORRECTED
             else:
                 status = CONFIRMED if cell.human else ""
-            cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=(), confirmed_total=(),
-                                         export_marks=())
-        document = replace(document, cells=tuple(map(tuple, cells)))
-        if document != self.document:
-            self._record(self.document)
-            self.document = document
+            updates[row, column] = replace(cell, text=text, status=status, corrections=corrections,
+                                           parts=(), confirmed_total=(), export_marks=())
+        return self._commit_cells(updates)
 
     def set_export_type(self, positions, mode):
         self._settle()
-        cells = [list(row) for row in self.document.cells]
-        for row, column in positions:
-            cells[row][column] = _with_export_type(cells[row][column], mode)
-        document = replace(self.document, cells=tuple(map(tuple, cells)))
-        if document != self.document:
-            self._record(self.document)
-            self.document = document
+        return self._commit_cells({pos: _with_export_type(self.document.cell(*pos), mode) for pos in positions})
+
+    def _commit_cells(self, updates):
+        changed = {pos: cell for pos, cell in updates.items() if cell != self.document.cell(*pos)}
+        if not changed:
+            return set()
+        self._record(self.document, tuple(changed))
+        return self._apply_cells(self.document.with_cells(changed), changed)
+
+    def _apply_cells(self, document, positions):
+        before = self.document
+        self._document = document
+        self.revision += 1
+        affected = set(positions)
+        if self._checks:
+            # 类型覆盖只改导出格式，合计与 OCR 证据均不变。
+            edited = [pos for pos in positions
+                      if before.cell(*pos).export_type == document.cell(*pos).export_type]
+            if edited:
+                affected.update(self._checks.update(document, edited))
+        return affected
 
     def confirm(self, row, column):
         self._settle()
@@ -608,13 +639,12 @@ class TableReview:
         items = self.findings.get((row, column), ())
         if not any(item.pending for item in items):
             return False
-        self._record(self.document)
         for item in items:
             if item.is_total:
                 cell = replace(cell, confirmed_total=item.evidence)
         if cell.status == PENDING:
             cell = self._confirm_ocr(cell)
-        self.document = self.document.with_cell(row, column, cell)
+        self._commit_cells({(row, column): cell})
         return True
 
     def _confirm_ocr(self, cell):
@@ -626,23 +656,32 @@ class TableReview:
         corrections += tuple(CellCorrection(token.box, token.text.strip(), CONFIRMED) for token in remaining)
         return replace(cell, status=CONFIRMED, corrections=corrections, parts=())
 
+    @property
+    def pending_count(self):
+        return len(self._validation.pending)
+
     def pending_cells(self):
-        return list(pending_cells(self.findings))
+        return sorted(self._validation.pending)
 
     def undo(self):
         self._settle()
-        self._redo.append((self.document, self._tokens, self.origin))
-        self.document, self._tokens, self.origin = self._undo.pop()
+        return self._restore(self._undo, self._redo)
 
     def redo(self):
         self._settle()
         if not self._redo:
             # 被打断的拖线算一次新改动，已清空重做；这次 Ctrl+Y 只把拖线记下。
             return
-        self._undo.append((self.document, self._tokens, self.origin))
-        self.document, self._tokens, self.origin = self._redo.pop()
+        return self._restore(self._redo, self._undo)
 
-    def _record(self, document):
+    def _restore(self, source, target):
+        document, tokens, origin, positions = source.pop()
+        target.append((self.document, self._tokens, self.origin, positions))
+        if positions:
+            return self._apply_cells(document, positions)
+        self.document, self._tokens, self.origin = document, tokens, origin
+
+    def _record(self, document, positions=()):
         # 仅存文档会让撤销外框后仍用新坐标的 OCR 再分格，下一次拖线就串位。
-        self._undo.append((document, self._tokens, self.origin))
+        self._undo.append((document, self._tokens, self.origin, positions))
         self._redo.clear()

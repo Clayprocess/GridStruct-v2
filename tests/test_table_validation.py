@@ -2,14 +2,16 @@
 
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
+from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 
 from styles import tokens as T
 from table import export
-from table.model import GridSpec, Rect, Token
+from table.model import CellMerge, GridSpec, Rect, Token
 from table.review import TableReview
 from table.validation import Kind, Severity, Status
 from table.workbench import SEVERITY_ROLE
@@ -201,3 +203,55 @@ def test_first_unreadable_amount_is_not_a_header():
     page = review_for((("甲", "错误金额"), ("乙", "200"), ("合计", "1434")))
     item, = page.document.findings[2, 1]
     assert item.kind == Kind.INCOMPLETE and item.evidence[0] == "错误金额"
+
+
+def test_paste_into_merged_header_keeps_total_warning(qapp, tmp_path):
+    rows = (("部门", "", "备注"), ("乙", "2", "3"), ("合计", "4", "5"))
+    dialog = merged_dialog(qapp, rows, (CellMerge(0, 0, 1, 2),))
+    table, review = dialog._table, dialog._review
+    path = tmp_path / "header.xlsx"
+
+    def paste(text):
+        qapp.clipboard().setText(text)
+        QTest.keySequence(table, QKeySequence(QKeySequence.Paste))
+
+    def check_total():
+        assert review.document.rows[0] == rows[0]
+        assert review.findings[2, 1][0].evidence == ("2", "4")
+        assert table.item(2, 1).data(SEVERITY_ROLE) == Severity.ERROR
+        value, note = exported(review.document, path, "B3", "table_error")
+        assert value == "4" and "差额 +2" in note
+        with ZipFile(path) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            assert sheet.find(".//{*}c[@r='B1']/{*}v") is None
+            assert sheet.findtext(".//{*}c[@r='B2']/{*}v") == "2"
+
+    try:
+        check_total()
+        table.setCurrentCell(1, 0)
+        paste("丙")
+        edited = review.document
+        assert edited.cell(1, 0).text == "丙"
+        # 点击列头时 Qt 会把 currentIndex 放在已禁用的覆盖格，选区却只含可见锚点。
+        header = table.horizontalHeader()
+        x = header.sectionViewportPosition(1) + header.sectionSize(1) // 2
+        QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=QPoint(x, header.height() // 2))
+        assert (table.currentRow(), table.currentColumn()) == (0, 1)
+        with patch("table.dialog.show_toast") as toast:
+            paste("2")
+            assert review.document is edited
+            toast.assert_called_once()
+            table.setCurrentCell(0, 0)
+            paste("部门\t2\n甲\t9")
+            assert review.document is edited
+            assert toast.call_count == 2
+        check_total()
+        QTest.keySequence(table, QKeySequence(QKeySequence.Undo))
+        assert review.document.rows == rows and not review.can_undo
+        check_total()
+        QTest.keySequence(table, QKeySequence("Ctrl+Y"))
+        assert review.document is edited and not review.can_redo
+        check_total()
+    finally:
+        qapp.clipboard().clear()
+        dialog.close()

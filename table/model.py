@@ -9,6 +9,7 @@ from functools import cached_property
 from itertools import pairwise
 from typing import Literal
 
+from .headers import numeric_evidence
 from .validation import Status, findings, pending_cells
 
 # 模型置信度只是复核提示，不代表真实正确率；阈值沿用 v1。
@@ -287,6 +288,7 @@ class TableDocument:
     deleted: tuple[Rect, ...] = ()
     # 续页在输出中的首行、是否已删除重复表头。去重后的首笔明细不能再猜作表头。
     page_starts: tuple[tuple[int, bool], ...] = ()
+    _numeric_counts: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def source(self):
@@ -311,7 +313,30 @@ class TableDocument:
     def cell(self, row, column):
         return self.cells[row][column]
 
+    @property
+    def numeric_counts(self):
+        if self._numeric_counts is None:
+            counts = tuple(sum(numeric_evidence(cell.text) for cell in column)
+                           for column in zip(*self.cells[1:]))
+            object.__setattr__(self, "_numeric_counts", counts)
+        return self._numeric_counts
+
     def with_cell(self, row, column, cell):
-        cells = [list(values) for values in self.cells]
-        cells[row][column] = cell
-        return replace(self, cells=tuple(tuple(values) for values in cells))
+        return self.with_cells({(row, column): cell})
+
+    def with_cells(self, changes):
+        rows = list(self.cells)
+        # 续表只有在表头证据不足时才检查整列数值。沿用已算过的计数，避免改一格重扫全表。
+        counts = list(self._numeric_counts or ())
+        for (r, c), cell in changes.items():
+            if counts and r:
+                counts[c] += numeric_evidence(cell.text) - numeric_evidence(rows[r][c].text)
+            if rows[r] is self.cells[r]:
+                rows[r] = list(rows[r])
+            rows[r][c] = cell
+        for r in {r for r, _ in changes}:
+            rows[r] = tuple(rows[r])
+        document = replace(self, cells=tuple(rows))
+        if counts:
+            object.__setattr__(document, "_numeric_counts", tuple(counts))
+        return document
