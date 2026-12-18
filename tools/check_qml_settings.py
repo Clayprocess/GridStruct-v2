@@ -727,6 +727,7 @@ def check_app_updates(app, config):
         github = "https://github.com/Clayprocess/GridStruct-v2/releases/latest/download/manifest.json"
 
         def fetch(opener, address, **kwargs):
+            address = address.full_url if hasattr(address, "full_url") else address
             requests.append(address)
             if address == "https://downloads.clayclay.cc/stable/manifest.json":
                 raise TimeoutError
