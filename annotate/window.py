@@ -320,7 +320,9 @@ class AnnotationWindow(QWidget):
         elif action in ("confirm", "copy"):
             self._finish()
         elif action == "save":
-            if save_image(self._render(), self):
+            pixmap = self._render()
+            solid = self._canvas.scene().solid_redaction and self._canvas.has_redactions()
+            if save_image(pixmap, self, png_only=solid):
                 # 已保存的标注退出时不会丢，不必再确认；之后再改又会变回未保存。
                 self._canvas._undo.setClean()
             self._focus_canvas()

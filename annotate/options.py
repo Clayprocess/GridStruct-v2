@@ -250,12 +250,16 @@ class ToolOptions(QWidget):
             self.hide()
             return
         if tool_id in ("smart", "same", "spotlight"):
+            if tool_id != "spotlight":
+                self._redaction_mode()
+                self._separator()
             self.notice = self._label({
                 "smart": "智能脱敏 · 点击遮罩可单独取消",
                 "same": "框选一处文字，打码全部匹配项 · 点击遮罩可取消",
                 "spotlight": "框选高亮区域 · 可连续框选多处",
             }[tool_id])
             self.notice.setMinimumHeight(T.GEMINI_METRICS["control"])
+            self._sync(tool_id)
             self.adjustSize()
             self.show()
             return
@@ -321,9 +325,12 @@ class ToolOptions(QWidget):
                                            ("矩形框选", "rect", _symbol("square-dashed"))])
             self._separator()
             split = self._layout.count()
+            self._redaction_mode()
+            start = self._layout.count()
             self._segment("mosaic_mode", [("像素化", "pixel", _symbol("checkerboard")),
                                           ("模糊", "blur", _symbol("opacity"))])
             self._spin("mosaic_strength", 2, 40, "马赛克强度", "checkerboard")
+            self._mosaic_controls = [self._layout.itemAt(i).widget() for i in range(start, self._layout.count())]
             size = self._spin("mosaic_size", 8, 120, "画笔大小", "maximize")
             glyph = self._layout.itemAt(self._layout.count() - 2).widget()
             # 画笔大小只对画笔有用，框选时收起来。
@@ -473,14 +480,35 @@ class ToolOptions(QWidget):
         self._bind(key, spin, spin.setValue)
         return spin
 
-    def _segment_frame(self):
+    def _redaction_mode(self):
+        frame, group, _ = self._segment_frame(slide=False)
+        self._mode_buttons = {}
+        for solid, label, tip in (
+            (False, "马赛克", "整张截图使用马赛克，细节仍可能被辨认"),
+            (True, "纯色遮盖", "整张截图的打码区域都用不透明深色覆盖"),
+        ):
+            button = QToolButton()
+            button.setObjectName("RedactionMode")
+            button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+            button.setText(label)
+            button.setToolTip(tip)
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setFixedHeight(T.GEMINI_METRICS["control"])
+            button.clicked.connect(lambda _, value=solid: self._canvas.set_redaction_mode(value))
+            group.addButton(button)
+            button.clicked.connect(self._canvas.restore_focus)
+            frame.layout().addWidget(button)
+            self._mode_buttons[solid] = button
+
+    def _segment_frame(self, *, slide=True):
         frame = QFrame()
         frame.setObjectName("SegmentGroup")
         row = QHBoxLayout(frame)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(T.OVERLAY_SPACING)
         self._layout.addWidget(frame)
-        return frame, QButtonGroup(frame), SelectionPill(frame)
+        return frame, QButtonGroup(frame), SelectionPill(frame) if slide else None
 
     def _segment_button(self, frame, group, pill, tip, icon):
         button = QToolButton()
@@ -693,6 +721,12 @@ class ToolOptions(QWidget):
     def _sync(self, tool_id):
         if tool_id != self._tool_id:
             return
+        if tool_id in ("mosaic", "smart", "same"):
+            solid = self._canvas.scene().solid_redaction
+            self._mode_buttons[solid].setChecked(True)
+            if tool_id == "mosaic":
+                for control in self._mosaic_controls:
+                    control.setVisible(not solid)
         style = self._canvas.style
         for key, widget, refresh in self._bindings:
             widget.setEnabled(self._canvas.style_key_enabled(key))

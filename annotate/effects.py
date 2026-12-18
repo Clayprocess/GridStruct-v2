@@ -20,6 +20,14 @@ class AnnotationScene(QGraphicsScene):
             shade = QPainterPath()
             shade.addRect(rect)
             painter.fillPath(shade.subtracted(holes), QColor(*T.CAPTURE_MASK))
+        # 纯色必须盖住后添加的标注和聚光灯暗幕，保持输出像素一致。
+        if self.solid_redaction:
+            for item in self.items(rect, Qt.IntersectsItemBoundingRect):
+                if isinstance(item, MosaicMarkItem):
+                    painter.save()
+                    painter.setTransform(item.sceneTransform(), True)
+                    item.paint(painter, None, None)
+                    painter.restore()
 
 
 class SpotlightMarkItem(RectMarkItem):

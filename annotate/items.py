@@ -437,6 +437,11 @@ class MosaicMarkItem(QGraphicsItem):
         return QRect(start, end - QPoint(1, 1))
 
     def paint(self, p, _opt, _w):
+        if self.scene().solid_redaction:
+            # 画笔边缘也不能混入底图。放大镜重绘时同样使用此路径。
+            p.setRenderHint(QPainter.Antialiasing, False)
+            p.fillPath(self.shape(), QColor(T.REDACTION_COLOR))
+            return
         # 移动和缩放只改变遮罩。把采样坐标还原到原图，不能把旧位置的像素搬到新位置。
         dpr = self._source.devicePixelRatio()
         area = self.sceneBoundingRect().intersected(QRectF(QPointF(), self._source.deviceIndependentSize()))

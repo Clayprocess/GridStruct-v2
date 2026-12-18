@@ -100,6 +100,8 @@ class RedactionItem(MosaicMarkItem):
         painter.save()
         super().paint(painter, option, widget)
         painter.restore()
+        if self.scene().solid_redaction:
+            return
         painter.setPen(QPen(QColor(T.LIGHT["muted_foreground"]), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(self.boundingRect().adjusted(0.5, 0.5, -0.5, -0.5))
