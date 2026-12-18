@@ -54,13 +54,7 @@ def _teams_url(recipient, message):
 def check_updates(parent=None):
     """托盘的手动检查与设置页共用同一入口。"""
     apply = getattr(QApplication.instance(), "apply_hotkeys", None)
-    if parent is None:
-        dialog = SettingsDialog.open_from_tray(apply, about=True)
-    else:
-        dialog = SettingsDialog(parent, apply)
-        dialog._root.navigate(6)
-        dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.open()
+    dialog = SettingsDialog.open_shared(apply, parent=parent, about=True)
     # 复用窗口时，已有的下载或重启按钮不能当作“检查更新”点击。
     if not (dialog._job or dialog._plan or dialog._stage):
         dialog._update_action()
@@ -212,20 +206,28 @@ class SettingsDialog(BaseDialog):
 
     @classmethod
     def open_from_tray(cls, apply_hotkeys, *, about=False):
+        return cls.open_shared(apply_hotkeys, about=about)
+
+    @classmethod
+    def open_shared(cls, apply_hotkeys, *, parent=None, about=False):
+        # 快捷键按整组保存。所有入口复用同一份编辑状态，避免旧窗口覆盖新值。
         existing = next((w for w in QApplication.topLevelWidgets() if isinstance(w, cls) and w.isVisible()), None)
-        dialog = existing or cls(apply_hotkeys=apply_hotkeys)
+        dialog = existing or cls(parent, apply_hotkeys)
         if about:
             dialog._root.navigate(6)
         if existing:
             if dialog.isMinimized():
-                dialog.showNormal()
+                dialog.setWindowState(dialog.windowState() & ~Qt.WindowMinimized)
             dialog.raise_()
             dialog.activateWindow()
         else:
-            cls._standalone = dialog
             dialog.setAttribute(Qt.WA_DeleteOnClose)
-            dialog.finished.connect(cls._release_window)
-            dialog.show()
+            if parent is None:
+                cls._standalone = dialog
+                dialog.finished.connect(cls._release_window)
+                dialog.show()
+            else:
+                dialog.open()
         return dialog
 
     @classmethod
@@ -551,6 +553,9 @@ class SettingsDialog(BaseDialog):
         for name, edit in self._hotkeys.items():
             edit.setKeySequence(self._bindings[name])
             edit.setProperty("unavailable", self._bindings[name] if unavailable.get(name) == self._bindings[name] else "")
+
+    def recording_hotkey(self):
+        return not self.isMinimized() and any(edit.hasActiveFocus() for edit in self._hotkeys.values())
 
     def _hotkey_texts(self):
         return {name: edit.property("sequence") for name, edit in self._hotkeys.items()}

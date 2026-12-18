@@ -524,6 +524,31 @@ def check_surfaces(app):
         notice.assert_not_called()
 
 
+def check_shared_settings(app, config):
+    from table import TableDialog
+    from tools.check_table_interrupt import blank
+
+    workbench = TableDialog(blank())
+    workbench.show()
+    gear = next(b for b in workbench.findChildren(AppButton) if b.toolTip().startswith("设置"))
+    with patch.object(app, "apply_hotkeys", return_value=None, create=True) as apply:
+        dialog = SettingsDialog.open_from_tray(apply)
+        QTest.mouseClick(gear, Qt.LeftButton)
+        assert [w for w in app.topLevelWidgets() if isinstance(w, SettingsDialog) and w.isVisible()] == [dialog]
+        dialog._hotkeys["screenshot"].setKeySequence("Ctrl+Shift+B")
+        dialog.close()
+        QTest.mouseClick(gear, Qt.LeftButton)
+        reopened = SettingsDialog._standalone
+        assert SettingsDialog.open_from_tray(apply, about=True) is reopened
+        assert reopened._root.property("page") == 6 and not reopened.isModal()
+        reopened._hotkeys["record"].setKeySequence("Ctrl+Shift+R")
+        assert config.value("hotkey/screenshot") == apply.call_args.args[0]["screenshot"] == "Ctrl+Shift+B"
+        assert config.value("hotkey/record") == "Ctrl+Shift+R"
+        reopened.close()
+    workbench.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 def check_workbench_restart(app, output, entry):
     """两条真实入口共用安装包，只有最后的交接和退出由测试截住。"""
     from settings import check_updates
@@ -553,10 +578,10 @@ def check_workbench_restart(app, output, entry):
         return message
 
     def exercise():
-        dialog = app.activeModalWidget() if entry == "gear" else SettingsDialog._standalone
+        dialog = SettingsDialog._standalone
         try:
             assert isinstance(dialog, SettingsDialog)
-            assert dialog.isModal() == (entry == "gear")
+            assert not dialog.isModal() and app.activeModalWidget() is None
             action = dialog._item("update")
             if entry == "gear":
                 dialog._root.navigate(6)
@@ -1262,6 +1287,8 @@ def main():
             patch("settings.dialog.get_settings") as read, patch("ui.motion.motion_enabled", return_value=False):
         config = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         read.return_value = config
+        check_shared_settings(app, config)
+        config.clear()
         check_caption(app)
         check_windows(app)
         check_short_navigation()

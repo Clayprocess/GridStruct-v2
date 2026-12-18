@@ -416,9 +416,7 @@ class TableDialog(BaseDialog):
 
     def _settings(self):
         from settings import SettingsDialog
-        dialog = SettingsDialog(self, apply_hotkeys=getattr(QApplication.instance(), "apply_hotkeys", None))
-        dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.open()
+        SettingsDialog.open_shared(getattr(QApplication.instance(), "apply_hotkeys", None))
 
     def _title_menu(self):
         menu = QMenu(self)

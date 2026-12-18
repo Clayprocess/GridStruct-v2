@@ -554,12 +554,12 @@ class TranslationPreview(QFrame):
 
     def _settings(self):
         from settings import SettingsDialog
-        dialog = SettingsDialog(self, apply_hotkeys=getattr(QApplication.instance(), "apply_hotkeys", None))
+        dialog = SettingsDialog.open_shared(getattr(QApplication.instance(), "apply_hotkeys", None), parent=self)
         dialog.show_translation()
-        self._settings_dialog = dialog
-        dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.finished.connect(self._settings_finished)
-        dialog.open()
+        # 预览隐藏时只关闭它自己创建的窗口，不能连带关闭托盘设置。
+        if dialog.parentWidget() is self:
+            self._settings_dialog = dialog
+            dialog.finished.connect(self._settings_finished)
 
     @Slot()
     def _settings_finished(self):
