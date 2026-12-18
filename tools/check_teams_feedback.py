@@ -34,8 +34,9 @@ def main():
                 buttons = {b.property("text"): b for b in map(dialog._item, ("copy", "teams", "help"))}
                 buttons["复制反馈模板"].click()
                 template = app.clipboard().text()
-                assert template.splitlines() == [
-                    "【GridStruct-V2 反馈】", f"版本：{VERSION}",
+                lines = template.splitlines()
+                assert lines[0] == "【GridStruct-V2 反馈】" and lines[1].startswith(f"版本：v{VERSION}（")
+                assert lines[5:] == [
                     "问题类型：功能异常 / 界面 / 识别效果 / 建议（保留一项）",
                     "复现步骤：", "实际结果：", "期望结果：",
                 ]

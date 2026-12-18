@@ -22,16 +22,12 @@ from ui import (BaseDialog, MessageDialog, TranslationTask, ask_confirmation, sh
                 show_toast, subscribe_theme, translation_installed)
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
+from .feedback import feedback_template
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
 from .update_errors import INVALID_ADDRESS, report_update_error
 
 _VERSION = "0.3.3"
 _FEEDBACK_FILE = Path(__file__).resolve().parents[1] / "assets/app/feedback.txt"
-_FEEDBACK_TEMPLATE = (
-    f"【GridStruct-V2 反馈】\n版本：{_VERSION}\n"
-    "问题类型：功能异常 / 界面 / 识别效果 / 建议（保留一项）\n"
-    "复现步骤：\n实际结果：\n期望结果："
-)
 # 保留旧版内部标识，避免升级后自启项失联或重复。
 _AUTOSTART_VALUE = "PixShot"
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -310,7 +306,7 @@ class SettingsDialog(BaseDialog):
         self._item("help").clicked.connect(partial(self._defer_modal, self._open_help))
         self._item("dataFolder").clicked.connect(partial(self._defer_modal, self._open_data))
         if recipient:
-            for name, text in (("teams", _FEEDBACK_TEMPLATE), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{_VERSION}：")):
+            for name, text in (("teams", None), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{_VERSION}：")):
                 self._item(name).clicked.connect(partial(self._defer_modal, partial(self._open_feedback, recipient, text)))
         self._item("copy").clicked.connect(self._copy_template)
         self._job = self._plan = self._stage = None
@@ -704,7 +700,7 @@ class SettingsDialog(BaseDialog):
         QApplication.exit(0)
 
     def _copy_template(self):
-        QApplication.clipboard().setText(_FEEDBACK_TEMPLATE)
+        QApplication.clipboard().setText(feedback_template(_VERSION))
         show_toast("已复制反馈模板")
 
     def _open_help(self):
@@ -721,6 +717,8 @@ class SettingsDialog(BaseDialog):
         show_message(self, "无法打开数据目录", "请检查 user-data 目录和访问权限。")
 
     def _open_feedback(self, recipient, message):
+        if message is None:
+            message = feedback_template(_VERSION)
         if not QDesktopServices.openUrl(_teams_url(recipient, message)):
             show_message(self, "无法打开 Teams", "请检查默认浏览器设置，或点击“复制反馈模板”另行反馈。")
 
