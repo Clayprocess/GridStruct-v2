@@ -154,3 +154,38 @@ def test_feedback_unavailable(qapp, monkeypatch):
     template = feedback.feedback_template(VERSION)
     assert "离线翻译：未知\n系统：未知\n硬件：CPU" in template and "屏幕：未知" in template
     assert not any(value in template for value in ("private", "secret.txt", "192.0.2.1"))
+
+
+def test_feedback_rejects_unrecognized_cpu(monkeypatch):
+    for value in ("private-host", "Intel.private.invalid", "AMD Ryzen 7 7700 private-host",
+                  "Intel Core i7-12700\nprivate-user", "ARM 192.0.2.1", "x86_64 /Users/private"):
+        monkeypatch.setattr(feedback, "_processor", Mock(return_value=value))
+        assert feedback._hardware().split()[0] == "CPU", value
+
+
+def test_feedback_four_displays(qapp, monkeypatch):
+    screens = [Mock() for _ in range(4)]
+    for screen in screens:
+        screen.size.return_value = QSize(2560, 1440)
+        screen.devicePixelRatio.return_value = 1.5
+    monkeypatch.setattr(feedback, "QGuiApplication", SimpleNamespace(
+        instance=lambda: qapp, primaryScreen=lambda: screens[-1], screens=lambda: screens))
+    monkeypatch.setattr(feedback, "_system", lambda: "Windows 11 (Build 22631)")
+    monkeypatch.setattr(feedback, "_hardware", lambda: "Intel(R) Core(TM) i7-12700 CPU @ 2.50GHz 20 线程 / 32 GB")
+    template = feedback.feedback_template(VERSION)
+    summary = template.splitlines()[4]
+    assert summary.startswith("屏幕：主 3840×2160@150%")
+    assert summary.count("副 3840×2160@150%") == 2 and summary.endswith("等 4 屏")
+    assert len(dialog._teams_url("dev@example.invalid", template).toEncoded()) < 2048
+
+    # 长地址只省去问题类型示例，不能截断多字节正文或丢掉填写项。
+    recipient = "a" * 60 + "@example.invalid"
+    assert len(dialog._teams_url(recipient, template).toEncoded()) >= 2048
+    with patch.object(dialog.QDesktopServices, "openUrl", return_value=True) as opened:
+        SettingsDialog._open_feedback(None, recipient, template)
+        opened.assert_called_once()
+        encoded = bytes(opened.call_args.args[0].toEncoded())
+        assert len(encoded) < 2048
+        chat, = parse_qs(urlsplit(encoded.decode()).query)["url"]
+        message, = parse_qs(chat.split("?")[1])["message"]
+        assert summary in message and message.endswith("问题类型：\n复现步骤：\n实际结果：\n期望结果：")

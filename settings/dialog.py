@@ -719,7 +719,12 @@ class SettingsDialog(BaseDialog):
     def _open_feedback(self, recipient, message):
         if message is None:
             message = feedback_template(_VERSION)
-        if not QDesktopServices.openUrl(_teams_url(recipient, message)):
+        url = _teams_url(recipient, message)
+        # 双层编码后，长收件人地址仍可能挤占模板空间，优先保留环境和全部填写项。
+        if len(url.toEncoded()) >= 2048:
+            compact = re.sub(r"问题类型：.*", "问题类型：", message)
+            url = _teams_url(recipient, compact)
+        if len(url.toEncoded()) >= 2048 or not QDesktopServices.openUrl(url):
             show_message(self, "无法打开 Teams", "请检查默认浏览器设置，或点击“复制反馈模板”另行反馈。")
 
     # ---------- 保存 ----------

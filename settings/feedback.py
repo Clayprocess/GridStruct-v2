@@ -42,10 +42,16 @@ class _MemoryStatus(ctypes.Structure):
 
 
 def _hardware():
-    model = " ".join(_processor().split())
-    # 只接受常规型号字符，排除路径、地址和注册表中的额外文本。
-    if not re.fullmatch(r"[A-Za-z0-9 ()+.,_-]+(?: @ [0-9.]+ ?[GM]Hz)?", model) or re.search(r"(?:\d+\.){3}\d+", model):
+    model = _processor().strip()
+    # 注册表字符串可被改写，只保留已知厂商、架构和型号词，不透传任意标识。
+    brand = r"Intel|AMD|Apple|Qualcomm|Snapdragon|Ryzen|Core|Xeon|Celeron|Pentium|ARM(?:64)?|x86(?:_64)?|AMD64|aarch64"
+    token = (rf"{brand}|CPU|Processor|Ultra|Pro|Max|Plus|Elite|Gold|Silver|Platinum|EPYC|Threadripper|"
+             r"with|Radeon|Graphics|Vega|Gen|GenuineIntel|AuthenticAMD|Family|Model|Stepping|"
+             r"\d{1,2}-Core|[a-z]{0,3}\d{1,5}(?:-\d{1,5})?[a-z]{0,3}\+?")
+    if not re.fullmatch(rf"(?:\d{{1,2}}th Gen )?(?:{brand})(?:\(R\)|\(TM\)|,| +(?:{token}))*"
+                        r"(?: @ \d+(?:\.\d+)? ?[GM]Hz)?", model, re.I | re.ASCII):
         model = "CPU"
+    model = " ".join(model.split())
     parts = [model[:64]]
     if threads := os.cpu_count():
         parts.append(f"{threads} 线程")
@@ -60,11 +66,13 @@ def _screens():
     primary = QGuiApplication.primaryScreen()
     screens = sorted(QGuiApplication.screens(), key=lambda screen: screen != primary)
     specs = []
-    for screen in screens:
+    for screen in screens[:3]:
         size = screen.size()
         ratio = screen.devicePixelRatio()
         role = "主" if screen == primary else "副"
         specs.append(f"{role} {round(size.width() * ratio)}×{round(size.height() * ratio)}@{round(ratio * 100)}%")
+    if len(screens) > 3:
+        return f"{', '.join(specs)} 等 {len(screens)} 屏"
     return f"{len(specs)} 屏（{'，'.join(specs)}）" if specs else "未知"
 
 
