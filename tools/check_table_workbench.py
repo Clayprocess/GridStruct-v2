@@ -168,6 +168,8 @@ def check_summary(mode):
     table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
     dialog.resize(760, 500)
     app.processEvents()
+    # 折叠工作表标签后，页脚需等待下一轮布局才能取得剩余宽度。
+    app.processEvents()
     assert bar.isVisible() and bar.total.text() == "求和 18,450.00"
     assert bar.average.text() == "· 均值 9,225.00"
     assert bar.total.isVisible()
@@ -341,7 +343,6 @@ def check_amount_review():
     assert (dialog._table.currentRow(), dialog._table.currentColumn()) == (1, 2)
     with TemporaryDirectory() as folder:
         settings = QSettings(str(Path(folder) / 'settings.ini'), QSettings.IniFormat)
-        styles = []
         for confirmed, count in ((False, 2), (True, 1)):
             if confirmed:
                 dialog._confirm_button.click()
@@ -366,8 +367,17 @@ def check_amount_review():
                 assert ('C2' in cells) != confirmed
                 assert len(cells) == count
                 sheet = ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
-                styles.append(sheet.find(".//s:c[@r='C2']", ns).get('s'))
-        assert styles[0] != styles[1], '确认前使用待核对底色，确认后恢复普通底色'
+                # 不同工作簿的样式序号不能互比，按单元格实际引用核对填色。
+                cell = sheet.find(".//s:c[@r='C2']", ns)
+                assert cell.findtext("s:v", namespaces=ns) == "1234.56"
+                styles = ET.fromstring(archive.read("xl/styles.xml"))
+                fmt = styles.find("s:cellXfs", ns)[int(cell.get("s"))]
+                fill = styles.find("s:fills", ns)[int(fmt.get("fillId"))]
+                color = fill.find(".//s:fgColor", ns)
+                if confirmed:
+                    assert color is None
+                else:
+                    assert color.get("rgb") == "FF" + T.LIGHT["table_pending"][1:].upper()
     dialog.close()
     app.clipboard().clear()
     app.processEvents()

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QItemSelectionModel, QSize, QRect, QMimeData, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
+from PySide6.QtCore import QDateTime, QItemSelectionModel, QSize, QRect, QSignalBlocker, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QRegion, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
@@ -26,6 +26,9 @@ from ui import (
 )
 from ui.motion import unfold_result
 from . import docx_export, export
+from .capture import copy_capture_table
+from .continuation import assess
+from .excel import column_types, excel_cell
 from .export_plan import ExportPlan, previous_ready, sheet_groups
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
@@ -59,8 +62,10 @@ STAGES = {
     "structure": "正在分析表格结构…",
 }
 TEXT_SOURCES = {"pdf_text": "PDF 文字层", "ocr": "图像识别", "hybrid": "PDF 文字层 + 局部识别"}
-EXPORT_FILTERS = "Excel 工作簿 (*.xlsx);;CSV (*.csv);;网页 (*.html)"
-MULTI_EXPORT_FILTERS = "Excel 工作簿 (*.xlsx);;网页 (*.html)"
+AUDIT_FILTER = "Excel 工作簿（附带溯源批注） (*.xlsx)"
+EXCEL_FILTERS = f"Excel 工作簿 (*.xlsx);;{AUDIT_FILTER}"
+EXPORT_FILTERS = f"{EXCEL_FILTERS};;CSV (*.csv);;网页 (*.html)"
+MULTI_EXPORT_FILTERS = f"{EXCEL_FILTERS};;网页 (*.html)"
 REGION_HINT = "可连续画框或调整边界，Delete 删除，再点「框选表格」或 Esc 完成。"
 
 
@@ -462,7 +467,7 @@ class TableDialog(BaseDialog):
         self._area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
-        self._table = ResultTable(self._table_pane)
+        self._table = ResultTable(self._selection_document, self._table_pane)
         self._table.setContextMenuPolicy(Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._cell_menu)
         self._table.batchEdit.connect(self._batch_edit)
@@ -1049,11 +1054,33 @@ class TableDialog(BaseDialog):
         action = menu.addAction("清洗选区为 Excel 可计算数值", self._clean_excel_selection)
         editable = self._can_edit_selection()
         action.setEnabled(editable)
+        self._export_types(menu, "选区导出类型", self._selected_cells())
         menu.addSeparator()
         menu.addAction("合并单元格", self._merge_selection).setEnabled(editable and self._merge_range() is not None)
         menu.addAction("拆分单元格", self._split_selection).setEnabled(editable and self._selected_merge() is not None)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(table.viewport().mapToGlobal(point))
+
+    def _export_types(self, menu, title, positions):
+        submenu = menu.addMenu(title)
+        submenu.setEnabled(self._can_edit_selection())
+        modes = {self._review.document.cell(*pos).export_type for pos in positions}
+        for mode, label in (("auto", "自动"), ("number", "强制按数值"), ("text", "强制按文本")):
+            action = submenu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(modes == {mode})
+            action.triggered.connect(lambda checked, value=mode: self._set_export_type(positions, value))
+
+    def _set_export_type(self, positions, mode):
+        if self._can_edit_selection():
+            self._commit_editor()
+            self._review.set_export_type(positions, mode)
+            self._refresh()
+            if mode == "number":
+                cells = (self._review.document.cell(*pos) for pos in positions)
+                kept = sum(any(c.isdigit() for c in cell.text) and excel_cell(cell, mode)[1] == "@" for cell in cells)
+                if kept:
+                    show_toast(f"{kept} 格无法安全转为数值，已保留原文")
 
     def _can_edit_selection(self):
         table = self._table
@@ -1125,6 +1152,11 @@ class TableDialog(BaseDialog):
             (table.selectRow if rows else table.selectColumn)(section)
             sections = {section}
         menu = QMenu(header)
+        if not rows:
+            grid = self._review.document.grid
+            positions = {grid.anchor(r, c) for c in sections for r in range(grid.row_count)}
+            self._export_types(menu, "整列导出类型", positions)
+            menu.addSeparator()
         label = ("删除选中" if len(sections) > 1 else "删除该") + ("行" if rows else "列")
         action = menu.addAction(label, lambda: self._delete_sections(rows, sections))
         action.setEnabled(self._can_edit_selection() and len(sections) < header.count())
@@ -1459,8 +1491,9 @@ class TableDialog(BaseDialog):
             if not _ready(table):
                 continue
             doc = table.review.document
-            if doc != table.exported and any(cell.text != cell.original_text or cell.confirmed_total
-                                             for row in doc.cells for cell in row):
+            if doc != table.exported and any(
+                    cell.text != cell.original_text or cell.confirmed_total or cell.export_type != "auto"
+                    for row in doc.cells for cell in row):
                 return True
         return False
 
@@ -2015,6 +2048,18 @@ class TableDialog(BaseDialog):
             note += f"；第 {'、'.join(map(str, sorted(unjoined)))} 页未找到可衔接的上一页表格，已单独导出"
         return note
 
+    def _selection_document(self, selected):
+        document = self._review.document
+        position = (self._index, self._state.current)
+        group = next(m for m in sheet_groups(self._states)[0] if position in m)
+        types = None
+        if len(group) > 1:
+            # 无表头的续页、缺列的续页也要沿用整表复制时的列含义。
+            documents = [self._states[p].tables[i].review.document for p, i in group]
+            combined = column_types(export.stack(documents, True))
+            types = tuple(combined[c] for c in assess(documents[0], document).columns)
+        return export.selection_document(document, selected, flatten=False, types=types)
+
     def _copy(self):
         """复制当前这张表；跨页接起来的续表一起复制。"""
         if self._review is None or self._amount_preview:
@@ -2024,10 +2069,7 @@ class TableDialog(BaseDialog):
         position = (self._index, self._state.current)
         sheet = next(sheet for sheet in sheets if position in sheet[2])
         name, document, members = sheet
-        data = QMimeData()
-        data.setText(export.to_tsv(document))
-        data.setHtml(export.to_html(document, excel_clipboard=True))
-        QApplication.clipboard().setMimeData(data)
+        copy_capture_table(document)
         scope = f"「{name}」（含续表，共 {len(members)} 张）" if len(members) > 1 else f"当前表「{name}」"
         show_toast(f"已复制{scope}，可粘贴到 Excel / WPS" + self._pending_note([sheet], whole=False))
 
@@ -2219,8 +2261,13 @@ class TableDialog(BaseDialog):
             return
         if not Path(path).suffix:
             path += "." + chosen.split("*.")[1].rstrip(")")
+        audit = chosen == AUDIT_FILTER
+        pages = None
+        if audit and plan.total > 1:
+            pages = {name: [p + 1 for p, _ in members] for name, _, members in sheets}
         try:
-            export.save([(name, document) for name, document, _members in sheets], path, frozen=frozen)
+            export.save([(name, document) for name, document, _members in sheets], path, frozen=frozen,
+                        audit=audit, pages=pages)
         except ValueError as exc:
             show_message(self, "导出失败", str(exc))
             return

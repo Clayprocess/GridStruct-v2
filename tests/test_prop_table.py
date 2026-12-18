@@ -223,9 +223,9 @@ def test_amount_protection(prefix, tail):
     assert preview_amount(converted.after).status == "unchanged"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="单个千分位分隔符再预览会判为歧义")
-def test_integer_preview_status_is_idempotent():
-    assert preview_amount(preview_amount("1000").after).status == "unchanged"
+@pytest.mark.parametrize("raw", ["1000", "10000", "100000", "-1000", "(1000)", "1 000", "1,000,000"])
+def test_integer_preview_status_is_idempotent(raw):
+    assert preview_amount(preview_amount(raw).after).status == "unchanged"
 
 
 def page(offset):

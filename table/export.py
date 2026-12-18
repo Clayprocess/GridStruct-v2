@@ -1,8 +1,4 @@
-"""表格导出：剪贴板（TSV + HTML）、CSV、HTML、XLSX（识别文档每张表一个工作表）。
-
-移植自 v1 application/exporting.py 与 xlsx_exporting.py。XLSX 一律按文本写入，
-避免 Excel 把识别出的“=…”、网址或长数字自动解释成公式、链接或科学计数。
-"""
+"""剪贴板（TSV + HTML）、CSV、HTML 和 XLSX 共用表格输出规则。"""
 
 import csv
 import re
@@ -13,9 +9,10 @@ from unicodedata import east_asian_width
 
 from styles import tokens as T
 from .amounts import clean_excel_amount
+from .excel import column_types, excel_cell, output_type
 from .continuation import stack as stack
 from .review import join_lines
-from .model import CellMerge, GridSpec, TableCell, TableDocument
+from .model import CORRECTED, CellMerge, GridSpec, TableCell, TableDocument
 from .validation import Severity, severity
 
 SHEET_NAME = "识别结果"
@@ -25,7 +22,6 @@ MAXIMUM_COLUMN_WIDTH = 42.0
 DEFAULT_ROW_HEIGHT = 22.0
 MAXIMUM_ROW_HEIGHT = 110.0
 
-_EXCEL_INTEGER = re.compile(r"[+-]?([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)")
 # 货币代码紧贴数字时可能是单元格引用（+USD1），不能沿用金额清洗的宽松规则。
 _SIGNED_NUMBER = re.compile(
     r"[+-] *(?:[¥￥$€£] *|(?:RMB|CNY|USD|HKD|EUR) +)?"
@@ -38,7 +34,7 @@ def single_line(text):
     return join_lines(text.splitlines()).replace("\t", " ")
 
 
-def selection_document(document, selected, *, clean=False):
+def selection_document(document, selected, *, clean=False, flatten=True, types=None):
     """只输出选中的锚点，跨格与不连续选区之间的空位都保留。"""
     rows, columns = zip(*selected)
     top, left = min(rows), min(columns)
@@ -49,9 +45,16 @@ def selection_document(document, selected, *, clean=False):
             bottom, right = max(bottom, merge.bottom), max(right, merge.right)
             spans.append(CellMerge(merge.top - top, merge.left - left, merge.bottom - top, merge.right - left))
     cells = [[TableCell()] * (right - left) for _ in range(bottom - top)]
+    # 截取后可能只剩一格，必须先按原列判定，再携带结果。
+    types = types or column_types(document)
     for r, c in selected:
-        text = single_line(document.cell(r, c).text)
-        cells[r - top][c - left] = TableCell(clean_excel_amount(text) if clean else text)
+        cell = document.cell(r, c)
+        text = single_line(cell.text) if flatten else cell.text
+        _, pattern = excel_cell(cell, types[c])
+        if clean and pattern != "@":
+            text = clean_excel_amount(text)
+        mode = output_type(cell, types[c]) if pattern == "@" else "number"
+        cells[r - top][c - left] = TableCell(text, export_type=mode)
     grid = GridSpec(tuple(range(bottom - top + 1)), tuple(range(right - left + 1)), tuple(spans))
     return TableDocument(grid, tuple(map(tuple, cells)))
 
@@ -68,36 +71,48 @@ def spreadsheet_text(value):
     return "'" + value if _formula(value) else value
 
 
-def _delimited(rows, delimiter, protect):
+def _delimited(rows, delimiter):
     output = StringIO(newline="")
     writer = csv.writer(output, delimiter=delimiter, lineterminator="\r\n")
-    for row in rows:
-        writer.writerow(map(spreadsheet_text, row) if protect else row)
+    writer.writerows(rows)
     return output.getvalue()
 
 
 def to_tsv(document, *, excel_clipboard=True):
     """剪贴板防公式执行，文档草稿投影仍保留原文。"""
-    return _delimited(document.rows, "\t", excel_clipboard)
+    if not excel_clipboard:
+        return _delimited(document.rows, "\t")
+    types = column_types(document)
+    # TSV 没有类型字段，保留原文和小数位；只给有执行风险的文本加引号。
+    rows = ([spreadsheet_text(cell.text) if excel_cell(cell, types[c])[1] == "@" else cell.text
+             for c, cell in enumerate(row)] for row in document.cells)
+    return _delimited(rows, "\t")
 
 
 def to_csv(document):
-    return _delimited(document.rows, ",", True)
+    return _delimited((map(spreadsheet_text, row) for row in document.rows), ",")
 
 
-def _excel_text(value):
-    if match := _EXCEL_INTEGER.fullmatch(value.strip()):
-        digits = match[1].replace(",", "")
-        return len(digits) >= 12 or (len(digits) > 1 and digits.startswith("0"))
-    return _formula(value)
+def _excel_attributes(cell, column_type):
+    value, pattern = excel_cell(cell, column_type)
+    if pattern == "@":
+        if value and (output_type(cell, column_type) == "text" or _formula(value) or any(c.isdigit() for c in value)):
+            return r''' style="mso-number-format:'\@'"'''
+        return ""
+    if cell.text == str(value) and len(cell.text) < 12:
+        return ""
+    # 货币、括号负数和百分比不能依赖目标软件按地区猜测。
+    return (' xmlns:x="urn:schemas-microsoft-com:office:excel"'
+            f''' x:num="{value:f}" style="mso-number-format:'{escape(pattern)}'"''')
 
 
 def to_html(document, *, excel_clipboard=False):
     """合并格保留行列跨度；Excel 文本标记只用于剪贴板，不写入网页导出。"""
     grid, rows = document.grid, []
-    for row, values in enumerate(document.rows):
+    types = column_types(document) if excel_clipboard else ()
+    for row, values in enumerate(document.cells):
         cells = []
-        for column, value in enumerate(values):
+        for column, cell in enumerate(values):
             if grid.is_covered(row, column):
                 continue
             merge = grid.merge_at(row, column)
@@ -106,9 +121,9 @@ def to_html(document, *, excel_clipboard=False):
                 attributes += f' rowspan="{merge.bottom - merge.top}"'
             if merge is not None and merge.right - merge.left > 1:
                 attributes += f' colspan="{merge.right - merge.left}"'
-            if excel_clipboard and _excel_text(value):
-                attributes += r''' style="mso-number-format:'\@'"'''
-            cells.append(f"<td{attributes}>{escape(value).replace(chr(10), '<br>')}</td>")
+            if excel_clipboard:
+                attributes += _excel_attributes(cell, types[column])
+            cells.append(f"<td{attributes}>{escape(cell.text).replace(chr(10), '<br>')}</td>")
         rows.append(f"<tr>{''.join(cells)}</tr>")
     return f"<table>{''.join(rows)}</table>"
 
@@ -118,11 +133,12 @@ def _sheets(content):
     return [(SHEET_NAME, content)] if isinstance(content, TableDocument) else list(content)
 
 
-def save(content, path, *, frozen=None):
+def save(content, path, *, frozen=None, audit=False, pages=None):
     """按扩展名写文件；content 为一张表或 [(工作表名, 表), ...]。
 
     XLSX 每张表一个工作表；HTML 依次排列、各带表名标题；CSV 只能放一张表，多张时报 ValueError。
     frozen 按工作表名记录冻结的 (行数, 列数)，只写入 XLSX。
+    pages 按工作表名记录各段原始页码，只有开启 audit 才写入批注。
     CSV 带 BOM，Excel 双击打开中文不乱码。
     """
     sheets = _sheets(content)
@@ -130,7 +146,7 @@ def save(content, path, *, frozen=None):
     if suffix == "xlsx":
         from xlsxwriter.exceptions import FileCreateError
         try:
-            _save_xlsx(sheets, path, frozen)
+            _save_xlsx(sheets, path, frozen, audit, pages)
         except FileCreateError as error:
             # XlsxWriter 包装了文件写入异常，统一为与 CSV/HTML 相同的 IO 错误交给界面提示。
             if error.args and isinstance(error.args[0], OSError):
@@ -151,47 +167,74 @@ def save(content, path, *, frozen=None):
         handle.write(content)
 
 
-def _save_xlsx(sheets, path, frozen):
+def _save_xlsx(sheets, path, frozen, audit, pages):
     import xlsxwriter
     options = {"strings_to_formulas": False, "strings_to_urls": False, "strings_to_numbers": False}
     with xlsxwriter.Workbook(path, options) as workbook:
         base = {"border": 1, "border_color": T.LIGHT["border"], "font_name": FONT_NAME, "font_size": 10,
-                "num_format": "@", "text_wrap": True, "valign": "vcenter"}
-        normal = workbook.add_format(base)
-        highlights = {
-            Severity.WARNING: workbook.add_format({**base, "bg_color": T.LIGHT["table_pending"]}),
-            Severity.ERROR: workbook.add_format({**base, "bg_color": T.LIGHT["table_error"]}),
-        }
+                "text_wrap": True, "valign": "vcenter"}
+        colors = {Severity.WARNING: T.LIGHT["table_pending"], Severity.ERROR: T.LIGHT["table_error"]}
+        formats = {}
+
+        def style(pattern, level):
+            key = pattern, level
+            if key not in formats:
+                options = {**base, "num_format": pattern}
+                if level:
+                    options["bg_color"] = colors[level]
+                formats[key] = workbook.add_format(options)
+            return formats[key]
+
         for name, document in sheets:
             sheet = workbook.add_worksheet(name)
             if frozen and name in frozen:
                 rows, columns = document.grid.freeze_panes(*frozen[name])
                 if rows or columns:
                     sheet.freeze_panes(rows, columns)
-            _write_sheet(sheet, document, normal, highlights)
+            sources = pages[name] if pages else ()
+            _write_sheet(sheet, document, style, audit, sources)
 
 
-def _write_sheet(sheet, document, normal, highlights):
+def _audit_note(cell, page):
+    parts = [f"来源：第 {page} 页"] if page and (cell.text or cell.original_text) else []
+    if (cell.status == CORRECTED or cell.corrections) and cell.text != cell.original_text:
+        parts.append(f"识别原值：{cell.original_text or '（空）'} → 修改为：{cell.text or '（空）'}")
+    return "｜".join(parts)
+
+
+def _write_sheet(sheet, document, style, audit, sources):
     grid = document.grid
     widths = _column_widths(document)
     for column, width in enumerate(widths):
         sheet.set_column(column, column, width)
     for row, height in enumerate(_row_heights(document, widths)):
         sheet.set_row(row, height)
+    types = column_types(document)
+    starts = [0, *(row for row, _ in document.page_starts)]
+    if document.page_starts and not sources:
+        sources = range(1, len(starts) + 1)
+    page_at = dict(zip(starts, sources))
+    page = None
     for row, values in enumerate(document.cells):
+        page = page_at.get(row, page)
         for column, cell in enumerate(values):
             if grid.is_covered(row, column):
                 continue
             items = [item for item in document.findings.get((row, column), ()) if item.exportable]
-            style = highlights[severity(items)] if items else normal
+            value, pattern = excel_cell(cell, types[column])
+            fmt = style(pattern, severity(items) if items else None)
             merge = grid.merge_at(row, column)
             if merge is not None:
-                sheet.merge_range(merge.top, merge.left, merge.bottom - 1, merge.right - 1, cell.text, style)
+                sheet.merge_range(merge.top, merge.left, merge.bottom - 1, merge.right - 1, "", fmt)
+            if pattern == "@":
+                sheet.write_string(row, column, value, fmt)
             else:
-                sheet.write_string(row, column, cell.text, style)
-            if items:
-                notes = [item.message if item.is_total else f"GridStruct-V2 提示：{item.message}，请人工核对。"
-                         for item in items]
+                sheet.write_number(row, column, value, fmt)
+            notes = [item.message if item.is_total else f"GridStruct-V2 提示：{item.message}，请人工核对。"
+                     for item in items]
+            if audit and (note := _audit_note(cell, page)):
+                notes.append(note)
+            if notes:
                 sheet.write_comment(row, column, "\n".join(notes),
                                     {"author": "GridStruct-V2", "visible": False, "width": 275,
                                      "height": 55 * len(notes)})

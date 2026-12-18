@@ -28,7 +28,7 @@ def desk(qapp):
 def menu_action(widget, point, label):
     with patch.object(QMenu, "popup"):
         widget.customContextMenuRequested.emit(point)
-    return next(a for a in widget.findChildren(QMenu)[-1].actions() if a.text() == label)
+    return next(a for a in widget.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)[-1].actions() if a.text() == label)
 
 
 def cell_action(table, label):

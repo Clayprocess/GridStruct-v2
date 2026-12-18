@@ -1,19 +1,19 @@
 """结果表的独立滚动视口；保留原生表格编辑、选区与委托。"""
 
 from PySide6.QtCore import (
-    QItemSelection, QItemSelectionModel, QItemSelectionRange, QMimeData, QSignalBlocker, Signal,
+    QItemSelection, QItemSelectionModel, QItemSelectionRange, QSignalBlocker, Signal,
     QPoint, QPointF, Qt, Slot,
 )
 from PySide6.QtGui import QColor, QCursor, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QLabel, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QFrame, QLabel, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
 
 from styles import tokens as T
 from ui import subscribe_theme
-from . import export
+from .capture import copy_capture_table
 from .freeze import Divider, FrozenPanes
-from .model import CORRECTED, CellMerge, GridSpec, TableCell, TableDocument
+from .model import CORRECTED, CellMerge
 from .validation import severity
 from .workbench import SEVERITY_ROLE
 
@@ -64,8 +64,9 @@ class ResultTable(QTableWidget):
     reveal = Signal()
     batchEdit = Signal(bool)
 
-    def __init__(self, parent=None):
+    def __init__(self, selection_document, parent=None):
         super().__init__(parent)
+        self._selection_document = selection_document
         # freeze_counts 为当前网格中合法的边界，frozen 只取当前窗口放得下的部分。
         self.freeze_counts = self.frozen = (0, 0)
         self.panes = None
@@ -294,36 +295,14 @@ class ResultTable(QTableWidget):
                 extra.append(span)
         if extra:
             self.selectionModel().select(extra, QItemSelectionModel.Select)
-        return merges.keys()
 
     def copy_selection(self):
-        merges = self._expand_merges()
-        areas = self.selectedRanges()
-        if not areas:
-            return
-        top = min(area.topRow() for area in areas)
-        left = min(area.leftColumn() for area in areas)
-        height = max(area.bottomRow() for area in areas) - top + 1
-        width = max(area.rightColumn() for area in areas) - left + 1
-        # 只向空矩形填入实际选中的锚点，避免带出不连续选区之间的内容。
-        cells = [[TableCell()] * width for _ in range(height)]
-        for item in self.selectedItems():
-            cells[item.row() - top][item.column() - left] = TableCell(item.text())
-        spans = tuple(CellMerge(m.top - top, m.left - left, m.bottom - top, m.right - left) for m in merges)
-        grid = GridSpec(tuple(range(height + 1)), tuple(range(width + 1)), spans)
-        document = TableDocument(grid, tuple(map(tuple, cells)))
-        data = QMimeData()
-        # 单格内的制表符和换行也须转义，否则粘贴时可能在下一格开出公式。
-        if width == height == 1 and (top, left) == (self.currentRow(), self.currentColumn()):
-            value = self.currentItem().text()
-            if any(c in value for c in "\t\r\n"):
-                data.setText(export.to_tsv(document).removesuffix("\r\n"))
-            else:
-                data.setText(export.spreadsheet_text(value))
-        else:
-            data.setText(export.to_tsv(document))
-        data.setHtml(export.to_html(document, excel_clipboard=True))
-        QApplication.clipboard().setMimeData(data)
+        self._expand_merges()
+        selected = {(item.row(), item.column()) for item in self.selectedItems()}
+        if selected:
+            document = self._selection_document(selected)
+            single = document.grid.row_count == document.grid.column_count == 1
+            copy_capture_table(document, trim=single and (self.currentRow(), self.currentColumn()) in selected)
 
     def set_placeholder(self, text):
         self._placeholder.setText(text)

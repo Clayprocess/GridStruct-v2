@@ -3,9 +3,9 @@
 import logging
 from threading import Event
 
-from PySide6.QtCore import QMimeData, QObject, QRect, QRectF, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRect, QRectF, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QColor, QPen
-from PySide6.QtWidgets import QApplication, QFrame, QWidget
+from PySide6.QtWidgets import QFrame, QWidget
 from shiboken6 import isValid
 
 from styles import tokens as T
@@ -104,13 +104,10 @@ class CellSelection:
         painter.restore()
 
     def copy(self, clean=False):
-        from table import selection_document, to_html, to_tsv
+        from table import copy_capture_table, selection_document
 
         document = selection_document(self.block.document, self.selected, clean=clean)
-        mime = QMimeData()
-        mime.setText(to_tsv(document).removesuffix("\r\n"))
-        mime.setHtml(to_html(document, excel_clipboard=True))
-        QApplication.clipboard().setMimeData(mime)
+        copy_capture_table(document, trim=True)
 
 
 class SummaryBar(QWidget):

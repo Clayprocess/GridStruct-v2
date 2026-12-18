@@ -245,6 +245,7 @@ class TableCell:
     # 手工合并前各格的原值、状态和证据，整格改写后失效。
     parts: tuple = ()
     confirmed_total: tuple[str, ...] = ()
+    export_type: Literal["auto", "number", "text"] = "auto"
 
     @property
     def weighted_confidence(self):

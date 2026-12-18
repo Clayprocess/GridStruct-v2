@@ -29,6 +29,9 @@ def _candidate(text: str, group: str, decimal: str) -> str | None:
     # 前导零常见于编号；不猜测它是否是金额，也不丢失这些零。
     if len(digits) > 1 and digits.startswith("0"):
         return None
+    # 单独一个千位分隔符与三位小数无法区分，避免把明确的整数预览成歧义文本。
+    if len(parts) == 1 and 4 <= len(digits) <= 6:
+        return digits
     formatted = re.sub(r"\B(?=([0-9]{3})+(?![0-9]))", ",", digits)
     return formatted + ("." + parts[1] if len(parts) == 2 else "")
 
@@ -70,7 +73,7 @@ _EXCEL_AMOUNT = re.compile(
 )
 
 
-def excel_value(raw: str) -> str | None:
+def excel_value(raw: str, *, allow_long=False) -> str | None:
     text = raw.strip().replace("\u00a0", " ").replace("\u202f", " ").replace("　", " ")
     accounting = (text[:1], text[-1:]) in (("(", ")"), ("（", "）"))
     match = _EXCEL_AMOUNT.fullmatch(text[1:-1].strip() if accounting else text)
@@ -87,7 +90,7 @@ def excel_value(raw: str) -> str | None:
             return None
     value = number.replace(",", "").replace(" ", "")
     # 与剪贴板的长整数保护保持一致，避免把分组账号改写成金额。
-    if "." not in value and len(value) >= 12:
+    if not allow_long and "." not in value and len(value) >= 12:
         return None
     return ("-" if accounting or (sign or inner) in ("-", "−") else "") + value
 

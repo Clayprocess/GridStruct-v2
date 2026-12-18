@@ -24,9 +24,10 @@ class CaptureLayout:
         return _table_blocks(self.page) if self.page else ()
 
 
-def copy_capture_table(document):
+def copy_capture_table(document, *, trim=False):
     data = QMimeData()
-    data.setText(to_tsv(document))
+    text = to_tsv(document)
+    data.setText(text.removesuffix("\r\n") if trim else text)
     data.setHtml(to_html(document, excel_clipboard=True))
     QApplication.clipboard().setMimeData(data)
 

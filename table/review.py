@@ -273,29 +273,35 @@ def _cell_corrections(document, row, column):
 
 def carry_over(base, recognized, offset=(0, 0)):
     """校正按原区域落格；合并只改变展示，拆分时仍使用各条校正的原位置。"""
-    grouped, confirmed = {}, {}
+    grouped, confirmed, types = {}, {}, {}
     grid = recognized.grid
     for row, values in enumerate(base.cells):
         for column, cell in enumerate(values):
             if base.grid.is_covered(row, column):
                 continue
-            if cell.confirmed_total:
+            if cell.confirmed_total or cell.export_type != "auto":
                 # 合计确认只随原图位置移动，不能像改字那样覆盖新识别的金额。
                 rect = base.grid.cell_rect(row, column)
                 x, y = rect.center_x + offset[0], rect.center_y + offset[1]
                 if 0 <= x < grid.vertical_lines[-1] and 0 <= y < grid.horizontal_lines[-1]:
-                    confirmed[grid.anchor(*grid.cell_at(x, y))] = cell.confirmed_total
+                    pos = grid.anchor(*grid.cell_at(x, y))
+                    if cell.confirmed_total:
+                        confirmed[pos] = cell.confirmed_total
+                    if cell.export_type != "auto":
+                        types[pos] = cell.export_type
             for correction in _cell_corrections(base, row, column):
                 rect = correction.box
                 target = recognized.grid.anchor(*recognized.grid.cell_at(rect.center_x, rect.center_y))
                 grouped.setdefault(target, []).append(correction)
-    if not grouped and not confirmed:
+    if not grouped and not confirmed and not types:
         return recognized
     all_corrections = tuple(part for parts in grouped.values() for part in parts)
     cells = []
     for row, values in enumerate(recognized.cells):
         updated = []
         for column, fresh in enumerate(values):
+            if (row, column) in types:
+                fresh = replace(fresh, export_type=types[row, column])
             if (row, column) in confirmed:
                 fresh = replace(fresh, confirmed_total=confirmed[row, column])
             if not grouped:
@@ -352,7 +358,8 @@ def _change_merges(base, tokens, grid, *, rewrites=()):
         cells[m.top][m.left] = TableCell(
             " ".join(cell.text for cell in values if cell.text.strip()),
             " ".join(cell.original_text for cell in values if cell.original_text.strip()),
-            tuple(token for cell in values for token in cell.tokens), status, tuple(corrections), parts)
+            tuple(token for cell in values for token in cell.tokens), status, tuple(corrections), parts,
+            export_type=values[0].export_type)
     # 部分删行列时，整格改写跟随留存主格。原文证据取自留存格，后续拖线按新格范围屏蔽旧原文。
     for r, c, text in rewrites:
         cells[r][c] = replace(cells[r][c], text=text, status=CORRECTED, corrections=(), parts=())
@@ -532,6 +539,16 @@ class TableReview:
                 status = CONFIRMED if cell.human else ""
             cells[row][column] = replace(cell, text=text, status=status, corrections=corrections, parts=(), confirmed_total=())
         document = replace(document, cells=tuple(map(tuple, cells)))
+        if document != self.document:
+            self._record(self.document)
+            self.document = document
+
+    def set_export_type(self, positions, mode):
+        self._settle()
+        cells = [list(row) for row in self.document.cells]
+        for row, column in positions:
+            cells[row][column] = replace(cells[row][column], export_type=mode)
+        document = replace(self.document, cells=tuple(map(tuple, cells)))
         if document != self.document:
             self._record(self.document)
             self.document = document

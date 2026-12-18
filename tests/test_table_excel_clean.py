@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractItemView, QMenu
@@ -47,7 +48,7 @@ def menu_action(table, column):
     point = table.visualItemRect(table.item(0, column)).center()
     with patch.object(QMenu, "popup"):
         table.customContextMenuRequested.emit(point)
-    return table.findChildren(QMenu)[-1].actions()[0]
+    return table.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)[-1].actions()[0]
 
 
 def test_clean_selection_history_and_copy(qapp):

@@ -145,7 +145,7 @@ def test_covered_cell_requires_reveal_before_write(desk, qapp):
 def menu(widget, point, label):
     with patch.object(QMenu, "popup"):
         widget.customContextMenuRequested.emit(point)
-    return next(action for action in widget.findChildren(QMenu)[-1].actions() if action.text() == label)
+    return next(action for action in widget.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)[-1].actions() if action.text() == label)
 
 
 @pytest.mark.parametrize("rows", [True, False])
