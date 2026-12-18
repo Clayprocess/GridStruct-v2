@@ -20,7 +20,7 @@ class _Icons(QQuickImageProvider):
         size.setWidth(requested.width())
         size.setHeight(requested.height())
         if name == "gridstruct":
-            return app_icon_pixmap(requested.width()).toImage()
+            return app_icon_pixmap(requested.width(), mode=mode).toImage()
         return icon_image(name, T.GEMINI[mode][role], requested)
 
 

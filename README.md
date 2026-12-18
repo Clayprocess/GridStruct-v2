@@ -54,7 +54,7 @@ Recognition, verification and translation work offline once the required models 
 
 - Checking for updates, confirming downloads or downloading the translation pack contacts `downloads.clayclay.cc`, GitHub Releases or a configured source.
 - Opening help, project or policy links visits the project site or GitHub. Clicking an HTTP(S) QR link opens its destination in the default browser.
-- Opening configured feedback passes a recipient and template to Microsoft Teams. You edit and send the message yourself. External sites may receive your IP address and request path.
+- Copying the feedback template or opening Teams adds a non-sensitive summary of the app version and build type, app and taskbar themes, offline translation installation status, OS version, CPU, logical thread count, memory and display specifications. It excludes usernames, hostnames, IP addresses, paths, processes and document contents. Copying only writes to the clipboard. Opening Teams passes the recipient and template to the Microsoft Teams launcher. The developer link pre-fills only a greeting. Review the message before sending it yourself. External sites may receive your IP address and request path.
 
 The optional selection compatibility mode may temporarily copy selected text. Clipboard history can retain it even after the original clipboard is restored.
 
@@ -135,7 +135,7 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 - 检查更新、确认下载更新或下载翻译包时，访问 `downloads.clayclay.cc`、GitHub Releases 或自行配置的更新源。
 - 打开说明、项目或政策链接时，浏览器访问项目站点或 GitHub。只有主动点击二维码中的 HTTP(S) 链接，才会交由默认浏览器打开目标网站。
-- 打开已配置的反馈入口时，Microsoft Teams 启动页会接收收件人和预填模板，内容由你编辑并发送。外部站点可能收到 IP 地址和请求路径，请勿提交敏感信息。
+- 点击“复制反馈模板”或“打开 Teams”时，模板自动附带非敏感摘要，包括版本与运行方式、应用和任务栏主题、离线翻译安装状态、系统版本、CPU、逻辑线程数、内存和屏幕规格，不含用户名、主机名、IP 地址、路径、进程或文档内容。复制只写入剪贴板。打开 Teams 时，启动页会收到收件人和预填模板，点击开发者姓名则只预填简短问候。请审阅确认后自行发送，勿附敏感信息。外部站点可能收到 IP 地址和请求路径。
 
 划词翻译的兼容取词模式默认关闭。开启后，快捷键直接取词失败时可能临时复制选中文字。即使恢复了剪贴板，系统历史仍可能保留文字。截图打码也可能漏盖或留下可辨认的信息，分享前请逐项检查。
 

@@ -35,11 +35,11 @@ Only these project executables built by the trusted public GitHub Actions releas
 - 检查更新、确认下载更新或下载可选离线翻译包时，默认访问自有更新源 `downloads.clayclay.cc` 或 GitHub Releases。自行配置更新源时也会访问指定站点。
 - 打开使用说明时，浏览器访问上述自有域名。打开项目或政策链接会访问 GitHub。
 - 截图与贴图中的二维码均在本机离线解码。仅当用户主动点击二维码中的 HTTP(S) 链接时，程序才会交由系统默认浏览器打开该链接。目标网站适用其自身的隐私政策。
-- 若配置了反馈入口，打开反馈链接会将收件人和预填模板传给 Microsoft Teams 启动页，用户自行编辑、发送。请勿在反馈中附上敏感内容。
+- 点击“复制反馈模板”或“打开 Teams”时，模板自动附带非敏感摘要，包括版本与运行方式、应用和任务栏主题、离线翻译安装状态、系统版本、CPU、逻辑线程数、内存和屏幕规格，不含用户名、主机名、IP 地址、路径、进程或文档内容。复制只写入剪贴板。打开 Teams 时，启动页会收到收件人和预填模板，点击开发者姓名则只预填简短问候。请审阅确认后自行发送，勿附敏感信息。
 
 站点可能收到 IP 地址、请求路径等连接信息。GitHub、Teams 或自定义更新源对访问记录和主动提交内容的处理分别适用 [GitHub 隐私声明](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)、[Microsoft 隐私声明](https://privacy.microsoft.com/privacystatement) 或相应运营方的政策。
 
-Screenshots, documents, OCR and translation content are processed offline and never uploaded by the app. User-initiated updates, optional downloads and links contact the project download site, GitHub or a configured source. QR codes in screenshots and pinned images are decoded offline on the device. Only when you click an HTTP(S) link in a QR code does the app open it in your default browser. Opening feedback passes a recipient and template to Teams. External services apply their own privacy policies.
+Screenshots, documents, OCR and translation content are processed offline and never uploaded by the app. User-initiated updates, optional downloads and links contact the project download site, GitHub or a configured source. QR codes in screenshots and pinned images are decoded offline on the device. Only when you click an HTTP(S) link in a QR code does the app open it in your default browser. Copying the feedback template or opening Teams adds a non-sensitive summary of the app version and build type, app and taskbar themes, offline translation installation status, OS version, CPU, logical thread count, memory and display specifications. It excludes usernames, hostnames, IP addresses, paths, processes and document contents. Copying only writes to the clipboard. Opening Teams passes the recipient and template to the Microsoft Teams launcher. The developer link pre-fills only a greeting. Review the message before sending it yourself. External services apply their own privacy policies.
 
 ## System Changes & Uninstallation · 系统变更与卸载
 

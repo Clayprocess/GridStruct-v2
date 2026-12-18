@@ -1,14 +1,17 @@
 """通过真实设置窗口验证关于入口，外部启动由测试截住。"""
 
-from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import parse_qs, quote, urlsplit
+from uuid import UUID
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QSize
 from PySide6.QtTest import QTest
 
 import update
 from settings import SettingsDialog, VERSION
-from settings import dialog
+from settings import dialog, feedback
 from styles import apply_theme
 from tools.build_portable import write_feedback
 from tray import create_tray
@@ -66,17 +69,123 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
 
         assert launch("help").toString() == "https://downloads.clayclay.cc/stable/guide.html"
         assert launch("dataFolder").toLocalFile() == tmp_path.as_posix()
-        for name, message in (("teams", dialog._FEEDBACK_TEMPLATE), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{VERSION}：")):
+        monkeypatch.setattr(feedback, "translation_installed", lambda: (False, ""))
+        monkeypatch.setattr(feedback, "taskbar_mode", lambda mode: "dark")
+        window._item("copy").click()
+        copied = qapp.clipboard().text()
+        assert "主题：浅色（任务栏：深色）｜离线翻译：未安装" in copied
+        apply_theme(qapp, "dark")
+        monkeypatch.setattr(feedback, "translation_installed", lambda: (True, ""))
+        updated = feedback.feedback_template(VERSION)
+        assert "主题：深色（任务栏：深色）｜离线翻译：已安装" in updated
+        for name, message in (("teams", updated), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{VERSION}：")):
             url = urlsplit(bytes(launch(name).toEncoded()).decode())
             assert (url.scheme, url.netloc, url.path) == ("https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
-            params = parse_qs(url.query)
-            chat = params.pop("url")[0]
+            params = parse_qs(url.query, strict_parsing=True)
+            chat, = params.pop("url")
+            expected = f"/_#/l/chat/0/0?users=support%2Btest%40example.invalid&message={quote(message, safe='')}"
+            assert chat == expected and VERSION in message
+            link_id, = params.pop("deeplinkId")
+            assert UUID(link_id).version == 4
+            assert url.query == (
+                f"url={quote(expected, safe='')}&type=chat&deeplinkId={link_id}"
+                "&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true"
+            )
             assert params == {"type": ["chat"], "directDl": ["true"], "msLaunch": ["true"],
                               "enableMobilePage": ["true"], "suppressPrompt": ["true"]}
-            path, query = chat.split("?")
-            assert path == "/_/#/l/chat/0/0" and VERSION in message
+            _, query = chat.split("?")
             assert parse_qs(query) == {"users": [recipient], "message": [message]}
     finally:
         window.close()
         window.deleteLater()
         tray.deleteLater()
+
+
+def test_feedback_specs(qapp, monkeypatch):
+    apply_theme(qapp, "light")
+    primary, secondary = Mock(), Mock()
+    primary.size.return_value = QSize(2560, 1440)
+    primary.devicePixelRatio.return_value = 1.5
+    secondary.size.return_value = QSize(1920, 1080)
+    secondary.devicePixelRatio.return_value = 1.0
+    primary.name.return_value = "private-host"
+    monkeypatch.setattr(feedback, "QGuiApplication", SimpleNamespace(
+        instance=lambda: qapp, primaryScreen=lambda: primary, screens=lambda: [secondary, primary]))
+    monkeypatch.setattr(feedback, "sys", SimpleNamespace(platform="win32", frozen=True,
+                        getwindowsversion=lambda: SimpleNamespace(build=22631, product_type=1)))
+    monkeypatch.setattr(feedback, "taskbar_mode", lambda mode: "dark")
+    monkeypatch.setattr(feedback, "translation_installed", lambda: (True, ""))
+    registry = MagicMock(REG_SZ=1)
+    registry.QueryValueEx.return_value = ("Intel(R) Core(TM) i7-12700 CPU @ 2.50GHz", 1)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(feedback.os, "cpu_count", lambda: 20)
+
+    def memory(pointer):
+        assert pointer._obj.length == 64
+        pointer._obj.total = 32 * 2**30
+        return 1
+
+    monkeypatch.setattr(feedback, "ctypes", SimpleNamespace(
+        windll=SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=memory)),
+        sizeof=feedback.ctypes.sizeof, byref=feedback.ctypes.byref))
+    template = feedback.feedback_template(VERSION)
+    assert template.splitlines()[1:5] == [
+        f"版本：v{VERSION}（便携版）｜主题：浅色（任务栏：深色）｜离线翻译：已安装",
+        "系统：Windows 11 (Build 22631)",
+        "硬件：Intel(R) Core(TM) i7-12700 CPU @ 2.50GHz 20 线程 / 32 GB",
+        "屏幕：2 屏（主 3840×2160@150%，副 1920×1080@100%）",
+    ]
+    assert len(dialog._teams_url("dev@example.invalid", template).toEncoded()) < 2048
+    assert "private-host" not in template
+    primary.name.assert_not_called()
+    registry.OpenKey.assert_called_once_with(registry.HKEY_LOCAL_MACHINE,
+                                             r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+    assert registry.QueryValueEx.call_args.args[1] == "ProcessorNameString"
+    registry.OpenKey.side_effect = PermissionError("private-path")
+    monkeypatch.setattr(feedback.platform, "processor", lambda: "AMD Ryzen 7 7700")
+    assert "硬件：AMD Ryzen 7 7700 20 线程" in feedback.feedback_template(VERSION)
+
+
+def test_feedback_unavailable(qapp, monkeypatch):
+    monkeypatch.setattr(feedback, "_processor", lambda: "/Users/private-user/secret.txt 192.0.2.1")
+    monkeypatch.setattr(feedback, "_system", Mock(side_effect=OSError("private-host")))
+    monkeypatch.setattr(feedback, "_screens", Mock(side_effect=RuntimeError("private-display")))
+    monkeypatch.setattr(feedback, "translation_installed", lambda: (False, "private-path"))
+    template = feedback.feedback_template(VERSION)
+    assert "离线翻译：未知\n系统：未知\n硬件：CPU" in template and "屏幕：未知" in template
+    assert not any(value in template for value in ("private", "secret.txt", "192.0.2.1"))
+
+
+def test_feedback_rejects_unrecognized_cpu(monkeypatch):
+    for value in ("private-host", "Intel.private.invalid", "AMD Ryzen 7 7700 private-host",
+                  "Intel Core i7-12700\nprivate-user", "ARM 192.0.2.1", "x86_64 /Users/private"):
+        monkeypatch.setattr(feedback, "_processor", Mock(return_value=value))
+        assert feedback._hardware().split()[0] == "CPU", value
+
+
+def test_feedback_four_displays(qapp, monkeypatch):
+    screens = [Mock() for _ in range(4)]
+    for screen in screens:
+        screen.size.return_value = QSize(2560, 1440)
+        screen.devicePixelRatio.return_value = 1.5
+    monkeypatch.setattr(feedback, "QGuiApplication", SimpleNamespace(
+        instance=lambda: qapp, primaryScreen=lambda: screens[-1], screens=lambda: screens))
+    monkeypatch.setattr(feedback, "_system", lambda: "Windows 11 (Build 22631)")
+    monkeypatch.setattr(feedback, "_hardware", lambda: "Intel(R) Core(TM) i7-12700 CPU @ 2.50GHz 20 线程 / 32 GB")
+    template = feedback.feedback_template(VERSION)
+    summary = template.splitlines()[4]
+    assert summary.startswith("屏幕：主 3840×2160@150%")
+    assert summary.count("副 3840×2160@150%") == 2 and summary.endswith("等 4 屏")
+    assert len(dialog._teams_url("dev@example.invalid", template).toEncoded()) < 2048
+
+    # 长地址只省去问题类型示例，不能截断多字节正文或丢掉填写项。
+    recipient = "a" * 60 + "@example.invalid"
+    assert len(dialog._teams_url(recipient, template).toEncoded()) >= 2048
+    with patch.object(dialog.QDesktopServices, "openUrl", return_value=True) as opened:
+        SettingsDialog._open_feedback(None, recipient, template)
+        opened.assert_called_once()
+        encoded = bytes(opened.call_args.args[0].toEncoded())
+        assert len(encoded) < 2048
+        chat, = parse_qs(urlsplit(encoded.decode()).query)["url"]
+        message, = parse_qs(chat.split("?")[1])["message"]
+        assert summary in message and message.endswith("问题类型：\n复现步骤：\n实际结果：\n期望结果：")

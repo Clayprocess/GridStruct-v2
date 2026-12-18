@@ -362,6 +362,15 @@ def check_windows(app):
             assert dialog._view.geometry() == dialog.contentsRect()
             shot = dialog.grab().toImage()
             assert shot.save(str(output / f"{mode}-{name}.png"))
+            if name == "about":
+                icon = bounds(dialog, dialog._item("aboutIcon"))
+                scale = shot.devicePixelRatio()
+                # 48px 起换用四列点阵，几何中心是空隙，取左上侧中央点的中心。
+                fraction = 0.5 if icon.width() * scale < 48 else 98 / 256
+                point = icon.topLeft() + QPointF(icon.width(), icon.height()) * fraction
+                mark = shot.pixelColor(((point + dialog._view.pos()) * scale).toPoint())
+                contrast = mark.lightness() - QColor(colors["card"]).lightness()
+                assert (contrast if mode == "dark" else -contrast) > 120, (mode, mark.name())
             check_corners(dialog)
             check_settings_surface(dialog, mode)
             for x, role in ((48, "sidebar"), (460, "canvas")):
