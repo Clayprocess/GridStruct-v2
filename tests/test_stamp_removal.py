@@ -58,6 +58,8 @@ def test_toggle_during_recognition(qapp, tmp_path, monkeypatch):
     source = (tmp_path / "0.png").read_bytes()
     dialog = open_document(paths=paths)
     try:
+        assert dialog.mode == "text"
+        dialog.set_mode("table")
         flush(qapp)
         button = dialog.space.image_tools.stamp
         assert not button.isChecked()

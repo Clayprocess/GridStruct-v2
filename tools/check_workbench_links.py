@@ -157,7 +157,7 @@ def check_table_scroll(app):
 
 def check_table():
     image, result = sample_invoice()
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     dialog.apply_analysis(result.tokens, (result,))
     dialog.resize(1520, 800)
     dialog.show()

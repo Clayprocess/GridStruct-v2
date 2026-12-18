@@ -60,7 +60,7 @@ def _workbench(qapp, page_count):
     # 只调用复制、导出入口，不显示窗口，避免离屏 Qt 回收共享屏幕对象。
     image = QImage(200, 120, QImage.Format_RGB32)
     image.fill(0)
-    dialog = TableDialog([ImagePage(image) for _ in range(page_count)])
+    dialog = TableDialog([ImagePage(image) for _ in range(page_count)], initial_mode="table")
     dialog._file_document = page_count > 1
     tokens = tuple(Token(text, 1, Rect(c * 100 + 5, r * 40 + 5, c * 100 + 75, r * 40 + 25))
                    for r, row in enumerate(FIRST_PAGE) for c, text in enumerate(row))
@@ -292,7 +292,7 @@ def test_plan_excludes_incomplete_tables_and_lists_failures():
 def test_wait_before_first_result(qapp):
     image = QImage(200, 120, QImage.Format_RGB32)
     image.fill(0)
-    dialog = TableDialog([ImagePage(image), ImagePage(image)])
+    dialog = TableDialog([ImagePage(image), ImagePage(image)], initial_mode="table")
     with patch.object(dialog, "_choose_export", return_value="wait") as choose, \
             patch("table.dialog.show_toast"), patch("table.dialog.show_message") as message, \
             patch("table.dialog.QFileDialog.getSaveFileName") as save:

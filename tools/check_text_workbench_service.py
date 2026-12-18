@@ -34,16 +34,14 @@ def evidence():
 
 
 class ProbeDialog(QDialog):
-    _file_document = False
+    filesRequested = Signal(list)
     analysisRequested = Signal()
 
-    def __init__(self, pages, parent=None, *, text_document=None, initial_mode=None):
-        super().__init__(parent)
+    def __init__(self, pages):
+        super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.pages = pages
         self._states = [_PageState() for _ in pages]
-        self.text_document = text_document
-        self.initial_mode = initial_mode or ("text" if text_document is not None else "table")
         self.pending = list(range(len(pages)))
         self.events = []
 
@@ -108,20 +106,25 @@ def main():
     # 构造文字入口不得显示窗口、启动线程或跑 OCR；图像和文档身份原样复用。
     document = OCRDocument(results, image)
     document.set_draft("人工改过的全文")
-    with patch.object(controller, "TableDialog", ProbeDialog):
+    with patch.object(controller, "_submit_next") as submit:
         dialog = controller.open_text_workbench(document, QPixmap.fromImage(image))
         assert not dialog.isVisible() and controller._service is None
-        assert dialog.text_document is document and dialog.pages[0].results == document.raw_results
+        assert dialog.entry_document is document and dialog.pages[0].results == document.raw_results
         assert dialog.pages[0].image.devicePixelRatio() == 2
+        submit.assert_not_called()
+        dialog.show()
+        dialog.hide()
+        dialog.show()
+        submit.assert_called_once_with(dialog)
+        submit.reset_mock()
         close(app, dialog)
         empty = controller.open_text_workbench(OCRDocument(()))
         assert empty.pages == [] and controller._service is None
         close(app, empty)
 
-    with patch.object(controller, "TableDialog", ProbeDialog), patch.object(controller, "_submit_next") as submit:
         dialog = controller.open_table(image, text_document=document)
-        assert dialog.isVisible() and dialog.initial_mode == "table"
-        assert dialog.text_document is document and document.draft == "人工改过的全文"
+        assert dialog.isVisible() and dialog.mode == "text"
+        assert dialog.entry_document is document and document.draft == "人工改过的全文"
         assert dialog.pages[0].results == document.raw_results
         submit.assert_called_once_with(dialog)
         close(app, dialog)
@@ -130,7 +133,7 @@ def main():
     with patch("ocr.OCREngine.recognize_image", return_value=results) as recognize, \
             patch("table.analysis.table_regions", side_effect=RuntimeError("structure failed")):
         dialog = ProbeDialog([ImagePage(image), ImagePage(image.copy())])
-        controller._connect_analysis(dialog)
+        controller._connect_workbench(dialog)
         controller._submit_next(dialog)
         wait_for(app, lambda: dialog not in controller._active)
         text = [entry for entry in dialog.events if entry[0] == "text"]
@@ -158,7 +161,7 @@ def main():
             patch("table.analysis.table_regions", return_value=[]), \
             patch("table.analysis.analyze_region", return_value=None):
         dialog = ProbeDialog([ImagePage(image)])
-        controller._connect_analysis(dialog)
+        controller._connect_workbench(dialog)
         controller._submit_next(dialog)
         wait_for(app, started.is_set)
         request = controller._active[dialog]

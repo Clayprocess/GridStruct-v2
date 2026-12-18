@@ -505,7 +505,7 @@ def check_workbench_restart(app, output, entry):
 
     original = app.property("theme_preference")
     apply_theme(app, "light" if entry == "gear" else "dark")
-    workbench = TableDialog(blank())
+    workbench = TableDialog(blank(), initial_mode="table")
     workbench.apply_analysis((), (result(QRect(0, 0, 100, 40), "1000"),))
     workbench.show()
     QTest.qWait(40)

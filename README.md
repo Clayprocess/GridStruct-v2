@@ -27,7 +27,9 @@ A single amount may need a quick check against a screenshot. A multi-page statem
 
 #### Professional workbench
 
-Press `W` after selecting a region, or open `GridStruct-Doc.exe` for images, multi-page TIFFs and PDFs.
+Press `W` after selecting a region, or open `GridStruct-Doc.exe` for images, multi-page TIFFs and PDFs. Every entry opens the Document tab. Click an embedded table to refine it in the Table tab, or press `Ctrl+Tab` to switch tabs.
+
+Click the folder icon at the top left, press `Ctrl+O` or drop files onto the workbench. If it already contains a document or a capture, the files open in a separate window so edits and recognition can continue.
 
 1. **Extract.** Read usable text directly from digital PDFs and use OCR for scans. On borderless tables, spacing and repeated alignments help recover columns and wrapped entries.
 2. **Verify.** Compare cells with the source and correct grid lines. Each `Finding` records an issue such as uncertain text, incomplete detail or a total mismatch. Excel exports preserve review flags and notes, including acknowledged discrepancies.
@@ -101,7 +103,9 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 ### 专业工作台
 
-截图框选后按 `W`，或用独立入口打开图片、多页 TIFF 或未加密的 PDF。左侧对照原图，右侧编辑识别结果，可按需展开译文。
+截图框选后按 `W`，或用独立入口打开图片、多页 TIFF 或未加密的 PDF。所有入口都默认打开「文档」卡。左侧对照原图，右侧编辑识别结果，可按需展开译文。点击文档内的表格可直接进入「表格」卡精修，也可按 `Ctrl+Tab` 切换。
+
+点击左上角文件夹按钮、按 `Ctrl+O` 或拖入文件即可打开图片或 PDF。当前窗口已有内容时，文件会在独立窗口打开，原窗口保留改字并继续识别。
 
 1. **还原版面**　电子 PDF 优先直读可用文字层，扫描件使用 OCR。无框表结合留白、横线和多行对齐关系划分列，尽量把折行放回同一格。可手动调框、拖动网格线或合并单元格。
 2. **核对差异**　低置信度文字、明细不全和合计不符统一记录为 `Finding`。按 `F8` 跳到下一处，按 `Ctrl+Enter` 提交修改或确认原值并继续。即使确认了原件上的错误合计，XLSX 仍保留红色底纹和确认说明。
@@ -125,7 +129,7 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 | 图片贴图 | `T` / `L` / `Space` / `1` / `2` | 置顶 / 锁定 / 标注 / 左旋 / 右旋 |
 | 贴图 | `Esc` | 有单元格选区时先清除，再按关闭 |
 | 工作台 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 展开或收起原图 / 结果 / 译文 |
-| 工作台 | `Ctrl+Tab` / `Alt+←` / `Alt+→` | 切换文字与表格 / 上一页 / 下一页 |
+| 工作台 | `Ctrl+Tab` / `Alt+←` / `Alt+→` | 切换文档与表格 / 上一页 / 下一页 |
 | 工作台 | `Ctrl+O` / `Ctrl+S` | 打开文件 / 导出当前模式的结果 |
 | 标注与工作台 | `Ctrl+Z` / `Ctrl+Y` / `Delete` | 撤销 / 重做 / 删除选中的标注、表格线或表框 |
 

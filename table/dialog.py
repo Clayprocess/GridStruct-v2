@@ -126,7 +126,7 @@ class TableDialog(BaseDialog):
     filesRequested = Signal(list)
     pasteRequested = Signal()
 
-    def __init__(self, source, parent=None, *, text_document=None, initial_mode=None):
+    def __init__(self, source, parent=None, *, text_document=None, initial_mode="text", topmost_key="window/table_topmost"):
         """source 为一张 QImage（截图/贴图），或识别文档的页面列表（table/pages.py）。"""
         super().__init__(parent)
         self.pages = [ImagePage(source)] if isinstance(source, QImage) else list(source)
@@ -141,7 +141,7 @@ class TableDialog(BaseDialog):
         self.entry_document = text_document
         if text_document is not None:
             text_document.changed.connect(self._entry_changed)
-        self.mode = initial_mode or ("text" if text_document is not None else "table")
+        self.mode = initial_mode
         self.setWindowTitle("GridStruct-V2")
         self._text_panes = {}
         self.text_pane = None
@@ -177,8 +177,7 @@ class TableDialog(BaseDialog):
             self._mode_bar.button("table").setToolTip("当前记录不含原图，无法切换至表格识别")
             self._mode_bar.button("text").setToolTip("文档识别")
         # 置顶菜单复用原来的 Win32 切换与设置持久化，不显示额外图钉。
-        key = "window/ocr_topmost" if self.mode == "text" else "window/table_topmost"
-        self._pin = topmost_button(self, key)
+        self._pin = topmost_button(self, topmost_key)
         self._pin.setParent(self)
         self._pin.hide()
         self._mode_bar.activated.connect(self.set_mode)
@@ -222,13 +221,12 @@ class TableDialog(BaseDialog):
         if self.has_source:
             QShortcut("Ctrl+Tab", self, lambda: self._mode_bar.button(
                 "text" if self.mode == "table" else "table").click())
-        if self._file_document:
-            self.setAcceptDrops(True)
-            self._drop_hint = QLabel(self)
-            self._drop_hint.setObjectName("DocumentDropHint")
-            self._drop_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
-            self._drop_hint.hide()
-            QShortcut("Ctrl+O", self, self._choose_file).setAutoRepeat(False)
+        self.setAcceptDrops(True)
+        self._drop_hint = QLabel(self)
+        self._drop_hint.setObjectName("DocumentDropHint")
+        self._drop_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._drop_hint.hide()
+        QShortcut("Ctrl+O", self, self._choose_file).setAutoRepeat(False)
         self._progress = self.space.panes["result"].progress
         self._translation_progress = self.space.panes["reference"].progress
         self._page_count = StatusLabel()
@@ -258,6 +256,11 @@ class TableDialog(BaseDialog):
         brand.setAttribute(Qt.WA_TransparentForMouseEvents)
         title.addWidget(brand)
         title.addSpacing(T.SPACE_4)
+        # 原图栏可以收起或换位，打开文件始终留在窗口左上角。
+        opener = AppButton("打开文件", kind="icon", icon="folder-open", shortcut="Ctrl+O")
+        opener.clicked.connect(self._choose_file)
+        title.addWidget(opener)
+        title.addSpacing(T.SPACE_2)
         gear = self._tool_button("设置 · 右键置顶", "settings", self._settings)
         gear.setObjectName("WorkbenchSettings")
         gear.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -295,6 +298,11 @@ class TableDialog(BaseDialog):
         self._text_source.setText(TEXT_SOURCES.get(source, ""))
         summarizing = self._stack.currentWidget() is self._table_pane and not self._summary.isHidden()
         self._text_source.setVisible(bool(source) and not summarizing)
+
+    @property
+    def is_upload(self):
+        # 纯文字记录也没有图片页，但已有可编辑的正文。
+        return self._file_document and not self.pages
 
     def _show_upload(self):
         self._mode_bar.setEnabled(False)
@@ -349,7 +357,7 @@ class TableDialog(BaseDialog):
         if not any(Path(url.toLocalFile()).suffix.lower() in FILE_SUFFIXES for url in urls):
             hint = "仅支持图片或 PDF 文件"
         else:
-            hint = "松开以在新窗口打开" if self.pages else "松开以打开文件"
+            hint = "松开以打开文件" if self.is_upload else "松开以在新窗口打开"
         self._drop_hint.setText(hint)
         self._drop_hint.adjustSize()
         self._drop_hint.move((self.width() - self._drop_hint.width()) // 2, self.space.y() + T.SPACE_3)
@@ -388,9 +396,6 @@ class TableDialog(BaseDialog):
             if page.results is not None:
                 state.text_source = text_source(page.results)
         source = self.space.panes["source"].header
-        if self._file_document:
-            button = self._tool_button("打开新文件", "folder-open", self._choose_file)
-            source.insertWidget(0, button)
         if len(self.pages) > 1:
             self._page_tools = ToolRow(self.space)
             self._previous_page = self._tool_button("上一页 (Alt+←)", "chevron-left", lambda: self.show_page(self._index - 1))
@@ -436,7 +441,7 @@ class TableDialog(BaseDialog):
         self.update()
         for card in self.space.panes.values():
             card.update()
-        if self._file_document and not self.pages:
+        if self.is_upload:
             self._refresh_upload_icon()
             self.recent.refresh_icons()
         # 从文字入口打开时，表格面板要到首次切换才创建。
@@ -519,8 +524,8 @@ class TableDialog(BaseDialog):
         super().showEvent(event)
         if not event.spontaneous() and not self._shown_once:
             self._shown_once = True
-            if (self.mode == "text" and self.pages and self.entry_document
-                    and self.entry_document.draft is None and not self._state.analyzed):
+            # 所有入口只在首次显示时提交，已有草稿也只用原始文字框分析结构。
+            if self.pages and not self._state.analyzed and not self._state.queued:
                 self.analysisRequested.emit()
             # 此时原生窗口已创建，可从目标屏的工作区扣除真实标题栏和边框。
             if self.size() == QSize(*T.WORKBENCH_MAX_SIZE):
@@ -537,7 +542,7 @@ class TableDialog(BaseDialog):
         if self.space.composing:
             event.ignore()
             return
-        if (self._file_document and not self.pages
+        if (self.is_upload
                 and event.key() == Qt.Key_V and event.modifiers() == Qt.ControlModifier):
             self.pasteRequested.emit()
             return
@@ -545,7 +550,7 @@ class TableDialog(BaseDialog):
             super().keyPressEvent(event)
             return
         event.accept()
-        if self.space.dismiss() or (self._file_document and not self.pages):
+        if self.space.dismiss() or self.is_upload:
             return
         if self._pending_export:
             self._cancel_export()
@@ -581,8 +586,8 @@ class TableDialog(BaseDialog):
         pane = self._text_panes.get(self._index)
         first_display = pane is None
         waiting = page is not None and document is None and page.results is None
-        if waiting and (self._state.error or not page.stamp_removal):
-            self._show_wait(self._failure_message() if self._state.error else self._state.stage)
+        if waiting and self._state.error:
+            self._show_wait(self._failure_message())
             return
         pixmap = None
         if page is not None:

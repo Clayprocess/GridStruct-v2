@@ -59,6 +59,8 @@ def test_whole_document_waits_and_freezes_edits(workbench, qapp, tmp_path):
     from table.dialog import show_toast
 
     dialog = workbench
+    assert dialog.mode == "text"
+    dialog.set_mode("table")
     table = dialog._table
     item = table.item(1, 1)
     assert item is not None and item.text() == "0034"
@@ -163,7 +165,7 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
 @pytest.mark.parametrize("choice", ["partial", "wait", "failed"])
 def test_export_scope(workbench, tmp_path, choice):
     dialog = workbench
-    dialog.set_mode("text")
+    assert dialog.mode == "text" and dialog._table_pane is None
     if choice == "failed":
         dialog.show_error("识别失败", 1)
         with patch("table.dialog.ask_confirmation", return_value=False) as confirm:
@@ -178,6 +180,7 @@ def test_export_scope(workbench, tmp_path, choice):
             other = dialog.pages[1]
             dialog.apply_analysis(*analyze(other.image, other.results), page=1)
     dialog._word_path.assert_called_once()
+    assert dialog._table_pane is None
     assert ("部分" in dialog._word_path.call_args.args[0]) == (choice != "wait")
     assert exported_text(tmp_path).count("Field Notes") == (2 if choice == "wait" else 1)
 

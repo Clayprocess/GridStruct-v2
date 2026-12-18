@@ -295,7 +295,7 @@ def test_cross_column_copy_and_export(qapp):
         ),
     ):
         for index, document in enumerate(documents):
-            dialog = TableDialog(image)
+            dialog = TableDialog(image, initial_mode="table")
             active = TableReview((), document.grid)
             active.document = document
             dialog._state.tables = [_TableState(review=active)]

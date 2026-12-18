@@ -43,7 +43,7 @@ def make_dialog(result=None):
         b = token.box
         painter.drawText(QRect(b.left + 40, b.top + 60, b.width, b.height), Qt.AlignVCenter, token.text.replace('12O', '120'))
     painter.end()
-    dialog = TableDialog([ImagePage(image), ImagePage(image)])
+    dialog = TableDialog([ImagePage(image), ImagePage(image)], initial_mode="table")
     for page in range(2):
         dialog.apply_analysis(result.tokens, (result,), page=page)
     dialog.resize(1600, 900)
@@ -314,7 +314,7 @@ def check_amount_review():
     result = sample()
     result = replace(result, tokens=tuple(replace(token, score=.5) if token.text == '1.234,56'
                                          else token for token in result.tokens))
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     dialog.apply_analysis(result.tokens, (result,))
     dialog.resize(1600, 900)
     dialog.show()
@@ -580,7 +580,7 @@ def check_scheme_history():
 def check_second_table():
     image = QImage(950, 260, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     first = sample()
     second = replace(first, rect=QRect(500, 60, 360, 120))
     dialog.apply_analysis((), (first, second))
@@ -647,7 +647,7 @@ def check_table_picker(mode):
     apply_theme(app, mode)
     image = QImage(600, 3000, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
-    dialog = TableDialog([ImagePage(image), ImagePage(image)])
+    dialog = TableDialog([ImagePage(image), ImagePage(image)], initial_mode="table")
     tables = tuple(replace(sample(), rect=QRect(40, 40 + index * 150, 360, 120)) for index in range(17))
     dialog.apply_analysis((), tables, page=0)
     dialog.apply_analysis((), (sample(),), page=1)

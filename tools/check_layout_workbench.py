@@ -66,7 +66,7 @@ def check(app, folder, mode):
     dialog.show()
     dialog.activateWindow()
     dialog.apply_analysis(*analyze(page.image, page.results))
-    dialog.set_mode("text")
+    assert dialog.mode == "text"
     flush(app)
     pane = dialog.text_pane
     assert isinstance(pane.layout_page.blocks[0], ColumnGroup)
