@@ -56,31 +56,44 @@ _TOTAL = re.compile(r"(?:[合总小]\s*计|\b(?:sub\s*)?total)[\s:：]*\Z", re.I
 _PAGE_TOTAL = re.compile(r"^\s*(?:[本当]\s*)?页\s*[合总小]\s*计[\s:：]*\Z")
 
 
+def _role(row, possible_header):
+    if possible_header and amount_header(row):
+        return "header"
+    if any(_TOTAL.search(text) for text in row):
+        return "page" if any(_PAGE_TOTAL.search(text) for text in row) else "total"
+    return "detail"
+
+
+def _scopes(roles, starts):
+    details = []
+    page_start = 0
+    for r, role in enumerate(roles):
+        if r in starts:
+            page_start = len(details)
+        if role == "detail":
+            details.append(r)
+        elif role == "page":
+            yield r, tuple(details[page_start:])
+        elif role == "total":
+            yield r, tuple(details)
+            details.clear()
+            page_start = 0
+
+
+def _total(rows, r, c, scope):
+    if scope and (value := excel_value(rows[r][c])) is not None:
+        evidence = tuple(rows[i][c] for i in scope) + (rows[r][c],)
+        return _check_total((r, c), Decimal(value), evidence)
+
+
 def total_findings(rows, page_starts=()):
     starts = dict(page_starts)
     starts[0] = False
-    details = []
-    page_start = 0
-    for r, row in enumerate(rows):
-        if r in starts:
-            page_start = len(details)
-            if not starts[r] and amount_header(row):
-                continue
-        if not any(_TOTAL.search(text) for text in row):
-            details.append(r)
-            continue
-        # 本页小计不进跨页总计，也不能让前几页明细从总计中消失。
-        local = any(_PAGE_TOTAL.search(text) for text in row)
-        scope = details[page_start:] if local else details
-        if scope:
-            for c, text in enumerate(row):
-                value = excel_value(text)
-                if value is not None:
-                    evidence = tuple(rows[i][c] for i in scope) + (text,)
-                    yield from _check_total((r, c), Decimal(value), evidence)
-        if not local:
-            details.clear()
-            page_start = 0
+    roles = (_role(row, starts.get(r) is False) for r, row in enumerate(rows))
+    for r, scope in _scopes(roles, starts):
+        for c in range(len(rows[r])):
+            if item := _total(rows, r, c, scope):
+                yield item
 
 
 def _check_total(location, current, evidence):
@@ -89,9 +102,8 @@ def _check_total(location, current, evidence):
     if None in values:
         # 脏字和歧义分隔符都不能当作分界线，更不能只比较其下方的部分明细。
         reason = "有空白金额" if any(not raw.strip() for raw in amounts) else "有金额无法确定"
-        yield Finding(Kind.INCOMPLETE, Severity.WARNING, location,
+        return Finding(Kind.INCOMPLETE, Severity.WARNING, location,
                       f"无法完整验算：上方明细{reason}，请对照原凭证核对。", evidence=evidence)
-        return
     details = list(map(Decimal, values))
     numbers = [current, *details]
     # 大额与多位小数混排时也要保留最后一位差额。
@@ -101,9 +113,25 @@ def _check_total(location, current, evidence):
         expected = sum(details)
         difference = current - expected
     if difference:
-        yield Finding(Kind.TOTAL_MISMATCH, Severity.ERROR, location,
+        return Finding(Kind.TOTAL_MISMATCH, Severity.ERROR, location,
                       f"合计不符：上方明细合计 {expected:,f}，当前值 {current:,f}，差额 {difference:+,f}",
                       evidence=evidence)
+
+
+def _cell_findings(pos, cell, total):
+    items = []
+    if total:
+        if cell.confirmed_total == total.evidence:
+            prefix = "已确认原凭证" if total.kind == Kind.TOTAL_MISMATCH else "已确认原值，"
+            total = replace(total, status=Status.CONFIRMED, message=prefix + total.message)
+        items.append(total)
+    if cell.status == Status.PENDING or (cell.status and cell.needs_review):
+        if cell.split:
+            kind, reason = Kind.SPLIT, "原文字跨越多列，已按表格线自动拆分"
+        else:
+            kind, reason = Kind.LOW_CONFIDENCE, "该单元格识别把握较低"
+        items.append(Finding(kind, Severity.WARNING, pos, reason, Status(cell.status)))
+    return tuple(items)
 
 
 def findings(document):
@@ -111,21 +139,89 @@ def findings(document):
     result = {}
     for r, row in enumerate(document.cells):
         for c, cell in enumerate(row):
-            items = []
-            if total := totals.get((r, c)):
-                if cell.confirmed_total == total.evidence:
-                    prefix = "已确认原凭证" if total.kind == Kind.TOTAL_MISMATCH else "已确认原值，"
-                    total = replace(total, status=Status.CONFIRMED, message=prefix + total.message)
-                items.append(total)
-            if cell.status == Status.PENDING or (cell.status and cell.needs_review):
-                if cell.split:
-                    kind, reason = Kind.SPLIT, "原文字跨越多列，已按表格线自动拆分"
-                else:
-                    kind, reason = Kind.LOW_CONFIDENCE, "该单元格识别把握较低"
-                items.append(Finding(kind, Severity.WARNING, (r, c), reason, Status(cell.status)))
-            if items:
-                result[r, c] = tuple(items)
+            pos = r, c
+            if items := _cell_findings(pos, cell, totals.get(pos)):
+                result[pos] = items
     return MappingProxyType(result)
+
+
+class ReviewChecks:
+    """工作台只维护当前页异常。续表按输出坐标取证，按当前页坐标呈现。"""
+
+    def __init__(self, document, sheet, columns):
+        self.columns = columns
+        self.offset = len(sheet.cells) - len(document.cells)
+        self.rows = list(sheet.rows)
+        self.starts = dict(sheet.page_starts)
+        self.starts[0] = False
+        self.skip = int(bool(sheet.page_starts and sheet.page_starts[-1][1]))
+        self.roles = [_role(row, self.starts.get(r) is False) for r, row in enumerate(self.rows)]
+        self._index()
+        self._items = {}
+        self.findings = MappingProxyType(self._items)
+        self.pending = set()
+        for r, row in enumerate(document.cells):
+            for c, cell in enumerate(row):
+                self._check((r, c), cell)
+
+    def _index(self):
+        self.scopes = dict(_scopes(self.roles, self.starts))
+        self.dependents = {}
+        for total, scope in self.scopes.items():
+            for r in scope:
+                self.dependents.setdefault(r, []).append(total)
+
+    def _check(self, pos, cell):
+        r, c = pos
+        i = r + self.offset
+        total = None
+        if r >= self.skip and i in self.scopes:
+            total = _total(self.rows, i, self.columns[c], self.scopes[i])
+            if total:
+                total = replace(total, location=pos)
+        items = _cell_findings(pos, cell, total)
+        if self._items.get(pos, ()) == items:
+            return False
+        if items:
+            self._items[pos] = items
+        else:
+            del self._items[pos]
+        if any(item.pending for item in items):
+            self.pending.add(pos)
+        else:
+            self.pending.discard(pos)
+        return True
+
+    def update(self, document, changed):
+        targets = set(changed)
+        edits = {}
+        for r, c in changed:
+            i, j = r + self.offset, self.columns[c]
+            value = document.cell(r, c).text
+            if r >= self.skip and self.rows[i][j] != value:
+                if i not in edits:
+                    edits[i] = list(self.rows[i])
+                edits[i][j] = value
+                targets.update((t - self.offset, c) for t in self.dependents.get(i, ()))
+        boundary = False
+        for i, row in edits.items():
+            self.rows[i] = tuple(row)
+            role = _role(row, self.starts.get(i) is False)
+            if self.roles[i] != role:
+                self.roles[i] = role
+                boundary = True
+        if boundary:
+            # 明细变成小计（或反向）会改变其他列的取证范围，只重验范围变化的汇总行。
+            old = self.scopes
+            self._index()
+            for i in old.keys() | self.scopes.keys():
+                if old.get(i) != self.scopes.get(i):
+                    targets.update((i - self.offset, c) for c in range(len(self.columns)))
+        affected = set()
+        for pos in targets:
+            if self._check(pos, document.cell(*pos)):
+                affected.add(pos)
+        return affected
 
 
 def pending_cells(items_by_cell):

@@ -76,6 +76,9 @@ def test_private_dataset(qapp, tmp_path, monkeypatch, capsys, ext):
             else "\n".join("\t".join(row) for row in answer.rows))
     (tmp_path / f"sample-name.{ext}").write_text(text, encoding="utf-8-sig")
     monkeypatch.setattr("ocr.OCREngine.recognize_image", lambda self, image, on_stage: results)
+    with pytest.raises(SystemExit):
+        bench.main(["--dataset-dir", str(tmp_path), "--markdown", str(tmp_path / f"sample-name.{ext}")])
+    assert "样本目录之外" in capsys.readouterr().err
     bench.main(["--dataset-dir", str(tmp_path)])
     out = capsys.readouterr().out
     assert all(s not in out for s in ("sample-name", "项目", "1,000.00", str(tmp_path)))
@@ -125,3 +128,38 @@ def test_answer_merge_can_end_at_table_edge(tmp_path):
     path = tmp_path / "answer.json"
     path.write_text('{"rows":[["A",""]],"merges":[[0,0,1,2]]}', encoding="utf-8")
     assert bench.read_answer(path).merges == (CellMerge(0, 0, 1, 2),)
+
+
+def test_business_report_and_legacy_baseline(qapp, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(bench, "synthetic_cases", lambda: ())
+    metrics = dict.fromkeys(bench.LABELS, 1)
+    metrics["edit_p95_ms"] = 2.5
+    result = {"dataset": "synthetic-layout-v1", "metrics": metrics,
+              "counts": dict(tables=1, direct=1, amounts=1, numeric_hits=1)}
+    monkeypatch.setattr(bench, "run", lambda cases, dataset: result)
+    path, summary = tmp_path / "old.json", tmp_path / "report.md"
+    path.write_text(json.dumps({"dataset": result["dataset"], "metrics": {"direct_rate": .8}}))
+    bench.main(["--baseline", str(path), "--report-md", str(summary)])
+    output = capsys.readouterr()
+    assert "旧基线缺少" in output.err
+    assert json.loads(output.out)["delta"]["code_rate"] is None
+    text = summary.read_text(encoding="utf-8")
+    assert "20.00 个百分点" in text and all(label in text for label in bench.LABELS.values())
+    path.write_text(json.dumps({"dataset": "other", "metrics": metrics}))
+    with pytest.raises(SystemExit):
+        bench.main(["--baseline", str(path), "--report-md", str(summary)])
+    assert "指纹不一致" in capsys.readouterr().err
+    assert summary.read_text(encoding="utf-8") == text
+    previous = dict(result, metrics=dict(metrics, account_rate=.5, edit_p95_ms=70))
+    delta = bench.compare(result, previous)
+    assert delta["account_rate"] == .5 and delta["edit_p95_ms"] == -67.5
+
+
+def test_export_probes_detect_type_regression(monkeypatch):
+    assert all(rate == 1 for rate in bench.excel_metrics().values())
+    monkeypatch.setattr(bench.export, "excel_cell", lambda cell, column: (cell.text, "@"))
+    assert bench.excel_metrics()["excel_number_rate"] == 0
+    rows = (("金额", "编码"), ("2.50", "1001"))
+    answer = bench.Answer(rows, frozenset({(1, 0), (1, 1)}))
+    assert bench.numeric_hits(answer, [table(rows)]) == 1
+    assert bench.numeric_hits(answer, [table(rows).with_cell(1, 0, TableCell("2.50", export_type="text"))]) == 0

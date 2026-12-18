@@ -162,3 +162,25 @@ def test_four_digit_value_alone_is_not_a_header():
 
 def test_signed_amounts_are_still_numeric_evidence():
     assert has_numeric_column(document(("货物", "差额"), ("甲", "-100"), ("乙", "+1,200.00")))
+
+
+def test_incremental_numeric_evidence_and_missing_column():
+    from table.continuation import last_page_findings
+    from table.review import TableReview
+
+    first = document(("货物", "地域", "金额"), ("甲", "东", "100"))
+    page = document(("货物", "金额"), ("乙", "200"), ("合计", "301"))
+    review = TableReview((), page.grid)
+    review.document = page
+    review.check_continuation([first])
+    assert review.findings == last_page_findings([first, page])
+    review.edit(1, 1, "201")
+    assert not review.findings
+    review.edit(1, 1, "待补")
+    assert not has_numeric_column(review.document)
+    assert assess(first, review.document).conflict
+    review.check_continuation([])
+    assert review.findings == review.document.findings
+    review.undo()
+    review.check_continuation([first])
+    assert has_numeric_column(review.document) and not review.findings

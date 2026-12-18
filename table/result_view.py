@@ -25,6 +25,8 @@ def cell_tip(cell, items):
             lines.append(item.message)
         elif item.pending:
             lines.append(f"待核对：{item.message}，请核对内容。")
+    if cell.export_type != "auto":
+        lines.append("导出类型：" + ("数值（无法安全转换时保留原文）" if cell.export_type == "number" else "文本"))
     if cell.status == CORRECTED:
         lines.append(f"已修改（原识别：{cell.original_text or '（空）'}）")
     return "\n".join(lines)
@@ -63,6 +65,7 @@ class ResultTable(QTableWidget):
     geometryChanged = Signal()
     reveal = Signal()
     batchEdit = Signal(bool)
+    pasteCells = Signal()
 
     def __init__(self, selection_document, parent=None):
         super().__init__(parent)
@@ -111,6 +114,27 @@ class ResultTable(QTableWidget):
         item.setTextAlignment(Qt.AlignVCenter | (Qt.AlignRight if column > 0 else Qt.AlignLeft))
         item.setFlags(Qt.NoItemFlags if covered else Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
         self._set_findings(item, cell, items)
+
+    def refresh_cells(self, document, positions, findings, resize):
+        with QSignalBlocker(self):
+            for pos in positions:
+                item = self.item(*pos)
+                cell = document.cell(*pos)
+                item.setText(cell.text)
+                self._set_findings(item, cell, findings.get(pos, ()))
+        if resize:
+            self._resizing = True
+            for r in {r for r, _ in positions}:
+                height = max(32, self.sizeHintForRow(r))
+                self._heights[r] = height
+                self.setRowHeight(r, height)
+            self._resizing = False
+            self.layout_panes()
+
+    def end_preview(self):
+        # 金额预览会临时扩列；退出时先恢复宽度，再测量改字行的换行高度。
+        self._fit_key = None
+        self.fit_columns(self.width(), {}, None)
 
     def refresh_findings(self, document, before, after):
         # Qt 收到 dataChanged 即用旧值重置编辑器，即使只改底色也要阻断模型信号。
@@ -325,6 +349,10 @@ class ResultTable(QTableWidget):
         clear = event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and not event.modifiers()
         if (fill or clear) and self.state() != self.State.EditingState:
             self.batchEdit.emit(fill)
+            event.accept()
+            return
+        if event.matches(QKeySequence.Paste) and self.state() != self.State.EditingState:
+            self.pasteCells.emit()
             event.accept()
             return
         if event.matches(QKeySequence.Copy) and self.state() != self.State.EditingState:

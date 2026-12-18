@@ -1,6 +1,7 @@
 """离线表格基准。默认用合成图和固定文字框测版式，不把它当成 OCR 准确率。
 
 python tools/benchmark_tables.py --output baseline.json
+python tools/benchmark_tables.py --baseline baseline.json --report-md summary.md
 python tools/benchmark_tables.py --dataset-dir <仓库外目录> --compare <同数据集的基线.json>
 
 私有模式每个图片或 PDF 对应一张逻辑表，多页按续表拼接。
@@ -14,13 +15,15 @@ python tools/benchmark_tables.py --dataset-dir <仓库外目录> --compare <同�
 修改格数统计文字差异、缺格、多格与合并锚点的并集。未提示异常统计漏报的
 标注异常和既无待复核也无合计提示的错格，按坐标去重。P95 按表取最近秩，
 计入渲染、识别、分格和验算。JSON 只含汇总，默认发到 stdout，终端摘要发到
-stderr。差值为本次减基线。
+stderr。差值为本次减基线。另测答案金额按原文命中且可写数值的比例，以及固定
+合成样本的真实 XLSX 写出类型、值与工作台改单格延迟；后两项不含私有数据。
 """
 
 import argparse
 from collections import Counter
 import csv
 from dataclasses import dataclass
+from decimal import Decimal
 from hashlib import sha256
 import json
 from math import ceil
@@ -28,7 +31,10 @@ import os
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 from time import perf_counter
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -40,12 +46,15 @@ from PySide6.QtWidgets import QApplication
 
 from ocr import OCRResult
 from styles import tokens as T
+from table import export
 from table.analysis import analyze
+from table.excel import column_types, excel_cell
 from table.continuation import assess, stack
-from table.model import CellMerge, GridSpec
+from table.model import CellMerge, GridSpec, TableCell, TableDocument
 from table.pages import FILE_SUFFIXES, collect_pages
 from table.pdf_text import read_pdf_text
 from table.review import build_document
+from tools.table_latency import edit_p95, large_workbench
 
 
 @dataclass(frozen=True)
@@ -235,6 +244,55 @@ def summarize(counts, times):
     }
 
 
+def numeric_hits(answer, sheets):
+    expected = cells(answer.rows)
+    hits = offset = 0
+    for sheet in sheets:
+        types = column_types(sheet)
+        for r, c in answer.amounts:
+            if offset <= r < offset + len(sheet.cells) and c < len(types):
+                cell = sheet.cell(r - offset, c)
+                if cell.text == expected[r, c] and excel_cell(cell, types[c])[1] != "@":
+                    hits += 1
+        offset += len(sheet.cells)
+    return hits
+
+
+# 固定输入、固定答案，独立于识别质量。直接检查最终工作簿，避免用导出逻辑给自己判分。
+PROBES = (
+    ("金额", "科目代码", "日期", "金额", "金额", "金额"),
+    ("1,234.50", "1001", "20260131", "0001", "1234567890123456789", "1,234"),
+    ("(30.20)", "600101", "2026-02-01", "012345", "9999999999999999", "1.234"),
+    ("-5.00", "1020", "2026.03", "000", "10000000000000001", "12,345"),
+    ("12.5%", "3008", "202604", "007", "1234567890123456", "99.990"),
+)
+PROBE_KEYS = ("excel_number_rate", "code_rate", "date_rate", "leading_zero_rate",
+              "account_rate", "ambiguous_rate")
+
+
+def excel_metrics():
+    grid = GridSpec(tuple(range(len(PROBES) + 1)), tuple(range(len(PROBE_KEYS) + 1)))
+    doc = TableDocument(grid, tuple(tuple(TableCell(v) for v in row) for row in PROBES))
+    with TemporaryDirectory() as folder:
+        path = str(Path(folder) / "probe.xlsx")
+        export.save(doc, path)
+        with ZipFile(path) as book:
+            strings = [node.findtext("{*}t") for node in ET.fromstring(book.read("xl/sharedStrings.xml"))]
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    values = {}
+    for cell in sheet.findall(".//{*}c"):
+        value = cell.findtext("{*}v")
+        if cell.find("{*}f") is None:
+            if cell.get("t", "n") == "n":
+                values[cell.get("r")] = Decimal(value)
+            elif cell.get("t") == "s":
+                values[cell.get("r")] = strings[int(value)]
+    numbers = tuple(map(Decimal, ("1234.50", "-30.20", "-5", "0.125")))
+    columns = (numbers, *list(zip(*PROBES[1:]))[1:])
+    return {key: sum(values.get(f"{letter}{r}") == v for r, v in enumerate(column, 2)) / len(column)
+            for key, letter, column in zip(PROBE_KEYS, "ABCDEF", columns)}
+
+
 def run(cases, dataset):
     counts, times = Counter(), []
     for pages, answer in cases:
@@ -242,42 +300,92 @@ def run(cases, dataset):
         sheets = recognize(pages)
         counts.update(measure(answer, *sheets))
         times.append((perf_counter() - start) * 1000)
-    return {"dataset": dataset, "counts": dict(counts), "metrics": summarize(counts, times)}
+        counts["numeric_hits"] += numeric_hits(answer, sheets)
+    metrics = summarize(counts, times)
+    metrics["numeric_rate"] = counts["numeric_hits"] / counts["amounts"] if counts["amounts"] else None
+    metrics.update(excel_metrics())
+    dialog = large_workbench()
+    metrics["edit_p95_ms"] = edit_p95(dialog)
+    dialog.close()
+    return {"dataset": dataset, "counts": dict(counts), "metrics": metrics}
 
 
 def compare(report, baseline):
     if report["dataset"] != baseline["dataset"]:
         raise ValueError("基线与当前样本集不一致")
     old = baseline["metrics"]
-    return {k: round(v - old[k], 6) if v is not None and old[k] is not None else None
+    return {k: round(v - old[k], 6) if v is not None and old.get(k) is not None else None
             for k, v in report["metrics"].items()}
 
 
 LABELS = {
     "direct_rate": "整表直出率", "amount_accuracy": "金额正确率",
     "misalignment_rate": "行列错位率", "unflagged_errors": "未提示异常数",
-    "mean_edits": "单表平均修改格数", "p95_ms": "P95 (ms)",
+    "mean_edits": "单表平均修改格数", "p95_ms": "单表处理 P95 (ms)",
+    "numeric_rate": "样本金额真数值命中率", "excel_number_rate": "XLSX 真数值命中率",
+    "code_rate": "非金额编码保护率", "date_rate": "日期保护率",
+    "leading_zero_rate": "前导零保护率", "account_rate": "长账号保护率",
+    "ambiguous_rate": "歧义分隔符保护率", "edit_p95_ms": "500 行改单格 P95 (ms)",
 }
+
+
+def formatted(report, key):
+    value = report["metrics"][key]
+    rate = key.endswith(("_rate", "_accuracy"))
+    text = "无样本" if value is None else f"{value:.2%}" if rate else f"{value:g}"
+    delta = report.get("delta", {}).get(key)
+    change = "—"
+    if delta is not None:
+        change = f"{delta * 100:+.2f} 个百分点" if rate else f"{delta:+g}"
+    return text, change
+
+
+def markdown(report):
+    counts = report["counts"]
+    mode = "私有离线识别" if report["dataset"].startswith("private-") else "合成版式（固定字框，未测 OCR）"
+    lines = ["# GridStruct 表格验收报告", "",
+             f"{mode}，共 {counts['tables']} 张表，{counts['direct']} 张可直接导出。"
+             f"标注金额 {counts['amounts']} 格，其中 {counts['numeric_hits']} 格原文一致且能导出为数值。",
+             "", "| 指标 | 本次 | 较基线 |", "| --- | ---: | ---: |"]
+    for key, label in LABELS.items():
+        text, change = formatted(report, key)
+        lines.append(f"| {label} | {text} | {change} |")
+    lines.extend(["", "差值为本次减基线。错位、漏报、修改格数和耗时越低越好。— 表示无可比值。",
+                  "", "XLSX 六项使用独立合成样本，每项 4 格，回读实际文件核对类型和值。"
+                  "改单格使用固定 500 行 × 10 列工作台，预热 3 次，取 40 次金额修改同步刷新耗时的第 95 百分位。"
+                  "两项均不使用私有样本。"])
+    return "\n".join(lines) + "\n"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset-dir", type=Path)
-    parser.add_argument("--compare", type=Path)
+    parser.add_argument("--compare", "--baseline", type=Path)
+    parser.add_argument("--report-md", "--markdown", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.output and args.report_md and args.output.resolve() == args.report_md.resolve():
+        parser.error("JSON 和 Markdown 请写入不同文件")
     app = QApplication.instance() or QApplication([])
     try:
         if args.dataset_dir:
             pairs, dataset = private_files(args.dataset_dir)
-            if args.output and args.output.resolve().parent == args.dataset_dir.resolve():
+            if any(path and path.resolve().is_relative_to(args.dataset_dir.resolve())
+                   for path in (args.output, args.report_md)):
                 parser.error("请将报告写到样本目录之外，避免覆盖答案")
             cases = private_cases(pairs)
         else:
             cases, dataset = synthetic_cases(), "synthetic-layout-v1"
         report = run(cases, dataset)
         if args.compare:
-            report["delta"] = compare(report, json.loads(args.compare.read_text(encoding="utf-8-sig")))
+            baseline = json.loads(args.compare.read_text(encoding="utf-8-sig"))
+            if baseline["dataset"] != dataset:
+                parser.error("基线与当前样本集指纹不一致，请用相同样本和答案重新生成基线")
+            report["delta"] = compare(report, baseline)
+            if report["metrics"].keys() - baseline["metrics"].keys():
+                print("旧基线缺少部分指标，仅比较共有指标。", file=sys.stderr)
+        if args.report_md:
+            args.report_md.write_text(markdown(report), encoding="utf-8")
         output = json.dumps(report, ensure_ascii=False, indent=2)
         if args.output:
             args.output.write_text(output + "\n", encoding="utf-8")
@@ -287,13 +395,8 @@ def main(argv=None):
         parser.error(f"请检查样本、答案、基线及输出位置（{type(exc).__name__}）")
     print(f"{'私有识别' if args.dataset_dir else '合成版式'}，共 {report['counts']['tables']} 张表", file=sys.stderr)
     for key, label in LABELS.items():
-        value = report["metrics"][key]
-        rate = key.endswith(("_rate", "_accuracy"))
-        text = "无样本" if value is None else f"{value:.2%}" if rate else f"{value:g}"
-        delta = report.get("delta", {}).get(key)
-        if delta is not None:
-            text += f" ({delta * 100:+.2f} 个百分点)" if rate else f" ({delta:+g})"
-        print(f"{label}  {text}", file=sys.stderr)
+        text, change = formatted(report, key)
+        print(f"{label}  {text}" + (f" ({change})" if change != "—" else ""), file=sys.stderr)
     del app
 
 

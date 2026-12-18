@@ -361,8 +361,8 @@ class TableReviewMachine(RuleBasedStateMachine):
         doc, tokens, _ = self.snapshot()
         check_topology(doc.grid, 20, 60)
         assert tokens == page(self.offset)
-        assert self.review._undo == [snap for snap, _ in self.past]
-        assert self.review._redo == [snap for snap, _ in self.future]
+        assert [entry[:3] for entry in self.review._undo] == [snap for snap, _ in self.past]
+        assert [entry[:3] for entry in self.review._redo] == [snap for snap, _ in self.future]
         expected = [
             self.corrections.get(self.offset + col, (token.text, PENDING))
             for col, token in enumerate(tokens)
