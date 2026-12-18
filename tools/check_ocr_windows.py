@@ -143,7 +143,7 @@ def check_pan(app, image):
     result = TableResult(QRect(200, 300, 300, 200), (),
                          Suggestion(Candidate(grid, "structure", 1), (), "回归"))
     for action in ("page", "regions", "analysis"):
-        dialog = TableDialog([ImagePage(image), ImagePage(image)])
+        dialog = TableDialog([ImagePage(image), ImagePage(image)], initial_mode="table")
         dialog.show()
         if action != "analysis":
             dialog.apply_analysis((), (result,))

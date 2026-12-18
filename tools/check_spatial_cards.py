@@ -113,7 +113,7 @@ def check_hit(space, button):
 def check_release(app):
     def cycle():
         image, records = sample()
-        dialog = TableDialog(image)
+        dialog = TableDialog(image, initial_mode="table")
         dialog.resize(1500, 850)
         dialog.show()
         flush(app)
@@ -213,7 +213,7 @@ def two_page_dialog(app, width, height):
         paths.append(str(path))
     pages, errors = collect_pages(paths, app)
     assert not errors
-    dialog = TableDialog(pages)
+    dialog = TableDialog(pages, initial_mode="table")
     for index, page in enumerate(pages):
         page.results = sample(f"Page{index + 1}")[1]
         dialog.apply_analysis(*analyzed(page.render(), page.results), page=index)
@@ -528,7 +528,7 @@ def sample_invoice():
 
 def check_split_edit(app, mode):
     image, result = sample_invoice()
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     dialog.apply_analysis(result.tokens, (result,))
     dialog.resize(1120, 408)
     dialog.show()
@@ -667,11 +667,13 @@ def check_initial_analysis(app, settings):
             with (patch.object(QScreen, "availableGeometry", return_value=bounds),
                   patch("table.controller.analyze", side_effect=analyze)):
                 if early:
-                    dialog = TableDialog(image)
+                    dialog = TableDialog(image, initial_mode="table")
                     dialog.apply_analysis(result.tokens, (result,))
                     dialog.show()
                 else:
                     dialog = open_table(image, ())
+                    assert dialog.mode == "text"
+                    dialog.set_mode("table")
                 flush(app)
                 space = dialog.space
                 if manual:

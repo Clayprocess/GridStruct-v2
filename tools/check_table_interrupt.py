@@ -60,7 +60,7 @@ def check_redo_while_dragging(app):
     from table.model import GridSpec
     from table.pages import ImagePage
     pages = [ImagePage(blank(), label=f"第 {index + 1} 页") for index in range(2)]
-    dialog = TableDialog(pages)
+    dialog = TableDialog(pages, initial_mode="table")
     dialog.show()
     for page in range(2):
         dialog.apply_analysis((), (result(QRect(0, 0, 100, 40), f"p{page + 1}"),), page=page)
@@ -115,7 +115,7 @@ def check_previous_page_during_edit(app):
         suggestion = Suggestion(Candidate(grid, "structure", 1), (), "续表")
         dialog.apply_analysis(tokens, (TableResult(None, tokens, suggestion),), page=page)
 
-    dialog = TableDialog([ImagePage(blank()), ImagePage(blank())])
+    dialog = TableDialog([ImagePage(blank()), ImagePage(blank())], initial_mode="table")
     dialog.show()
     dialog.show_page(1)
     analyze(1, (("项目", "金额"), ("丙", "200"), ("总计", "300")))
@@ -143,7 +143,7 @@ def check_export_note_snapshot(app):
     from table.dialog import TableDialog
     from table.pages import ImagePage
     pages = [ImagePage(blank(), label=f"第 {index + 1} 页") for index in range(2)]
-    dialog = TableDialog(pages)
+    dialog = TableDialog(pages, initial_mode="table")
     dialog.show()
     dialog.apply_analysis((), (result(QRect(0, 0, 100, 40), "p1"),), page=0)
     app.processEvents()
@@ -193,7 +193,7 @@ def check_export_note_snapshot(app):
 
 def check_resize_during_reanalysis(app):
     from table.dialog import TableDialog
-    dialog = TableDialog(blank())
+    dialog = TableDialog(blank(), initial_mode="table")
     first, second = QRect(20, 20, 100, 40), QRect(200, 100, 100, 40)
     dialog.apply_analysis((), (result(first, "first"), result(second, "second")))
     dialog.show()
@@ -227,7 +227,7 @@ def check_resize_during_reanalysis(app):
 
 def check_regions_failure_restores(app):
     from table.dialog import TableDialog
-    dialog = TableDialog(blank())
+    dialog = TableDialog(blank(), initial_mode="table")
     dialog.show()
     dialog.apply_analysis((), (result(QRect(0, 0, 100, 40), "original"),))
     app.processEvents()

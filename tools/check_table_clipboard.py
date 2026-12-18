@@ -42,7 +42,7 @@ def merged_dialog(app, rows, merges):
                     tuple(60 * i for i in range(len(rows[0]) + 1)), merges)
     image = QImage(180, 180, QImage.Format_RGB32)
     image.fill(0)
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     review = TableReview((), grid)
     review.document = TableDocument(grid, tuple(tuple(TableCell(value) for value in row) for row in rows))
     suggestion = Suggestion(Candidate(grid, STRUCTURE, 1.0), (), "")
@@ -217,7 +217,7 @@ def main():
     document = TableDocument(grid, tuple(tuple(TableCell(value) for value in row) for row in rows))
     image = QImage(200, 200, QImage.Format_RGB32)
     image.fill(0)
-    dialog = TableDialog([ImagePage(image), ImagePage(image)])
+    dialog = TableDialog([ImagePage(image), ImagePage(image)], initial_mode="table")
     review = TableReview((), grid)
     review.document = document
     suggestion = Suggestion(Candidate(grid, STRUCTURE, 1.0), (), "")

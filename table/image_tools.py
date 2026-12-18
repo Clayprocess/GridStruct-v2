@@ -97,7 +97,7 @@ class ImageTools(QWidget):
         self.deskew.set_symbol("还原纠偏" if page.correction else "纠偏", "undo-2" if page.correction else "scan")
         self.stamp.setEnabled(not editing_regions)
         for button in (self.left, self.right, self.deskew):
-            button.setEnabled(has_view and not editing_regions)
+            button.setEnabled(not editing_regions)
         for control in self._zoom_controls:
             control.setEnabled(has_view)
 

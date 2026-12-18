@@ -81,7 +81,7 @@ def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None, 
 
 def ready_dialog(app, pages=1):
     sources = [ImagePage(*sample(f"Page{index + 1}"), label=f"第 {index + 1} 页") for index in range(pages)]
-    dialog = TableDialog(sources)
+    dialog = TableDialog(sources, initial_mode="table")
     for index, page in enumerate(sources):
         dialog.apply_analysis(*analyzed(page.image, page.results), page=index)
     dialog.resize(1500, 850)
@@ -117,9 +117,9 @@ def check_entry_and_same_window(app):
     close(app, dialog)
     document.set_draft("trusted draft")
     dialog = open_table(image, records, text_document=document)
-    assert isinstance(dialog, TableDialog) and dialog.mode == "table"
+    assert isinstance(dialog, TableDialog) and dialog.mode == "text"
     wait(app, lambda: dialog._review is not None, "真实表格入口没有完成分析")
-    dialog.set_mode("text")
+    assert dialog.mode == "text" and dialog._table_pane is None
     assert [r.text for r in dialog.text_pane._document.results] == [r.text for r in records]
     assert dialog.text_pane._document is document and document.draft == "trusted draft"
     close(app, dialog)
@@ -281,7 +281,7 @@ def check_pages_late_callback_and_view(app):
 def check_text_first_pages_and_callbacks(app):
     image, records = sample()
     pages = [ImagePage(image, label=f"第 {n} 页") for n in (1, 2)]
-    dialog = TableDialog(pages, initial_mode="text")
+    dialog = TableDialog(pages)
     dialog.show()
     flush(app)
     assert dialog._page_tools.parent() is dialog.space.panes["source"]
@@ -340,7 +340,7 @@ def check_polygon_alignment(app):
 def check_multiple_tables_and_dpr(app):
     image, records = sample()
     image.setDevicePixelRatio(1.5)
-    dialog = TableDialog([ImagePage(image, records)])
+    dialog = TableDialog([ImagePage(image, records)], initial_mode="table")
     tokens, tables = analyzed(image, records)
     dialog.apply_analysis(tokens, (tables[0], replace(tables[0], rect=QRect(650, 130, 400, 160))))
     dialog.resize(1500, 850)
@@ -502,10 +502,11 @@ def check_title_bar(app):
 
 def check_escape_and_size(app):
     image, records = sample()
-    dialog = TableDialog([ImagePage(image, records)])
+    dialog = TableDialog([ImagePage(image, records)], initial_mode="table")
     dialog.show()
     flush(app)
-    assert dialog.screen().availableGeometry().contains(dialog.frameGeometry()), dialog.frameGeometry()
+    frame = dialog.frameGeometry()
+    assert app.screenAt(frame.center()).availableGeometry().contains(frame), frame
     assert dialog.windowTitle() == "GridStruct-V2"
     QTest.keyClick(dialog, Qt.Key_Escape)
     assert dialog.isVisible()

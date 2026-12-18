@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase, QTransform, QWheelEvent
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase, QPixmap, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QTableWidgetSelectionRange, QToolButton
 from shiboken6 import isValid
@@ -98,14 +98,18 @@ def capture(dialog, state):
         card = dialog.space.panes["source"]
         assert card.rect().contains(bar.geometry()) and bar.y() > card.stack.geometry().bottom()
     switches = dialog.space.switches
+    opener = button(dialog, "打开文件")
+    assert opener.toolTip() == "打开文件 (Ctrl+O)" and opener._symbol == "folder-open"
+    assert dialog.acceptDrops()
     gear = button(dialog, "设置 · 右键置顶")
     title = dialog.findChild(QLabel, "WorkbenchTitle")
     assert title.height() == gear.height() == switches.height() == T.WORKBENCH_PILL_HEIGHT
     assert title.y() == gear.y() == switches.y() == dialog.chrome._min.y()
-    assert gear.x() - title.geometry().right() - 1 == T.SPACE_4
+    assert opener.x() - title.geometry().right() - 1 == T.SPACE_4
+    assert gear.x() - opener.geometry().right() - 1 == T.SPACE_2
     assert switches.x() - gear.geometry().right() - 1 == T.SPACE_2
     assert switches.geometry().right() < dialog.chrome._min.x()
-    for b in [gear, *(switches.button(key) for key in dialog.space.panes),
+    for b in [opener, gear, *(switches.button(key) for key in dialog.space.panes),
               dialog.chrome._min, dialog.chrome._max, dialog.chrome._close]:
         assert dialog.childAt(b.mapTo(dialog, b.rect().center())) is b
         assert b.width() >= b.sizeHint().width()
@@ -325,6 +329,7 @@ def check_paste(image, png, pdf, wrong, bad):
 
 def check_page_tools(image, result):
     dialog = open_table(image)
+    dialog.set_mode("table")
     dialog.resize(1120, 640)
     flush(app)
     bar = dialog.space.image_tools
@@ -508,6 +513,7 @@ def check_pdf_rotation(pdf):
 def check_deskew_zoom(image, result):
     tilted = image.transformed(QTransform().rotate(3), Qt.SmoothTransformation)
     dialog = open_table(tilted)
+    dialog.set_mode("table")
     dialog.resize(1120, 640)
     flush(app)
     bar = dialog.space.image_tools
@@ -569,14 +575,17 @@ def check_text_rotation():
     dialog.activateWindow()
     flush(app)
     bar = dialog.space.image_tools
+    original = controller._active[dialog]
+    assert original.results == document.raw_results
     with patch("table.dialog.ask_confirmation", return_value=False) as confirm:
         top_click(bar.left)
         confirm.assert_called_once()
-        assert dialog.text_pane._document.draft == "正文草稿" and dialog not in controller._active
+        assert dialog.text_pane._document.draft == "正文草稿"
+        assert controller._active[dialog] is original and not original.cancelled
     with patch("table.dialog.ask_confirmation", return_value=True):
         QTest.keyClick(dialog, Qt.Key_Left, Qt.ControlModifier | Qt.AltModifier)
     request = controller._active[dialog]
-    assert request.image == image.transformed(QTransform().rotate(-90))
+    assert original.cancelled and request.image == image.transformed(QTransform().rotate(-90))
     controller._Service._recognized(None, request, records)
     flush(app)
     assert dialog.text_pane._document is not document
@@ -601,8 +610,8 @@ def check(folder, mode):
     for paths in ([str(single)], [str(single), str(png)]):
         dialog = open_document(paths=paths)
         assert dialog._progress.isHidden()
+        assert dialog.mode == "text"
         dialog.apply_text_results(sample()[1], 0, image)
-        dialog.set_mode("text")
         with patch("translation.is_installed", return_value=True), patch("ui.translation_preview._Session.submit"):
             dialog.space.switches.button("reference").click()
             assert dialog.space.panel.task and dialog._translation_progress.isVisible()
@@ -654,6 +663,8 @@ def check(folder, mode):
         choose.return_value = ([str(pdf)], "")
         QTest.keyClick(dialog, Qt.Key_O, Qt.ControlModifier)
         assert windows() == {dialog} and len(dialog.pages) == 2
+        assert dialog.mode == "text"
+        dialog.set_mode("table")
         assert settings.value("document/open_dir") == str(folder)
         assert recent_paths() == [pdf]
         handle = dialog.pages[0].source
@@ -666,8 +677,7 @@ def check(folder, mode):
         assert pending.page == 1
         dialog.resize(dialog.minimumWidth(), 500)
         capture(dialog, "narrow")
-        new = button(dialog, "打开新文件")
-        assert new.toolTip() == "打开新文件" and new.kind == "icon" and new._symbol == "folder-open"
+        new = button(dialog, "打开文件")
         assert new.width() >= new.sizeHint().width()
         dialog.resize(1120, 640)
         capture(dialog, "loaded")
@@ -695,7 +705,7 @@ def check(folder, mode):
             source = Path(other.pages[0].source)
             assert source == png and source.samefile(png), (method, source, png)
             assert recent_paths() == [png, pdf]
-            assert other.parent() is None, method
+            assert other.parent() is None and other.mode == "text", method
             active = controller._active[other]
             assert dialog._review is review and review.document.rows[1][1] == "人工改字"
             assert controller._active[dialog] is pending and not pending.cancelled
@@ -736,17 +746,100 @@ def check(folder, mode):
         assert recent_paths() == [png]
         assert wrong.name in skipped.call_args.args[2]
         direct.close()
-    shot = open_table(image)
-    shot.apply_analysis(result.tokens, (result,))
-    shot.resize(1120, 640)
-    capture(shot, "capture")
-    check_editor_paste(shot, png)
-    assert not shot.acceptDrops() and all(b.text() != "打开新文件" for b in shot.findChildren(AppButton))
-    shot.close()
-    legacy = open_text_workbench(OCRDocument([]))
-    assert "不含原图" in legacy._mode_bar.button("table").toolTip()
-    assert not legacy.space.switches.button("source").isEnabled() and not legacy.acceptDrops()
-    legacy.close()
+    check_image_entries(image, result, png)
+
+
+def check_image_entries(image, result, png):
+    from annotate import AnnotationWindow
+    from pin import PinWindow
+
+    settings.setValue("window/ocr_topmost", True)
+    settings.setValue("window/table_topmost", False)
+    records = sample()[1]
+    pixmap = QPixmap.fromImage(image)
+    for entry in ("截图", "贴图", "浮卡", "纯文字"):
+        controller._service.requested.emit.reset_mock()
+        if entry == "纯文字":
+            dialog = open_text_workbench(OCRDocument(records))
+            dialog.show()
+        elif entry == "贴图":
+            pin = PinWindow(pixmap, document=OCRDocument(records, image))
+            pin._recognize_table()
+            pin._allow_close = True
+            pin.close()
+        else:
+            window = AnnotationWindow(pixmap, QPoint())
+            window.show()
+            flush(app)
+            if entry == "截图":
+                QTest.keyClick(window._canvas, Qt.Key_W)
+            else:
+                rendered = window._render()
+                assert window._ocr.adopt_document(OCRDocument(records, rendered), rendered)
+                window._toolbar._open_workbench.click()
+            assert not window.isVisible()
+        dialog, = windows()
+        dialog.resize(1120, 640)
+        dialog.activateWindow()
+        flush(app)
+        assert dialog.mode == "text" and dialog._mode_bar.button("text").isChecked()
+        assert dialog._pin.isChecked() == (entry in ("浮卡", "纯文字"))
+        pending = controller._active.get(dialog)
+        if entry == "纯文字":
+            assert pending is None and not dialog.space.switches.button("source").isEnabled()
+            assert "不含原图" in dialog._mode_bar.button("table").toolTip()
+        else:
+            assert pending and pending.dialog is dialog
+            controller._service.requested.emit.assert_called_once_with(pending)
+            if entry == "截图":
+                assert dialog.space.waiting.image == pending.image
+                controller._Service._recognized(None, pending, records)
+                capture(dialog, "capture")
+            top_click(dialog.space.switches.button("source"))
+            flush(app)
+            assert "source" not in dialog.space.cards
+        editor = dialog.text_pane._text
+        original = editor.toPlainText()
+        # 贴图或截图已关闭，编辑共享草稿不能再调用已销毁窗口的信号。
+        with patch.object(sys, "excepthook") as errors:
+            editor.insertPlainText("人工修改")
+            errors.assert_not_called()
+        draft = editor.toPlainText()
+        for method in ("click", "key", "drop"):
+            dialog.activateWindow()
+            editor.setFocus()
+            flush(app)
+            with patch("table.controller.QFileDialog.getOpenFileNames", return_value=([str(png)], "")):
+                if method == "click":
+                    top_click(button(dialog, "打开文件"))
+                elif method == "key":
+                    QTest.keyClick(editor, Qt.Key_O, Qt.ControlModifier)
+                else:
+                    drop(editor.viewport(), [png], "松开以在新窗口打开")
+            other, = windows() - {dialog}
+            assert other.mode == "text" and other.parent() is None and other in controller._active
+            assert Path(other.pages[0].source).samefile(png)
+            assert editor.toPlainText() == draft and editor.document().isUndoAvailable()
+            assert controller._active.get(dialog) is pending and (not pending or not pending.cancelled)
+            other.close()
+            assert windows() == {dialog}
+        if entry == "截图":
+            controller._Service._finished(None, pending, (result.tokens, (result,)), "")
+            assert dialog.mode == "text" and dialog._review is not None
+            dialog.activateWindow()
+            flush(app)
+            assert dialog.text_pane._text is editor
+            editor.setFocus()
+            QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
+            assert editor.toPlainText() == original
+            QTest.keyClick(editor, Qt.Key_Y, Qt.ControlModifier)
+            assert editor.toPlainText() == draft
+            QTest.keyClick(dialog, Qt.Key_Tab, Qt.ControlModifier)
+            flush(app)
+            assert dialog.mode == "table"
+            check_editor_paste(dialog, png)
+        dialog.close()
+        settings.remove("workbench/hideSource")
     assert not windows() and not controller._active
 
 
@@ -780,6 +873,7 @@ if __name__ == "__main__":
             finally:
                 # 断言失败也释放 PDF，避免临时目录的清理错误掩盖首个失败。
                 app.closeAllWindows()
+                app.aboutToQuit.emit()
                 flush(app)
                 # 离屏剪贴板持有 Python 创建的 QMimeData，晚于解释器销毁时会崩溃。
                 app.clipboard().clear()

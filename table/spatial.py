@@ -378,8 +378,9 @@ class WorkbenchSplit(QWidget):
         self.image_tools.setVisible(bool(self.host.pages))
         if self.host.pages:
             current = self.host.pages[self.host._index]
-            # 等待文字时仍能撤回去章，缩放和其他变换沿用原先的禁用规则。
-            self.image_tools.setEnabled((view is not None or current.stamp_removal) and not self.host._amount_preview)
+            # 文档卡等待识别时已有静态预览，仍可旋转、纠偏和去章。
+            available = view is not None or self.waiting.image is not None or current.stamp_removal
+            self.image_tools.setEnabled(available and not self.host._amount_preview)
             self.image_tools.set_page(current, self.host._regions_mode, view is not None)
         if page is not self.waiting:
             self.waiting.image = None

@@ -1104,10 +1104,11 @@ class PinWindow(_PinBase):
 
     def _set_document(self, document):
         if self._document is not None:
-            self._document.changed.disconnect(self.stateChanged.emit)
+            self._document.changed.disconnect(self.stateChanged)
         self._document = document
         if document is not None:
-            document.changed.connect(self.stateChanged.emit)
+            # 工作台可能比贴图活得久。直接连接 Qt 信号，贴图销毁时自动断开。
+            document.changed.connect(self.stateChanged)
 
     @Slot(object, object)
     def _tables_ready(self, cancelled, blocks):

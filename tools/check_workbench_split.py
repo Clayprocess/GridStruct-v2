@@ -33,7 +33,7 @@ def invoice():
     records = [OCRResult(QRect(64, 45, 450, 50), "Office supplies", .99),
                OCRResult(QRect(64, 108, 450, 30), "Purchase summary", .7)]
     pages = [ImagePage(image, records, "采购明细.pdf") for _ in range(2)]
-    dialog = TableDialog(pages)
+    dialog = TableDialog(pages, initial_mode="table")
     for page in range(2):
         dialog.apply_analysis(result.tokens, (result,), page=page)
     dialog.resize(1440, 760)

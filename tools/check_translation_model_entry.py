@@ -58,6 +58,7 @@ def startup(module):
             from table import TableDialog
             dialog, = [w for w in QApplication.topLevelWidgets() if isinstance(w, TableDialog) and w.isVisible()]
             assert not dialog.pages and dialog._select_file.isVisible()
+            assert dialog.mode == "text" and dialog.acceptDrops()
             dialog.close()
         config.sync()
     assert not violations, violations

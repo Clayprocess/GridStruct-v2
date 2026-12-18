@@ -237,6 +237,10 @@ def check_dialog(app):
         apply_theme(app, mode)
         app.setProperty("theme_mode", mode)
         dialog = open_table(image)
+        assert dialog.mode == "text"
+        # 窄窗会把待核对计数收进下一处的提示里，此处验收展开的标签。
+        dialog.resize(1500, 850)
+        dialog.set_mode("table")
         wait_for(app, dialog)
         app.processEvents()
         canvas, table = dialog._canvas, dialog._table
@@ -293,6 +297,8 @@ def check_screenshot_regions(app):
     painter.drawText(40, 380, "备注说明 数据未经审计")
     painter.end()
     dialog = open_table(image)
+    assert dialog.mode == "text"
+    dialog.set_mode("table")
     wait_for(app, dialog)
     state = dialog._state
     assert len(state.tables) == 1 and state.tables[0].rect.contains(QRect(41, 71, 718, 258)), state.tables[0].rect
@@ -344,7 +350,7 @@ def check_reanalysis_races(app):
 
     image = QImage(400, 200, QImage.Format_RGB32)
     image.fill(QColor(T.LIGHT["background"]))
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     dialog.show()
     first = QRect(0, 0, 100, 40)
     dialog.apply_analysis((), (result(first, "original"),))
@@ -392,7 +398,7 @@ def check_reanalysis_races(app):
     dialog.close()
 
     pages = [ImagePage(image.copy(), label=f"第 {index + 1} 页") for index in range(3)]
-    dialog = TableDialog(pages)
+    dialog = TableDialog(pages, initial_mode="table")
     for index in range(3):
         dialog.apply_analysis((), (result(first, f"p{index + 1}"),), page=index)
     dialog.show_page(2)
@@ -427,7 +433,7 @@ def check_selection_after_grid_change(app):
     from table.analysis import TableResult
     image = QImage(100, 100, QImage.Format_RGB32)
     image.fill(QColor(T.LIGHT['background']))
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     grid = GridSpec((0, 50, 100), (0, 50, 100))
     dialog.apply_analysis((), (TableResult(None, (), Suggestion(Candidate(grid, 'structure', 1.0), (), 'probe')),))
     canvas = dialog._canvas
@@ -524,7 +530,7 @@ def check_xlsx_failure(app):
         settings.setValue("table/export_dir", "unchanged")
         image = QImage(200, 100, QImage.Format_RGB32)
         image.fill(QColor(T.LIGHT["background"]))
-        dialog = TableDialog(image)
+        dialog = TableDialog(image, initial_mode="table")
         dialog._state.tokens = ()
         dialog._state.tables = [_TableState(review=TableReview((), GridSpec((0, 100), (0, 200))))]
         # 目录不能作为 XLSX 文件写入，走真实 XlsxWriter 文件失败路径。
@@ -559,7 +565,7 @@ def check_review_navigation(app):
     grid = GridSpec((0, 40, 80), (0, 60, 120, 180), (CellMerge(0, 0, 1, 2),))
     tokens = (Token("甲", .5, Rect(5, 5, 25, 25)), Token("乙", .99, Rect(125, 5, 145, 25)),
               Token("丙", .5, Rect(5, 45, 25, 65)), Token("丁", .5, Rect(65, 45, 85, 65)))
-    dialog = TableDialog(image)
+    dialog = TableDialog(image, initial_mode="table")
     dialog.show()
     dialog.apply_analysis(tokens, (TableResult(None, tokens, Suggestion(Candidate(grid, "structure", 1), (), "校对导航")),))
     app.processEvents()
@@ -733,6 +739,8 @@ def check_document(app, mode):
     assert [page.label for page in dialog.pages] == ["报表.pdf 第 1 页", "报表.pdf 第 2 页", "附页.png"], \
         [page.label for page in dialog.pages]
     _wait_document(app, dialog)
+    assert dialog.mode == "text"
+    dialog.set_mode("table")
     assert dialog._progress.isHidden()
     page_one, page_two, page_three = dialog._states
     assert len(page_one.tables) == 2 and len(page_two.tables) == 1 and len(page_three.tables) == 1, \

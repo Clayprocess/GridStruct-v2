@@ -135,7 +135,7 @@ def _submit_next(dialog):
     _service.requested.emit(request)
 
 
-def _connect_analysis(dialog):
+def _connect_workbench(dialog):
     def closed():
         request = _active.pop(dialog, None)
         if request is not None:
@@ -153,25 +153,22 @@ def _connect_analysis(dialog):
     dialog.finished.connect(closed)
     dialog.destroyed.connect(closed)
     dialog.analysisRequested.connect(submit)
+    dialog.filesRequested.connect(lambda paths: _open_files(dialog, paths))
 
 
 def _open(pages, *, text_document=None):
-    dialog = TableDialog(pages, text_document=text_document, initial_mode="table")
-    _connect_analysis(dialog)
-    if dialog._file_document:
-        _documents.add(dialog)
-        dialog.destroyed.connect(lambda: _documents.remove(dialog))
-        dialog.filesRequested.connect(lambda paths: _open_files(dialog, paths))
-        if not pages:
-            dialog.pasteRequested.connect(lambda: _paste_document(dialog))
-            dialog.recent.opened.connect(lambda path: _open_recent(dialog, path))
-            dialog.recent.cleared.connect(lambda: _save_recent(dialog.space.settings, []))
-            dialog.set_recent_paths(_recent(dialog.space.settings))
+    dialog = TableDialog(pages, text_document=text_document)
+    _connect_workbench(dialog)
+    _documents.add(dialog)
+    dialog.destroyed.connect(lambda: _documents.remove(dialog))
+    if not pages:
+        dialog.pasteRequested.connect(lambda: _paste_document(dialog))
+        dialog.recent.opened.connect(lambda path: _open_recent(dialog, path))
+        dialog.recent.cleared.connect(lambda: _save_recent(dialog.space.settings, []))
+        dialog.set_recent_paths(_recent(dialog.space.settings))
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()
-    if pages:
-        _submit_next(dialog)
     return dialog
 
 
@@ -179,8 +176,8 @@ def open_text_workbench(document, pixmap=None, parent=None):
     """复用已有文字文档构造共享窗口；由调用方显示，首次显示后才分析结构。"""
     image = document.image if pixmap is None else pixmap.toImage()
     pages = [] if image.isNull() else [ImagePage(image.copy(), document.raw_results)]
-    dialog = TableDialog(pages, parent, text_document=document)
-    _connect_analysis(dialog)
+    dialog = TableDialog(pages, parent, text_document=document, topmost_key="window/ocr_topmost")
+    _connect_workbench(dialog)
     return dialog
 
 
@@ -211,7 +208,7 @@ def _open_files(dialog, paths):
         if not paths:
             show_toast("已取消选择文件")
             return
-    _load_files(dialog, paths, current=dialog if not dialog.pages else None)
+    _load_files(dialog, paths, current=dialog if dialog.is_upload else None)
 
 
 def _paste_document(dialog):
@@ -240,7 +237,7 @@ def _save_recent(settings, paths):
     recent = list(dict.fromkeys(paths))[:5]
     settings.setValue("document/recent", [str(path) for path in recent])
     for dialog in _documents:
-        if not dialog.pages:
+        if dialog.is_upload:
             dialog.set_recent_paths(recent)
 
 

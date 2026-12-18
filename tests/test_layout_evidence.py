@@ -227,7 +227,7 @@ def test_wide_glyph_across_cut():
 def test_late_callbacks_after_page_replacement(qapp, monkeypatch):
     monkeypatch.setattr(controller, "_service", Mock())
     dialog = TableDialog(paper())
-    controller._connect_analysis(dialog)
+    controller._connect_workbench(dialog)
     controller._submit_next(dialog)
     try:
         old = controller._active[dialog]

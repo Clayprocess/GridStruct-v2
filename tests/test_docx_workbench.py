@@ -5,19 +5,20 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QInputMethodEvent, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QTextEdit
 
-from table import TableDialog, TextBlock
+from ocr import OCRDocument
+from table import TableBlock, TableDialog, TextBlock, controller, open_document, open_table, open_text_workbench
 from table.analysis import analyze
 from tools.check_layout_workbench import sample
 from tools.check_recognition_workbench import flush, wait
 
 
 @pytest.fixture
-def workbench(qapp, tmp_path, monkeypatch):
+def pages(qapp, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat)
     monkeypatch.setattr("settings.get_settings", lambda: settings)
     monkeypatch.setattr("table.analysis.SlanetPlus.suggest_grid", lambda self, pixels: None)
@@ -26,10 +27,15 @@ def workbench(qapp, tmp_path, monkeypatch):
     # 无字体的离屏 Qt 会把大标题画成连排方框，误检为第三张表。
     # 样本已有完整 OCR 文字和坐标，图像只需绘制真实表线。
     with patch.object(QPainter, "drawText"):
-        first, second = sample(), sample()
+        return sample(), sample()
+
+
+@pytest.fixture
+def workbench(qapp, tmp_path, pages):
+    first, second = pages
     dialog = TableDialog([first, second])
     dialog._word_path = Mock(return_value=str(tmp_path / "result.docx"))
-    # 覆盖三卡窄窗，同时避免离屏 Qt 自动调整窗口时接管共享的 QScreen。
+    # 覆盖三卡窄窗。
     dialog.resize(1080, 780)
     dialog.show()
     dialog.activateWindow()
@@ -55,10 +61,104 @@ def title_editor(pane):
     return editor
 
 
+def test_close_workbench_keeps_recording_screens(qapp, tmp_path, monkeypatch):
+    from capture import ScreenManager
+
+    settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat)
+    monkeypatch.setattr("settings.get_settings", lambda: settings)
+    # 先启动截图，再让工作台按屏幕自动定尺寸，关闭后录屏仍要使用原来的屏幕对象。
+    screens = ScreenManager.instance().screens
+    before = [screen.geometry() for screen in screens]
+    dialog = open_document()
+    dialog.close()
+    flush(qapp)
+    assert [screen.geometry() for screen in screens] == before
+
+
+@pytest.mark.parametrize("entry", ["file", "capture", "draft", "redo"])
+def test_analysis_preserves_full_text_history(pages, qapp, tmp_path, monkeypatch, entry):
+    monkeypatch.setattr(controller, "_service", Mock())
+    page, other = pages
+    if entry == "file":
+        paths = [str(tmp_path / f"page{i}.png") for i in range(2)]
+        for path in paths:
+            assert page.image.save(path)
+        dialog = open_document(paths=paths)
+        controller._Service._recognized(None, controller._active[dialog], page.results)
+    elif entry == "draft":
+        document = OCRDocument(page.results, page.image)
+        document.set_draft(document.text().replace("Field Notes", "Old Notes"))
+        dialog = open_text_workbench(document)
+        dialog.show()
+    else:
+        dialog = open_table(page.image, page.results)
+    try:
+        dialog.resize(1100, 720)
+        dialog.activateWindow()
+        flush(qapp)
+        pane = dialog.text_pane
+        editor = pane._text
+        editor.setFocus()
+        original = editor.toPlainText()
+        cursor = editor.document().find("Old Notes" if entry == "draft" else "Field Notes")
+        cursor.setPosition(cursor.selectionStart())
+        editor.setTextCursor(cursor)
+        QTest.keyClicks(editor, "NEW ")
+        changed = editor.toPlainText()
+        assert "NEW " in changed and editor.document().isUndoAvailable()
+        if entry == "redo":
+            QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
+            assert pane._document.draft is None and editor.document().isRedoAvailable()
+        controller._Service._finished(None, controller._active[dialog], analyze(page.image, page.results), "")
+        flush(qapp)
+        assert dialog.text_pane is pane and editor.hasFocus()
+        assert len(dialog._state.tables) == 2
+        if entry != "redo":
+            QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
+        assert editor.toPlainText() == original
+        QTest.keyClick(editor, Qt.Key_Y, Qt.ControlModifier)
+        assert editor.toPlainText() == pane._document.text() == changed
+
+        QTest.keyClick(editor, Qt.Key_Tab, Qt.ControlModifier)
+        assert dialog.mode == "table" and dialog._table.item(1, 1).text() == "0034"
+        dialog._table.item(1, 1).setText("000987")
+        dialog.set_mode("text")
+        assert dialog.text_pane is pane and editor.document().isUndoAvailable()
+        dialog._word_path = Mock(return_value=str(tmp_path / "result.docx"))
+        assert pane.word.isVisible()
+        with patch.object(dialog, "_choose_export", return_value="wait"):
+            pane.word.click()
+        if entry == "file":
+            request = controller._active[dialog]
+            controller._Service._recognized(None, request, other.results)
+            controller._Service._finished(None, request, analyze(other.image, other.results), "")
+        texts = exported_text(tmp_path)
+        assert texts[0] == ("NEW Old Notes" if entry == "draft" else "NEW Field Notes")
+        assert texts.count("000987") == 1
+        assert texts.count("0034") == (3 if entry == "file" else 1)
+        with patch("table.dialog.ask_confirmation", return_value=False):
+            dialog._resolve.click()
+        assert dialog.text_pane is pane and editor.document().isUndoAvailable()
+        with patch("table.dialog.ask_confirmation", return_value=True):
+            dialog._resolve.click()
+        flush(qapp)
+        layout = dialog.text_pane
+        assert layout.body.views[0].toPlainText() == texts[0]
+        blocks = list(layout.layout_page.reading_order())
+        second = [i for i, block in enumerate(blocks) if isinstance(block, TableBlock)][1]
+        QTest.mouseClick(layout.body.views[second].viewport(), Qt.LeftButton)
+        assert dialog.mode == "table" and dialog._state.current == 1
+    finally:
+        dialog.close()
+        flush(qapp)
+
+
 def test_whole_document_waits_and_freezes_edits(workbench, qapp, tmp_path):
     from table.dialog import show_toast
 
     dialog = workbench
+    assert dialog.mode == "text"
+    dialog.set_mode("table")
     table = dialog._table
     item = table.item(1, 1)
     assert item is not None and item.text() == "0034"
@@ -163,7 +263,7 @@ def test_translated_snapshot_and_locked_target(workbench, qapp, tmp_path, monkey
 @pytest.mark.parametrize("choice", ["partial", "wait", "failed"])
 def test_export_scope(workbench, tmp_path, choice):
     dialog = workbench
-    dialog.set_mode("text")
+    assert dialog.mode == "text" and dialog._table_pane is None
     if choice == "failed":
         dialog.show_error("识别失败", 1)
         with patch("table.dialog.ask_confirmation", return_value=False) as confirm:
@@ -178,6 +278,7 @@ def test_export_scope(workbench, tmp_path, choice):
             other = dialog.pages[1]
             dialog.apply_analysis(*analyze(other.image, other.results), page=1)
     dialog._word_path.assert_called_once()
+    assert dialog._table_pane is None
     assert ("部分" in dialog._word_path.call_args.args[0]) == (choice != "wait")
     assert exported_text(tmp_path).count("Field Notes") == (2 if choice == "wait" else 1)
 
