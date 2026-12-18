@@ -16,6 +16,7 @@ import stat
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
@@ -31,6 +32,7 @@ MANIFEST_URL = f"{GITHUB_RELEASES}/latest/download/manifest.json"
 NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
 RETRY_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 CHECK_ATTEMPTS = 3
+MANIFEST_TIMEOUT = 12
 # 长连接经代理时容易在首字节前卡死；分小块请求可显著缩短单次等待并支持按块重试。
 CHUNK_SIZE = 512 * 1024
 DOWNLOAD_WORKERS = 4
@@ -43,6 +45,10 @@ class UpdateChanged(ValueError):
 
 class InvalidUpdateAddress(ValueError):
     """请求开始前发现更新地址不合法。"""
+
+
+class RangeMismatch(ValueError):
+    """服务端返回了其他位置的数据。"""
 
 
 class DownloadIncomplete(ValueError):
@@ -106,16 +112,18 @@ def _retryable(error):
     reason = error.reason if isinstance(error, URLError) else error
     if isinstance(reason, ssl.SSLError):
         return isinstance(reason, ssl.SSLEOFError)
-    return isinstance(error, NETWORK_ERRORS) or isinstance(error, ssl.SSLEOFError)
+    return isinstance(error, (*NETWORK_ERRORS, ssl.SSLEOFError, DownloadIncomplete, RangeMismatch))
 
 
 def _retry(action, attempts):
     for attempt in range(attempts):
         try:
-            return action()
+            return action(attempt)
         except Exception as error:
             if attempt + 1 >= attempts or not _retryable(error):
                 raise
+            if isinstance(error, HTTPError):
+                error.close()
             time.sleep(0.5 * (attempt + 1))
 
 
@@ -124,21 +132,24 @@ def _read_range(url, start, end):
     with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True) as response:
         if response.status != 206:
             raise ValueError("更新服务不支持分段下载")
-        data = response.read(end - start + 1)
-    if len(data) != end - start + 1:
-        raise DownloadIncomplete(len(data), end - start + 1)
-    return data
+        return _read_range_body(response, start, end)
 
 
 def _fetch_chunk(url, start, end):
-    return _retry(lambda: _read_range(url, start, end), 3)
+    def read(attempt):
+        return _read_range(_retry_url(url, attempt, "chunk_retry"), start, end)
+
+    return _retry(read, 3)
 
 
-def _retry_url(url, attempt):
+def _retry_url(url, attempt, key="retry"):
     # 边缘缓存对某个内容寻址地址可能长时间卡住，重试时换查询参数绕过该缓存条目。
     if attempt == 0 or origin(url) in GITHUB_HOSTS:
         return url
-    return f"{url}{'&' if '?' in url else '?'}retry={attempt}"
+    parts = urlsplit(url)
+    fields = [item for item in parts.query.split("&") if item and item.partition("=")[0] != key]
+    fields.append(f"{key}={attempt}")
+    return parts._replace(query="&".join(fields)).geturl()
 
 
 def _download_ranges(url, size, dest, start, report):
@@ -169,8 +180,8 @@ def _fallback(url, error, progress):
 
 
 def _manifest(url, attempts=1):
-    def read():
-        with _get(url) as response:
+    def read(_attempt):
+        with _get(url, timeout=MANIFEST_TIMEOUT) as response:
             raw = response.read(MAX_MANIFEST + 1)
             # HTTPResponse.read(n) 遇到提前断流时也可能正常返回短数据。
             if len(raw) <= MAX_MANIFEST and getattr(response, "length", None):
@@ -291,12 +302,12 @@ def _fetch_archive(layer, archive, progress):
                     if response.status == 200:
                         verify(response, layer, dest, on_chunk)
                         return
-                    first = _read_range_body(response, first_end + 1)
+                    first = _read_range_body(response, 0, first_end)
                     dest.write(first)
                     report(len(first))
                     if first_end + 1 < layer["size"]:
                         _download_ranges(url, layer["size"], dest, first_end + 1, report)
-            except (*NETWORK_ERRORS, ssl.SSLEOFError, DownloadIncomplete) as error:
+            except (*NETWORK_ERRORS, ssl.SSLEOFError, DownloadIncomplete, RangeMismatch) as error:
                 reason = error.reason if isinstance(error, URLError) else error
                 if (attempt == 2 or isinstance(reason, ssl.SSLError) and not isinstance(reason, ssl.SSLEOFError)
                         or isinstance(error, HTTPError) and error.code not in RETRY_HTTP_CODES):
@@ -313,7 +324,13 @@ def _fetch_archive(layer, archive, progress):
             progress("downloading", -reported)
 
 
-def _read_range_body(response, length):
+def _read_range_body(response, start, end):
+    content_range = getattr(response, "headers", {}).get("Content-Range")
+    if content_range is not None and not re.fullmatch(
+        rf"bytes {start}-{end}/(?:[0-9]+|\*)", content_range, re.IGNORECASE
+    ):
+        raise RangeMismatch("更新服务返回的字节范围与请求不符")
+    length = end - start + 1
     data = response.read(length)
     if len(data) != length:
         raise DownloadIncomplete(len(data), length)

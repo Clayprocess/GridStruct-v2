@@ -769,7 +769,7 @@ def check_app_updates(app, config):
         capture("idle")
         click_setting(dialog, action)
         until("当前已是最新版本")
-        assert requests == ["https://downloads.clayclay.cc/stable/manifest.json", github]
+        assert requests == ["https://downloads.clayclay.cc/stable/manifest.json"] * 3 + [github]
         requests.clear()
         address.setProperty("text", "http://dl.example.com/manifest.json")
         click_setting(dialog, action)

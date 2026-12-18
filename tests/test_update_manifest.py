@@ -142,13 +142,16 @@ def test_retry_only_failed_layer(bundle, site, monkeypatch, fault):
 def test_manifest_retry_recovers_before_fallback(bundle, site, monkeypatch):
     from urllib.request import OpenerDirector
     from update import check_update
+    from update.client import MANIFEST_TIMEOUT
 
     _, _, requests = site
     custom = BASE + "/manifest.json"
     original = OpenerDirector.open
     failures = []
+    timeouts = []
 
     def fetch(self, url, **kwargs):
+        timeouts.append(kwargs["timeout"])
         target = request_url(url)
         if target == custom and not failures:
             failures.append(target)
@@ -159,9 +162,52 @@ def test_manifest_retry_recovers_before_fallback(bundle, site, monkeypatch):
     write(bundle, APP, b"old")
     plan = check_update(bundle, custom, current_version="1")
     assert plan.url == custom and failures == [custom] and requests == [custom]
+    assert timeouts == [MANIFEST_TIMEOUT] * 2
+    assert 0 < MANIFEST_TIMEOUT <= 15
 
 
-def test_ranged_download_retries_chunk(bundle, site, monkeypatch):
+def test_retry_closes_http_error_before_next_request(monkeypatch):
+    from io import BytesIO
+    from urllib.error import HTTPError
+    from update import client
+
+    body = BytesIO()
+    error = HTTPError(BASE, 503, "busy", {}, body)
+    monkeypatch.setattr(client.time, "sleep", lambda seconds: None)
+
+    def fetch(attempt):
+        if not attempt:
+            raise error
+        assert body.closed
+
+    client._retry(fetch, 2)
+
+
+@pytest.mark.parametrize("host", ["updates.example.org", "github.com", "release-assets.githubusercontent.com"])
+def test_chunk_retry_url(monkeypatch, host):
+    from update import client
+
+    urls = []
+
+    def read(url, start, end):
+        urls.append(url)
+        if len(urls) < 3:
+            raise TimeoutError
+        return b"ok"
+
+    monkeypatch.setattr(client, "_read_range", read)
+    monkeypatch.setattr(client.time, "sleep", lambda seconds: None)
+    url = client._retry_url(f"https://{host}/layer.zip", 1)
+    assert client._fetch_chunk(url, 2, 3) == b"ok"
+    if host == "updates.example.org":
+        assert url.endswith("?retry=1")
+        assert urls == [url, url + "&chunk_retry=1", url + "&chunk_retry=2"]
+    else:
+        assert urls == [f"https://{host}/layer.zip"] * 3
+
+
+@pytest.mark.parametrize("fault, offset", [("reset", 8), ("short", 8), ("range", 8), ("range", 0)])
+def test_ranged_download_retries_chunk(bundle, site, monkeypatch, fault, offset):
     from io import BytesIO
     from urllib.request import OpenerDirector
     from update import check_update, stage_update
@@ -185,19 +231,28 @@ def test_ranged_download_retries_chunk(bundle, site, monkeypatch):
         header = url.headers.get("Range")
         first, last = map(int, header.removeprefix("bytes=").split("-"))
         ranges.append((first, last))
-        if first == 8 and first not in failed:
-            failed.add(first)
-            raise ConnectionResetError
         body = archive_body[first:last + 1]
         response = BytesIO(body)
         response.status = 206
+        if fault == "range":
+            response.headers = {"Content-Range": f"bytes {first}-{last}/{len(archive_body)}"}
+        if first == offset and first not in failed:
+            failed.add(first)
+            if fault == "reset":
+                raise ConnectionResetError
+            if fault == "short":
+                response.truncate(len(body) - 1)
+            if fault == "range":
+                response.headers["Content-Range"] = f"bytes {first + 1}-{last + 1}/{len(archive_body)}"
+                response.read = lambda size: pytest.fail("错误范围不应读取正文")
         return response
 
     monkeypatch.setattr(OpenerDirector, "open", fetch)
     plan = check_update(bundle, current_version="1")
     progress = []
     stage = stage_update(plan, progress=lambda phase, size: progress.append((phase, size)))
-    assert ranges.count((8, 15)) == 2
+    assert ranges.count((offset, offset + 7)) == 2
+    assert len(ranges) == len(set(ranges)) + 1
     assert {first for first, _ in ranges} == set(range(0, plan.size, 8))
     assert all(last == min(plan.size, first + 8) - 1 for first, last in ranges)
     assert stage.directory.joinpath("files", APP).read_bytes() == APP.encode()
