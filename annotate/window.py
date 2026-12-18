@@ -246,8 +246,8 @@ class AnnotationWindow(QWidget):
         return document is not None and document.draft is not None
 
     def _image_changed(self):
-        self._privacy.cancel()
-        if self._canvas.options_tool_id in ("smart", "same"):
+        # 脱敏只识别原图，遮罩样式变化不影响请求。切换工具和主动取消仍由各自入口处理。
+        if not self._privacy.running and self._canvas.options_tool_id in ("smart", "same"):
             self._privacy_notice("点击遮罩可单独取消 · 输出前请核对遗漏")
         if not self._ocr.running and self._ocr_edited():
             # 改过的文字是用户自己核对出来的，标注后仍留着可复制；识别结果只对应标注前的截图，
@@ -321,7 +321,7 @@ class AnnotationWindow(QWidget):
             self._finish()
         elif action == "save":
             pixmap = self._render()
-            solid = self._canvas.scene().solid_redaction and self._canvas.has_redactions()
+            solid = any(item.style.solid_redaction for item in self._canvas.redactions())
             if save_image(pixmap, self, png_only=solid):
                 # 已保存的标注退出时不会丢，不必再确认；之后再改又会变回未保存。
                 self._canvas._undo.setClean()

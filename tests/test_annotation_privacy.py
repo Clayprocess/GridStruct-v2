@@ -281,13 +281,13 @@ def test_redaction_preference(canvas, tool):
     assert canvas._undo.isClean()
     canvas._settings.sync()
     restarted = AnnotationCanvas(canvas.scene_background())
-    assert restarted.scene().solid_redaction
+    assert restarted.styles["mosaic"].solid_redaction
     canvas.set_tool_by_id("mosaic")
     assert panel._mode_buttons[True].isChecked()
     assert all(control.isHidden() for control in panel._mosaic_controls)
     panel._mode_buttons[False].click()
     assert all(not control.isHidden() for control in panel._mosaic_controls)
-    assert not AnnotationCanvas(canvas.scene_background()).scene().solid_redaction
+    assert not AnnotationCanvas(canvas.scene_background()).styles["mosaic"].solid_redaction
     panel.deleteLater()
     restarted.deleteLater()
 
@@ -380,3 +380,91 @@ def test_solid_erase_delete_and_overlap(canvas):
     assert canvas.render_to_pixmap().toImage() == masked
     draw(canvas, "spotlight", (100, 100), (140, 140))
     assert pixel(canvas.render_to_pixmap().toImage(), 50, 50) == QColor(T.REDACTION_COLOR)
+
+
+@pytest.mark.parametrize("tool", ["smart", "same"])
+def test_change_mode_while_recognizing(qapp, tmp_path, tool):
+    from PySide6.QtCore import QPoint
+    from annotate import AnnotationWindow
+
+    source = QPixmap(480, 300)
+    source.fill(T.LIGHT["card"])
+    rows = [OCRResult(QRect(40, y, 180, 24), "13800138000", 1) for y in (100, 160)]
+    with QPainter(source) as painter:
+        for row in rows:
+            painter.drawText(row.box, Qt.AlignCenter, row.text)
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service") as service:
+        service.return_value.active = None
+        window = AnnotationWindow(source, QPoint())
+        try:
+            canvas = window._canvas
+            apply_redactions(canvas, [QRect(10, 10, 30, 30)])
+            copied = []
+            window.finished.connect(copied.append)
+            window.select_tool(tool)
+            if tool == "same":
+                canvas.matchRequested.emit(QRectF(rows[0].box))
+            request = window._privacy._request
+            window._options._mode_buttons[True].click()
+            assert window._privacy.running and window._privacy._request is request
+            assert not request.cancelled.is_set() and window._pending_redactions
+            window.trigger_action("copy")
+            assert not copied
+            window._privacy._finished(request, rows, "")
+            window.trigger_action("copy")
+            output = copied[0].toImage()
+            for row in rows:
+                assert all(output.pixelColor(x, y) == QColor(T.REDACTION_COLOR)
+                           for x in range(40, 220) for y in range(row.box.y(), row.box.y() + 24))
+        finally:
+            window.close()
+
+
+@pytest.mark.parametrize("operation", ["delete", "erase", "undo"])
+def test_saved_solid_history(canvas, operation):
+    canvas.set_tool_by_id("mosaic")
+    canvas.set_redaction_mode(True)
+    canvas.update_style("mosaic_shape", "rect")
+    mark = draw(canvas, "mosaic")
+    solid = canvas.render_to_pixmap().toImage()
+    canvas._undo.setClean()
+    if operation == "delete":
+        canvas._delete_marks([mark])
+    elif operation == "erase":
+        canvas.set_tool_by_id("eraser")
+        canvas._tool.on_press(canvas.scene(), QPointF(50, 50), canvas._undo)
+        canvas._tool.on_release(QPointF(50, 50), canvas._undo)
+    else:
+        canvas.undo()
+    assert not canvas._undo.isClean()
+    canvas.set_redaction_mode(False)
+    if operation == "undo":
+        canvas.redo()
+    else:
+        canvas.undo()
+    assert canvas._undo.isClean() and canvas.render_to_pixmap().toImage() == solid
+    canvas.set_redaction_mode(False)
+    assert not canvas._undo.isClean() and canvas.render_to_pixmap().toImage() != solid
+    canvas.undo()
+    assert canvas._undo.isClean() and canvas.render_to_pixmap().toImage() == solid
+
+
+def test_mixed_redactions_keep_solid_in_lens(canvas):
+    panel = ToolOptions(canvas)
+    canvas.set_tool_by_id("mosaic")
+    canvas.set_redaction_mode(True)
+    canvas.update_style("mosaic_shape", "rect")
+    draw(canvas, "mosaic")
+    canvas.undo()
+    canvas.set_redaction_mode(False)
+    canvas.redo()
+    assert not panel._mode_note.isHidden()
+    apply_redactions(canvas, [QRect(40, 40, 20, 20)])
+    lens = draw(canvas, "magnifier").lens()
+    mixed = canvas.render_to_pixmap().toImage()
+    assert pixel(mixed, *lens.center().toTuple()) == QColor(T.REDACTION_COLOR)
+    canvas.set_redaction_mode(False)
+    assert pixel(canvas.render_to_pixmap().toImage(), *lens.center().toTuple()) != QColor(T.REDACTION_COLOR)
+    canvas.undo()
+    assert canvas.render_to_pixmap().toImage() == mixed
+    panel.deleteLater()

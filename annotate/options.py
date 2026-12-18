@@ -500,6 +500,7 @@ class ToolOptions(QWidget):
             button.clicked.connect(self._canvas.restore_focus)
             frame.layout().addWidget(button)
             self._mode_buttons[solid] = button
+        self._mode_note = self._label("")
 
     def _segment_frame(self, *, slide=True):
         frame = QFrame()
@@ -722,8 +723,11 @@ class ToolOptions(QWidget):
         if tool_id != self._tool_id:
             return
         if tool_id in ("mosaic", "smart", "same"):
-            solid = self._canvas.scene().solid_redaction
+            solid = self._canvas.styles["mosaic"].solid_redaction
             self._mode_buttons[solid].setChecked(True)
+            different = any(item.style.solid_redaction != solid for item in self._canvas.redactions())
+            self._mode_note.setText("仍有马赛克" if solid else "含纯色遮盖")
+            self._mode_note.setVisible(different)
             if tool_id == "mosaic":
                 for control in self._mosaic_controls:
                     control.setVisible(not solid)

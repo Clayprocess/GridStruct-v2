@@ -44,6 +44,7 @@ class MarkStyle:
         self.serial_auto_renumber = True
         self.mosaic_shape = "brush"
         self.mosaic_mode = "blur"
+        self.solid_redaction = False
         self.mosaic_strength = 10
         self.mosaic_size = 32
         self.opacity = 32
@@ -437,17 +438,12 @@ class MosaicMarkItem(QGraphicsItem):
         return QRect(start, end - QPoint(1, 1))
 
     def paint(self, p, _opt, _w):
-        if self.scene().solid_redaction:
-            # 画笔边缘也不能混入底图。放大镜重绘时同样使用此路径。
-            p.setRenderHint(QPainter.Antialiasing, False)
-            p.fillPath(self.shape(), QColor(T.REDACTION_COLOR))
-            return
         # 移动和缩放只改变遮罩。把采样坐标还原到原图，不能把旧位置的像素搬到新位置。
         dpr = self._source.devicePixelRatio()
         area = self.sceneBoundingRect().intersected(QRectF(QPointF(), self._source.deviceIndependentSize()))
         if area.isEmpty():
             return
-        if self._path is not None:
+        if self._path is not None and not self.style.solid_redaction:
             p.setClipPath(self.shape(), Qt.IntersectClip)
         p.setTransform(self.sceneTransform().inverted()[0], True)
         # 底图贴到最近的设备像素。外框或滚动产生的小数偏移不能参与原图边界取整。
@@ -455,6 +451,16 @@ class MosaicMarkItem(QGraphicsItem):
         if device.m11() == device.m22() == dpr:
             x, y = device.dx(), device.dy()
             p.translate((math.floor(x + 0.5) - x) / dpr, (math.floor(y + 0.5) - y) / dpr)
+        if self.style.solid_redaction:
+            # 先对齐底图原点，再栅格化画笔或向外取整矩形，避免半像素边缘在导出时漏出。
+            p.setRenderHint(QPainter.Antialiasing, False)
+            color = QColor(T.REDACTION_COLOR)
+            if self._path is not None:
+                p.fillPath(self.mapToScene(self.shape()), color)
+            else:
+                p.scale(1 / dpr, 1 / dpr)
+                p.fillRect(QRectF(area.topLeft() * dpr, area.size() * dpr).toAlignedRect(), color)
+            return
         p.scale(1 / dpr, 1 / dpr)
         if self._path is None:
             p.setClipRect(self.pixel_rect(area), Qt.IntersectClip)
