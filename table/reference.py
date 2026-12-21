@@ -63,6 +63,8 @@ class WorkbenchReference(TranslationPreview):
     progressChanged = Signal()
 
     def __init__(self, *args, **kwargs):
+        self._bypass_cache = False
+        self._force_refresh = False
         super().__init__(*args, **kwargs)
         if not self.cells and not self.compact:
             self.markdown = markdown_button(self._copy_markdown)
@@ -80,7 +82,14 @@ class WorkbenchReference(TranslationPreview):
         super()._state(message, error)
         self.progressChanged.emit()
 
+    def _retry(self):
+        # 用户显式点「重新翻译」必须跳过会话缓存重新调用引擎，成功后再回写新译文。
+        self._force_refresh = True
+        self._start()
+
     def _start(self):
+        self._bypass_cache = self._force_refresh
+        self._force_refresh = False
         self._cancel()
         self.copy.setEnabled(False)
         self.settings.hide()
@@ -101,7 +110,9 @@ class WorkbenchReference(TranslationPreview):
         self.task.streamed.connect(self._delta)
         self.task.updated.connect(self._cell_update if self.cells else self._update)
         self.task.progress.connect(self._cell_progress if self.cells else self._progress)
-        self.task.finished.connect(self._cell_finished if self.cells else self._finished)
+        self.task.finished.connect(
+            self._cell_finished if self.cells else getattr(self, "_text_finished", self._finished)
+        )
         self._begin_stream()
         if self.cells:
             self.task.start()
@@ -112,10 +123,16 @@ class WorkbenchReference(TranslationPreview):
 
 
 class TextReference(WorkbenchReference):
-    def __init__(self, pane):
+    def __init__(self, pane, *, cache=None):
         raw = pane._text.document().toRawText().replace("\u00a0", " ")
         self.lines = re.split("[\u2028\u2029\n]", raw)
         self.source_ranges = list(_ranges(self.lines))
+        self.cache = cache
+        self._resolved = {}
+        self._missed = []
+        self._package_id = ""
+        self._task_direction = None
+        self._has_cache_hit = False
         super().__init__(pane, text="\n".join(self.lines))
 
     def _copy_markdown(self):
@@ -124,14 +141,80 @@ class TextReference(WorkbenchReference):
     def _start(self):
         self.appending = False
         self.output_ranges = []
+        self._resolved = {}
+        self._missed = []
+        self._task_direction = None
+        self._has_cache_hit = False
         super()._start()
 
+    @staticmethod
+    def _detect_direction(text):
+        from translation import TranslationError, detect_direction
+        try:
+            return detect_direction(text)
+        except TranslationError:
+            return None
+
+    def _merge(self, stream_text):
+        merged = dict(self._resolved)
+        parts = stream_text.replace("\r\n", "\n").replace("\r", "\n").split("\u2029")
+        for (index, _), translated in zip(self._missed, parts):
+            merged[index] = translated
+        return "\u2029".join(merged[i] for i in range(len(self.lines)))
+
+    def _summary_message(self):
+        from translation import check_result
+
+        for index, source in enumerate(self.lines):
+            if not source.strip():
+                continue
+            warning = check_result(source, self._resolved.get(index, "")).warning
+            if warning:
+                return warning, True
+        return "已完成", False
+
     def _translate(self):
+        import translation
+
         self.output.clear()
-        parts = tuple(_parts(self.lines))
+        self._package_id = translation.PACKAGE_ID
+        # 缓存键与实际提交给 _Translate 的整任务方向严格一致，避免混合中英时按单行错方向污染缓存。
+        self._task_direction = self.direction.current_value or self._detect_direction(self.texts[0])
+        self._resolved = {}
+        self._missed = []
+        self._has_cache_hit = False
+        for index, line in enumerate(self.lines):
+            if not line.strip():
+                self._resolved[index] = line
+                continue
+            cached = (self.cache.get(self._package_id, self._task_direction, line)
+                      if not self._bypass_cache and self.cache is not None and self._task_direction is not None
+                      else None)
+            if cached is not None:
+                self._resolved[index] = cached
+                self._has_cache_hit = True
+            else:
+                self._resolved[index] = ""
+                self._missed.append((index, line))
+        if not self._missed:
+            merged = "\u2029".join(self._resolved[i] for i in range(len(self.lines)))
+            self.total = 0
+            self.task = None
+            note, hint = self._summary_message()
+            self._render_result(0, merged, note, hint)
+            self._state(note)
+            return
+        if self._has_cache_hit:
+            missed_lines = [line for _, line in self._missed]
+            parts = tuple(_parts(missed_lines))
+            text = "\u2029".join(missed_lines)
+        else:
+            # 冷启动保留原样分段，避免流式输出提前填入末尾空行。
+            parts = tuple(_parts(self.lines))
+            text = self.texts[0]
         # 空白和段落分隔符直接传给预览，不会提交给离线模型。
         self.total = sum(bool(part.strip()) for part in parts)
-        self._submit(self.texts[0], self.direction.current_value, parts)
+        self._submit(text, self._task_direction, parts)
 
     @Slot()
     def _part_finished(self):
@@ -139,6 +222,35 @@ class TextReference(WorkbenchReference):
             self.completed += 1
             self.status.setText(self._progress_text())
             self.progressChanged.emit()
+
+    def _show_text(self, text):
+        if self._has_cache_hit:
+            text = self._merge(text)
+        super()._show_text(text)
+
+    @Slot(str, bool)
+    def _text_finished(self, message, success):
+        if self.sender() is not self.task:
+            return
+        if success and not self.task.cancel.is_set() and self._result is not None:
+            result, _, _ = self._result
+            translated_lines = result.replace("\r\n", "\n").replace("\r", "\n").split("\u2029")
+            if self._has_cache_hit:
+                for (index, source_line), translated in zip(self._missed, translated_lines):
+                    if self.cache is not None and self._task_direction is not None:
+                        self.cache.put(self._package_id, self._task_direction, source_line, translated)
+                    self._resolved[index] = translated
+            else:
+                for index, source_line in self._missed:
+                    if index < len(translated_lines):
+                        translated = translated_lines[index]
+                        if self.cache is not None and self._task_direction is not None:
+                            self.cache.put(self._package_id, self._task_direction, source_line, translated)
+                        self._resolved[index] = translated
+            # 合并命中段与新译段后统一复核全部行，避免部分命中吞掉数字核对警示。
+            message, hint = self._summary_message()
+            self._result = result, message, hint
+        super()._finished(message, success)
 
     def _append_text(self, result):
         # QTextEdit 会把末尾光标推到新增文字末端。只让用户自己的光标变化请求定位。
@@ -159,10 +271,13 @@ class TextReference(WorkbenchReference):
 
 
 class TableReference(WorkbenchReference):
-    def __init__(self, owner, *, cells, extent, spans, show_address):
+    def __init__(self, owner, *, cells, extent, spans, show_address, cache=None):
         from translation import TranslationError, detect_direction, skip_reason
         # 入口只判定原格一次。拆段后即使是数字或单个英文词，仍按整格方向翻译。
         self.show_address = show_address
+        self.cache = cache
+        self._key = None
+        self._pending_translation = None
         self.directions = []
         for _, _, _, text in cells:
             reason = skip_reason(text)
@@ -177,6 +292,8 @@ class TableReference(WorkbenchReference):
         super().__init__(owner, cells=cells, extent=extent, spans=spans)
 
     def _translate(self):
+        import translation
+
         for item in self.output.entries:
             item.setText("")
             item.setData(Qt.UserRole, "")
@@ -184,22 +301,43 @@ class TableReference(WorkbenchReference):
             item.setToolTip("")
         self.hints.clear()
         self.skipped = []
-        self.total = sum(bool(translatable and (self.direction.current_value or detected))
-                         for translatable, detected, _ in self.directions)
-        self.remaining = iter(enumerate(self.texts))
-        self._next_cell()
-
-    def _next_cell(self):
-        for index, text in self.remaining:
+        self.completed = 0
+        package_id = translation.PACKAGE_ID
+        queue = []
+        total = 0
+        for index, text in enumerate(self.texts):
             translatable, detected, reason = self.directions[index]
             direction = self.direction.current_value or detected
             if not translatable or not direction:
-                if translatable:
-                    self.skipped.append(self.cells[index][2])
-                super()._render_result(index, text, "跳过 · " + reason, False)
+                queue.append((index, text, None, reason if translatable else "跳过 · " + reason, translatable))
                 continue
-            self.index = index
-            self._submit(text, direction, _chunks(text))
+            cached = (self.cache.get(package_id, direction, text)
+                      if not self._bypass_cache and self.cache is not None else None)
+            queue.append((index, text, (package_id, direction, text), "", False))
+            if cached is None:
+                total += 1
+        self.total = total
+        self.remaining = iter(queue)
+        self._next_cell()
+
+    def _next_cell(self):
+        import translation
+
+        for self.index, text, self._key, note, is_skipped in self.remaining:
+            if self._key is None:
+                if is_skipped:
+                    self.skipped.append(self.cells[self.index][2])
+                    note = "跳过 · " + note
+                super()._render_result(self.index, text, note, False)
+                continue
+            cached = (self.cache.get(*self._key)
+                      if not self._bypass_cache and self.cache is not None else None)
+            if cached is not None:
+                checked = translation.check_result(text, cached)
+                super()._render_result(self.index, checked.text, checked.warning or "已翻译", bool(checked.warning))
+                continue
+            self._pending_translation = None
+            self._submit(text, self._key[1], _chunks(text))
             return
         self.task = None
         message = "已完成"
@@ -217,6 +355,8 @@ class TableReference(WorkbenchReference):
 
     @Slot(int, str, str, bool)
     def _cell_update(self, index, result, note, hint):
+        if self.sender() is self.task:
+            self._pending_translation = result
         super()._update(self.index, result, note, hint)
 
     def _render_result(self, index, result, note, hint):
@@ -230,6 +370,8 @@ class TableReference(WorkbenchReference):
         if not success or task.cancel.is_set():
             super()._finished(f"{self.cells[self.index][2]} · {message}", success)
             return
+        if self.cache is not None and self._key is not None and self._pending_translation is not None:
+            self.cache.put(*self._key, self._pending_translation)
         self.completed += 1
         # 共享翻译服务在本轮 finished 的后续槽中释放任务，再接下一格。
         QTimer.singleShot(0, self, lambda: self._drain(self._next_cell) if self.task is task else None)

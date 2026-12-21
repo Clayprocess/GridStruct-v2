@@ -470,7 +470,7 @@ class TranslationPreview(QFrame):
             actions.setSpacing(T.SPACE_1)
         actions.addStretch()
         self.retry = AppButton("重新翻译")
-        self.retry.clicked.connect(self._start)
+        self.retry.clicked.connect(self._retry)
         self.cancel = AppButton("取消翻译")
         self.cancel.clicked.connect(self._cancel)
         self.copy = AppButton("复制译表" if cells else "复制译文", icon="copy",
@@ -606,6 +606,9 @@ class TranslationPreview(QFrame):
             self.status.setVisible(not error and message != "已完成")
             self.retry.setVisible(not self.task and self.settings.isHidden() and message != "已完成")
             self.changed.emit()
+
+    def _retry(self):
+        self._start()
 
     def _start(self):
         self._cancel()

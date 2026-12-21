@@ -1,7 +1,6 @@
 """文档译文只缓存已完成的单块结果。按阅读顺序串行使用现有离线服务。"""
 
 from dataclasses import replace
-from hashlib import sha256
 from html import escape
 
 from PySide6.QtCore import QMimeData, QTimer, Slot
@@ -15,6 +14,7 @@ from .document_view import BlockView, word_button
 from .export import to_html
 from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import WorkbenchReference, _chunks
+from .session import TranslationCache
 
 
 def _units(page):
@@ -35,37 +35,41 @@ class _DocumentTranslation(WorkbenchReference):
         super().__init__(owner, text=page_text(page), output=BlockView(page, readonly=True), compact=compact)
 
     def _translate(self):
-        from translation import detect_direction, is_value_block, skip_reason, TranslationError
+        import translation
 
+        package_id = translation.PACKAGE_ID
         self.results = {}
         queue = []
         self.warnings = 0
         for address, text in _units(self.page):
-            skip = is_value_block(text) if address[1] is None else skip_reason(text)
+            skip = translation.is_value_block(text) if address[1] is None else translation.skip_reason(text)
             if skip:
                 self._store(address, text)
                 continue
             try:
-                direction = self.direction.current_value or detect_direction(text)
-            except TranslationError:
+                direction = self.direction.current_value or translation.detect_direction(text)
+            except translation.TranslationError:
                 self._store(address, text)
                 continue
-            key = direction, sha256(text.encode()).digest()
-            if key in self.cache:
-                result, hint = self.cache[key]
-                self._store(address, result)
-                self.warnings += int(hint)
+            cached = None if self._bypass_cache else self.cache.get(package_id, direction, text)
+            if cached is not None:
+                checked = translation.check_result(text, cached)
+                self._store(address, checked.text)
+                self.warnings += int(bool(checked.warning))
             else:
                 self._store(address, "")
-                queue.append((address, text, key))
+                queue.append((address, text, (package_id, direction, text)))
         self.total = len(queue)
         self.remaining = iter(queue)
         self._next()
 
     def _next(self):
+        from translation import check_result
+
         for self.address, text, self.key in self.remaining:
-            if self.key not in self.cache:
-                self.task = TranslationTask.for_text(text, self.key[0], tuple(_chunks(text)))
+            cached = None if self._bypass_cache else self.cache.get(*self.key)
+            if cached is None:
+                self.task = TranslationTask.for_text(text, self.key[1], tuple(_chunks(text)))
                 self.task.streamed.connect(self._delta)
                 self.task.updated.connect(self._update)
                 self.task.progress.connect(self._progress)
@@ -74,9 +78,9 @@ class _DocumentTranslation(WorkbenchReference):
                 self._begin_stream(wait=False)
                 self.task.start()
                 return
-            result, hint = self.cache[self.key]
-            self._store(self.address, result)
-            self.warnings += int(hint)
+            checked = check_result(text, cached)
+            self._store(self.address, checked.text)
+            self.warnings += int(bool(checked.warning))
             self.completed += 1
         self.task = None
         self.copy.setEnabled(True)
@@ -114,7 +118,7 @@ class _DocumentTranslation(WorkbenchReference):
             super()._finished(message, success)
             return
         result, _, hint = self._result
-        self.cache[self.key] = result, hint
+        self.cache.put(*self.key, result)
         self.results[self.address] = result
         self.warnings += int(hint)
         self.completed += 1
@@ -134,10 +138,10 @@ class _DocumentTranslation(WorkbenchReference):
 
 
 class DocumentReference(_DocumentTranslation):
-    def __init__(self, pane):
+    def __init__(self, pane, cache):
         self.pane = pane
         self.debounce = QTimer(pane, singleShot=True, interval=450)
-        super().__init__(pane, pane.layout_page, pane.cache)
+        super().__init__(pane, pane.layout_page, cache)
         self.word = word_button(self._actions, self.markdown, "仅导出当前页译文为 Word 文档", self.copy)
         self.changed.connect(self._sync_word)
         self._sync_word()
@@ -177,7 +181,7 @@ class CaptureReference(_DocumentTranslation):
     """只翻译本次截图快照，不订阅工作台的编辑、联动和导出。"""
 
     def __init__(self, owner, document):
-        super().__init__(owner, document.preview, {}, compact=True)
+        super().__init__(owner, document.preview, TranslationCache(), compact=True)
         document.changed.connect(self.close)
         if document.capture.tables:
             self.copy_table = AppButton("复制译表", icon="copy")

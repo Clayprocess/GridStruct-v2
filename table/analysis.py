@@ -251,7 +251,7 @@ class AnalysisResume:
 
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None,
             *, recognizer=None, structure_recognizer=None, cancelled=None, foreground=False,
-            should_yield=None, resume: AnalysisResume | None = None):
+            should_yield=None, resume: AnalysisResume | None = None, skip_fallback: bool = False):
     """返回 (整页文字框, 每张表的 TableResult)。
 
     先找有线表，再按对齐文字找扫描表。证据不足时裁掉空白边当一张表。
@@ -292,7 +292,7 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
         try:
             pixels = image_to_bgr(image)
             if regions is None:
-                areas, source, masks = _auto_regions(pixels, tokens)
+                areas, source, masks = _auto_regions(pixels, tokens, fallback=not skip_fallback)
                 if fresh and source == "borderless":
                     results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio(),
                                             recognizer=recognizer, cancelled=cancelled,

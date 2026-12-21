@@ -198,7 +198,6 @@ class DocumentPane(QWidget):
         self._document = document
         self._locating = False
         self.layout_page = page
-        self.cache = {}
         self.preview = QGraphicsView()
         self.preview.setScene(QGraphicsScene(self.preview))
         self.preview.setFocusPolicy(Qt.TabFocus)

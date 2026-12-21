@@ -79,6 +79,9 @@ class PageState:
     included: str | None = None  # 用户明确选择按表格展示的兜底区域。
     text_source: str = ""
     page_height: int = 0
+    fallback_deferred: bool = False
+    engine_id: str | None = None
+    model_id: str | None = None
 
     @property
     def table(self) -> TableState | None:
@@ -200,7 +203,9 @@ class WorkbenchSession:
     def apply_text_results(self, page: int, results) -> None:
         self.states[page].text_source = text_source(results)
 
-    def apply_analysis(self, tokens, tables, page: int | None = None, *, page_height: int = 0) -> tuple[int, bool]:
+    def apply_analysis(self, tokens, tables, page: int | None = None, *, page_height: int = 0,
+                       fallback_deferred: bool = False, engine_id: str | None = None,
+                       model_id: str | None = None) -> tuple[int, bool]:
         """写入分析结果并同步续表状态；返回 (页索引, 是否保留当前表格视图)。"""
         index = self.index if page is None else page
         state = self.states[index]
@@ -218,6 +223,11 @@ class WorkbenchSession:
             ]
             state.regions = state.restore = None
         state.tokens = tokens
+        state.fallback_deferred = fallback_deferred
+        if engine_id is not None:
+            state.engine_id = engine_id
+        if model_id is not None:
+            state.model_id = model_id
         if page_height:
             state.page_height = page_height
         state.text_source = tables[0].text_source if tables else text_source(tokens)
@@ -267,6 +277,7 @@ class WorkbenchSession:
             state.regions = pending
             state.restore = previous
             state.queued = False
+            state.fallback_deferred = False
             state.stage = STAGES["structure"]
         self.sync_auto_joins()
         return bool(pending)

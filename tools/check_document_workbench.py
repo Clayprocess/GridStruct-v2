@@ -504,7 +504,9 @@ def check_pdf_progress(pdf, result):
         dialog.resize(1500, 760)
         top_click(dialog.space.switches.button("reference"))
         panel = dialog.space.panel
-        for text in ("品名", "单价", "行合计", "精装书", "复印纸", "文件夹", "邮袋", "签字笔", "记号笔", "标签卷", "总计"):
+        # 首格已在上一轮译完并进入会话缓存，再次打开直接命中，仅需推进其余 10 格。
+        assert panel.output.entries[0].text() == "商品名称" and panel.total == 10
+        for text in ("单价", "行合计", "精装书", "复印纸", "文件夹", "邮袋", "签字笔", "记号笔", "标签卷", "总计"):
             task = panel.task
             task.updated.emit(0, text, "已翻译", False)
             task.finished.emit("已完成", True)
