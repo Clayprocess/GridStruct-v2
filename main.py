@@ -43,7 +43,10 @@ if __name__ != "__mp_main__":
 
     from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
     from selection import SelectionController
-    from settings import stored_hotkeys, SettingsDialog, get_settings, check_updates, translation_warmup_enabled
+    from settings import (
+        stored_hotkeys, SettingsDialog, VERSION, get_settings, check_updates,
+        install_crash_logger, translation_warmup_enabled,
+    )
 
 APP_NAME = "GridStruct-V2"
 # 显示名称变化时仍与旧包共享单实例锁，避免争抢全局热键。
@@ -145,6 +148,7 @@ def _schedule_translation_warmup(config):
 
 
 def main() -> int:
+    install_crash_logger(VERSION)
     desktop_check = "--desktop-check" in sys.argv
     set_taskbar_app_id()
     app = QApplication(sys.argv)
