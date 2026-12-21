@@ -828,6 +828,28 @@ QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['tab
 QTabBar#TableTabs::tab:!selected:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
 QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0; padding: 3px; border-radius: 4px; }}
 QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
+QFrame#ContinuationConflictBar {{
+    background: {t['table_pending']};
+    border-radius: {T.TABLE_CONTROL_RADIUS}px;
+}}
+QWidget#TableWorkbench QFrame#ContinuationConflictBar QLabel#ContinuationConflictText {{
+    color: {t['table_pending_foreground']};
+    font-size: {workbench_note}px;
+}}
+QWidget#TableWorkbench QFrame#ContinuationConflictBar QToolButton#ConflictAction {{
+    color: {t['table_pending_foreground']};
+    background: transparent;
+    border: none;
+    border-radius: {T.TABLE_CONTROL_RADIUS}px;
+    padding: 2px 6px;
+    min-height: 22px;
+    font-size: {workbench_note}px;
+    font-weight: 500;
+    text-decoration: underline;
+}}
+QWidget#TableWorkbench QFrame#ContinuationConflictBar QToolButton#ConflictAction:hover {{
+    background: {t['table_hover']};
+}}
 QWidget#TableWorkbench QTableView#ReviewTable {{
     background: {t['table_card']}; color: {t['table_foreground']}; border: none; border-radius: 0;
     gridline-color: {t['table_grid']}; selection-background-color: {t['table_selection']}; selection-color: {table_text};

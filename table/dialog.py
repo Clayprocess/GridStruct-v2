@@ -16,9 +16,9 @@ from PySide6.QtCore import QDateTime, QItemSelectionModel, QSize, QRect, QSignal
 from PySide6.QtGui import QColor, QImage, QPixmap, QKeySequence, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QHBoxLayout,
+    QAbstractItemView, QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QSpacerItem, QStyledItemDelegate,
-    QVBoxLayout, QWidget, QWidgetAction, QMenu,
+    QToolButton, QVBoxLayout, QWidget, QWidgetAction, QMenu,
 )
 
 from styles import tokens as T
@@ -29,9 +29,11 @@ from ui import (
 from ui.motion import unfold_result
 from . import docx_export, export
 from .capture import copy_capture_table
-from .continuation import PageContext, assess, should_auto_join
+from .continuation import PageContext, assess, format_conflict_summary, should_auto_join
 from .excel import column_types, excel_cell
-from .export_plan import ExportPlan, previous_ready, sheet_groups
+from .export_plan import (
+    ExportPlan, continuation_conflict, next_pending_target, previous_ready, review_completion_note, sheet_groups,
+)
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
@@ -171,6 +173,9 @@ class TableDialog(BaseDialog):
         self.resize(*T.WORKBENCH_MAX_SIZE)
         self.setObjectName("TableWorkbench")
         self._amount_preview = {}
+        self._active_conflict = None
+        self._dismissed_conflicts = set()
+        self._conflict_bar = None
         self._mode = QApplication.instance().property("theme_mode") or "light"
         self._canvas = None
         self._syncing = False
@@ -524,6 +529,7 @@ class TableDialog(BaseDialog):
         self._build_toolbar()
         self._build_table_bar()
         self._build_review_tools()
+        self._build_conflict_bar()
         self._table.itemSelectionChanged.connect(self._selection_changed)
 
         source = QVBoxLayout(self._source_pane)
@@ -532,6 +538,7 @@ class TableDialog(BaseDialog):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(T.SPACE_2)
         source.addWidget(self._area, 1)
+        body.addWidget(self._conflict_bar)
         body.addWidget(self._table, 1)
         body.addLayout(self._build_footer())
 
@@ -953,6 +960,90 @@ class TableDialog(BaseDialog):
         self._join.setVisible(len(self.pages) > 1)
         self.space.schedule()
 
+    def _build_conflict_bar(self):
+        bar = QFrame(self._table_pane)
+        bar.setObjectName("ContinuationConflictBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(T.SPACE_2, 0, T.SPACE_1, 0)
+        row.setSpacing(T.SPACE_1)
+        self._conflict_text = StatusLabel()
+        self._conflict_text.setObjectName("ContinuationConflictText")
+        row.addWidget(self._conflict_text, 1)
+        self._locate_current_btn = QToolButton(bar)
+        self._locate_current_btn.setObjectName("ConflictAction")
+        self._locate_current_btn.setCursor(Qt.PointingHandCursor)
+        self._locate_current_btn.clicked.connect(self._locate_conflict_current)
+        row.addWidget(self._locate_current_btn)
+        self._locate_prev_btn = QToolButton(bar)
+        self._locate_prev_btn.setObjectName("ConflictAction")
+        self._locate_prev_btn.setCursor(Qt.PointingHandCursor)
+        self._locate_prev_btn.clicked.connect(self._locate_conflict_previous)
+        row.addWidget(self._locate_prev_btn)
+        self._conflict_close = AppButton("关闭提示", bar, kind="icon", icon="x")
+        self._conflict_close.clicked.connect(self._dismiss_conflict)
+        row.addWidget(self._conflict_close)
+        bar.hide()
+        self._conflict_bar = bar
+
+    def _conflict_key(self, conflict):
+        return (conflict.page, conflict.anchor_page, conflict.anchor_table, conflict.alignment.conflict)
+
+    def _sync_conflict_bar(self):
+        bar = self._conflict_bar
+        if bar is None:
+            return
+        if (self._regions_mode or self._review is None or self._index == 0 or self._state.current != 0
+                or not self._current.joined or not previous_ready(self._states, self._index)):
+            self._active_conflict = None
+            bar.hide()
+            return
+        conflict = continuation_conflict(self._states, self._index)
+        if conflict is None or self._conflict_key(conflict) in self._dismissed_conflicts:
+            self._active_conflict = None
+            bar.hide()
+            return
+        self._active_conflict = conflict
+        prev_label = "上一页" if conflict.anchor_page == self._index - 1 else f"第 {conflict.anchor_page + 1} 页"
+        summary, detail = format_conflict_summary(conflict.alignment, prev_label)
+        self._conflict_text.setText(summary)
+        self._conflict_text.setToolTip(detail)
+        has_exact = bool(conflict.alignment.mismatches) and not conflict.alignment.ambiguous
+        self._locate_current_btn.setVisible(has_exact)
+        self._locate_prev_btn.setVisible(has_exact)
+        if has_exact:
+            mismatch = conflict.alignment.mismatches[0]
+            self._locate_current_btn.setText(f"定位本页第 {mismatch.page_col + 1} 列")
+            self._locate_current_btn.setToolTip(f"定位本页第 {mismatch.page_col + 1} 列表头「{mismatch.page_label}」")
+            self._locate_prev_btn.setText(f"查看{prev_label}第 {mismatch.first_col + 1} 列")
+            self._locate_prev_btn.setToolTip(
+                f"左右同步切回{prev_label}，定位第 {mismatch.first_col + 1} 列表头「{mismatch.first_label}」"
+            )
+        bar.setEnabled(not self._amount_preview)
+        bar.show()
+
+    def _dismiss_conflict(self):
+        if self._active_conflict is not None:
+            self._dismissed_conflicts.add(self._conflict_key(self._active_conflict))
+        self._active_conflict = None
+        self._conflict_bar.hide()
+
+    def _locate_conflict_current(self):
+        conflict = self._active_conflict
+        if conflict is None or not conflict.alignment.mismatches or conflict.alignment.ambiguous:
+            return
+        self._locate_cell(0, conflict.alignment.mismatches[0].page_col, reveal_source=True)
+
+    def _locate_conflict_previous(self):
+        conflict = self._active_conflict
+        if conflict is None or not conflict.alignment.mismatches or conflict.alignment.ambiguous:
+            return
+        mismatch = conflict.alignment.mismatches[0]
+        target_page, target_table, target_col = conflict.anchor_page, conflict.anchor_table, mismatch.first_col
+        self.show_page(target_page)
+        if self._state.current != target_table:
+            self._select_table(target_table)
+        self._locate_cell(0, target_col, reveal_source=True)
+
     def _fit_table_tools(self):
         # 留足选区求和与复制操作的宽度，多表时优先折叠标签。
         reserve = self._summary.fontMetrics().horizontalAdvance("求和 18,450.00") + 6 * T.SPACE_1
@@ -1311,6 +1402,8 @@ class TableDialog(BaseDialog):
         if len(self.pages) > 1:
             self._page_tools.setEnabled(not locked)
         self._summary.setEnabled(not locked)
+        if self._conflict_bar is not None:
+            self._conflict_bar.setEnabled(not locked)
         if locked:
             self._show_summary(None)
         self._copy_button.setEnabled(not locked)
@@ -1535,6 +1628,7 @@ class TableDialog(BaseDialog):
         self._join.setToolTip(tip)
         if self._state.tables:
             self._tabs.setTabToolTip(0, tip if joined else "")
+        self._sync_conflict_bar()
 
     def _failure_links(self, failed):
         return tuple((f"第 {page + 1} 页", page) for page in failed)
@@ -1995,6 +2089,8 @@ class TableDialog(BaseDialog):
 
     def _join_toggled(self, checked):
         if self._current is not None:
+            if checked:
+                self._dismissed_conflicts = {k for k in self._dismissed_conflicts if k[0] != self._index}
             self._current.join_mode = "manual_on" if checked else "manual_off"
             self._current.joined = checked
             self._current.auto_joined = False
@@ -2240,6 +2336,30 @@ class TableDialog(BaseDialog):
         self._table.scrollToItem(self._table.currentItem())
         self._table.focus_table()
 
+    def _locate_cell(self, row, column, *, reveal_source=False):
+        grid = self._review.document.grid
+        row, column = grid.anchor(row, column)
+        self._focus_cell(row, column)
+        self._locate_source_cell(row, column, reveal_source=reveal_source)
+
+    def _locate_source_cell(self, row, column, *, reveal_source=False):
+        if self.mode != "table" or self._canvas is None or self._review is None:
+            return
+        if reveal_source and self.space.hidden:
+            self.space.show_card("source")
+        if not isinstance(self._canvas, GridCanvas):
+            return
+        row, column = self._canvas.grid.anchor(row, column)
+        self._canvas.select_cell(row, column)
+        rect = self._canvas.grid.cell_rect(row, column)
+        scale = self._canvas.scale
+        x = (self._canvas.bounds.x() + rect.center_x) * scale
+        y = (self._canvas.bounds.y() + rect.center_y) * scale
+        view = self._area.viewport().size()
+        xmargin = max(24, min(round(rect.width * scale / 2), view.width() // 4))
+        ymargin = max(24, min(round(rect.height * scale / 2), view.height() // 4))
+        self._area.ensureVisible(round(x), round(y), xmargin, ymargin)
+
     def _commit_editor(self):
         # 快捷键会先于编辑器收键，输出和确认前先保存仍在输入框里的改字。
         if editor := self.cell_editor():
@@ -2254,14 +2374,40 @@ class TableDialog(BaseDialog):
         row, column = self._table.currentRow(), self._table.currentColumn()
         if self._review is not None and row >= 0:
             before = self._review.document.cell(row, column).text
+            had_pending = bool(self._review.pending_cells())
             self._commit_editor()
             # 提交改字时若仍不平，必须让用户看过新差额后再单独确认。
-            if before == self._review.document.cell(row, column).text and self._review.confirm(row, column):
+            confirmed = before == self._review.document.cell(row, column).text and self._review.confirm(row, column)
+            if confirmed:
                 self._refresh_cells({(row, column)}, text_changed=False)
             if self._review.pending_cells():
                 self._next_pending()
             else:
-                self._table.focus_table()
+                self._advance_after_confirm(just_finished=confirmed or had_pending)
+
+    def _advance_after_confirm(self, *, just_finished):
+        target = next_pending_target(self._states, self._index, self._state.current)
+        if target is not None:
+            same_page = target.page == self._index
+            if not same_page:
+                self.show_page(target.page)
+            if target.table != self._state.current:
+                self._select_table(target.table)
+            self._locate_cell(*target.cell)
+            if target.wrapped:
+                note = f"已回到第 {target.page + 1} 页继续复核，共 {target.count} 处待核对"
+            elif not same_page:
+                note = f"已跳至第 {target.page + 1} 页，共 {target.count} 处待核对"
+            else:
+                note = f"已跳至{region_label(target.table)}，共 {target.count} 处待核对"
+            self._status.setText(self._page_prefix() + note)
+            show_toast(note)
+            return
+        self._table.focus_table()
+        note = review_completion_note(self._states)
+        if just_finished or note != "全部核对完成":
+            self._status.setText(self._page_prefix() + note)
+            show_toast(note)
 
     def _sheets(self, pages=None):
         """已分析的表按页序排成工作表，保留每张表对应的原始页和表号。"""

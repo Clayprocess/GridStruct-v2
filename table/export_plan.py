@@ -88,8 +88,24 @@ def previous_ready(states, page):
             and bool(previous.tables) and previous.tables[-1].review is not None)
 
 
-def sheet_groups(states, pages=None):
-    """复制允许取当前可用表。导出仅取选定页，跨过缺页时不能接到更早的表。"""
+@dataclass(frozen=True)
+class ContinuationConflict:
+    page: int
+    anchor_page: int
+    anchor_table: int
+    alignment: continuation.Alignment
+
+
+@dataclass(frozen=True)
+class NextPending:
+    page: int
+    table: int
+    cell: tuple[int, int]
+    count: int
+    wrapped: bool
+
+
+def _sheet_layout(states, pages=None):
     groups, conflicts = [], {}
     for page in range(len(states)) if pages is None else pages:
         for index, table in enumerate(states[page].tables):
@@ -104,6 +120,66 @@ def sheet_groups(states, pages=None):
                 if not alignment.conflict:
                     groups[-1].append((page, index))
                     continue
-                conflicts[page] = alignment.conflict
+                conflicts[page] = ContinuationConflict(page, start, table_index, alignment)
             groups.append([(page, index)])
     return groups, conflicts
+
+
+def sheet_groups(states, pages=None):
+    """复制允许取当前可用表。导出仅取选定页，跨过缺页时不能接到更早的表。"""
+    groups, conflicts = _sheet_layout(states, pages)
+    return groups, {page: item.alignment.conflict for page, item in conflicts.items()}
+
+
+def continuation_conflict(states, page):
+    """返回指定页的续表冲突详情（含锚点页与结构化列冲突），无冲突返回 None。"""
+    return _sheet_layout(states)[1].get(page)
+
+
+def sync_table_continuation(states, groups, page, index):
+    """查询跨页待核对前确保目标表的续表验算范围与当前分组一致。"""
+    table = states[page].tables[index]
+    if table.review is None:
+        return
+    previous = []
+    if table.joined and previous_ready(states, page):
+        group = next((g for g in groups if (page, index) in g), None)
+        if group is not None:
+            pos = group.index((page, index))
+            previous = [states[p].tables[i].review.document for p, i in group[:pos]]
+    table.review.check_continuation(previous)
+
+
+def next_pending_target(states, page, table_index):
+    """按表序向后扫描其他已识别表的首个待核对项，末页无待核对时折返到前面页。"""
+    groups, _ = _sheet_layout(states)
+    forward, backward = [], []
+    for p, state in enumerate(states):
+        if state.error or not state.analyzed or state.regions is not None:
+            continue
+        for i, table in enumerate(state.tables):
+            if table.review is None or (p, i) == (page, table_index):
+                continue
+            (forward if p > page or (p == page and i > table_index) else backward).append((p, i))
+    for wrapped, candidates in ((False, forward), (True, backward)):
+        for p, i in candidates:
+            sync_table_continuation(states, groups, p, i)
+            cells = states[p].tables[i].review.pending_cells()
+            if cells:
+                return NextPending(p, i, cells[0], len(cells), wrapped)
+    return None
+
+
+def review_completion_note(states):
+    """所有已识别表均无待核对项时，严格区分「仍有识别中/失败页」与「全部核对完成」。"""
+    plan = ExportPlan.evaluate(states)
+    parts = []
+    if plan.waiting:
+        parts.append(f"{len(plan.waiting)} 页识别中")
+    if plan.failed:
+        sample = "、".join(f"第 {p + 1} 页" for p in plan.failed[:3])
+        suffix = f"（如 {sample}）" if len(plan.failed) > 3 else f"（{sample}）"
+        parts.append(f"{len(plan.failed)} 页失败{suffix}")
+    if parts:
+        return f"当前已识别页无待核对项，尚有 {' / '.join(parts)}"
+    return "全部核对完成"

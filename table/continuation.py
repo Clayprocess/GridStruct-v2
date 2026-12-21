@@ -10,10 +10,52 @@ from .model import CellMerge, GridSpec, Rect, TableCell, TableDocument
 
 
 @dataclass(frozen=True)
+class ColumnMismatch:
+    """可唯一对应的冲突列（0-based 列号，展示时加 1）。"""
+    first_col: int
+    page_col: int
+    first_label: str
+    page_label: str
+
+
+@dataclass(frozen=True)
 class Alignment:
     columns: tuple[int, ...] = ()
     repeated: bool = False
     conflict: str = ""
+    mismatches: tuple[ColumnMismatch, ...] = ()
+    ambiguous: bool = False
+
+
+def _has_duplicate(labels: tuple[str, ...]) -> bool:
+    seen = set()
+    for name in labels:
+        if name:
+            if name in seen:
+                return True
+            seen.add(name)
+    return False
+
+
+def format_conflict_summary(alignment: Alignment, prev_label: str = "上一页") -> tuple[str, str]:
+    """返回 (单行提示文案, 完整悬停说明)；无法唯一匹配时不伪造列对应。"""
+    if alignment.mismatches and not alignment.ambiguous:
+        if len(alignment.mismatches) == 1:
+            m = alignment.mismatches[0]
+            summary = f"无法接{prev_label}：第 {m.page_col + 1} 列「{m.first_label}」/「{m.page_label}」"
+            detail = f"{prev_label}第 {m.first_col + 1} 列：{m.first_label}；本页第 {m.page_col + 1} 列：{m.page_label}"
+            return summary, detail
+        shown = "、".join(
+            f"第 {m.page_col + 1} 列「{m.first_label}」/「{m.page_label}」"
+            for m in alignment.mismatches[:2]
+        )
+        suffix = f" 等 {len(alignment.mismatches)} 列" if len(alignment.mismatches) > 2 else ""
+        detail = "\n".join(
+            f"{prev_label}第 {m.first_col + 1} 列：{m.first_label}；本页第 {m.page_col + 1} 列：{m.page_label}"
+            for m in alignment.mismatches
+        )
+        return f"无法接{prev_label}：{shown}{suffix}", detail
+    return f"无法接{prev_label}：{alignment.conflict}", alignment.conflict
 
 
 @dataclass(frozen=True)
@@ -112,14 +154,26 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
         both_headers = _header_evidence(first, header) and _header_evidence(page, labels)
         columns = tuple(range(width))
         if labels != header and (both_headers or _same_unique_labels(header, labels)):
-            diff = "、".join(str(i) for i, (a, b) in enumerate(zip(header, labels), 1) if a != b)
-            return Alignment(conflict=f"第 {diff} 列表头与首表不符")
+            diff_indices = [i for i, (a, b) in enumerate(zip(header, labels)) if a != b]
+            diff = "、".join(str(i + 1) for i in diff_indices)
+            has_empty = any(not name for name in header) or any(not name for name in labels)
+            has_dup = _has_duplicate(header) or _has_duplicate(labels)
+            if has_empty or has_dup:
+                if has_empty and has_dup:
+                    cause = "表头缺失或存在重复列名，无法唯一匹配"
+                elif has_empty:
+                    cause = "表头缺失，无法唯一匹配"
+                else:
+                    cause = "存在重复列名，无法唯一匹配"
+                return Alignment(conflict=f"第 {diff} 列表头与首表不符（{cause}）", ambiguous=True)
+            mismatches = tuple(ColumnMismatch(i, i, header[i], labels[i]) for i in diff_indices)
+            return Alignment(conflict=f"第 {diff} 列表头与首表不符", mismatches=mismatches)
         if not both_headers:
             return Alignment(columns)
         seen = set()
         for i, name in enumerate(labels, 1):
             if name and name in seen:
-                return Alignment(conflict=f"第 {i} 列表头重复，无法唯一匹配")
+                return Alignment(conflict=f"第 {i} 列表头重复，无法唯一匹配", ambiguous=True)
             seen.add(name)
         repeated = (first.grid.row_count > 1 and page.grid.row_count > 1
                     and not _tall_header(first) and not _tall_header(page))
@@ -129,27 +183,29 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
     if count > width:
         extra = "、".join(str(i) for i, label in enumerate(labels, 1) if label not in header)
         detail = f"第 {extra} 列表头与首表不符" if extra else f"多出 {count - width} 列"
-        return Alignment(conflict=f"{size}，{detail}")
+        return Alignment(conflict=f"{size}，{detail}，无法唯一匹配", ambiguous=True)
     if any(m.top == 0 for doc in (first, page) for m in doc.grid.merges):
-        return Alignment(conflict=f"{size}，合并表头无法逐列匹配")
+        return Alignment(conflict=f"{size}，合并表头无法逐列匹配", ambiguous=True)
     if not all(_column_label(value) for value in header if value):
-        return Alignment(conflict=f"{size}，首表首行含数值，无法确认表头")
+        return Alignment(conflict=f"{size}，首表首行含数值，无法确认表头", ambiguous=True)
     columns = []
     for i, label in enumerate(labels, 1):
         # 仅凭两页首行恰巧出现同一个数值，不能判定它是列名。
+        if not label:
+            return Alignment(conflict=f"{size}，第 {i} 列表头缺失，无法唯一匹配", ambiguous=True)
         if not _column_label(label) or label not in header:
-            return Alignment(conflict=f"{size}，第 {i} 列没有可匹配的表头")
+            return Alignment(conflict=f"{size}，第 {i} 列没有可匹配的表头，无法唯一匹配", ambiguous=True)
         if labels.count(label) > 1 or header.count(label) > 1:
-            return Alignment(conflict=f"{size}，第 {i} 列表头重复，无法唯一匹配")
+            return Alignment(conflict=f"{size}，第 {i} 列表头重复，无法唯一匹配", ambiguous=True)
         columns.append(header.index(label))
     if (first.grid.row_count == 1 or page.grid.row_count == 1
             or not _header_evidence(first, header) or not _header_evidence(page, labels)):
-        return Alignment(conflict=f"{size}，无法确认双方首行都是表头")
+        return Alignment(conflict=f"{size}，无法确认双方首行都是表头", ambiguous=True)
     for merge in page.grid.merges:
         # 横向合并必须仍占连续、同序的列，否则会吞掉补空列或错置锚点。
         span = columns[merge.left:merge.right]
         if span != list(range(span[0], span[0] + len(span))):
-            return Alignment(conflict=f"{size}，第 {merge.left + 1} 列起的合并单元格无法对齐")
+            return Alignment(conflict=f"{size}，第 {merge.left + 1} 列起的合并单元格无法对齐", ambiguous=True)
     return Alignment(tuple(columns), repeated=True)
 
 
