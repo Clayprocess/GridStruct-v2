@@ -64,9 +64,18 @@ def test_windows_manifest():
     assert 'manifest=str(root / "app.manifest")' in spec
     assert '"--manifest", ROOT / "app.manifest"' in (portable.ROOT / "tools/build_portable.py").read_text(encoding="utf-8")
     portable.verify_exe_manifest(portable.ROOT, {24: {1: {0: data}}})
+    portable.verify_exe_manifest(portable.ROOT, {24: {1: {0: data.replace(b"PerMonitorV2, PerMonitor", b"PerMonitorV2")}}})
     for resources in ({}, {24: {1: {0: data.replace(b"8e0f7a12", b"00000000")}}}):
         with pytest.raises(RuntimeError, match="supportedOS"):
             portable.verify_exe_manifest(portable.ROOT, resources)
+    for bad_dpi in (
+        data.replace(b"PerMonitorV2, PerMonitor", b"PerMonitor"),
+        data.replace(b"PerMonitorV2, PerMonitor", b"PerMonitorV2Extra"),
+        data.replace(b"PerMonitorV2, PerMonitor", b""),
+        data.replace(b'<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>', b""),
+    ):
+        with pytest.raises(RuntimeError, match="PerMonitorV2"):
+            portable.verify_exe_manifest(portable.ROOT, {24: {1: {0: bad_dpi}}})
 
 
 @pytest.mark.parametrize("missing", NAMES)

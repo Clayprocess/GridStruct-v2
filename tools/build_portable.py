@@ -221,13 +221,23 @@ def verify_exe_icon(path, resources):
 
 
 def verify_exe_manifest(path, resources):
-    # Windows 从 RT_MANIFEST 的资源 ID 1 读取进程兼容性声明。
+    # Windows 从 RT_MANIFEST 的资源 ID 1 读取进程兼容性与 DPI 感知声明。
     manifests = resources.get(24, {}).get(1, {})
-    namespace = {"c": "urn:schemas-microsoft-com:compatibility.v1"}
+    namespace = {
+        "c": "urn:schemas-microsoft-com:compatibility.v1",
+        "asm": "urn:schemas-microsoft-com:asm.v3",
+        "ws": "http://schemas.microsoft.com/SMI/2016/WindowsSettings",
+    }
     win10 = "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"
     query = f"c:compatibility/c:application/c:supportedOS[@Id='{win10}']"
-    if not manifests or any(ET.fromstring(data).find(query, namespace) is None for data in manifests.values()):
+    roots = [ET.fromstring(data) for data in manifests.values()]
+    if not roots or any(root.find(query, namespace) is None for root in roots):
         raise RuntimeError(f"{path.name} 缺少 Windows 10/11 supportedOS 声明。")
+    dpi_query = "asm:application/asm:windowsSettings/ws:dpiAwareness"
+    for root in roots:
+        values = {item.strip().lower() for item in root.findtext(dpi_query, "", namespace).split(",")}
+        if "permonitorv2" not in values:
+            raise RuntimeError(f"{path.name} 缺少 PerMonitorV2 DPI 声明。")
 
 
 def verify_executables(bundle, version):

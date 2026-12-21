@@ -16,7 +16,6 @@ import stat
 import tempfile
 from threading import Event
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
@@ -156,30 +155,12 @@ def _read_range(url, start, end, size, events):
         return _read_range_body(response, start, end, size)
 
 
-def _fetch_chunk(url, start, end, size, events, first_attempt):
-    # 只给失败块切换整层重试地址，已写盘的块不再请求。
-    def fetch(attempt):
-        target = _retry_url(url, first_attempt + attempt)
-
-        def read(chunk_attempt):
-            return _read_range(_retry_url(target, chunk_attempt, "chunk_retry"), start, end, size, events)
-
-        return _retry(read, 3, events)
-
-    return _retry(fetch, 3 - first_attempt, events)
+def _fetch_chunk(url, start, end, size, events):
+    # 自有源和企业网关可能只放行无参数的固定路径：重试始终用原地址，只靠 Range 头定位。
+    return _retry(lambda _attempt: _read_range(url, start, end, size, events), 3, events)
 
 
-def _retry_url(url, attempt, key="retry"):
-    # 边缘缓存对某个内容寻址地址可能长时间卡住，重试时换查询参数绕过该缓存条目。
-    if attempt == 0 or origin(url) in GITHUB_HOSTS:
-        return url
-    parts = urlsplit(url)
-    fields = [item for item in parts.query.split("&") if item and item.partition("=")[0] != key]
-    fields.append(f"{key}={attempt}")
-    return parts._replace(query="&".join(fields)).geturl()
-
-
-def _download_ranges(layer, dest, start, report, cancelled, attempt):
+def _download_ranges(layer, dest, start, report, cancelled):
     size = layer["size"]
     offsets = iter(range(start, size, CHUNK_SIZE))
     stop = Event()
@@ -193,7 +174,7 @@ def _download_ranges(layer, dest, start, report, cancelled, attempt):
                 if first is None:
                     break
                 last = min(size, first + CHUNK_SIZE) - 1
-                future = executor.submit(_fetch_chunk, layer["url"], first, last, size, (cancelled, stop), attempt)
+                future = executor.submit(_fetch_chunk, layer["url"], first, last, size, (cancelled, stop))
                 pending[future] = first
             if not pending:
                 return
@@ -342,23 +323,23 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
             dest.truncate()
             report(-reported)
         report(0)
-        url = _retry_url(layer["url"], attempt)
-        with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True, events=(cancelled,)) as response:
+        with _get(layer["url"], headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True,
+                  events=(cancelled,)) as response:
             if response.status == 200:
                 verify(response, layer, dest, report)
-                return None
+                return False
             first = _read_range_body(response, 0, first_end, size)
         dest.write(first)
         report(len(first))
-        return attempt
+        return True
 
     dest = archive.open("xb")
     try:
         with dest:
-            attempt = _retry(first_request, 3, (cancelled,))
-            if attempt is not None and first_end + 1 < size:
-                _download_ranges(layer, dest, first_end + 1, report, cancelled, attempt)
-        if attempt is not None:
+            ranged = _retry(first_request, 3, (cancelled,))
+            if ranged and first_end + 1 < size:
+                _download_ranges(layer, dest, first_end + 1, report, cancelled)
+        if ranged:
             with archive.open("rb") as stream:
                 verify(stream, layer)
     except BaseException:
@@ -367,8 +348,9 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
 
 
 def _read_range_body(response, start, end, size):
+    # 206 缺少 Content-Range 无法确认数据位置，与错位同样按分块失败重试。
     content_range = getattr(response, "headers", {}).get("Content-Range")
-    if content_range is not None and not re.fullmatch(
+    if content_range is None or not re.fullmatch(
         rf"bytes {start}-{end}/{size}", content_range, re.IGNORECASE
     ):
         raise RangeMismatch("更新服务返回的字节范围与请求不符")
