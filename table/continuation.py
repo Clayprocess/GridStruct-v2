@@ -1,9 +1,12 @@
 """跨页续表按当前工作表的首段定列，后续页不得改变已有列的含义。"""
 
 from dataclasses import dataclass, replace
+import re
+from statistics import median
+from unicodedata import normalize
 
-from .headers import COLUMN_FIELDS, PERIOD, has_numeric_column
-from .model import CellMerge, GridSpec, TableCell, TableDocument
+from .headers import COLUMN_FIELDS, PERIOD, has_numeric_column, numeric_evidence
+from .model import CellMerge, GridSpec, Rect, TableCell, TableDocument
 
 
 @dataclass(frozen=True)
@@ -11,6 +14,58 @@ class Alignment:
     columns: tuple[int, ...] = ()
     repeated: bool = False
     conflict: str = ""
+
+
+@dataclass(frozen=True)
+class PageContext:
+    """自动续表判定所需的单页表与页面文字证据。"""
+    document: TableDocument
+    tokens: tuple = ()
+    rect: Rect | None = None
+    page_height: int = 0
+
+
+_BAND_RATIO = 0.12
+_BAND_POSITION_TOLERANCE = 0.03
+_MAX_TITLE_GAP_LINES = 3.5
+
+# 明确排除分页过渡行，避免把“本页小计/过次页”误判为整张表结束。
+_TRANSITION_ROW = re.compile(
+    r"(?:小\s*计|sub\s*[-]?\s*total|(?:承|接|转|过)\s*(?:前|上|次|下)\s*页|续\s*(?:上|下|前|次)\s*页)",
+    re.IGNORECASE,
+)
+_GRAND_TOTAL = re.compile(
+    r"(?:[合总]\s*计|\b(?:grand\s+)?total)[\s:：]*\Z",
+    re.IGNORECASE,
+)
+
+# 伴随元信息与续表标记不作为新独立表标题否决自动续表。
+_CONTINUATION_CUE = re.compile(
+    r"^(?:[（(\[【]\s*续\s*表?\s*[）)\]】]|续\s*表|承\s*[前上]\s*页|接\s*上\s*页|cont(?:inued|\.|['’]d)?)\s*$"
+    r"|[（(\[【]\s*续\s*表?\s*[）)\]】]\s*$"
+    r"|续\s*表\s*$"
+    r"|^\s*续\s*[:：]",
+    re.IGNORECASE,
+)
+_TRAILING_CONTINUATION = re.compile(
+    r"\s*(?:[（(\[【]\s*(?:续\s*表?|接\s*上\s*页|cont(?:inued|\.|['’]d)?)\s*[）)\]】]|续\s*表)\s*$",
+    re.IGNORECASE,
+)
+_LEADING_CONTINUATION = re.compile(
+    r"^\s*(?:续\s*表?\s*[:：]?\s*|[（(\[【]\s*续\s*[）)\]】]\s*)",
+    re.IGNORECASE,
+)
+_METADATA_PATTERNS = (
+    re.compile(r"^(?:第\s*\d+\s*页(?:\s*[/／]\s*共?\s*\d+\s*页)?|共\s*\d+\s*页)$"),
+    re.compile(r"^page\s*\d+(?:\s*(?:of|/)\s*\d+)?$", re.IGNORECASE),
+    re.compile(r"^[-—–]?\s*\d+(?:\s*[/／]\s*\d+)?\s*[-—–]?$"),
+    re.compile(r"^(?:承\s*[前上]\s*页|接\s*上\s*页)$"),
+    re.compile(r"^(?:打印|制表|导出|生成)?\s*(?:日期|时间)\s*[:：]"),
+    re.compile(r"^\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$"),
+    re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$"),
+    re.compile(r"^(?:金额)?(?:单位|币种|currency|unit)\s*[:：]", re.IGNORECASE),
+    re.compile(r"^[\s\-—–_=·•:：/\\|.,，。；;()（）]+$"),
+)
 
 
 def _labels(document):
@@ -96,6 +151,179 @@ def assess(first: TableDocument, page: TableDocument) -> Alignment:
         if span != list(range(span[0], span[0] + len(span))):
             return Alignment(conflict=f"{size}，第 {merge.left + 1} 列起的合并单元格无法对齐")
     return Alignment(tuple(columns), repeated=True)
+
+
+def _normalized_for_repeat(text: str) -> str:
+    return re.sub(r"\s+", "", re.sub(r"\d+", "#", normalize("NFKC", text))).casefold()
+
+
+def _in_band(token, page_height: int) -> str:
+    if page_height <= 0:
+        return ""
+    cy = token.box.center_y
+    if cy <= page_height * _BAND_RATIO:
+        return "top"
+    if cy >= page_height * (1 - _BAND_RATIO):
+        return "bottom"
+    return ""
+
+
+def _header_footer_ids(context: PageContext, other: PageContext) -> set[int]:
+    if not context.tokens or not other.tokens or context.page_height <= 0 or other.page_height <= 0:
+        return set()
+    other_band = {}
+    for token in other.tokens:
+        band = _in_band(token, other.page_height)
+        if band and token.text.strip():
+            key = (band, _normalized_for_repeat(token.text))
+            other_band.setdefault(key, []).append(token.box.center_y / other.page_height)
+    ignored = set()
+    for token in context.tokens:
+        band = _in_band(token, context.page_height)
+        if not band or not token.text.strip():
+            continue
+        positions = other_band.get((band, _normalized_for_repeat(token.text)))
+        if positions:
+            ratio = token.box.center_y / context.page_height
+            if any(abs(ratio - pos) <= _BAND_POSITION_TOLERANCE for pos in positions):
+                ignored.add(id(token))
+    return ignored
+
+
+def _line_height(context: PageContext) -> float:
+    heights = [token.box.height for token in context.tokens if token.box.height > 0]
+    return max(12.0, float(median(heights))) if heights else 20.0
+
+
+def _visual_lines(tokens, line_h: float):
+    # 按中心纵坐标归并同一行 OCR 片段，再由下往上（离表最近优先）检查。
+    ordered = sorted(tokens, key=lambda t: (t.box.center_y, t.box.left))
+    groups = []
+    for token in ordered:
+        if groups and abs(token.box.center_y - groups[-1][0]) <= 0.6 * line_h:
+            groups[-1][1].append(token)
+            items = groups[-1][1]
+            groups[-1] = (sum(t.box.center_y for t in items) / len(items), items)
+        else:
+            groups.append((token.box.center_y, [token]))
+    lines = []
+    for _cy, items in groups:
+        items.sort(key=lambda t: t.box.left)
+        top = min(t.box.top for t in items)
+        bottom = max(t.box.bottom for t in items)
+        text = " ".join(t.text.strip() for t in items if t.text.strip())
+        if text:
+            lines.append((top, bottom, text))
+    lines.sort(key=lambda item: item[1], reverse=True)
+    return lines
+
+
+def _normalize_title(text: str) -> str:
+    cleaned = normalize("NFKC", text).strip()
+    cleaned = _LEADING_CONTINUATION.sub("", cleaned)
+    cleaned = _TRAILING_CONTINUATION.sub("", cleaned)
+    cleaned = re.sub(r"\s+", "", cleaned).rstrip(":")
+    return cleaned.casefold()
+
+
+def _is_metadata_line(text: str) -> bool:
+    stripped = normalize("NFKC", text).strip()
+    if not stripped:
+        return True
+    if any(pattern.search(stripped) for pattern in _METADATA_PATTERNS):
+        return True
+    return not _normalize_title(stripped)
+
+
+def _title_evidence(context: PageContext, other: PageContext) -> tuple[tuple[str, ...], bool]:
+    if not context.tokens or context.rect is None:
+        return (), False
+    ignored = _header_footer_ids(context, other)
+    line_h = _line_height(context)
+    rect = context.rect
+    max_gap = _MAX_TITLE_GAP_LINES * line_h
+    bottom_limit = rect.top + max(2.0, 0.25 * line_h)
+    nearby = [
+        token for token in context.tokens
+        if id(token) not in ignored
+        and token.text.strip()
+        and token.box.bottom <= bottom_limit
+        and (rect.top - token.box.bottom) <= max_gap
+        and token.box.right >= rect.left - 2 * line_h
+        and token.box.left <= rect.right + 2 * line_h
+    ]
+    titles = []
+    has_cue = False
+    for _top, _bottom, text in _visual_lines(nearby, line_h):
+        if _CONTINUATION_CUE.search(normalize("NFKC", text).strip()):
+            has_cue = True
+        if _is_metadata_line(text):
+            continue
+        titles.append(_normalize_title(text))
+    return tuple(titles), has_cue
+
+
+def ends_with_grand_total(document: TableDocument) -> bool:
+    """上一页表尾为总计/合计（不含小计与分页过渡行）时返回 True。"""
+    for row in reversed(document.cells):
+        texts = [cell.text.strip() for cell in row if cell.text.strip()]
+        if not texts:
+            continue
+        if any(_TRANSITION_ROW.search(text) for text in texts):
+            return False
+        return any(_GRAND_TOTAL.search(text) for text in texts)
+    return False
+
+
+def _matching_numeric_columns(first: TableDocument, page: TableDocument) -> bool:
+    if not page.cells or not any(cell.text.strip() for row in page.cells for cell in row):
+        return False
+    numeric_cols = [c for c, count in enumerate(first.numeric_counts) if count == len(first.cells) - 1]
+    if not numeric_cols:
+        return False
+    for c in numeric_cols:
+        values = [row[c].text.strip() for row in page.cells if row[c].text.strip()]
+        if not values or not all(numeric_evidence(v) for v in values):
+            return False
+    return True
+
+
+def _has_new_table_title(current_titles: tuple[str, ...], previous_titles: tuple[str, ...]) -> bool:
+    if not current_titles:
+        return False
+    if not previous_titles:
+        return True
+    prev_joined = "".join(reversed(previous_titles))
+    cur_joined = "".join(reversed(current_titles))
+    if cur_joined == prev_joined:
+        return False
+    return not all(title in previous_titles for title in current_titles)
+
+
+def should_auto_join(first_doc: TableDocument, previous: PageContext, current: PageContext) -> bool:
+    """在既有安全列对齐规则基础上叠加表尾合计与新表标题两道硬否决阀。"""
+    alignment = assess(first_doc, current.document)
+    if alignment.conflict or not alignment.columns:
+        return False
+    current_titles, has_cue = _title_evidence(current, previous)
+    header, labels = _labels(first_doc), _labels(current.document)
+    same_width = len(alignment.columns) == len(header)
+    both_headers = same_width and _header_evidence(first_doc, header) and _header_evidence(current.document, labels)
+    matched_header = alignment.repeated or (
+        both_headers and labels == header and first_doc.grid.row_count > 1 and current.document.grid.row_count > 1
+    )
+    headerless_continuation = (
+        same_width and first_doc.grid.row_count > 1
+        and _header_evidence(first_doc, header)
+        and not _header_evidence(current.document, labels)
+        and (has_cue or _matching_numeric_columns(first_doc, current.document))
+    )
+    if not (matched_header or headerless_continuation):
+        return False
+    if ends_with_grand_total(previous.document):
+        return False
+    previous_titles, _ = _title_evidence(previous, current)
+    return not _has_new_table_title(current_titles, previous_titles)
 
 
 def stack(documents, remove_repeated_headers=False):

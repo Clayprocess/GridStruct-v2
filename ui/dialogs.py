@@ -4,6 +4,7 @@
 import ctypes
 from ctypes import wintypes
 import errno
+from html import escape
 import sys
 
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox, QPlainTextEdit
@@ -77,7 +78,8 @@ class MessageDialog(BaseDialog):
     Alternate = 2
 
     def __init__(self, parent, title, text, *, confirm_text="确定",
-                 cancel_text=None, checkbox_text=None, destructive=False, alternate_text=None):
+                 cancel_text=None, checkbox_text=None, destructive=False, alternate_text=None,
+                 links=(), on_link=None):
         super().__init__(parent)
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
@@ -133,6 +135,25 @@ class MessageDialog(BaseDialog):
         self.checkbox = QCheckBox(checkbox_text, self) if checkbox_text else None
         if self.checkbox is not None:
             layout.addWidget(self.checkbox)
+        if links and on_link is not None:
+            link_label = QLabel(self)
+            link_label.setObjectName("FailedPagesLink")
+            link_label.setTextFormat(Qt.RichText)
+            link_label.setWordWrap(True)
+            link_label.setOpenExternalLinks(False)
+            link_label.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+            anchors = "、".join(
+                f'<a href="{index}">{escape(label)}</a>' for index, (label, _value) in enumerate(links)
+            )
+            link_label.setText(f"定位页面：{anchors}")
+
+            def follow(href):
+                target = links[int(href)][1]
+                self.reject()
+                on_link(target)
+
+            link_label.linkActivated.connect(follow)
+            layout.addWidget(link_label)
         layout.addStretch()
         actions = QHBoxLayout()
         actions.setSpacing(T.SPACE_2)
@@ -184,8 +205,8 @@ def save_error_hint(error):
     return "请关闭已打开的文件，检查文件夹权限或更换保存位置。"
 
 
-def show_message(parent, title, text, *, blocking=True):
-    dialog = MessageDialog(parent, title, text)
+def show_message(parent, title, text, *, blocking=True, links=(), on_link=None):
+    dialog = MessageDialog(parent, title, text, links=links, on_link=on_link)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
     if blocking:
         return dialog.exec()
@@ -193,9 +214,10 @@ def show_message(parent, title, text, *, blocking=True):
     dialog.open()
 
 
-def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消", destructive=False):
+def ask_confirmation(parent, title, text, *, confirm_text="确定", cancel_text="取消", destructive=False,
+                     links=(), on_link=None):
     dialog = MessageDialog(parent, title, text, confirm_text=confirm_text, cancel_text=cancel_text,
-                           destructive=destructive)
+                           destructive=destructive, links=links, on_link=on_link)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
     return dialog.exec() == QDialog.Accepted
 

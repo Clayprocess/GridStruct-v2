@@ -95,7 +95,7 @@ class _Service(QObject):
         if error:
             request.dialog.show_error(error, request.page)
         else:
-            request.dialog.apply_analysis(*result, page=request.page)
+            request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height())
         _submit_next(request.dialog)
 
     def shutdown(self):

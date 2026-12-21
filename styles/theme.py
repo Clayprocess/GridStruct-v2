@@ -58,6 +58,11 @@ QLabel[class="error"] {{
     color: {t['error_text']};
     font-size: {T.FONT_SM}px;
 }}
+QLabel#FailedPagesLink {{
+    color: {t['error_text']};
+    font-size: {T.FONT_SM}px;
+    padding-right: {T.SPACE_2}px;
+}}
 
 /* ===== 按钮 =====
    裸 QPushButton 默认是 outline：一个窗口只应有一个主按钮，必须显式声明 class=primary。
