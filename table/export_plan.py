@@ -63,6 +63,18 @@ class ExportPlan:
         return f"部分（已完成{len(self.completed)}页，共{self.total}页）" if self.waiting or self.failed else ""
 
     @property
+    def empty_pages(self):
+        tables = set(self.table_pages)
+        return tuple(i for i in self.completed if i not in tables)
+
+    def export_done_message(self, sheet_count: int, note: str = "") -> str:
+        if not self.waiting and not self.failed and self.empty_pages:
+            numbers = "、".join(str(i + 1) for i in self.empty_pages)
+            return f"已导出 {len(self.table_pages)} 页表格；第 {numbers} 页未检测到表" + note
+        count = f" {sheet_count} 张表" if sheet_count > 1 else ""
+        return f"已导出{count}" + note
+
+    @property
     def failure_warning(self):
         if not self.failed:
             return ""
@@ -95,6 +107,7 @@ class ContinuationConflict:
     anchor_page: int
     anchor_table: int
     alignment: continuation.Alignment
+    auto_blocked: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,23 +119,70 @@ class NextPending:
     wrapped: bool
 
 
+def _page_context(state, table):
+    return continuation.PageContext(table.review.document, state.tokens or (), table.rect, state.page_height)
+
+
+def _conflict_anchor(meta_conflict, start, table_index, currency_anchor, unit_anchor):
+    if meta_conflict is not None:
+        if meta_conflict.kind == "currency" and currency_anchor is not None:
+            return currency_anchor
+        if meta_conflict.kind == "unit" and unit_anchor is not None:
+            return unit_anchor
+    return start, table_index
+
+
 def _sheet_layout(states, pages=None):
     groups, conflicts = [], {}
+    group_meta = continuation.AmountMeta()
+    currency_anchor = None
+    unit_anchor = None
     for page in range(len(states)) if pages is None else pages:
         for index, table in enumerate(states[page].tables):
             if table.review is None:
                 continue
-            if (table.joined and index == 0 and previous_ready(states, page)
-                    and groups and groups[-1][-1][0] == page - 1):
+            meta = continuation.extract_amount_meta(_page_context(states[page], table))
+            can_link = (index == 0 and previous_ready(states, page)
+                        and groups and groups[-1][-1][0] == page - 1)
+            if can_link:
                 # 连续多页始终按组首定列，不能让漏列的中间页改变后续页的列序。
                 start, table_index = groups[-1][0]
                 first = states[start].tables[table_index].review.document
-                alignment = continuation.assess(first, table.review.document)
-                if not alignment.conflict:
-                    groups[-1].append((page, index))
-                    continue
-                conflicts[page] = ContinuationConflict(page, start, table_index, alignment)
+                if table.joined:
+                    alignment = continuation.assess(
+                        first, table.review.document, first_meta=group_meta, page_meta=meta,
+                    )
+                    if not alignment.conflict:
+                        groups[-1].append((page, index))
+                        if meta.currency:
+                            currency_anchor = (page, index)
+                        if meta.unit:
+                            unit_anchor = (page, index)
+                        group_meta = continuation.merge_amount_meta(group_meta, meta)
+                        continue
+                    anchor_page, anchor_table = _conflict_anchor(
+                        alignment.meta_conflict, start, table_index, currency_anchor, unit_anchor,
+                    )
+                    conflicts[page] = ContinuationConflict(page, anchor_page, anchor_table, alignment)
+                elif table.join_mode == "auto":
+                    meta_conflict = continuation.amount_meta_conflict(group_meta, meta)
+                    if meta_conflict is not None:
+                        prev_page, prev_index = groups[-1][-1]
+                        prev_ctx = _page_context(states[prev_page], states[prev_page].tables[prev_index])
+                        cur_ctx = _page_context(states[page], table)
+                        if continuation.should_auto_join(first, prev_ctx, cur_ctx, ignore_meta=True):
+                            anchor_page, anchor_table = _conflict_anchor(
+                                meta_conflict, start, table_index, currency_anchor, unit_anchor,
+                            )
+                            conflicts[page] = ContinuationConflict(
+                                page, anchor_page, anchor_table,
+                                continuation._meta_conflict_alignment(meta_conflict),
+                                auto_blocked=True,
+                            )
             groups.append([(page, index)])
+            group_meta = meta
+            currency_anchor = (page, index) if meta.currency else None
+            unit_anchor = (page, index) if meta.unit else None
     return groups, conflicts
 
 

@@ -40,31 +40,38 @@ class SelectionSummary(QFrame):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        self._summary = None
+        self._excluded = 0
         self.count = QLabel()
         self.total = _SelectionTotal("")
         self.total.setObjectName("SelectionTotal")
         self.total.setFocusPolicy(Qt.TabFocus)
         self.total.clicked.connect(self._copy)
         self.average = QLabel()
+        self.excluded = QLabel()
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(T.SPACE_1)
-        for label in (self.count, self.average):
+        for label in (self.count, self.average, self.excluded):
             label.setProperty("class", "muted")
-        for widget in (self.count, self.total, self.average):
+        for widget in (self.count, self.total, self.average, self.excluded):
             row.addWidget(widget)
         row.addStretch()
         self.hide()
 
-    def display(self, summary):
+    def display(self, summary, *, excluded=0):
         self._summary = summary
+        self._excluded = excluded
         if summary is None:
+            self.excluded.hide()
             self.hide()
             return
         self.count.setText(f"计数 {summary.count}" + (" ·" if summary.total else ""))
         self.count.show()
         self.total.setVisible(bool(summary.total))
         self.average.setVisible(bool(summary.total))
+        self.excluded.setText(f"· 已排除 {excluded} 格" if excluded else "")
+        self.excluded.setVisible(bool(excluded) and not summary.total)
         self._fit()
         self.show()
 
@@ -76,6 +83,7 @@ class SelectionSummary(QFrame):
             return
         total = "求和 " + self._summary.total
         average = "· 均值 " + self._summary.average
+        excluded = f"· 已排除 {self._excluded} 格" if self._excluded else ""
         spacing = self.layout().spacing()
         width = self.width() - 2 * self.total._padding
         count_width = self.count.sizeHint().width() + spacing
@@ -89,8 +97,17 @@ class SelectionSummary(QFrame):
         self.average.setText(average)
         show_average = show_count and total_width + spacing + self.average.sizeHint().width() <= width
         self.average.setVisible(show_average)
+        used = total_width + (spacing + self.average.sizeHint().width() if show_average else 0)
+        self.excluded.setText(excluded)
+        show_excluded = bool(excluded) and show_average and used + spacing + self.excluded.sizeHint().width() <= width
+        self.excluded.setVisible(show_excluded)
         detail = f"{self.count.text()} {total} {average}"
-        self.total.setToolTip("点击复制求和结果" + ("" if show_average else f"（{detail}）"))
+        if excluded:
+            detail += f" {excluded}"
+        tip = "点击复制求和结果"
+        if not show_average or (excluded and not show_excluded):
+            tip += f"（{detail}）"
+        self.total.setToolTip(tip)
 
     def _copy(self):
         total = self._summary.total

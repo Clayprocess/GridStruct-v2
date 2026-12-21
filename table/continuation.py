@@ -19,12 +19,28 @@ class ColumnMismatch:
 
 
 @dataclass(frozen=True)
+class AmountMeta:
+    """表级金额语义元数据；空串表示未标注，绝不猜测或自动换算。"""
+    currency: str = ""
+    unit: str = ""
+
+
+@dataclass(frozen=True)
+class MetaConflict:
+    """币种或金额单位明确冲突。"""
+    kind: str  # "currency" | "unit"
+    first_label: str
+    page_label: str
+
+
+@dataclass(frozen=True)
 class Alignment:
     columns: tuple[int, ...] = ()
     repeated: bool = False
     conflict: str = ""
     mismatches: tuple[ColumnMismatch, ...] = ()
     ambiguous: bool = False
+    meta_conflict: MetaConflict | None = None
 
 
 def _has_duplicate(labels: tuple[str, ...]) -> bool:
@@ -39,6 +55,12 @@ def _has_duplicate(labels: tuple[str, ...]) -> bool:
 
 def format_conflict_summary(alignment: Alignment, prev_label: str = "上一页") -> tuple[str, str]:
     """返回 (单行提示文案, 完整悬停说明)；无法唯一匹配时不伪造列对应。"""
+    if alignment.meta_conflict is not None:
+        meta = alignment.meta_conflict
+        label = "币种" if meta.kind == "currency" else "金额单位"
+        summary = f"无法接{prev_label}：{label}冲突（{meta.first_label} / {meta.page_label}）"
+        detail = f"{prev_label}{label}：{meta.first_label}；本页{label}：{meta.page_label}"
+        return summary, detail
     if alignment.mismatches and not alignment.ambiguous:
         if len(alignment.mismatches) == 1:
             m = alignment.mismatches[0]
@@ -146,8 +168,219 @@ def _header_evidence(document, labels):
     return not any(ch.isdigit() for name in names for ch in name) and has_numeric_column(document)
 
 
-def assess(first: TableDocument, page: TableDocument) -> Alignment:
+_CURRENCY_ALIASES = {
+    "人民币": "CNY",
+    "人民币元": "CNY",
+    "rmb": "CNY",
+    "cny": "CNY",
+    "¥": "CNY",
+    "￥": "CNY",
+    "cn¥": "CNY",
+    "rmb¥": "CNY",
+    "美元": "USD",
+    "美金": "USD",
+    "usd": "USD",
+    "us$": "USD",
+    "$": "USD",
+    "港币": "HKD",
+    "港元": "HKD",
+    "hkd": "HKD",
+    "hk$": "HKD",
+    "欧元": "EUR",
+    "eur": "EUR",
+    "€": "EUR",
+    "日元": "JPY",
+    "日圆": "JPY",
+    "jpy": "JPY",
+    "英镑": "GBP",
+    "gbp": "GBP",
+    "£": "GBP",
+}
+_CURRENCY_LABELS = {
+    "CNY": "人民币",
+    "USD": "美元",
+    "HKD": "港币",
+    "EUR": "欧元",
+    "JPY": "日元",
+    "GBP": "英镑",
+}
+_UNIT_ALIASES = {
+    "元": "元",
+    "千": "千元",
+    "千元": "千元",
+    "万": "万元",
+    "万元": "万元",
+    "十万": "十万元",
+    "十万元": "十万元",
+    "百万": "百万元",
+    "百万元": "百万元",
+    "亿": "亿元",
+    "亿元": "亿元",
+}
+_CURRENCY_TOKEN_RE = (
+    r"人民币元?|美元|美金|港币|港元|欧元|日元|日圆|英镑|"
+    r"(?:RMB¥|CN¥|US\$|HK\$|RMB|CNY|USD|HKD|EUR|JPY|GBP|[¥￥$€£])"
+)
+_UNIT_TOKEN_RE = r"百万元|十万元|千元|万元|亿元|百万|十万|千|万|亿|元"
+_META_CLAUSE_RE = re.compile(
+    r"(?<![一-龥A-Za-z])(?P<key>(?:金额)?(?:币种|货币|单位)|currency|unit)\s*:\s*"
+    r"(?P<value>[^/|,;()（）\n]+?)"
+    r"(?=$|[/|,;()（）]|\s+(?:(?:金额)?(?:币种|货币|单位)|currency|unit)\s*:)",
+    re.IGNORECASE,
+)
+_HEADER_AMOUNT_COL_RE = re.compile(
+    r"(?:金额|余额|借方|贷方|发生额|单价|税额|小计|合计|总计|amount|balance|debit|credit|price|total)",
+    re.IGNORECASE,
+)
+_HEADER_PAREN_RE = re.compile(r"\(([^()]+)\)")
+_HEADER_CURRENCY_UNIT_RE = re.compile(
+    rf"^(?:(?P<currency>{_CURRENCY_TOKEN_RE})(?:\s*[/·,，、]?\s*(?P<unit1>{_UNIT_TOKEN_RE}))?"
+    rf"|(?P<unit2>{_UNIT_TOKEN_RE}))$",
+    re.IGNORECASE,
+)
+
+
+def _currency_label(code: str) -> str:
+    return _CURRENCY_LABELS.get(code, code)
+
+
+def _normalize_currency(raw: str) -> str:
+    cleaned = re.sub(r"\s+", "", normalize("NFKC", raw)).casefold()
+    if not cleaned:
+        return ""
+    if cleaned in _CURRENCY_ALIASES:
+        return _CURRENCY_ALIASES[cleaned]
+    if re.fullmatch(r"[a-z]{3}", cleaned):
+        return cleaned.upper()
+    return ""
+
+
+def _normalize_unit(raw: str) -> str:
+    cleaned = re.sub(r"\s+", "", normalize("NFKC", raw))
+    return _UNIT_ALIASES.get(cleaned, "")
+
+
+def _parse_meta_text(text: str) -> AmountMeta:
+    """从元数据文本行提取明确的币种与金额单位，忽略「单位：某公司」等组织名。"""
+    normalized = normalize("NFKC", text).strip()
+    currency = ""
+    unit = ""
+    for match in _META_CLAUSE_RE.finditer(normalized):
+        key = match.group("key").casefold()
+        value = match.group("value").strip()
+        compact = re.sub(r"\s+", "", value)
+        if key in ("币种", "货币", "currency", "金额币种", "金额货币"):
+            if not currency:
+                pair = _HEADER_CURRENCY_UNIT_RE.fullmatch(compact)
+                if pair and pair.group("currency"):
+                    currency = _normalize_currency(pair.group("currency"))
+                    if not unit and pair.group("unit1"):
+                        unit = _normalize_unit(pair.group("unit1"))
+                else:
+                    currency = _normalize_currency(value)
+        else:
+            # 单位/金额单位/unit：严格限定为币种词和封闭的金额量纲，绝不把公司名当单位。
+            pair = _HEADER_CURRENCY_UNIT_RE.fullmatch(compact)
+            if not pair:
+                continue
+            if not currency and pair.group("currency"):
+                currency = _normalize_currency(pair.group("currency"))
+            found_unit = pair.group("unit1") or pair.group("unit2")
+            if not unit and found_unit:
+                unit = _normalize_unit(found_unit)
+    return AmountMeta(currency, unit)
+
+
+def header_amount_meta(document: TableDocument) -> AmountMeta:
+    """从表头金额列括号内补充单一明确的币种或单位（多列不一致时不武断取值）。"""
+    if not document.cells:
+        return AmountMeta()
+    currencies = set()
+    units = set()
+    for cell in document.cells[0]:
+        label = normalize("NFKC", cell.text).strip()
+        if not _HEADER_AMOUNT_COL_RE.search(label):
+            continue
+        for match in _HEADER_PAREN_RE.finditer(label):
+            for part in re.split(r"[/,;:、\s]+", match.group(1).strip()):
+                pair = _HEADER_CURRENCY_UNIT_RE.fullmatch(part)
+                if not pair:
+                    continue
+                if pair.group("currency"):
+                    currencies.add(_normalize_currency(pair.group("currency")))
+                found_unit = pair.group("unit1") or pair.group("unit2")
+                if found_unit:
+                    units.add(_normalize_unit(found_unit))
+    currency = next(iter(currencies)) if len(currencies) == 1 else ""
+    unit = next(iter(units)) if len(units) == 1 else ""
+    return AmountMeta(currency, unit)
+
+
+def merge_amount_meta(base: AmountMeta, current: AmountMeta) -> AmountMeta:
+    return AmountMeta(current.currency or base.currency, current.unit or base.unit)
+
+
+def amount_meta_conflict(first: AmountMeta, page: AmountMeta) -> MetaConflict | None:
+    if first.currency and page.currency and first.currency != page.currency:
+        return MetaConflict("currency", _currency_label(first.currency), _currency_label(page.currency))
+    if first.unit and page.unit and first.unit != page.unit:
+        return MetaConflict("unit", first.unit, page.unit)
+    return None
+
+
+def _meta_conflict_alignment(conflict: MetaConflict) -> Alignment:
+    label = "币种" if conflict.kind == "currency" else "金额单位"
+    return Alignment(
+        conflict=f"{label}冲突（{conflict.first_label} / {conflict.page_label}）",
+        meta_conflict=conflict,
+    )
+
+
+def _nearby_tokens(context: PageContext) -> list:
+    if not context.tokens or context.rect is None:
+        return []
+    line_h = _line_height(context)
+    rect = context.rect
+    max_gap = _MAX_TITLE_GAP_LINES * line_h
+    bottom_limit = rect.top + max(2.0, 0.25 * line_h)
+    return [
+        token for token in context.tokens
+        if token.text.strip()
+        and token.box.bottom <= bottom_limit
+        and (rect.top - token.box.bottom) <= max_gap
+        and token.box.right >= rect.left - 2 * line_h
+        and token.box.left <= rect.right + 2 * line_h
+    ]
+
+
+def extract_amount_meta(context: PageContext) -> AmountMeta:
+    """提取紧邻表上方的币种/单位元信息，保留页眉重复标注以免丢失真实量纲。"""
+    currency = ""
+    unit = ""
+    nearby = _nearby_tokens(context)
+    if nearby:
+        for _top, _bottom, text in _visual_lines(nearby, _line_height(context)):
+            meta = _parse_meta_text(text)
+            currency = currency or meta.currency
+            unit = unit or meta.unit
+            if currency and unit:
+                return AmountMeta(currency, unit)
+    header = header_amount_meta(context.document)
+    return AmountMeta(currency or header.currency, unit or header.unit)
+
+
+def assess(first: TableDocument, page: TableDocument, *,
+           first_meta: AmountMeta | None = None, page_meta: AmountMeta | None = None) -> Alignment:
     """columns 按本页列序记录输出列号。无法安全放置时只返回冲突原因。"""
+    alignment = _assess_columns(first, page)
+    if not alignment.conflict and first_meta is not None and page_meta is not None:
+        meta_conflict = amount_meta_conflict(first_meta, page_meta)
+        if meta_conflict is not None:
+            return _meta_conflict_alignment(meta_conflict)
+    return alignment
+
+
+def _assess_columns(first: TableDocument, page: TableDocument) -> Alignment:
     header, labels = _labels(first), _labels(page)
     width, count = len(header), len(labels)
     if count == width:
@@ -292,22 +525,12 @@ def _is_metadata_line(text: str) -> bool:
 
 
 def _title_evidence(context: PageContext, other: PageContext) -> tuple[tuple[str, ...], bool]:
-    if not context.tokens or context.rect is None:
+    nearby_all = _nearby_tokens(context)
+    if not nearby_all:
         return (), False
     ignored = _header_footer_ids(context, other)
     line_h = _line_height(context)
-    rect = context.rect
-    max_gap = _MAX_TITLE_GAP_LINES * line_h
-    bottom_limit = rect.top + max(2.0, 0.25 * line_h)
-    nearby = [
-        token for token in context.tokens
-        if id(token) not in ignored
-        and token.text.strip()
-        and token.box.bottom <= bottom_limit
-        and (rect.top - token.box.bottom) <= max_gap
-        and token.box.right >= rect.left - 2 * line_h
-        and token.box.left <= rect.right + 2 * line_h
-    ]
+    nearby = [token for token in nearby_all if id(token) not in ignored]
     titles = []
     has_cue = False
     for _top, _bottom, text in _visual_lines(nearby, line_h):
@@ -356,9 +579,12 @@ def _has_new_table_title(current_titles: tuple[str, ...], previous_titles: tuple
     return not all(title in previous_titles for title in current_titles)
 
 
-def should_auto_join(first_doc: TableDocument, previous: PageContext, current: PageContext) -> bool:
-    """在既有安全列对齐规则基础上叠加表尾合计与新表标题两道硬否决阀。"""
-    alignment = assess(first_doc, current.document)
+def should_auto_join(first_doc: TableDocument, previous: PageContext, current: PageContext, *,
+                     group_meta: AmountMeta | None = None, ignore_meta: bool = False) -> bool:
+    """在既有安全列对齐规则基础上叠加币种/单位冲突、表尾合计与新表标题否决阀。"""
+    first_meta = None if ignore_meta else (extract_amount_meta(previous) if group_meta is None else group_meta)
+    page_meta = None if ignore_meta else extract_amount_meta(current)
+    alignment = assess(first_doc, current.document, first_meta=first_meta, page_meta=page_meta)
     if alignment.conflict or not alignment.columns:
         return False
     current_titles, has_cue = _title_evidence(current, previous)
@@ -382,17 +608,21 @@ def should_auto_join(first_doc: TableDocument, previous: PageContext, current: P
     return not _has_new_table_title(current_titles, previous_titles)
 
 
-def stack(documents, remove_repeated_headers=False):
+def stack(documents, remove_repeated_headers=False, *, metas=None):
     """只返回一张表。不能安全续接时抛出错误，工作台先用 assess 分表。"""
     first = documents[0]
     width = first.grid.column_count
     cells = list(first.cells)
     merges = list(first.grid.merges)
     page_starts = []
-    for page in documents[1:]:
-        alignment = assess(first, page)
+    group_meta = metas[0] if metas is not None else None
+    for idx, page in enumerate(documents[1:], 1):
+        page_meta = metas[idx] if metas is not None else None
+        alignment = assess(first, page, first_meta=group_meta, page_meta=page_meta)
         if alignment.conflict:
             raise ValueError(alignment.conflict)
+        if group_meta is not None and page_meta is not None:
+            group_meta = merge_amount_meta(group_meta, page_meta)
         columns = alignment.columns
         skip = int(remove_repeated_headers and alignment.repeated)
         page_starts.append((len(cells), bool(skip)))

@@ -4,7 +4,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 
-from .continuation import PageContext, assess, should_auto_join, stack
+from .continuation import AmountMeta, PageContext, assess, extract_amount_meta, merge_amount_meta, should_auto_join, stack
 from .excel import column_types
 from .export_plan import previous_ready, sheet_groups
 from .model import Rect
@@ -56,6 +56,7 @@ class TableState:
     scope_suggestions: dict = field(default_factory=dict)
     resized_from: "TableState | None" = None  # 原框改大小时保留原表及其校对历史。
     exported: object = None
+    exported_join_mode: str | None = None
     joined: bool = False  # 实际是否接上上一页（按钮选中态的唯一真值）
     join_mode: str = "auto"  # "auto" | "manual_on" | "manual_off"
     auto_joined: bool = False
@@ -324,6 +325,7 @@ class WorkbenchSession:
 
     def sync_auto_joins(self) -> None:
         group_first = None
+        group_meta = AmountMeta()
         group_end_page = -1
         for page, state in enumerate(self.states):
             ready_page = state.analyzed and not state.error and state.regions is None and bool(state.tables)
@@ -332,9 +334,12 @@ class WorkbenchSession:
                     state.tables[0].joined = False
                     state.tables[0].auto_joined = False
                 group_first = None
+                group_meta = AmountMeta()
                 group_end_page = -1
                 continue
             first_table = state.tables[0]
+            first_ctx = self.page_context(page, first_table)
+            first_meta = extract_amount_meta(first_ctx)
             if page > 0:
                 prev_ok = previous_ready(self.states, page) and group_end_page == page - 1 and group_first is not None
                 if first_table.join_mode == "auto":
@@ -343,7 +348,8 @@ class WorkbenchSession:
                         joined = should_auto_join(
                             group_first,
                             self.page_context(page - 1, prev_table),
-                            self.page_context(page, first_table),
+                            first_ctx,
+                            group_meta=group_meta,
                         )
                     else:
                         joined = False
@@ -361,12 +367,17 @@ class WorkbenchSession:
             last_table = state.tables[-1]
             if last_table.review is None:
                 group_first = None
+                group_meta = AmountMeta()
                 group_end_page = -1
             elif (len(state.tables) == 1 and prev_ok and first_table.joined
-                  and not assess(group_first, first_table.review.document).conflict):
+                  and not assess(group_first, first_table.review.document,
+                                 first_meta=group_meta, page_meta=first_meta).conflict):
+                group_meta = merge_amount_meta(group_meta, first_meta)
                 group_end_page = page
             else:
                 group_first = last_table.review.document
+                last_ctx = first_ctx if len(state.tables) == 1 else self.page_context(page, last_table)
+                group_meta = first_meta if len(state.tables) == 1 else extract_amount_meta(last_ctx)
                 group_end_page = page
 
     def toggle_join(self, checked: bool) -> bool:
@@ -390,18 +401,35 @@ class WorkbenchSession:
             self.dismissed_conflicts.add(self.conflict_key(conflict))
 
     def has_table_edits(self, index: int | None = None) -> bool:
-        """检查当前页表格是否有未导出的手动修改、合计确认或导出类型覆盖。"""
-        state = self.states[self.index if index is None else index]
+        """检查当前页表格是否有未导出的人工修改、确认、校正证据、导出类型覆盖或受影响的手动续表决定。"""
+        target = self.index if index is None else index
+        state = self.states[target]
         # 改框重算期间，有改字的原表暂存在恢复快照里。
         for table in state.restore or state.tables:
+            if (table.join_mode in ("manual_on", "manual_off")
+                    and table.exported_join_mode != table.join_mode):
+                return True
             if not is_table_ready(table):
                 continue
             doc = table.review.document
             if doc != table.exported and any(
-                cell.text != cell.original_text or cell.confirmed_total or cell.export_type != "auto"
+                cell.text != cell.original_text or cell.human or cell.corrections
+                or cell.confirmed_total or cell.export_type != "auto"
                 for row in doc.cells for cell in row
             ):
                 return True
+        # 重识别当前页会影响以后续页以本页为锚点的手动续表决定。
+        for next_index in range(target + 1, len(self.states)):
+            next_state = self.states[next_index]
+            next_tables = next_state.restore or next_state.tables
+            if not next_tables:
+                break
+            first = next_tables[0]
+            if (first.join_mode in ("manual_on", "manual_off")
+                    and first.exported_join_mode != first.join_mode):
+                return True
+            if len(next_tables) != 1 or not first.joined:
+                break
         return False
 
     def sheets(self, pages=None):
@@ -433,6 +461,7 @@ class WorkbenchSession:
     def mark_exported(snapshots) -> None:
         for table, document in snapshots:
             table.exported = document
+            table.exported_join_mode = table.join_mode
 
     def failed_pages(self) -> tuple[int, ...]:
         return tuple(i for i, state in enumerate(self.states) if state.error)

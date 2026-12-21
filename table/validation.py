@@ -7,6 +7,7 @@ import re
 from types import MappingProxyType
 
 from .amounts import excel_value
+from .excel import _header_type
 from .headers import amount_header
 
 
@@ -80,19 +81,42 @@ def _scopes(roles, starts):
             page_start = 0
 
 
-def _total(rows, r, c, scope):
-    if scope and (value := excel_value(rows[r][c])) is not None:
-        evidence = tuple(rows[i][c] for i in scope) + (rows[r][c],)
+def _amount_columns(roles, rows):
+    """按最近的明确表头行记录各列是否为明确金额列，续页去重表头沿用上一表头。"""
+    current = ()
+    result = {}
+    for r, (role, row) in enumerate(zip(roles, rows)):
+        if role == "header":
+            current = tuple(_header_type(label) == "number" for label in row)
+        elif role in ("total", "page"):
+            result[r] = current
+    return result
+
+
+def _total(rows, r, c, scope, *, amount_column=False):
+    if not scope:
+        return None
+    raw = rows[r][c]
+    evidence = tuple(rows[i][c] for i in scope) + (raw,)
+    if (value := excel_value(raw)) is not None:
         return _check_total((r, c), Decimal(value), evidence)
+    if (amount_column and raw.strip()
+            and any(excel_value(rows[i][c]) is not None for i in scope)):
+        return Finding(Kind.INCOMPLETE, Severity.WARNING, (r, c),
+                      "无法验算：合计值待核对，请对照原凭证核对。", evidence=evidence)
+    return None
 
 
 def total_findings(rows, page_starts=()):
     starts = dict(page_starts)
     starts[0] = False
-    roles = (_role(row, starts.get(r) is False) for r, row in enumerate(rows))
+    roles = [_role(row, starts.get(r) is False) for r, row in enumerate(rows)]
+    amount_cols = _amount_columns(roles, rows)
     for r, scope in _scopes(roles, starts):
+        flags = amount_cols.get(r, ())
         for c in range(len(rows[r])):
-            if item := _total(rows, r, c, scope):
+            is_amount = c < len(flags) and flags[c]
+            if item := _total(rows, r, c, scope, amount_column=is_amount):
                 yield item
 
 
@@ -166,6 +190,7 @@ class ReviewChecks:
 
     def _index(self):
         self.scopes = dict(_scopes(self.roles, self.starts))
+        self.amount_cols = _amount_columns(self.roles, self.rows)
         self.dependents = {}
         for total, scope in self.scopes.items():
             for r in scope:
@@ -176,7 +201,10 @@ class ReviewChecks:
         i = r + self.offset
         total = None
         if r >= self.skip and i in self.scopes:
-            total = _total(self.rows, i, self.columns[c], self.scopes[i])
+            col = self.columns[c]
+            flags = self.amount_cols.get(i, ())
+            is_amount = col < len(flags) and flags[col]
+            total = _total(self.rows, i, col, self.scopes[i], amount_column=is_amount)
             if total:
                 total = replace(total, location=pos)
         items = _cell_findings(pos, cell, total)
@@ -211,11 +239,12 @@ class ReviewChecks:
                 self.roles[i] = role
                 boundary = True
         if boundary:
-            # 明细变成小计（或反向）会改变其他列的取证范围，只重验范围变化的汇总行。
+            # 明细变成小计（或反向）或表头变化会改变取证范围或金额列语义，只重验受影响的汇总行。
             old = self.scopes
+            old_amount_cols = self.amount_cols
             self._index()
             for i in old.keys() | self.scopes.keys():
-                if old.get(i) != self.scopes.get(i):
+                if old.get(i) != self.scopes.get(i) or old_amount_cols.get(i) != self.amount_cols.get(i):
                     targets.update((i - self.offset, c) for c in range(len(self.columns)))
         affected = set()
         for pos in targets:

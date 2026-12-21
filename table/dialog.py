@@ -43,7 +43,7 @@ from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
 from .amounts import clean_excel_amount, preview_amount
 from .workbench import AMOUNT_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs, copy_capture_table
-from .summary import summarize
+from .summary import selection_summary
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow
@@ -970,12 +970,14 @@ class TableDialog(BaseDialog):
         if bar is None:
             return
         if (self._regions_mode or self._review is None or self._index == 0 or self._state.current != 0
-                or not self._current.joined or not previous_ready(self._states, self._index)):
+                or not previous_ready(self._states, self._index)):
             self._active_conflict = None
             bar.hide()
             return
         conflict = continuation_conflict(self._states, self._index)
-        if conflict is None or self.session.conflict_key(conflict) in self.session.dismissed_conflicts:
+        has_meta = conflict is not None and conflict.alignment.meta_conflict is not None
+        if (conflict is None or (not self._current.joined and not has_meta)
+                or self.session.conflict_key(conflict) in self.session.dismissed_conflicts):
             self._active_conflict = None
             bar.hide()
             return
@@ -985,8 +987,8 @@ class TableDialog(BaseDialog):
         self._conflict_text.setText(summary)
         self._conflict_text.setToolTip(detail)
         has_exact = bool(conflict.alignment.mismatches) and not conflict.alignment.ambiguous
-        self._locate_current_btn.setVisible(has_exact)
-        self._locate_prev_btn.setVisible(has_exact)
+        self._locate_current_btn.setVisible(has_exact or has_meta)
+        self._locate_prev_btn.setVisible(has_exact or has_meta)
         if has_exact:
             mismatch = conflict.alignment.mismatches[0]
             self._locate_current_btn.setText(f"定位本页第 {mismatch.page_col + 1} 列")
@@ -995,6 +997,11 @@ class TableDialog(BaseDialog):
             self._locate_prev_btn.setToolTip(
                 f"左右同步切回{prev_label}，定位第 {mismatch.first_col + 1} 列表头「{mismatch.first_label}」"
             )
+        elif has_meta:
+            self._locate_current_btn.setText(f"定位第 {self._index + 1} 页")
+            self._locate_current_btn.setToolTip(f"定位本页表头（第 {self._index + 1} 页）")
+            self._locate_prev_btn.setText(f"查看第 {conflict.anchor_page + 1} 页")
+            self._locate_prev_btn.setToolTip(f"左右同步切回第 {conflict.anchor_page + 1} 页核对币种或金额单位")
         bar.setEnabled(not self._amount_preview)
         bar.show()
 
@@ -1005,16 +1012,24 @@ class TableDialog(BaseDialog):
 
     def _locate_conflict_current(self):
         conflict = self._active_conflict
-        if conflict is None or not conflict.alignment.mismatches or conflict.alignment.ambiguous:
+        if conflict is None:
             return
-        self._locate_cell(0, conflict.alignment.mismatches[0].page_col, reveal_source=True)
+        if conflict.alignment.mismatches and not conflict.alignment.ambiguous:
+            self._locate_cell(0, conflict.alignment.mismatches[0].page_col, reveal_source=True)
+        elif conflict.alignment.meta_conflict is not None:
+            self._locate_cell(0, 0, reveal_source=True)
 
     def _locate_conflict_previous(self):
         conflict = self._active_conflict
-        if conflict is None or not conflict.alignment.mismatches or conflict.alignment.ambiguous:
+        if conflict is None:
             return
-        mismatch = conflict.alignment.mismatches[0]
-        target_page, target_table, target_col = conflict.anchor_page, conflict.anchor_table, mismatch.first_col
+        if conflict.alignment.mismatches and not conflict.alignment.ambiguous:
+            target_col = conflict.alignment.mismatches[0].first_col
+        elif conflict.alignment.meta_conflict is not None:
+            target_col = 0
+        else:
+            return
+        target_page, target_table = conflict.anchor_page, conflict.anchor_table
         self.show_page(target_page)
         if self._state.current != target_table:
             self._select_table(target_table)
@@ -1057,9 +1072,9 @@ class TableDialog(BaseDialog):
         row.addWidget(self._copy_button)
         return row
 
-    def _show_summary(self, summary):
+    def _show_summary(self, summary, *, excluded=0):
         self._status.setVisible(summary is None)
-        self._summary.display(summary)
+        self._summary.display(summary, excluded=excluded)
         self._sync_text_source()
 
     def _selected_cells(self):
@@ -1069,6 +1084,7 @@ class TableDialog(BaseDialog):
     def _selection_changed(self):
         if self._review is None or self._amount_preview:
             self._selected_count.clear()
+            self._selected_count.setToolTip("")
             self._show_summary(None)
             return
         cells = self._selected_cells()
@@ -1081,8 +1097,13 @@ class TableDialog(BaseDialog):
             cells = {grid.anchor(r, c) for area in self._table.selectedRanges()
                      for r in range(area.topRow(), area.bottomRow() + 1)
                      for c in range(area.leftColumn(), area.rightColumn() + 1)}
-        self._show_summary(summarize(document.cell(*cell).text for cell in cells))
+        types = self.session.selection_types(self._index, self._state.current, document)
+        stats = selection_summary(document, cells, types=types)
+        self._show_summary(stats.summary, excluded=stats.excluded)
         self._selected_count.setText(f"已选 {count} 格" if count else "")
+        self._selected_count.setToolTip(
+            f"已排除 {stats.excluded} 格（文本、编号、长数字或格式有歧义，不参与求和）" if stats.excluded else ""
+        )
         self._amount_button.setEnabled(count > 0 and not self._amount_preview)
         self.space.schedule()
 
@@ -1181,6 +1202,7 @@ class TableDialog(BaseDialog):
         if self._can_edit_selection():
             self._commit_editor()
             self._refresh_cells(self._review.set_export_type(positions, mode), text_changed=False)
+            self._selection_changed()
             if mode == "number":
                 cells = (self._review.document.cell(*pos) for pos in positions)
                 kept = sum(any(c.isdigit() for c in cell.text) and excel_cell(cell, mode)[1] == "@" for cell in cells)
@@ -1549,6 +1571,10 @@ class TableDialog(BaseDialog):
                 tip = _conflict_note(self._index, reason)
                 if notify:
                     show_toast(tip)
+        elif (table is not None and table.join_mode == "auto" and self._index > 0
+              and previous_ready(self._states, self._index)):
+            if (conflict := continuation_conflict(self._states, self._index)) and conflict.alignment.meta_conflict:
+                tip = _conflict_note(self._index, conflict.alignment.conflict)
         self._join.setToolTip(tip)
         if self._state.tables:
             self._tabs.setTabToolTip(0, tip if joined else "")
@@ -2495,9 +2521,8 @@ class TableDialog(BaseDialog):
             return
         self.session.mark_exported(snapshots)
         settings.setValue("table/export_dir", str(Path(path).parent))
-        count = f" {len(sheets)} 张表" if len(sheets) > 1 else ""
         # 同截图保存：不动剪贴板，提示里可点复制路径。
-        show_toast(f"已导出{count}" + note,
+        show_toast(plan.export_done_message(len(sheets), note),
                    ("复制路径", lambda: QApplication.clipboard().setText(path)))
 
 
