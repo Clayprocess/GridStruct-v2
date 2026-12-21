@@ -74,6 +74,14 @@ def test_selection_summary(qapp):
 def test_column_crossing_merged_cell(qapp):
     dialog = merged_dialog(qapp, (("100", ""), ("", ""), ("日期", "20")), (CellMerge(0, 0, 2, 2),))
     try:
+        # 第 3 行「日期」被 table/excel.py 判为表头，第 1 列按文本导出，合并格 100 不参与求和。
+        dialog._table.selectColumn(1)
+        qapp.processEvents()
+        assert not dialog._summary.isVisible()
+    finally:
+        dialog.close()
+    dialog = merged_dialog(qapp, (("100", ""), ("", ""), ("备注", "20")), (CellMerge(0, 0, 2, 2),))
+    try:
         dialog._table.selectColumn(1)
         qapp.processEvents()
         assert dialog._summary.isVisible() and dialog._summary.total.text() == "求和 120"
@@ -91,12 +99,19 @@ def test_copy_percent_and_long_amount(qapp):
         with patch("table.workbench.show_toast"):
             QTest.mouseClick(bar.total, Qt.LeftButton)
             assert qapp.clipboard().text() == "48.5%"
+            # 超过 Excel 15 位精度上限的长整数按文本排除，不与数值混算。
             dialog._table.item(0, 0).setText("1" + "0" * 40)
+            dialog._table.item(0, 1).setText("1")
+            qapp.processEvents()
+            assert not bar.isVisible()
+            # 15 位以内的合法长金额仍可汇总、省略并复制准确值。
+            dialog.resize(420, 500)
+            dialog._table.item(0, 0).setText("1" + "0" * 12 + ".00")
             dialog._table.item(0, 1).setText("1")
             qapp.processEvents()
             assert "…" in bar.total.text() and bar.average.text() in bar.total.toolTip()
             QTest.mouseClick(bar.total, Qt.LeftButton)
-            assert qapp.clipboard().text() == "1" + "0" * 39 + "1"
+            assert qapp.clipboard().text() == "1" + "0" * 11 + "1.00"
     finally:
         qapp.clipboard().clear()
         dialog.close()

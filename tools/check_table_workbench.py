@@ -166,6 +166,10 @@ def check_summary(mode):
     table.setCurrentCell(1, 2)
     table.clearSelection()
     table.setRangeSelected(QTableWidgetSelectionRange(1, 2, 2, 2), True)
+    app.processEvents()
+    # 歧义文本 1,234 按 Excel 导出规则排除，不参与求和。
+    assert not bar.isVisible()
+    table.item(2, 2).setText("1234.00")
     dialog.resize(760, 500)
     app.processEvents()
     # 折叠工作表标签后，页脚需等待下一轮布局才能取得剩余宽度。
@@ -193,18 +197,36 @@ def check_summary(mode):
         selected = set(dialog._selected_cells())
         assert bar.isVisible() == ({(2, 1), (2, 2)} <= selected)
         if bar.isVisible():
-            assert bar.total.text() == "求和 1,236"
+            assert bar.total.text() == "求和 1,236.00"
 
+    # 先验证原始样本的歧义 1,234 不会被纳入汇总。
     dialog._tabs.setCurrentIndex(1)
+    table.selectAll()
+    assert not bar.isVisible()
+    dialog.show_page(1)
+    table.selectAll()
+    assert not bar.isVisible()
+
+    # 换成明确金额后验证切表、切页时的选区同步与重算。
+    dialog.close()
+    app.processEvents()
+    clean = sample((('项目', '数量', '金额'), ('纸张', '12O', '1.234,56'), ('签字笔', '2', '1234.00')))
+    dialog = make_dialog(clean)
+    dialog.apply_analysis(clean.tokens, (clean, clean), page=0)
+    table = dialog._table
+    bar = dialog._summary
+    dialog._tabs.setCurrentIndex(1)
+    app.processEvents()
     check_switched()
     table.selectAll()
-    assert bar.isVisible() and bar.total.text() == "求和 1,236"
+    app.processEvents()
+    assert bar.isVisible() and bar.total.text() == "求和 1,236.00"
     table.item(2, 1).setText("9")
-    assert bar.total.text() == "求和 1,243"
+    assert bar.total.text() == "求和 1,243.00"
     dialog.show_page(1)
     check_switched()
     table.selectAll()
-    assert bar.isVisible() and bar.total.text() == "求和 1,236"
+    assert bar.isVisible() and bar.total.text() == "求和 1,236.00"
     dialog.close()
     app.processEvents()
 

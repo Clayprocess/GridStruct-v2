@@ -7,6 +7,7 @@ import re
 from types import MappingProxyType
 
 from .amounts import excel_value
+from .excel import _header_type
 from .headers import amount_header
 
 
@@ -51,17 +52,41 @@ class Finding:
         return self.pending or (self.kind == Kind.TOTAL_MISMATCH and self.status == Status.CONFIRMED)
 
 
-# 允许“本月合计：”等后缀标签，不把“综合计划”中的“合计”当成明细边界。
+# 允许“本月合计：”等后缀标签，不把“综合计划”中的“合计”或“不计入合计”当成明细边界。
 _TOTAL = re.compile(r"(?:[合总小]\s*计|\b(?:sub\s*)?total)[\s:：]*\Z", re.IGNORECASE)
 _PAGE_TOTAL = re.compile(r"^\s*(?:[本当]\s*)?页\s*[合总小]\s*计[\s:：]*\Z")
+_NOT_TOTAL = re.compile(
+    r"(?:(?:不|未)\s*(?:计入|纳入|包含|含|包括|属于|算作|作为)|非)\s*"
+    r"(?:[本当]\s*[表页次]\s*)?(?:[合总小]\s*计|\b(?:sub\s*)?total)[\s:：]*\Z",
+    re.IGNORECASE,
+)
+_REMARK_HEADER = re.compile(r"备注|说明|附注|\b(?:comment|note|remark|memo)s?\b", re.IGNORECASE)
 
 
-def _role(row, possible_header):
+def _remark_columns(row):
+    return frozenset(c for c, label in enumerate(row) if _REMARK_HEADER.search(label))
+
+
+def _role(row, possible_header, remark_cols=()):
     if possible_header and amount_header(row):
         return "header"
-    if any(_TOTAL.search(text) for text in row):
-        return "page" if any(_PAGE_TOTAL.search(text) for text in row) else "total"
+    for c, text in enumerate(row):
+        if c in remark_cols:
+            continue
+        if _TOTAL.search(text) and not _NOT_TOTAL.search(text):
+            return "page" if _PAGE_TOTAL.search(text) else "total"
     return "detail"
+
+
+def _classify_rows(rows, starts):
+    roles = []
+    remark_cols = frozenset()
+    for r, row in enumerate(rows):
+        role = _role(row, starts.get(r) is False, remark_cols)
+        if role == "header":
+            remark_cols = _remark_columns(row)
+        roles.append(role)
+    return roles
 
 
 def _scopes(roles, starts):
@@ -80,19 +105,42 @@ def _scopes(roles, starts):
             page_start = 0
 
 
-def _total(rows, r, c, scope):
-    if scope and (value := excel_value(rows[r][c])) is not None:
-        evidence = tuple(rows[i][c] for i in scope) + (rows[r][c],)
+def _amount_columns(roles, rows):
+    """按最近的明确表头行记录各列是否为明确金额列，续页去重表头沿用上一表头。"""
+    current = ()
+    result = {}
+    for r, (role, row) in enumerate(zip(roles, rows)):
+        if role == "header":
+            current = tuple(_header_type(label) == "number" for label in row)
+        elif role in ("total", "page"):
+            result[r] = current
+    return result
+
+
+def _total(rows, r, c, scope, *, amount_column=False):
+    if not scope:
+        return None
+    raw = rows[r][c]
+    evidence = tuple(rows[i][c] for i in scope) + (raw,)
+    if (value := excel_value(raw)) is not None:
         return _check_total((r, c), Decimal(value), evidence)
+    if (amount_column and raw.strip()
+            and any(excel_value(rows[i][c]) is not None for i in scope)):
+        return Finding(Kind.INCOMPLETE, Severity.WARNING, (r, c),
+                      "无法验算：合计值待核对，请对照原凭证核对。", evidence=evidence)
+    return None
 
 
 def total_findings(rows, page_starts=()):
     starts = dict(page_starts)
     starts[0] = False
-    roles = (_role(row, starts.get(r) is False) for r, row in enumerate(rows))
+    roles = _classify_rows(rows, starts)
+    amount_cols = _amount_columns(roles, rows)
     for r, scope in _scopes(roles, starts):
+        flags = amount_cols.get(r, ())
         for c in range(len(rows[r])):
-            if item := _total(rows, r, c, scope):
+            is_amount = c < len(flags) and flags[c]
+            if item := _total(rows, r, c, scope, amount_column=is_amount):
                 yield item
 
 
@@ -155,7 +203,7 @@ class ReviewChecks:
         self.starts = dict(sheet.page_starts)
         self.starts[0] = False
         self.skip = int(bool(sheet.page_starts and sheet.page_starts[-1][1]))
-        self.roles = [_role(row, self.starts.get(r) is False) for r, row in enumerate(self.rows)]
+        self.roles = _classify_rows(self.rows, self.starts)
         self._index()
         self._items = {}
         self.findings = MappingProxyType(self._items)
@@ -166,6 +214,7 @@ class ReviewChecks:
 
     def _index(self):
         self.scopes = dict(_scopes(self.roles, self.starts))
+        self.amount_cols = _amount_columns(self.roles, self.rows)
         self.dependents = {}
         for total, scope in self.scopes.items():
             for r in scope:
@@ -176,7 +225,10 @@ class ReviewChecks:
         i = r + self.offset
         total = None
         if r >= self.skip and i in self.scopes:
-            total = _total(self.rows, i, self.columns[c], self.scopes[i])
+            col = self.columns[c]
+            flags = self.amount_cols.get(i, ())
+            is_amount = col < len(flags) and flags[col]
+            total = _total(self.rows, i, col, self.scopes[i], amount_column=is_amount)
             if total:
                 total = replace(total, location=pos)
         items = _cell_findings(pos, cell, total)
@@ -204,24 +256,42 @@ class ReviewChecks:
                 edits[i][j] = value
                 targets.update((t - self.offset, c) for t in self.dependents.get(i, ()))
         boundary = False
+        header_changed = False
         for i, row in edits.items():
             self.rows[i] = tuple(row)
-            role = _role(row, self.starts.get(i) is False)
-            if self.roles[i] != role:
-                self.roles[i] = role
+            if self.roles[i] == "header":
+                header_changed = True
+        if header_changed:
+            new_roles = _classify_rows(self.rows, self.starts)
+            if new_roles != self.roles:
+                self.roles = new_roles
                 boundary = True
-        if boundary:
-            # 明细变成小计（或反向）会改变其他列的取证范围，只重验范围变化的汇总行。
+        else:
+            for i in edits:
+                role = _role(self.rows[i], self.starts.get(i) is False, self._active_remark_cols(i))
+                if self.roles[i] != role:
+                    self.roles[i] = role
+                    boundary = True
+        if boundary or header_changed:
+            # 明细变成小计（或反向）或表头变化会改变取证范围或金额列语义，只重验受影响的汇总行。
             old = self.scopes
+            old_amount_cols = self.amount_cols
             self._index()
             for i in old.keys() | self.scopes.keys():
-                if old.get(i) != self.scopes.get(i):
+                if i >= self.offset and (
+                        old.get(i) != self.scopes.get(i) or old_amount_cols.get(i) != self.amount_cols.get(i)):
                     targets.update((i - self.offset, c) for c in range(len(self.columns)))
         affected = set()
         for pos in targets:
             if self._check(pos, document.cell(*pos)):
                 affected.add(pos)
         return affected
+
+    def _active_remark_cols(self, row_index):
+        for i in range(row_index - 1, -1, -1):
+            if self.roles[i] == "header":
+                return _remark_columns(self.rows[i])
+        return frozenset()
 
 
 def pending_cells(items_by_cell):

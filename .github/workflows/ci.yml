@@ -82,5 +82,7 @@ jobs:
         run: python tools/check_document_workbench.py
       - name: 表格编辑中断
         run: python tools/check_table_interrupt.py
+      - name: 识别工作台端到端回归
+        run: python tools/check_recognition_workbench.py
       - name: 标注退出与会话清理
         run: python tools/check_annotation_end.py

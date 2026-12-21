@@ -61,16 +61,41 @@ def test_session_module_is_pure_python():
     for forbidden in ("PySide6", "ui", "dialog"):
         assert not any(forbidden in mod for mod in imported), imported
 
-    # 绕过 table/__init__.py 的 UI 重导出，验证 table/session.py 自身传递依赖不含 QtWidgets/ui/dialog。
+    # 从真实包入口导入（不伪造 sys.modules['table']），确认不加载任何 PySide6、ui、dialog 或 controller 模块。
     probe = (
-        "import sys, types; "
-        "pkg = types.ModuleType('table'); pkg.__path__ = ['table']; sys.modules['table'] = pkg; "
-        "import table.session; "
-        "bad = [m for m in sys.modules if m == 'PySide6' or m.startswith(('PySide6.', 'ui.', 'table.dialog')) or m == 'ui']; "
-        "assert not bad, bad"
+        "import sys; "
+        "from table.session import WorkbenchSession; "
+        "assert WorkbenchSession is not None; "
+        "bad = [m for m in sys.modules if m == 'PySide6' "
+        "or m.startswith(('PySide6.', 'ui.', 'table.dialog', 'table.controller')) or m == 'ui']; "
+        "assert not bad, bad; "
+        "import table; "
+        "assert hasattr(table, 'SourceSpan') and hasattr(table, 'summarize_selection'); "
+        "bad_after = [m for m in sys.modules if m == 'PySide6' "
+        "or m.startswith(('PySide6.', 'ui.', 'table.dialog', 'table.controller')) or m == 'ui']; "
+        "assert not bad_after, bad_after"
     )
     completed = subprocess.run([sys.executable, "-X", "utf8", "-c", probe], capture_output=True, text=True, check=False)
     assert completed.returncode == 0, completed.stderr or completed.stdout
+
+    # 校验 __all__ 公开名称完整，且 UI 符号仍可通过 PEP 562 惰性加载。
+    import table
+    expected_public = {
+        "SelectionSummary", "summarize_selection", "selection_document", "spreadsheet_text",
+        "capture_layout", "capture_tables", "copy_capture_table", "CaptureReference", "has_header",
+        "to_html", "to_tsv", "open_document", "open_table", "open_text_workbench", "TableDialog",
+        "ColumnGroup", "PageLayout", "SourceSpan", "TableBlock", "TextBlock", "build_page_layout",
+    }
+    assert expected_public <= set(table.__all__)
+    lazy_ui = (
+        "import table; "
+        "assert callable(table.open_table) and table.TableDialog.__name__ == 'TableDialog'; "
+        "assert 'table.dialog' in __import__('sys').modules"
+    )
+    ui_completed = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", lazy_ui], capture_output=True, text=True, check=False,
+    )
+    assert ui_completed.returncode == 0, ui_completed.stderr or ui_completed.stdout
 
 
 def test_take_next_page_starts_at_current_index():

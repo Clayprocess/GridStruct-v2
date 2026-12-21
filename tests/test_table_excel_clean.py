@@ -79,7 +79,8 @@ def test_clean_selection_history_and_copy(qapp):
         assert "mso-number-format" not in qapp.clipboard().mimeData().html()
         QTest.keySequence(table, QKeySequence(QKeySequence.Undo))
         assert review.document == original and not review.can_undo
-        assert not dialog._summary.isVisible()
+        # 清洗前这两格按 Excel 规则本身就可计算（USD 1 234.50 / （34.50）），撤销后仍保持同一口径。
+        assert dialog._summary.isVisible() and dialog._summary.total.text() == "求和 1,200.00"
         QTest.keySequence(table, QKeySequence("Ctrl+Y"))
         assert dialog._summary.isVisible() and dialog._summary.total.text() == "求和 1,200.00"
         assert table.item(0, 1).text() == "-34.50"

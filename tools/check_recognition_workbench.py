@@ -72,7 +72,8 @@ def analyzed(image, records):
     return tokens, (table,)
 
 
-def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None):
+def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None,
+                 *, cancelled=None, foreground=True, should_yield=None, resume=None, skip_fallback=False):
     records = results if results is not None else sample()[1]
     if on_results is not None:
         on_results(records)
