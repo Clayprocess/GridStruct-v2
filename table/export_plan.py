@@ -15,7 +15,7 @@ class ExportPlan:
     waiting_tables: int
 
     @classmethod
-    def evaluate(cls, states):
+    def evaluate(cls, states, *, require_tables: bool = False):
         completed, tables, waiting, failed = [], [], [], []
         waiting_tables = 0
         for page, state in enumerate(states):
@@ -23,8 +23,9 @@ class ExportPlan:
                 failed.append(page)
                 continue
             pending = sum(table.review is None for table in state.tables)
+            deferred = require_tables and state.fallback_deferred
             # 一个框重算时即使同页已有可用表，也不能把半页当成整页导出。
-            if not state.analyzed or state.regions is not None or pending:
+            if not state.analyzed or state.regions is not None or pending or deferred:
                 waiting.append(page)
                 waiting_tables += pending
             else:

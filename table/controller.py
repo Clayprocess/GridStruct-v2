@@ -146,6 +146,13 @@ class _Service(QObject):
         return any(req.dialog is dialog and not req.cancelled
                    for queue in (self._fg_queue, self._bg_queue) for req in queue)
 
+    def has_page_request(self, dialog, page: int) -> bool:
+        if (self.active is not None and self.active.dialog is dialog
+                and self.active.page == page and not self.active.cancelled):
+            return True
+        return any(req.dialog is dialog and req.page == page and not req.cancelled
+                   for queue in (self._fg_queue, self._bg_queue) for req in queue)
+
     def promote(self, dialog, page: int) -> bool:
         """若目标页已在后台队列或运行中，直接升为前台并触发在途后台页让路。"""
         if self.active is not None and self.active.dialog is dialog and self.active.page == page:
@@ -243,7 +250,9 @@ class _Service(QObject):
             if error:
                 request.dialog.show_error(error, request.page)
             else:
-                deferred = request.skip_fallback and request.regions is None and not result[1]
+                # 空页无文字证据，不记为延迟 fallback（避免无谓补跑及彩章快照恢复多出请求）。
+                deferred = (request.skip_fallback and request.regions is None
+                            and not result[1] and bool(result[0]))
                 states = request.dialog.session.states
                 same_state = request.page < len(states) and states[request.page] is request.state
                 if same_state:
@@ -252,6 +261,11 @@ class _Service(QObject):
                         request.state.model_id = SlanetPlus().model_id
                 request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height())
                 if same_state:
+                    if deferred and getattr(request.dialog, "mode", None) == "table":
+                        request.state.fallback_deferred = True
+                        request.dialog.set_stage("structure", request.page)
+                        _submit_page(request.dialog, request.page, foreground=request.page == request.dialog.session.index)
+                        return
                     request.state.fallback_deferred = deferred
             if self is None or not self._has_dialog_request(request.dialog):
                 _submit_next(request.dialog)
@@ -296,6 +310,18 @@ def _submit_page(dialog, index, *, foreground: bool):
 def _submit_next(dialog):
     """多页逐页送去分析，一次只占一页图像的内存。"""
     index = dialog.take_next_page()
+    if index is None and getattr(dialog, "mode", None) == "table":
+        order = [*range(dialog.session.index, len(dialog.session.states)), *range(dialog.session.index)]
+        index = next(
+            (i for i in order
+             if dialog.session.states[i].fallback_deferred
+             and not dialog.session.states[i].error
+             and dialog.session.states[i].regions is None
+             and not (isinstance(_service, _Service) and _service.has_page_request(dialog, i))),
+            None,
+        )
+        if index is not None:
+            dialog.set_stage("structure", index)
     if index is None:
         _active.pop(dialog, None)
         return
@@ -381,14 +407,17 @@ def _connect_workbench(dialog, *, pending_ocr=None):
         if not 0 <= index < len(dialog.session.states):
             return
         state = dialog.session.states[index]
-        need_fallback = state.fallback_deferred and dialog.mode == "table" and state.regions is None
+        need_fallback = (state.fallback_deferred and not state.error
+                         and getattr(dialog, "mode", None) == "table" and state.regions is None)
         # 当前页尚未分析、有改框重算或需按需补跑兜底结构时，作为前台请求优先插队或原地升级。
         # 先确认目标页确实可升格或需新提交，再清理同窗旧待执行页，避免切到失败页时断链停排。
         if (not state.analyzed and not state.error) or state.regions is not None or need_fallback:
             if relay is not None and index == 0 and state is relay_state:
                 return
             if need_fallback:
-                state.fallback_deferred = False
+                if isinstance(_service, _Service) and _service.has_page_request(dialog, index):
+                    _service.promote(dialog, index)
+                    return
                 dialog.set_stage("structure", index)
                 _submit_page(dialog, index, foreground=True)
                 return

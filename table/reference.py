@@ -122,6 +122,7 @@ class TextReference(WorkbenchReference):
         self._resolved = {}
         self._missed = []
         self._package_id = ""
+        self._task_direction = None
         self._has_cache_hit = False
         super().__init__(pane, text="\n".join(self.lines))
 
@@ -133,72 +134,77 @@ class TextReference(WorkbenchReference):
         self.output_ranges = []
         self._resolved = {}
         self._missed = []
+        self._task_direction = None
         self._has_cache_hit = False
         super()._start()
 
     @staticmethod
-    def _line_direction(text, fallback):
+    def _detect_direction(text):
         from translation import TranslationError, detect_direction
         try:
             return detect_direction(text)
         except TranslationError:
-            return fallback
+            return None
 
     def _merge(self, stream_text):
         merged = dict(self._resolved)
         parts = stream_text.replace("\r\n", "\n").replace("\r", "\n").split("\u2029")
-        for (index, _, _), translated in zip(self._missed, parts):
+        for (index, _), translated in zip(self._missed, parts):
             merged[index] = translated
         return "\u2029".join(merged[i] for i in range(len(self.lines)))
+
+    def _summary_message(self):
+        from translation import check_result
+
+        for index, source in enumerate(self.lines):
+            if not source.strip():
+                continue
+            warning = check_result(source, self._resolved.get(index, "")).warning
+            if warning:
+                return warning, True
+        return "已完成", False
 
     def _translate(self):
         import translation
 
         self.output.clear()
         self._package_id = translation.PACKAGE_ID
-        fallback = self.direction.current_value
-        if fallback is None:
-            fallback = self._line_direction(self.texts[0], None)
+        # 缓存键与实际提交给 _Translate 的整任务方向严格一致，避免混合中英时按单行错方向污染缓存。
+        self._task_direction = self.direction.current_value or self._detect_direction(self.texts[0])
         self._resolved = {}
         self._missed = []
         self._has_cache_hit = False
-        warnings = 0
         for index, line in enumerate(self.lines):
             if not line.strip():
                 self._resolved[index] = line
                 continue
-            direction = self.direction.current_value or self._line_direction(line, fallback)
-            cached = (self.cache.get(self._package_id, direction, line)
-                      if self.cache is not None and direction is not None else None)
+            cached = (self.cache.get(self._package_id, self._task_direction, line)
+                      if self.cache is not None and self._task_direction is not None else None)
             if cached is not None:
-                checked = translation.check_result(line, cached)
-                self._resolved[index] = checked.text
-                warnings += int(bool(checked.warning))
+                self._resolved[index] = cached
                 self._has_cache_hit = True
             else:
                 self._resolved[index] = ""
-                self._missed.append((index, line, direction))
+                self._missed.append((index, line))
         if not self._missed:
             merged = "\u2029".join(self._resolved[i] for i in range(len(self.lines)))
             self.total = 0
             self.task = None
-            note = f"已完成 · {warnings} 处待核对数字或编号" if warnings else "已完成"
-            self._render_result(0, merged, note, bool(warnings))
+            note, hint = self._summary_message()
+            self._render_result(0, merged, note, hint)
             self._state(note)
             return
         if self._has_cache_hit:
-            missed_lines = [line for _, line, _ in self._missed]
+            missed_lines = [line for _, line in self._missed]
             parts = tuple(_parts(missed_lines))
             text = "\u2029".join(missed_lines)
-            direction = self.direction.current_value or self._missed[0][2]
         else:
             # 冷启动保留原样分段，避免流式输出提前填入末尾空行。
             parts = tuple(_parts(self.lines))
             text = self.texts[0]
-            direction = self.direction.current_value
         # 空白和段落分隔符直接传给预览，不会提交给离线模型。
         self.total = sum(bool(part.strip()) for part in parts)
-        self._submit(text, direction, parts)
+        self._submit(text, self._task_direction, parts)
 
     @Slot()
     def _part_finished(self):
@@ -216,18 +222,24 @@ class TextReference(WorkbenchReference):
     def _text_finished(self, message, success):
         if self.sender() is not self.task:
             return
-        if success and not self.task.cancel.is_set() and self._result is not None and self.cache is not None:
+        if success and not self.task.cancel.is_set() and self._result is not None:
             result, _, _ = self._result
             translated_lines = result.replace("\r\n", "\n").replace("\r", "\n").split("\u2029")
             if self._has_cache_hit:
-                for (index, source_line, direction), translated in zip(self._missed, translated_lines):
-                    if direction is not None:
-                        self.cache.put(self._package_id, direction, source_line, translated)
+                for (index, source_line), translated in zip(self._missed, translated_lines):
+                    if self.cache is not None and self._task_direction is not None:
+                        self.cache.put(self._package_id, self._task_direction, source_line, translated)
                     self._resolved[index] = translated
             else:
-                for index, source_line, direction in self._missed:
-                    if direction is not None and index < len(translated_lines):
-                        self.cache.put(self._package_id, direction, source_line, translated_lines[index])
+                for index, source_line in self._missed:
+                    if index < len(translated_lines):
+                        translated = translated_lines[index]
+                        if self.cache is not None and self._task_direction is not None:
+                            self.cache.put(self._package_id, self._task_direction, source_line, translated)
+                        self._resolved[index] = translated
+            # 合并命中段与新译段后统一复核全部行，避免部分命中吞掉数字核对警示。
+            message, hint = self._summary_message()
+            self._result = result, message, hint
         super()._finished(message, success)
 
     def _append_text(self, result):

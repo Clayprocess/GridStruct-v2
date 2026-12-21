@@ -781,8 +781,8 @@ class TableDialog(BaseDialog):
         else:
             self.text_pane = None
             self._display_table_pane()
-            if (not self._state.queued and not self._state.analyzed) or (
-                self._state.fallback_deferred and not self._state.error
+            if (not self._state.queued and not self._state.analyzed) or any(
+                state.fallback_deferred and not state.error for state in self._states
             ):
                 self.analysisRequested.emit()
 
@@ -1735,7 +1735,9 @@ class TableDialog(BaseDialog):
             self._previous_page.setEnabled(index > 0)
             self._next_page.setEnabled(index < len(self.pages) - 1)
         self._sync_failed_pages()
-        if self._shown_once and not self._state.analyzed and not self._state.error:
+        if self._shown_once and not self._state.error and (
+            not self._state.analyzed or (self.mode == "table" and self._state.fallback_deferred)
+        ):
             self.analysisRequested.emit()
 
     def _save_position(self):
@@ -2298,14 +2300,16 @@ class TableDialog(BaseDialog):
             toast.close()
 
     def _resume_export(self):
-        if not self._pending_export or ExportPlan.evaluate(self._states).waiting:
+        if not self._pending_export:
+            return
+        action, _ = self._pending_export
+        if ExportPlan.evaluate(self._states, require_tables=action == self._export_file).waiting:
             return
         if self.space.composing:
             # 组字结束信号在编辑器写回前发出，等本次输入事件处理完再取导出快照。
             self.space.compositionEnded.connect(
                 self._resume_export, Qt.ConnectionType(Qt.QueuedConnection.value | Qt.SingleShotConnection.value))
             return
-        action, _ = self._pending_export
         self._cancel_export()
         if action == self._export_file:
             self._review_command(action)
@@ -2314,14 +2318,16 @@ class TableDialog(BaseDialog):
 
     def _export_plan(self, action):
         self._cancel_export()
-        plan = ExportPlan.evaluate(self._states)
+        tables = action == self._export_file
+        if tables and any(state.fallback_deferred and not state.error for state in self._states):
+            self.analysisRequested.emit()
+        plan = ExportPlan.evaluate(self._states, require_tables=tables)
         strategy = plan.strategy
         if strategy == "choose":
-            tables = action == self._export_file
             choice = self._choose_export(plan, bool(plan.table_pages if tables else plan.completed))
             if choice == "cancel":
                 return None
-            strategy, plan = plan.resolve(choice, ExportPlan.evaluate(self._states))
+            strategy, plan = plan.resolve(choice, ExportPlan.evaluate(self._states, require_tables=tables))
             if strategy == "wait":
                 anchor = self._export if tables else self.text_pane.word
                 toast = show_toast("识别完成后自动导出", ("取消", self._cancel_export),
@@ -2338,9 +2344,9 @@ class TableDialog(BaseDialog):
             return None
         return plan
 
-    def _recheck_export(self, plan):
+    def _recheck_export(self, plan, *, require_tables=False):
         # 保存框也会处理后台回调。不能写入已失效的快照，也不能把新完成的页追加进来。
-        latest = ExportPlan.evaluate(self._states)
+        latest = ExportPlan.evaluate(self._states, require_tables=require_tables)
         if not set(plan.completed).issubset(latest.completed):
             show_message(self, "导出范围已变化", latest.failure_warning + "请重新选择导出范围。",
                          links=self._failure_links(latest.failed), on_link=self.show_page)
@@ -2469,7 +2475,7 @@ class TableDialog(BaseDialog):
         # 接续表共用一个工作表，表头取第一段的设置。
         frozen = {name: self._states[p].tables[i].frozen for name, _, members in sheets for p, i in members[:1]}
         path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
-        if not path or not self._recheck_export(plan):
+        if not path or not self._recheck_export(plan, require_tables=True):
             return
         if not Path(path).suffix:
             path += "." + chosen.split("*.")[1].rstrip(")")

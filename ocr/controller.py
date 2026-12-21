@@ -6,6 +6,7 @@ from enum import Enum
 import logging
 from threading import Event
 from time import monotonic
+import weakref
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import QApplication
 from recognition import OCRResultDialog
@@ -200,6 +201,7 @@ class OCRController(QObject):
         self._document = None
         self._state = OCRState.IDLE
         self._request = None
+        self._destroyed_conn = None
         self._dialogs = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -245,8 +247,13 @@ class OCRController(QObject):
         self.recognized.emit([])
         request = _Request(pixmap.toImage().copy(), Event(), prepare, foreground=not automatic)
         self._request = request
-        # 窗口销毁后，未转交的排队任务与迟到结果均作废。
-        self.destroyed.connect(lambda _=None, req=request: req.cancelled.set() if not req.handed_off else None)
+        # 窗口销毁后，未转交的排队任务与迟到结果均作废；弱引用加断开连接避免旧图像滞留到关窗。
+        req_ref = weakref.ref(request)
+        self._destroyed_conn = self.destroyed.connect(
+            lambda _=None, ref=req_ref: (
+                (req := ref()) is not None and not req.handed_off and req.cancelled.set()
+            )
+        )
         active = self._service.active
         self._behind_cancelled = active is not None and active.cancelled.is_set()
         self._enter_stage(OCRState.QUEUED)
@@ -291,6 +298,9 @@ class OCRController(QObject):
         self.cancelled.emit()
 
     def _end_wait(self):
+        if self._destroyed_conn is not None:
+            self.disconnect(self._destroyed_conn)
+            self._destroyed_conn = None
         self._request = None
         self._timer.stop()
         self._ticker.stop()

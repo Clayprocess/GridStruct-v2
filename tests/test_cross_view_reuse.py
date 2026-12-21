@@ -644,3 +644,214 @@ def test_invalidation_rules_1_to_5(env, monkeypatch):
     text_dialog.space.panel.direction.set_current_value(("zh", "en"))
     _wait_ref_done(qapp, text_dialog.space.panel)
     assert len(calls) == 2 and all(c[:2] == ("zh", "en") for c in calls)
+
+
+def test_p1_multipage_deferred_fallback_flip_and_xlsx_export(env, tmp_path, monkeypatch):
+    import zipfile
+    from table import export as table_export
+    from table.export_plan import ExportPlan
+
+    qapp, _ocr_svc, table_svc, track = env
+    image1, _ = _plain_text_sample()
+    image2, _ = _plain_text_sample()
+    raw1 = [OCRResult(QRect(30, 30, 360, 24), "PAGE_ONE_ALPHA", 0.99, item_id="a1")]
+    raw2 = [OCRResult(QRect(30, 30, 360, 24), "PAGE_TWO_BETA", 0.99, item_id="b1")]
+    counts = {"ocr": 0, "slanet": 0}
+
+    def fake_ocr(self, img, on_stage=None, *, cancelled=None, foreground=True):
+        counts["ocr"] += 1
+        return []
+
+    monkeypatch.setattr(OCREngine, "recognize_image", fake_ocr)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", _fake_slanet(counts))
+
+    dialog = track(TableDialog([ImagePage(image1, raw1), ImagePage(image2, raw2)]))
+    table_controller._connect_workbench(dialog)
+    dialog.show()
+    _wait_dialog_analyzed(qapp, dialog, page=0)
+    _wait_dialog_analyzed(qapp, dialog, page=1)
+    _wait_service_idle(qapp, table_svc)
+    assert counts == {"ocr": 0, "slanet": 0}
+    assert all(s.fallback_deferred for s in dialog.session.states)
+
+    # 文档/Word 导出不依赖 fallback 表，可直接视为已完成。
+    word_plan = ExportPlan.evaluate(dialog.session.states)
+    assert word_plan.completed == (0, 1) and not word_plan.waiting
+
+    # 表格导出要求延迟 fallback 页必须先补跑，否则处于 waiting，绝不静默漏页。
+    table_plan_before = ExportPlan.evaluate(dialog.session.states, require_tables=True)
+    assert table_plan_before.waiting == (0, 1) and not table_plan_before.completed
+
+    # 切入表格模式并立即翻到第 2 页：两页都必须补跑 SLANet（0 重复 OCR）。
+    dialog.set_mode("table")
+    dialog.show_page(1)
+    plan_during = ExportPlan.evaluate(dialog.session.states, require_tables=True)
+    assert plan_during.waiting  # 在途期间仍不得标为已完成漏页。
+    _wait_service_idle(qapp, table_svc)
+
+    assert counts == {"ocr": 0, "slanet": 2}
+    assert all(not s.fallback_deferred and len(s.tables) == 1 for s in dialog.session.states)
+    plan_after = ExportPlan.evaluate(dialog.session.states, require_tables=True)
+    assert plan_after.completed == (0, 1) and plan_after.table_pages == (0, 1) and not plan_after.waiting
+
+    # 真实导出 XLSX 并解包核对两页内容都在。
+    xlsx = tmp_path / "merged.xlsx"
+    sheets = [(name, doc) for name, doc, _members in dialog._sheets(plan_after.table_pages)]
+    assert len(sheets) == 2
+    table_export.save(sheets, str(xlsx))
+    with zipfile.ZipFile(xlsx) as zf:
+        xml = "\n".join(zf.read(name).decode("utf-8", "ignore") for name in zf.namelist() if name.endswith(".xml"))
+    assert "PAGE_ONE_ALPHA" in xml and "PAGE_TWO_BETA" in xml
+
+
+def test_p1_ocr_in_progress_switch_to_table_completes_with_fallback(env, monkeypatch):
+    qapp, _ocr_svc, table_svc, track = env
+    image, raw = _plain_text_sample()
+    counts = {"ocr": 0, "slanet": 0}
+    entered = Event()
+    release = Event()
+
+    def slow_ocr(self, img, on_stage=None, *, cancelled=None, foreground=True):
+        counts["ocr"] += 1
+        entered.set()
+        release.wait(timeout=5)
+        return list(raw)
+
+    monkeypatch.setattr(OCREngine, "recognize_image", slow_ocr)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", _fake_slanet(counts))
+
+    dialog = track(open_table(image, None))
+    assert dialog.mode == "text"
+    assert entered.wait(timeout=5), "OCR 后台未启动"
+
+    # OCR 仍在途时切到表格模式：完成后不得停在 0 表，必须自动补跑 fallback SLANet（0 重复 OCR）。
+    dialog.set_mode("table")
+    release.set()
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        qapp.processEvents()
+        state = dialog.session.states[0]
+        if state.analyzed and not state.fallback_deferred and state.tables:
+            break
+        sleep(0.005)
+    _wait_service_idle(qapp, table_svc)
+    state = dialog.session.states[0]
+    assert state.analyzed and not state.fallback_deferred
+    assert len(state.tables) == 1 and state.tables[0].review is not None
+    assert counts == {"ocr": 1, "slanet": 1}
+
+
+def test_p1_text_reference_mixed_cjk_latin_auto_direction_cache_isolation(env, monkeypatch):
+    qapp, _ocr_svc, _table_svc, track = env
+    image, raw = _plain_text_sample()
+    calls = []
+
+    def fake_translate(self, text, source, target, cancel, *, on_delta=None, on_stage=None):
+        calls.append((source, target, text))
+        result = f"{source}->{target}:{text}"
+        if on_delta:
+            on_delta(result)
+        return result
+
+    monkeypatch.setattr("translation.is_installed", lambda: True)
+    monkeypatch.setattr("translation.TranslationClient.translate", fake_translate)
+
+    dialog = track(TableDialog([ImagePage(image, raw)]))
+    dialog.show()
+    dialog.apply_text_results(raw, 0, image)
+    dialog.text_pane._text.setPlainText("Alpha paragraph\n中文段落")
+    flush(qapp)
+
+    # 自动模式下混合中英整任务按 zh->en 提交，两行缓存键必须同为 zh->en。
+    dialog.translate()
+    _wait_ref_done(qapp, dialog.space.panel)
+    assert calls == [("zh", "en", "Alpha paragraph"), ("zh", "en", "中文段落")]
+
+    # 删除中文段后自动模式变为 en->zh，绝不能命中 zh->en 的旧译文。
+    calls.clear()
+    dialog.space.dismiss()
+    dialog.text_pane._text.setPlainText("Alpha paragraph")
+    flush(qapp)
+    dialog.translate()
+    _wait_ref_done(qapp, dialog.space.panel)
+    assert calls == [("en", "zh", "Alpha paragraph")]
+    assert dialog.space.panel.output.toPlainText() == "en->zh:Alpha paragraph"
+
+    # 恢复混合中英文本时应直接命中先前的 zh->en 缓存（0 次调用）。
+    calls.clear()
+    dialog.space.dismiss()
+    dialog.text_pane._text.setPlainText("Alpha paragraph\n中文段落")
+    flush(qapp)
+    dialog.translate()
+    _wait_ref_done(qapp, dialog.space.panel)
+    assert calls == []
+    assert dialog.space.panel.output.toPlainText() == "zh->en:Alpha paragraph\nzh->en:中文段落"
+
+
+def test_p1_text_reference_partial_cache_hit_preserves_numeric_warning(env, monkeypatch):
+    qapp, _ocr_svc, _table_svc, track = env
+    image, raw = _plain_text_sample()
+    mapping = {
+        "Total 100": "Total 999",
+        "First note": "第一条",
+        "Second note": "第二条",
+    }
+    calls = []
+
+    def fake_translate(self, text, source, target, cancel, *, on_delta=None, on_stage=None):
+        calls.append(text)
+        result = mapping[text]
+        if on_delta:
+            on_delta(result)
+        return result
+
+    monkeypatch.setattr("translation.is_installed", lambda: True)
+    monkeypatch.setattr("translation.TranslationClient.translate", fake_translate)
+
+    dialog = track(TableDialog([ImagePage(image, raw)]))
+    dialog.show()
+    dialog.apply_text_results(raw, 0, image)
+    dialog.text_pane._text.setPlainText("Total 100\n\nFirst note")
+    flush(qapp)
+
+    dialog.translate()
+    _wait_ref_done(qapp, dialog.space.panel)
+    assert calls == ["Total 100", "First note"]
+    assert "数字" in dialog.space.panel.status.text()
+
+    # 仅改第二段：第一段命中缓存且合并后必须保留数字核对警示。
+    calls.clear()
+    dialog.space.dismiss()
+    dialog.text_pane._text.setPlainText("Total 100\n\nSecond note")
+    flush(qapp)
+    dialog.translate()
+    _wait_ref_done(qapp, dialog.space.panel)
+    assert calls == ["Second note"]
+    assert dialog.space.panel.output.toPlainText() == "Total 999\n\n第二条"
+    assert "数字" in dialog.space.panel.status.text()
+
+
+def test_ocr_controller_invalidate_releases_old_request_and_image(qapp, monkeypatch):
+    import gc
+    import weakref
+    from unittest.mock import Mock
+
+    fake_service = Mock()
+    fake_service.active = None
+    monkeypatch.setattr(ocr_controller, "_get_service", lambda: fake_service)
+
+    ctrl = ocr_controller.OCRController()
+    refs = []
+    try:
+        for i in range(10):
+            img = QImage(64, 64, QImage.Format_RGB32)
+            img.fill(QColor(i * 10, 0, 0))
+            ctrl.start(QPixmap.fromImage(img))
+            refs.append(weakref.ref(ctrl._request))
+            ctrl.invalidate("changed")
+        fake_service.reset_mock()
+        gc.collect()
+        assert all(ref() is None for ref in refs), [r() for r in refs]
+    finally:
+        ctrl.deleteLater()
+        flush(qapp)
