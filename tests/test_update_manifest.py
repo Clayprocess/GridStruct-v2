@@ -529,19 +529,15 @@ def test_release_cli(bundle, tmp_path):
                 }
 
 
-def test_missing_updater_rejected(bundle, site, tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_missing_updater_rejected(bundle, site, tmp_path):
     from tools import build_portable
     from tools.build_release_manifest import build_release
     from update import content_hash, layer_for, parse_manifest
 
     assert layer_for(UPDATER) == "app"
     (bundle / UPDATER).unlink()
-    monkeypatch.setitem(sys.modules, "PyInstaller.utils.win32.winresource",
-                        SimpleNamespace(get_resources=lambda *args, **kwargs: {}))
-    monkeypatch.setattr(build_portable, "verify_exe_icon", lambda *args: None)
     with pytest.raises(RuntimeError, match=UPDATER):
-        build_portable.verify_bundle(bundle)
+        build_portable.verify_executables(bundle, "3.0")
     with pytest.raises(ValueError, match=UPDATER):
         build_release(bundle, tmp_path / "bad", "3.0", "", BASE)
     assert not (tmp_path / "bad").exists()

@@ -183,7 +183,7 @@ def copy_licenses(bundle):
         metadata_dirs.update(copy_metadata(name, recursive=True))
     for source, _ in sorted(metadata_dirs):
         directory = Path(source)
-        # PySide6 递归依赖包含独立的 WebEngine 包，spec 已排除它，verify_bundle 也已核验。
+        # PySide6 递归依赖包含独立的 WebEngine 包，spec 已排除它，verify_runtime 也已核验。
         if directory.name.casefold().startswith("pyside6_webengine-"):
             continue
         destination = licenses / "packages" / directory.name
@@ -230,15 +230,21 @@ def verify_exe_manifest(path, resources):
         raise RuntimeError(f"{path.name} 缺少 Windows 10/11 supportedOS 声明。")
 
 
-def verify_bundle(bundle):
-    from PyInstaller.utils.win32.winresource import get_resources
-
+def verify_executables(bundle, version):
     for name in EXECUTABLES:
         if not (bundle / name).is_file():
             raise RuntimeError(f"构建未输出 {name}。")
+
+    verify_versions(bundle, version)
+    from PyInstaller.utils.win32.winresource import get_resources
+
+    for name in EXECUTABLES:
         resources = get_resources(str(bundle / name), types=[3, 14, 24])
         verify_exe_icon(bundle / name, resources)
         verify_exe_manifest(bundle / name, resources)
+
+
+def verify_runtime(bundle):
     runtime = bundle / "_internal"
     if any(runtime.rglob("icuuc.dll")):
         raise RuntimeError("包内第三方 icuuc.dll 会遮蔽 Qt 所需的 Windows 系统 ICU。")
@@ -365,9 +371,9 @@ def main():
         cwd=ROOT,
         check=True,
     )
-    verify_versions(bundle, version)
+    verify_executables(bundle, version)
     normalize_runtime(bundle / "_internal")
-    hashes = verify_bundle(bundle)
+    hashes = verify_runtime(bundle)
     write_feedback(bundle)
     copy_licenses(bundle)
     manifest = {

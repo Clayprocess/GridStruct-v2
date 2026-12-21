@@ -67,3 +67,25 @@ def test_windows_manifest():
     for resources in ({}, {24: {1: {0: data.replace(b"8e0f7a12", b"00000000")}}}):
         with pytest.raises(RuntimeError, match="supportedOS"):
             portable.verify_exe_manifest(portable.ROOT, resources)
+
+
+@pytest.mark.parametrize("missing", NAMES)
+def test_executables_before_resources(tmp_path, missing):
+    from types import SimpleNamespace
+
+    for name in NAMES:
+        if name != missing:
+            (tmp_path / name).touch()
+    resources = SimpleNamespace(get_resources=lambda *args, **kwargs: {})
+    with patch.dict(sys.modules, {"PyInstaller.utils.win32.winresource": resources}), \
+            patch.object(portable, "verify_versions") as versions, \
+            patch.object(portable, "verify_exe_icon") as icon:
+        with pytest.raises(RuntimeError, match=f"构建未输出 {missing}"):
+            portable.verify_executables(tmp_path, "1.2.3")
+        versions.assert_not_called()
+        icon.assert_not_called()
+
+        (tmp_path / missing).touch()
+        with pytest.raises(RuntimeError, match="supportedOS"):
+            portable.verify_executables(tmp_path, "1.2.3")
+        versions.assert_called_once_with(tmp_path, "1.2.3")
