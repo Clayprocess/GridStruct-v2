@@ -170,7 +170,6 @@ def _header_evidence(document, labels):
 
 _CURRENCY_ALIASES = {
     "人民币": "CNY",
-    "人民币元": "CNY",
     "rmb": "CNY",
     "cny": "CNY",
     "¥": "CNY",
@@ -218,14 +217,14 @@ _UNIT_ALIASES = {
     "亿元": "亿元",
 }
 _CURRENCY_TOKEN_RE = (
-    r"人民币元?|美元|美金|港币|港元|欧元|日元|日圆|英镑|"
+    r"人民币|美元|美金|港币|港元|欧元|日元|日圆|英镑|"
     r"(?:RMB¥|CN¥|US\$|HK\$|RMB|CNY|USD|HKD|EUR|JPY|GBP|[¥￥$€£])"
 )
 _UNIT_TOKEN_RE = r"百万元|十万元|千元|万元|亿元|百万|十万|千|万|亿|元"
 _META_CLAUSE_RE = re.compile(
     r"(?<![一-龥A-Za-z])(?P<key>(?:金额)?(?:币种|货币|单位)|currency|unit)\s*:\s*"
-    r"(?P<value>[^/|,;()（）\n]+?)"
-    r"(?=$|[/|,;()（）]|\s+(?:(?:金额)?(?:币种|货币|单位)|currency|unit)\s*:)",
+    r"(?P<value>[^/|,;、。()（）\n]+?)"
+    r"(?=$|[/|,;、。()（）]|\s+(?:[^\s/:]+:|第\s*\d+\s*页|page\s*\d+|\d{4}\s*[-/.年]|\d{1,2}:\d{2}|(?:制表|编制|打印|导出|日期|时间|页码)))",
     re.IGNORECASE,
 )
 _HEADER_AMOUNT_COL_RE = re.compile(

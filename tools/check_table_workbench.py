@@ -193,22 +193,39 @@ def check_summary(mode):
     assert bar.isVisible()
 
     def check_switched():
-        # Qt 切换当前格时会按键盘修饰键保留或清空多选，且歧义 1,234 必须始终被排除。
-        assert not bar.isVisible()
+        # Qt 切换当前格时会按键盘修饰键保留或清空多选，汇总应始终与新表实际选区一致。
+        selected = set(dialog._selected_cells())
+        assert bar.isVisible() == ({(2, 1), (2, 2)} <= selected)
+        if bar.isVisible():
+            assert bar.total.text() == "求和 1,236.00"
 
+    # 先验证原始样本的歧义 1,234 不会被纳入汇总。
     dialog._tabs.setCurrentIndex(1)
-    check_switched()
     table.selectAll()
     assert not bar.isVisible()
-    table.item(2, 2).setText("1234.00")
+    dialog.show_page(1)
+    table.selectAll()
+    assert not bar.isVisible()
+
+    # 换成明确金额后验证切表、切页时的选区同步与重算。
+    dialog.close()
+    app.processEvents()
+    clean = sample((('项目', '数量', '金额'), ('纸张', '12O', '1.234,56'), ('签字笔', '2', '1234.00')))
+    dialog = make_dialog(clean)
+    dialog.apply_analysis(clean.tokens, (clean, clean), page=0)
+    table = dialog._table
+    bar = dialog._summary
+    dialog._tabs.setCurrentIndex(1)
+    app.processEvents()
+    check_switched()
+    table.selectAll()
+    app.processEvents()
     assert bar.isVisible() and bar.total.text() == "求和 1,236.00"
     table.item(2, 1).setText("9")
     assert bar.total.text() == "求和 1,243.00"
     dialog.show_page(1)
     check_switched()
     table.selectAll()
-    assert not bar.isVisible()
-    table.item(2, 2).setText("1234.00")
     assert bar.isVisible() and bar.total.text() == "求和 1,236.00"
     dialog.close()
     app.processEvents()

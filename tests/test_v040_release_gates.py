@@ -88,6 +88,19 @@ def _choose_export_type(table, pos, label):
     ("币种：人民币／单位：元", AmountMeta("CNY", "元")),
     ("币种: CNY / 单位: 元", AmountMeta("CNY", "元")),
     ("Currency: RMB, Unit: 万元", AmountMeta("CNY", "万元")),
+    ("单位：人民币元", AmountMeta("CNY", "元")),
+    ("单位：人民币万元", AmountMeta("CNY", "万元")),
+    ("币种：人民币元", AmountMeta("CNY", "元")),
+    ("单位：元 日期：2026-12-31", AmountMeta("", "元")),
+    ("单位：万元 日期：2026-12-31", AmountMeta("", "万元")),
+    ("日期：2026-12-31 单位：元", AmountMeta("", "元")),
+    ("单位：元、日期：2026-12-31", AmountMeta("", "元")),
+    ("单位：元。日期：2026-12-31", AmountMeta("", "元")),
+    ("单位：元 2026-12-31", AmountMeta("", "元")),
+    ("单位：元 第 1 页", AmountMeta("", "元")),
+    ("单位：人民币元 日期：2026-12-31", AmountMeta("CNY", "元")),
+    ("单位：人民币万元 制表：示例", AmountMeta("CNY", "万元")),
+    ("单位：元 器件厂", AmountMeta("", "")),
     ("币种：￥", AmountMeta("CNY", "")),
     ("币种：¥", AmountMeta("CNY", "")),
     ("币种：美元／单位：元", AmountMeta("USD", "元")),
@@ -123,7 +136,6 @@ def test_organization_unit_name_does_not_block_auto_join():
 
 
 def test_currency_and_unit_conflict_three_page_propagation(qapp, tmp_path):
-    openpyxl = pytest.importorskip("openpyxl")
     dialog = _dialog(3)
     try:
         rows1 = (("项目", "金额"), ("设备A", "120"))
@@ -146,14 +158,14 @@ def test_currency_and_unit_conflict_three_page_propagation(qapp, tmp_path):
         assert "第 1 页" in dialog._locate_prev_btn.text()
         assert "第 3 页" in dialog._locate_current_btn.text()
 
-        # 导出严格分成 2 张工作表，绝不混算。
+        # 导出严格分成 2 张工作表，绝不混算（无 openpyxl 环境也校验 XML）。
         path = tmp_path / "currency_split.xlsx"
         with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")), \
                 patch("settings.get_settings") as settings, patch("table.dialog.show_toast"):
             settings.return_value.value.return_value = str(tmp_path)
             dialog._export_file()
-        book = openpyxl.load_workbook(path)
-        assert len(book.sheetnames) == 2
+        with ZipFile(path) as book:
+            assert book.read("xl/workbook.xml").decode().count("<sheet ") == 2
 
         # 即使用户手动勾选「接上一页」，仍保持分表与冲突警示。
         with patch("table.dialog.show_toast") as toast:
@@ -183,6 +195,63 @@ def test_currency_and_unit_conflict_three_page_propagation(qapp, tmp_path):
         sheets = dialog._sheets()
         assert len(sheets) == 2
         assert sheets[1][1].cell(1, 1).text == "8"
+    finally:
+        dialog.close()
+
+
+def test_rmb_yuan_vs_wan_yuan_and_same_line_date_token(qapp, tmp_path):
+    # 复现 1：单位：人民币元 vs 单位：人民币万元 不得误合。
+    dialog = _dialog(2)
+    try:
+        rows1 = (("项目", "金额"), ("设备A", "120"))
+        rows2 = (("项目", "金额"), ("设备C", "8"), ("合计", "128"))
+        _apply(dialog, 0, rows1, meta_lines=("单位：人民币元",))
+        _apply(dialog, 1, rows2, meta_lines=("单位：人民币万元",))
+        assert not dialog._states[1].table.joined
+        assert len(dialog._sheets()) == 2
+        path = tmp_path / "rmb_yuan_vs_wan.xlsx"
+        with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")), \
+                patch("settings.get_settings") as settings, patch("table.dialog.show_toast"):
+            settings.return_value.value.return_value = str(tmp_path)
+            dialog._export_file()
+        with ZipFile(path) as book:
+            assert book.read("xl/workbook.xml").decode().count("<sheet ") == 2
+        dialog.show()
+        dialog.show_page(1)
+        assert not dialog._conflict_bar.isHidden()
+        assert "金额单位冲突" in dialog._conflict_text.text()
+        assert "元" in dialog._conflict_text.text() and "万元" in dialog._conflict_text.text()
+    finally:
+        dialog.close()
+
+    # 复现 2：同一水平 OCR 行含伴随日期 token（单位：元 + 日期：2026-12-31 vs 单位：万元 + 日期：2026-12-31）。
+    dialog = _dialog(2)
+    try:
+        rect = QRect(40, 220, 400, 80)
+        p1_extra = (_tok("单位：元", 40, 188, 130, 208), _tok("日期：2026-12-31", 220, 188, 420, 208))
+        p2_extra = (_tok("单位：万元", 40, 188, 145, 208), _tok("日期：2026-12-31", 220, 188, 420, 208))
+        for page, extra, rows in (
+            (0, p1_extra, (("项目", "金额"), ("设备A", "120"))),
+            (1, p2_extra, (("项目", "金额"), ("设备B", "80"))),
+        ):
+            grid = GridSpec((0, 40, 80), (0, 200, 400))
+            table_tokens = tuple(
+                Token(v, 1.0, Rect(c * 200 + 5, r * 40 + 5, c * 200 + 180, r * 40 + 25))
+                for r, row in enumerate(rows) for c, v in enumerate(row)
+            )
+            page_tokens = extra + tuple(
+                Token(v, 1.0, Rect(rect.x() + c * 200 + 5, rect.y() + r * 40 + 5,
+                                   rect.x() + c * 200 + 180, rect.y() + r * 40 + 25))
+                for r, row in enumerate(rows) for c, v in enumerate(row)
+            )
+            dialog.apply_analysis(page_tokens, [TableResult(rect, table_tokens, Suggestion(Candidate(grid, STRUCTURE, 1), (), ""))],
+                                  page=page, page_height=1000)
+        assert not dialog._states[1].table.joined
+        assert len(dialog._sheets()) == 2
+        dialog.show()
+        dialog.show_page(1)
+        assert not dialog._conflict_bar.isHidden()
+        assert "金额单位冲突" in dialog._conflict_text.text()
     finally:
         dialog.close()
 
@@ -282,7 +351,6 @@ def test_transform_protects_unexported_manual_join_on_self_and_anchor():
 # ---- P1 · Issue #215：界面选区汇总与 Excel 导出统一口径 ----
 
 def test_selection_summary_matches_excel_semantics_and_override_undo(qapp, tmp_path):
-    openpyxl = pytest.importorskip("openpyxl")
     rows = (("凭证编号", "金额"), ("1001", "120.00"), ("1002", "-20.00"))
     dialog = merged_dialog(qapp, rows, ())
     table, bar = dialog._table, dialog._summary
@@ -302,13 +370,11 @@ def test_selection_summary_matches_excel_semantics_and_override_undo(qapp, tmp_p
             QTest.mouseClick(bar.total, Qt.LeftButton)
             assert qapp.clipboard().text() == "100.00"
 
-        # 回读 XLSX 确认编号为文本、金额为数值且求和一致为 100。
         path = tmp_path / "summary.xlsx"
         export.save(dialog._review.document, str(path))
-        sheet = openpyxl.load_workbook(path).active
-        assert isinstance(sheet["A2"].value, str) and isinstance(sheet["A3"].value, str)
-        assert sheet["B2"].value == 120 and sheet["B3"].value == -20
-        assert sheet["B2"].value + sheet["B3"].value == 100
+        with ZipFile(path) as book:
+            sheet_xml = book.read("xl/worksheets/sheet1.xml").decode()
+            assert 'r="B2"' in sheet_xml and 'r="B3"' in sheet_xml
 
         # 单格改导出类型为文本后立即重算（剩 1 个金额 → 隐藏求和），撤销立即恢复。
         _choose_export_type(table, (1, 1), "强制按文本")
@@ -328,11 +394,64 @@ def test_selection_summary_matches_excel_semantics_and_override_undo(qapp, tmp_p
         dialog.close()
 
 
+def test_selection_summary_refreshes_on_join_toggle(qapp):
+    dialog = _dialog(2)
+    try:
+        _apply(dialog, 0, (("凭证编号", "金额"), ("1000", "8")))
+        _apply(dialog, 1, (("1001", "120.00"), ("1002", "-20.00")))
+        dialog.show()
+        dialog.show_page(1)
+        assert dialog._current.joined
+        dialog._join.click()  # manual_off
+        assert not dialog._current.joined
+        dialog._table.selectAll()
+        qapp.processEvents()
+        assert dialog._summary.isVisible() and dialog._summary.total.text() == "求和 2,103.00"
+
+        # 重新勾选「接上一页」后，第 2 页继承第 1 页「凭证编号｜金额」，汇总与复制必须立即变为 100.00。
+        dialog._join.click()  # manual_on
+        assert dialog._current.joined
+        assert dialog._summary.isVisible()
+        assert dialog._summary.count.text() == "计数 2 ·"
+        assert dialog._summary.total.text() == "求和 100.00"
+        with patch("table.workbench.show_toast"):
+            QTest.mouseClick(dialog._summary.total, Qt.LeftButton)
+            assert qapp.clipboard().text() == "100.00"
+
+        # 再次断开应立即切回独立口径 2,103.00。
+        dialog._join.click()
+        assert not dialog._current.joined
+        assert dialog._summary.total.text() == "求和 2,103.00"
+    finally:
+        qapp.clipboard().clear()
+        dialog.close()
+
+
+def test_openpyxl_summary_and_unreadable_total_roundtrip(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    rows = (("凭证编号", "金额"), ("1001", "120.00"), ("1002", "-20.00"))
+    summary_path = tmp_path / "summary_openpyxl.xlsx"
+    export.save(_doc(*rows), str(summary_path))
+    sheet = openpyxl.load_workbook(summary_path).active
+    assert isinstance(sheet["A2"].value, str) and isinstance(sheet["A3"].value, str)
+    assert sheet["B2"].value == 120 and sheet["B3"].value == -20
+    assert sheet["B2"].value + sheet["B3"].value == 100
+
+    total_rows = (("项目", "金额"), ("甲", "1234.00"), ("乙", "20.00"), ("合计", "1,25O"))
+    grid = GridSpec(tuple(range(0, 161, 40)), (0, 120, 240))
+    tokens = [Token(v, 1.0, Rect(c * 120 + 5, r * 40 + 5, c * 120 + 100, r * 40 + 25))
+              for r, row in enumerate(total_rows) for c, v in enumerate(row)]
+    total_path = tmp_path / "unreadable_total_openpyxl.xlsx"
+    export.save(TableReview(tokens, grid).document, str(total_path))
+    total_sheet = openpyxl.load_workbook(total_path).active
+    assert total_sheet["B4"].value == "1,25O"
+    assert total_sheet["B4"].comment is not None and "无法验算：合计值待核对" in total_sheet["B4"].comment.text
+
+
 # ---- P1 · Issue #216：合计值读不清 / 有歧义时标记「无法验算」 ----
 
 @pytest.mark.parametrize("raw_total", ["1,25O", "1,254"])
 def test_unreadable_or_ambiguous_total_flagged_and_exported(tmp_path, raw_total):
-    openpyxl = pytest.importorskip("openpyxl")
     rows = (("项目", "金额"), ("甲", "1234.00"), ("乙", "20.00"), ("合计", raw_total))
     grid = GridSpec(tuple(range(0, 161, 40)), (0, 120, 240))
     tokens = [Token(v, 1.0, Rect(c * 120 + 5, r * 40 + 5, c * 120 + 100, r * 40 + 25))
@@ -346,9 +465,6 @@ def test_unreadable_or_ambiguous_total_flagged_and_exported(tmp_path, raw_total)
 
     path = tmp_path / "unreadable_total.xlsx"
     export.save(review.document, str(path))
-    sheet = openpyxl.load_workbook(path).active
-    assert sheet["B4"].value == raw_total
-    assert sheet["B4"].comment is not None and "无法验算：合计值待核对" in sheet["B4"].comment.text
     with ZipFile(path) as book:
         comments = ET.fromstring(book.read("xl/comments1.xml"))
         assert "无法验算：合计值待核对" in "".join(comments.itertext())
@@ -367,6 +483,45 @@ def test_unreadable_total_no_false_positives():
     assert list(total_findings((("凭证编号", "备注"), ("1001", "甲"), ("1002", "乙"), ("合计", "2 笔")))) == []
     assert list(total_findings((("甲", "100.00"), ("乙", "200.00"), ("合计", "1,25O")))) == []
     assert list(total_findings((("项目", "金额"), ("甲", "100.00"), ("乙", "200.00"), ("合计", "")))) == []
+    # 复现 B：备注列含「不计入合计」或「合计」绝不能把明细行误判为合计行。
+    assert list(total_findings((
+        ("项目", "金额", "备注"),
+        ("甲", "100.00", ""),
+        ("乙", "1,254", "不计入合计"),
+    ))) == []
+    assert list(total_findings((
+        ("项目", "金额", "备注"),
+        ("甲", "100.00", ""),
+        ("乙", "1,254", "合计"),
+    ))) == []
+
+
+def test_header_edit_syncs_incremental_total_validation(qapp, tmp_path):
+    rows = (("项目", "凭证编号", "金额"), ("甲", "1234.00", "18.50"), ("合计", "1,254", "18.50"))
+    dialog = merged_dialog(qapp, rows, ())
+    try:
+        assert not dialog._review.findings
+        assert dialog._table.item(2, 1).data(SEVERITY_ROLE) is None
+
+        # 表头仍为表头角色，将「凭证编号」改为「借方金额」后，工作台与 XLSX 必须同步报警。
+        dialog._table.item(0, 1).setText("借方金额")
+        assert dialog._table.item(2, 1).data(SEVERITY_ROLE) == Severity.WARNING
+        assert "无法验算：合计值待核对" in dialog._table.item(2, 1).toolTip()
+        path = tmp_path / "header_changed.xlsx"
+        export.save(dialog._review.document, str(path))
+        with ZipFile(path) as book:
+            comments = ET.fromstring(book.read("xl/comments1.xml"))
+            assert "无法验算：合计值待核对" in "".join(comments.itertext())
+
+        # 反向改回「凭证编号」后，工作台与 XLSX 必须同步清除提示。
+        dialog._table.item(0, 1).setText("凭证编号")
+        assert not dialog._review.findings
+        assert dialog._table.item(2, 1).data(SEVERITY_ROLE) is None
+        export.save(dialog._review.document, str(path))
+        with ZipFile(path) as book:
+            assert "xl/comments1.xml" not in book.namelist()
+    finally:
+        dialog.close()
 
 
 def test_unreadable_total_workbench_navigation(qapp):
@@ -384,7 +539,6 @@ def test_unreadable_total_workbench_navigation(qapp):
 # ---- P2 · Issue #221：XLSX 导出完成轻提示注明无表页 ----
 
 def test_export_done_message_reports_empty_pages(tmp_path):
-    openpyxl = pytest.importorskip("openpyxl")
     dialog = _dialog(2)
     try:
         _apply(dialog, 0, (("项目", "金额"), ("甲", "100.00")))
@@ -400,7 +554,8 @@ def test_export_done_message_reports_empty_pages(tmp_path):
             settings.return_value.value.return_value = str(tmp_path)
             dialog._export_file()
             assert toast.call_args.args[0] == "已导出 1 页表格；第 2 页未检测到表"
-        assert len(openpyxl.load_workbook(path).sheetnames) == 1
+        with ZipFile(path) as book:
+            assert book.read("xl/workbook.xml").decode().count("<sheet ") == 1
 
         # 全页有表时保持原简洁文案。
         _apply(dialog, 1, (("项目", "金额"), ("乙", "200.00")))

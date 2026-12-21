@@ -1968,6 +1968,8 @@ class TableDialog(BaseDialog):
         self._check_continuation()
         self._table.refresh_findings(review.document, before, review.findings)
         self._refresh_actions()
+        if not self._amount_preview:
+            self._selection_changed()
 
     # ---- 状态同步 ----
 

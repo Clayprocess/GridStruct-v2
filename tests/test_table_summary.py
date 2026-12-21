@@ -109,7 +109,7 @@ def test_copy_percent_and_long_amount(qapp):
             dialog._table.item(0, 0).setText("1" + "0" * 12 + ".00")
             dialog._table.item(0, 1).setText("1")
             qapp.processEvents()
-            assert bar.isVisible() and bar.average.text() in bar.total.toolTip()
+            assert "…" in bar.total.text() and bar.average.text() in bar.total.toolTip()
             QTest.mouseClick(bar.total, Qt.LeftButton)
             assert qapp.clipboard().text() == "1" + "0" * 11 + "1.00"
     finally:
