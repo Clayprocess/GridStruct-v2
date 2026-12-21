@@ -211,16 +211,19 @@ def _missing_lines(pixels, tokens, scanned):
                     yield cell, boxes, False
 
 
-def recover_lines(pixels, tokens, results, scanned, dpr):
+def recover_lines(pixels, tokens, results, scanned, dpr, *, recognizer=None):
     """仅首次识别时补齐显著漏行的窄格。整格通过后再替换，工作台和表格共用同一份证据。"""
-    from ocr import OCREngine, OCRResult
+    from ocr import OCRResult
     from PySide6.QtCore import QRectF
 
+    if recognizer is None:
+        from ocr import OCREngine
+        recognizer = OCREngine()
     removed, added = set(), []
     for cell, boxes, crossed in _missing_lines(pixels, tokens, scanned):
         pad = 0 if crossed else 2
         crops = [pixels[max(0, y-pad):b+pad, max(0, x-pad):r+pad] for x, y, r, b in boxes]
-        lines = OCREngine().recognize_lines(crops)
+        lines = recognizer.recognize_lines(crops)
         if len(lines) != len(boxes) or any(not text.strip() or score < .9 for text, score in lines):
             continue
         if not crossed and sum(len(text) for text, _ in lines) <= sum(len(t.text) for t in cell):

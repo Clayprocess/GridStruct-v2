@@ -7,7 +7,7 @@ v1 分成“网格确认”和“结果校对”两个窗口，这里合成一�
 """
 
 import csv
-from dataclasses import dataclass, field
+from dataclasses import replace
 from io import StringIO
 import logging
 from pathlib import Path
@@ -28,9 +28,8 @@ from ui import (
 )
 from ui.motion import unfold_result
 from . import docx_export, export
-from .capture import copy_capture_table
-from .continuation import PageContext, assess, format_conflict_summary, should_auto_join
-from .excel import column_types, excel_cell
+from .continuation import format_conflict_summary
+from .excel import excel_cell
 from .export_plan import (
     ExportPlan, continuation_conflict, next_pending_target, previous_ready, review_completion_note, sheet_groups,
 )
@@ -38,12 +37,12 @@ from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
 from .model import CellMerge, GridSpec, Rect
-from .analysis import reading_order, text_source
+from .analysis import reading_order
+from .session import STAGES, WorkbenchSession, is_table_ready as _ready, text_source
 from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
-from .review import TableReview
 from .amounts import clean_excel_amount, preview_amount
-from .workbench import AMOUNT_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs
+from .workbench import AMOUNT_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs, copy_capture_table
 from .summary import summarize
 from .result_view import ResultTable
 from .reference import TableReference, TextReference
@@ -60,11 +59,6 @@ TOOLS = (
     (ADD_VERTICAL, "添加竖线（也可 Ctrl+单击）", "table-columns-split", "V"),
     (DELETE, "删除网格线（也可 Alt+单击）", "eraser", "D"),
 )
-STAGES = {
-    "loading": "正在准备识别引擎（首次使用稍慢）…",
-    "recognizing": "正在识别文字…",
-    "structure": "正在分析表格结构…",
-}
 TEXT_SOURCES = {"pdf_text": "PDF 文字层", "ocr": "图像识别", "hybrid": "PDF 文字层 + 局部识别"}
 AUDIT_FILTER = "Excel 工作簿（附带溯源批注） (*.xlsx)"
 EXCEL_FILTERS = f"Excel 工作簿 (*.xlsx);;{AUDIT_FILTER}"
@@ -78,62 +72,19 @@ def _key(rect):
 
 
 def _to_rect(rect):
-    return None if rect is None else Rect(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
+    if rect is None or isinstance(rect, Rect):
+        return rect
+    return Rect(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
 
 
-@dataclass
-class _TableState:
-    """页里一张表的分析结果与校对进度。rect 为它在整页里的位置；review 为 None 表示还在分析。"""
-    rect: object = None
-    review: TableReview | None = None
-    suggestion: object = None
-    message: str = ""
-    scheme: int = 0
-    cell: tuple = ()
-    frozen: tuple = (0, 0)
-    scope_suggestions: dict = field(default_factory=dict)
-    resized_from: object = None  # 原框改大小时保留原表及其校对历史。
-    exported: object = None
-    joined: bool = False  # 实际是否接上上一页（按钮选中态的唯一真值）
-    join_mode: str = "auto"  # "auto" | "manual_on" | "manual_off"
-    auto_joined: bool = False
-
-    def __post_init__(self):
-        if self.joined and self.join_mode == "auto":
-            self.join_mode = "manual_on"
+def _to_qrect(rect):
+    if rect is None or isinstance(rect, QRect):
+        return rect
+    return QRect(rect.left, rect.top, rect.width, rect.height)
 
 
-@dataclass
-class _PageState:
-    """一页的分析结果；翻页时画布重建，这些留着。"""
-    tokens: tuple | None = None  # 整页文字框；改框后重新分析只跑结构，不重跑 OCR
-    tables: list = field(default_factory=list)
-    current: int = 0
-    stage: str = STAGES["recognizing"]
-    error: str = ""
-    queued: bool = False
-    regions: list | None = None  # 等着按新框重新分析的区域
-    restore: list | None = None  # 与 regions 同时有值：改框前的表格，重新分析失败时原样恢复
-    included: str | None = None  # 用户明确选择按表格展示的兜底区域。
-    text_source: str = ""
-    page_height: int = 0
-
-    @property
-    def table(self):
-        return self.tables[self.current] if self.tables else None
-
-    @property
-    def analyzed(self):
-        return self.tokens is not None
-
-    @property
-    def can_edit_regions(self):
-        # 每页只有一份重算队列和恢复快照，收到结果前不能再次改框。
-        return self.analyzed and self.regions is None
-
-
-def _ready(table):
-    return table is not None and table.review is not None
+def _as_pure_result(result):
+    return replace(result, rect=_to_rect(result.rect)) if isinstance(result.rect, QRect) else result
 
 
 def _is_multi_pdf(page):
@@ -150,14 +101,12 @@ class TableDialog(BaseDialog):
         """source 为一张 QImage（截图/贴图），或识别文档的页面列表（table/pages.py）。"""
         super().__init__(parent)
         self.pages = [ImagePage(source)] if isinstance(source, QImage) else list(source)
-        self._states = [_PageState() for _page in self.pages]
+        # 识别文档的工作表按“第N页-表M”命名；截图、贴图只有一张图，按“表M”。
+        file_document = (isinstance(self.pages[0], FilePage) if self.pages else text_document is None)
+        self.session = WorkbenchSession(len(self.pages), file_document=file_document)
         self._pending_export = None
         self.finished.connect(self._cancel_export)
-        self._stamp_alternates = {}
-        self._index = 0
-        # 识别文档的工作表按“第N页-表M”命名；截图、贴图只有一张图，按“表M”。
-        self._file_document = (isinstance(self.pages[0], FilePage) if self.pages else text_document is None)
-        self.has_source = self._file_document or bool(self.pages)
+        self.has_source = file_document or bool(self.pages)
         self.entry_document = text_document
         if text_document is not None:
             text_document.changed.connect(self._entry_changed)
@@ -174,7 +123,6 @@ class TableDialog(BaseDialog):
         self.setObjectName("TableWorkbench")
         self._amount_preview = {}
         self._active_conflict = None
-        self._dismissed_conflicts = set()
         self._conflict_bar = None
         self._mode = QApplication.instance().property("theme_mode") or "light"
         self._canvas = None
@@ -432,7 +380,7 @@ class TableDialog(BaseDialog):
         self._mode_bar.setEnabled(True)
         self.pages = pages
         self._cancel_export()
-        self._states = [_PageState() for _page in pages]
+        self.session.reset(len(pages))
         self._setup_pages()
         self.analysisRequested.emit()
 
@@ -798,7 +746,7 @@ class TableDialog(BaseDialog):
     def apply_text_results(self, results, page, image):
         """只在正在等文字的那一页创建编辑器，迟到或重试的回调不能覆盖草稿。"""
         self.pages[page].results = results
-        self._states[page].text_source = text_source(results)
+        self.session.apply_text_results(page, results)
         if page == self._index:
             self._sync_text_source()
         if self.mode == "text" and page == self._index and self.text_pane is None:
@@ -827,12 +775,32 @@ class TableDialog(BaseDialog):
                 self.analysisRequested.emit()
 
     @property
+    def _states(self):
+        return self.session.states
+
+    @property
+    def _index(self):
+        return self.session.index
+
+    @_index.setter
+    def _index(self, value):
+        self.session.index = value
+
+    @property
+    def _file_document(self):
+        return self.session.file_document
+
+    @_file_document.setter
+    def _file_document(self, value):
+        self.session.file_document = value
+
+    @property
     def _state(self):
-        return self._states[self._index]
+        return self.session.current_state
 
     @property
     def _current(self):
-        return self._state.table
+        return self.session.current_table
 
     @property
     def _review(self):
@@ -985,9 +953,6 @@ class TableDialog(BaseDialog):
         bar.hide()
         self._conflict_bar = bar
 
-    def _conflict_key(self, conflict):
-        return (conflict.page, conflict.anchor_page, conflict.anchor_table, conflict.alignment.conflict)
-
     def _sync_conflict_bar(self):
         bar = self._conflict_bar
         if bar is None:
@@ -998,7 +963,7 @@ class TableDialog(BaseDialog):
             bar.hide()
             return
         conflict = continuation_conflict(self._states, self._index)
-        if conflict is None or self._conflict_key(conflict) in self._dismissed_conflicts:
+        if conflict is None or self.session.conflict_key(conflict) in self.session.dismissed_conflicts:
             self._active_conflict = None
             bar.hide()
             return
@@ -1022,8 +987,7 @@ class TableDialog(BaseDialog):
         bar.show()
 
     def _dismiss_conflict(self):
-        if self._active_conflict is not None:
-            self._dismissed_conflicts.add(self._conflict_key(self._active_conflict))
+        self.session.dismiss_conflict(self._active_conflict)
         self._active_conflict = None
         self._conflict_bar.hide()
 
@@ -1430,8 +1394,7 @@ class TableDialog(BaseDialog):
     # ---- 分析结果 ----
 
     def set_stage(self, stage, page=None):
-        state = self._states[self._index if page is None else page]
-        state.stage = STAGES[stage]
+        state = self.session.set_stage(stage, page)
         if self.mode == "text" and state is self._state and self.text_pane is None:
             self._wait_label.setText(self._page_prefix() + state.stage)
         if self._table_pane is not None and state is self._state and not _ready(self._current) and not self._regions_mode:
@@ -1439,35 +1402,20 @@ class TableDialog(BaseDialog):
 
     def page_request(self, index):
         """后台分析这一页要用的 (已有文字框, 框选区域)；首次分析两者都是 None。"""
-        state = self._states[index]
-        return state.tokens, state.regions
+        tokens, regions = self.session.page_request(index)
+        return tokens, None if regions is None else [_to_qrect(rect) for rect in regions]
 
     def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
         """tables 为 analysis.TableResult 序列：首次分析是自动框出的全部表，改框后是改过的那几张。"""
         index = self._index if page is None else page
-        state = self._states[index]
-        keep_view = state.regions is not None and _ready(state.table)
-        if self.mode == "table" and index == self._index and not self._regions_mode and not keep_view:
+        state = self.session.states[index]
+        will_keep = state.regions is not None and _ready(state.table)
+        if self.mode == "table" and index == self._index and not self._regions_mode and not will_keep:
             self._save_position()
-        if state.regions is None:
-            state.tables = [self._table_state(result, bool(tokens)) for result in tables]
-            state.current = 0
-        else:
-            # analyze 对每个请求框原序返回一个结果。来源已绑定在占位上，同坐标也互不覆盖。
-            results = iter(tables)
-            state.tables = [
-                table if _ready(table) else self._table_state(next(results), bool(tokens), table.resized_from)
-                for table in state.tables
-            ]
-            state.regions = state.restore = None
-        state.tokens = tokens
-        if page_height:
-            state.page_height = page_height
-        state.text_source = tables[0].text_source if tables else text_source(tokens)
+        pure_tables = [_as_pure_result(result) for result in tables]
+        index, keep_view = self.session.apply_analysis(tokens, pure_tables, page=index, page_height=page_height)
         if index == self._index:
             self._sync_text_source()
-        state.error = ""
-        self._sync_auto_joins()
         if index == self._index and self.mode == "text":
             self._table_dirty = True
             if self.space.composing:
@@ -1487,30 +1435,6 @@ class TableDialog(BaseDialog):
             self._update_table_status_line()
         self._resume_export()
 
-    @staticmethod
-    def _table_state(result, has_text, resized_from=None):
-        suggestion = result.suggestion
-        message = suggestion.message if has_text else "未识别到文字，可手动划分表格线或调整框选范围"
-        if result.tokens == () and has_text:
-            message = "框内未识别到文字，可调整框选范围或手动划线"
-        rect = QRect(result.rect) if result.rect is not None else None
-        origin = (rect.x(), rect.y()) if rect is not None else (0, 0)
-        if resized_from is None:
-            review = TableReview(result.tokens, suggestion.selected.grid, origin=origin)
-            pending = review.pending_cells()
-            table = _TableState(rect, review, suggestion, message, cell=pending[0] if pending else (0, 0))
-        else:
-            table = resized_from
-            table.review.replace_source(result.tokens, suggestion.selected.grid, origin)
-            table.rect = rect
-            table.suggestion = suggestion
-            table.message = message
-            table.scheme = 0
-        x, y = origin
-        grid = suggestion.selected.grid
-        table.scope_suggestions[(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])] = (suggestion, message)
-        return table
-
     def _failure_message(self):
         if self.pages[self._index].results:
             action = "可切换到文档"
@@ -1519,21 +1443,8 @@ class TableDialog(BaseDialog):
         return f"识别失败，{action} · {self._state.error}"
 
     def show_error(self, message, page=None):
-        index = self._index if page is None else page
-        state = self._states[index]
-        # 旧表只供继续校对，恢复它不能把本次失败变成可导出的成功页。
-        state.error = message
-        if state.regions is not None:
-            # 改框后的重新分析失败：整页回到改框前（被挪动的表连同改字一起回来），
-            # 没动过的表是同一个对象，失败前正在改的字也在。
-            current = state.table
-            keep_view = _ready(current)
-            if current is not None and current.resized_from is not None:
-                current = current.resized_from
-            state.tables = state.restore
-            # 当前表在恢复后的列表里位置可能变了，按对象找回。
-            state.current = next((number for number, table in enumerate(state.tables) if table is current), 0)
-            state.regions = state.restore = None
+        index, rolled_back, keep_view = self.session.show_error(message, page=page)
+        if rolled_back:
             if index == self._index and self.mode == "text":
                 self._table_dirty = True
                 self._show_text_page()
@@ -1548,7 +1459,6 @@ class TableDialog(BaseDialog):
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
         elif self.mode == "table" and index == self._index and not _ready(self._current):
             self._show_table_status()
-        self._sync_auto_joins()
         if index < self._index and self.mode == "table" and self._review is not None:
             self._refresh_findings()
             self._sync_join_button()
@@ -1560,12 +1470,9 @@ class TableDialog(BaseDialog):
 
     def take_next_page(self):
         """后台逐页分析：从当前页往后排，翻到哪页哪页先出结果。"""
-        order = [*range(self._index, len(self.pages)), *range(self._index)]
-        index = next((index for index in order if not self._states[index].queued), None)
-        if index is not None:
-            self._states[index].queued = True
-            if self._multi_pdf and self._progress.isHidden() and not self._states[index].analyzed:
-                self._sync_page_progress()
+        index = self.session.take_next_page()
+        if index is not None and self._multi_pdf and self._progress.isHidden() and not self._states[index].analyzed:
+            self._sync_page_progress()
         return index
 
     def _set_enabled(self, enabled):
@@ -1645,7 +1552,7 @@ class TableDialog(BaseDialog):
         self.show_page(int(href))
 
     def _sync_failed_pages(self):
-        failed = tuple(i for i, state in enumerate(self._states) if state.error)
+        failed = self.session.failed_pages()
         show_links = len(self.pages) > 1 and bool(failed)
         self._failed_pages.setVisible(show_links)
         if show_links:
@@ -1666,23 +1573,12 @@ class TableDialog(BaseDialog):
     def retry_page(self, index=None):
         """仅重试指定失败页，不动其他页结果、人工改字或导出流程。"""
         target = self._index if index is None else index
-        if not 0 <= target < len(self.pages):
-            return False
-        state = self._states[target]
-        if not state.error:
+        if not 0 <= target < len(self.pages) or not self.session.states[target].error:
             return False
         self._cancel_export()
-        page = self.pages[target]
-        if state.analyzed and state.tables:
-            previous = state.tables
-            state.tables = [_TableState(table.rect, resized_from=table) for table in previous]
-            state.regions = [table.rect for table in previous]
-            state.restore = previous
-            state.stage = STAGES["structure"]
-        else:
-            state.stage = STAGES["structure"] if page.results is not None else STAGES["recognizing"]
-        state.error = ""
-        state.queued = False
+        has_results = self.pages[target].results is not None
+        self.session.retry_page(target, has_results=has_results)
+        state = self.session.states[target]
         if target == self._index:
             if self.mode == "text":
                 self._show_text_page()
@@ -1695,57 +1591,6 @@ class TableDialog(BaseDialog):
         self._update_progress()
         self.analysisRequested.emit()
         return True
-
-    def _page_context(self, page_index, table):
-        state = self._states[page_index]
-        return PageContext(table.review.document, state.tokens or (), _to_rect(table.rect), state.page_height)
-
-    def _sync_auto_joins(self):
-        group_first = None
-        group_end_page = -1
-        for page, state in enumerate(self._states):
-            ready_page = (state.analyzed and not state.error and state.regions is None and bool(state.tables))
-            if not ready_page or state.tables[0].review is None:
-                if state.tables and state.tables[0].join_mode == "auto":
-                    state.tables[0].joined = False
-                    state.tables[0].auto_joined = False
-                group_first = None
-                group_end_page = -1
-                continue
-            first_table = state.tables[0]
-            if page > 0:
-                prev_ok = previous_ready(self._states, page) and group_end_page == page - 1 and group_first is not None
-                if first_table.join_mode == "auto":
-                    if prev_ok:
-                        prev_table = self._states[page - 1].tables[-1]
-                        joined = should_auto_join(
-                            group_first,
-                            self._page_context(page - 1, prev_table),
-                            self._page_context(page, first_table),
-                        )
-                    else:
-                        joined = False
-                    first_table.joined = joined
-                    first_table.auto_joined = joined
-                elif first_table.join_mode == "manual_off":
-                    first_table.joined = False
-                    first_table.auto_joined = False
-                else:
-                    first_table.auto_joined = False
-            else:
-                first_table.joined = False
-                first_table.auto_joined = False
-                prev_ok = False
-            last_table = state.tables[-1]
-            if last_table.review is None:
-                group_first = None
-                group_end_page = -1
-            elif (len(state.tables) == 1 and prev_ok and first_table.joined
-                  and not assess(group_first, first_table.review.document).conflict):
-                group_end_page = page
-            else:
-                group_first = last_table.review.document
-                group_end_page = page
 
     # ---- 翻页与切换表格 ----
 
@@ -1782,16 +1627,7 @@ class TableDialog(BaseDialog):
                 return True
         if document is not None and document.draft is not None:
             return True
-        # 改框重算期间，有改字的原表暂存在恢复快照里。
-        for table in self._state.restore or self._state.tables:
-            if not _ready(table):
-                continue
-            doc = table.review.document
-            if doc != table.exported and any(
-                    cell.text != cell.original_text or cell.confirmed_total or cell.export_type != "auto"
-                    for row in doc.cells for cell in row):
-                return True
-        return False
+        return self.session.has_table_edits()
 
     def transform_page(self, degrees):
         """正负角度旋转，0 切换纠偏，None 切换彩章过滤。"""
@@ -1825,16 +1661,11 @@ class TableDialog(BaseDialog):
             page.correction = angle
             show_toast(f"已自动纠偏 {abs(angle):.1f}°")
 
-        # 每页只留同一旋转、纠偏角度的另一份结果。未完成的任务不能作为已排队状态恢复。
-        alternate = self._stamp_alternates.pop(self._index, (None, _PageState()))
         if degrees is None:
-            state = self._state
-            complete = state.analyzed and state.regions is None and not edited
-            self._stamp_alternates[self._index] = (page.results, state if complete else _PageState())
-            page.results, self._states[self._index] = alternate
+            page.results = self.session.swap_stamp_alternate(page.results, edited=edited)
         else:
             page.results = None
-            self._states[self._index] = _PageState()
+            self.session.reset_page()
         self._recognize_new_image()
 
     def _recognize_new_image(self):
@@ -1842,7 +1673,6 @@ class TableDialog(BaseDialog):
         self.space.dismiss()
         self.space.stop()
         self._sync_text_source()
-        self._sync_auto_joins()
         if self._index == 0:
             self.entry_document = None
         if self._index in self._text_panes:
@@ -1965,11 +1795,11 @@ class TableDialog(BaseDialog):
             image = QImage(64, 64, QImage.Format_RGB32)
             image.fill(QColor(T.THEMES[self._mode]["background"]))
         if regions:
-            canvas = RegionCanvas(image, [table.rect for table in state.tables])
+            canvas = RegionCanvas(image, [_to_qrect(table.rect) for table in state.tables])
         else:
             # 始终显示整页（实测决定）：缩放后可以自由看表格以外的内容，当前表以外压暗。
             current = self._current
-            canvas = GridCanvas(image, current.rect if current is not None else None)
+            canvas = GridCanvas(image, _to_qrect(current.rect) if current is not None else None)
             canvas.set_tool(self._canvas.tool if isinstance(self._canvas, GridCanvas) else SELECT)
             canvas.toolFinished.connect(self._sync_tool_buttons)
             canvas.boundsChanged.connect(self._resize_table_bounds)
@@ -2016,7 +1846,7 @@ class TableDialog(BaseDialog):
             self._focus_cell(row, column)
 
     def _sync_page_progress(self):
-        finished = sum(state.analyzed or bool(state.error) for state in self._states)
+        finished = self.session.completed_count()
         running = self._multi_pdf and finished < len(self.pages)
         self._page_count.setVisible(running)
         if running:
@@ -2055,7 +1885,7 @@ class TableDialog(BaseDialog):
         if not self._state.can_edit_regions:
             return
         self._save_position()
-        self._apply_regions([(bounds if table is self._current else table.rect, index)
+        self._apply_regions([(bounds if table is self._current else _to_qrect(table.rect), index)
                              for index, table in enumerate(self._state.tables)])
 
     def _regions_edited(self):
@@ -2063,38 +1893,15 @@ class TableDialog(BaseDialog):
 
     def _apply_regions(self, edits):
         """没动过的框保留原表，改大小的框带着来源重算，新画或移动的框从头分析。"""
-        state = self._state
-        current = state.table
-        sources = {id(rect): state.tables[index] for rect, index in edits if index is not None}
-        tables, pending = [], []
-        for rect in reading_order([rect for rect, _ in edits]):
-            table = sources.get(id(rect))
-            if table is None or table.rect != rect:
-                table = _TableState(rect, resized_from=table)
-                pending.append(rect)
-            tables.append(table)
-        previous = state.tables
-        state.tables = tables
-        state.current = next((index for index, table in enumerate(tables) if table is current or table.resized_from is current), 0)
-        if pending:
-            state.error = ""
-            state.regions = pending
-            state.restore = previous
-            state.queued = False
-            state.stage = STAGES["structure"]
+        by_rect = {id(rect): index for rect, index in edits}
+        ordered = [(_to_rect(rect), by_rect[id(rect)]) for rect in reading_order([rect for rect, _ in edits])]
+        if self.session.apply_regions(ordered):
             self.analysisRequested.emit()
-        self._sync_auto_joins()
         self._sync_failed_pages()
         self._show_table()
 
     def _join_toggled(self, checked):
-        if self._current is not None:
-            if checked:
-                self._dismissed_conflicts = {k for k in self._dismissed_conflicts if k[0] != self._index}
-            self._current.join_mode = "manual_on" if checked else "manual_off"
-            self._current.joined = checked
-            self._current.auto_joined = False
-            self._sync_auto_joins()
+        if self.session.toggle_join(checked):
             self._refresh_findings()
             self._sync_join_label(notify=checked)
             self._update_table_status_line()
@@ -2133,7 +1940,7 @@ class TableDialog(BaseDialog):
         if text_changed:
             was_joined = self._current.joined
             before = review.findings
-            self._sync_auto_joins()
+            self.session.sync_auto_joins()
             if self._current.joined or was_joined:
                 self._check_continuation()
                 after = review.findings
@@ -2311,7 +2118,7 @@ class TableDialog(BaseDialog):
         grid = self._review.document.grid
         x, y = self._review.origin
         bounds = QRect(x, y, grid.vertical_lines[-1], grid.horizontal_lines[-1])
-        self._current.rect = bounds
+        self._current.rect = _to_rect(bounds)
         scope = self._current.scope_suggestions.get(_key(bounds))
         if scope is not None:
             self._current.suggestion, self._current.message = scope
@@ -2411,18 +2218,7 @@ class TableDialog(BaseDialog):
 
     def _sheets(self, pages=None):
         """已分析的表按页序排成工作表，保留每张表对应的原始页和表号。"""
-        groups, _ = sheet_groups(self._states, pages)
-        sheets = []
-        for members in groups:
-            page, index = members[0]
-            if self._file_document or len(self.pages) > 1:
-                name = f"第{page + 1}页-{region_label(index)}"
-            else:
-                name = region_label(index) if len(self._states[page].tables) > 1 else export.SHEET_NAME
-            documents = [self._states[p].tables[i].review.document for p, i in members]
-            document = documents[0] if len(documents) == 1 else export.stack(documents, True)
-            sheets.append((name, document, members))
-        return sheets
+        return self.session.sheets(pages)
 
     def _pending_note(self, sheets, whole=True, plan=None):
         # 不拦输出：xlsx 会按异常级别着色并加批注，复制和其他格式只在提示里带上剩余数量。
@@ -2446,14 +2242,7 @@ class TableDialog(BaseDialog):
 
     def _selection_document(self, selected):
         document = self._review.document
-        position = (self._index, self._state.current)
-        group = next(m for m in sheet_groups(self._states)[0] if position in m)
-        types = None
-        if len(group) > 1:
-            # 无表头的续页、缺列的续页也要沿用整表复制时的列含义。
-            documents = [self._states[p].tables[i].review.document for p, i in group]
-            combined = column_types(export.stack(documents, True))
-            types = tuple(combined[c] for c in assess(documents[0], document).columns)
+        types = self.session.selection_types(self._index, self._state.current, document)
         return export.selection_document(document, selected, flatten=False, types=types)
 
     def _copy(self):
@@ -2676,8 +2465,7 @@ class TableDialog(BaseDialog):
             logging.exception("导出表格失败")
             show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
             return
-        for table, document in snapshots:
-            table.exported = document
+        self.session.mark_exported(snapshots)
         settings.setValue("table/export_dir", str(Path(path).parent))
         count = f" {len(sheets)} 张表" if len(sheets) > 1 else ""
         # 同截图保存：不动剪贴板，提示里可点复制路径。

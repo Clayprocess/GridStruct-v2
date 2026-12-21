@@ -24,7 +24,6 @@ UI_EXPORTS = {
 }
 # 只删不增。截图复制与图片保存仍操作剪贴板，spatial 仍包含工作台控件。
 LEGACY = {
-    ("table/capture.py", "PySide6.QtWidgets"),
     ("table/spatial.py", "PySide6.QtWidgets"),
     ("table/spatial.py", "ui"),
     ("table/spatial.py", "ui.motion"),

@@ -2,12 +2,8 @@
 
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QMimeData
-from PySide6.QtWidgets import QApplication
-
 from .analysis import _auto_regions, analyze_region, image_to_bgr, tokens_from_results
 from .document import has_header, page_text
-from .export import to_html, to_tsv
 from .layout import ColumnGroup, PageLayout, TableBlock, build_page_layout
 from .pages import ImagePage
 from .review import TableReview
@@ -22,14 +18,6 @@ class CaptureLayout:
     @property
     def tables(self):
         return _table_blocks(self.page) if self.page else ()
-
-
-def copy_capture_table(document, *, trim=False):
-    data = QMimeData()
-    text = to_tsv(document)
-    data.setText(text.removesuffix("\r\n") if trim else text)
-    data.setHtml(to_html(document, excel_clipboard=True))
-    QApplication.clipboard().setMimeData(data)
 
 
 def _table_blocks(page):

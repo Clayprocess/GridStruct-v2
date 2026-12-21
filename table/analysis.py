@@ -11,6 +11,7 @@ from .borderless import recover_lines, scan_tables
 from .candidates import local_candidates
 from .model import Rect, SourceSpan, Token
 from .review import partition_sources, split_boundary
+from .session import text_source
 from .slanet import SlanetPlus, TableStructureError
 
 
@@ -186,14 +187,8 @@ def _inside(tokens, rect):
                 yield _shift(part, rect.left(), rect.top())
 
 
-def text_source(items):
-    """整页的文字来源，局部裁表、改框不能改变这一标识。"""
-    if not any(item.pdf_text for item in items):
-        return "ocr"
-    return "pdf_text" if all(item.pdf_text for item in items) else "hybrid"
-
-
-def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None, quick=False):
+def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None, quick=False,
+                   structure_recognizer=None):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     source = text_source(tokens)
     if rect is not None:
@@ -208,7 +203,8 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
             return TableResult(rect, tokens, suggestion, text_source=source)
     note = ""
     try:
-        structure = SlanetPlus().suggest_grid(pixels)
+        model = SlanetPlus() if structure_recognizer is None else structure_recognizer
+        structure = model.suggest_grid(pixels)
     except TableStructureError as exc:
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
@@ -234,7 +230,8 @@ def _auto_regions(pixels, tokens, *, fallback=True):
     return areas, source, masks
 
 
-def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None):
+def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None,
+            *, recognizer=None, structure_recognizer=None):
     """返回 (整页文字框, 每张表的 TableResult)。
 
     先找有线表，再按对齐文字找扫描表。证据不足时裁掉空白边当一张表。
@@ -245,8 +242,10 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
     from_results = tokens is None
     fresh = from_results and results is None
     if fresh:
-        from ocr import OCREngine
-        results = OCREngine().recognize_image(image, on_stage=on_stage)
+        if recognizer is None:
+            from ocr import OCREngine
+            recognizer = OCREngine()
+        results = recognizer.recognize_image(image, on_stage=on_stage)
     if from_results:
         results = tuple(results)
         tokens = tokens_from_results(results, image)
@@ -255,7 +254,8 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
         if regions is None:
             areas, source, masks = _auto_regions(pixels, tokens)
             if fresh and source == "borderless":
-                results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio())
+                results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio(),
+                                        recognizer=recognizer)
                 tokens = tokens_from_results(results, image)
         else:
             areas, source, masks = [(rect, None) for rect in regions], "manual", None
@@ -266,4 +266,5 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
     if on_stage is not None:
         on_stage("structure")
     return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks, region_source=source,
-                                        projected=projected) for rect, projected in areas)
+                                        projected=projected, structure_recognizer=structure_recognizer)
+                         for rect, projected in areas)

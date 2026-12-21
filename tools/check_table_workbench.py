@@ -279,11 +279,13 @@ def check(mode):
     dialog._undo()
     assert not dialog._amount_preview and dialog._review.document == changed, '预览中撤销只取消预览'
     # 角点重分析失败沿用现有恢复路径，不丢改字。
-    old_bounds = QRect(dialog._current.rect)
+    old_bounds = QRect(dialog._current.rect.left, dialog._current.rect.top,
+                       dialog._current.rect.width, dialog._current.rect.height)
     dialog._canvas.boundsChanged.emit(old_bounds.adjusted(0, 0, 10, 10))
     assert dialog._state.regions and dialog._review is None
     dialog.show_error('synthetic failure')
-    assert dialog._review.document == changed and dialog._current.rect == old_bounds
+    assert dialog._review.document == changed and QRect(dialog._current.rect.left, dialog._current.rect.top,
+                                                        dialog._current.rect.width, dialog._current.rect.height) == old_bounds
     # 成功重分析也保留人工校对；撤销恢复整个原范围与源文字，而不是只改外框。
     new_bounds = old_bounds.adjusted(-5, -5, 5, 5)
     dialog._canvas.boundsChanged.emit(new_bounds)
@@ -408,7 +410,7 @@ def check_continuous_regions():
     QTest.mouseMove(canvas, QPoint(300, 40))
     QTest.keyClick(canvas, Qt.Key_Escape)
     assert not dialog._regions_mode and not dialog._regions_button.isChecked()
-    assert dialog._state.regions == [QRect(40, 190, 120, 50), QRect(200, 190, 120, 50)]
+    assert dialog._state.regions == [Rect(40, 190, 160, 240), Rect(200, 190, 320, 240)]
     dialog.close()
 
 
@@ -445,12 +447,13 @@ def check_region_history():
     dialog._review.edit(1, 2, '裁外')
     for start, end, columns in (((400, 180), (410, 190), (0, 120, 240, 370)),
                                 ((410, 120), (280, 120), (0, 120, 240))):
-        before, old = dialog._review.document, dialog._current.rect
+        before, old = dialog._review.document, QRect(dialog._current.rect.left, dialog._current.rect.top,
+                                                     dialog._current.rect.width, dialog._current.rect.height)
         dialog._regions_button.click()
         drag_region(dialog._canvas, start, end)
         dialog._regions_button.click()
         bounds = QRect(40, 60, columns[-1], 130)
-        assert dialog._state.regions == [bounds]
+        assert dialog._state.regions == [Rect(bounds.x(), bounds.y(), bounds.x() + bounds.width(), bounds.y() + bounds.height())]
         grid = GridSpec((0, 40, 80, 130), columns)
         tokens = tuple(t for t in sample().tokens if t.box.center_x < columns[-1])
         result = TableResult(bounds, tokens, Suggestion(Candidate(grid, 'structure', 1), (), '重分析'))
@@ -472,7 +475,7 @@ def check_redrawn_region():
     dialog._canvas.remove_selected()
     drag_region(dialog._canvas, (40, 60), (400, 180))
     dialog._regions_button.click()
-    assert dialog._state.regions == [sample().rect]
+    assert dialog._state.regions == [Rect(r.x(), r.y(), r.x() + r.width(), r.y() + r.height()) for r in (sample().rect,)]
     dialog.apply_analysis(sample().tokens, (sample(),))
     assert dialog._review.document.cell(1, 1).text == '12O' and not dialog._review.can_undo
     dialog._review.edit(1, 1, '120')
@@ -480,7 +483,7 @@ def check_redrawn_region():
     drag_region(dialog._canvas, (200, 120), (210, 120))
     dialog._regions_button.click()
     moved = replace(sample(), rect=sample().rect.translated(10, 0))
-    assert dialog._state.regions == [moved.rect]
+    assert dialog._state.regions == [Rect(moved.rect.x(), moved.rect.y(), moved.rect.x() + moved.rect.width(), moved.rect.y() + moved.rect.height())]
     dialog.apply_analysis(sample().tokens, (moved,))
     assert dialog._review.document.cell(1, 1).text == '12O' and not dialog._review.can_undo
     dialog.close()
@@ -504,7 +507,7 @@ def check_region_pair():
         drag_region(canvas, (420, 120), (410, 120))
         dialog._regions_button.click()
         bounds = first.rect.adjusted(0, 0, 10, 0)
-        assert dialog._state.regions == [bounds, bounds]
+        assert dialog._state.regions == [Rect(bounds.x(), bounds.y(), bounds.x() + bounds.width(), bounds.y() + bounds.height())] * 2
         if fail:
             dialog.show_error('模拟失败')
             assert dialog._state.tables is originals
@@ -525,7 +528,7 @@ def check_region_pair():
     drag_region(canvas, (410, 120), (400, 120))
     shifted = replace(first, rect=first.rect.translated(10, 0))
     dialog._regions_button.click()
-    assert dialog._state.regions == [first.rect, shifted.rect]
+    assert dialog._state.regions == [Rect(r.x(), r.y(), r.x() + r.width(), r.y() + r.height()) for r in (first.rect, shifted.rect)]
     dialog.apply_analysis(first.tokens, (first, shifted))
     assert dialog._state.current == 1
     assert [t.review.document.cell(1, 2).text for t in dialog._state.tables] == ['乙', '甲']

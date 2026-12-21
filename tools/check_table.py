@@ -301,7 +301,8 @@ def check_screenshot_regions(app):
     dialog.set_mode("table")
     wait_for(app, dialog)
     state = dialog._state
-    assert len(state.tables) == 1 and state.tables[0].rect.contains(QRect(41, 71, 718, 258)), state.tables[0].rect
+    assert len(state.tables) == 1 and QRect(state.tables[0].rect.left, state.tables[0].rect.top,
+                                             state.tables[0].rect.width, state.tables[0].rect.height).contains(QRect(41, 71, 718, 258)), state.tables[0].rect
     texts = " ".join(token.text for token in state.tables[0].review._tokens)
     assert "汇总" not in texts and "备注说明" not in texts, texts
     assert dialog._regions_button.isEnabled() and dialog._join.isHidden()
@@ -412,8 +413,10 @@ def check_reanalysis_races(app):
     assert "上一页暂无可接的表" in dialog._join.toolTip()
     assert "第 3 页未找到可衔接的上一页表格" in dialog._pending_note(dialog._sheets())
     # 上一页还在重算或识别失败时同样不接。
-    dialog._states[1].tables = [dialog._states[0].tables[0].__class__(first)]
-    dialog._states[1].regions = [first]
+    from table.model import Rect as ModelRect
+    first_model = ModelRect(first.x(), first.y(), first.x() + first.width(), first.y() + first.height())
+    dialog._states[1].tables = [dialog._states[0].tables[0].__class__(first_model)]
+    dialog._states[1].regions = [first_model]
     assert [members for _name, _document, members in dialog._sheets()] == [[(0, 0)], [(2, 0)]]
     dialog._states[1].regions = None
     dialog._states[1].tables = []
@@ -521,7 +524,7 @@ def check_xlsx_failure(app):
     from unittest.mock import patch
     from PySide6.QtCore import QSettings, QCoreApplication, QEvent
     from table import TableDialog
-    from table.dialog import _TableState
+    from table.session import TableState as _TableState
     from table.model import GridSpec
     from table.review import TableReview
 

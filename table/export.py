@@ -12,10 +12,10 @@ from .amounts import clean_excel_amount
 from .excel import column_types, excel_cell, output_type
 from .continuation import stack as stack
 from .review import join_lines
+from .session import SHEET_NAME as SHEET_NAME
 from .model import CORRECTED, CellMerge, GridSpec, TableCell, TableDocument
 from .validation import Severity, severity
 
-SHEET_NAME = "识别结果"
 FONT_NAME = "Microsoft YaHei UI"
 MINIMUM_COLUMN_WIDTH = 8.0
 MAXIMUM_COLUMN_WIDTH = 42.0

@@ -19,7 +19,7 @@ from ocr import OCRDocument, OCRResult
 from styles import tokens as T
 from table import controller
 from table.analysis import analyze
-from table.dialog import _PageState
+from table.session import WorkbenchSession
 from table.pages import ImagePage
 
 
@@ -41,7 +41,8 @@ class ProbeDialog(QDialog):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.pages = pages
-        self._states = [_PageState() for _ in pages]
+        self.session = WorkbenchSession(len(pages))
+        self._states = self.session.states
         self.pending = list(range(len(pages)))
         self.events = []
 

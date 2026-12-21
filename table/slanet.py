@@ -9,7 +9,8 @@
 import os
 from itertools import pairwise
 from statistics import median
-from threading import Lock
+from threading import Event, Lock
+from typing import Protocol
 
 import numpy as np
 
@@ -29,6 +30,16 @@ class TableStructureError(RuntimeError):
     """结构识别失败；调用方退回规则网格或手动网格。"""
 
 
+class TableStructureRecognizer(Protocol):
+    """表格结构识别契约；业务流程不耦合具体 ONNX 模型实现。"""
+
+    @property
+    def model_id(self) -> str: ...
+
+    def suggest_grid(self, image, *, cancelled: Event | None = None,
+                     foreground: bool = False) -> GridSpec: ...
+
+
 class SlanetPlus:
     """懒加载单例；同一会话串行推理。"""
 
@@ -40,6 +51,10 @@ class SlanetPlus:
             cls._instance._session = None
             cls._instance._lock = Lock()
         return cls._instance
+
+    @property
+    def model_id(self) -> str:
+        return f"slanet-plus:{MODEL_SHA256[:12]}"
 
     def _ensure(self):
         if self._session is not None:
@@ -81,7 +96,10 @@ class SlanetPlus:
                 boxes.append((points[0::2].min(), points[1::2].min(), points[0::2].max(), points[1::2].max()))
         return structure, boxes
 
-    def suggest_grid(self, image):
+    def suggest_grid(self, image, *, cancelled: Event | None = None,
+                     foreground: bool = False) -> GridSpec:
+        if cancelled is not None and cancelled.is_set():
+            raise TableStructureError("已取消表格结构识别")
         structure, boxes = self.structure(image)
         return grid_from_structure(logic_points(structure), boxes,
                                    image_width=image.shape[1], image_height=image.shape[0])

@@ -16,7 +16,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit, QTableWidgetSelectionRange
 
 from table import export
-from table.dialog import TableDialog, _TableState
+from table.dialog import TableDialog
+from table.session import TableState as _TableState
 from table.grid import STRUCTURE, Candidate, Suggestion
 from table.model import CellMerge, GridSpec, TableCell, TableDocument
 from table.pages import ImagePage

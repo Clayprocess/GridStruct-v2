@@ -212,8 +212,9 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
     return regions
 
 
-def _supplement(image, regions, native, on_stage):
+def _supplement(image, regions, native, on_stage, recognizer=None):
     # 裁区四周留白供检测器找行，擦掉留白中已有的字，避免相邻字段重复入表。
+    engine = OCREngine() if recognizer is None else recognizer
     results = list(native)
     for region in regions:
         rect = region.intersected(image.rect())
@@ -223,14 +224,14 @@ def _supplement(image, regions, native, on_stage):
                 if item.box.intersects(rect):
                     painter.fillRect(item.box.translated(-rect.topLeft()), QColor(T.PAPER_BACKGROUND))
         dx, dy = rect.x(), rect.y()
-        for item in OCREngine().recognize_image(crop, on_stage=on_stage):
+        for item in engine.recognize_image(crop, on_stage=on_stage):
             results.append(replace(item, raw_index=len(results), box=item.box.translated(dx, dy),
                                    polygon=tuple((x+dx, y+dy) for x, y in item.polygon),
                                    chars=tuple((ch, l+dx, r+dx) for ch, l, r in item.chars)))
     return tuple(results)
 
 
-def read_pdf_text(path, index, expected, image, *, on_stage=None):
+def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=None):
     """原生字框与局部补识统一使用页面像素坐标，无法可靠映射时交给整页 OCR。"""
     import cv2
     pdf = QPdfDocument(None)
@@ -250,4 +251,4 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None):
     if not visible:
         return None
     regions = _image_regions(pixels, gray, glyphs, hidden_rows)
-    return _supplement(image, regions, _lines(visible, expected), on_stage)
+    return _supplement(image, regions, _lines(visible, expected), on_stage, recognizer=recognizer)

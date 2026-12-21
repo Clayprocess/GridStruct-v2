@@ -126,7 +126,7 @@ def _submit_next(dialog):
     tokens, regions = dialog.page_request(index)
     if page.results is not None or tokens is not None:
         dialog.set_stage("structure", index)
-    request = _Request(image, page.results, dialog, index, tokens=tokens, regions=regions, state=dialog._states[index])
+    request = _Request(image, page.results, dialog, index, tokens=tokens, regions=regions, state=dialog.session.states[index])
     if isinstance(page, FilePage) and page.results is None and tokens is None:
         request.pdf_source = page.pdf_source()
     _active[dialog] = request
@@ -145,7 +145,7 @@ def _connect_workbench(dialog):
         request = _active.get(dialog)
         if request is not None:
             # 当前任务的页已被替换，旧图的文字和结构回调都不能进入新页。
-            if dialog._states[request.page] is request.state and request.state.queued:
+            if dialog.session.states[request.page] is request.state and request.state.queued:
                 return
             request.cancelled = True
         _submit_next(dialog)

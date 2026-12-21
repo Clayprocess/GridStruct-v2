@@ -10,7 +10,7 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMenu, QPushButton, QTableWidgetSelectionRange
 
-from table.dialog import _TableState
+from table.session import TableState as _TableState
 from table.review import TableReview
 from tools.preview_table_workbench import create_preview
 

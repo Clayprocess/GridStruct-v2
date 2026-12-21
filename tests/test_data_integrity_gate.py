@@ -16,7 +16,7 @@ from xlsxwriter.utility import xl_rowcol_to_cell
 from table import TableDialog, copy_capture_table, export
 from table.amounts import total_warnings
 from table.analysis import TableResult
-from table.dialog import _PageState, _TableState
+from table.session import PageState as _PageState, TableState as _TableState
 from table.export_plan import ExportPlan
 from table.grid import STRUCTURE, Candidate, Suggestion
 from table.model import CORRECTED, GridSpec, Rect, TableCell, TableDocument, Token

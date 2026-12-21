@@ -206,7 +206,8 @@ def check_resize_during_reanalysis(app):
     dialog._select_table(0)
     pending, restore = dialog._state.regions, dialog._state.restore
     canvas = dialog._canvas
-    assert pending == [moved] and not dialog._regions_button.isEnabled()
+    from table.model import Rect
+    assert pending == [Rect(moved.x(), moved.y(), moved.x() + moved.width(), moved.y() + moved.height())] and not dialog._regions_button.isEnabled()
     assert canvas.isEnabled() and canvas._corner_at(100, 40) is None
     start = QPoint(round(120 * canvas.scale), round(60 * canvas.scale))
     end = start + QPoint(15, 10)
@@ -242,7 +243,8 @@ def check_regions_failure_restores(app):
     app.processEvents()
     assert dialog._review is not None, "重新分析失败后这张表直接消失了"
     assert dialog._review.document.rows[0][0] == "人工改过", dialog._review.document.rows
-    assert dialog._state.table.rect == QRect(0, 0, 100, 40), "恢复的是改框前的表格和外框"
+    from table.model import Rect
+    assert dialog._state.table.rect == Rect(0, 0, 100, 40), "恢复的是改框前的表格和外框"
     assert "重新分析失败" in dialog._status.text()
     # 恢复后可以再改框重试。
     assert dialog._regions_button.isEnabled() and dialog._canvas._corner_at(0, 0) == "lt"

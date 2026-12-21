@@ -239,12 +239,13 @@ def check_grid_region_and_amount_interrupt(app):
     QTest.mouseMove(canvas, end)
     assert canvas._drag is not None and canvas._drag[0] == "new", "没有进入真实新框拖动"
     pending = QRect(canvas._drag[2])
+    pending_rect = Rect(pending.x(), pending.y(), pending.x() + pending.width(), pending.y() + pending.height())
     assert len(canvas.regions) == count, "鼠标未松开前不应提前提交新框"
     # 故意没有 mouseRelease：模式切换要按同一份预览框结算。
     dialog.set_mode("text")
     assert not dialog._regions_mode, "切文字模式遗留框选状态"
-    assert dialog._state.regions is not None and pending in dialog._state.regions, \
-        ("切模式丢失正在拖的新表格框", pending, dialog._state.regions)
+    assert dialog._state.regions is not None and pending_rect in dialog._state.regions, \
+        ("切模式丢失正在拖的新表格框", pending_rect, dialog._state.regions)
     assert len(dialog._state.tables) == count + 1
     close(app, dialog)
 
@@ -572,7 +573,7 @@ def check_escape_and_size(app):
     QTest.mouseMove(canvas, start + QPoint(10, 0))
     assert canvas.cursor().shape() == Qt.ClosedHandCursor
     QTest.keyClick(canvas, Qt.Key_Escape)
-    assert not dialog._regions_mode and dialog._current.rect == QRect(120, 130, 400, 160)
+    assert not dialog._regions_mode and dialog._current.rect == Rect(120, 130, 520, 290)
     dialog._regions_button.click()
     canvas = dialog._canvas
     start = QPoint(round(700 * canvas.scale), round(400 * canvas.scale))

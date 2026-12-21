@@ -16,7 +16,8 @@ from ocr import OCRResult
 from table import export
 from table.amounts import preview_amount
 from table.analysis import _shift, tokens_from_results
-from table.dialog import TableDialog, _TableState
+from table.dialog import TableDialog
+from table.session import TableState as _TableState
 from table.result_view import cell_tip
 from table.model import CONFIRMED, CORRECTED, PENDING, CellMerge, GridSpec, Rect, Token
 from table.review import TableReview, join_lines
