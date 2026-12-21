@@ -765,17 +765,20 @@ def check_document(app, mode):
     assert dialog._review.document.rows[1][1] == "1,201"
     assert dialog._table.item(1, 1).text() == "1,201"
 
-    # 默认不合并跨页表：一张表一个工作表，按“第N页-表M”命名。
-    assert [name for name, _document, _members in dialog._sheets()] == \
-        ["第1页-表1", "第1页-表2", "第2页-表1", "第3页-表1"]
-    # 第 2 页勾“接上一页”：接到第 1 页表 2 后面，重复表头去掉。
+    # 第 2 页是第 1 页表 2 的明确续表（表头一致且上方标有“续表”）：自动合并并同步按钮，重复表头去掉。
     dialog.show_page(1)
-    assert dialog._join.isEnabled()
-    QTest.mouseClick(dialog._join, Qt.LeftButton)
+    assert dialog._join.isEnabled() and dialog._join.isChecked()
     sheets = dialog._sheets()
     assert [name for name, _document, _members in sheets] == ["第1页-表1", "第1页-表2", "第3页-表1"]
     joined = sheets[1][1]
     assert joined.grid.row_count == 5 + 4 and joined.rows.count(joined.rows[0]) == 1, joined.rows
+    # 手动断开后立即恢复分表、取消选中；再点击重新接上。
+    QTest.mouseClick(dialog._join, Qt.LeftButton)
+    assert not dialog._join.isChecked() and len(dialog._sheets()) == 4
+    QTest.mouseClick(dialog._join, Qt.LeftButton)
+    assert dialog._join.isChecked()
+    sheets = dialog._sheets()
+    assert [name for name, _document, _members in sheets] == ["第1页-表1", "第1页-表2", "第3页-表1"]
     with patch("table.dialog.show_toast") as toast:
         dialog._copy()
         assert "第1页-表2" in toast.call_args.args[0]

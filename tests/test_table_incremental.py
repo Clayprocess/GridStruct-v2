@@ -41,7 +41,7 @@ def workbench(app, joined):
         dialog.apply_analysis(tokens, [TableResult(None, tokens, suggestion)], page=page)
     if joined:
         dialog.show_page(1)
-        dialog._join.click()
+        assert dialog._join.isChecked()
     focus_table(app, dialog)
     return dialog
 

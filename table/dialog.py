@@ -29,13 +29,13 @@ from ui import (
 from ui.motion import unfold_result
 from . import docx_export, export
 from .capture import copy_capture_table
-from .continuation import assess
+from .continuation import PageContext, assess, should_auto_join
 from .excel import column_types, excel_cell
 from .export_plan import ExportPlan, previous_ready, sheet_groups
 from .deskew import detect_skew
 from .editor import ADD_HORIZONTAL, ADD_VERTICAL, DELETE, SELECT, GridCanvas
 from .grid import STRATEGY_LABELS
-from .model import CellMerge, GridSpec
+from .model import CellMerge, GridSpec, Rect
 from .analysis import reading_order, text_source
 from .pages import FILE_SUFFIXES, FilePage, ImagePage
 from .regions import RegionCanvas, region_label
@@ -75,6 +75,10 @@ def _key(rect):
     return None if rect is None else (rect.x(), rect.y(), rect.width(), rect.height())
 
 
+def _to_rect(rect):
+    return None if rect is None else Rect(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
+
+
 @dataclass
 class _TableState:
     """页里一张表的分析结果与校对进度。rect 为它在整页里的位置；review 为 None 表示还在分析。"""
@@ -88,7 +92,13 @@ class _TableState:
     scope_suggestions: dict = field(default_factory=dict)
     resized_from: object = None  # 原框改大小时保留原表及其校对历史。
     exported: object = None
-    joined: bool = False  # 接上一页：导出时接在上一页最后一张表后面，同一个工作表
+    joined: bool = False  # 实际是否接上上一页（按钮选中态的唯一真值）
+    join_mode: str = "auto"  # "auto" | "manual_on" | "manual_off"
+    auto_joined: bool = False
+
+    def __post_init__(self):
+        if self.joined and self.join_mode == "auto":
+            self.join_mode = "manual_on"
 
 
 @dataclass
@@ -104,6 +114,7 @@ class _PageState:
     restore: list | None = None  # 与 regions 同时有值：改框前的表格，重新分析失败时原样恢复
     included: str | None = None  # 用户明确选择按表格展示的兜底区域。
     text_source: str = ""
+    page_height: int = 0
 
     @property
     def table(self):
@@ -220,6 +231,7 @@ class TableDialog(BaseDialog):
         waiting.addWidget(self._wait_label, 1)
         self._waiting.notice = QHBoxLayout()
         self._waiting.notice.addStrut(T.WORKBENCH_PILL_HEIGHT)
+        self._waiting.notice.addStretch()
         waiting.addLayout(self._waiting.notice)
         self._stack.addWidget(self._waiting)
         for number, key in enumerate(self.space.panes, 1):
@@ -238,12 +250,26 @@ class TableDialog(BaseDialog):
         self._translation_progress = self.space.panes["reference"].progress
         self._page_count = StatusLabel()
         self._page_count.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._failed_pages = QLabel()
+        self._failed_pages.setObjectName("FailedPagesLink")
+        self._failed_pages.setTextFormat(Qt.RichText)
+        self._failed_pages.setOpenExternalLinks(False)
+        self._failed_pages.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        self._failed_pages.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._failed_pages.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        self._failed_pages.linkActivated.connect(self._open_failed_page)
+        self._failed_pages.hide()
+        self._retry_page = AppButton("重试此页", kind="secondary", icon="rotate-cw")
+        self._retry_page.clicked.connect(lambda: self.retry_page())
+        self._retry_page.hide()
         self._text_source = StatusLabel()
         self._text_source.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._stack.currentChanged.connect(self._sync_result_actions)
         self._sync_result_actions()
         self.finished.connect(self._progress.hide)
         self.finished.connect(self._page_count.hide)
+        self.finished.connect(self._failed_pages.hide)
+        self.finished.connect(self._retry_page.hide)
         if self.pages:
             self._setup_pages()
         elif self._file_document:
@@ -295,8 +321,17 @@ class TableDialog(BaseDialog):
         self._include.hide()
         self._resolve.hide()
         pane.notice.insertWidget(0, self._page_count)
-        pane.notice.insertWidget(2 if pane is self._table_pane else 1, self._text_source)
+        pane.notice.insertWidget(1, self._failed_pages)
+        pane.notice.insertWidget(3 if pane is self._table_pane else 2, self._text_source)
+        if pane is self._table_pane:
+            retry_index = pane.notice.indexOf(self._export)
+        elif isinstance(pane, (DocumentPane, TextPane)):
+            retry_index = pane.notice.indexOf(pane._copy)
+        else:
+            retry_index = pane.notice.count()
+        pane.notice.insertWidget(retry_index, self._retry_page)
         self._page_count.setVisible(not self._progress.isHidden())
+        self._sync_failed_pages()
         self._sync_text_source()
 
     def _sync_text_source(self):
@@ -921,7 +956,8 @@ class TableDialog(BaseDialog):
     def _fit_table_tools(self):
         # 留足选区求和与复制操作的宽度，多表时优先折叠标签。
         reserve = self._summary.fontMetrics().horizontalAdvance("求和 18,450.00") + 6 * T.SPACE_1
-        for button in (self._copy_button, self._export, self._page_count, self._text_source):
+        for button in (self._copy_button, self._export, self._page_count, self._failed_pages,
+                       self._retry_page, self._text_source):
             if not button.isHidden():
                 reserve += button.sizeHint().width()
         self._table_picker.available = self._table.width() - reserve
@@ -1313,7 +1349,7 @@ class TableDialog(BaseDialog):
         state = self._states[index]
         return state.tokens, state.regions
 
-    def apply_analysis(self, tokens, tables, page=None):
+    def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
         """tables 为 analysis.TableResult 序列：首次分析是自动框出的全部表，改框后是改过的那几张。"""
         index = self._index if page is None else page
         state = self._states[index]
@@ -1332,10 +1368,13 @@ class TableDialog(BaseDialog):
             ]
             state.regions = state.restore = None
         state.tokens = tokens
+        if page_height:
+            state.page_height = page_height
         state.text_source = tables[0].text_source if tables else text_source(tokens)
         if index == self._index:
             self._sync_text_source()
         state.error = ""
+        self._sync_auto_joins()
         if index == self._index and self.mode == "text":
             self._table_dirty = True
             if self.space.composing:
@@ -1349,8 +1388,10 @@ class TableDialog(BaseDialog):
             else:
                 self._show_table()
         self._update_progress()
-        if index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
+        if index < self._index and self.mode == "table" and self._review is not None:
             self._refresh_findings()
+            self._sync_join_button()
+            self._update_table_status_line()
         self._resume_export()
 
     @staticmethod
@@ -1412,11 +1453,13 @@ class TableDialog(BaseDialog):
                 else:
                     self._show_table()
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
-            elif index < self._index and self.mode == "table" and self._review is not None and self._current.joined:
-                self._refresh_findings()
-                self._sync_join_label()
         elif self.mode == "table" and index == self._index and not _ready(self._current):
             self._show_table_status()
+        self._sync_auto_joins()
+        if index < self._index and self.mode == "table" and self._review is not None:
+            self._refresh_findings()
+            self._sync_join_button()
+            self._update_table_status_line()
         self._update_progress()
         if self.mode == "text" and index == self._index and self.text_pane is None:
             self._wait_label.setText(self._page_prefix() + self._failure_message())
@@ -1452,10 +1495,8 @@ class TableDialog(BaseDialog):
             self._canvas.set_bounds_editable(enabled and state.can_edit_regions)
         # 框选时切表会重建画布、丢掉没应用的框，先锁住。
         self._table_picker.setEnabled(not self._regions_mode)
-        current = self._current
         # 只有本页第一张表能接上一页：它上面紧挨着的就是上一页最后一张表。
-        with QSignalBlocker(self._join):
-            self._join.setChecked(current is not None and current.joined)
+        self._sync_join_button()
         self._join.setEnabled(enabled and self._index > 0 and state.current == 0)
         self._join_group.setVisible(self._index > 0 and state.current == 0)
         self._sync_join_label()
@@ -1464,9 +1505,26 @@ class TableDialog(BaseDialog):
         if self._amount_preview:
             self._lock_amount_preview(True)
 
+    def _sync_join_button(self):
+        current = self._current
+        with QSignalBlocker(self._join):
+            self._join.setChecked(current is not None and current.joined)
+
+    def _auto_join_note(self):
+        if (self._index > 0 and self._state.current == 0
+                and self._current is not None and self._current.auto_joined and self._current.joined):
+            return f"已自动接第 {self._index} 页"
+        return ""
+
     def _sync_join_label(self, *, notify=False):
-        joined = bool(self._state.tables) and self._state.tables[0].joined
-        tip = "接到上一页最后一张表，导出为同一个工作表"
+        table = self._state.tables[0] if self._state.tables else None
+        joined = bool(table) and table.joined
+        if joined and table.auto_joined and previous_ready(self._states, self._index):
+            tip = f"已自动接第 {self._index} 页，导出为同一个工作表（点击可断开）"
+        elif table is not None and table.join_mode == "manual_off":
+            tip = "已手动断开，点击可接上一页"
+        else:
+            tip = "接到上一页最后一张表，导出为同一个工作表"
         if joined:
             if not previous_ready(self._states, self._index):
                 tip = "上一页暂无可接的表，将单独导出"
@@ -1477,6 +1535,123 @@ class TableDialog(BaseDialog):
         self._join.setToolTip(tip)
         if self._state.tables:
             self._tabs.setTabToolTip(0, tip if joined else "")
+
+    def _failure_links(self, failed):
+        return tuple((f"第 {page + 1} 页", page) for page in failed)
+
+    def _open_failed_page(self, href):
+        if href == "more":
+            menu = QMenu(self)
+            for page, state in enumerate(self._states):
+                if state.error:
+                    menu.addAction(f"第 {page + 1} 页", lambda checked=False, p=page: self.show_page(p))
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(self._failed_pages.mapToGlobal(self._failed_pages.rect().bottomLeft()))
+            return
+        self.show_page(int(href))
+
+    def _sync_failed_pages(self):
+        failed = tuple(i for i, state in enumerate(self._states) if state.error)
+        show_links = len(self.pages) > 1 and bool(failed)
+        self._failed_pages.setVisible(show_links)
+        if show_links:
+            shown = failed[:5]
+            anchors = "、".join(f'<a href="{i}">第 {i + 1} 页</a>' for i in shown)
+            if len(failed) > len(shown):
+                anchors += f'、<a href="more">等 {len(failed)} 页</a>'
+            self._failed_pages.setText(f"失败：{anchors}")
+            all_numbers = "、".join(str(i + 1) for i in failed)
+            self._failed_pages.setToolTip(f"第 {all_numbers} 页识别失败，点击页码定位")
+        else:
+            self._failed_pages.clear()
+            self._failed_pages.setToolTip("")
+        can_retry = bool(self._state.error) and self._state.regions is None if self.pages else False
+        self._retry_page.setVisible(can_retry)
+        self._retry_page.setEnabled(can_retry)
+
+    def retry_page(self, index=None):
+        """仅重试指定失败页，不动其他页结果、人工改字或导出流程。"""
+        target = self._index if index is None else index
+        if not 0 <= target < len(self.pages):
+            return False
+        state = self._states[target]
+        if not state.error:
+            return False
+        self._cancel_export()
+        page = self.pages[target]
+        if state.analyzed and state.tables:
+            previous = state.tables
+            state.tables = [_TableState(table.rect, resized_from=table) for table in previous]
+            state.regions = [table.rect for table in previous]
+            state.restore = previous
+            state.stage = STAGES["structure"]
+        else:
+            state.stage = STAGES["structure"] if page.results is not None else STAGES["recognizing"]
+        state.error = ""
+        state.queued = False
+        if target == self._index:
+            if self.mode == "text":
+                self._show_text_page()
+            elif self._table_pane is not None and not self._regions_mode:
+                if _ready(self._current):
+                    self._sync_tabs()
+                    self._status.setText(f"{self._page_prefix()}{state.stage}")
+                else:
+                    self._show_table_status()
+        self._update_progress()
+        self.analysisRequested.emit()
+        return True
+
+    def _page_context(self, page_index, table):
+        state = self._states[page_index]
+        return PageContext(table.review.document, state.tokens or (), _to_rect(table.rect), state.page_height)
+
+    def _sync_auto_joins(self):
+        group_first = None
+        group_end_page = -1
+        for page, state in enumerate(self._states):
+            ready_page = (state.analyzed and not state.error and state.regions is None and bool(state.tables))
+            if not ready_page or state.tables[0].review is None:
+                if state.tables and state.tables[0].join_mode == "auto":
+                    state.tables[0].joined = False
+                    state.tables[0].auto_joined = False
+                group_first = None
+                group_end_page = -1
+                continue
+            first_table = state.tables[0]
+            if page > 0:
+                prev_ok = previous_ready(self._states, page) and group_end_page == page - 1 and group_first is not None
+                if first_table.join_mode == "auto":
+                    if prev_ok:
+                        prev_table = self._states[page - 1].tables[-1]
+                        joined = should_auto_join(
+                            group_first,
+                            self._page_context(page - 1, prev_table),
+                            self._page_context(page, first_table),
+                        )
+                    else:
+                        joined = False
+                    first_table.joined = joined
+                    first_table.auto_joined = joined
+                elif first_table.join_mode == "manual_off":
+                    first_table.joined = False
+                    first_table.auto_joined = False
+                else:
+                    first_table.auto_joined = False
+            else:
+                first_table.joined = False
+                first_table.auto_joined = False
+                prev_ok = False
+            last_table = state.tables[-1]
+            if last_table.review is None:
+                group_first = None
+                group_end_page = -1
+            elif (len(state.tables) == 1 and prev_ok and first_table.joined
+                  and not assess(group_first, first_table.review.document).conflict):
+                group_end_page = page
+            else:
+                group_first = last_table.review.document
+                group_end_page = page
 
     # ---- 翻页与切换表格 ----
 
@@ -1573,6 +1748,7 @@ class TableDialog(BaseDialog):
         self.space.dismiss()
         self.space.stop()
         self._sync_text_source()
+        self._sync_auto_joins()
         if self._index == 0:
             self.entry_document = None
         if self._index in self._text_panes:
@@ -1617,6 +1793,7 @@ class TableDialog(BaseDialog):
             self._page_input.setToolTip(f"{self.pages[index].label}；输入页码后回车跳转")
             self._previous_page.setEnabled(index > 0)
             self._next_page.setEnabled(index < len(self.pages) - 1)
+        self._sync_failed_pages()
 
     def _save_position(self):
         self._table.cancel_freeze()
@@ -1757,6 +1934,7 @@ class TableDialog(BaseDialog):
     def _update_progress(self):
         if len(self.pages) > 1:
             self._sync_page_progress()
+        self._sync_failed_pages()
         if self._table_pane is None:
             return
         if not self._regions_mode:
@@ -1811,13 +1989,19 @@ class TableDialog(BaseDialog):
             state.queued = False
             state.stage = STAGES["structure"]
             self.analysisRequested.emit()
+        self._sync_auto_joins()
+        self._sync_failed_pages()
         self._show_table()
 
     def _join_toggled(self, checked):
         if self._current is not None:
+            self._current.join_mode = "manual_on" if checked else "manual_off"
             self._current.joined = checked
+            self._current.auto_joined = False
+            self._sync_auto_joins()
             self._refresh_findings()
             self._sync_join_label(notify=checked)
+            self._update_table_status_line()
 
     def _check_continuation(self):
         previous = []
@@ -1850,13 +2034,18 @@ class TableDialog(BaseDialog):
             return
         self.space.dismiss()
         review = self._review
-        if text_changed and self._current.joined:
+        if text_changed:
+            was_joined = self._current.joined
             before = review.findings
-            self._check_continuation()
-            after = review.findings
-            if before is not after:
-                positions.update(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+            self._sync_auto_joins()
+            if self._current.joined or was_joined:
+                self._check_continuation()
+                after = review.findings
+                if before is not after:
+                    positions.update(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+            self._sync_join_button()
             self._sync_join_label()
+            self._update_table_status_line()
         self._table.refresh_cells(review.document, positions, review.findings, text_changed)
         self._refresh_actions()
         if text_changed:
@@ -1891,11 +2080,21 @@ class TableDialog(BaseDialog):
         table.apply_freeze(grid, self._current.frozen)
         self._syncing = False
         self._sync_join_label()
-        prefix = self._page_prefix() + (self._current.message + " · " if self._current.message else "")
-        self._status.setText(f"{prefix}{grid.row_count} 行 × {grid.column_count} 列"
-                             + (f" · {len(grid.merges)} 处合并" if grid.merges else ""))
+        self._update_table_status_line()
         self._refresh_actions()
         self._selection_changed()
+
+    def _update_table_status_line(self):
+        if self._review is None or self._regions_mode:
+            return
+        grid = self._review.document.grid
+        prefix = self._page_prefix() + (self._current.message + " · " if self._current.message else "")
+        note = self._auto_join_note()
+        self._status.setText(
+            f"{prefix}{grid.row_count} 行 × {grid.column_count} 列"
+            + (f" · {len(grid.merges)} 处合并" if grid.merges else "")
+            + (f" · {note}" if note else "")
+        )
 
     def _refresh_actions(self):
         review = self._review
@@ -2130,7 +2329,8 @@ class TableDialog(BaseDialog):
             f"已完成 {plan.count} 页。切页或按 Esc 可取消等待。"
             + plan.failure_warning,
             confirm_text="导出全部（等待识别完成）", cancel_text="取消",
-            alternate_text=f"导出已完成部分（{plan.count} 页）" if can_export else None)
+            alternate_text=f"导出已完成部分（{plan.count} 页）" if can_export else None,
+            links=self._failure_links(plan.failed), on_link=self.show_page)
         dialog.setAttribute(Qt.WA_DeleteOnClose)
         result = dialog.exec()
         if result == MessageDialog.Accepted:
@@ -2175,10 +2375,12 @@ class TableDialog(BaseDialog):
                 self._pending_export = action, toast
                 return None
         if not plan.completed:
-            show_message(self, "没有可导出的页面", plan.failure_warning)
+            show_message(self, "没有可导出的页面", plan.failure_warning,
+                         links=self._failure_links(plan.failed), on_link=self.show_page)
             return None
         if strategy == "confirm" and not ask_confirmation(
-                self, "部分页面识别失败", plan.failure_warning, confirm_text=f"仍导出 {plan.count} 页"):
+                self, "部分页面识别失败", plan.failure_warning, confirm_text=f"仍导出 {plan.count} 页",
+                links=self._failure_links(plan.failed), on_link=self.show_page):
             return None
         return plan
 
@@ -2186,10 +2388,12 @@ class TableDialog(BaseDialog):
         # 保存框也会处理后台回调。不能写入已失效的快照，也不能把新完成的页追加进来。
         latest = ExportPlan.evaluate(self._states)
         if not set(plan.completed).issubset(latest.completed):
-            show_message(self, "导出范围已变化", latest.failure_warning + "请重新选择导出范围。")
+            show_message(self, "导出范围已变化", latest.failure_warning + "请重新选择导出范围。",
+                         links=self._failure_links(latest.failed), on_link=self.show_page)
             return False
         return latest.failed == plan.failed or ask_confirmation(
-            self, "部分页面识别失败", latest.failure_warning, confirm_text=f"仍导出 {plan.count} 页")
+            self, "部分页面识别失败", latest.failure_warning, confirm_text=f"仍导出 {plan.count} 页",
+            links=self._failure_links(latest.failed), on_link=self.show_page)
 
     def _word_page(self, index):
         state, page = self._states[index], self.pages[index]
