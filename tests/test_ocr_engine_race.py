@@ -7,14 +7,14 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QImage
 
-from ocr.engine import OCREngine
+from ocr.engine import OCREngine, _PriorityGate
 from table.slanet import SlanetPlus, TableStructureError
 
 
 def _isolated_engine():
     engine = object.__new__(OCREngine)
     engine._engine = None
-    engine._lock = Lock()
+    engine._lock = _PriorityGate()
     return engine
 
 

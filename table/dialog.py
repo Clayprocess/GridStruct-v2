@@ -1718,6 +1718,8 @@ class TableDialog(BaseDialog):
             self._previous_page.setEnabled(index > 0)
             self._next_page.setEnabled(index < len(self.pages) - 1)
         self._sync_failed_pages()
+        if self._shown_once and not self._state.analyzed and not self._state.error:
+            self.analysisRequested.emit()
 
     def _save_position(self):
         self._table.cancel_freeze()

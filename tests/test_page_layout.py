@@ -18,7 +18,7 @@ from table.review import TableReview
 
 @pytest.fixture(autouse=True)
 def no_model(monkeypatch):
-    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", lambda self, pixels: None)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", lambda self, pixels, **_kw: None)
     monkeypatch.setattr(OCREngine, "recognize_image", Mock(side_effect=AssertionError("重复 OCR")))
 
 

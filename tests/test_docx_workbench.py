@@ -21,7 +21,7 @@ from tools.check_recognition_workbench import flush, wait
 def pages(qapp, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat)
     monkeypatch.setattr("settings.get_settings", lambda: settings)
-    monkeypatch.setattr("table.analysis.SlanetPlus.suggest_grid", lambda self, pixels: None)
+    monkeypatch.setattr("table.analysis.SlanetPlus.suggest_grid", lambda self, pixels, **_kw: None)
     monkeypatch.setattr("table.dialog.show_message", Mock())
     monkeypatch.setattr("table.dialog.show_toast", Mock())
     # 无字体的离屏 Qt 会把大标题画成连排方框，误检为第三张表。

@@ -12,6 +12,7 @@ from PySide6.QtPdf import QPdfDocument
 
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
+from .session import AnalysisYielded
 
 
 def _page_boxes(path, index, text, size):
@@ -212,11 +213,16 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
     return regions
 
 
-def _supplement(image, regions, native, on_stage, recognizer=None):
+def _supplement(image, regions, native, on_stage, recognizer=None, *,
+                cancelled=None, foreground=False, should_yield=None):
     # 裁区四周留白供检测器找行，擦掉留白中已有的字，避免相邻字段重复入表。
     engine = OCREngine() if recognizer is None else recognizer
     results = list(native)
     for region in regions:
+        if cancelled is not None and cancelled.is_set():
+            return None
+        if should_yield is not None and should_yield():
+            raise AnalysisYielded()
         rect = region.intersected(image.rect())
         crop = image.copy(rect)
         with QPainter(crop) as painter:
@@ -224,16 +230,21 @@ def _supplement(image, regions, native, on_stage, recognizer=None):
                 if item.box.intersects(rect):
                     painter.fillRect(item.box.translated(-rect.topLeft()), QColor(T.PAPER_BACKGROUND))
         dx, dy = rect.x(), rect.y()
-        for item in engine.recognize_image(crop, on_stage=on_stage):
+        for item in engine.recognize_image(crop, on_stage=on_stage, cancelled=cancelled, foreground=foreground):
             results.append(replace(item, raw_index=len(results), box=item.box.translated(dx, dy),
                                    polygon=tuple((x+dx, y+dy) for x, y in item.polygon),
                                    chars=tuple((ch, l+dx, r+dx) for ch, l, r in item.chars)))
+        if cancelled is not None and cancelled.is_set():
+            return None
     return tuple(results)
 
 
-def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=None):
+def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=None,
+                  cancelled=None, foreground=False, should_yield=None):
     """原生字框与局部补识统一使用页面像素坐标，无法可靠映射时交给整页 OCR。"""
     import cv2
+    if cancelled is not None and cancelled.is_set():
+        return None
     pdf = QPdfDocument(None)
     if pdf.load(path) != QPdfDocument.Error.None_ or index >= pdf.pageCount():
         return None
@@ -251,4 +262,5 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=Non
     if not visible:
         return None
     regions = _image_regions(pixels, gray, glyphs, hidden_rows)
-    return _supplement(image, regions, _lines(visible, expected), on_stage, recognizer=recognizer)
+    return _supplement(image, regions, _lines(visible, expected), on_stage, recognizer=recognizer,
+                       cancelled=cancelled, foreground=foreground, should_yield=should_yield)

@@ -3,7 +3,8 @@
 
 import os
 import math
-from threading import Event, Lock
+from contextlib import contextmanager
+from threading import Condition, Event, Lock
 from typing import Protocol
 from PySide6.QtGui import QPixmap, QImage
 from PySide6.QtCore import QRectF
@@ -16,6 +17,59 @@ _MODELS = {
     "det": "PP-OCRv6_det_small.onnx",
     "rec": "PP-OCRv6_rec_small.onnx",
 }
+
+
+def _cpu_threads() -> int:
+    return max(1, min(4, (os.cpu_count() or 4) // 2))
+
+
+class _PriorityGate:
+    """两级优先级互斥闸门：有前台等待时优先唤醒前台，无轮询。"""
+
+    def __init__(self):
+        self._cond = Condition(Lock())
+        self._held = False
+        self._fg_waiters = 0
+
+    def locked(self) -> bool:
+        with self._cond:
+            return self._held
+
+    def foreground_waiting(self) -> bool:
+        with self._cond:
+            return self._fg_waiters > 0
+
+    def _acquire(self, foreground: bool) -> None:
+        with self._cond:
+            if foreground:
+                self._fg_waiters += 1
+            try:
+                while self._held or (not foreground and self._fg_waiters > 0):
+                    self._cond.wait()
+                self._held = True
+            finally:
+                if foreground:
+                    self._fg_waiters -= 1
+
+    def _release(self) -> None:
+        with self._cond:
+            self._held = False
+            self._cond.notify_all()
+
+    @contextmanager
+    def acquire(self, *, foreground: bool = True):
+        self._acquire(foreground)
+        try:
+            yield
+        finally:
+            self._release()
+
+    def __enter__(self):
+        self._acquire(True)
+        return self
+
+    def __exit__(self, *_args):
+        self._release()
 
 
 class TextRecognizer(Protocol):
@@ -40,12 +94,16 @@ class OCREngine:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._engine = None
-            cls._instance._lock = Lock()
+            cls._instance._lock = _PriorityGate()
         return cls._instance
 
     @classmethod
     def busy(cls):
         return cls._instance is not None and cls._instance._lock.locked()
+
+    @classmethod
+    def foreground_waiting(cls) -> bool:
+        return cls._instance is not None and cls._instance._lock.foreground_waiting()
 
     @property
     def engine_id(self) -> str:
@@ -64,6 +122,8 @@ class OCREngine:
         # 不跑方向分类：屏幕截图和扫描件里的文字行都是正的，分类器却常把整行长英文判成倒置，
         # 转 180° 后识别出“¿sd e s”这类乱码（实测）；关掉后同一张图逐行正确，表格样张也多认出两格。
         params["Global.use_cls"] = False
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = _cpu_threads()
+        params["EngineConfig.onnxruntime.inter_op_num_threads"] = 1
         self._engine = RapidOCR(params=params)
 
     def recognize(self, pixmap: QPixmap) -> list[OCRResult]:
@@ -74,12 +134,14 @@ class OCREngine:
         """后台任务使用独立 QImage，串行复用 ONNX 会话。"""
         if image.isNull():
             raise ValueError("没有可识别的图片")
-        with self._lock:
+        with self._lock.acquire(foreground=foreground):
             if cancelled is not None and cancelled.is_set():
                 return []
             if on_stage is not None and self._engine is None:
                 on_stage("loading")
             self._ensure()
+            if cancelled is not None and cancelled.is_set():
+                return []
             if on_stage is not None:
                 on_stage("recognizing")
             return self._recognize_image(image)
@@ -87,10 +149,12 @@ class OCREngine:
     def recognize_lines(self, crops, *, cancelled: Event | None = None,
                         foreground: bool = False) -> tuple[tuple[str, float], ...]:
         """已经按行裁好的 BGR 小图直接批量读字，避免窄列被检测器当成竖排。"""
-        with self._lock:
+        with self._lock.acquire(foreground=foreground):
             if cancelled is not None and cancelled.is_set():
                 return ()
             self._ensure()
+            if cancelled is not None and cancelled.is_set():
+                return ()
             result = self._engine.recognize_txt(crops)
             return tuple(zip(result.txts, result.scores))
 

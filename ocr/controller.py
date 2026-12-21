@@ -1,5 +1,6 @@
 """串行后台 OCR 服务与可取消的窗口任务。"""
 
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 import logging
@@ -51,6 +52,7 @@ class _Request:
     capture: object = None
     started_at: float = 0
     stage: OCRState = OCRState.QUEUED
+    foreground: bool = True
 
 
 class _Worker(QObject):
@@ -65,10 +67,12 @@ class _Worker(QObject):
     @Slot(object)
     def recognize(self, request):
         if request.cancelled.is_set():
+            self.finished.emit(request, [], "")
             return
         try:
             results = OCREngine().recognize_image(
-                request.image, on_stage=lambda stage: self._stage(request, stage))
+                request.image, on_stage=lambda stage: self._stage(request, stage),
+                cancelled=request.cancelled, foreground=request.foreground)
         except Exception as exc:
             logging.exception("文字识别失败")
             message = ("缺少文字识别组件，请重新解压完整安装包后重试。" if isinstance(exc, FileNotFoundError)
@@ -85,6 +89,7 @@ class _Worker(QObject):
 
 class _Service(QObject):
     requested = Signal(object)
+    _dispatch = Signal(object)
     finished = Signal(object, object, str)
     stage = Signal(object, str)
 
@@ -93,13 +98,33 @@ class _Service(QObject):
         self._thread = QThread(self)
         self._worker = _Worker()
         self.active = None
+        self._fg_queue = deque()
+        self._bg_queue = deque()
         self._worker.moveToThread(self._thread)
-        self.requested.connect(self._worker.recognize)
+        self.requested.connect(self._enqueue)
+        self._dispatch.connect(self._worker.recognize)
         self._worker.stage.connect(self._stage)
         self._worker.finished.connect(self._finished)
         self._thread.finished.connect(self._worker.deleteLater)
         app.aboutToQuit.connect(self.shutdown)
         self._thread.start()
+
+    @Slot(object)
+    def _enqueue(self, request):
+        (self._fg_queue if request.foreground else self._bg_queue).append(request)
+        self._pump()
+
+    def _pump(self):
+        if self.active is not None:
+            return
+        while self._fg_queue or self._bg_queue:
+            queue = self._fg_queue if self._fg_queue else self._bg_queue
+            request = queue.popleft()
+            if request.cancelled.is_set():
+                continue
+            self.active = request
+            self._dispatch.emit(request)
+            return
 
     @Slot(object, str)
     def _stage(self, request, stage):
@@ -109,7 +134,9 @@ class _Service(QObject):
     @Slot(object, object, str)
     def _finished(self, request, results, error):
         self.active = None
-        self.finished.emit(request, results, error)
+        if not request.cancelled.is_set():
+            self.finished.emit(request, results, error)
+        self._pump()
 
     def shutdown(self):
         # ONNX 同步调用不能安全强杀；退出时等待它释放共享模型。
@@ -215,7 +242,7 @@ class OCRController(QObject):
         self._document = None
         self._automatic = automatic
         self.recognized.emit([])
-        request = _Request(pixmap.toImage().copy(), Event(), prepare)
+        request = _Request(pixmap.toImage().copy(), Event(), prepare, foreground=not automatic)
         self._request = request
         # 窗口销毁后，排队任务与迟到结果均作废。
         self.destroyed.connect(lambda _=None, flag=request.cancelled: flag.set())

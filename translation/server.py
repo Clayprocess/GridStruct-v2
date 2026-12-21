@@ -18,6 +18,7 @@ _LOOPBACK = "127.0.0.1"
 
 
 def _command(metadata, port, key_file, alias):
+    threads = max(1, min(4, (os.cpu_count() or 4) // 2))
     return [
         str(metadata.executable), "-m", str(metadata.model),
         "--offline", "--host", _LOOPBACK, "--port", str(port), "-np", "1",
@@ -25,7 +26,7 @@ def _command(metadata, port, key_file, alias):
         "--log-disable", "--metrics", "--api-key-file", str(key_file), "--alias", alias,
         "--override-kv", f"tokenizer.ggml.eos_token_id=int:{metadata.eos_token_id}",
         "--device", "none", "--no-op-offload", "--no-kv-offload", "--fit", "off",
-        "-ngl", "0", "--no-context-shift", "-c", "8192", "-n", "4096", "-t", "4",
+        "-ngl", "0", "--no-context-shift", "-c", "8192", "-n", "4096", "-t", str(threads),
     ]
 
 

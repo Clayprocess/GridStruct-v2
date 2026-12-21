@@ -534,11 +534,12 @@ def check_pdf_rotation(pdf):
     bar = dialog.space.image_tools
     before = dialog.pages[0].render()
     top_click(bar.left)
-    assert controller._active[dialog].image == before.transformed(QTransform().rotate(-90))
+    rotated = controller._active[dialog]
+    assert rotated.image == before.transformed(QTransform().rotate(-90))
     dialog.show_page(1)
     assert dialog.pages[1].render() == before
     dialog.show_page(0)
-    assert dialog.pages[0].render() == controller._active[dialog].image
+    assert not rotated.cancelled and dialog.pages[0].render() == rotated.image
     dialog.close()
     flush(app)
 

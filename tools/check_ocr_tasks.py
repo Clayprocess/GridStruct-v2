@@ -33,7 +33,7 @@ class _Engine:
         self.plans = []
         self.calls = 0
 
-    def recognize_image(self, image, on_stage):
+    def recognize_image(self, image, on_stage, *, cancelled=None, foreground=True):
         plan = self.plans[self.calls]
         self.calls += 1
         if plan.cold:

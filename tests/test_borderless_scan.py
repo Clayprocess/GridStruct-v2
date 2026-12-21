@@ -12,7 +12,7 @@ from table.review import build_document
 
 @pytest.fixture(autouse=True)
 def no_model(monkeypatch):
-    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", lambda self, pixels: None)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", lambda self, pixels, **_kw: None)
 
 
 def paper():
@@ -105,7 +105,7 @@ def test_recover_narrow_column_once(monkeypatch, score):
             raw.append(word(110, y+j*17, "乙"))
     calls = []
 
-    def recognize(self, crops):
+    def recognize(self, crops, **_kw):
         calls.append(len(crops))
         return [("甲乙丙", score)] * len(crops)
 
@@ -146,7 +146,7 @@ def test_mark_over_first_row(monkeypatch):
                 raw.append(word(x, y, "丙"))
     pixels[30:33, 35:105] = 0
     monkeypatch.setattr(OCREngine, "recognize_image", lambda *args, **kwargs: raw)
-    monkeypatch.setattr(OCREngine, "recognize_lines", lambda self, crops: [("1", .99), ("007", .99)])
+    monkeypatch.setattr(OCREngine, "recognize_lines", lambda self, crops, **_kw: [("1", .99), ("007", .99)])
     _, (table,) = run(pixels)
     assert values(table)[0] == ("1", "007", "甲", "乙")
 
