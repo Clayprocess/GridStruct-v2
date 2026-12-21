@@ -89,12 +89,13 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
             assert UUID(link_id).version == 4
             assert url.query == (
                 f"url={quote(expected, safe='')}&type=chat&deeplinkId={link_id}"
-                "&directDl=true&msLaunch=true&enableMobilePage=true&suppressPrompt=true"
+                "&directDl=true&msLaunch=true&enableMobilePage=true"
             )
             assert params == {"type": ["chat"], "directDl": ["true"], "msLaunch": ["true"],
-                              "enableMobilePage": ["true"], "suppressPrompt": ["true"]}
+                              "enableMobilePage": ["true"]}
             _, query = chat.split("?")
             assert parse_qs(query) == {"users": [recipient], "message": [message]}
+            assert qapp.clipboard().text() == message
     finally:
         window.close()
         window.deleteLater()
@@ -179,7 +180,7 @@ def test_feedback_four_displays(qapp, monkeypatch):
     assert len(dialog._teams_url("dev@example.invalid", template).toEncoded()) < 2048
 
     # 长地址只省去问题类型示例，不能截断多字节正文或丢掉填写项。
-    recipient = "a" * 60 + "@example.invalid"
+    recipient = "a" * 80 + "@example.invalid"
     assert len(dialog._teams_url(recipient, template).toEncoded()) >= 2048
     with patch.object(dialog.QDesktopServices, "openUrl", return_value=True) as opened:
         SettingsDialog._open_feedback(None, recipient, template)
@@ -189,3 +190,4 @@ def test_feedback_four_displays(qapp, monkeypatch):
         chat, = parse_qs(urlsplit(encoded.decode()).query)["url"]
         message, = parse_qs(chat.split("?")[1])["message"]
         assert summary in message and message.endswith("问题类型：\n复现步骤：\n实际结果：\n期望结果：")
+    assert qapp.clipboard().text() == template

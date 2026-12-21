@@ -734,7 +734,7 @@ Rectangle {
                         objectName: "feedbackRow"
                         title: "反馈问题"
                         keywords: "复制反馈模板 打开 Teams"
-                        hint: root.feedback ? "在 Teams 中编辑后自行发送。" : "未配置 Teams 接收人，可复制模板反馈。"
+                        hint: root.feedback ? "自动复制并打开 Teams；未预填时在聊天框按 Ctrl+V 粘贴后编辑发送。" : "未配置 Teams 接收人，可复制模板反馈。"
                         stacked: true
                         GeminiPillButton { objectName: "teams"; text: "打开 Teams"; enabled: root.feedback }
                         GeminiPillButton { objectName: "copy"; text: "复制反馈模板" }
