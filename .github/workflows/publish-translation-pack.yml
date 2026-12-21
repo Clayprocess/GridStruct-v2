@@ -167,17 +167,22 @@ jobs:
           else
             gh release create "$tag" "$PACKAGE_ZIP" \
               --target "${{ github.sha }}" \
+              --latest=false \
               --title "Offline Translation Pack v2" \
               --notes "GridStruct-v2 offline translation package (${PACKAGE_ID}, ${EXPECTED_BYTES} bytes, sha256:${EXPECTED_SHA256})."
           fi
-          gh release view "$tag" --json assets | python - <<'PY'
+          assets_file="$(mktemp)"
+          trap 'rm -f "$assets_file"' EXIT
+          gh release view "$tag" --json assets > "$assets_file"
+          ASSETS_FILE="$assets_file" python - <<'PY'
           import json
           import os
-          import sys
+          from pathlib import Path
 
           name = f"{os.environ['PACKAGE_ID']}.zip"
           expected = int(os.environ["EXPECTED_BYTES"])
-          assets = {item["name"]: item["size"] for item in json.load(sys.stdin)["assets"]}
+          data = json.loads(Path(os.environ["ASSETS_FILE"]).read_text(encoding="utf-8"))
+          assets = {item["name"]: item["size"] for item in data["assets"]}
           if assets.get(name) != expected:
               raise SystemExit(f"GitHub Release 资产核验失败：{name} 期望 {expected}，实际 {assets.get(name)}")
           print(f"GitHub Release 资产校验通过：{name} ({expected} bytes)")

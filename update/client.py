@@ -155,12 +155,16 @@ def _read_range(url, start, end, size, events):
         return _read_range_body(response, start, end, size)
 
 
-def _fetch_chunk(url, start, end, size, events):
+def _fetch_chunk(url, start, end, size, events, first_attempt=0):
     # 自有源和企业网关可能只放行无参数的固定路径：重试始终用原地址，只靠 Range 头定位。
-    return _retry(lambda _attempt: _read_range(url, start, end, size, events), 3, events)
+    # 保留外层整层重试预算，已写盘的块不再重新下载。
+    def fetch(_attempt):
+        return _retry(lambda _chunk_attempt: _read_range(url, start, end, size, events), 3, events)
+
+    return _retry(fetch, 3 - first_attempt, events)
 
 
-def _download_ranges(layer, dest, start, report, cancelled):
+def _download_ranges(layer, dest, start, report, cancelled, attempt=0):
     size = layer["size"]
     offsets = iter(range(start, size, CHUNK_SIZE))
     stop = Event()
@@ -174,7 +178,7 @@ def _download_ranges(layer, dest, start, report, cancelled):
                 if first is None:
                     break
                 last = min(size, first + CHUNK_SIZE) - 1
-                future = executor.submit(_fetch_chunk, layer["url"], first, last, size, (cancelled, stop))
+                future = executor.submit(_fetch_chunk, layer["url"], first, last, size, (cancelled, stop), attempt)
                 pending[future] = first
             if not pending:
                 return
@@ -327,19 +331,19 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
                   events=(cancelled,)) as response:
             if response.status == 200:
                 verify(response, layer, dest, report)
-                return False
+                return None
             first = _read_range_body(response, 0, first_end, size)
         dest.write(first)
         report(len(first))
-        return True
+        return attempt
 
     dest = archive.open("xb")
     try:
         with dest:
-            ranged = _retry(first_request, 3, (cancelled,))
-            if ranged and first_end + 1 < size:
-                _download_ranges(layer, dest, first_end + 1, report, cancelled)
-        if ranged:
+            attempt = _retry(first_request, 3, (cancelled,))
+            if attempt is not None and first_end + 1 < size:
+                _download_ranges(layer, dest, first_end + 1, report, cancelled, attempt)
+        if attempt is not None:
             with archive.open("rb") as stream:
                 verify(stream, layer)
     except BaseException:

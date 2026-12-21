@@ -406,7 +406,7 @@ def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
     def fetch(self, request, **kwargs):
         start = int(request.headers["Range"].split("=")[1].split("-")[0])
         requests.append((start, request.full_url))
-        if start == 1 and [s for s, _ in requests].count(1) < 3:
+        if start == 1 and [s for s, _ in requests].count(1) < 4:
             raise TimeoutError
         response = BytesIO(b"x" if corrupt and start == 2 else body[start:start + 1])
         response.status = 206
@@ -423,7 +423,7 @@ def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
         client._fetch_archive(layer, archive, progress)
         assert archive.read_bytes() == body
     assert 1 <= peak <= 4
-    assert sorted(start for start, _ in requests) == sorted([*range(64), 1, 1])
+    assert sorted(start for start, _ in requests) == sorted([*range(64), 1, 1, 1])
     assert {url for _, url in requests} == {layer["url"]}
 
 

@@ -115,6 +115,10 @@ class _Interrupted(TranslationError):
     """只有临时网络故障可以留下受验证器约束的残件。"""
 
 
+class _RangeIgnored(TranslationError):
+    """代理忽略 Range 并返回 200 时，立即终止分块并改走一次顺序流式下载。"""
+
+
 class _Unavailable(_Interrupted):
     """下载源返回错误状态：可以换源，但只有临时状态值得按块重试。"""
 
@@ -260,7 +264,7 @@ def _check_media_type(headers):
         raise TranslationError(_INVALID) from ValueError("下载响应的 Content-Type 不唯一，请重新下载。")
 
 
-def _receive(response, cache, offset, tag, cancel, report, source):
+def _receive(response, cache, offset, tag, cancel, report, source, *, allow_ranges=True):
     """处理首个响应，返回写到的位置和验证器。未写完的部分由调用方改走并发分块。"""
     total = package.ARCHIVE_BYTES
     headers = response.headers
@@ -287,7 +291,8 @@ def _receive(response, cache, offset, tag, cancel, report, source):
     if "Content-Length" in headers and headers.get_all("Content-Length") != [str(total - offset)]:
         raise TranslationError(_INVALID) from ValueError(_SIZE_ERROR)
     # 只有强验证器加上已证实的 Range 支持才能拼接分块，否则整包顺序流式写入。
-    ranged = _strong(tag) and (response.status == 206 or headers.get("Accept-Ranges", "").strip().lower() == "bytes")
+    ranged = (allow_ranges and _strong(tag)
+              and (response.status == 206 or headers.get("Accept-Ranges", "").strip().lower() == "bytes"))
     switch = offset + _CHUNK if ranged else total
     while True:
         if switch <= offset < total:
@@ -316,6 +321,8 @@ def _chunk(response, start, end, tag, cancel):
     tags = headers.get_all("ETag", [])
     if tags and tags != [tag]:
         raise TranslationError("下载文件已变化，请重新下载。") from ValueError("分块响应的 ETag 与首段不一致。")
+    if status == 200:
+        raise _RangeIgnored("下载链路忽略了分块请求。")
     if status != 206:
         raise _Interrupted(_INVALID) from ValueError("分块请求未返回 206。")
     _check_media_type(headers)
@@ -390,7 +397,13 @@ def _transfer(cache, cancel, on_stage, source):
         with _request(cancel, source) as response:
             offset, tag = _receive(response, cache, 0, None, cancel, report, source_id)
     if offset < package.ARCHIVE_BYTES:
-        _ranges(cache, offset, tag, cancel, report, source)
+        try:
+            _ranges(cache, offset, tag, cancel, report, source)
+        except _RangeIgnored:
+            # 链路忽略 Range 返回完整 200：停掉分块并清残件，改为一次不切块的顺序流式下载。
+            cache.clear()
+            with _request(cancel, source) as response:
+                _receive(response, cache, 0, None, cancel, report, source_id, allow_ranges=False)
 
 
 def _download(cache, cancel, on_stage, url):

@@ -53,6 +53,7 @@ class Site:
         self.body, self.manifest, self.part = memoryview(body), manifest, part
         self.etag = '"v1"'
         self.ranges = True
+        self.ignore_range = False
         self.step = 64
         self.calls = []
         self.faults = {}
@@ -94,7 +95,7 @@ class Site:
     def slice(self, start, end, headers, etag=None):
         etag = etag or self.etag
         common = [("Content-Type", "application/zip"), ("ETag", etag)]
-        if (not self.ranges or "Range" not in headers
+        if (not self.ranges or self.ignore_range or "Range" not in headers
                 or headers.get("If-Range", etag) != etag):
             extra = [("Accept-Ranges", "bytes")] if self.ranges else []
             return Reply(200, self.body, [*common, *extra, ("Content-Length", str(len(self.body)))], self.step)
@@ -219,6 +220,37 @@ def test_no_range_support_streams_whole_file(site):
     site.ranges = False
     assert run(site)
     assert len(site.requests()) == 1 and "Range" not in site.requests()[0][2]
+
+
+def test_proxy_ignoring_range_falls_back_to_stream(site):
+    # 首段返回强 ETag + Accept-Ranges: bytes，但后续代理始终忽略 Range 返回 200 OK：
+    # 必须立即停止并发分块、清空残件并改为一次顺序流式下载，不得卡在首段或循环切块。
+    site.ignore_range = True
+    assert run(site)
+    tr.verify_install(site.data)
+    assert tr.download_state(site.data) == (False, False)
+    calls = site.requests()
+    assert all("?" not in path for _, path, _ in calls)
+    assert {host for host, _, _ in calls} == {"downloads.example.org"}
+    # 首段 1 次 + 至多一个并发窗口探测到 200 即刻中止（不按块重试 3 次）+ 1 次无 Range 顺序流式完成。
+    assert "Range" not in calls[0][2]
+    assert "Range" not in calls[-1][2]
+    assert 1 <= sum("Range" in headers for _, _, headers in calls) <= download._WINDOW
+
+    # 即使已有续传残件且代理持续忽略 Range，也能平滑清空并完整流式下载成功。
+    tr.uninstall_package(site.data)
+    site.ignore_range = False
+    site.faults[("downloads.example.org", CHUNK * 4)] = [disconnect] * 3
+    with pytest.raises(tr.TranslationError, match="中断"):
+        run(site)
+    assert tr.can_resume_download(site.data)
+    site.calls.clear()
+    site.ignore_range = True
+    assert run(site)
+    tr.verify_install(site.data)
+    calls = site.requests()
+    assert "Range" in calls[0][2] and "Range" not in calls[-1][2]
+    assert all("?" not in path for _, path, _ in calls)
 
 
 def test_resume_prefix_and_etag_change(site):
