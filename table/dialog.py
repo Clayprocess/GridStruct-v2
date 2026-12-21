@@ -674,9 +674,19 @@ class TableDialog(BaseDialog):
         if page is None or not self._state.analyzed:
             return None, None
         reviews = [t.review for t in self._state.tables]
+        if (isinstance(pane, DocumentPane)
+                and pane.layout_page.is_current(page, reviews,
+                                                engine_id=self._state.engine_id,
+                                                model_id=self._state.model_id)
+                and (self._state.included is None or any(
+                    isinstance(b, TableBlock) and b.region_id == self._state.included
+                    for b in pane.layout_page.reading_order()))):
+            return pane.layout_page, None
         try:
             layout = build_page_layout(page, pixmap.size().toTuple(), self._state.tokens, reviews,
-                                       included=self._state.included)
+                                       included=self._state.included,
+                                       engine_id=self._state.engine_id,
+                                       model_id=self._state.model_id)
         except ValueError as exc:
             show_toast(f"无法核对版式来源，已保留全文：{exc}")
             return None, None
@@ -771,7 +781,9 @@ class TableDialog(BaseDialog):
         else:
             self.text_pane = None
             self._display_table_pane()
-            if not self._state.queued and not self._state.analyzed:
+            if (not self._state.queued and not self._state.analyzed) or (
+                self._state.fallback_deferred and not self._state.error
+            ):
                 self.analysisRequested.emit()
 
     @property
@@ -1102,10 +1114,10 @@ class TableDialog(BaseDialog):
             return
         pane = self.text_pane
         if isinstance(pane, DocumentPane):
-            panel = DocumentReference(pane)
+            panel = DocumentReference(pane, self.session.translation_cache)
             panel.word.clicked.connect(lambda: self._export_word(translated=True))
         else:
-            panel = TextReference(pane)
+            panel = TextReference(pane, cache=self.session.translation_cache)
             pane._document.changed.connect(panel.close)
         self._open_reference(panel)
 
@@ -1121,7 +1133,8 @@ class TableDialog(BaseDialog):
         right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
         spans = [(self._table.rowSpan(r, c), self._table.columnSpan(r, c)) for r, c, *_ in cells]
         panel = TableReference(self._table_pane, cells=cells, extent=(bottom, right), spans=spans,
-                               show_address=_is_multi_pdf(self.pages[self._index]))
+                               show_address=_is_multi_pdf(self.pages[self._index]),
+                               cache=self.session.translation_cache)
         self._open_reference(panel)
 
     def _open_reference(self, panel):
@@ -1405,7 +1418,8 @@ class TableDialog(BaseDialog):
         tokens, regions = self.session.page_request(index)
         return tokens, None if regions is None else [_to_qrect(rect) for rect in regions]
 
-    def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
+    def apply_analysis(self, tokens, tables, page=None, *, page_height=0, fallback_deferred=False,
+                       engine_id=None, model_id=None):
         """tables 为 analysis.TableResult 序列：首次分析是自动框出的全部表，改框后是改过的那几张。"""
         index = self._index if page is None else page
         state = self.session.states[index]
@@ -1413,7 +1427,10 @@ class TableDialog(BaseDialog):
         if self.mode == "table" and index == self._index and not self._regions_mode and not will_keep:
             self._save_position()
         pure_tables = [_as_pure_result(result) for result in tables]
-        index, keep_view = self.session.apply_analysis(tokens, pure_tables, page=index, page_height=page_height)
+        index, keep_view = self.session.apply_analysis(
+            tokens, pure_tables, page=index, page_height=page_height,
+            fallback_deferred=fallback_deferred, engine_id=engine_id, model_id=model_id,
+        )
         if index == self._index:
             self._sync_text_source()
         if index == self._index and self.mode == "text":
@@ -1774,7 +1791,7 @@ class TableDialog(BaseDialog):
         if state.error:
             message = "本页识别失败"
             status = self._failure_message()
-        elif state.analyzed and not state.tables:
+        elif state.analyzed and not state.tables and not state.fallback_deferred:
             message = "本页没有框选表格"
             status = "本页没有框选表格，点“框选表格”在原图上画框"
         else:
@@ -2338,11 +2355,14 @@ class TableDialog(BaseDialog):
         number = index + 1
         reviews = [table.review for table in state.tables]
         previous = pane.layout_page if isinstance(pane, DocumentPane) else None
-        if previous and previous.is_current(page, reviews):
+        if previous and previous.is_current(page, reviews,
+                                            engine_id=state.engine_id,
+                                            model_id=state.model_id):
             return previous
         # 未打开的页不创建编辑器。曾经看过的页可能在表格模式下改过，按来源迁移段落。
         size = previous.size_px if previous else page.render().size().toTuple()
-        layout = build_page_layout(page, size, state.tokens, reviews, included=state.included)
+        layout = build_page_layout(page, size, state.tokens, reviews, included=state.included,
+                                   engine_id=state.engine_id, model_id=state.model_id)
         if previous:
             layout = carry_edits(layout, previous)
         elif pane and pane._document.draft is not None:

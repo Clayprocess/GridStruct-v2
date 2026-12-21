@@ -350,12 +350,14 @@ class AnnotationWindow(QWidget):
         elif action == "ocr_cancel":
             self._ocr.cancel()
         elif action == "table":
-            # 表格窗口接手这张图继续校对，同贴图一样结束截图会话；同图已有 OCR 时直接复用。
+            # 表格窗口接手这张图继续校对，同贴图一样结束截图会话；同图已有或进行中 OCR 时直接复用/接力。
             from table import open_table
             pixmap = self._render()
             document = self._ocr.document
             if document is not None and document.matches(pixmap):
                 open_table(pixmap, document.raw_results, text_document=document)
+            elif (pending_ocr := self._ocr.detach_pending(pixmap)) is not None:
+                open_table(pixmap, None, pending_ocr=pending_ocr)
             else:
                 open_table(pixmap, None)
             self.close()

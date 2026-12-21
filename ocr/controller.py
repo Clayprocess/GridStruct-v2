@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from recognition import OCRResultDialog
 from .engine import OCREngine
 from .layout import saved_layout
-from .model import OCRDocument
+from .model import OCRDocument, _image_key
 
 
 class OCRState(str, Enum):
@@ -53,6 +53,7 @@ class _Request:
     started_at: float = 0
     stage: OCRState = OCRState.QUEUED
     foreground: bool = True
+    handed_off: bool = False
 
 
 class _Worker(QObject):
@@ -79,7 +80,7 @@ class _Worker(QObject):
                        else "请重试。若反复出现，请重启程序。")
             self.finished.emit(request, [], message)
         else:
-            if request.prepare and results and not request.cancelled.is_set():
+            if request.prepare and results and not request.cancelled.is_set() and not request.handed_off:
                 try:
                     request.capture = request.prepare(request.image, results, request.cancelled)
                 except Exception:
@@ -244,8 +245,8 @@ class OCRController(QObject):
         self.recognized.emit([])
         request = _Request(pixmap.toImage().copy(), Event(), prepare, foreground=not automatic)
         self._request = request
-        # 窗口销毁后，排队任务与迟到结果均作废。
-        self.destroyed.connect(lambda _=None, flag=request.cancelled: flag.set())
+        # 窗口销毁后，未转交的排队任务与迟到结果均作废。
+        self.destroyed.connect(lambda _=None, req=request: req.cancelled.set() if not req.handed_off else None)
         active = self._service.active
         self._behind_cancelled = active is not None and active.cancelled.is_set()
         self._enter_stage(OCRState.QUEUED)
@@ -370,6 +371,18 @@ class OCRController(QObject):
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+
+    def detach_pending(self, pixmap):
+        """同图识别进行中转交后台任务所有权，供工作台接力结果而避免重跑 OCR。"""
+        request = self._request
+        if request is None or request.cancelled.is_set() or pixmap.isNull():
+            return None
+        if _image_key(request.image) != _image_key(pixmap.toImage()):
+            return None
+        request.handed_off = True
+        self._end_wait()
+        self._set_state(OCRState.IDLE, "")
+        return (self._service, request)
 
     def adopt_document(self, document, pixmap):
         """同图转移结果，无需重新识别。"""

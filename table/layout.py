@@ -47,11 +47,11 @@ class ColumnGroup:
     columns: tuple[Column, ...]
 
 
-def _revision(page, reviews, draft):
+def _revision(page, reviews, draft, engine_id=None, model_id=None):
     # 文件页未必有 OCRDocument.image，不能用空图的 image_key 判断是否过期。
     evidence = None if page.results is None else tuple(r.item_id for r in page.results)
     return (page.rotation, page.correction, page.stamp_removal, evidence,
-            tuple((r.region_id, r.revision) for r in reviews), draft)
+            tuple((r.region_id, r.revision) for r in reviews), draft, engine_id, model_id)
 
 
 @dataclass(frozen=True)
@@ -63,8 +63,9 @@ class PageLayout:
     pending_regions: tuple[str, ...]
     pending_sources: tuple[SourceSpan, ...]
 
-    def is_current(self, page, reviews, *, draft=None):
-        return self.page_id == page.page_id and self.revision == _revision(page, reviews, draft)
+    def is_current(self, page, reviews, *, draft=None, engine_id=None, model_id=None):
+        return (self.page_id == page.page_id
+                and self.revision == _revision(page, reviews, draft, engine_id, model_id))
 
     def reading_order(self):
         for block in self.blocks:
@@ -100,7 +101,8 @@ def _tables(reviews, known, included):
     return tables, tuple(pending), used
 
 
-def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None, included=None):
+def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None, included=None,
+                      engine_id=None, model_id=None):
     """调用方传本页分析得到的 tokens 和当前校对对象，不重新识别或填表。"""
     from .reading import arrange
 
@@ -125,4 +127,5 @@ def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None, included
                 for t in tables):
             crossing.append(token.source)
     blocks = arrange(outside, tables)
-    return PageLayout(page.page_id, _revision(page, reviews, draft), size_px, blocks, pending, tuple(crossing))
+    return PageLayout(page.page_id, _revision(page, reviews, draft, engine_id, model_id),
+                      size_px, blocks, pending, tuple(crossing))

@@ -18,7 +18,8 @@ from .analysis import analyze
 from .dialog import TableDialog
 from .pages import FILE_SUFFIXES, OPEN_FILTER, FilePage, ImagePage, collect_pages
 from .pdf_text import read_pdf_text
-from .session import AnalysisYielded
+from .session import AnalysisYielded, STAGES
+from .slanet import SlanetPlus
 
 
 @dataclass
@@ -32,6 +33,7 @@ class _Request:
     state: object = field(default=None, repr=False)
     pdf_source: tuple | None = field(default=None, repr=False)
     foreground: bool = False
+    skip_fallback: bool = False
     resume: object = field(default=None, init=False, repr=False)
     cancel_event: Event = field(default_factory=Event, init=False, repr=False)
 
@@ -85,12 +87,14 @@ class _Worker(QObject):
                     self.finished.emit(request, None, "")
                     return
                 request.pdf_source = None
+            extra = {"skip_fallback": True} if request.skip_fallback else {}
             result = analyze(
                 request.image, request.results, on_stage=stage_changed,
                 tokens=request.tokens, regions=request.regions,
                 on_results=got_results,
                 cancelled=request.cancel_event, foreground=request.foreground,
                 should_yield=should_yield, resume=request.resume,
+                **extra,
             )
         except AnalysisYielded as exc:
             request.resume = exc.resume
@@ -239,7 +243,16 @@ class _Service(QObject):
             if error:
                 request.dialog.show_error(error, request.page)
             else:
+                deferred = request.skip_fallback and request.regions is None and not result[1]
+                states = request.dialog.session.states
+                same_state = request.page < len(states) and states[request.page] is request.state
+                if same_state:
+                    request.state.engine_id = OCREngine().engine_id
+                    if result[1]:
+                        request.state.model_id = SlanetPlus().model_id
                 request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height())
+                if same_state:
+                    request.state.fallback_deferred = deferred
             if self is None or not self._has_dialog_request(request.dialog):
                 _submit_next(request.dialog)
 
@@ -264,11 +277,13 @@ def _submit_page(dialog, index, *, foreground: bool):
         _submit_next(dialog)
         return
     tokens, regions = dialog.page_request(index)
+    state = dialog.session.states[index]
+    skip_fallback = getattr(dialog, "mode", None) == "text" and regions is None and not state.fallback_deferred
     if page.results is not None or tokens is not None:
         dialog.set_stage("structure", index)
     request = _Request(
         image, page.results, dialog, index, tokens=tokens, regions=regions,
-        state=dialog.session.states[index], foreground=foreground,
+        state=state, foreground=foreground, skip_fallback=skip_fallback,
     )
     if isinstance(page, FilePage) and page.results is None and tokens is None:
         request.pdf_source = page.pdf_source()
@@ -288,8 +303,64 @@ def _submit_next(dialog):
     _submit_page(dialog, index, foreground=foreground)
 
 
-def _connect_workbench(dialog):
+def _connect_workbench(dialog, *, pending_ocr=None):
+    relay = pending_ocr
+    relay_state = dialog.session.states[0] if relay is not None and dialog.session.states else None
+    if relay is not None and (relay_state is None or relay[1].cancelled.is_set()):
+        relay = None
+        relay_state = None
+
+    def disconnect_relay():
+        nonlocal relay, relay_state
+        if relay is None:
+            return None
+        service, req = relay
+        relay = None
+        relay_state = None
+        service.stage.disconnect(on_relay_stage)
+        service.finished.disconnect(on_relay_finished)
+        return req
+
+    def cancel_relay():
+        req = disconnect_relay()
+        if req is not None:
+            req.cancelled.set()
+
+    def on_relay_stage(req, stage):
+        if relay is None or req is not relay[1]:
+            return
+        if not dialog.session.states or dialog.session.states[0] is not relay_state or req.cancelled.is_set():
+            cancel_relay()
+            return
+        if stage in STAGES:
+            dialog.set_stage(stage, 0)
+
+    def on_relay_finished(req, results, error):
+        if relay is None or req is not relay[1]:
+            return
+        state = relay_state
+        disconnect_relay()
+        if not dialog.pages or not dialog.session.states or dialog.session.states[0] is not state:
+            return
+        state.queued = False
+        if req.cancelled.is_set():
+            dialog.show_error("已取消识别，可重试此页。", 0)
+            return
+        if error:
+            dialog.show_error(error, 0)
+            return
+        dialog.apply_text_results(results, 0, req.image)
+        if not state.analyzed and not state.queued:
+            state.queued = True
+            _submit_page(dialog, 0, foreground=True)
+
+    if relay is not None:
+        relay_state.queued = True
+        relay[0].stage.connect(on_relay_stage)
+        relay[0].finished.connect(on_relay_finished)
+
     def closed():
+        cancel_relay()
         request = _active.pop(dialog, None)
         if request is not None:
             request.cancelled = True
@@ -297,6 +368,8 @@ def _connect_workbench(dialog):
             _service.cancel_dialog(dialog)
 
     def submit():
+        if relay is not None and (not dialog.session.states or dialog.session.states[0] is not relay_state):
+            cancel_relay()
         if isinstance(_service, _Service):
             _service.cancel_dialog(dialog, stale_only=True)
         else:
@@ -308,9 +381,17 @@ def _connect_workbench(dialog):
         if not 0 <= index < len(dialog.session.states):
             return
         state = dialog.session.states[index]
-        # 当前页尚未分析或有改框重算时，作为前台请求优先插队或原地升级。
+        need_fallback = state.fallback_deferred and dialog.mode == "table" and state.regions is None
+        # 当前页尚未分析、有改框重算或需按需补跑兜底结构时，作为前台请求优先插队或原地升级。
         # 先确认目标页确实可升格或需新提交，再清理同窗旧待执行页，避免切到失败页时断链停排。
-        if (not state.analyzed and not state.error) or state.regions is not None:
+        if (not state.analyzed and not state.error) or state.regions is not None or need_fallback:
+            if relay is not None and index == 0 and state is relay_state:
+                return
+            if need_fallback:
+                state.fallback_deferred = False
+                dialog.set_stage("structure", index)
+                _submit_page(dialog, index, foreground=True)
+                return
             if state.queued:
                 if isinstance(_service, _Service) and _service.promote(dialog, index):
                     _service.drop_stale_queued(dialog, index)
@@ -338,9 +419,9 @@ def _connect_workbench(dialog):
     dialog.filesRequested.connect(lambda paths: _open_files(dialog, paths))
 
 
-def _open(pages, *, text_document=None):
+def _open(pages, *, text_document=None, pending_ocr=None):
     dialog = TableDialog(pages, text_document=text_document)
-    _connect_workbench(dialog)
+    _connect_workbench(dialog, pending_ocr=pending_ocr)
     _documents.add(dialog)
     dialog.destroyed.connect(lambda: _documents.remove(dialog))
     if not pages:
@@ -363,16 +444,17 @@ def open_text_workbench(document, pixmap=None, parent=None):
     return dialog
 
 
-def open_table(image, results=None, *, text_document=None):
+def open_table(image, results=None, *, text_document=None, pending_ocr=None):
     """image 为 QImage/QPixmap；results 为同图已有的 OCR 结果，可省一次识别。
 
     text_document 复用同图已有的全文草稿；结构分析始终使用 results 的原始证据。
+    pending_ocr 为同图进行中的识别任务交接句柄，工作台接力其结果而不重复 OCR。
     窗口独立于截图/贴图存在：截图会话结束后表格仍可继续校对。
     """
     image = image.toImage() if isinstance(image, QPixmap) else image
     if results is None and text_document is not None:
         results = text_document.raw_results
-    return _open([ImagePage(image.copy(), results)], text_document=text_document)
+    return _open([ImagePage(image.copy(), results)], text_document=text_document, pending_ocr=pending_ocr)
 
 
 def open_document(parent=None, paths=None):
