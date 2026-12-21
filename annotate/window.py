@@ -321,7 +321,7 @@ class AnnotationWindow(QWidget):
             self._finish()
         elif action == "save":
             pixmap = self._render()
-            solid = any(item.style.solid_redaction for item in self._canvas.redactions())
+            solid = any(item.style.mosaic_mode == "solid" for item in self._canvas.redactions())
             if save_image(pixmap, self, png_only=solid):
                 # 已保存的标注退出时不会丢，不必再确认；之后再改又会变回未保存。
                 self._canvas._undo.setClean()

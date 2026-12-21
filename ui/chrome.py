@@ -73,6 +73,11 @@ class FramelessChrome(QWidget):
         self._sync()
         self.show()
 
+    def set_drag_left(self, drag_left):
+        if drag_left != self._drag_left:
+            self._drag_left = drag_left
+            self._sync()
+
     def _toggle(self):
         window = self.window()
         if window.isMaximized():
@@ -105,7 +110,7 @@ class FramelessChrome(QWidget):
         top = M["small"] + inset
         for i, button in enumerate((self._close, self._max, self._min), 1):
             button.move(self.width() - top - i * HEIGHT, top)
-        start = min(self._drag_left, self._min.x())
+        start = min(self._drag_left + inset, self._min.x())
         self.setMask(mask | QRegion(QRect(start, 0, self.width() - start, HEIGHT + top + M["small"])))
 
     def _edges(self, point):

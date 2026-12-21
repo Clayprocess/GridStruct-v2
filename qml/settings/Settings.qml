@@ -30,8 +30,10 @@ Rectangle {
     property int page: 0
     readonly property string query: search.text.trim().toLowerCase()
     readonly property int contentTop: g.header + g.small
-    // 顶部拖动区与 FramelessChrome 的按钮和上下留白等高，窄窗也不能盖住搜索框。
+    // 顶部拖动区与 FramelessChrome 的按钮和上下留白等高，搜索框与其垂直居中对齐。
     readonly property int topInset: g.control + 2 * g.small
+    // 给蓝色聚焦环（外扩 2 * g.ring）额外留 2px 抗锯齿余量，不被 Flickable 裁平。
+    readonly property int ringPad: 2 * g.ring + 2
     // Flow 只能把按钮移到下一行，单个最长按钮仍要留足空间。
     readonly property bool compact: width < g.navWidth + 2 * (g.margin + g.inset) + release.implicitWidth
     readonly property int sidebarWidth: compact ? g.comboMin + 2 * g.medium : g.navWidth
@@ -85,8 +87,8 @@ Rectangle {
         Flickable {
             id: sidebar
             objectName: "sidebar"
-            x: g.medium
-            y: Math.min(g.header, Math.max(root.topInset, parent.height - navItems.height - g.large))
+            x: g.medium - g.ring - 2
+            y: g.small - root.ringPad
             width: parent.width - 2 * x
             height: parent.height - g.medium - y
             clip: true
@@ -95,13 +97,16 @@ Rectangle {
             boundsBehavior: Flickable.StopAtBounds
             onHeightChanged: if (navigation.count) reveal(search.activeFocus ? search : navigation.itemAt(root.page))
             function reveal(item) {
-                const top = item === navigation.itemAt(0) && item.y + item.height <= height ? 0 : item.y
-                contentY = Math.max(0, Math.min(contentHeight - height, top, Math.max(contentY, item.y + item.height - height)))
+                const top = item === navigation.itemAt(0) && item.y + item.height <= height ? 0 : item.y - root.ringPad
+                const bottom = item.y + item.height + root.ringPad
+                contentY = Math.max(0, Math.min(contentHeight - height, top, Math.max(contentY, bottom - height)))
             }
             ScrollBar.vertical: AppScrollBar {}
             Column {
                 id: navItems
                 width: parent.width
+                topPadding: root.ringPad
+                bottomPadding: root.ringPad
                 spacing: g.tiny
                 GeminiSearchInput {
                     id: search
@@ -109,7 +114,7 @@ Rectangle {
                     ToolTip.visible: hovered
                     ToolTip.text: "搜索设置 (Ctrl+F)"
                     onActiveFocusChanged: if (activeFocus) sidebar.contentY = 0
-                    x: g.tiny
+                    x: root.ringPad + 2
                     width: parent.width - 2 * x
                     Keys.onDownPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
                     Keys.onReturnPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
@@ -132,7 +137,8 @@ Rectangle {
                         onActiveFocusChanged: if (activeFocus) sidebar.reveal(nav)
                         activeFocusOnTab: activeFocus || (current && !root.query)
                         hoverEnabled: true
-                        width: parent.width
+                        x: g.ring + 2
+                        width: parent.width - 2 * x
                         height: g.navHeight
                         padding: 0
                         Accessible.name: modelData[0]
@@ -334,17 +340,6 @@ Rectangle {
                             Accessible.name: "外观主题"
                             model: ["浅色", "深色", "跟随系统"]
                             values: ["light", "dark", "system"]
-                        }
-                    }
-                    GeminiRow {
-                        title: "界面语言"
-                        keywords: "跟随系统"
-                        hint: "当前仅提供简体中文，更改后重启生效。"
-                        GeminiPillCombo {
-                            objectName: "language"
-                            Accessible.name: "界面语言"
-                            model: ["跟随系统", "简体中文"]
-                            values: ["system", "zh_CN"]
                         }
                     }
                     GeminiRow {

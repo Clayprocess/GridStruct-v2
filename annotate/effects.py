@@ -27,7 +27,7 @@ class AnnotationScene(QGraphicsScene):
             painter.fillPath(shade.subtracted(holes), QColor(*T.CAPTURE_MASK))
         # 纯色必须盖住后添加的标注和聚光灯暗幕，保持输出像素一致。
         for item in self.masks_in(rect):
-            if item.style.solid_redaction:
+            if item.style.mosaic_mode == "solid":
                 painter.save()
                 painter.setTransform(item.sceneTransform(), True)
                 item.paint(painter, None, None)
@@ -110,7 +110,7 @@ class MagnifierMarkItem(RectMarkItem):
         # 放大镜和遮罩的添加顺序不固定。每次按当前遮罩重绘，撤销或重做后也不会露出原文。
         masks = self.scene().masks_in(self.mapRectToScene(area))
         # 恢复旧遮罩后两种模式可能重叠，放大镜也必须让纯色盖在最上层。
-        for item in sorted(masks, key=lambda mask: mask.style.solid_redaction):
+        for item in sorted(masks, key=lambda mask: mask.style.mosaic_mode == "solid"):
             painter.save()
             painter.setTransform(item.sceneTransform(), True)
             item.paint(painter, option, widget)

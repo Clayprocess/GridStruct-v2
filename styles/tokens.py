@@ -214,8 +214,6 @@ GEMINI["light"].update(segmentTrack=GEMINI["light"]["canvas"], segmentActive=GEM
 GEMINI["dark"].update(segmentTrack=GEMINI["dark"]["sheet"], segmentActive=GEMINI["dark"]["selected"],
                       segmentHover=GEMINI["dark"]["popup"])
 GEMINI["light"]["optionHighlight"] = GEMINI["light"]["hover"]
-GEMINI["light"]["redactionSelected"] = GEMINI["light"]["selected"]
-GEMINI["dark"]["redactionSelected"] = "#303136"
 GEMINI["dark"]["optionHighlight"] = GEMINI["dark"]["selected"]
 GEMINI_METRICS = {
     "white": "#FFFFFF", "shadow": "#24000000", "clear": "#00000000",

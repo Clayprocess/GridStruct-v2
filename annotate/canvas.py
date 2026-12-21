@@ -21,7 +21,7 @@ from styles import tokens as T
 from ui import menu_icon, paint_svg
 from settings import get_settings
 
-_TOOL_ONLY_STYLE = ("wheel_enabled", "serial_start", "serial_global", "serial_auto_renumber")
+_TOOL_ONLY_STYLE = ("wheel_enabled", "serial_start", "serial_global", "serial_auto_renumber", "mosaic_mode")
 _REMEMBERED_STYLE = ("color", "width", "font_size", "font_family",
                      "serial_start", "serial_global", "serial_auto_renumber", "serial_type", "serial_size",
                      "fill_mode", "round_radius", "arrow_type", "arrow_size", "arrow_start", "arrow_end",
@@ -36,26 +36,6 @@ def _handles(item):
         return (item.mapToScene(item._p1), item.mapToScene(item._p2))
     rect = item.mapRectToScene(item._rect) if isinstance(item, RectMarkItem) else item.sceneBoundingRect()
     return rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()
-
-
-class _RedactionMode(QUndoCommand):
-    def __init__(self, canvas, changed, solid):
-        super().__init__("切换整张截图的脱敏方式")
-        self.canvas = canvas
-        self.changed = changed
-        self.solid = solid
-        self.previous = canvas.styles["mosaic"].solid_redaction
-
-    def redo(self):
-        for item in self.changed:
-            item.style.solid_redaction = self.solid
-        self.canvas._apply_redaction_mode(self.solid)
-
-    def undo(self):
-        # 只回退确实变过的遮罩。恢复历史时，旧遮罩和下一笔的偏好可能不同。
-        for item in self.changed:
-            item.style.solid_redaction = not self.solid
-        self.canvas._apply_redaction_mode(self.previous)
 
 
 class _ResizeMark(QUndoCommand):
@@ -167,7 +147,9 @@ class AnnotationCanvas(QGraphicsView):
         self._undo = QUndoStack(self)
 
         self._scene = AnnotationScene(self)
-        self.styles["mosaic"].solid_redaction = self._settings.value("annotation/mosaic/solid", False, type=bool)
+        # 兼容旧版独立布尔键，用户切换模式后会被统一写入 mosaic_mode。
+        if self._settings.value("annotation/mosaic/solid", False, type=bool):
+            self.styles["mosaic"].mosaic_mode = "solid"
         self.setScene(self._scene)
         self._scene.selectionChanged.connect(self._selection_changed)
         self._undo.indexChanged.connect(self._undo_index_changed)
@@ -283,22 +265,15 @@ class AnnotationCanvas(QGraphicsView):
     def redactions(self):
         return [item for item in self._scene.items() if isinstance(item, MosaicMarkItem)]
 
-    def set_redaction_mode(self, solid):
-        self._finish_tool()
-        changed = [item for item in self.redactions() if item.style.solid_redaction != solid]
-        if changed:
-            self._undo.push(_RedactionMode(self, changed, solid))
-        else:
-            # 尚未打码时只改偏好，不让空截图触发放弃确认。
-            self._apply_redaction_mode(solid)
-            self.optionsChanged.emit(self.options_tool_id)
-
-    def _apply_redaction_mode(self, solid):
-        self.styles["mosaic"].solid_redaction = solid
-        self._settings.setValue("annotation/mosaic/solid", solid)
-        self._scene.update()
+    def set_mosaic_mode(self, mode):
+        self._remember_style("mosaic", "mosaic_mode", mode)
+        self._settings.remove("annotation/mosaic/solid")
+        self._selection_changed()
 
     def update_style(self, key, value):
+        if key == "mosaic_mode":
+            self.set_mosaic_mode(value)
+            return
         selected = self._selected_marks()
         old_preview = self._brush_preview_rect() if key in ("eraser_size", "mosaic_size", "mosaic_shape", "width") else None
         if selected and key not in _TOOL_ONLY_STYLE:
@@ -770,7 +745,7 @@ class AnnotationCanvas(QGraphicsView):
             "text": ("font_size", 6, 96), "serial": ("serial_size", 12, 96),
             "mosaic": mosaic, "eraser": ("eraser_size", 4, 120),
         }.get(self.options_tool_id, ("width", 1, 30))
-        if not self.style_key_enabled(key) or key == "mosaic_strength" and self.style.solid_redaction:
+        if not self.style_key_enabled(key) or key == "mosaic_strength" and self.style.mosaic_mode == "solid":
             event.ignore()
             return
         step = 1 if event.angleDelta().y() > 0 else -1

@@ -270,7 +270,6 @@ class SettingsDialog(BaseDialog):
         self._root.queryChanged.connect(self._interrupt_modal)
 
         self._theme = self._combo("theme", "theme", "system")
-        self._language = self._combo("language", "language", "system")
         self._autostart = self._item("autostart")
         self._autostart.setChecked(bool(_read_autostart()) if windows else False)
         self._shot_dir = self._item("directory")
@@ -353,7 +352,8 @@ class SettingsDialog(BaseDialog):
         self._root.queryChanged.connect(self._reset_update)
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
-        self._chrome = FramelessChrome(self, rounded=True)
+        self._chrome = FramelessChrome(self, drag_left=round(self._root.property("sidebarWidth")), rounded=True)
+        self._root.sidebarWidthChanged.connect(self._sync_drag_left)
         for button in self._chrome.findChildren(AppButton):
             button.setFocusPolicy(Qt.NoFocus)
         if self.testAttribute(Qt.WA_TranslucentBackground):
@@ -371,6 +371,10 @@ class SettingsDialog(BaseDialog):
     @Slot(str)
     def _clear_canvas(self, mode):
         self._view.setClearColor(QColor(T.GEMINI[mode]["canvas"]))
+
+    @Slot()
+    def _sync_drag_left(self):
+        self._chrome.set_drag_left(round(self._root.property("sidebarWidth")))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -474,8 +478,6 @@ class SettingsDialog(BaseDialog):
             saved = value
             if key == "theme":
                 apply_theme(QApplication.instance(), value)
-            elif key == "language":
-                show_toast("语言设置已保存，重启后生效")
 
         item.currentIndexChanged.connect(changed)
         return item

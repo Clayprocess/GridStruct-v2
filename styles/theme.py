@@ -567,8 +567,6 @@ QWidget#ToolOptions QToolButton#PickerItem {{
     color: {g['text']}; min-height: {m['control']}px;
     padding: 0 {T.SPACE_3}px; text-align: left;
 }}
-QWidget#ToolOptions QToolButton#RedactionMode {{ padding: 0 {T.SPACE_2}px; }}
-QWidget#ToolOptions QToolButton#RedactionMode:checked {{ background: {g['redactionSelected']}; }}
 QWidget#ToolOptions QToolButton#PickerItem:focus {{ background: {g['hover']}; }}
 QWidget#ToolOptions QToolButton#PickerItem:checked,
 QWidget#ToolOptions QToolButton#Segment:checked {{ background: {g['selected']}; }}

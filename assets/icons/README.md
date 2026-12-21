@@ -1,6 +1,6 @@
 # 离线动作图标
 
-此目录只收录 79 枚正式 SVG 和本说明。78 枚来自 [Google Material Symbols Rounded](https://github.com/google/material-design-icons)，字体轴固定为 `opsz=24, wght=400, FILL=0, GRAD=0`。按[官方码点](https://github.com/google/material-design-icons/tree/master/variablefont)提取轮廓，翻转 Y 轴，保留 960 × 960 网格，显示尺寸 24 × 24。轮廓有孔，使用 `fill="currentColor"`，不叠描边。来源字体 v392、摘要和转换记录见[声明](../../licenses/Material-Symbols.txt)及 [Apache 2.0](../../licenses/Apache-2.0.txt)。
+此目录只收录 83 枚正式 SVG 和本说明。82 枚来自 [Google Material Symbols Rounded](https://github.com/google/material-design-icons)，字体轴固定为 `opsz=24, wght=400, FILL=0, GRAD=0`。按[官方码点](https://github.com/google/material-design-icons/tree/master/variablefont)提取轮廓，翻转 Y 轴，保留 960 × 960 网格，显示尺寸 24 × 24。轮廓有孔，使用 `fill="currentColor"`，不叠描边。来源字体 v392、摘要和转换记录见[声明](../../licenses/Material-Symbols.txt)及 [Apache 2.0](../../licenses/Apache-2.0.txt)。
 
 `longshot.svg` 是 GridStruct 专用长截图图形。为区分下载与继续向下截图，在 24 × 24 坐标内使用上下断开的竖框和向下箭头，主干约 2 单位，同样用闭合轮廓填色。
 
