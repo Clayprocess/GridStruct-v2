@@ -1,10 +1,9 @@
 """在 QWidget / GeminiView 内容铺满窗口后安装，左栏无需为顶栏让出高度。"""
 
 import ctypes
-import sys
 from ctypes import wintypes
 
-from PySide6.QtCore import QEvent, QRect, Qt
+from PySide6.QtCore import QEvent, QOperatingSystemVersion, QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -13,8 +12,10 @@ from .primitives import AppButton, HEIGHT, M, SHADOW_SPACE, _colors, _draw_panel
 
 
 def native_corners():
-    return (sys.platform == "win32" and QApplication.platformName() == "windows"
-            and sys.getwindowsversion().build >= 22000)
+    # Qt 直接读取系统构建号，避免宿主缺少兼容声明时被报告为 Windows 8。
+    version = QOperatingSystemVersion.current()
+    return (QApplication.platformName() == "windows" and version.type() == QOperatingSystemVersion.Windows
+            and version.microVersion() >= 22000)
 
 
 def _apply_frame(window):

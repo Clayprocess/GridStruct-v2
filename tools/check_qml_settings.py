@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QOperatingSystemVersion, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QMouseEvent, QPixmap, QWheelEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -298,7 +298,9 @@ def check_settings_surface(dialog, mode):
 def check_caption(app):
     win11 = SimpleNamespace(platform="win32", getwindowsversion=lambda: SimpleNamespace(build=22631))
     with patch.object(QApplication, "platformName", return_value="windows"), \
-            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11), patch("ui.chrome.sys", win11), \
+            patch("settings.dialog.sys", win11), patch("styles.theme.sys", win11), \
+            patch.object(QOperatingSystemVersion, "current", return_value=QOperatingSystemVersion(
+                QOperatingSystemVersion.Windows, 10, 0, 22631)), \
             patch.object(app.styleHints(), "setColorScheme", create=True) as scheme, \
             patch("styles.theme._system_is_dark", return_value=True), \
             patch("settings.dialog._read_autostart", return_value=None), \

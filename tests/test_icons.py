@@ -191,3 +191,10 @@ def test_record_and_collapse_shapes(qapp, size):
     assert all(line.pixelColor(x, center).alpha() >= 120 for x in range(size // 3, 2 * size // 3))
     assert all(line.pixelColor(x, y).alpha() == 0 for x in range(size)
                for y in range(size) if abs(y - center) > 2)
+
+
+def test_maximize_square(qapp):
+    assert MANIFEST["square"]["symbol"] == "square"
+    image = _pixels(tinted_icon("square", T.LIGHT["foreground"], 24), QSize(24, 24), 1)
+    bounds = image.createAlphaMask()
+    assert all(bounds.pixel(x, y) == bounds.pixel(y, x) for x in range(24) for y in range(24))
