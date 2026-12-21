@@ -32,6 +32,7 @@ class _Request:
     state: object = field(default=None, repr=False)
     pdf_source: tuple | None = field(default=None, repr=False)
     foreground: bool = False
+    resume: object = field(default=None, init=False, repr=False)
     cancel_event: Event = field(default_factory=Event, init=False, repr=False)
 
     @property
@@ -89,9 +90,10 @@ class _Worker(QObject):
                 tokens=request.tokens, regions=request.regions,
                 on_results=got_results,
                 cancelled=request.cancel_event, foreground=request.foreground,
-                should_yield=should_yield,
+                should_yield=should_yield, resume=request.resume,
             )
-        except AnalysisYielded:
+        except AnalysisYielded as exc:
+            request.resume = exc.resume
             self.yielded.emit(request)
         except Exception as exc:
             logging.exception("表格识别失败")
@@ -154,6 +156,22 @@ class _Service(QObject):
                 return True
         return False
 
+    def drop_stale_queued(self, dialog, keep_page: int) -> None:
+        """快速连翻页时只保留最新当前页为前台；移除同一工作台其他非改框的待执行页。"""
+        if (self.active is not None and self.active.dialog is dialog
+                and self.active.page != keep_page and self.active.regions is None):
+            self.active.foreground = False
+        for queue in (self._fg_queue, self._bg_queue):
+            for request in list(queue):
+                if (request.dialog is dialog and request.page != keep_page
+                        and request.regions is None):
+                    queue.remove(request)
+                    request.cancelled = True
+                    request.resume = None
+                    if request.page < len(dialog.session.states) and dialog.session.states[request.page] is request.state:
+                        request.state.queued = False
+        self._sync_fg_flag()
+
     def cancel_dialog(self, dialog, *, stale_only: bool = False):
         for req in (self.active, *self._fg_queue, *self._bg_queue):
             if req is None or req.dialog is not dialog or req.cancelled:
@@ -163,6 +181,8 @@ class _Service(QObject):
                 if req.page < len(states) and states[req.page] is req.state and req.state.queued:
                     continue
             req.cancelled = True
+            if req is not self.active:
+                req.resume = None
 
     @Slot(object)
     def _enqueue(self, request):
@@ -198,13 +218,16 @@ class _Service(QObject):
     @Slot(object)
     def _yielded(self, request):
         self.active = None
-        if not request.cancelled:
+        if request.cancelled:
+            request.resume = None
+        else:
             self._bg_queue.appendleft(request)
         self._pump()
 
     @Slot(object, object, str)
     def _worker_finished(self, request, result, error):
         self.active = None
+        request.resume = None
         self._finished(request, result, error)
         self._pump()
 
@@ -287,6 +310,8 @@ def _connect_workbench(dialog):
         state = dialog.session.states[index]
         # 当前页尚未分析或有改框重算时，作为前台请求优先插队或原地升级。
         if not state.analyzed or state.regions is not None:
+            if isinstance(_service, _Service):
+                _service.drop_stale_queued(dialog, index)
             if state.queued:
                 if isinstance(_service, _Service):
                     _service.promote(dialog, index)

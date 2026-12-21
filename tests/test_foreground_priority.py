@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from ocr import OCRResult
 from ocr import controller as ocr_ctrl
 from ocr.engine import OCREngine, _PriorityGate
+from styles import tokens as T
 from table import analysis as table_analysis
 from table import borderless as table_borderless
 from table import controller as table_ctrl
@@ -40,7 +41,7 @@ def _wait_for(app, predicate, description, timeout=5.0):
 
 def _blank_image(w=240, h=120):
     img = QImage(w, h, QImage.Format_RGB32)
-    img.fill(QColor("#ffffff"))
+    img.fill(QColor(T.PAPER_BACKGROUND))
     return img
 
 
@@ -194,7 +195,7 @@ def test_table_controller_foreground_preempts_and_yields_background_pdf():
             self.errors.append((page, message))
 
     def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
-                     on_results=None, *, cancelled=None, foreground=False, should_yield=None):
+                     on_results=None, *, cancelled=None, foreground=False, should_yield=None, resume=None):
         tag = "fg" if foreground else "bg"
         label = "regions" if regions is not None else ("resume" if results is not None else "fresh")
         calls.append((tag, label))
@@ -287,7 +288,7 @@ def test_table_submit_preempts_queued_background_page_on_switch_and_retry_and_re
     seen = []
 
     def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
-                     on_results=None, *, cancelled=None, foreground=False, should_yield=None):
+                     on_results=None, *, cancelled=None, foreground=False, should_yield=None, resume=None):
         seen.append(("fg" if foreground else "bg", bool(regions), results is not None))
         if not foreground and results is None:
             entered.set()
@@ -569,7 +570,7 @@ def test_simulated_foreground_wait_p95_comparison():
                     return GridSpec((0, image.shape[0]), (0, image.shape[1]))
 
             def timed_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
-                              on_results=None, *, cancelled=None, foreground=False, should_yield=None):
+                              on_results=None, *, cancelled=None, foreground=False, should_yield=None, resume=None):
                 if foreground:
                     timing["start"] = monotonic()
                     fg_done.set()
@@ -607,3 +608,271 @@ def test_simulated_foreground_wait_p95_comparison():
     # 宽松防 CI 抖动守护：两级优先与阶段让路必须显著优于 FIFO 全量等待。
     assert pin_new_p95 < pin_base_p95 * 0.65
     assert tbl_new_p95 < tbl_base_p95 * 0.65
+
+
+def test_yield_during_recover_lines_preserves_recovery_evidence():
+    # 复现 test_mark_over_first_row 合成样本：整页 OCR 返回后触发让路，恢复执行须完整补跑 recover_lines。
+    app = _app()
+    pixels = np.full((660, 560, 3), 255, dtype=np.uint8)
+    word = lambda x, y, text, w=35: OCRResult(QRect(x, y, w, 14), text, 0.99)
+    raw = [OCRResult(QRect(25, 24, 107, 26), "干扰文字", 0.65),
+           word(180, 30, "甲"), word(260, 30, "乙")]
+    for y in (30, 70, 110):
+        for x in (25, 98, 180, 260):
+            pixels[y:y + 12, x:x + 30] = 0
+            if y > 30:
+                raw.append(word(x, y, "丙"))
+    pixels[30:33, 35:105] = 0
+    rgb = np.ascontiguousarray(pixels[:, :, ::-1])
+    image = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888).copy()
+
+    fg_pending = Event()
+    ocr_calls = 0
+    recover_calls = 0
+    recognized_events = []
+    yielded_events = []
+    finished_events = []
+
+    def fake_recognize(self, img, on_stage=None, *, cancelled=None, foreground=True):
+        nonlocal ocr_calls
+        ocr_calls += 1
+        # 模拟整页 OCR 刚返回时前台请求到达，使接下来的 recover_lines 触发让路。
+        if ocr_calls == 1:
+            fg_pending.set()
+        return raw
+
+    def fake_recover_lines(self, crops, *, cancelled=None, foreground=False):
+        nonlocal recover_calls
+        recover_calls += 1
+        return [("1", 0.99), ("007", 0.99)]
+
+    def fake_slanet(self, px, *, cancelled=None, foreground=False):
+        return None
+
+    from table.session import WorkbenchSession
+    dialog = SimpleNamespace(session=WorkbenchSession(1))
+    request = table_ctrl._Request(image, None, dialog, 0, state=dialog.session.states[0], foreground=False)
+    worker = table_ctrl._Worker(fg_pending)
+    worker.recognized.connect(lambda req, res: recognized_events.append(res))
+    worker.yielded.connect(yielded_events.append)
+    worker.finished.connect(lambda req, result, err: finished_events.append((result, err)))
+
+    with (patch.object(OCREngine, "recognize_image", fake_recognize),
+          patch.object(OCREngine, "recognize_lines", fake_recover_lines),
+          patch.object(table_slanet.SlanetPlus, "suggest_grid", fake_slanet)):
+        worker.run(request)
+        app.processEvents()
+        # 第一次让路时不得提前落盘未补识的原始 OCR 结果。
+        assert len(yielded_events) == 1
+        assert request.results is None
+        assert recognized_events == []
+        assert request.resume is not None and request.resume.recover_pending is True
+        assert recover_calls == 0
+
+        # 前台完成后清除等待并恢复执行，必须跳过重复整页 OCR 且补跑 recover_lines。
+        fg_pending.clear()
+        worker.run(request)
+        app.processEvents()
+
+    assert ocr_calls == 1
+    assert recover_calls == 1
+    assert len(recognized_events) == 1
+    assert len(finished_events) == 1 and finished_events[0][1] == ""
+    from table.review import build_document
+    _tokens, (table,) = finished_events[0][0]
+    first_row = build_document(table.tokens, table.suggestion.selected.grid).rows[0]
+    assert first_row == ("1", "007", "甲", "乙"), first_row
+
+
+def test_cancel_during_ensure_skips_underlying_onnx_inference():
+    # 1) OCREngine.recognize_image：_ensure() 执行期间触发取消，底层推理调用 = 0
+    ocr_engine = object.__new__(OCREngine)
+    ocr_engine._engine = None
+    ocr_engine._lock = _PriorityGate()
+    ocr_infer_calls = 0
+    cancel_img = Event()
+
+    def ensure_then_cancel_ocr():
+        cancel_img.set()
+        ocr_engine._engine = SimpleNamespace(
+            recognize_txt=lambda crops: (_ for _ in ()).throw(AssertionError("取消后不应调用 recognize_txt")),
+        )
+
+    def fail_recognize_image(_image):
+        nonlocal ocr_infer_calls
+        ocr_infer_calls += 1
+        raise AssertionError("加载期间取消后不应执行 OCR 推理")
+
+    ocr_engine._ensure = ensure_then_cancel_ocr
+    ocr_engine._recognize_image = fail_recognize_image
+    assert ocr_engine.recognize_image(_blank_image(), cancelled=cancel_img, foreground=True) == []
+    assert ocr_infer_calls == 0
+
+    # 2) OCREngine.recognize_lines：_ensure() 执行期间触发取消，recognize_txt 调用 = 0
+    ocr_engine._engine = None
+    line_infer_calls = 0
+    cancel_lines = Event()
+
+    def ensure_then_cancel_lines():
+        cancel_lines.set()
+
+        def fail_txt(_crops):
+            nonlocal line_infer_calls
+            line_infer_calls += 1
+            raise AssertionError("加载期间取消后不应执行 recognize_txt")
+
+        ocr_engine._engine = SimpleNamespace(recognize_txt=fail_txt)
+
+    ocr_engine._ensure = ensure_then_cancel_lines
+    assert ocr_engine.recognize_lines([np.zeros((8, 8, 3), dtype=np.uint8)],
+                                      cancelled=cancel_lines, foreground=False) == ()
+    assert line_infer_calls == 0
+
+    # 3) SlanetPlus.suggest_grid：_ensure() 执行期间触发取消，session.run 调用 = 0
+    slanet = object.__new__(table_slanet.SlanetPlus)
+    slanet._session = None
+    slanet._lock = Lock()
+    slanet_run_calls = 0
+    cancel_slanet = Event()
+
+    def ensure_then_cancel_slanet():
+        cancel_slanet.set()
+
+        def fail_run(*_a, **_kw):
+            nonlocal slanet_run_calls
+            slanet_run_calls += 1
+            raise AssertionError("加载期间取消后不应执行 SLANet 推理")
+
+        slanet._input = "x"
+        slanet._characters = ["sos", "<td></td>", "eos"]
+        slanet._session = SimpleNamespace(run=fail_run)
+
+    slanet._ensure = ensure_then_cancel_slanet
+    try:
+        slanet.suggest_grid(np.zeros((40, 40, 3), dtype=np.uint8), cancelled=cancel_slanet)
+        raise AssertionError("加载期间取消应抛出 TableStructureError")
+    except table_slanet.TableStructureError as exc:
+        assert "已取消" in str(exc)
+    assert slanet_run_calls == 0
+
+
+def test_rapid_10_page_flip_keeps_only_latest_foreground_page():
+    app = _app()
+    from table.session import WorkbenchSession
+    from PySide6.QtCore import QObject, Signal
+
+    class MultiPageDialog(QObject):
+        analysisRequested = Signal()
+        finished = Signal()
+        filesRequested = Signal(object)
+
+        def __init__(self, count):
+            super().__init__()
+            self.session = WorkbenchSession(count)
+            self.pages = [SimpleNamespace(results=None, render=lambda: _blank_image()) for _ in range(count)]
+            self.applied = []
+
+        def take_next_page(self):
+            return self.session.take_next_page()
+
+        def page_request(self, index):
+            return self.session.page_request(index)
+
+        def set_stage(self, stage, page):
+            self.session.set_stage(stage, page)
+
+        def apply_text_results(self, results, page, image):
+            self.pages[page].results = results
+
+        def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
+            self.session.states[page].tokens = tokens
+            self.applied.append(page)
+
+        def show_error(self, message, page=None):
+            pass
+
+    page0_entered = Event()
+    release_page0 = Event()
+
+    def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
+                     on_results=None, *, cancelled=None, foreground=False, should_yield=None, resume=None):
+        if not page0_entered.is_set():
+            page0_entered.set()
+            release_page0.wait(timeout=5)
+        if on_results is not None:
+            on_results(())
+        return (), ()
+
+    service = table_ctrl._Service(app)
+    dialog = MultiPageDialog(10)
+    table_ctrl._connect_workbench(dialog)
+    try:
+        with (patch.object(table_ctrl, "analyze", side_effect=fake_analyze),
+              patch.object(table_ctrl, "_service", service)):
+            # 第 0 页先占住 worker，随后用户快速连翻 1..9 页。
+            dialog.analysisRequested.emit()
+            _wait_for(app, page0_entered.is_set, "第 0 页未启动")
+            for page in range(1, 10):
+                dialog.session.index = page
+                dialog.analysisRequested.emit()
+
+            # 队列中不得积压 9 个旧前台页，仅保留最终停下的第 9 页。
+            assert [req.page for req in service._fg_queue] == [9]
+            assert all(not dialog.session.states[i].queued for i in range(1, 9))
+
+            release_page0.set()
+            _wait_for(app, lambda: len(dialog.applied) == 10, "全部 10 页未完成")
+
+        # 第 9 页必须在任何未开始的旧页（1..8）之前完成。
+        assert dialog.applied[0] == 0
+        assert dialog.applied[1] == 9
+    finally:
+        release_page0.set()
+        dialog.finished.emit()
+        service.shutdown()
+
+
+def test_multi_table_yield_resumes_without_recomputing_first_table():
+    app = _app()
+    fg_pending = Event()
+    slanet_calls = []
+    yielded = []
+    finished = []
+
+    class RecordingSlanet:
+        model_id = "rec"
+
+        def suggest_grid(self, image, *, cancelled=None, foreground=False):
+            slanet_calls.append(image.shape[:2])
+            if len(slanet_calls) == 1:
+                # 第 1 张表完成后触发前台等待，使第 2 张表前发生让路。
+                fg_pending.set()
+            return GridSpec((0, image.shape[0]), (0, image.shape[1]))
+
+    from table.session import WorkbenchSession
+    dialog = SimpleNamespace(session=WorkbenchSession(1))
+    tokens = (Token("甲", 0.99, Rect(10, 10, 40, 30)),)
+    rects = [QRect(0, 0, 80, 40), QRect(90, 0, 80, 40), QRect(0, 50, 80, 40)]
+    request = table_ctrl._Request(
+        _blank_image(240, 120), (), dialog, 0,
+        tokens=tokens, regions=rects, state=dialog.session.states[0], foreground=False,
+    )
+    worker = table_ctrl._Worker(fg_pending)
+    worker.yielded.connect(yielded.append)
+    worker.finished.connect(lambda req, result, err: finished.append((result, err)))
+
+    with patch.object(table_analysis, "SlanetPlus", return_value=RecordingSlanet()):
+        worker.run(request)
+        app.processEvents()
+        assert len(yielded) == 1
+        assert len(slanet_calls) == 1
+        assert request.resume is not None and len(request.resume.completed_tables) == 1
+
+        # 恢复执行后应从第 2 张表继续，总调用次数严格等于 3（首表零重算）。
+        fg_pending.clear()
+        worker.run(request)
+        app.processEvents()
+
+    assert len(slanet_calls) == 3
+    assert len(finished) == 1 and finished[0][1] == ""
+    assert len(finished[0][0][1]) == 3

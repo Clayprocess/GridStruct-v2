@@ -140,6 +140,8 @@ class OCREngine:
             if on_stage is not None and self._engine is None:
                 on_stage("loading")
             self._ensure()
+            if cancelled is not None and cancelled.is_set():
+                return []
             if on_stage is not None:
                 on_stage("recognizing")
             return self._recognize_image(image)
@@ -151,6 +153,8 @@ class OCREngine:
             if cancelled is not None and cancelled.is_set():
                 return ()
             self._ensure()
+            if cancelled is not None and cancelled.is_set():
+                return ()
             result = self._engine.recognize_txt(crops)
             return tuple(zip(result.txts, result.scores))
 

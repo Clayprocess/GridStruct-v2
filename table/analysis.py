@@ -232,9 +232,26 @@ def _auto_regions(pixels, tokens, *, fallback=True):
     return areas, source, masks
 
 
+@dataclass
+class AnalysisResume:
+    """让路中断时的中间进度：避免丢掉待执行的 recover_lines 或重复计算已完成的表。"""
+    results: tuple | None = None
+    recover_pending: bool = False
+    tokens: tuple | None = None
+    pixels: object = None
+    areas: list | None = None
+    source: str = ""
+    masks: object = None
+    completed_tables: list = None
+
+    def __post_init__(self):
+        if self.completed_tables is None:
+            self.completed_tables = []
+
+
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None,
             *, recognizer=None, structure_recognizer=None, cancelled=None, foreground=False,
-            should_yield=None):
+            should_yield=None, resume: AnalysisResume | None = None):
     """返回 (整页文字框, 每张表的 TableResult)。
 
     先找有线表，再按对齐文字找扫描表。证据不足时裁掉空白边当一张表。
@@ -245,48 +262,67 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
     is_cancelled = lambda: cancelled is not None and cancelled.is_set()
     if is_cancelled():
         return (), ()
-    from_results = tokens is None
-    fresh = from_results and results is None
-    if fresh:
-        if should_yield is not None and should_yield():
-            raise AnalysisYielded()
-        if recognizer is None:
-            from ocr import OCREngine
-            recognizer = OCREngine()
-        results = recognizer.recognize_image(image, on_stage=on_stage,
-                                             cancelled=cancelled, foreground=foreground)
-        if is_cancelled():
-            return (), ()
-    if from_results:
-        results = tuple(results)
-        tokens = tokens_from_results(results, image)
-    try:
-        pixels = image_to_bgr(image)
-        if regions is None:
-            areas, source, masks = _auto_regions(pixels, tokens)
-            if fresh and source == "borderless":
-                results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio(),
-                                        recognizer=recognizer, cancelled=cancelled,
-                                        foreground=foreground, should_yield=should_yield)
-                if is_cancelled():
-                    return (), ()
-                tokens = tokens_from_results(results, image)
-        else:
-            areas, source, masks = [(rect, None) for rect in regions], "manual", None
-    finally:
-        # 即使找框失败也先交付文字，重试复用本页证据。手动改框不能重置全文草稿。
-        if from_results and on_results is not None and not is_cancelled():
-            on_results(results)
+    if resume is not None and resume.areas is not None:
+        tokens = resume.tokens
+        pixels = resume.pixels
+        areas = resume.areas
+        source = resume.source
+        masks = resume.masks
+        table_results = list(resume.completed_tables)
+    else:
+        resuming_recover = resume is not None and resume.recover_pending
+        from_results = tokens is None
+        fresh = from_results and (results is None or resuming_recover)
+        if fresh and not resuming_recover:
+            if should_yield is not None and should_yield():
+                raise AnalysisYielded()
+            if recognizer is None:
+                from ocr import OCREngine
+                recognizer = OCREngine()
+            results = recognizer.recognize_image(image, on_stage=on_stage,
+                                                 cancelled=cancelled, foreground=foreground)
+            if is_cancelled():
+                return (), ()
+        elif resuming_recover:
+            results = resume.results
+        if from_results:
+            results = tuple(results)
+            tokens = tokens_from_results(results, image)
+        yielded = False
+        try:
+            pixels = image_to_bgr(image)
+            if regions is None:
+                areas, source, masks = _auto_regions(pixels, tokens)
+                if fresh and source == "borderless":
+                    results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio(),
+                                            recognizer=recognizer, cancelled=cancelled,
+                                            foreground=foreground, should_yield=should_yield)
+                    if is_cancelled():
+                        return (), ()
+                    tokens = tokens_from_results(results, image)
+            else:
+                areas, source, masks = [(rect, None) for rect in regions], "manual", None
+        except AnalysisYielded:
+            # 补识未完成前绝不把原始中间结果当完整证据落盘或交给调用方。
+            yielded = True
+            raise AnalysisYielded(AnalysisResume(results=results, recover_pending=fresh))
+        finally:
+            # 即使找框失败也先交付文字，重试复用本页证据。手动改框不能重置全文草稿。
+            if from_results and on_results is not None and not yielded and not is_cancelled():
+                on_results(results)
+        table_results = []
     if is_cancelled():
         return tokens, ()
     if on_stage is not None:
         on_stage("structure")
-    table_results = []
-    for rect, projected in areas:
+    for rect, projected in areas[len(table_results):]:
         if is_cancelled():
             return tokens, ()
         if should_yield is not None and should_yield():
-            raise AnalysisYielded()
+            raise AnalysisYielded(AnalysisResume(
+                tokens=tokens, pixels=pixels, areas=areas, source=source,
+                masks=masks, completed_tables=table_results,
+            ))
         try:
             table_results.append(analyze_region(
                 pixels, tokens, rect, masks=masks, region_source=source,

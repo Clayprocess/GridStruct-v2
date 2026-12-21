@@ -91,6 +91,8 @@ class SlanetPlus:
             if cancelled is not None and cancelled.is_set():
                 raise TableStructureError("已取消表格结构识别")
             self._ensure()
+            if cancelled is not None and cancelled.is_set():
+                raise TableStructureError("已取消表格结构识别")
             locations, probabilities = self._session.run(None, {self._input: tensor})
         end = len(self._characters) - 1
         structure, boxes = [], []
