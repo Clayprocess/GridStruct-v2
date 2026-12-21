@@ -259,14 +259,13 @@ class _Service(QObject):
                     request.state.engine_id = OCREngine().engine_id
                     if result[1]:
                         request.state.model_id = SlanetPlus().model_id
-                request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height())
-                if same_state:
-                    if deferred and getattr(request.dialog, "mode", None) == "table":
-                        request.state.fallback_deferred = True
-                        request.dialog.set_stage("structure", request.page)
-                        _submit_page(request.dialog, request.page, foreground=request.page == request.dialog.session.index)
-                        return
-                    request.state.fallback_deferred = deferred
+                extra = {"fallback_deferred": True} if (same_state and deferred) else {}
+                request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height(), **extra)
+                if same_state and deferred and getattr(request.dialog, "mode", None) == "table":
+                    request.state.queued = True
+                    request.dialog.set_stage("structure", request.page)
+                    _submit_page(request.dialog, request.page, foreground=request.page == request.dialog.session.index)
+                    return
             if self is None or not self._has_dialog_request(request.dialog):
                 _submit_next(request.dialog)
 
@@ -321,6 +320,7 @@ def _submit_next(dialog):
             None,
         )
         if index is not None:
+            dialog.session.states[index].queued = True
             dialog.set_stage("structure", index)
     if index is None:
         _active.pop(dialog, None)
@@ -415,6 +415,7 @@ def _connect_workbench(dialog, *, pending_ocr=None):
             if relay is not None and index == 0 and state is relay_state:
                 return
             if need_fallback:
+                state.queued = True
                 if isinstance(_service, _Service) and _service.has_page_request(dialog, index):
                     _service.promote(dialog, index)
                     return

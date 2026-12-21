@@ -855,3 +855,176 @@ def test_ocr_controller_invalidate_releases_old_request_and_image(qapp, monkeypa
     finally:
         ctrl.deleteLater()
         flush(qapp)
+
+
+def test_p1_wait_all_export_waits_for_page2_fallback_and_saves_both_pages(env, tmp_path, monkeypatch):
+    import zipfile
+
+    qapp, _ocr_svc, table_svc, track = env
+    img1, raw1 = _ruled_table_sample()
+    raw1 = [OCRResult(r.box, "PAGE_ONE_TABLE" if r.item_id == "c00" else r.text, r.score, item_id=r.item_id)
+            for r in raw1]
+    img2, _ = _plain_text_sample()
+    raw2 = [OCRResult(QRect(30, 30, 360, 24), "PAGE_TWO_TEXT", 0.99, item_id="p2_only")]
+    counts = {"ocr": 0, "slanet": 0}
+    entered_p2 = Event()
+    release_p2 = Event()
+
+    def fake_ocr(self, img, on_stage=None, *, cancelled=None, foreground=True):
+        counts["ocr"] += 1
+        entered_p2.set()
+        release_p2.wait(timeout=5)
+        return list(raw2)
+
+    monkeypatch.setattr(OCREngine, "recognize_image", fake_ocr)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", _fake_slanet(counts))
+
+    dialog = track(TableDialog([ImagePage(img1, raw1), ImagePage(img2, None)]))
+    table_controller._connect_workbench(dialog)
+    dialog.show()
+    _wait_dialog_analyzed(qapp, dialog, page=0)
+    assert entered_p2.wait(timeout=5), "第 2 页 OCR 未启动"
+
+    dialog.set_mode("table")
+    flush(qapp)
+    xlsx = tmp_path / "wait_all.xlsx"
+    saved = []
+
+    def fake_save_dialog(*_args, **_kwargs):
+        saved.append(len(dialog.session.states[1].tables))
+        return str(xlsx), "Excel 工作簿 (*.xlsx)"
+
+    monkeypatch.setattr(dialog, "_choose_export", lambda _plan, _can: "wait")
+    monkeypatch.setattr("table.dialog.QFileDialog.getSaveFileName", fake_save_dialog)
+    dialog._export_file()
+    assert dialog._pending_export is not None
+
+    # 放行第 2 页 OCR：导出必须等到第 2 页 fallback 补表完成后才落盘。
+    release_p2.set()
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        qapp.processEvents()
+        if xlsx.is_file() and dialog._pending_export is None:
+            break
+        sleep(0.005)
+    _wait_service_idle(qapp, table_svc)
+    assert saved == [1], f"保存时机过早，第 2 页表数量={saved}"
+    assert xlsx.is_file()
+    assert counts["ocr"] == 1
+    with zipfile.ZipFile(xlsx) as zf:
+        xml = "\n".join(zf.read(name).decode("utf-8", "ignore") for name in zf.namelist() if name.endswith(".xml"))
+    assert "PAGE_ONE_TABLE" in xml and "PAGE_TWO_TEXT" in xml
+
+
+def test_p1_rapid_flip_fallback_no_duplicate_and_preserves_edit(env, monkeypatch):
+    qapp, _ocr_svc, table_svc, track = env
+    img1, _ = _plain_text_sample()
+    img2, _ = _plain_text_sample()
+    raw1 = [OCRResult(QRect(30, 30, 360, 24), "ORIG_P1", 0.99, item_id="p1")]
+    raw2 = [OCRResult(QRect(30, 30, 360, 24), "ORIG_P2", 0.99, item_id="p2")]
+    slanet_calls = []
+    entered_p2_ocr = Event()
+    release_p2_ocr = Event()
+    entered_p2_slanet = Event()
+    release_p2_slanet = Event()
+
+    def fake_ocr(self, img, on_stage=None, *, cancelled=None, foreground=True):
+        entered_p2_ocr.set()
+        release_p2_ocr.wait(timeout=5)
+        return list(raw2)
+
+    def counted_slanet(self, pixels, **_kw):
+        idx = len(slanet_calls) + 1
+        slanet_calls.append(idx)
+        # 在第 2 次 SLANet（另一页）前放行主线程，验证已完成页的 queued 仍为 True 且不被重跑覆盖。
+        if idx == 2:
+            entered_p2_slanet.set()
+            release_p2_slanet.wait(timeout=5)
+        return GridSpec((0, pixels.shape[0]), (0, pixels.shape[1]))
+
+    monkeypatch.setattr(OCREngine, "recognize_image", fake_ocr)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", counted_slanet)
+
+    dialog = track(TableDialog([ImagePage(img1, raw1), ImagePage(img2, None)]))
+    table_controller._connect_workbench(dialog)
+    dialog.show()
+    _wait_dialog_analyzed(qapp, dialog, page=0)
+    assert entered_p2_ocr.wait(timeout=5)
+    assert dialog.session.states[0].fallback_deferred
+
+    # 切到表格 -> 翻 2（drop_stale_queued 清掉第 1 页 queued）-> 回 1（重新提交 fallback）。
+    dialog.set_mode("table")
+    dialog.show_page(1)
+    dialog.show_page(0)
+    assert dialog.session.states[0].queued
+    release_p2_ocr.set()
+
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        qapp.processEvents()
+        s0 = dialog.session.states[0]
+        if s0.tables and s0.tables[0].review is not None and not s0.fallback_deferred:
+            break
+        sleep(0.005)
+    assert dialog.session.states[0].queued
+    dialog.session.states[0].tables[0].review.edit(0, 0, "USER_EDITED_P1")
+
+    release_p2_slanet.set()
+    _wait_service_idle(qapp, table_svc)
+    assert len(slanet_calls) == 2, f"SLANet 重复触发: {slanet_calls}"
+    assert dialog.session.states[0].tables[0].review.document.cell(0, 0).text == "USER_EDITED_P1"
+    assert dialog.session.states[1].tables[0].review.document.cell(0, 0).text == "ORIG_P2"
+
+
+def test_p1_fallback_error_retry_no_duplicate_and_preserves_edit(env, monkeypatch):
+    qapp, _ocr_svc, table_svc, track = env
+    img1, _ = _plain_text_sample()
+    img2, _ = _plain_text_sample()
+    raw1 = [OCRResult(QRect(30, 30, 360, 24), "ORIG_P1", 0.99, item_id="p1")]
+    raw2 = [OCRResult(QRect(30, 30, 360, 24), "ORIG_P2", 0.99, item_id="p2")]
+    slanet_calls = []
+
+    def flaky_slanet(self, pixels, **_kw):
+        slanet_calls.append(len(slanet_calls) + 1)
+        if len(slanet_calls) == 1:
+            raise RuntimeError("模拟 SLANet 首次崩溃")
+        return GridSpec((0, pixels.shape[0]), (0, pixels.shape[1]))
+
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", flaky_slanet)
+
+    dialog = track(TableDialog([ImagePage(img1, raw1), ImagePage(img2, raw2)]))
+    table_controller._connect_workbench(dialog)
+    dialog.show()
+    _wait_dialog_analyzed(qapp, dialog, page=0)
+    _wait_dialog_analyzed(qapp, dialog, page=1)
+    _wait_service_idle(qapp, table_svc)
+
+    # 切表格使第 1 页首次 fallback 抛 RuntimeError，第 2 页完成 fallback；随后重试第 1 页并人工改字。
+    dialog.set_mode("table")
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        qapp.processEvents()
+        if dialog.session.states[0].error:
+            break
+        sleep(0.005)
+    _wait_service_idle(qapp, table_svc)
+    assert dialog.session.states[0].error
+    assert dialog.retry_page(0)
+    assert dialog.session.states[0].queued
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        qapp.processEvents()
+        s0 = dialog.session.states[0]
+        if not s0.error and not s0.fallback_deferred and s0.tables and s0.tables[0].review is not None:
+            break
+        sleep(0.005)
+    _wait_service_idle(qapp, table_svc)
+    assert dialog.session.states[0].queued
+    dialog.session.states[0].tables[0].review.edit(0, 0, "USER_RETRY_EDIT")
+
+    # 再次触发后台队列扫描：不得重跑第 1 页 fallback 覆盖人工改字。
+    table_controller._submit_next(dialog)
+    _wait_service_idle(qapp, table_svc)
+    assert len(slanet_calls) == 3, f"预期 1 次失败 + 第 2 页 1 次 + 第 1 页重试 1 次，实际: {slanet_calls}"
+    assert dialog.session.states[0].tables[0].review.document.cell(0, 0).text == "USER_RETRY_EDIT"
+    assert dialog.session.states[1].tables[0].review.document.cell(0, 0).text == "ORIG_P2"
