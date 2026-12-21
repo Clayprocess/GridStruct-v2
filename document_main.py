@@ -15,13 +15,14 @@ if __name__ == "__main__":
 
 from PySide6.QtWidgets import QApplication
 
-from settings import get_settings
+from settings import VERSION, get_settings, install_crash_logger
 from styles import apply_theme
 from ui import install_theme_updates, set_taskbar_app_id, show_message
 from ui.motion import enable_menu_effects
 
 
 def main() -> int:
+    install_crash_logger(VERSION)
     set_taskbar_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("GridStruct-V2 识别文档")

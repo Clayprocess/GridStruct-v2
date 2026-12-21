@@ -5,7 +5,7 @@
 
 import argparse
 from base64 import b64encode
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import md5, sha256
 import hmac
 from http.client import HTTPException
@@ -35,6 +35,13 @@ MANIFEST = "manifest.json"
 MULTIPART_THRESHOLD = 64 * 1024 * 1024
 PART_SIZE = 16 * 1024 * 1024
 PART_ATTEMPTS = 3
+PREFIX = "stable/"
+ORPHAN_UPLOAD_HOURS = 24
+PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, "guide.html"))
+# 仅匹配本程序产出的内容寻址层包，绝不触碰任何未知或自定义对象。
+VERSIONED_OBJECT = re.compile(r"(?:app|models|runtime|translation)-[0-9a-f]{64}\.zip")
+EMPTY_SHA256 = sha256(b"").hexdigest()
+CLEANUP_ERRORS = (OSError, HTTPException, ValueError, ElementTree.ParseError)
 S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 STRONG_ETAG = re.compile(r'"[!#-~]+"')
 
@@ -66,11 +73,23 @@ def canonical_query(**fields):
     return "&".join(f"{quote(k, safe='-_.~')}={quote(str(v), safe='-_.~')}" for k, v in sorted(fields.items()))
 
 
-def s3_xml(raw, name):
+def _s3_root(raw):
     root = ElementTree.fromstring(raw)
     if root.tag.removeprefix(S3_NS) == "Error":
         raise ValueError(f"R2 返回错误 {root.findtext(S3_NS + 'Code') or root.findtext('Code')}")
-    value = root.findtext(S3_NS + name) or root.findtext(name)
+    return root
+
+
+def _s3_text(element, name):
+    return element.findtext(S3_NS + name) or element.findtext(name)
+
+
+def _s3_elements(element, name):
+    return element.findall(S3_NS + name) or element.findall(name)
+
+
+def s3_xml(raw, name):
+    value = _s3_text(_s3_root(raw), name)
     if not value:
         raise ValueError(f"R2 响应缺少 {name}")
     return value
@@ -94,8 +113,7 @@ class R2:
         self.secret = os.environ["R2_SECRET_ACCESS_KEY"]
         self.opener = build_opener(NoRedirect())
 
-    def request(self, method, name, data=None, digest=sha256(b"").hexdigest(), headers=None, query=""):
-        path = f"/{self.bucket}/stable/{name}"
+    def _send(self, method, path, data=None, digest=EMPTY_SHA256, headers=None, query="", label=None):
         signed = {
             "host": self.host,
             "x-amz-date": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
@@ -105,17 +123,82 @@ class R2:
         signed["authorization"] = authorization(method, path, signed, self.access_key, self.secret, query)
         url = f"https://{self.host}{path}" + (f"?{query}" if query else "")
         request = Request(url, data, signed, method=method)
+        target = label or path
         try:
             response = self.opener.open(request, timeout=300)
         except HTTPError as error:
             error.close()
             if method in ("HEAD", "GET") and error.code == 404:
                 return None
-            raise ValueError(f"R2 {method} {name} 返回 {error.code}") from error
+            raise ValueError(f"R2 {method} {target} 返回 {error.code}") from error
         if response.status != (204 if method == "DELETE" else 200):
             response.close()
-            raise ValueError(f"R2 {method} {name} 返回 {response.status}")
+            raise ValueError(f"R2 {method} {target} 返回 {response.status}")
         return response
+
+    def request(self, method, name, data=None, digest=EMPTY_SHA256, headers=None, query=""):
+        return self._send(method, f"/{self.bucket}/{PREFIX}{name}", data, digest, headers, query, label=name)
+
+    def list_objects(self, prefix=PREFIX):
+        keys = []
+        token = None
+        seen = set()
+        while True:
+            fields = {"list-type": 2, "prefix": prefix}
+            if token is not None:
+                fields["continuation-token"] = token
+            with self._send("GET", f"/{self.bucket}", query=canonical_query(**fields),
+                            label=f"list({prefix})") as response:
+                if response is None:
+                    raise ValueError(f"R2 列举 {prefix} 返回 404")
+                root = _s3_root(response.read())
+            for item in _s3_elements(root, "Contents"):
+                key = _s3_text(item, "Key")
+                if key:
+                    keys.append(key)
+            if (_s3_text(root, "IsTruncated") or "").lower() != "true":
+                return keys
+            token = _s3_text(root, "NextContinuationToken")
+            if not token or token in seen:
+                raise ValueError("R2 ListObjectsV2 分页游标缺失或重复")
+            seen.add(token)
+
+    def delete_object(self, name):
+        with self.request("DELETE", name):
+            print(f"已清理旧对象 {PREFIX}{name}")
+
+    def list_multipart_uploads(self, prefix=PREFIX):
+        uploads = []
+        markers = None
+        seen = set()
+        while True:
+            fields = {"uploads": "", "prefix": prefix}
+            if markers is not None:
+                key_marker, upload_id_marker = markers
+                if key_marker:
+                    fields["key-marker"] = key_marker
+                if upload_id_marker:
+                    fields["upload-id-marker"] = upload_id_marker
+            with self._send("GET", f"/{self.bucket}", query=canonical_query(**fields),
+                            label=f"uploads({prefix})") as response:
+                if response is None:
+                    raise ValueError(f"R2 列举未完成分片 {prefix} 返回 404")
+                root = _s3_root(response.read())
+            for item in _s3_elements(root, "Upload"):
+                key = _s3_text(item, "Key")
+                upload_id = _s3_text(item, "UploadId")
+                initiated = _s3_text(item, "Initiated")
+                if key and upload_id and initiated:
+                    timestamp = datetime.fromisoformat(initiated.replace("Z", "+00:00"))
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=timezone.utc)
+                    uploads.append((key, upload_id, timestamp.astimezone(timezone.utc)))
+            if (_s3_text(root, "IsTruncated") or "").lower() != "true":
+                return uploads
+            markers = (_s3_text(root, "NextKeyMarker") or "", _s3_text(root, "NextUploadIdMarker") or "")
+            if not any(markers) or markers in seen:
+                raise ValueError("R2 ListMultipartUploads 分页游标缺失或重复")
+            seen.add(markers)
 
     def current(self, url):
         # 从桶读取以避开 CDN 旧缓存。写清单时检查同一个 ETag，防止并发丢掉翻译包。
@@ -197,8 +280,10 @@ class R2:
         try:
             with self.request("DELETE", name, query=canonical_query(uploadId=upload)):
                 print(f"已中止 {name} 的分片上传")
+                return True
         except (OSError, HTTPException, ValueError) as error:
             print(f"::warning::无法中止 {name} 的分片上传 {upload}，请在 R2 清理：{error}")
+            return False
 
     def upload_page(self, name, raw, content_type, **condition):
         headers = {
@@ -225,7 +310,52 @@ def verify_public(url, expected):
     print(f"公开清单及 {len(entries)} 个下载地址验证通过")
 
 
-def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None, guide=None):
+def _manifest_objects(manifest):
+    if not manifest:
+        return set()
+    names = {layer["url"].rsplit("/", 1)[1] for layer in manifest.get("layers", {}).values()}
+    if "translation" in manifest:
+        names.add(manifest["translation"]["url"].rsplit("/", 1)[1])
+    return names
+
+
+def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, orphan_hours=ORPHAN_UPLOAD_HOURS, now=None):
+    """清单写入并验证后执行 best-effort 清理：保留当前版、上一版、固定名与全部未知对象。"""
+    keep = PROTECTED_OBJECTS | _manifest_objects(current) | _manifest_objects(previous)
+    deleted = []
+    aborted = []
+    try:
+        for key in r2.list_objects(prefix):
+            if not key.startswith(prefix):
+                continue
+            name = key.removeprefix(prefix)
+            if name in keep or not VERSIONED_OBJECT.fullmatch(name):
+                continue
+            try:
+                r2.delete_object(name)
+                deleted.append(name)
+            except CLEANUP_ERRORS as error:
+                print(f"::warning::无法清理旧对象 {key}：{error}")
+    except CLEANUP_ERRORS as error:
+        print(f"::warning::列举 R2 旧对象失败，已跳过清理：{error}")
+
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=orphan_hours)
+    try:
+        for key, upload_id, initiated in r2.list_multipart_uploads(prefix):
+            if not key.startswith(prefix) or initiated >= cutoff:
+                continue
+            name = key.removeprefix(prefix)
+            if r2.abort(name, upload_id):
+                aborted.append((name, upload_id))
+    except CLEANUP_ERRORS as error:
+        print(f"::warning::列举或中止 R2 超时分片上传失败：{error}")
+
+    print(f"R2 清理完成：删除 {len(deleted)} 个旧包，处理 {len(aborted)} 个超时分片上传（保留白名单 {len(keep)} 项）")
+    return deleted, aborted
+
+
+def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None, guide=None,
+            orphan_hours=ORPHAN_UPLOAD_HOURS):
     base = base_url.rstrip("/")
     url = f"{base}/{MANIFEST}"
     r2 = R2()
@@ -258,9 +388,10 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
             r2.upload_page("guide.html", guide.read_bytes(), "text/html")
         r2.upload_page(MANIFEST, raw, "application/json", **condition)
     verify_public(url, data)
+    cleanup_stale(r2, data, previous, orphan_hours=orphan_hours)
 
 
-def publish_translation(translation_zip, base_url=BASE_URL, force=False):
+def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_hours=ORPHAN_UPLOAD_HOURS):
     """只上传翻译包并替换清单的 translation 字段，App 三层及其他字段原样保留。"""
     base = base_url.rstrip("/")
     url = f"{base}/{MANIFEST}"
@@ -287,6 +418,7 @@ def publish_translation(translation_zip, base_url=BASE_URL, force=False):
     verify_public(url, data)
     with open_update_url(translation["url"], head=True) as response:
         check_object(response.headers, translation["size"], f"公开地址 {translation['url']}")
+    cleanup_stale(r2, data, previous, orphan_hours=orphan_hours)
     print(f"翻译包已发布：{translation['url']}")
 
 
@@ -304,21 +436,26 @@ def main(argv=None):
     parser.add_argument("--translation-only", action="store_true",
                         help="只发布 --translation-zip 并更新线上清单的 translation 字段")
     parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包")
+    parser.add_argument("--orphan-upload-hours", type=float, default=ORPHAN_UPLOAD_HOURS,
+                        help="中止超过该小时数的未完成分片上传（默认 24 小时）")
     args = parser.parse_args(argv)
+    if args.orphan_upload_hours <= 0:
+        parser.error("--orphan-upload-hours 必须大于 0")
     release = (args.bundle, args.version, args.notes or args.notes_file, args.portable_zip, args.guide)
     if args.translation_only:
         if not args.translation_zip or any(release):
-            parser.error("--translation-only 只接受 --translation-zip、--base-url 和 --force-upload")
+            parser.error("--translation-only 只接受 --translation-zip、--base-url、--force-upload 和 --orphan-upload-hours")
     elif args.force_upload:
         parser.error("--force-upload 只能与 --translation-only 一起使用")
     elif not all(release[:3]):
         parser.error("完整发布需要 bundle、--version 和 --notes/--notes-file")
     try:
         if args.translation_only:
-            publish_translation(args.translation_zip, args.base_url, args.force_upload)
+            publish_translation(args.translation_zip, args.base_url, args.force_upload, args.orphan_upload_hours)
             return
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
-        publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide)
+        publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide,
+                args.orphan_upload_hours)
     except (KeyError, OSError, HTTPException, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 

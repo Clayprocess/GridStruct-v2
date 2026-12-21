@@ -159,7 +159,7 @@ jobs:
         with:
           name: GridStruct-V2-portable
           path: dist
-      - name: 发布并校验 R2 三层更新和完整便携包
+      - name: 发布并校验 R2 三层更新、完整便携包与旧包安全清理
         if: env.R2_ENABLED == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -172,4 +172,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/build_guide.py dist/guide.html
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/v$env:VERSION.md" --portable-zip $zip --guide dist/guide.html
+          # manifest 写入并公开校验后，自动清理过旧层包（保留当前+上一版）并中止超时 24h 的孤儿分片上传。
+          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/v$env:VERSION.md" --portable-zip $zip --guide dist/guide.html --orphan-upload-hours 24

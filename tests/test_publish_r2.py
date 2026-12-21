@@ -1,6 +1,7 @@
 """在 urllib 的传输边界拦截请求，保留实际签名、重定向和 HTTP 状态处理。"""
 
 from base64 import b64decode
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from hashlib import md5, sha256
 import hmac
@@ -14,7 +15,7 @@ from xml.etree import ElementTree
 import pytest
 
 from tests.test_update_manifest import APP, DLL, DOCUMENT, MODELS, UPDATER, write
-from tools.publish_r2 import main, publish, verify_public
+from tools.publish_r2 import cleanup_stale, main, publish, verify_public
 from update import content_hash, parse_manifest
 
 BASE = "https://updates.example.org/stable"
@@ -76,15 +77,58 @@ def site(tmp_path, monkeypatch):
     requests = []
     faults = {}
     uploads = {}
+    upload_times = {}
+    bucket_page_size = [1000]
+
+    def bucket_list(query):
+        prefix = query.get("prefix", "")
+        if "uploads" in query:
+            items = sorted((f"stable/{key}", uid) for (key, uid) in uploads)
+            items = [(key, uid) for key, uid in items if key.startswith(prefix)]
+            key_marker = query.get("key-marker", "")
+            uid_marker = query.get("upload-id-marker", "")
+            if key_marker or uid_marker:
+                items = [pair for pair in items if pair > (key_marker, uid_marker)]
+            size = bucket_page_size[0]
+            page = items[:size]
+            truncated = len(items) > size
+            root = ElementTree.Element("ListMultipartUploadsResult", xmlns=S3)
+            ElementTree.SubElement(root, "IsTruncated").text = "true" if truncated else "false"
+            if truncated and page:
+                ElementTree.SubElement(root, "NextKeyMarker").text = page[-1][0]
+                ElementTree.SubElement(root, "NextUploadIdMarker").text = page[-1][1]
+            for full_key, uid in page:
+                raw_name = full_key.removeprefix("stable/")
+                node = ElementTree.SubElement(root, "Upload")
+                ElementTree.SubElement(node, "Key").text = full_key
+                ElementTree.SubElement(node, "UploadId").text = uid
+                initiated = upload_times.get((raw_name, uid), datetime.now(timezone.utc))
+                ElementTree.SubElement(node, "Initiated").text = initiated.isoformat().replace("+00:00", "Z")
+            return "uploads-list", lambda: response(200, ElementTree.tostring(root))
+
+        keys = sorted(f"stable/{name}" for name in objects if f"stable/{name}".startswith(prefix))
+        size = bucket_page_size[0]
+        start = int(query["continuation-token"]) if "continuation-token" in query else 0
+        page = keys[start:start + size]
+        truncated = start + size < len(keys)
+        root = ElementTree.Element("ListBucketResult", xmlns=S3)
+        ElementTree.SubElement(root, "IsTruncated").text = "true" if truncated else "false"
+        if truncated:
+            ElementTree.SubElement(root, "NextContinuationToken").text = str(start + size)
+        for key in page:
+            node = ElementTree.SubElement(root, "Contents")
+            ElementTree.SubElement(node, "Key").text = key
+        return "list", lambda: response(200, ElementTree.tostring(root))
 
     def multipart(req, method, name, query, body):
         # 分片请求按操作记录为 name?uploads / name?part1 / name?complete / name?abort。
         if method == "POST" and "uploads" in query:
             upload = f"upload {len(uploads)}/+"
-            uploads[upload] = {}
+            uploads[(name, upload)] = {}
+            upload_times[(name, upload)] = datetime.now(timezone.utc)
             xml = f'<InitiateMultipartUploadResult xmlns="{S3}"><UploadId>{upload}</UploadId></InitiateMultipartUploadResult>'
             return "uploads", lambda: response(200, xml.encode())
-        parts = uploads[query["uploadId"]]
+        parts = uploads[(name, query["uploadId"])]
         if method == "PUT":
             number = int(query["partNumber"])
 
@@ -95,7 +139,8 @@ def site(tmp_path, monkeypatch):
             return f"part{number}", store
         if method == "DELETE":
             def abort():
-                del uploads[query["uploadId"]]
+                del uploads[(name, query["uploadId"])]
+                upload_times.pop((name, query["uploadId"]), None)
                 return response(204)
             return "abort", abort
 
@@ -106,7 +151,8 @@ def site(tmp_path, monkeypatch):
             if req.get_header("If-none-match") == "*" and name in objects:
                 return response(412)
             objects[name] = b"".join(parts[n] for n in sorted(parts))
-            del uploads[query["uploadId"]]
+            del uploads[(name, query["uploadId"])]
+            upload_times.pop((name, query["uploadId"]), None)
             xml = f'<CompleteMultipartUploadResult xmlns="{S3}"><ETag>"m-{len(parts)}"</ETag></CompleteMultipartUploadResult>'
             return response(200, xml.encode())
         return "complete", complete
@@ -115,18 +161,23 @@ def site(tmp_path, monkeypatch):
         target = urlsplit(req.full_url)
         api = target.hostname == HOST
         method = req.get_method()
-        name = target.path.rsplit("/", 1)[1]
         body = req.data or b""
         if not isinstance(body, bytes):
             body = body.read()
         handler = None
-        if target.query:
-            operation, handler = multipart(req, method, name, dict(parse_qsl(target.query, keep_blank_values=True)), body)
-            name = f"{name}?{operation}"
+        query = dict(parse_qsl(target.query, keep_blank_values=True)) if target.query else {}
+        if api and target.path == "/test-bucket":
+            name, handler = bucket_list(query)
+        else:
+            name = target.path.removeprefix("/test-bucket/stable/") if api else target.path.rsplit("/", 1)[1]
+            if query:
+                operation, handler = multipart(req, method, name, query, body)
+                name = f"{name}?{operation}"
         route = ("r2" if api else "public", method, name)
         requests.append((*route, req))
         if api:
-            assert target.path == f"/test-bucket/stable/{name.split('?')[0]}"
+            if target.path != "/test-bucket":
+                assert target.path == f"/test-bucket/stable/{name.split('?')[0]}"
             check_signature(req, body)
         else:
             assert req.full_url == f"{BASE}/{name}"
@@ -142,6 +193,11 @@ def site(tmp_path, monkeypatch):
             assert api and int(req.get_header("Content-length")) == len(body)
             objects[name] = body
             return response(200)
+        if method == "DELETE":
+            if name not in objects:
+                return response(404)
+            del objects[name]
+            return response(204)
         if name not in objects:
             return response(404)
         content = objects[name]
@@ -150,23 +206,33 @@ def site(tmp_path, monkeypatch):
 
     monkeypatch.setattr(HTTPSHandler, "https_open", serve)
     args = [str(bundle), "--version", "2.1", "--notes", "说明", "--base-url", BASE]
-    return args, objects, requests, faults
+    state = (uploads, upload_times, bucket_page_size)
+    return args, objects, requests, faults, state
+
+
+def _ops(requests):
+    return [r[:3] for r in requests if r[2] not in ("list", "uploads-list")]
 
 
 def test_upload_order_headers_and_repeat(site, tmp_path):
-    args, objects, requests, _ = site
+    args, objects, requests, _, _ = site
     portable = tmp_path / "full.zip"
     portable.write_bytes(b"first install")
     main([*args, "--portable-zip", str(portable)])
     data = json.loads(objects[MANIFEST])
     assert (data["version"], data["notes"]) == ("2.1", "说明")
     names = [f"{key}-{data['layers'][key]['sha256']}.zip" for key in ("app", "models", "runtime")]
-    assert [r[:3] for r in requests] == [
+    assert _ops(requests) == [
         ("r2", "GET", MANIFEST),
         *(("r2", method, name) for name in names for method in ("HEAD", "PUT")),
         ("r2", "PUT", PORTABLE), ("r2", "PUT", MANIFEST),
         ("public", "GET", MANIFEST), *(("public", "HEAD", name) for name in names),
     ]
+    # 清理列举必须严格发生在 manifest 写入与公开校验之后。
+    put_idx = next(i for i, r in enumerate(requests) if r[:3] == ("r2", "PUT", MANIFEST))
+    list_idx = next(i for i, r in enumerate(requests) if r[:3] == ("r2", "GET", "list"))
+    uploads_idx = next(i for i, r in enumerate(requests) if r[:3] == ("r2", "GET", "uploads-list"))
+    assert put_idx < list_idx < uploads_idx
     puts = {name: req for _, method, name, req in requests if method == "PUT"}
     for name in names:
         assert puts[name].get_header("Cache-control") == "public, max-age=31536000, immutable"
@@ -185,7 +251,7 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
 
 
 def test_publish_033_over_032_with_legacy_document(site, tmp_path, monkeypatch):
-    args, objects, requests, _ = site
+    args, objects, requests, _, _ = site
     bundle = Path(args[0])
     source = tmp_path / "离线包.zip"
     source.write_bytes(b"translation")
@@ -219,7 +285,7 @@ def test_publish_033_over_032_with_legacy_document(site, tmp_path, monkeypatch):
 
 
 def test_upgrade_from_manifest_without_updater(site, tmp_path, monkeypatch):
-    args, objects, requests, _ = site
+    args, objects, requests, _, _ = site
     source = tmp_path / "离线包.zip"
     source.write_bytes(b"old")
     args[2] = "0.3.1"
@@ -252,7 +318,7 @@ def test_upgrade_from_manifest_without_updater(site, tmp_path, monkeypatch):
 
 
 def test_translation_preserved_and_replaced(site, tmp_path):
-    args, objects, requests, _ = site
+    args, objects, requests, _, _ = site
     source = tmp_path / "离线包.zip"
     source.write_bytes(b"old")
     main([*args, "--translation-zip", str(source)])
@@ -266,7 +332,7 @@ def test_translation_preserved_and_replaced(site, tmp_path):
     requests.clear()
     main(args)
     assert json.loads(objects[MANIFEST])["translation"] == entry
-    assert requests[-1][:3] == ("public", "HEAD", name)
+    assert _ops(requests)[-1][:3] == ("public", "HEAD", name)
     source.write_bytes(b"new")
     main([*args, "--translation-zip", str(source)])
     new = json.loads(objects[MANIFEST])["translation"]
@@ -278,7 +344,7 @@ def test_translation_preserved_and_replaced(site, tmp_path):
 @pytest.mark.parametrize("method,status", [("GET", 403), ("HEAD", 500), ("HEAD", 200),
                                             ("PUT", 503), ("GET", 302)])
 def test_abort_before_manifest(site, method, status):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     faults["r2", method, "*"] = response(status, Location="https://other.example.org/leak")
     with pytest.raises(SystemExit) as error:
         main(args)
@@ -288,7 +354,7 @@ def test_abort_before_manifest(site, method, status):
 
 
 def test_retry_after_interrupted_release(site, tmp_path):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     archive = tmp_path / "portable.zip"
     archive.write_bytes(b"complete")
     args.extend(["--portable-zip", str(archive)])
@@ -303,7 +369,7 @@ def test_retry_after_interrupted_release(site, tmp_path):
 
 
 def test_reject_older_release_and_concurrent_overwrite(site):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     main(args)
     previous = objects[MANIFEST]
     requests.clear()
@@ -319,7 +385,7 @@ def test_reject_older_release_and_concurrent_overwrite(site):
 
 
 def test_same_origin_redirect_keeps_head(site):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     main(args)
     layer = json.loads(objects[MANIFEST])["layers"]["app"]
     name = layer["url"].rsplit("/", 1)[1]
@@ -331,7 +397,7 @@ def test_same_origin_redirect_keeps_head(site):
 
 @pytest.mark.parametrize("fault", ["missing", "wrong_size", "cross_origin", "stale", "partial"])
 def test_public_failure_exits(site, fault):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     if fault == "stale":
         main(args)
         faults["public", "GET", MANIFEST] = response(200, objects[MANIFEST])
@@ -352,7 +418,7 @@ def test_public_failure_exits(site, fault):
 def test_guide(site, tmp_path):
     from tools.build_guide import build_guide
 
-    args, objects, requests, _ = site
+    args, objects, requests, _, _ = site
     guide = tmp_path / "guide.html"
     build_guide(guide)
     main([*args, "--guide", str(guide)])
@@ -373,7 +439,7 @@ def multipart(site, tmp_path, monkeypatch):
     monkeypatch.setattr("tools.publish_r2.PART_SIZE", 5)
     sleeps = []
     monkeypatch.setattr("tools.publish_r2.sleep", sleeps.append)
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     main(args)
     requests.clear()
     pack = tmp_path / "translation.zip"
@@ -384,7 +450,7 @@ def multipart(site, tmp_path, monkeypatch):
 
 
 def test_translation_only_multipart_keeps_release(site, multipart):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     command, name, _ = multipart
     before = json.loads(objects[MANIFEST])
     main(command)
@@ -394,7 +460,7 @@ def test_translation_only_multipart_keeps_release(site, multipart):
                                                "url": f"{BASE}/{name}"}}
     assert list(after) == [*before, "translation"]
     layers = [layer["url"].rsplit("/", 1)[1] for layer in before["layers"].values()]
-    assert [r[:3] for r in requests] == [
+    assert _ops(requests) == [
         ("r2", "GET", MANIFEST), ("r2", "HEAD", name), ("r2", "POST", f"{name}?uploads"),
         *((("r2", "PUT", f"{name}?part{n}")) for n in (1, 2, 3)),
         ("r2", "POST", f"{name}?complete"), ("r2", "HEAD", name), ("r2", "PUT", MANIFEST),
@@ -422,7 +488,7 @@ def test_translation_only_multipart_keeps_release(site, multipart):
 
 
 def test_part_retry_then_abort(site, multipart):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     command, name, sleeps = multipart
     faults["r2", "PUT", f"{name}?part2"] = [response(503)]
     main(command)
@@ -445,7 +511,7 @@ def test_part_retry_then_abort(site, multipart):
 
 
 def test_translation_only_conflicts_and_guards(site, multipart, tmp_path):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     command, name, _ = multipart
     before = objects[MANIFEST]
     faults["r2", "PUT", MANIFEST] = response(412)
@@ -476,7 +542,7 @@ def test_translation_only_conflicts_and_guards(site, multipart, tmp_path):
 
 
 def test_release_large_layers_use_multipart(site, monkeypatch):
-    args, objects, requests, faults = site
+    args, objects, requests, faults, _ = site
     monkeypatch.setattr("tools.publish_r2.MULTIPART_THRESHOLD", 1)
     monkeypatch.setattr("tools.publish_r2.PART_SIZE", 8)
     main(args)
@@ -489,3 +555,141 @@ def test_release_large_layers_use_multipart(site, monkeypatch):
     requests.clear()
     main(args)
     assert [n for _, m, n, _ in requests if m in ("PUT", "POST")] == [MANIFEST]
+
+
+def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
+    args, objects, requests, _, state = site
+    _, _, bucket_page_size = state
+    bucket_page_size[0] = 2
+    bundle = Path(args[0])
+    old_trans = tmp_path / "t1.zip"
+    old_trans.write_bytes(b"t1")
+    mid_trans = tmp_path / "t2.zip"
+    mid_trans.write_bytes(b"t2")
+    new_trans = tmp_path / "t3.zip"
+    new_trans.write_bytes(b"t3")
+    guide = tmp_path / "guide.html"
+    guide.write_text("<html></html>", encoding="utf-8")
+    portable = tmp_path / "portable.zip"
+    portable.write_bytes(b"full")
+
+    # v1 -> v2 -> v3，确保只有 v1（N-2）的层包与翻译包被清理，v2（N-1）与 v3（N）全部保留。
+    publish(bundle, "1.0", "v1", BASE, translation_zip=old_trans, portable_zip=portable, guide=guide)
+    v1 = json.loads(objects[MANIFEST])
+    v1_app = v1["layers"]["app"]["url"].rsplit("/", 1)[1]
+    v1_trans = v1["translation"]["url"].rsplit("/", 1)[1]
+
+    write(bundle, APP, b"app-v2")
+    publish(bundle, "2.0", "v2", BASE, translation_zip=mid_trans)
+    v2 = json.loads(objects[MANIFEST])
+    v2_app = v2["layers"]["app"]["url"].rsplit("/", 1)[1]
+    v2_trans = v2["translation"]["url"].rsplit("/", 1)[1]
+
+    # 放入绝不能删除的自定义/异常命名对象。
+    protected_custom = (
+        "custom.zip",
+        "notes.txt",
+        "app-not-a-hash.zip",
+        f"app-{'a' * 63}.zip",
+        f"app-{'A' * 64}.zip",
+        f"backup/app-{'b' * 64}.zip",
+    )
+    for name in protected_custom:
+        objects[name] = b"keep"
+
+    write(bundle, APP, b"app-v3")
+    requests.clear()
+    publish(bundle, "3.0", "v3", BASE, translation_zip=new_trans)
+    v3 = json.loads(objects[MANIFEST])
+    v3_app = v3["layers"]["app"]["url"].rsplit("/", 1)[1]
+    v3_trans = v3["translation"]["url"].rsplit("/", 1)[1]
+
+    # 验证分页确实触发了多次 ListObjectsV2。
+    assert [r[:3] for r in requests].count(("r2", "GET", "list")) > 1
+    assert v1_app not in objects and v1_trans not in objects
+    for name in (MANIFEST, PORTABLE, "guide.html", v2_app, v2_trans, v3_app, v3_trans, *protected_custom):
+        assert name in objects, name
+    for key in ("models", "runtime"):
+        assert v3["layers"][key]["url"].rsplit("/", 1)[1] in objects
+
+
+def test_cleanup_translation_only_keeps_layers_and_prev_translation(site, tmp_path):
+    args, objects, requests, _, _ = site
+    bundle = Path(args[0])
+    t1 = tmp_path / "t1.zip"
+    t1.write_bytes(b"t1")
+    t2 = tmp_path / "t2.zip"
+    t2.write_bytes(b"t2")
+    t3 = tmp_path / "t3.zip"
+    t3.write_bytes(b"t3")
+
+    publish(bundle, "1.0", "v1", BASE, translation_zip=t1)
+    m1 = json.loads(objects[MANIFEST])
+    t1_name = m1["translation"]["url"].rsplit("/", 1)[1]
+    layer_names = [layer["url"].rsplit("/", 1)[1] for layer in m1["layers"].values()]
+
+    main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE])
+    t2_name = json.loads(objects[MANIFEST])["translation"]["url"].rsplit("/", 1)[1]
+    # 首次替换：保留上一版 t1 和新版 t2 及全部层包。
+    assert t1_name in objects and t2_name in objects
+    assert all(name in objects for name in layer_names)
+
+    main(["--translation-only", "--translation-zip", str(t3), "--base-url", BASE])
+    t3_name = json.loads(objects[MANIFEST])["translation"]["url"].rsplit("/", 1)[1]
+    # 第二次替换：清理 t1，严格保留 t2（上一版）、t3（当前版）与全部层包。
+    assert t1_name not in objects
+    assert t2_name in objects and t3_name in objects
+    assert all(name in objects for name in layer_names)
+
+
+def test_cleanup_aborts_only_expired_multipart_uploads(site):
+    args, objects, requests, _, state = site
+    uploads, upload_times, bucket_page_size = state
+    bucket_page_size[0] = 1
+    now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
+    stale_1 = (f"translation-{'1' * 64}.zip", "old-1")
+    stale_2 = (f"app-{'2' * 64}.zip", "old-2")
+    fresh = (f"translation-{'3' * 64}.zip", "new-1")
+    boundary = (f"runtime-{'4' * 64}.zip", "edge-1")
+    for pair, age in ((stale_1, 25), (stale_2, 48), (fresh, 2), (boundary, 24)):
+        uploads[pair] = {}
+        upload_times[pair] = now - timedelta(hours=age)
+
+    from tools.publish_r2 import R2
+
+    deleted, aborted = cleanup_stale(R2(), None, None, orphan_hours=24, now=now)
+    assert deleted == []
+    assert set(aborted) == {stale_1, stale_2}
+    assert stale_1 not in uploads and stale_2 not in uploads
+    assert fresh in uploads and boundary in uploads
+    assert [r[:3] for r in requests].count(("r2", "GET", "uploads-list")) >= 4
+
+
+def test_cleanup_failure_does_not_break_release(site, capsys):
+    args, objects, requests, faults, _ = site
+    faults["r2", "GET", "list"] = response(503)
+    faults["r2", "GET", "uploads-list"] = response(500)
+    main(args)
+    data = json.loads(objects[MANIFEST])
+    assert data["version"] == "2.1"
+    out = capsys.readouterr().out
+    assert "::warning::" in out
+
+    # 单对象删除失败同样只发告警，不回滚或炸毁正式发版。
+    stale_name = f"app-{'0' * 64}.zip"
+    objects[stale_name] = b"old"
+    faults.clear()
+    faults["r2", "DELETE", stale_name] = response(503)
+    args[2] = "2.2"
+    main(args)
+    assert json.loads(objects[MANIFEST])["version"] == "2.2"
+    assert stale_name in objects
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_orphan_upload_hours_validation(site):
+    args, *_ = site
+    for bad in ("0", "-1"):
+        with pytest.raises(SystemExit) as error:
+            main([*args, "--orphan-upload-hours", bad])
+        assert error.value.code == 2

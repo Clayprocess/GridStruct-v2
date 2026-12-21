@@ -20,7 +20,7 @@ A single amount may need a quick check against a screenshot. A multi-page statem
 
 | Task | How it works |
 | --- | --- |
-| Capture and read | Press `Alt+1`, select a region and press `O` for quick OCR. Copy a line or a table directly from the capture. |
+| Capture and read | Press `Alt+1`, select a region and press `O` for quick OCR. Copy a line or a table directly from the capture. Mosaic combines Blur, Pixel and Solid icons in one compact menu. |
 | Check amounts | `Alt+2` pins clipboard content. After OCR, an image pin detects tables in the background. Select multiple cells to check the sum or copy the range into Excel. |
 | Record or translate | `Alt+4` starts region selection for recording. Select text in another app and press `Alt+T` to translate with the optional pack. |
 | Read QR codes | Captures and pinned images decode QR codes silently and offline. Opening a link requires a click. |
@@ -32,9 +32,9 @@ Press `W` after selecting a region, or open `GridStruct-Doc.exe` for images, mul
 Click the folder icon at the top left, press `Ctrl+O` or drop files onto the workbench. If it already contains a document or a capture, the files open in a separate window so edits and recognition can continue.
 
 1. **Extract.** Read usable text directly from digital PDFs and use OCR for scans. On borderless tables, spacing and repeated alignments help recover columns and wrapped entries.
-2. **Verify.** Compare cells with the source and correct grid lines. Each `Finding` records an issue such as uncertain text, incomplete detail or a total mismatch. Excel exports preserve review flags and notes, including acknowledged discrepancies.
-3. **Join pages deliberately.** Tables stay separate by default. When joining a continuation with missing columns, headers must identify the columns uniquely. Ambiguous matches stay separate.
-4. **Export.** Wait for all pages or explicitly export completed pages. Failed pages require confirmation before skipping. Partial filenames show page counts. Spreadsheet copy and export treat suspected formulas as text. Prefer XLSX for long account numbers and leading zeros.
+2. **Verify.** Compare cells with the source and correct grid lines. Each `Finding` records an issue such as uncertain text, incomplete detail (totals marked unverifiable) or a total mismatch. Press `F8` to jump to the next item or `Ctrl+Enter` to submit/confirm and continue across pages. Excel exports preserve review flags and notes, including acknowledged discrepancies.
+3. **Join pages deliberately.** Continuation tables are detected automatically when headers match (or when a headerless continuation follows a matching layout), stopping at grand totals or new table titles (while treating `单位:` / `币种:` lines as metadata rather than new titles). Conflicting tables stay separate with a lightweight locator banner. Click a failed page number to retry only that page.
+4. **Export.** Foreground-priority scheduling yields background work to the page you are viewing, and cached results are reused across Document, Table and Translation views. Wait for all pages or explicitly export completed pages. Failed pages require confirmation before skipping. Partial filenames show page counts. Spreadsheet copy and export treat suspected formulas as text and export true numbers with display formats where safe. Prefer XLSX for long account numbers and leading zeros.
 
 ### Portable distribution and three entry points
 
@@ -48,7 +48,7 @@ Extract the entire [Windows portable ZIP](https://downloads.clayclay.cc/stable/G
 
 Check for updates in Settings → About. After confirmation, the updater downloads only the required layers — application (`app`), recognition models (`models`) and shared libraries (`runtime`). If your old package predates the `GridStruct-Doc.exe` rename, disable startup, quit and extract a full ZIP into a new folder. Move `user-data` if needed, then recreate shortcuts and re-enable startup if desired.
 
-For translation, download the separate pack in Settings → Offline Translation or import its ZIP locally.
+For translation, download the separate pack directly in Settings → Offline Translation (with chunked Range resume from `downloads.clayclay.cc` and fallback to GitHub Releases) or import its ZIP locally.
 
 ### Privacy, network disclosure and code signing
 
@@ -97,9 +97,9 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 ### 极速层
 
-- **截图取数**　按 `Alt+1` 框选，按 `O` 打开快捷识别。双击识别文字复制整行，遇到表格可单独复制到 Excel。截图和图片贴图会在本机静默解码二维码。
+- **截图取数**　按 `Alt+1` 框选，按 `O` 打开快捷识别。双击识别文字复制整行，遇到表格可单独复制到 Excel。马赛克工具的二级菜单合并为「模糊 / 像素 / 纯色」纯图标切换。截图和图片贴图会在本机静默解码二维码。
 - **贴图核算**　复制图片后按 `Alt+2`。新建图片贴图默认自动识别文字，完成后在后台检测表格。按住 `Shift` 拖选矩形区域，或用 `Ctrl+单击` 加选、取消同表单元格。选中至少两个数字后可点击求和值复制。数字与百分数混选时只显示计数。
-- **录屏与翻译**　按 `Alt+4` 框选录制区域。在「设置 → 离线翻译」下载可选包或导入本地 ZIP 后，可在其他应用选中文字，按 `Alt+T` 翻译。核对译文时请特别留意否定词、金额和单位。
+- **录屏与翻译**　按 `Alt+4` 框选录制区域。在「设置 → 离线翻译」通过自有域名一键下载可选包（支持分块续传，不可达时回退 GitHub Releases）或导入本地 ZIP 后，可在其他应用选中文字，按 `Alt+T` 翻译。核对译文时请特别留意否定词、金额和单位。
 
 ### 专业工作台
 
@@ -107,11 +107,11 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 点击左上角文件夹按钮、按 `Ctrl+O` 或拖入文件即可打开图片或 PDF。当前窗口已有内容时，文件会在独立窗口打开，原窗口保留改字并继续识别。
 
-1. **还原版面**　电子 PDF 优先直读可用文字层，扫描件使用 OCR。无框表结合留白、横线和多行对齐关系划分列，尽量把折行放回同一格。可手动调框、拖动网格线或合并单元格。
-2. **核对差异**　低置信度文字、明细不全和合计不符统一记录为 `Finding`。按 `F8` 跳到下一处，按 `Ctrl+Enter` 提交修改或确认原值并继续。即使确认了原件上的错误合计，XLSX 仍保留红色底纹和确认说明。
-3. **接续跨页表格**　默认分表。勾选「接上一页」后，重复表头会去除。续页缺列时，只有表头能唯一匹配才按列对齐，缺列留空。新增列、匹配不清或同宽表头冲突时保留独立表格。
+1. **还原版面**　电子 PDF 优先直读可用文字层，扫描件使用 OCR。工作台前台优先让路，优先识别当前页并跨「文档 / 表格 / 译文」视图复用缓存结果。无框表结合留白、横线和多行对齐关系划分列，尽量把折行放回同一格。可手动调框、拖动网格线或合并单元格。
+2. **核对差异**　低置信度文字、明细不全（提示合计无法完整验算）和合计不符统一记录为 `Finding`。按 `F8` 跳到下一处，按 `Ctrl+Enter` 提交修改或确认原值并跨页连续跳转。即使确认了原件上的错误合计，XLSX 仍保留红色底纹和确认说明。
+3. **自动续表与冲突保护**　表头匹配或满足条件且无新标题、未遇总计行时自动接续跨页表格并去除重复表头；`单位：`、`币种：` 等伴随元信息不会误判为新标题。存在新增列、表头重复或无法唯一匹配时保持分表，并显示轻量定位提示。识别失败的页码可点击单独重试。
 4. **核对导出范围**　可等待全部识别完成，也可只导出已完成页。失败页会列出页码，确认后才跳过。部分导出的默认文件名带已完成页数和总页数。
-5. **保留原值**　复制表格和导出时防止疑似公式被执行。HTML 与 XLSX 按文本写入，纯文本和 CSV 在疑似公式前加单引号。长账号和前导零编号优先用 XLSX，避免打开 CSV 时被表格软件自动改写。
+5. **保留原值**　数值列按 Excel 真数值写入并保留显示格式（如千分位），复制表格和导出时防止疑似公式被执行。HTML 与 XLSX 对疑似公式和标识列按文本写入，纯文本和 CSV 在疑似公式前加单引号。长账号和前导零编号优先用 XLSX，避免打开 CSV 时被表格软件自动改写。
 
 ### 默认快捷键
 
@@ -128,6 +128,7 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 | 图片贴图 | `Ctrl+C` / `Ctrl+S` | 优先复制选中的单元格 / 保存图片 |
 | 图片贴图 | `T` / `L` / `Space` / `1` / `2` | 置顶 / 锁定 / 标注 / 左旋 / 右旋 |
 | 贴图 | `Esc` | 有单元格选区时先清除，再按关闭 |
+| 工作台 | `F8` / `Ctrl+Enter` | 跳到下一处待核对项 / 提交或确认并跨页继续 |
 | 工作台 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 展开或收起原图 / 结果 / 译文 |
 | 工作台 | `Ctrl+Tab` / `Alt+←` / `Alt+→` | 切换文档与表格 / 上一页 / 下一页 |
 | 工作台 | `Ctrl+O` / `Ctrl+S` | 打开文件 / 导出当前模式的结果 |

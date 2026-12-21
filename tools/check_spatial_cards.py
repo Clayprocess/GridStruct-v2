@@ -182,6 +182,19 @@ def sheet_values(archive, page):
             else cell.findtext("{*}v") for cell in cells}
 
 
+def sheet_cells(archive, page):
+    styles = ET.fromstring(archive.read("xl/styles.xml"))
+    num_fmts = {int(node.get("numFmtId")): node.get("formatCode")
+                for node in styles.findall(".//{*}numFmts/{*}numFmt")}
+    xfs = styles.findall(".//{*}cellXfs/{*}xf")
+    cells = ET.fromstring(archive.read(f"xl/worksheets/sheet{page}.xml")).findall(".//{*}c")
+    result = {}
+    for cell in cells:
+        fmt_id = int(xfs[int(cell.get("s"))].get("numFmtId"))
+        result[cell.get("r")] = (cell.get("t"), cell.findtext("{*}v"), num_fmts.get(fmt_id))
+    return result
+
+
 def read_sheet(path, page):
     with ZipFile(path) as archive:
         assert not archive.testzip()
@@ -401,7 +414,13 @@ def check_amount_pixels(app, mode):
             assert table.columnWidth(1) == width and not dialog._amount_preview
             assert dialog._review.document.cell(1, 1).text == (expected or raw)
             values, notes = exported_sheet(app, f"{mode}-amount-{raw}")
-            assert values["B2"] == (expected or raw) and "B1" in notes
+            with ZipFile(OUTPUT / f"{mode}-amount-{raw}.xlsx") as archive:
+                cells = sheet_cells(archive, 1)
+            if expected:
+                assert values["B2"] == raw and cells["B2"] == (None, raw, "#,##0.00"), (raw, cells["B2"])
+            else:
+                assert values["B2"] == raw and cells["B2"][0] == "s" and cells["B2"][2] == "@", (raw, cells["B2"])
+            assert "B1" in notes
             if expected:
                 QTest.keyClick(app.focusWidget(), Qt.Key_Z, Qt.ControlModifier)
                 flush(app)
@@ -579,8 +598,13 @@ def check_split_edit(app, mode):
             top_click(dialog._export)
         with ZipFile(path) as archive:
             values = sheet_values(archive, 1)
-        actual = [(detail.text(), total.text()), (copied[3][3], copied[8][3]), (values["D4"], values["D9"])]
-        assert actual == [("999.99", "1,856.00")] * 3, actual
+            cells = sheet_cells(archive, 1)
+        actual = [(detail.text(), total.text()), (copied[3][3], copied[8][3])]
+        assert actual == [("999.99", "1,856.00")] * 2, actual
+        # Excel 导出为真数值：原始值不带千分位，格式代码保留各自显示规则。
+        assert (values["D4"], values["D9"]) == ("999.99", "1856.00"), (values["D4"], values["D9"])
+        assert cells["D4"] == (None, "999.99", "0.00"), cells["D4"]
+        assert cells["D9"] == (None, "1856.00", "#,##0.00"), cells["D9"]
 
         # Qt 默认延迟调整编辑器。改行高后若立即输入，第一键只找回合计草稿。
         table.scrollToBottom()
