@@ -11,7 +11,7 @@ from .borderless import recover_lines, scan_tables
 from .candidates import local_candidates
 from .model import Rect, SourceSpan, Token
 from .review import partition_sources, split_boundary
-from .session import text_source
+from .session import AnalysisYielded, text_source
 from .slanet import SlanetPlus, TableStructureError
 
 
@@ -188,7 +188,7 @@ def _inside(tokens, rect):
 
 
 def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None, quick=False,
-                   structure_recognizer=None):
+                   structure_recognizer=None, cancelled=None, foreground=False):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     source = text_source(tokens)
     if rect is not None:
@@ -204,8 +204,10 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
     note = ""
     try:
         model = SlanetPlus() if structure_recognizer is None else structure_recognizer
-        structure = model.suggest_grid(pixels)
+        structure = model.suggest_grid(pixels, cancelled=cancelled, foreground=foreground)
     except TableStructureError as exc:
+        if cancelled is not None and cancelled.is_set():
+            raise
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
     suggestion = grid.suggest(pixels, tokens, structure, masks=masks, region_source=region_source,
@@ -231,7 +233,8 @@ def _auto_regions(pixels, tokens, *, fallback=True):
 
 
 def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_results=None,
-            *, recognizer=None, structure_recognizer=None):
+            *, recognizer=None, structure_recognizer=None, cancelled=None, foreground=False,
+            should_yield=None):
     """返回 (整页文字框, 每张表的 TableResult)。
 
     先找有线表，再按对齐文字找扫描表。证据不足时裁掉空白边当一张表。
@@ -239,13 +242,21 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
     改框后重新分析只跑结构，不重跑 OCR。on_results 在结构分析前交出完整 OCR 证据，
     不用分格用的轴对齐 Token 反造文字结果，保留旋转四点框与逐字位置。
     """
+    is_cancelled = lambda: cancelled is not None and cancelled.is_set()
+    if is_cancelled():
+        return (), ()
     from_results = tokens is None
     fresh = from_results and results is None
     if fresh:
+        if should_yield is not None and should_yield():
+            raise AnalysisYielded()
         if recognizer is None:
             from ocr import OCREngine
             recognizer = OCREngine()
-        results = recognizer.recognize_image(image, on_stage=on_stage)
+        results = recognizer.recognize_image(image, on_stage=on_stage,
+                                             cancelled=cancelled, foreground=foreground)
+        if is_cancelled():
+            return (), ()
     if from_results:
         results = tuple(results)
         tokens = tokens_from_results(results, image)
@@ -255,16 +266,35 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
             areas, source, masks = _auto_regions(pixels, tokens)
             if fresh and source == "borderless":
                 results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio(),
-                                        recognizer=recognizer)
+                                        recognizer=recognizer, cancelled=cancelled,
+                                        foreground=foreground, should_yield=should_yield)
+                if is_cancelled():
+                    return (), ()
                 tokens = tokens_from_results(results, image)
         else:
             areas, source, masks = [(rect, None) for rect in regions], "manual", None
     finally:
         # 即使找框失败也先交付文字，重试复用本页证据。手动改框不能重置全文草稿。
-        if from_results and on_results is not None:
+        if from_results and on_results is not None and not is_cancelled():
             on_results(results)
+    if is_cancelled():
+        return tokens, ()
     if on_stage is not None:
         on_stage("structure")
-    return tokens, tuple(analyze_region(pixels, tokens, rect, masks=masks, region_source=source,
-                                        projected=projected, structure_recognizer=structure_recognizer)
-                         for rect, projected in areas)
+    table_results = []
+    for rect, projected in areas:
+        if is_cancelled():
+            return tokens, ()
+        if should_yield is not None and should_yield():
+            raise AnalysisYielded()
+        try:
+            table_results.append(analyze_region(
+                pixels, tokens, rect, masks=masks, region_source=source,
+                projected=projected, structure_recognizer=structure_recognizer,
+                cancelled=cancelled, foreground=foreground,
+            ))
+        except TableStructureError:
+            if is_cancelled():
+                return tokens, ()
+            raise
+    return tokens, tuple(table_results)

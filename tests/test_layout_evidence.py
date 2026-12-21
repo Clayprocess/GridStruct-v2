@@ -28,7 +28,7 @@ def _table_state(result, has_text):
 @pytest.fixture(autouse=True)
 def existing_evidence(monkeypatch):
     monkeypatch.setattr(OCREngine, "recognize_image", Mock(side_effect=AssertionError("重复 OCR")))
-    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", lambda self, pixels: None)
+    monkeypatch.setattr(analysis.SlanetPlus, "suggest_grid", lambda self, pixels, **_kw: None)
 
 
 def paper(width=830, height=245):

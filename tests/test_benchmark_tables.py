@@ -75,7 +75,7 @@ def test_private_dataset(qapp, tmp_path, monkeypatch, capsys, ext):
     text = (json.dumps({"rows": answer.rows}) if ext == "json"
             else "\n".join("\t".join(row) for row in answer.rows))
     (tmp_path / f"sample-name.{ext}").write_text(text, encoding="utf-8-sig")
-    monkeypatch.setattr("ocr.OCREngine.recognize_image", lambda self, image, on_stage: results)
+    monkeypatch.setattr("ocr.OCREngine.recognize_image", lambda self, image, on_stage, **_kw: results)
     with pytest.raises(SystemExit):
         bench.main(["--dataset-dir", str(tmp_path), "--markdown", str(tmp_path / f"sample-name.{ext}")])
     assert "样本目录之外" in capsys.readouterr().err

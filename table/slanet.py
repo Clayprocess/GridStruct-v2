@@ -40,6 +40,10 @@ class TableStructureRecognizer(Protocol):
                      foreground: bool = False) -> GridSpec: ...
 
 
+def _cpu_threads() -> int:
+    return max(1, min(4, (os.cpu_count() or 4) // 2))
+
+
 class SlanetPlus:
     """懒加载单例；同一会话串行推理。"""
 
@@ -62,15 +66,20 @@ class SlanetPlus:
         import onnxruntime as ort
         if not os.path.isfile(MODEL_PATH):
             raise FileNotFoundError(f"缺少表格结构模型：{MODEL_PATH}")
-        session = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = _cpu_threads()
+        options.inter_op_num_threads = 1
+        session = ort.InferenceSession(MODEL_PATH, sess_options=options, providers=["CPUExecutionProvider"])
         # 词表写在模型元数据里；首尾补上 sos/eos 后与输出的 50 类对齐。
         tokens = session.get_modelmeta().custom_metadata_map["character"].splitlines()
         self._characters = ["sos", *tokens, "eos"]
         self._input = session.get_inputs()[0].name
         self._session = session
 
-    def structure(self, image):
+    def structure(self, image, *, cancelled: Event | None = None):
         """image 为 BGR uint8；返回 (HTML 结构 token, 每格 [x0, y0, x1, y1] 原图坐标)。"""
+        if cancelled is not None and cancelled.is_set():
+            raise TableStructureError("已取消表格结构识别")
         import cv2
         height, width = image.shape[:2]
         ratio = INPUT_SIZE / max(height, width)
@@ -79,6 +88,8 @@ class SlanetPlus:
         tensor[:resized.shape[0], :resized.shape[1]] = (resized.astype(np.float32) / 255 - MEAN) / STD
         tensor = tensor.transpose(2, 0, 1)[None]
         with self._lock:
+            if cancelled is not None and cancelled.is_set():
+                raise TableStructureError("已取消表格结构识别")
             self._ensure()
             locations, probabilities = self._session.run(None, {self._input: tensor})
         end = len(self._characters) - 1
@@ -100,7 +111,7 @@ class SlanetPlus:
                      foreground: bool = False) -> GridSpec:
         if cancelled is not None and cancelled.is_set():
             raise TableStructureError("已取消表格结构识别")
-        structure, boxes = self.structure(image)
+        structure, boxes = self.structure(image, cancelled=cancelled)
         return grid_from_structure(logic_points(structure), boxes,
                                    image_width=image.shape[1], image_height=image.shape[0])
 

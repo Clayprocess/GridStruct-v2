@@ -12,6 +12,11 @@ from .review import TableReview
 
 SHEET_NAME = "识别结果"
 
+
+class AnalysisYielded(Exception):
+    """后台分析在阶段边界主动让路给前台请求，由控制器重新放回后台队列。"""
+
+
 STAGES = {
     "loading": "正在准备识别引擎（首次使用稍慢）…",
     "recognizing": "正在识别文字…",

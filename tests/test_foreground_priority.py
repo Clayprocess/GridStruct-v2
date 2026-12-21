@@ -1,0 +1,609 @@
+"""前台优先让路调度、阶段级取消与 CPU 线程预算的离线确定性回归测试。"""
+
+from pathlib import Path
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+from PySide6.QtCore import QCoreApplication, QRect
+from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtWidgets import QApplication, QWidget
+
+from ocr import OCRResult
+from ocr import controller as ocr_ctrl
+from ocr.engine import OCREngine, _PriorityGate
+from table import analysis as table_analysis
+from table import borderless as table_borderless
+from table import controller as table_ctrl
+from table import pdf_text as table_pdf_text
+from table.model import GridSpec, Rect, Token
+from table.session import AnalysisYielded
+from table import slanet as table_slanet
+from translation import server as tr_server
+
+
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _wait_for(app, predicate, description, timeout=5.0):
+    deadline = monotonic() + timeout
+    while not predicate():
+        app.processEvents()
+        if monotonic() > deadline:
+            raise AssertionError(description)
+        sleep(0.002)
+    app.processEvents()
+
+
+def _blank_image(w=240, h=120):
+    img = QImage(w, h, QImage.Format_RGB32)
+    img.fill(QColor("#ffffff"))
+    return img
+
+
+def _blank_pixmap(w=240, h=120):
+    return QPixmap.fromImage(_blank_image(w, h))
+
+
+def _p95(samples):
+    ordered = sorted(samples)
+    index = min(len(ordered) - 1, max(0, int(round(0.95 * (len(ordered) - 1)))))
+    return ordered[index]
+
+
+def test_priority_gate_prefers_foreground_over_waiting_background():
+    gate = _PriorityGate()
+    order = []
+    started = Event()
+    release_holder = Event()
+    bg_waiting = Event()
+    fg_waiting = Event()
+
+    def holder():
+        with gate.acquire(foreground=False):
+            started.set()
+            release_holder.wait(timeout=5)
+
+    def bg(name):
+        bg_waiting.set()
+        with gate.acquire(foreground=False):
+            order.append(name)
+
+    def fg():
+        fg_waiting.set()
+        with gate.acquire(foreground=True):
+            order.append("fg")
+
+    t_holder = Thread(target=holder)
+    t_holder.start()
+    assert started.wait(timeout=5)
+
+    t_bg1 = Thread(target=bg, args=("bg1",))
+    t_bg2 = Thread(target=bg, args=("bg2",))
+    t_bg1.start()
+    t_bg2.start()
+    assert bg_waiting.wait(timeout=5)
+    sleep(0.02)
+
+    t_fg = Thread(target=fg)
+    t_fg.start()
+    assert fg_waiting.wait(timeout=5)
+    deadline = monotonic() + 2
+    while not gate.foreground_waiting():
+        if monotonic() > deadline:
+            raise AssertionError("前台等待标记未生效")
+        sleep(0.002)
+
+    release_holder.set()
+    for t in (t_holder, t_bg1, t_bg2, t_fg):
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    assert order[0] == "fg", f"前台请求未优先获锁：{order}"
+    assert set(order[1:]) == {"bg1", "bg2"}
+
+
+def test_ocr_controller_foreground_preempts_queued_automatic_requests():
+    app = _app()
+    first_entered = Event()
+    release_first = Event()
+    execution_order = []
+    foreground_flags = []
+
+    class FakeEngine:
+        def recognize_image(self, image, on_stage=None, *, cancelled=None, foreground=True):
+            tag = "fg" if foreground else "bg"
+            index = len(execution_order)
+            execution_order.append(tag)
+            foreground_flags.append(foreground)
+            if on_stage is not None:
+                on_stage("recognizing")
+            if index == 0:
+                first_entered.set()
+                release_first.wait(timeout=5)
+            return [OCRResult(QRect(10, 10, 80, 20), f"{tag}-{index}", 0.99)]
+
+    service = ocr_ctrl._Service(app)
+    fake_engine = FakeEngine()
+    settings = SimpleNamespace(value=lambda key, default=None, **kw: False, setValue=lambda *a: None)
+    owners = [QWidget() for _ in range(4)]
+    try:
+        with (patch.object(ocr_ctrl, "_get_service", return_value=service),
+              patch.object(ocr_ctrl, "OCREngine", return_value=fake_engine),
+              patch("settings.get_settings", return_value=settings)):
+            ctrls = [ocr_ctrl.OCRController(owner, layer_first=True) for owner in owners]
+            pm = _blank_pixmap()
+            # 3 个后台 automatic=True 贴图请求入队：第 1 个占住 worker，后 2 个排队。
+            ctrls[0].start(pm, automatic=True)
+            _wait_for(app, lambda: first_entered.is_set(), "首个后台贴图任务未启动")
+            ctrls[1].start(pm, automatic=True)
+            ctrls[2].start(pm, automatic=True)
+            # 插入前台截图 O 请求（automatic=False）。
+            ctrls[3].start(pm, automatic=False)
+            assert ctrls[3]._request.foreground is True
+            assert ctrls[1]._request.foreground is False
+            assert ctrls[2]._request.foreground is False
+
+            release_first.set()
+            _wait_for(app, lambda: all(c.state == "completed" for c in ctrls), "队列未全部完成")
+
+        assert execution_order == ["bg", "fg", "bg", "bg"], execution_order
+        assert foreground_flags == [False, True, False, False], foreground_flags
+    finally:
+        release_first.set()
+        service.shutdown()
+        for owner in owners:
+            owner.deleteLater()
+        QCoreApplication.sendPostedEvents()
+
+
+def test_table_controller_foreground_preempts_and_yields_background_pdf():
+    app = _app()
+    bg_page1_stage1 = Event()
+    release_stage1 = Event()
+    calls = []
+
+    class FakeDialog:
+        def __init__(self, count):
+            from table.session import WorkbenchSession
+            self.session = WorkbenchSession(count)
+            self.pages = [SimpleNamespace(results=None, render=lambda: _blank_image()) for _ in range(count)]
+            self.applied = []
+            self.errors = []
+
+        def take_next_page(self):
+            return self.session.take_next_page()
+
+        def page_request(self, index):
+            return self.session.page_request(index)
+
+        def set_stage(self, stage, page):
+            self.session.set_stage(stage, page)
+
+        def apply_text_results(self, results, page, image):
+            self.pages[page].results = results
+
+        def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
+            self.session.states[page].tokens = tokens
+            self.applied.append(page)
+
+        def show_error(self, message, page=None):
+            self.errors.append((page, message))
+
+    def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
+                     on_results=None, *, cancelled=None, foreground=False, should_yield=None):
+        tag = "fg" if foreground else "bg"
+        label = "regions" if regions is not None else ("resume" if results is not None else "fresh")
+        calls.append((tag, label))
+        if not foreground and label == "fresh":
+            bg_page1_stage1.set()
+            release_stage1.wait(timeout=5)
+            # 模拟后台多阶段边界检查：看到前台等待后主动让路。
+            if should_yield is not None and should_yield():
+                if on_results is not None:
+                    on_results(())
+                raise AnalysisYielded()
+        if on_results is not None:
+            on_results(())
+        return (), ()
+
+    service = table_ctrl._Service(app)
+    dialog = FakeDialog(4)
+    try:
+        with patch.object(table_ctrl, "analyze", side_effect=fake_analyze), \
+             patch.object(table_ctrl, "_service", service):
+            # 后台第 1、2 页先入队。
+            dialog.session.states[1].queued = True
+            dialog.session.states[2].queued = True
+            req_bg1 = table_ctrl._Request(_blank_image(), None, dialog, 1,
+                                          state=dialog.session.states[1], foreground=False)
+            req_bg2 = table_ctrl._Request(_blank_image(), None, dialog, 2,
+                                          state=dialog.session.states[2], foreground=False)
+            service.requested.emit(req_bg1)
+            service.requested.emit(req_bg2)
+            _wait_for(app, lambda: bg_page1_stage1.is_set(), "后台第 1 页未开始")
+
+            # 前台切到第 3 页：promote 或直接以 foreground=True 插队。
+            dialog.session.index = 3
+            dialog.session.states[3].queued = True
+            req_fg3 = table_ctrl._Request(_blank_image(), None, dialog, 3,
+                                          state=dialog.session.states[3], foreground=True)
+            service.requested.emit(req_fg3)
+            # 前台第 2 页原地升格（模拟切到已排队但未开始的页）。
+            assert service.promote(dialog, 2) is True
+
+            release_stage1.set()
+            _wait_for(app, lambda: {1, 2, 3}.issubset(set(dialog.applied)), "所有请求未完成")
+
+        # 第 1 页让路后，第 3 页（fg）与第 2 页（promote 为 fg）先于第 1 页恢复执行。
+        assert calls[0] == ("bg", "fresh")
+        assert calls[1][0] == "fg"
+        assert calls[2][0] == "fg"
+        assert calls[3] == ("bg", "resume")
+        assert not dialog.errors
+    finally:
+        release_stage1.set()
+        service.shutdown()
+
+
+def test_table_submit_preempts_queued_background_page_on_switch_and_retry_and_regions():
+    app = _app()
+    from table.session import WorkbenchSession
+    from PySide6.QtCore import QObject, Signal
+
+    class StubDialog(QObject):
+        analysisRequested = Signal()
+        finished = Signal()
+        filesRequested = Signal(object)
+
+        def __init__(self):
+            super().__init__()
+            self.session = WorkbenchSession(4)
+            self.pages = [SimpleNamespace(results=None, render=lambda: _blank_image()) for _ in range(4)]
+
+        def take_next_page(self):
+            return self.session.take_next_page()
+
+        def page_request(self, index):
+            return self.session.page_request(index)
+
+        def set_stage(self, stage, page):
+            self.session.set_stage(stage, page)
+
+        def apply_text_results(self, results, page, image):
+            self.pages[page].results = results
+
+        def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
+            self.session.states[page].tokens = tokens
+
+        def show_error(self, message, page=None):
+            pass
+
+    entered = Event()
+    release = Event()
+    seen = []
+
+    def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
+                     on_results=None, *, cancelled=None, foreground=False, should_yield=None):
+        seen.append(("fg" if foreground else "bg", bool(regions), results is not None))
+        if not foreground and results is None:
+            entered.set()
+            release.wait(timeout=5)
+            if should_yield is not None and should_yield():
+                if on_results is not None:
+                    on_results(())
+                raise AnalysisYielded()
+        if on_results is not None:
+            on_results(())
+        return (), ()
+
+    service = table_ctrl._Service(app)
+    dialog = StubDialog()
+    table_ctrl._connect_workbench(dialog)
+    try:
+        with patch.object(table_ctrl, "analyze", side_effect=fake_analyze), \
+             patch.object(table_ctrl, "_service", service):
+            # 模拟后台正在跑第 1 页（用户当前在第 0 页，第 0 页已完成）。
+            dialog.session.states[0].tokens = ()
+            dialog.session.states[0].queued = True
+            dialog.session.index = 0
+            dialog.session.states[1].queued = True
+            req_bg = table_ctrl._Request(_blank_image(), None, dialog, 1,
+                                         state=dialog.session.states[1], foreground=False)
+            table_ctrl._active[dialog] = req_bg
+            service.requested.emit(req_bg)
+            _wait_for(app, lambda: entered.is_set(), "后台第 1 页未启动")
+
+            # 用户切到第 3 页并触发 analysisRequested -> 不得因第 1 页 queued 而死等 return。
+            dialog.session.index = 3
+            dialog.analysisRequested.emit()
+            _wait_for(app, lambda: dialog.session.states[3].queued, "第 3 页未提交")
+            assert service._fg_pending.is_set()
+
+            release.set()
+            _wait_for(app, lambda: dialog.session.states[3].analyzed and dialog.session.states[1].analyzed,
+                      "切页前台请求与让路恢复页未完成")
+            assert seen[0][0] == "bg"
+            assert seen[1][0] == "fg"
+            assert seen[2] == ("bg", False, True)
+
+            # 改框重算（regions != None）同样必须作为 foreground=True 提交。
+            seen.clear()
+            dialog.session.index = 0
+            dialog.session.states[0].regions = [Rect(0, 0, 100, 40)]
+            dialog.session.states[0].queued = False
+            dialog.analysisRequested.emit()
+            _wait_for(app, lambda: any(fg == "fg" and has_reg for fg, has_reg, _ in seen),
+                      "改框重算未按前台优先执行")
+    finally:
+        release.set()
+        dialog.finished.emit()
+        service.shutdown()
+
+
+def test_cancelled_tasks_zero_subsequent_onnx_calls():
+    # 1) read_pdf_text 裁区循环取消后后续 recognize_image 调用次数严格 = 0
+    cancelled_pdf = Event()
+    pdf_ocr_calls = 0
+
+    class CountingRecognizer:
+        engine_id = "stub"
+
+        def recognize_image(self, image, on_stage=None, *, cancelled=None, foreground=True):
+            nonlocal pdf_ocr_calls
+            if cancelled is not None and cancelled.is_set():
+                return []
+            pdf_ocr_calls += 1
+            cancelled_pdf.set()
+            return []
+
+        def recognize_lines(self, crops, *, cancelled=None, foreground=False):
+            return ()
+
+    native = (OCRResult(QRect(0, 0, 10, 10), "A", 1.0, raw_index=0, pdf_text=True),)
+    regions = [QRect(0, 0, 30, 30), QRect(40, 0, 30, 30), QRect(80, 0, 30, 30)]
+    out = table_pdf_text._supplement(
+        _blank_image(), regions, native, None, recognizer=CountingRecognizer(),
+        cancelled=cancelled_pdf, foreground=False,
+    )
+    assert out is None
+    assert pdf_ocr_calls == 1
+
+    # 2) recover_lines 循环取消后后续 recognize_lines 调用次数严格 = 0
+    cancelled_rec = Event()
+    line_calls = 0
+
+    class LineRecognizer:
+        engine_id = "stub"
+
+        def recognize_image(self, image, on_stage=None, *, cancelled=None, foreground=True):
+            return []
+
+        def recognize_lines(self, crops, *, cancelled=None, foreground=False):
+            nonlocal line_calls
+            line_calls += 1
+            cancelled_rec.set()
+            return tuple(("x", 0.99) for _ in crops)
+
+    pixels = np.full((120, 240, 3), 255, dtype=np.uint8)
+    fake_cells = [
+        ([], [(0, 0, 20, 10)], False),
+        ([], [(30, 0, 50, 10)], False),
+        ([], [(60, 0, 80, 10)], False),
+    ]
+    with patch.object(table_borderless, "_missing_lines", return_value=iter(fake_cells)):
+        table_borderless.recover_lines(
+            pixels, (), (), [], 1.0, recognizer=LineRecognizer(), cancelled=cancelled_rec,
+        )
+    assert line_calls == 1
+
+    # 3) analyze 多表 SlanetPlus 循环取消后后续 suggest_grid 调用次数严格 = 0
+    cancelled_slanet = Event()
+    slanet_calls = 0
+
+    class CountingSlanet:
+        model_id = "stub"
+
+        def suggest_grid(self, image, *, cancelled=None, foreground=False):
+            nonlocal slanet_calls
+            slanet_calls += 1
+            cancelled_slanet.set()
+            return GridSpec((0, image.shape[0]), (0, image.shape[1]))
+
+    tokens = (Token("甲", 0.99, Rect(10, 10, 40, 30)),)
+    rects = [QRect(0, 0, 80, 40), QRect(100, 0, 80, 40), QRect(0, 50, 80, 40)]
+    table_analysis.analyze(
+        _blank_image(), tokens=tokens, regions=rects,
+        structure_recognizer=CountingSlanet(), cancelled=cancelled_slanet,
+    )
+    assert slanet_calls == 1
+
+    # 4) 获锁后 recognize_image 与 recognize_lines 均二次校验 cancelled，_ensure 调用 = 0
+    engine = object.__new__(OCREngine)
+    engine._engine = None
+    engine._lock = _PriorityGate()
+    ensure_calls = 0
+
+    def fail_ensure():
+        nonlocal ensure_calls
+        ensure_calls += 1
+        raise AssertionError("已取消请求不得触发 _ensure()")
+
+    engine._ensure = fail_ensure
+    already_cancelled = Event()
+    already_cancelled.set()
+    assert engine.recognize_image(_blank_image(), cancelled=already_cancelled, foreground=True) == []
+    assert engine.recognize_lines([np.zeros((8, 8, 3), dtype=np.uint8)],
+                                  cancelled=already_cancelled, foreground=False) == ()
+    assert ensure_calls == 0
+
+
+def test_thread_budgets_for_4_and_8_cores():
+    meta = SimpleNamespace(executable=Path("llama-server"), model=Path("model.gguf"), eos_token_id=1)
+
+    for cores, expected in ((2, 1), (4, 2), (6, 3), (8, 4), (16, 4)):
+        with patch("os.cpu_count", return_value=cores):
+            cmd = tr_server._command(meta, 8080, Path("key"), "alias")
+            assert cmd[cmd.index("-t") + 1] == str(expected)
+
+            captured_params = {}
+            fake_rapidocr = MagicMock()
+            with patch("rapidocr.RapidOCR", side_effect=lambda params: captured_params.update(params) or fake_rapidocr), \
+                 patch("os.path.isfile", return_value=True):
+                engine = object.__new__(OCREngine)
+                engine._engine = None
+                engine._lock = _PriorityGate()
+                engine._ensure()
+            assert captured_params["EngineConfig.onnxruntime.intra_op_num_threads"] == expected
+            assert captured_params["EngineConfig.onnxruntime.inter_op_num_threads"] == 1
+
+            fake_ort = MagicMock()
+            fake_session = fake_ort.InferenceSession.return_value
+            fake_session.get_modelmeta.return_value.custom_metadata_map = {"character": "<td>\n</td>"}
+            fake_session.get_inputs.return_value = [SimpleNamespace(name="x")]
+            with patch.dict("sys.modules", {"onnxruntime": fake_ort}), \
+                 patch("os.path.isfile", return_value=True):
+                model = object.__new__(table_slanet.SlanetPlus)
+                model._session = None
+                model._lock = Lock()
+                model._ensure()
+            sess_opt = fake_ort.SessionOptions.return_value
+            assert sess_opt.intra_op_num_threads == expected
+            assert sess_opt.inter_op_num_threads == 1
+
+
+def test_simulated_foreground_wait_p95_comparison():
+    # 确定性时间缩放（1:10）：220ms 贴图 → 22ms，140ms SLANet → 14ms（直接测量真实 _Service）
+    app = _app()
+    SCALE = 10.0
+    UNIT_SLANET = 0.140 / SCALE
+    UNIT_PIN = 0.220 / SCALE
+    TRIALS = 15
+
+    # 场景 A：3 个后台 automatic=True 贴图排队 + 插入前台 O（真实 OCRController._Service）
+    fifo_waits_pin = [3 * UNIT_PIN * SCALE * 1000] * TRIALS
+    prio_waits_pin = []
+    ocr_service = ocr_ctrl._Service(app)
+    settings = SimpleNamespace(value=lambda key, default=None, **kw: False, setValue=lambda *a: None)
+    owners = [QWidget() for _ in range(4)]
+    try:
+        for _ in range(TRIALS):
+            first_started = Event()
+            fg_started = Event()
+            timing = {"enq": 0.0, "start": 0.0}
+
+            class TimedEngine:
+                def recognize_image(self, image, on_stage=None, *, cancelled=None, foreground=True):
+                    if not foreground and not first_started.is_set():
+                        first_started.set()
+                    elif foreground:
+                        timing["start"] = monotonic()
+                        fg_started.set()
+                    sleep(UNIT_PIN)
+                    return [OCRResult(QRect(0, 0, 20, 10), "ok", 0.99)]
+
+            with (patch.object(ocr_ctrl, "_get_service", return_value=ocr_service),
+                  patch.object(ocr_ctrl, "OCREngine", return_value=TimedEngine()),
+                  patch("settings.get_settings", return_value=settings)):
+                ctrls = [ocr_ctrl.OCRController(owner, layer_first=True) for owner in owners]
+                pm = _blank_pixmap()
+                ctrls[0].start(pm, automatic=True)
+                _wait_for(app, first_started.is_set, "贴图后台首任务未启动")
+                ctrls[1].start(pm, automatic=True)
+                ctrls[2].start(pm, automatic=True)
+                timing["enq"] = monotonic()
+                ctrls[3].start(pm, automatic=False)
+                _wait_for(app, lambda: fg_started.is_set() and all(c.state == "completed" for c in ctrls),
+                          "贴图 P95 场景未完成")
+            prio_waits_pin.append((timing["start"] - timing["enq"]) * SCALE * 1000)
+    finally:
+        ocr_service.shutdown()
+        for owner in owners:
+            owner.deleteLater()
+        QCoreApplication.sendPostedEvents()
+
+    # 场景 B：后台多表 PDF 运行（4×140ms SLANet）+ 前台切页插队（真实 TableController._Service）
+    fifo_waits_table = [4 * UNIT_SLANET * SCALE * 1000] * TRIALS
+    prio_waits_table = []
+    tbl_service = table_ctrl._Service(app)
+    from table.session import WorkbenchSession
+    try:
+        for _ in range(TRIALS):
+            entered = Event()
+            fg_done = Event()
+            timing = {"enq": 0.0, "start": 0.0}
+
+            class TimedDialog:
+                def __init__(self):
+                    self.session = WorkbenchSession(2)
+                    self.pages = [SimpleNamespace(results=None, render=lambda: _blank_image()) for _ in range(2)]
+
+                def take_next_page(self):
+                    return self.session.take_next_page()
+
+                def page_request(self, index):
+                    return self.session.page_request(index)
+
+                def set_stage(self, stage, page):
+                    self.session.set_stage(stage, page)
+
+                def apply_text_results(self, results, page, image):
+                    self.pages[page].results = results
+
+                def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
+                    self.session.states[page].tokens = tokens
+
+                def show_error(self, message, page=None):
+                    pass
+
+            class TimedSlanet:
+                model_id = "timed"
+
+                def suggest_grid(self, image, *, cancelled=None, foreground=False):
+                    if not foreground:
+                        entered.set()
+                    sleep(UNIT_SLANET)
+                    return GridSpec((0, image.shape[0]), (0, image.shape[1]))
+
+            def timed_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
+                              on_results=None, *, cancelled=None, foreground=False, should_yield=None):
+                if foreground:
+                    timing["start"] = monotonic()
+                    fg_done.set()
+                    return (), ()
+                return table_analysis.analyze(
+                    image, tokens=(), regions=[QRect(0, 0, 40, 40)] * 4,
+                    structure_recognizer=TimedSlanet(), cancelled=cancelled,
+                    foreground=foreground, should_yield=should_yield,
+                )
+
+            dialog = TimedDialog()
+            dialog.session.states[0].queued = True
+            dialog.session.states[1].queued = True
+            req_bg = table_ctrl._Request(_blank_image(), (), dialog, 0, tokens=(),
+                                         regions=[QRect(0, 0, 40, 40)] * 4,
+                                         state=dialog.session.states[0], foreground=False)
+            req_fg = table_ctrl._Request(_blank_image(), (), dialog, 1, tokens=(),
+                                         state=dialog.session.states[1], foreground=True)
+            with patch.object(table_ctrl, "analyze", side_effect=timed_analyze), \
+                 patch.object(table_ctrl, "_service", tbl_service):
+                tbl_service.requested.emit(req_bg)
+                _wait_for(app, entered.is_set, "后台多表分析未启动")
+                timing["enq"] = monotonic()
+                tbl_service.requested.emit(req_fg)
+                _wait_for(app, lambda: fg_done.is_set() and all(s.analyzed for s in dialog.session.states),
+                          "多表 P95 场景未完成")
+            prio_waits_table.append((timing["start"] - timing["enq"]) * SCALE * 1000)
+    finally:
+        tbl_service.shutdown()
+
+    pin_base_p95, pin_new_p95 = _p95(fifo_waits_pin), _p95(prio_waits_pin)
+    tbl_base_p95, tbl_new_p95 = _p95(fifo_waits_table), _p95(prio_waits_table)
+    print(f"\n[P95 实测] 贴图后台×3 + 前台 O: 基线={pin_base_p95:.1f}ms -> 改造后={pin_new_p95:.1f}ms")
+    print(f"[P95 实测] 多表 PDF 后台 + 前台切页: 基线={tbl_base_p95:.1f}ms -> 改造后={tbl_new_p95:.1f}ms")
+    # 宽松防 CI 抖动守护：两级优先与阶段让路必须显著优于 FIFO 全量等待。
+    assert pin_new_p95 < pin_base_p95 * 0.65
+    assert tbl_new_p95 < tbl_base_p95 * 0.65

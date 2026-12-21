@@ -1,20 +1,24 @@
 """后台表格分析服务与窗口入口。"""
 
+from collections import deque
 from dataclasses import dataclass, field
 import logging
 import os
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QObject, QStandardPaths, QThread, Signal, Slot
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication, QFileDialog
 
+from ocr import OCREngine
 from ui import show_message, show_toast
 from .analysis import analyze
 from .dialog import TableDialog
 from .pages import FILE_SUFFIXES, OPEN_FILTER, FilePage, ImagePage, collect_pages
 from .pdf_text import read_pdf_text
+from .session import AnalysisYielded
 
 
 @dataclass
@@ -25,29 +29,70 @@ class _Request:
     page: int = 0
     tokens: object = None   # 改框后重新分析：整页文字框已有，不再 OCR
     regions: object = None  # 用户框选的区域；None 时自动找表
-    cancelled: bool = False
     state: object = field(default=None, repr=False)
     pdf_source: tuple | None = field(default=None, repr=False)
+    foreground: bool = False
+    cancel_event: Event = field(default_factory=Event, init=False, repr=False)
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    @cancelled.setter
+    def cancelled(self, value: bool) -> None:
+        if value:
+            self.cancel_event.set()
+        else:
+            self.cancel_event.clear()
 
 
 class _Worker(QObject):
     stage = Signal(object, str)
     recognized = Signal(object, object)
     finished = Signal(object, object, str)
+    yielded = Signal(object)
+
+    def __init__(self, fg_pending: Event | None = None):
+        super().__init__()
+        self._fg_pending = fg_pending
 
     @Slot(object)
     def run(self, request):
         if request.cancelled:
+            self.finished.emit(request, None, "")
             return
+        should_yield = lambda: not request.foreground and (
+            (self._fg_pending is not None and self._fg_pending.is_set())
+            or OCREngine.foreground_waiting())
         try:
             def stage_changed(stage):
                 self.stage.emit(request, stage)
 
+            def got_results(results):
+                if not request.cancelled:
+                    request.results = results
+                    request.pdf_source = None
+                    self.recognized.emit(request, results)
+
             if request.pdf_source is not None:
-                request.results = read_pdf_text(*request.pdf_source, request.image, on_stage=stage_changed)
-            result = analyze(request.image, request.results, on_stage=stage_changed,
-                             tokens=request.tokens, regions=request.regions,
-                             on_results=lambda results: self.recognized.emit(request, results))
+                request.results = read_pdf_text(
+                    *request.pdf_source, request.image, on_stage=stage_changed,
+                    cancelled=request.cancel_event, foreground=request.foreground,
+                    should_yield=should_yield,
+                )
+                if request.cancelled:
+                    self.finished.emit(request, None, "")
+                    return
+                request.pdf_source = None
+            result = analyze(
+                request.image, request.results, on_stage=stage_changed,
+                tokens=request.tokens, regions=request.regions,
+                on_results=got_results,
+                cancelled=request.cancel_event, foreground=request.foreground,
+                should_yield=should_yield,
+            )
+        except AnalysisYielded:
+            self.yielded.emit(request)
         except Exception as exc:
             logging.exception("表格识别失败")
             message = ("缺少识别组件，请重新解压完整安装包后重试。" if isinstance(exc, FileNotFoundError)
@@ -58,23 +103,85 @@ class _Worker(QObject):
 
 
 class _Service(QObject):
-    """单线程串行：OCR 与 SLANet 会话都不并发调用。"""
+    """单线程两级优先队列：前台任务先于后台多页分析，阶段边界主动让路。"""
     requested = Signal(object)
+    _dispatch = Signal(object)
 
     def __init__(self, app):
         super().__init__(app)
         self._thread = QThread(self)
-        self._worker = _Worker()
+        self._fg_pending = Event()
+        self._fg_queue = deque()
+        self._bg_queue = deque()
+        self.active = None
+        self._worker = _Worker(self._fg_pending)
         self._worker.moveToThread(self._thread)
-        self.requested.connect(self._worker.run)
+        self.requested.connect(self._enqueue)
+        self._dispatch.connect(self._worker.run)
         self._worker.stage.connect(self._stage)
         self._worker.recognized.connect(self._recognized)
-        self._worker.finished.connect(self._finished)
+        self._worker.finished.connect(self._worker_finished)
+        self._worker.yielded.connect(self._yielded)
         self._thread.finished.connect(self._worker.deleteLater)
         app.aboutToQuit.connect(self.shutdown)
         # 离屏复核只驱动 processEvents，不进 exec 也就没有 aboutToQuit。
         app.destroyed.connect(self.shutdown)
         self._thread.start()
+
+    def _sync_fg_flag(self):
+        if self._fg_queue:
+            self._fg_pending.set()
+        else:
+            self._fg_pending.clear()
+
+    def _has_dialog_request(self, dialog) -> bool:
+        if self.active is not None and self.active.dialog is dialog and not self.active.cancelled:
+            return True
+        return any(req.dialog is dialog and not req.cancelled
+                   for queue in (self._fg_queue, self._bg_queue) for req in queue)
+
+    def promote(self, dialog, page: int) -> bool:
+        """若目标页已在后台队列或运行中，直接升为前台并触发在途后台页让路。"""
+        if self.active is not None and self.active.dialog is dialog and self.active.page == page:
+            self.active.foreground = True
+            return True
+        for request in list(self._bg_queue):
+            if request.dialog is dialog and request.page == page and not request.cancelled:
+                self._bg_queue.remove(request)
+                request.foreground = True
+                self._fg_queue.append(request)
+                self._sync_fg_flag()
+                return True
+        return False
+
+    def cancel_dialog(self, dialog, *, stale_only: bool = False):
+        for req in (self.active, *self._fg_queue, *self._bg_queue):
+            if req is None or req.dialog is not dialog or req.cancelled:
+                continue
+            if stale_only:
+                states = dialog.session.states
+                if req.page < len(states) and states[req.page] is req.state and req.state.queued:
+                    continue
+            req.cancelled = True
+
+    @Slot(object)
+    def _enqueue(self, request):
+        (self._fg_queue if request.foreground else self._bg_queue).append(request)
+        self._sync_fg_flag()
+        self._pump()
+
+    def _pump(self):
+        if self.active is not None:
+            return
+        while self._fg_queue or self._bg_queue:
+            queue = self._fg_queue if self._fg_queue else self._bg_queue
+            request = queue.popleft()
+            self._sync_fg_flag()
+            if request.cancelled:
+                continue
+            self.active = request
+            self._dispatch.emit(request)
+            return
 
     @Slot(object, str)
     def _stage(self, request, stage):
@@ -88,15 +195,30 @@ class _Service(QObject):
         # 结构失败也保留首次识别的真实结果，重试和模式切换都不必再跑 OCR。
         request.dialog.apply_text_results(results, request.page, request.image)
 
+    @Slot(object)
+    def _yielded(self, request):
+        self.active = None
+        if not request.cancelled:
+            self._bg_queue.appendleft(request)
+        self._pump()
+
+    @Slot(object, object, str)
+    def _worker_finished(self, request, result, error):
+        self.active = None
+        self._finished(request, result, error)
+        self._pump()
+
     @Slot(object, object, str)
     def _finished(self, request, result, error):
-        if request.cancelled:
-            return
-        if error:
-            request.dialog.show_error(error, request.page)
-        else:
-            request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height())
-        _submit_next(request.dialog)
+        if _active.get(request.dialog) is request:
+            _active.pop(request.dialog, None)
+        if not request.cancelled:
+            if error:
+                request.dialog.show_error(error, request.page)
+            else:
+                request.dialog.apply_analysis(*result, page=request.page, page_height=request.image.height())
+            if self is None or not self._has_dialog_request(request.dialog):
+                _submit_next(request.dialog)
 
     def shutdown(self):
         # ONNX 同步调用不能强杀；退出时等它释放模型。
@@ -106,16 +228,11 @@ class _Service(QObject):
 
 _service = None
 _documents = set()  # 空窗口和已完成识别的窗口也要持有到关闭，托盘和独立入口都不保留返回值。
-_active = {}  # 窗口 -> 正在分析的请求；关窗时作废
+_active = {}  # 窗口 -> 正在分析或最近提交的请求；关窗时作废
 
 
-def _submit_next(dialog):
-    """多页逐页送去分析，一次只占一页图像的内存。"""
+def _submit_page(dialog, index, *, foreground: bool):
     global _service
-    index = dialog.take_next_page()
-    if index is None:
-        _active.pop(dialog, None)
-        return
     page = dialog.pages[index]
     try:
         image = page.render().copy()
@@ -126,7 +243,10 @@ def _submit_next(dialog):
     tokens, regions = dialog.page_request(index)
     if page.results is not None or tokens is not None:
         dialog.set_stage("structure", index)
-    request = _Request(image, page.results, dialog, index, tokens=tokens, regions=regions, state=dialog.session.states[index])
+    request = _Request(
+        image, page.results, dialog, index, tokens=tokens, regions=regions,
+        state=dialog.session.states[index], foreground=foreground,
+    )
     if isinstance(page, FilePage) and page.results is None and tokens is None:
         request.pdf_source = page.pdf_source()
     _active[dialog] = request
@@ -135,19 +255,53 @@ def _submit_next(dialog):
     _service.requested.emit(request)
 
 
+def _submit_next(dialog):
+    """多页逐页送去分析，一次只占一页图像的内存。"""
+    index = dialog.take_next_page()
+    if index is None:
+        _active.pop(dialog, None)
+        return
+    foreground = index == dialog.session.index or dialog.session.states[index].regions is not None
+    _submit_page(dialog, index, foreground=foreground)
+
+
 def _connect_workbench(dialog):
     def closed():
         request = _active.pop(dialog, None)
         if request is not None:
             request.cancelled = True
+        if isinstance(_service, _Service):
+            _service.cancel_dialog(dialog)
 
     def submit():
-        request = _active.get(dialog)
-        if request is not None:
-            # 当前任务的页已被替换，旧图的文字和结构回调都不能进入新页。
-            if dialog.session.states[request.page] is request.state and request.state.queued:
+        if isinstance(_service, _Service):
+            _service.cancel_dialog(dialog, stale_only=True)
+        else:
+            request = _active.get(dialog)
+            if request is not None:
+                if dialog.session.states[request.page] is not request.state or not request.state.queued:
+                    request.cancelled = True
+        index = dialog.session.index
+        if not 0 <= index < len(dialog.session.states):
+            return
+        state = dialog.session.states[index]
+        # 当前页尚未分析或有改框重算时，作为前台请求优先插队或原地升级。
+        if not state.analyzed or state.regions is not None:
+            if state.queued:
+                if isinstance(_service, _Service):
+                    _service.promote(dialog, index)
                 return
-            request.cancelled = True
+            if state.regions is None:
+                taken = dialog.take_next_page()
+                if taken is not None:
+                    _submit_page(dialog, taken, foreground=True)
+                    return
+            state.queued = True
+            _submit_page(dialog, index, foreground=True)
+            return
+        request = _active.get(dialog)
+        if request is not None and not request.cancelled and dialog.session.states[request.page] is request.state and request.state.queued:
+            return
         _submit_next(dialog)
 
     dialog.finished.connect(closed)

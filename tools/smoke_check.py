@@ -63,10 +63,10 @@ def high_dpi_canvas():
 
 def _isolated_ocr_engine():
     # 独立实例避免后台单例线程的 _ensure() 覆盖离屏桩函数或产生无锁竞态。
-    from threading import Lock
+    from ocr.engine import _PriorityGate
     engine = object.__new__(OCREngine)
     engine._engine = None
-    engine._lock = Lock()
+    engine._lock = _PriorityGate()
     return engine
 
 
