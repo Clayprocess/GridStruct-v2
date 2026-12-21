@@ -4,12 +4,13 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 
-from . import export
-from .continuation import PageContext, assess, should_auto_join
+from .continuation import PageContext, assess, should_auto_join, stack
 from .excel import column_types
 from .export_plan import previous_ready, sheet_groups
 from .model import Rect
 from .review import TableReview
+
+SHEET_NAME = "识别结果"
 
 STAGES = {
     "loading": "正在准备识别引擎（首次使用稍慢）…",
@@ -392,9 +393,9 @@ class WorkbenchSession:
             if self.file_document or len(self.states) > 1:
                 name = f"第{page + 1}页-{_table_label(index)}"
             else:
-                name = _table_label(index) if len(self.states[page].tables) > 1 else export.SHEET_NAME
+                name = _table_label(index) if len(self.states[page].tables) > 1 else SHEET_NAME
             documents = [self.states[p].tables[i].review.document for p, i in members]
-            document = documents[0] if len(documents) == 1 else export.stack(documents, True)
+            document = documents[0] if len(documents) == 1 else stack(documents, True)
             result.append((name, document, members))
         return result
 
@@ -405,7 +406,7 @@ class WorkbenchSession:
         if len(group) <= 1:
             return None
         documents = [self.states[p].tables[i].review.document for p, i in group]
-        combined = column_types(export.stack(documents, True))
+        combined = column_types(stack(documents, True))
         return tuple(combined[c] for c in assess(documents[0], document).columns)
 
     @staticmethod

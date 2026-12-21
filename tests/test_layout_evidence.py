@@ -1,6 +1,7 @@
 """一期 A 的匿名几何反例。锁定原入口输出与证据，不把旧阅读顺序当成新排版目标。"""
 
 from collections import Counter
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -15,6 +16,13 @@ from table.pages import ImagePage
 from table.dialog import TableDialog
 from table.model import CORRECTED, CellCorrection, GridSpec, Rect
 from table.review import TableReview, split_at_columns, unreplaced_tokens
+from table.session import table_state_from_result
+
+
+def _table_state(result, has_text):
+    rect = result.rect
+    model_rect = None if rect is None else Rect(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
+    return table_state_from_result(replace(result, rect=model_rect), has_text)
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +82,7 @@ def test_letterhead(width, scale):
     tokens, (table,) = analysis.analyze(paper(830 * scale, 245 * scale), raw)
     assert table.source == "fallback"
     assert_coverage(raw, tokens)
-    review = TableDialog._table_state(table, True).review
+    review = _table_state(table, True).review
     assert_coverage(raw, evidence(review.document))
     image = paper(830 * scale, 245 * scale)
     layout = build_page_layout(ImagePage(image, raw), image.size().toTuple(), tokens, [review])
@@ -103,7 +111,7 @@ def test_mixed_page():
     assert len(tables) == 2
     cells = []
     for n, table in enumerate(tables):
-        doc = TableDialog._table_state(table, True).review.document
+        doc = _table_state(table, True).review.document
         assert table.source == doc.source == "ruled"
         assert doc.rows == tuple(tuple(f"{n * 9 + r * 3 + c:04d}" for c in range(3)) for r in range(3))
         cells.extend(evidence(doc))
@@ -111,7 +119,7 @@ def test_mixed_page():
     assert not shared
     assert [t.text for t in outside] == [f"line{i}" for i in range(6)]
     assert_coverage(raw, [*outside, *cells])
-    reviews = [TableDialog._table_state(t, True).review for t in tables]
+    reviews = [_table_state(t, True).review for t in tables]
     layout = build_page_layout(ImagePage(image, raw), (1654, 2339), tokens, reviews)
     blocks = list(layout.reading_order())
     assert [block.document for block in blocks if isinstance(block, TableBlock)] == [r.document for r in reviews]
@@ -129,7 +137,7 @@ def test_fallback_and_reuse(empty):
     tokens, (table,) = analysis.analyze(image, raw, on_results=delivered.append)
     assert delivered == [raw]
     assert table.rect == image.rect()
-    review = TableDialog._table_state(table, bool(raw)).review
+    review = _table_state(table, bool(raw)).review
     expected = (("",),) if empty else (("整页正文",),) * 4
     assert review.document.rows == expected
     assert table.source == review.document.source == "fallback"
@@ -138,7 +146,7 @@ def test_fallback_and_reuse(empty):
     assert reused is tokens
     assert len(manual) == 2
     for result in manual:
-        doc = TableDialog._table_state(result, bool(raw)).review.document
+        doc = _table_state(result, bool(raw)).review.document
         assert doc.source == result.source == "manual"
         assert doc.rows == review.document.rows
     # 同坐标两个框在原入口分别可校对，交叠证据必须能逐项列出，不能当两份正文消费。

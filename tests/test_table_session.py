@@ -46,11 +46,9 @@ def _table_result(rows, rect=None, *, text_source="ocr"):
 
 
 def test_session_module_is_pure_python():
-    assert not any(name == "PySide6.QtWidgets" for name in sys.modules) or (
-        "table.session" in sys.modules
-    )
     import ast
     from pathlib import Path
+    import subprocess
 
     source = Path("table/session.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -62,6 +60,17 @@ def test_session_module_is_pure_python():
             imported.append(node.module)
     for forbidden in ("PySide6", "ui", "dialog"):
         assert not any(forbidden in mod for mod in imported), imported
+
+    # 绕过 table/__init__.py 的 UI 重导出，验证 table/session.py 自身传递依赖不含 QtWidgets/ui/dialog。
+    probe = (
+        "import sys, types; "
+        "pkg = types.ModuleType('table'); pkg.__path__ = ['table']; sys.modules['table'] = pkg; "
+        "import table.session; "
+        "bad = [m for m in sys.modules if m == 'PySide6' or m.startswith(('PySide6.', 'ui.', 'table.dialog')) or m == 'ui']; "
+        "assert not bad, bad"
+    )
+    completed = subprocess.run([sys.executable, "-X", "utf8", "-c", probe], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr or completed.stdout
 
 
 def test_take_next_page_starts_at_current_index():
