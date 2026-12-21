@@ -10,6 +10,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - gridstruct-v2.spec
+      - app.manifest
       - qml/**
       - tools/hooks/**
       - tools/build_guide.py

@@ -269,7 +269,6 @@ class TableDialog(BaseDialog):
         title.addWidget(opener)
         title.addSpacing(T.SPACE_2)
         gear = self._tool_button("设置 · 右键置顶", "settings", self._settings)
-        gear.setObjectName("WorkbenchSettings")
         gear.setContextMenuPolicy(Qt.CustomContextMenu)
         gear.customContextMenuRequested.connect(self._title_menu)
         title.addWidget(gear)

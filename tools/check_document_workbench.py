@@ -12,8 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QEnterEvent, QFontDatabase, QPixmap, QTransform, QWheelEvent
+from PySide6.QtCore import QMimeData, QPoint, QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QFontDatabase, QPixmap, QTransform, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QTableWidgetSelectionRange, QToolButton
 from shiboken6 import isValid
@@ -150,16 +150,48 @@ def capture(dialog, state):
                 pos = meter.mapTo(dialog, QPoint(x, 1))
                 assert pixels.pixelColor(pos * scale) == QColor(colors[role]), (key, pos, role)
     if state == "empty":
-        point = QPoint(T.WORKBENCH_TRACK_INSET + 2, gear.height() // 2)
-        assert gear.grab().toImage().pixelColor(point * gear.devicePixelRatioF()) == QColor(colors["segmentTrack"])
-        pos = gear.rect().center()
-        app.sendEvent(gear, QEnterEvent(pos, gear.mapTo(dialog, pos), gear.mapToGlobal(pos)))
-        QTest.qWait(T.MOTION_BASE + 30)
-        hover = gear.grab().toImage()
-        assert hover.pixelColor(point * gear.devicePixelRatioF()) == QColor(colors["segmentHover"])
-        assert hover.pixelColor(QPoint(1, pos.y()) * gear.devicePixelRatioF()) == QColor(colors["segmentTrack"])
+        assert dialog.chrome._max._symbol == "square"
+        assert opener.size() == gear.size()
+        first = title_states(dialog, opener, blank, colors)
+        assert title_states(dialog, gear, blank, colors) == first
+
+
+def title_states(dialog, button, blank, colors):
+    window = dialog.windowHandle()
+    center = button.mapTo(dialog, button.rect().center())
+
+    def background():
+        image = button.grab().toImage()
+        # 排除中心图标，只对比四周完整的底色、圆角和焦点环。
+        edge = int((button.width() - T.GEMINI_METRICS["iconSize"]) * image.devicePixelRatio() / 2)
+        return [image.pixel(x, y) for y in range(image.height()) for x in range(image.width())
+                if min(x, y, image.width() - 1 - x, image.height() - 1 - y) < edge]
+
+    QTest.mouseMove(window, blank)
+    button.clearFocus()
+    QTest.qWait(T.MOTION_BASE + 30)
+    idle = background()
+    QTest.mouseMove(window, center)
+    QTest.qWait(T.MOTION_BASE + 30)
+    assert button.underMouse()
+    hover = background()
+    assert hover != idle and QColor(colors["hover"]).rgba() in hover
+    if button._symbol == "settings":
         assert dialog.grab().save(str(output / f"{dialog._mode}-hover.png"))
-        app.sendEvent(gear, QEvent(QEvent.Leave))
+    QTest.mousePress(window, Qt.LeftButton, pos=center)
+    assert button.isDown()
+    pressed = background()
+    assert pressed == hover
+    QTest.mouseRelease(window, Qt.LeftButton, pos=blank)
+    QTest.mouseMove(window, blank)
+    dialog.setAttribute(Qt.WA_KeyboardFocusChange)
+    button.setFocus(Qt.TabFocusReason)
+    QTest.qWait(T.MOTION_BASE + 30)
+    assert button.hasFocus() and not button.underMouse()
+    focus = background()
+    assert focus != idle
+    button.clearFocus()
+    return idle, hover, pressed, focus
 
 
 def check_upload_corners(upload):

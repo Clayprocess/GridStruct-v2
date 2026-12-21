@@ -46,3 +46,24 @@ def test_missing_version_resource(tmp_path):
     path.write_bytes(b"no version resource")
     with pytest.raises(RuntimeError, match="缺少版本资源"):
         portable.read_version_fields(path)
+
+
+def test_windows_manifest():
+    from xml.etree import ElementTree as ET
+
+    data = (portable.ROOT / "app.manifest").read_bytes()
+    root = ET.fromstring(data)
+    assert root.find(".//{*}requestedExecutionLevel").attrib == {"level": "asInvoker", "uiAccess": "false"}
+    assert root.findtext(".//{*}dpiAware") == "true/PM"
+    assert root.findtext(".//{*}dpiAwareness") == "PerMonitorV2, PerMonitor"
+    assert {node.get("Id") for node in root.findall(".//{*}supportedOS")} >= {
+        "{35138b9a-5d96-4fbd-8e2d-a2440225f93a}", "{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}",
+        "{1f676c76-80e1-4239-95bb-83d0f6d0da78}", "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
+    }
+    spec = (portable.ROOT / "gridstruct-v2.spec").read_text(encoding="utf-8")
+    assert 'manifest=str(root / "app.manifest")' in spec
+    assert '"--manifest", ROOT / "app.manifest"' in (portable.ROOT / "tools/build_portable.py").read_text(encoding="utf-8")
+    portable.verify_exe_manifest(portable.ROOT, {24: {1: {0: data}}})
+    for resources in ({}, {24: {1: {0: data.replace(b"8e0f7a12", b"00000000")}}}):
+        with pytest.raises(RuntimeError, match="supportedOS"):
+            portable.verify_exe_manifest(portable.ROOT, resources)

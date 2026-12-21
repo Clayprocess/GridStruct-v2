@@ -61,7 +61,7 @@
   "sidebar": {"symbol": "dock_to_right", "codepoint": "0xf7e4", "sha256": "7b507ebb32c27bdf6fef2f10b6000f78c49f4f51ce56895e00a416c53de54dd9"},
   "sigma": {"symbol": "functions", "codepoint": "0xe24a", "sha256": "1f0708b251e5b28ad6991207d48ea4db8f29f710ede363af189530ece0b05884"},
   "slash": {"symbol": "diagonal_line", "codepoint": "0xf41e", "sha256": "e84a289cf275a4d82cc1f35ae65225aed5684eb0f80834d28d543900e2d2d94c"},
-  "square": {"symbol": "rectangle", "codepoint": "0xeb54", "sha256": "b415bdec72106f8edf970b43b275c13ac21970dbaf8626cffdd0ecd5239a057c"},
+  "square": {"symbol": "square", "codepoint": "0xeb36", "sha256": "5221efc1be4f7720827b9b16616621a03f930d5384d417bb08af9be62f53cc94"},
   "square-dashed": {"symbol": "ink_selection", "codepoint": "0xef52", "sha256": "929c719de7df1b7f9fb8a8e08d92a538e3c861749011d7fe38256477f809afc4"},
   "stop": {"symbol": "stop_circle", "codepoint": "0xef71", "sha256": "0c3e650a34db2f40fa404c5cb5b35351ec2f6695632e0be1c0adeff4e48e9553"},
   "table": {"symbol": "table", "codepoint": "0xf191", "sha256": "1a4af960de984e1800221fd04a63f85942d82e5049860906e8835425e072055f"},

@@ -73,7 +73,7 @@ class _Pill(QAbstractButton):
         else:
             super().keyPressEvent(event)
 
-    def _background(self, painter, base, hover, border=M["clear"], *, inset=0):
+    def _background(self, painter, base, hover, border=M["clear"]):
         painter.setRenderHint(QPainter.Antialiasing)
         if not self.isEnabled():
             painter.setOpacity(.48)
@@ -87,8 +87,7 @@ class _Pill(QAbstractButton):
         painter.setOpacity(painter.opacity() * (1 if self.isDown() or self.isChecked()
                                                 else self._hover.currentValue()))
         painter.setBrush(QColor(hover))
-        face = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
-        radius -= inset
+        face = QRectF(self.rect())
         painter.drawRoundedRect(face, radius, radius)
         painter.restore()
         painter.setPen(QPen(QColor(border), T.HAIRLINE))
@@ -145,9 +144,7 @@ class AppButton(_Pill):
                 self._background(p, g["copy"], g["copyHover"])
                 color = M["white"]
             else:
-                if self.objectName() == "WorkbenchSettings":
-                    self._background(p, g["segmentTrack"], g["segmentHover"], inset=T.WORKBENCH_TRACK_INSET)
-                elif self.kind == "icon":
+                if self.kind == "icon":
                     hover = g["closeHover"] if self.objectName() == "ChromeClose" else g["hover"]
                     self._background(p, M["clear"], hover)
                 else:

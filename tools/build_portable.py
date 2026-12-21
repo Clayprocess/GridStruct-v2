@@ -20,6 +20,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 
@@ -219,13 +220,25 @@ def verify_exe_icon(path, resources):
         raise RuntimeError(f"{path.name} 缺少完整的应用图标组。")
 
 
+def verify_exe_manifest(path, resources):
+    # Windows 从 RT_MANIFEST 的资源 ID 1 读取进程兼容性声明。
+    manifests = resources.get(24, {}).get(1, {})
+    namespace = {"c": "urn:schemas-microsoft-com:compatibility.v1"}
+    win10 = "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"
+    query = f"c:compatibility/c:application/c:supportedOS[@Id='{win10}']"
+    if not manifests or any(ET.fromstring(data).find(query, namespace) is None for data in manifests.values()):
+        raise RuntimeError(f"{path.name} 缺少 Windows 10/11 supportedOS 声明。")
+
+
 def verify_bundle(bundle):
     from PyInstaller.utils.win32.winresource import get_resources
 
     for name in EXECUTABLES:
         if not (bundle / name).is_file():
             raise RuntimeError(f"构建未输出 {name}。")
-        verify_exe_icon(bundle / name, get_resources(str(bundle / name), types=[3, 14]))
+        resources = get_resources(str(bundle / name), types=[3, 14, 24])
+        verify_exe_icon(bundle / name, resources)
+        verify_exe_manifest(bundle / name, resources)
     runtime = bundle / "_internal"
     if any(runtime.rglob("icuuc.dll")):
         raise RuntimeError("包内第三方 icuuc.dll 会遮蔽 Qt 所需的 Windows 系统 ICU。")
@@ -345,6 +358,7 @@ def main():
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--onefile", "--windowed", "--noupx",
          "--name", Path(UPDATER).stem, "--icon", ROOT / "assets/app/gridstruct.ico",
+         "--manifest", ROOT / "app.manifest",
          "--version-file", work / f"{Path(UPDATER).stem}.txt",
          "--paths", ROOT, "--specpath", work, "--workpath", work, "--distpath", bundle,
          ROOT / "update/restart.py"],
