@@ -182,12 +182,15 @@ def check_narrow_pages(app, output):
     pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
              "ocrCopy ocrPin", "screenshot pin record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
-             "maintainer help dataFolder teams copy update updateSource")
+             "copyVersion update advanced updateSource help dataFolder teams maintainer project license notices")
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         for index, names in enumerate(pages):
             root.navigate(index)
             QTest.qWait(40)
+            if index == 6:
+                dialog._root.setProperty("advancedOpen", True)
+                QTest.qWait(40)
             controls = [dialog._item(name) for name in names.split()]
             if index == 4:
                 clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
@@ -202,7 +205,7 @@ def check_narrow_pages(app, output):
                 assert control.isVisible() and control.hasActiveFocus(), control.objectName()
                 assert rect.width() > 0 and 0 <= rect.left() < rect.right() <= scroll.width(), (index, rect)
                 assert T.GEMINI_METRICS["header"] <= rect.top() < rect.bottom() <= scroll.property("availableHeight"), rect
-                if control.objectName() in ("directory", "release"):
+                if control.objectName() in ("directory", "release", "copyVersion", "updateSource", "notices"):
                     assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-narrow-{control.objectName()}.png"))
             if index == 2:
                 directory, browse, _ = controls
@@ -644,6 +647,9 @@ def check_text_save_error(app, config, trigger):
         dialog.open()
         dialog._root.navigate(page)
         QTest.qWait(40)
+        if page == 6:
+            dialog._item("advanced").click()
+            QTest.qWait(40)
         edit = dialog._item(name)
         edit.forceActiveFocus()
         edit.selectAll()
@@ -751,6 +757,10 @@ def check_app_updates(app, config):
         action = dialog._item("update")
         address = dialog._item("updateSource")
         row = dialog._item("updateRow")
+        assert not address.isVisible() and not requests
+        assert dialog._item("advancedRow").property("hint") == "默认更新源"
+        dialog._item("advanced").click()
+        QTest.qWait(50)
         assert address.isVisible() and address.height() == action.height() == 32
         assert VERSION in dialog._item("identityVersion").property("text") and not requests
 
@@ -760,7 +770,7 @@ def check_app_updates(app, config):
                 QTest.qWait(60)
                 assert dialog._view.grabFramebuffer().save(str(output / f"{mode}-{state}.png"))
                 primary = [c for c in dialog._root.findChildren(QQuickItem) if c.isVisible() and c.property("primary")]
-                assert action.height() == 32 and primary == ([action] if state in ("available", "ready") else [])
+                assert action.height() == 32 and not primary
 
         def until(text):
             wait(app, lambda: text in row.property("hint"), text)
@@ -809,7 +819,7 @@ def check_app_updates(app, config):
         until("2.1.0")
         hint = row.property("hint")
         assert notes in hint and "仅更新应用层" in hint and "3.2 MB" in hint and "OCR" in hint, hint
-        assert action.property("text") == "下载并更新" and action.property("primary")
+        assert action.property("text") == "下载并更新" and not action.property("primary")
         capture("available")
         address.setProperty("text", url + "?new")
         assert action.property("text") == "检查更新"

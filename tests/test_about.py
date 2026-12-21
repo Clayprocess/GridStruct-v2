@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import UUID
 
-from PySide6.QtCore import QSettings, QSize
+from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtTest import QTest
 
 import update
@@ -56,6 +56,9 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
         assert window._root.property("page") == 6 and not window._root.property("query")
         assert window._source.property("text") == "https://downloads.clayclay.cc/stable/manifest.json"
         assert not config.contains("update/url")
+        assert not window._source.isVisible()
+        window._item("advanced").click()
+        assert window._source.isVisible()
         window._source.setProperty("text", "")
         assert window._save_source() and config.value("update/url") == ""
         assert update.manifest_url(cleared=True) == update.GITHUB_RELEASES + "/latest/download/manifest.json"
@@ -71,31 +74,39 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
         assert launch("dataFolder").toLocalFile() == tmp_path.as_posix()
         monkeypatch.setattr(feedback, "translation_installed", lambda: (False, ""))
         monkeypatch.setattr(feedback, "taskbar_mode", lambda mode: "dark")
-        window._item("copy").click()
+        launch("teams")
         copied = qapp.clipboard().text()
         assert "主题：浅色（任务栏：深色）｜离线翻译：未安装" in copied
         apply_theme(qapp, "dark")
         monkeypatch.setattr(feedback, "translation_installed", lambda: (True, ""))
         updated = feedback.feedback_template(VERSION)
         assert "主题：深色（任务栏：深色）｜离线翻译：已安装" in updated
-        for name, message in (("teams", updated), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{VERSION}：")):
-            url = urlsplit(bytes(launch(name).toEncoded()).decode())
-            assert (url.scheme, url.netloc, url.path) == ("https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
-            params = parse_qs(url.query, strict_parsing=True)
-            chat, = params.pop("url")
-            expected = f"/_#/l/chat/0/0?users=support%2Btest%40example.invalid&message={quote(message, safe='')}"
-            assert chat == expected and VERSION in message
-            link_id, = params.pop("deeplinkId")
-            assert UUID(link_id).version == 4
-            assert url.query == (
-                f"url={quote(expected, safe='')}&type=chat&deeplinkId={link_id}"
-                "&directDl=true&msLaunch=true&enableMobilePage=true"
-            )
-            assert params == {"type": ["chat"], "directDl": ["true"], "msLaunch": ["true"],
-                              "enableMobilePage": ["true"]}
-            _, query = chat.split("?")
-            assert parse_qs(query) == {"users": [recipient], "message": [message]}
-            assert qapp.clipboard().text() == message
+        project = "https://github.com/Clayprocess/GridStruct-v2"
+        for name, target in (
+            ("maintainer", "https://clayclay.cc/"), ("project", project),
+            ("license", project + "/blob/master/LICENSE"),
+            ("notices", project + "/blob/master/THIRD_PARTY_NOTICES.md"),
+        ):
+            assert launch(name).toString() == target
+            assert qapp.clipboard().text() == copied
+        message = updated
+        url = urlsplit(bytes(launch("teams").toEncoded()).decode())
+        assert (url.scheme, url.netloc, url.path) == ("https", "teams.microsoftonline.cn", "/dl/launcher/launcher.html")
+        params = parse_qs(url.query, strict_parsing=True)
+        chat, = params.pop("url")
+        expected = f"/_#/l/chat/0/0?users=support%2Btest%40example.invalid&message={quote(message, safe='')}"
+        assert chat == expected and VERSION in message
+        link_id, = params.pop("deeplinkId")
+        assert UUID(link_id).version == 4
+        assert url.query == (
+            f"url={quote(expected, safe='')}&type=chat&deeplinkId={link_id}"
+            "&directDl=true&msLaunch=true&enableMobilePage=true"
+        )
+        assert params == {"type": ["chat"], "directDl": ["true"], "msLaunch": ["true"],
+                          "enableMobilePage": ["true"]}
+        _, query = chat.split("?")
+        assert parse_qs(query) == {"users": [recipient], "message": [message]}
+        assert qapp.clipboard().text() == message
     finally:
         window.close()
         window.deleteLater()
@@ -191,3 +202,45 @@ def test_feedback_four_displays(qapp, monkeypatch):
         message, = parse_qs(chat.split("?")[1])["message"]
         assert summary in message and message.endswith("问题类型：\n复现步骤：\n实际结果：\n期望结果：")
     assert qapp.clipboard().text() == template
+
+
+def test_about_source_and_search(qapp, tmp_path, monkeypatch):
+    config = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+    monkeypatch.setattr(dialog, "get_settings", lambda: config)
+    monkeypatch.delenv("GRIDSTRUCT_UPDATE_URL", raising=False)
+    with patch("update.check_update") as check, patch("urllib.request.OpenerDirector.open") as network:
+        window = SettingsDialog()
+        window.show()
+        window._root.navigate(6)
+        QTest.qWait(40)
+        for query, name in (("更新", "update"), ("关于", "maintainer"), ("反馈", "feedbackRow"),
+                            ("版本号", "copyVersion"), ("更新源", "advanced")):
+            window._item("search").setProperty("text", query)
+            assert window._item(name).isVisible()
+        window._root.navigate(6)
+        advanced = window._item("advanced")
+        status = window._item("advancedRow")
+        assert not window._source.isVisible() and status.property("hint") == "默认更新源"
+        advanced.click()
+        for key, url in ((Qt.Key_Return, "https://example.invalid/one"), (Qt.Key_Tab, "https://example.invalid/two")):
+            window._source.forceActiveFocus()
+            window._source.selectAll()
+            QTest.keyClicks(window._view, url)
+            QTest.keyClick(window._view, key)
+            assert config.value("update/url") == url
+        advanced.click()
+        assert not window._source.isVisible() and status.property("hint") == "自定义更新源"
+        advanced.click()
+        window._source.forceActiveFocus()
+        window._source.setProperty("text", "http://example.invalid/")
+        QTest.keyClick(window._view, Qt.Key_Return)
+        assert window._root.property("sourceError") and config.value("update/url") == url
+        advanced.click()
+        assert window._source.hasActiveFocus() and window._source.isVisible()
+        window._item("restoreSource").click()
+        assert config.value("update/url") == update.manifest_url() == window._source.property("text")
+        assert status.property("hint") == "默认更新源"
+        window.close()
+        window.deleteLater()
+        check.assert_not_called()
+        network.assert_not_called()
