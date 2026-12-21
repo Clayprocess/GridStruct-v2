@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import subscribe_theme
-from .capture import copy_capture_table
+from .workbench import copy_capture_table
 from .freeze import Divider, FrozenPanes
 from .model import CORRECTED, CellMerge
 from .validation import severity

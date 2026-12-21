@@ -61,38 +61,40 @@ def high_dpi_canvas():
         flush()
 
 
+def _isolated_ocr_engine():
+    # 独立实例避免后台单例线程的 _ensure() 覆盖离屏桩函数或产生无锁竞态。
+    from threading import Lock
+    engine = object.__new__(OCREngine)
+    engine._engine = None
+    engine._lock = Lock()
+    return engine
+
+
 def ocr_pixels():
-    engine = OCREngine()
-    previous = engine._engine
+    engine = _isolated_ocr_engine()
     seen = []
     def infer(arr, **kwargs):
         seen.append(arr.shape)
         return SimpleNamespace(boxes=np.array([[[0, 0], [20, 0], [20, 10], [0, 10]]] * 2),
                                txts=["hello", "world"], scores=np.array([0.9, 0.8]))
-    engine._engine = infer
-    try:
-        for width in (100, 101, 102, 103):
-            result = engine.recognize(sample(width, 40))
-            assert result[0].text == "hello"
-            assert seen[-1] == (40, width, 3)
-    finally:
-        engine._engine = previous
+    with engine._lock:
+        engine._engine = infer
+    for width in (100, 101, 102, 103):
+        result = engine.recognize(sample(width, 40))
+        assert result[0].text == "hello"
+        assert seen[-1] == (40, width, 3)
 
 
 def offline_models():
-    engine = OCREngine()
-    previous = engine._engine
-    engine._engine = None
-    try:
-        with patch("requests.sessions.Session.request", side_effect=AssertionError("OCR attempted network download")):
+    engine = _isolated_ocr_engine()
+    with patch("requests.sessions.Session.request", side_effect=AssertionError("OCR attempted network download")):
+        with engine._lock:
             engine._ensure()
             for key in ("Det", "Rec"):
                 path = engine._engine.cfg[key].model_path
                 assert path and Path(path).is_file(), f"{key}: repository model not configured"
             # 方向分类会把长英文行转 180° 识别成乱码，不加载。
             assert not engine._engine.use_cls
-    finally:
-        engine._engine = previous
 
 
 def empty_polyline():
@@ -1063,7 +1065,8 @@ def toolbar_group_shortcuts():
 
     flow = ScreenshotFlow(app)
     shot = DesktopCapture([ScreenFrame(app.primaryScreen(), QRect(0, 0, 640, 320), sample(640, 320), QPoint())])
-    with TemporaryDirectory() as folder, patch("capture.flow.capture_virtual_desktop", return_value=shot):
+    with TemporaryDirectory() as folder, patch("capture.flow.capture_virtual_desktop", return_value=shot), \
+            patch.object(OCREngine, "recognize_image", return_value=[]):
         settings = QSettings(str(Path(folder) / "settings.ini"), QSettings.IniFormat)
         settings.setValue("annotation/geo_tool", "magnifier")
         with patch("annotate.toolbar.get_settings", return_value=settings):

@@ -828,7 +828,7 @@ QTabBar#TableTabs::tab:selected {{ background: {t['table_card']}; color: {t['tab
 QTabBar#TableTabs::tab:!selected:hover {{ background: {t['table_hover']}; color: {t['table_foreground']}; }}
 QWidget#TableWorkbench QToolButton#TableTabArrow {{ min-width: 0; min-height: 0; padding: 3px; border-radius: 4px; }}
 QFrame#TableFloatingTools QLabel#TablePending {{ background: {t['table_pending']}; color: {t['table_pending_foreground']}; border-radius: {T.TABLE_CONTROL_RADIUS}px; padding: 4px 6px; }}
-QFrame#ContinuationConflictBar {{
+QWidget#TableWorkbench QFrame#ContinuationConflictBar {{
     background: {t['table_pending']};
     border-radius: {T.TABLE_CONTROL_RADIUS}px;
 }}

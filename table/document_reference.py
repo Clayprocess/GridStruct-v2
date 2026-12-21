@@ -9,7 +9,7 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QMenu
 
 from ui import AppButton, TranslationTask
-from .capture import copy_capture_table
+from .workbench import copy_capture_table
 from .document import page_text, with_blocks
 from .document_view import BlockView, word_button
 from .export import to_html

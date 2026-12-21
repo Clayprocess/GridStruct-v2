@@ -3,7 +3,8 @@
 
 import os
 import math
-from threading import Lock
+from threading import Event, Lock
+from typing import Protocol
 from PySide6.QtGui import QPixmap, QImage
 from PySide6.QtCore import QRectF
 from .model import OCRResult
@@ -15,6 +16,19 @@ _MODELS = {
     "det": "PP-OCRv6_det_small.onnx",
     "rec": "PP-OCRv6_rec_small.onnx",
 }
+
+
+class TextRecognizer(Protocol):
+    """文字识别引擎契约；业务流程只依赖该最小接口，不绑定具体推理后端。"""
+
+    @property
+    def engine_id(self) -> str: ...
+
+    def recognize_image(self, image: QImage, on_stage=None, *,
+                        cancelled: Event | None = None, foreground: bool = True) -> list[OCRResult]: ...
+
+    def recognize_lines(self, crops, *, cancelled: Event | None = None,
+                        foreground: bool = False) -> tuple[tuple[str, float], ...]: ...
 
 
 class OCREngine:
@@ -32,6 +46,10 @@ class OCREngine:
     @classmethod
     def busy(cls):
         return cls._instance is not None and cls._instance._lock.locked()
+
+    @property
+    def engine_id(self) -> str:
+        return f"rapidocr-ppocrv6-small:{_MODELS['det']}:{_MODELS['rec']}"
 
     def _ensure(self):
         if self._engine is not None:
@@ -51,11 +69,14 @@ class OCREngine:
     def recognize(self, pixmap: QPixmap) -> list[OCRResult]:
         return self.recognize_image(pixmap.toImage())
 
-    def recognize_image(self, image: QImage, on_stage=None) -> list[OCRResult]:
+    def recognize_image(self, image: QImage, on_stage=None, *,
+                        cancelled: Event | None = None, foreground: bool = True) -> list[OCRResult]:
         """后台任务使用独立 QImage，串行复用 ONNX 会话。"""
         if image.isNull():
             raise ValueError("没有可识别的图片")
         with self._lock:
+            if cancelled is not None and cancelled.is_set():
+                return []
             if on_stage is not None and self._engine is None:
                 on_stage("loading")
             self._ensure()
@@ -63,9 +84,12 @@ class OCREngine:
                 on_stage("recognizing")
             return self._recognize_image(image)
 
-    def recognize_lines(self, crops):
+    def recognize_lines(self, crops, *, cancelled: Event | None = None,
+                        foreground: bool = False) -> tuple[tuple[str, float], ...]:
         """已经按行裁好的 BGR 小图直接批量读字，避免窄列被检测器当成竖排。"""
         with self._lock:
+            if cancelled is not None and cancelled.is_set():
+                return ()
             self._ensure()
             result = self._engine.recognize_txt(crops)
             return tuple(zip(result.txts, result.scores))

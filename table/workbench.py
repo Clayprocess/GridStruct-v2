@@ -2,7 +2,7 @@
 
 import re
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
@@ -10,11 +10,20 @@ from PySide6.QtWidgets import (
 
 from styles import tokens as T
 from ui import AppButton, MultilineDelegate, show_toast
+from .export import to_html, to_tsv
 from .reference import draw_link_frame, link_color
 from .validation import Severity
 
 AMOUNT_ROLE = Qt.UserRole + 17
 SEVERITY_ROLE = Qt.UserRole + 18
+
+
+def copy_capture_table(document, *, trim=False):
+    data = QMimeData()
+    text = to_tsv(document)
+    data.setText(text.removesuffix("\r\n") if trim else text)
+    data.setHtml(to_html(document, excel_clipboard=True))
+    QApplication.clipboard().setMimeData(data)
 
 
 class _SelectionTotal(AppButton):
