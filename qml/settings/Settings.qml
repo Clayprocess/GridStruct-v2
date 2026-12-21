@@ -11,7 +11,10 @@ Rectangle {
     property int scrollExtent
     property int scrollMin
     property string hotkeyField
+    property string defaultSource
+    property bool advancedOpen: false
     property string sourceError
+    onSourceErrorChanged: if (sourceError) advancedOpen = true
     property bool tray: false
     property bool windows: false
     property bool feedback: false
@@ -166,6 +169,18 @@ Rectangle {
         }
     }
 
+    component FooterLink: AbstractButton {
+        hoverEnabled: true
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        contentItem: GeminiText {
+            text: parent.text
+            note: true
+            font.underline: true
+            color: parent.hovered ? g.text : g.note
+        }
+        GeminiFocus {}
+    }
     component Section: GeminiCard {
         required property int category
         query: root.query
@@ -606,59 +621,48 @@ Rectangle {
                 }
                 Section {
                     category: 6
-                    keywords: "关于 GridStruct-V2 版本 开发者 Clay Bai 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
+                    keywords: "关于 GridStruct-V2 复制版本号 Windows 便携版 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
                     Column {
                         readonly property bool matches: parent.filterText
                             ? parent.groupText.toLowerCase().includes(parent.filterText) : parent.activeGroup
                         visible: matches
-                        x: g.inset
+                        x: parent.width < 2 * g.comboMin ? g.medium : g.inset
                         width: parent.width - 2 * x
                         topPadding: g.rowPadding
                         bottomPadding: g.rowPadding
                         spacing: g.small
-                        Row {
-                            spacing: g.medium
-                            GeminiIcon { objectName: "aboutIcon"; name: "gridstruct"; width: g.control; anchors.verticalCenter: parent.verticalCenter }
-                            Column {
-                                width: parent.parent.width - g.control - g.medium
-                                GeminiText { text: "GridStruct-V2"; font.pixelSize: g.titleSize; width: parent.width }
-                                GeminiText {
-                                    objectName: "identityVersion"
-                                    text: "v" + root.version + " · Windows 便携版"
-                                    note: true
-                                    width: parent.width
-                                }
-                            }
-                        }
-                        GeminiText { width: parent.width; text: "离线截图、文档表格识别、贴图录屏与划词翻译" }
-                        Row {
-                            spacing: g.tiny
-                            GeminiText { text: "开发者"; note: true }
-                            GeminiText { objectName: "developerName"; text: "Clay Bai"; note: true; visible: !root.feedback }
-                            AbstractButton {
-                                objectName: "maintainer"
-                                visible: root.feedback
-                                text: "Clay Bai"
-                                hoverEnabled: true
-                                contentItem: GeminiText {
-                                    text: parent.text
-                                    note: true
-                                    color: g.accent
-                                    font.underline: parent.hovered
-                                }
-                                GeminiFocus {}
-                            }
-                        }
-                        GeminiText {
+                        Flow {
                             width: parent.width
-                            note: true
-                            text: "所有识别与翻译均在本机离线完成，不上传截图或文档"
+                            spacing: g.medium
+                            readonly property bool compact: width < g.control + 2 * spacing + g.comboMin + copyVersion.width
+                            Grid {
+                                columns: width < g.comboMin + g.control + spacing ? 1 : 2
+                                spacing: g.medium
+                                width: parent.compact ? parent.width : parent.width - copyVersion.width - parent.spacing
+                                GeminiIcon {
+                                    objectName: "aboutIcon"
+                                    name: "gridstruct"
+                                    width: g.control
+                                }
+                                Column {
+                                    width: parent.columns === 1 ? parent.width : parent.width - g.control - g.medium
+                                    GeminiText { text: "GridStruct-V2"; font.pixelSize: g.titleSize; width: parent.width }
+                                    GeminiText {
+                                        objectName: "identityVersion"
+                                        text: "v" + root.version + " · Windows 便携版"
+                                        note: true
+                                        width: parent.width
+                                    }
+                                }
+                            }
+                            GeminiPillButton { id: copyVersion; objectName: "copyVersion"; text: "复制版本号" }
                         }
+                        GeminiText { width: parent.width; note: true; text: "截图、文档识别与翻译均在本机离线完成" }
                     }
                 }
                 Section {
                     category: 6
-                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 更新源地址"
+                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 高级更新设置 更新源地址 HTTPS manifest.json Cloudflare"
                     GeminiRow {
                         id: updateRow
                         objectName: "updateRow"
@@ -672,7 +676,6 @@ Rectangle {
                             // 保留键盘导航，由 _update_action 在保存成功后再移交焦点。
                             focusPolicy: Qt.TabFocus
                             text: root.updateInfo.action || "检查更新"
-                            primary: !!root.updateInfo.primary
                             ToolTip.visible: hovered && !!root.updateInfo.size
                             ToolTip.text: root.updateInfo.size || ""
                         }
@@ -698,12 +701,30 @@ Rectangle {
                         }
                     }
                     GeminiRow {
+                        objectName: "advancedRow"
+                        title: "高级更新设置"
+                        hint: !source.text.trim() ? "GitHub 更新源"
+                            : source.text.trim() === root.defaultSource ? "默认更新源" : "自定义更新源"
+                        GeminiPillButton {
+                            objectName: "advanced"
+                            text: root.sourceError ? "修改" : root.advancedOpen ? "收起" : "展开"
+                            Accessible.name: text + "高级更新设置"
+                            onClicked: {
+                                if (root.sourceError)
+                                    source.forceActiveFocus()
+                                else
+                                    root.advancedOpen = !root.advancedOpen
+                            }
+                        }
+                    }
+                    GeminiRow {
                         id: sourceRow
+                        visible: matches && root.advancedOpen
                         title: "更新源地址"
-                        hint: root.sourceError || "默认从自有源检查更新和下载翻译包。可改用其他 HTTPS 清单，清空或连接失败时使用 GitHub。"
-                        keywords: "HTTPS manifest.json Cloudflare"
+                        hint: root.sourceError || "填写 HTTPS 清单地址。清空或连接失败时使用 GitHub。"
                         stacked: true
                         TextField {
+                            id: source
                             objectName: "updateSource"
                             onTextChanged: root.sourceError = ""
                             Accessible.name: sourceRow.title
@@ -720,6 +741,15 @@ Rectangle {
                             background: Rectangle { color: g.pill; radius: height / 2 }
                             GeminiFocus { visible: parent.activeFocus }
                         }
+                        GeminiPillButton {
+                            objectName: "restoreSource"
+                            text: "恢复默认"
+                            enabled: source.text !== root.defaultSource
+                            onClicked: {
+                                source.text = root.defaultSource
+                                source.editingFinished()
+                            }
+                        }
                     }
                 }
                 Section {
@@ -727,18 +757,33 @@ Rectangle {
                     GeminiRow {
                         title: "帮助"
                         keywords: "使用说明 打开数据目录 user-data"
-                        GeminiPillButton { objectName: "dataFolder"; text: "打开数据目录" }
                         GeminiPillButton { objectName: "help"; text: "使用说明" }
+                        GeminiPillButton { objectName: "dataFolder"; text: "打开数据目录" }
                     }
                     GeminiRow {
                         objectName: "feedbackRow"
-                        title: "反馈问题"
-                        keywords: "复制反馈模板 打开 Teams"
-                        hint: root.feedback ? "自动复制并打开 Teams；未预填时在聊天框按 Ctrl+V 粘贴后编辑发送。" : "未配置 Teams 接收人，可复制模板反馈。"
-                        stacked: true
-                        GeminiPillButton { objectName: "teams"; text: "打开 Teams"; enabled: root.feedback }
-                        GeminiPillButton { objectName: "copy"; text: "复制反馈模板" }
+                        title: "反馈"
+                        stacked: root.feedback && available < 2 * g.comboMin
+                        keywords: "反馈问题 复制反馈模板 打开 Teams"
+                        hint: root.feedback ? "打开 Teams 并复制模板，由你编辑后发送。" : ""
+                        GeminiPillButton { objectName: "teams"; text: "反馈问题"; visible: root.feedback }
+                        GeminiPillButton { objectName: "copy"; text: "复制反馈模板"; visible: !root.feedback }
                     }
+                }
+                Flow {
+                    visible: root.query ? "关于 开发者 由 clay bai 开发 github 项目 开源许可 mit 第三方许可".includes(root.query) : root.page === 6
+                    x: g.medium
+                    width: parent.width - 2 * x
+                    spacing: g.large
+                    Row {
+                        spacing: g.tiny
+                        GeminiText { text: "由"; note: true }
+                        FooterLink { objectName: "maintainer"; text: "Clay Bai" }
+                        GeminiText { text: "开发"; note: true }
+                    }
+                    FooterLink { objectName: "project"; text: "GitHub 项目" }
+                    FooterLink { objectName: "license"; text: "开源许可" }
+                    FooterLink { objectName: "notices"; text: "第三方许可" }
                 }
             }
         }

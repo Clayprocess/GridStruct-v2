@@ -15,7 +15,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from settings import SettingsDialog, VERSION
-from styles import apply_theme, tokens as T
+from styles import apply_theme
+from settings.feedback import feedback_template
 
 
 def main():
@@ -31,21 +32,21 @@ def main():
                 dialog = SettingsDialog()
                 dialog.show()
                 dialog._root.navigate(6)
-                buttons = {b.property("text"): b for b in map(dialog._item, ("copy", "teams", "help"))}
-                buttons["复制反馈模板"].click()
-                template = app.clipboard().text()
+                teams = dialog._item("teams")
+                copy = dialog._item("copy")
+                assert teams.property("text") == "反馈问题" and copy.property("text") == "复制反馈模板"
+                assert teams.isVisible() == (address == recipient)
+                assert copy.isVisible() == (address != recipient)
+                assert dialog._item("maintainer").property("text") == "Clay Bai"
+                template = feedback_template(VERSION)
                 lines = template.splitlines()
                 assert lines[0] == "【GridStruct-V2 反馈】" and lines[1].startswith(f"版本：v{VERSION}（")
                 assert lines[5:] == [
                     "问题类型：功能异常 / 界面 / 识别效果 / 建议（保留一项）",
                     "复现步骤：", "实际结果：", "期望结果：",
                 ]
-                teams = buttons["打开 Teams"]
-                developer = dialog._item("maintainer")
-                label = dialog._item("developerName")
-                assert developer.property("text") == label.property("text") == "Clay Bai"
-                assert developer.isVisible() == (address == recipient)
-                assert label.isVisible() == (address != recipient)
+                app.clipboard().clear()
+                launch.reset_mock()
                 if address == recipient:
                     assert teams.isEnabled()
                     launch.return_value = True
@@ -68,10 +69,8 @@ def main():
                     app.processEvents()
                     assert "复制反馈模板" in warning.call_args.args[2]
                 else:
-                    assert not teams.isEnabled()
-                    assert "未配置 Teams 接收人" in dialog._item("feedbackRow").property("hint")
-                    teams.click()
-                    app.processEvents()
+                    copy.click()
+                    assert app.clipboard().text() == template
                     launch.assert_not_called()
                 dialog.resize(640, 440)
                 for mode in ("light", "dark", "light"):
@@ -80,25 +79,24 @@ def main():
                     app.processEvents()
                     assert not dialog.grab().isNull()
                     dialog._root.navigate(6)
-                    controls = ["update", "updateSource", "dataFolder", "help"]
-                    if teams.isEnabled():
-                        controls.insert(0, "maintainer")
+                    controls = ["copyVersion", "update", "advanced", "help", "dataFolder",
+                                "teams" if teams.isVisible() else "copy", "maintainer", "project", "license", "notices"]
                     for control in map(dialog._item, controls):
                         QTest.keyClick(dialog._view, Qt.Key_Tab)
                         assert control.hasActiveFocus(), control.objectName()
-                    launch.reset_mock()
-                    launch.return_value = True
-                    QTest.keyClick(app.focusWidget(), Qt.Key_Return)
-                    app.processEvents()
-                    launch.assert_called_once_with(QUrl("https://downloads.clayclay.cc/stable/guide.html"))
-                    assert dialog.isVisible() and not dialog.result()
-                    launch.reset_mock()
-                    if teams.isEnabled():
-                        QTest.keyClick(dialog._view, Qt.Key_Tab)
-                        assert teams.hasActiveFocus()
-                    QTest.keyClick(dialog._view, Qt.Key_Tab)
-                    assert buttons["复制反馈模板"].hasActiveFocus()
-                    assert buttons["复制反馈模板"].x() - teams.x() - teams.width() == T.SPACE_2
+                        name = control.objectName()
+                        if name == "copyVersion":
+                            QTest.keyClick(dialog._view, Qt.Key_Space)
+                            assert app.clipboard().text() == VERSION
+                        if name in ("help", "maintainer"):
+                            launch.reset_mock()
+                            launch.return_value = True
+                            QTest.keyClick(app.focusWidget(), Qt.Key_Return)
+                            app.processEvents()
+                            target = "https://clayclay.cc/" if name == "maintainer" else (
+                                "https://downloads.clayclay.cc/stable/guide.html")
+                            launch.assert_called_once_with(QUrl(target))
+                            assert dialog.isVisible() and not dialog.result()
                 dialog.close()
     print("PASS: Teams 中国区聊天、特殊字符、预填版本、无收件人和打开失败时的复制入口")
 

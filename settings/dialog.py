@@ -324,12 +324,22 @@ class SettingsDialog(BaseDialog):
 
         recipient = _feedback_recipient(self._s)
         self._root.setProperty("feedback", bool(recipient))
-        self._item("help").clicked.connect(partial(self._defer_modal, self._open_help))
+        project = "https://github.com/Clayprocess/GridStruct-v2"
+        for name, url in (
+            ("help", "https://downloads.clayclay.cc/stable/guide.html"),
+            ("maintainer", "https://clayclay.cc/"),
+            ("project", project),
+            ("license", project + "/blob/master/LICENSE"),
+            ("notices", project + "/blob/master/THIRD_PARTY_NOTICES.md"),
+        ):
+            link = self._item(name)
+            link.clicked.connect(partial(self._defer_modal, partial(self._open_link, link.property("text"), url)))
         self._item("dataFolder").clicked.connect(partial(self._defer_modal, self._open_data))
         if recipient:
-            for name, text in (("teams", None), ("maintainer", f"Hi Clay，关于 GridStruct-V2 v{_VERSION}：")):
-                self._item(name).clicked.connect(partial(self._defer_modal, partial(self._open_feedback, recipient, text)))
+            self._item("teams").clicked.connect(partial(self._defer_modal, partial(self._open_feedback, recipient)))
         self._item("copy").clicked.connect(self._copy_template)
+        self._item("copyVersion").clicked.connect(self._copy_version)
+        self._root.setProperty("defaultSource", update.manifest_url())
         self._job = self._plan = self._stage = None
         self._update_timer = QTimer(self, interval=50)
         self._update_timer.timeout.connect(self._poll_update)
@@ -667,11 +677,11 @@ class SettingsDialog(BaseDialog):
         result = job.future.result()
         if isinstance(result, update.UpdatePlan):
             self._plan = result
-            info = {"message": _plan_summary(result), "action": "下载并更新", "primary": True,
+            info = {"message": _plan_summary(result), "action": "下载并更新",
                     "size": f"下载大小 {result.size:,} 字节"}
         elif isinstance(result, update.StagedUpdate):
             self._stage = result
-            info = {"message": "更新已就绪，重启后生效", "action": "立即重启更新", "primary": True}
+            info = {"message": "更新已就绪，重启后生效", "action": "立即重启更新"}
         else:
             info = {"message": result or "当前已是最新版本"}
         if job.fallback:
@@ -708,7 +718,7 @@ class SettingsDialog(BaseDialog):
         # 独立的识别文档进程没有托盘贴图，不能用空会话覆盖它们。
         if self._apply_hotkeys is not None and not save_pins():
             self._root.setProperty("updateInfo", {
-                "message": "贴图未能保存，请先保存贴图再重试。", "action": "立即重启更新", "primary": True,
+                "message": "贴图未能保存，请先保存贴图再重试。", "action": "立即重启更新",
             })
             return
         try:
@@ -721,7 +731,7 @@ class SettingsDialog(BaseDialog):
             logging.exception("无法启动独立更新程序")
             self._root.setProperty("updateInfo", {
                 "message": "无法启动更新程序，请向维护人获取含更新工具的完整便携版后重试。",
-                "action": "立即重启更新", "primary": True,
+                "action": "立即重启更新",
             })
             return
         self._stage = None
@@ -731,10 +741,13 @@ class SettingsDialog(BaseDialog):
         QApplication.clipboard().setText(feedback_template(_VERSION))
         show_toast("已复制反馈模板")
 
-    def _open_help(self):
-        url = QUrl("https://downloads.clayclay.cc/stable/guide.html")
-        if not QDesktopServices.openUrl(url):
-            show_message(self, "无法打开使用说明", "请检查默认浏览器设置。")
+    def _copy_version(self):
+        QApplication.clipboard().setText(_VERSION)
+        show_toast("已复制版本号")
+
+    def _open_link(self, title, url):
+        if not QDesktopServices.openUrl(QUrl(url)):
+            show_message(self, f"无法打开{title}", "请检查默认浏览器设置。")
 
     def _open_data(self):
         try:
@@ -744,7 +757,7 @@ class SettingsDialog(BaseDialog):
             logging.warning("无法访问数据目录：%s", error)
         show_message(self, "无法打开数据目录", "请检查 user-data 目录和访问权限。")
 
-    def _open_feedback(self, recipient, message):
+    def _open_feedback(self, recipient, message=None):
         if message is None:
             message = feedback_template(_VERSION)
         url = _teams_url(recipient, message)
@@ -753,7 +766,8 @@ class SettingsDialog(BaseDialog):
             compact = re.sub(r"问题类型：.*", "问题类型：", message)
             url = _teams_url(recipient, compact)
         if len(url.toEncoded()) >= 2048 or not QDesktopServices.openUrl(url):
-            show_message(self, "无法打开 Teams", "请检查默认浏览器设置，或点击“复制反馈模板”另行反馈。")
+            self._copy_template()
+            show_message(self, "无法打开 Teams", "已复制反馈模板，请检查默认浏览器设置或另行反馈。")
             return
         # 新版 Teams 桌面端不支持链接里的 message 预填，自动复制正文供聊天框粘贴。
         QApplication.clipboard().setText(message)
