@@ -1,0 +1,189 @@
+# 仅手动触发：从固定上游资产构建离线翻译包，校验后发布到 R2 与 GitHub Release。
+name: publish-translation-pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_r2:
+        description: "上传翻译包至 R2 并更新 stable/manifest.json"
+        type: boolean
+        default: true
+      publish_github_release:
+        description: "同步上传翻译包至 GitHub Release translation-pack-v2"
+        type: boolean
+        default: true
+      force_upload:
+        description: "强制覆盖 R2 上已有的同名翻译包"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: gridstruct-r2-stable
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: 读取内置翻译包元信息
+        id: pack
+        run: |
+          python - <<'PY'
+          import os
+          from translation import package
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"id={package.PACKAGE_ID}\n")
+              out.write(f"bytes={package.ARCHIVE_BYTES}\n")
+              out.write(f"sha256={package.ARCHIVE_SHA256}\n")
+              out.write(f"zip=dist/{package.PACKAGE_ID}.zip\n")
+          PY
+
+      - name: 下载固定上游资产并校验 SHA-256
+        run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.build_translation_package import SOURCES
+
+          inputs = Path("dist/inputs")
+          inputs.mkdir(parents=True, exist_ok=True)
+          for name, (url, expected) in SOURCES.items():
+              target = inputs / name
+              subprocess.run(
+                  ["curl", "-fSL", "--retry", "3", "--retry-delay", "2", "-o", str(target), url],
+                  check=True,
+              )
+              digest = hashlib.sha256()
+              with target.open("rb") as stream:
+                  while chunk := stream.read(1024 * 1024):
+                      digest.update(chunk)
+              if digest.hexdigest() != expected:
+                  raise SystemExit(f"上游资产 SHA-256 不符：{name}")
+              print(f"已校验 {name} ({target.stat().st_size} bytes)")
+          PY
+
+      - name: 构建离线翻译包并核验 ARCHIVE_BYTES / ARCHIVE_SHA256
+        env:
+          PACKAGE_ZIP: ${{ steps.pack.outputs.zip }}
+          EXPECTED_BYTES: ${{ steps.pack.outputs.bytes }}
+          EXPECTED_SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          python tools/build_translation_package.py --inputs dist/inputs --output "$PACKAGE_ZIP"
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["PACKAGE_ZIP"])
+          size = path.stat().st_size
+          expected_bytes = int(os.environ["EXPECTED_BYTES"])
+          if size != expected_bytes:
+              raise SystemExit(f"ARCHIVE_BYTES 不符：期望 {expected_bytes}，实际 {size}")
+          digest = hashlib.sha256()
+          with path.open("rb") as stream:
+              while chunk := stream.read(1024 * 1024):
+                  digest.update(chunk)
+          expected_sha = os.environ["EXPECTED_SHA256"]
+          if digest.hexdigest() != expected_sha:
+              raise SystemExit(f"ARCHIVE_SHA256 不符：期望 {expected_sha}，实际 {digest.hexdigest()}")
+          print(f"核验通过：{path} ({size} bytes, sha256={digest.hexdigest()})")
+          PY
+
+      - name: 上传至 Cloudflare R2 并更新 stable/manifest.json
+        if: inputs.publish_r2
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          PACKAGE_ZIP: ${{ steps.pack.outputs.zip }}
+          FORCE_UPLOAD: ${{ inputs.force_upload }}
+        run: |
+          if [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ] || [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ]; then
+            echo "::error::缺少 R2 密钥或变量（R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_ACCOUNT_ID / R2_BUCKET）"
+            exit 1
+          fi
+          args=(--translation-only --translation-zip "$PACKAGE_ZIP")
+          if [ "$FORCE_UPLOAD" = "true" ]; then
+            args+=(--force-upload)
+          fi
+          python tools/publish_r2.py "${args[@]}"
+
+      - name: 只读回读校验 R2 manifest.json 与公开对象 HEAD
+        if: inputs.publish_r2
+        env:
+          EXPECTED_BYTES: ${{ steps.pack.outputs.bytes }}
+          EXPECTED_SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          python - <<'PY'
+          import os
+          from tools.publish_r2 import BASE_URL, MANIFEST, check_object
+          from update import MAX_MANIFEST, open_update_url, parse_manifest
+
+          url = f"{BASE_URL}/{MANIFEST}"
+          with open_update_url(url) as response:
+              manifest = parse_manifest(response.read(MAX_MANIFEST + 1), url)
+          translation = manifest.get("translation")
+          if not translation:
+              raise SystemExit("公开 manifest.json 缺少 translation 字段")
+          expected_bytes = int(os.environ["EXPECTED_BYTES"])
+          expected_sha = os.environ["EXPECTED_SHA256"]
+          if translation["size"] != expected_bytes or translation["sha256"] != expected_sha:
+              raise SystemExit("公开 manifest.json 的 translation 大小或摘要与本次构建不符")
+          with open_update_url(translation["url"], head=True) as response:
+              check_object(response.headers, expected_bytes, f"公开地址 {translation['url']}")
+          print(f"只读校验通过：{translation['url']} (version={manifest['version']})")
+          PY
+
+      - name: 同步上传至 GitHub Release translation-pack-v2
+        if: inputs.publish_github_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_ID: ${{ steps.pack.outputs.id }}
+          PACKAGE_ZIP: ${{ steps.pack.outputs.zip }}
+          EXPECTED_BYTES: ${{ steps.pack.outputs.bytes }}
+          EXPECTED_SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          tag="translation-pack-v2"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$PACKAGE_ZIP" --clobber
+          else
+            gh release create "$tag" "$PACKAGE_ZIP" \
+              --target "${{ github.sha }}" \
+              --latest=false \
+              --title "Offline Translation Pack v2" \
+              --notes "GridStruct-v2 offline translation package (${PACKAGE_ID}, ${EXPECTED_BYTES} bytes, sha256:${EXPECTED_SHA256})."
+          fi
+          assets_file="$(mktemp)"
+          trap 'rm -f "$assets_file"' EXIT
+          gh release view "$tag" --json assets > "$assets_file"
+          ASSETS_FILE="$assets_file" python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          name = f"{os.environ['PACKAGE_ID']}.zip"
+          expected = int(os.environ["EXPECTED_BYTES"])
+          data = json.loads(Path(os.environ["ASSETS_FILE"]).read_text(encoding="utf-8"))
+          assets = {item["name"]: item["size"] for item in data["assets"]}
+          if assets.get(name) != expected:
+              raise SystemExit(f"GitHub Release 资产核验失败：{name} 期望 {expected}，实际 {assets.get(name)}")
+          print(f"GitHub Release 资产校验通过：{name} ({expected} bytes)")
+          PY

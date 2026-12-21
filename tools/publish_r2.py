@@ -1,8 +1,12 @@
-"""从 Windows 便携目录发布 stable 更新，最后从公开域名验证新清单。"""
+"""从 Windows 便携目录发布 stable 更新，最后从公开域名验证新清单。
+
+--translation-only 只上传翻译包并原子替换清单的 translation 字段，供独立工作流在升级 PACKAGE_ID 时使用。
+"""
 
 import argparse
+from base64 import b64encode
 from datetime import datetime, timezone
-from hashlib import sha256
+from hashlib import md5, sha256
 import hmac
 from http.client import HTTPException
 import json
@@ -11,8 +15,11 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -24,6 +31,12 @@ IMMUTABLE = "public, max-age=31536000, immutable"
 REVALIDATE = "no-cache, max-age=60"
 PORTABLE = "GridStruct-V2-portable.zip"
 MANIFEST = "manifest.json"
+# 单次 PUT 上传 1 GB 翻译包断一次就要整体重传。R2 要求除末片外分片等长且不小于 5 MiB。
+MULTIPART_THRESHOLD = 64 * 1024 * 1024
+PART_SIZE = 16 * 1024 * 1024
+PART_ATTEMPTS = 3
+S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+STRONG_ETAG = re.compile(r'"[!#-~]+"')
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -31,14 +44,14 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError("R2 签名请求禁止重定向")
 
 
-def authorization(method, path, headers, access_key, secret):
+def authorization(method, path, headers, access_key, secret, query=""):
     timestamp = headers["x-amz-date"]
     parts = (timestamp[:8], "auto", "s3", "aws4_request")
     scope = "/".join(parts)
     names = sorted(headers)
     signed = ";".join(names)
     canonical = "".join(f"{name}:{headers[name]}\n" for name in names)
-    request = "\n".join((method, path, "", canonical, signed, headers["x-amz-content-sha256"]))
+    request = "\n".join((method, path, query, canonical, signed, headers["x-amz-content-sha256"]))
     message = f"AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{sha256(request.encode()).hexdigest()}"
     key = ("AWS4" + secret).encode()
     for part in parts:
@@ -46,6 +59,28 @@ def authorization(method, path, headers, access_key, secret):
     signature = hmac.digest(key, message.encode(), "sha256").hex()
     return (f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
             f"SignedHeaders={signed}, Signature={signature}")
+
+
+def canonical_query(**fields):
+    # SigV4 规范查询串按键排序并严格编码，请求地址直接复用同一串。
+    return "&".join(f"{quote(k, safe='-_.~')}={quote(str(v), safe='-_.~')}" for k, v in sorted(fields.items()))
+
+
+def s3_xml(raw, name):
+    root = ElementTree.fromstring(raw)
+    if root.tag.removeprefix(S3_NS) == "Error":
+        raise ValueError(f"R2 返回错误 {root.findtext(S3_NS + 'Code') or root.findtext('Code')}")
+    value = root.findtext(S3_NS + name) or root.findtext(name)
+    if not value:
+        raise ValueError(f"R2 响应缺少 {name}")
+    return value
+
+
+def check_object(headers, size, where):
+    if headers.get("Content-Length") != str(size):
+        raise ValueError(f"{where} 大小不符")
+    if not STRONG_ETAG.fullmatch(headers.get("ETag") or ""):
+        raise ValueError(f"{where} 缺少强 ETag，客户端无法断点续传")
 
 
 class R2:
@@ -59,7 +94,7 @@ class R2:
         self.secret = os.environ["R2_SECRET_ACCESS_KEY"]
         self.opener = build_opener(NoRedirect())
 
-    def request(self, method, name, data=None, digest=sha256(b"").hexdigest(), headers=None):
+    def request(self, method, name, data=None, digest=sha256(b"").hexdigest(), headers=None, query=""):
         path = f"/{self.bucket}/stable/{name}"
         signed = {
             "host": self.host,
@@ -67,8 +102,9 @@ class R2:
             "x-amz-content-sha256": digest,
             **(headers or {}),
         }
-        signed["authorization"] = authorization(method, path, signed, self.access_key, self.secret)
-        request = Request(f"https://{self.host}{path}", data, signed, method=method)
+        signed["authorization"] = authorization(method, path, signed, self.access_key, self.secret, query)
+        url = f"https://{self.host}{path}" + (f"?{query}" if query else "")
+        request = Request(url, data, signed, method=method)
         try:
             response = self.opener.open(request, timeout=300)
         except HTTPError as error:
@@ -76,7 +112,7 @@ class R2:
             if method in ("HEAD", "GET") and error.code == 404:
                 return None
             raise ValueError(f"R2 {method} {name} 返回 {error.code}") from error
-        if response.status != 200:
+        if response.status != (204 if method == "DELETE" else 200):
             response.close()
             raise ValueError(f"R2 {method} {name} 返回 {response.status}")
         return response
@@ -93,23 +129,76 @@ class R2:
                 raise ValueError("R2 清单缺少 ETag，无法确认是否被其他任务更新")
             return data, {"if-match": etag}
 
-    def upload_zip(self, path, name, entry):
+    def upload_zip(self, path, name, entry, force=False):
         headers = {
-            "content-length": str(entry["size"]),
             "content-type": "application/zip",
             "cache-control": REVALIDATE if name == PORTABLE else IMMUTABLE,
         }
-        if name != PORTABLE:
+        condition = {}
+        if name != PORTABLE and not force:
             response = self.request("HEAD", name)
             if response is not None:
                 with response:
-                    if response.headers["Content-Length"] != headers["content-length"]:
+                    if response.headers["Content-Length"] != str(entry["size"]):
                         raise ValueError(f"R2 已有同名对象大小不符，禁止覆盖 {name}")
                 print(f"复用 {name}")
                 return
-            headers["if-none-match"] = "*"
+            condition["if-none-match"] = "*"
+        if entry["size"] >= MULTIPART_THRESHOLD:
+            return self.upload_multipart(path, name, headers, condition)
+        headers = {**headers, **condition, "content-length": str(entry["size"])}
         with path.open("rb") as source, self.request("PUT", name, source, entry["sha256"], headers):
             print(f"已上传 {name}")
+
+    def upload_multipart(self, path, name, headers, condition):
+        with self.request("POST", name, headers=headers, query=canonical_query(uploads="")) as response:
+            upload = s3_xml(response.read(), "UploadId")
+        try:
+            parts = []
+            with path.open("rb") as source:
+                while block := source.read(PART_SIZE):
+                    parts.append(self.upload_part(name, upload, len(parts) + 1, block))
+            root = ElementTree.Element("CompleteMultipartUpload", xmlns=S3_NS[1:-1])
+            for number, etag in enumerate(parts, 1):
+                part = ElementTree.SubElement(root, "Part")
+                ElementTree.SubElement(part, "PartNumber").text = str(number)
+                ElementTree.SubElement(part, "ETag").text = etag
+            body = ElementTree.tostring(root)
+            # 条件头只在完成时生效，并发任务先写入同名对象时本次上传作废。
+            with self.request("POST", name, body, sha256(body).hexdigest(),
+                              {"content-type": "application/xml", **condition},
+                              canonical_query(uploadId=upload)) as response:
+                # 完成请求可能在 200 响应体里返回错误。
+                s3_xml(response.read(), "ETag")
+        except BaseException:
+            self.abort(name, upload)
+            raise
+        print(f"已分 {len(parts)} 片上传 {name}")
+
+    def upload_part(self, name, upload, number, block):
+        headers = {"content-md5": b64encode(md5(block, usedforsecurity=False).digest()).decode()}
+        digest = sha256(block).hexdigest()
+        query = canonical_query(partNumber=number, uploadId=upload)
+        for attempt in range(PART_ATTEMPTS):
+            try:
+                with self.request("PUT", name, block, digest, headers, query) as response:
+                    etag = response.headers["ETag"]
+                if not etag:
+                    raise ValueError(f"R2 分片 {number} 缺少 ETag")
+                return etag
+            except (OSError, HTTPException, ValueError) as error:
+                if attempt + 1 == PART_ATTEMPTS:
+                    raise
+                print(f"{name} 分片 {number} 上传失败，重试：{error}")
+                sleep(2 ** attempt)
+
+    def abort(self, name, upload):
+        # 未完成的分片会一直占用桶配额。中止失败不掩盖原始错误，只提醒人工清理。
+        try:
+            with self.request("DELETE", name, query=canonical_query(uploadId=upload)):
+                print(f"已中止 {name} 的分片上传")
+        except (OSError, HTTPException, ValueError) as error:
+            print(f"::warning::无法中止 {name} 的分片上传 {upload}，请在 R2 清理：{error}")
 
     def upload_page(self, name, raw, content_type, **condition):
         headers = {
@@ -171,22 +260,66 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
     verify_public(url, data)
 
 
+def publish_translation(translation_zip, base_url=BASE_URL, force=False):
+    """只上传翻译包并替换清单的 translation 字段，App 三层及其他字段原样保留。"""
+    base = base_url.rstrip("/")
+    url = f"{base}/{MANIFEST}"
+    r2 = R2()
+    previous, condition = r2.current(url)
+    if previous is None:
+        raise ValueError("R2 尚无 stable 清单，请先完成一次 App 发版再单独发布翻译包")
+    with translation_zip.open("rb") as stream:
+        translation = describe(stream)
+    # 内容寻址命名，旧清单仍指向旧对象，CDN 不会把新旧内容混在同一地址下。
+    name = f"translation-{translation['sha256']}.zip"
+    translation["url"] = f"{base}/{name}"
+    data = {**previous, "translation": translation}
+    raw = json.dumps(data, ensure_ascii=False, indent=2).encode()
+    parse_previous_manifest(raw, url)
+
+    r2.upload_zip(translation_zip, name, translation, force)
+    response = r2.request("HEAD", name)
+    if response is None:
+        raise ValueError(f"R2 未找到刚上传的 {name}")
+    with response:
+        check_object(response.headers, translation["size"], f"R2 对象 {name}")
+    r2.upload_page(MANIFEST, raw, "application/json", **condition)
+    verify_public(url, data)
+    with open_update_url(translation["url"], head=True) as response:
+        check_object(response.headers, translation["size"], f"公开地址 {translation['url']}")
+    print(f"翻译包已发布：{translation['url']}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bundle", type=Path)
-    parser.add_argument("--version", required=True)
-    notes = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("bundle", type=Path, nargs="?")
+    parser.add_argument("--version")
+    notes = parser.add_mutually_exclusive_group()
     notes.add_argument("--notes")
     notes.add_argument("--notes-file", type=Path)
     parser.add_argument("--base-url", default=BASE_URL)
     parser.add_argument("--translation-zip", type=Path)
     parser.add_argument("--portable-zip", type=Path)
     parser.add_argument("--guide", type=Path)
+    parser.add_argument("--translation-only", action="store_true",
+                        help="只发布 --translation-zip 并更新线上清单的 translation 字段")
+    parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包")
     args = parser.parse_args(argv)
+    release = (args.bundle, args.version, args.notes or args.notes_file, args.portable_zip, args.guide)
+    if args.translation_only:
+        if not args.translation_zip or any(release):
+            parser.error("--translation-only 只接受 --translation-zip、--base-url 和 --force-upload")
+    elif args.force_upload:
+        parser.error("--force-upload 只能与 --translation-only 一起使用")
+    elif not all(release[:3]):
+        parser.error("完整发布需要 bundle、--version 和 --notes/--notes-file")
     try:
+        if args.translation_only:
+            publish_translation(args.translation_zip, args.base_url, args.force_upload)
+            return
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
         publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide)
-    except (KeyError, OSError, HTTPException, ValueError) as error:
+    except (KeyError, OSError, HTTPException, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 
 

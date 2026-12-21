@@ -133,7 +133,8 @@ def test_retry_only_failed_layer(bundle, site, monkeypatch, fault):
     monkeypatch.setattr(OpenerDirector, "open", fetch)
     progress = []
     stage = stage_update(plan, progress=lambda phase, size: progress.append((phase, size)))
-    assert requests[2:] == [data["layers"]["app"]["url"], runtime, runtime + "?retry=1"]
+    # 自有源重试保持原地址，不拼查询参数，避免被只放行固定路径的网关拒绝。
+    assert requests[2:] == [data["layers"]["app"]["url"], runtime, runtime]
     assert sum(count for phase, count in progress if phase == "downloading") == plan.size
     assert (stage.directory / "files" / DLL).read_bytes() == DLL.encode()
     stage.discard()
@@ -185,7 +186,7 @@ def test_retry_closes_http_error_before_next_request(monkeypatch):
 
 
 @pytest.mark.parametrize("host", ["updates.example.org", "github.com", "release-assets.githubusercontent.com"])
-def test_chunk_retry_url(monkeypatch, host):
+def test_chunk_retry_keeps_url(monkeypatch, host):
     from update import client
 
     urls = []
@@ -199,16 +200,13 @@ def test_chunk_retry_url(monkeypatch, host):
     monkeypatch.setattr(client, "_read_range", read)
     event = client.Event()
     monkeypatch.setattr(event, "wait", lambda seconds: False)
-    url = client._retry_url(f"https://{host}/layer.zip", 1)
-    assert client._fetch_chunk(url, 2, 3, 4, (event,), 0) == b"ok"
-    if host == "updates.example.org":
-        assert url.endswith("?retry=1")
-        assert urls == [url, url + "&chunk_retry=1", url + "&chunk_retry=2"]
-    else:
-        assert urls == [f"https://{host}/layer.zip"] * 3
+    url = f"https://{host}/layer.zip"
+    assert client._fetch_chunk(url, 2, 3, 4, (event,)) == b"ok"
+    assert urls == [url] * 3
 
 
-@pytest.mark.parametrize("fault, offset", [("reset", 8), ("short", 8), ("range", 8), ("range", 0), ("total", 0), ("total", 8)])
+@pytest.mark.parametrize("fault, offset", [("reset", 8), ("short", 8), ("range", 8), ("range", 0), ("total", 0), ("total", 8),
+                                           ("missing", 0), ("missing", 8)])
 def test_ranged_download_retries_chunk(bundle, site, monkeypatch, fault, offset):
     from io import BytesIO
     from urllib.request import OpenerDirector
@@ -236,8 +234,7 @@ def test_ranged_download_retries_chunk(bundle, site, monkeypatch, fault, offset)
         body = archive_body[first:last + 1]
         response = BytesIO(body)
         response.status = 206
-        if fault == "range":
-            response.headers = {"Content-Range": f"bytes {first}-{last}/{len(archive_body)}"}
+        response.headers = {"Content-Range": f"bytes {first}-{last}/{len(archive_body)}"}
         if first == offset and first not in failed:
             failed.add(first)
             if fault == "reset":
@@ -250,6 +247,11 @@ def test_ranged_download_retries_chunk(bundle, site, monkeypatch, fault, offset)
             if fault == "range":
                 response.headers["Content-Range"] = f"bytes {first + 1}-{last + 1}/{len(archive_body)}"
                 response.read = lambda size: pytest.fail("错误范围不应读取正文")
+            if fault == "missing":
+                # 206 缺少 Content-Range 时长度吻合也不能放行。
+                response.headers = {}
+                response.read = lambda size: pytest.fail("缺少字节范围不应读取正文")
+        assert "?" not in target
         return response
 
     monkeypatch.setattr(OpenerDirector, "open", fetch)
@@ -352,6 +354,7 @@ def test_job_exit_stops_blocked_chunk(bundle, site, monkeypatch, cancel):
                 raise ValueError("分块响应无效")
         response = BytesIO(body[start:start + width])
         response.status = 206
+        response.headers = {"Content-Range": f"bytes {start}-{min(start + width, len(body)) - 1}/{len(body)}"}
         return response
 
     monkeypatch.setattr(OpenerDirector, "open", fetch)
@@ -403,10 +406,11 @@ def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
     def fetch(self, request, **kwargs):
         start = int(request.headers["Range"].split("=")[1].split("-")[0])
         requests.append((start, request.full_url))
-        if start == 1 and "?retry=1" not in request.full_url:
+        if start == 1 and [s for s, _ in requests].count(1) < 4:
             raise TimeoutError
         response = BytesIO(b"x" if corrupt and start == 2 else body[start:start + 1])
         response.status = 206
+        response.headers = {"Content-Range": f"bytes {start}-{start}/{len(body)}"}
         return response
 
     monkeypatch.setattr(client.ThreadPoolExecutor, "submit", track)
@@ -420,7 +424,7 @@ def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
         assert archive.read_bytes() == body
     assert 1 <= peak <= 4
     assert sorted(start for start, _ in requests) == sorted([*range(64), 1, 1, 1])
-    assert (1, layer["url"] + "?retry=1") in requests
+    assert {url for _, url in requests} == {layer["url"]}
 
 
 def test_cancel_before_retry(bundle, site):
@@ -1653,9 +1657,19 @@ def test_translation_sources(bundle, tmp_path, monkeypatch, case):
             hosts.pop()
         if case == "redirect":
             fixture.reply(302, b"", Location="https://objects.githubusercontent.com/file")
-        if case in {"offline", "missing", "zip503", "timeout", "partial"}:
+        if case in {"offline", "missing", "zip503", "timeout"}:
             hosts.append("github.com")
-        fixture.reply(body=bytes(fixture.size) if case == "bad_zip" else fixture.body)
+        if case == "partial":
+            # 自有源已写出可续传前缀时不换站，下次从同一源接着下载。
+            with pytest.raises(TranslationError, match="中断"):
+                fixture.download(update_url=BASE + "/manifest.json")
+            from translation import can_resume_download
+            assert can_resume_download(fixture.data) and not fixture.server.responses
+            fixture.reply(200, json.dumps(data).encode())
+            fixture.reply(206, fixture.body[123:], **{"Content-Range": f"bytes 123-{fixture.size - 1}/{fixture.size}"})
+            hosts += ["updates.example.org"] * 2
+        else:
+            fixture.reply(body=bytes(fixture.size) if case == "bad_zip" else fixture.body)
         if case in {"bad_hash", "bad_zip", "redirect"}:
             with pytest.raises(TranslationError):
                 fixture.download(update_url=BASE + "/manifest.json")
@@ -1666,8 +1680,8 @@ def test_translation_sources(bundle, tmp_path, monkeypatch, case):
             assert is_installed(fixture.data)
         assert [h["Host"] for _, h in fixture.server.requests] == hosts
         if case == "partial":
-            assert "If-Range" not in fixture.server.requests[-1][1]
-            assert "Range" not in fixture.server.requests[-1][1]
+            headers = fixture.server.requests[-1][1]
+            assert (headers["Range"], headers["If-Range"]) == ("bytes=123-", '"private"')
     finally:
         fixture.doCleanups()
 
