@@ -51,7 +51,7 @@ class _DocumentTranslation(WorkbenchReference):
             except translation.TranslationError:
                 self._store(address, text)
                 continue
-            cached = self.cache.get(package_id, direction, text)
+            cached = None if self._bypass_cache else self.cache.get(package_id, direction, text)
             if cached is not None:
                 checked = translation.check_result(text, cached)
                 self._store(address, checked.text)
@@ -67,7 +67,7 @@ class _DocumentTranslation(WorkbenchReference):
         from translation import check_result
 
         for self.address, text, self.key in self.remaining:
-            cached = self.cache.get(*self.key)
+            cached = None if self._bypass_cache else self.cache.get(*self.key)
             if cached is None:
                 self.task = TranslationTask.for_text(text, self.key[1], tuple(_chunks(text)))
                 self.task.streamed.connect(self._delta)

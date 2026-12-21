@@ -298,6 +298,7 @@ def check_stream_selection():
     client.chunks = ("  𠀀A\r\nB\u00a0C", "\r\nD  ")
     client.result = "".join(client.chunks).strip()
     for anchor, position in ((2, 9), (9, 2)):
+        dialog.session.translation_cache.clear()
         panel = preview(pane)
         output = panel.output
         wait(app, lambda: output.toPlainText() == "  𠀀A\nB C", "未显示含不换行空格的首段")
@@ -899,6 +900,8 @@ def check_copy_reference():
     pane = dialog.text_pane
     client.finish.set()
     for source, result in WARNINGS + COPYABLE:
+        # 同一会话内复用相同原文测试不同模拟返回，每轮清空缓存以独立验证模型输出与核对提示。
+        dialog.session.translation_cache.clear()
         pane._text.selectAll()
         pane._text.insertPlainText(source)
         client.result = result
@@ -915,6 +918,7 @@ def check_copy_reference():
         copy_selection(panel.output, result)
         copied(panel, result)
         panel.close()
+    dialog.session.translation_cache.clear()
     client.result = "host-error"
     panel = preview(pane)
     client.advance.set()
@@ -1002,6 +1006,8 @@ def check_table_snapshot():
     dialog._grid_changed(grid, True)
     table.item(0, 0).setText("Item name")
     for selected in (False, True):
+        # 同一会话内复用 "Item name" 测试不同模拟返回和取消，清空缓存以隔离用例。
+        dialog.session.translation_cache.clear()
         table.clearSelection()
         if selected:
             table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 1), True)
@@ -1110,6 +1116,7 @@ def check_table(base):
     assert not panel.isVisible() and dialog.isVisible()
     client.result = "译文"
     client.finish.clear()
+    dialog.session.translation_cache.clear()
     table.clearSelection()
     panel = preview(dialog)
     wait(app, panel.copy.isEnabled, "金额预览前未开始")
@@ -1123,6 +1130,7 @@ def check_table(base):
     for reason, action in (("翻页", lambda: dialog.show_page(1)), ("切模式", lambda: dialog.set_mode("text")),
                            ("改值", lambda: table.item(0, 1).setText("XYZ")),
                            ("进编辑", lambda: table.editItem(table.item(0, 0))), ("关窗", dialog.close)):
+        dialog.session.translation_cache.clear()
         dialog.show_page(0)
         dialog.set_mode("table")
         table.clearSelection()

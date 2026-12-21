@@ -63,6 +63,8 @@ class WorkbenchReference(TranslationPreview):
     progressChanged = Signal()
 
     def __init__(self, *args, **kwargs):
+        self._bypass_cache = False
+        self._force_refresh = False
         super().__init__(*args, **kwargs)
         if not self.cells and not self.compact:
             self.markdown = markdown_button(self._copy_markdown)
@@ -80,7 +82,14 @@ class WorkbenchReference(TranslationPreview):
         super()._state(message, error)
         self.progressChanged.emit()
 
+    def _retry(self):
+        # 用户显式点「重新翻译」必须跳过会话缓存重新调用引擎，成功后再回写新译文。
+        self._force_refresh = True
+        self._start()
+
     def _start(self):
+        self._bypass_cache = self._force_refresh
+        self._force_refresh = False
         self._cancel()
         self.copy.setEnabled(False)
         self.settings.hide()
@@ -179,7 +188,8 @@ class TextReference(WorkbenchReference):
                 self._resolved[index] = line
                 continue
             cached = (self.cache.get(self._package_id, self._task_direction, line)
-                      if self.cache is not None and self._task_direction is not None else None)
+                      if not self._bypass_cache and self.cache is not None and self._task_direction is not None
+                      else None)
             if cached is not None:
                 self._resolved[index] = cached
                 self._has_cache_hit = True
@@ -294,33 +304,37 @@ class TableReference(WorkbenchReference):
         self.completed = 0
         package_id = translation.PACKAGE_ID
         queue = []
+        total = 0
         for index, text in enumerate(self.texts):
             translatable, detected, reason = self.directions[index]
             direction = self.direction.current_value or detected
             if not translatable or not direction:
-                if translatable:
-                    self.skipped.append(self.cells[index][2])
-                super()._render_result(index, text, "跳过 · " + reason, False)
+                queue.append((index, text, None, reason if translatable else "跳过 · " + reason, translatable))
                 continue
-            cached = self.cache.get(package_id, direction, text) if self.cache is not None else None
-            if cached is not None:
-                checked = translation.check_result(text, cached)
-                super()._render_result(index, checked.text, checked.warning or "已翻译", bool(checked.warning))
-                continue
-            queue.append((index, text, (package_id, direction, text)))
-        self.total = len(queue)
+            cached = (self.cache.get(package_id, direction, text)
+                      if not self._bypass_cache and self.cache is not None else None)
+            queue.append((index, text, (package_id, direction, text), "", False))
+            if cached is None:
+                total += 1
+        self.total = total
         self.remaining = iter(queue)
         self._next_cell()
 
     def _next_cell(self):
         import translation
 
-        for self.index, text, self._key in self.remaining:
-            cached = self.cache.get(*self._key) if self.cache is not None else None
+        for self.index, text, self._key, note, is_skipped in self.remaining:
+            if self._key is None:
+                if is_skipped:
+                    self.skipped.append(self.cells[self.index][2])
+                    note = "跳过 · " + note
+                super()._render_result(self.index, text, note, False)
+                continue
+            cached = (self.cache.get(*self._key)
+                      if not self._bypass_cache and self.cache is not None else None)
             if cached is not None:
                 checked = translation.check_result(text, cached)
                 super()._render_result(self.index, checked.text, checked.warning or "已翻译", bool(checked.warning))
-                self.completed += 1
                 continue
             self._pending_translation = None
             self._submit(text, self._key[1], _chunks(text))
