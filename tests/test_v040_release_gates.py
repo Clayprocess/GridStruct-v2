@@ -494,6 +494,34 @@ def test_unreadable_total_no_false_positives():
         ("甲", "100.00", ""),
         ("乙", "1,254", "合计"),
     ))) == []
+    # 直接否定汇总语义的短语也不触发合计校验。
+    for label in ("不计入合计", "不纳入合计", "不含合计", "非合计"):
+        assert list(total_findings((
+            ("项目", "金额"),
+            ("甲", "100.00"),
+            (label, "1,254"),
+        ))) == []
+
+
+@pytest.mark.parametrize("label", ["不含税合计", "不含税金额合计", "未税合计"])
+@pytest.mark.parametrize("total_text, expected_kind, snippet", [
+    ("1255.00", Kind.TOTAL_MISMATCH, "差额 +1.00"),
+    ("1,254", Kind.INCOMPLETE, "无法验算：合计值待核对"),
+])
+def test_tax_exclusive_total_rows_are_still_checked(tmp_path, label, total_text, expected_kind, snippet):
+    rows = (("项目", "金额"), ("甲", "1234.00"), ("乙", "20.00"), (label, total_text))
+    grid = GridSpec(tuple(range(0, 161, 40)), (0, 140, 260))
+    tokens = [Token(v, 1.0, Rect(c * 130 + 5, r * 40 + 5, c * 130 + 115, r * 40 + 25))
+              for r, row in enumerate(rows) for c, v in enumerate(row)]
+    review = TableReview(tokens, grid)
+    item, = review.document.findings[3, 1]
+    assert item.kind == expected_kind and snippet in item.message
+    assert review.pending_cells() == [(3, 1)]
+    path = tmp_path / f"{label}_{total_text}.xlsx"
+    export.save(review.document, str(path))
+    with ZipFile(path) as book:
+        comments = ET.fromstring(book.read("xl/comments1.xml"))
+        assert snippet in "".join(comments.itertext())
 
 
 def test_header_edit_syncs_incremental_total_validation(qapp, tmp_path):

@@ -55,7 +55,11 @@ class Finding:
 # 允许“本月合计：”等后缀标签，不把“综合计划”中的“合计”或“不计入合计”当成明细边界。
 _TOTAL = re.compile(r"(?:[合总小]\s*计|\b(?:sub\s*)?total)[\s:：]*\Z", re.IGNORECASE)
 _PAGE_TOTAL = re.compile(r"^\s*(?:[本当]\s*)?页\s*[合总小]\s*计[\s:：]*\Z")
-_NOT_TOTAL = re.compile(r"(?:不|未|非)\s*(?:计入|含|包括|属于|算作|作为)")
+_NOT_TOTAL = re.compile(
+    r"(?:(?:不|未)\s*(?:计入|纳入|包含|含|包括|属于|算作|作为)|非)\s*"
+    r"(?:[本当]\s*[表页次]\s*)?(?:[合总小]\s*计|\b(?:sub\s*)?total)[\s:：]*\Z",
+    re.IGNORECASE,
+)
 _REMARK_HEADER = re.compile(r"备注|说明|附注|\b(?:comment|note|remark|memo)s?\b", re.IGNORECASE)
 
 
