@@ -327,9 +327,7 @@ class ToolOptions(QWidget):
             split = self._layout.count()
             self._redaction_mode()
             start = self._layout.count()
-            self._segment("mosaic_mode", [("像素化", "pixel", _symbol("checkerboard")),
-                                          ("模糊", "blur", _symbol("opacity"))])
-            self._spin("mosaic_strength", 2, 40, "马赛克强度", "checkerboard")
+            self._spin("mosaic_strength", 2, 40, "马赛克强度", "sliders")
             self._mosaic_controls = [self._layout.itemAt(i).widget() for i in range(start, self._layout.count())]
             size = self._spin("mosaic_size", 8, 120, "画笔大小", "maximize")
             glyph = self._layout.itemAt(self._layout.count() - 2).widget()
@@ -481,26 +479,20 @@ class ToolOptions(QWidget):
         return spin
 
     def _redaction_mode(self):
-        frame, group, _ = self._segment_frame(slide=False)
+        frame, group, pill = self._segment_frame()
         self._mode_buttons = {}
-        for solid, label, tip in (
-            (False, "马赛克", "整张截图使用马赛克，细节仍可能被辨认"),
-            (True, "纯色遮盖", "整张截图的打码区域都用不透明深色覆盖"),
+        for mode, tip, icon_name in (
+            ("blur", "模糊", "blur"),
+            ("pixel", "像素马赛克", "mosaic-pixel"),
+            ("solid", "纯色遮盖（不可还原）", "mosaic-solid"),
         ):
-            button = QToolButton()
-            button.setObjectName("RedactionMode")
-            button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-            button.setText(label)
-            button.setToolTip(tip)
-            button.setCheckable(True)
-            button.setFocusPolicy(Qt.NoFocus)
-            button.setFixedHeight(T.GEMINI_METRICS["control"])
-            button.clicked.connect(lambda _, value=solid: self._canvas.set_redaction_mode(value))
-            group.addButton(button)
-            button.clicked.connect(self._canvas.restore_focus)
-            frame.layout().addWidget(button)
-            self._mode_buttons[solid] = button
-        self._mode_note = self._label("")
+            button = self._segment_button(frame, group, pill, tip, _symbol(icon_name))
+            button.setAccessibleName(tip)
+            button.setFixedSize(T.GEMINI_METRICS["control"], T.GEMINI_METRICS["control"])
+            button.clicked.connect(lambda _=False, value=mode: self._canvas.set_mosaic_mode(value))
+            if self._tool_id != "mosaic":
+                button.clicked.connect(self._canvas.restore_focus)
+            self._mode_buttons[mode] = button
 
     def _segment_frame(self, *, slide=True):
         frame = QFrame()
@@ -723,14 +715,15 @@ class ToolOptions(QWidget):
         if tool_id != self._tool_id:
             return
         if tool_id in ("mosaic", "smart", "same"):
-            solid = self._canvas.styles["mosaic"].solid_redaction
-            self._mode_buttons[solid].setChecked(True)
-            different = any(item.style.solid_redaction != solid for item in self._canvas.redactions())
-            self._mode_note.setText("仍有马赛克" if solid else "含纯色遮盖")
-            self._mode_note.setVisible(different)
+            mode = self._canvas.styles["mosaic"].mosaic_mode
+            self._mode_buttons[mode].setChecked(True)
             if tool_id == "mosaic":
+                solid = mode == "solid"
+                changed = any(control.isHidden() != solid for control in self._mosaic_controls)
                 for control in self._mosaic_controls:
                     control.setVisible(not solid)
+                if changed:
+                    self.adjustSize()
         style = self._canvas.style
         for key, widget, refresh in self._bindings:
             widget.setEnabled(self._canvas.style_key_enabled(key))

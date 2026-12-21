@@ -119,19 +119,28 @@ def test_mosaic_mode(canvas):
     panel = ToolOptions(canvas)
     canvas.set_tool_by_id("mosaic")
     buttons = {b.toolTip(): b for b in panel.findChildren(QToolButton, "Segment")}
+    assert list(panel._mode_buttons) == ["blur", "pixel", "solid"]
+    assert all(not b.text() for b in panel._mode_buttons.values())
     assert buttons["模糊"].isChecked()
-    for mode, x in (("blur", 50), ("pixel", 150)):
-        if mode == "pixel":
-            buttons["像素化"].click()
-            assert buttons["像素化"].isChecked() and not buttons["模糊"].isChecked()
+    marks = []
+    for mode, x, tip in (("blur", 50, "模糊"), ("pixel", 150, "像素马赛克"), ("solid", 250, "纯色遮盖（不可还原）")):
+        if mode != "blur":
+            buttons[tip].click()
+            assert buttons[tip].isChecked()
+            assert all(not buttons[other].isChecked() for other in ("模糊", "像素马赛克", "纯色遮盖（不可还原）") if other != tip)
         pos = QPointF(x, 50)
         canvas._tool.on_press(canvas.scene(), pos, canvas._undo)
         canvas._tool.on_release(pos, canvas._undo)
         mark = next(item for item in canvas.scene().items(pos) if isinstance(item, MosaicMarkItem))
         assert mark.style.mosaic_mode == mode
+        marks.append((mark, mode))
         apply_redactions(canvas, [QRect(x, 90, 20, 20)])
         mask = next(item for item in canvas.scene().items(QPointF(x, 100)) if isinstance(item, RedactionItem))
         assert mask.style.mosaic_mode == mode
+        marks.append((mask, mode))
+    # 切换模式不影响已画好的旧块，只影响新画和新触发。
+    buttons["模糊"].click()
+    assert all(item.style.mosaic_mode == expected for item, expected in marks)
     panel.deleteLater()
 
 
@@ -276,20 +285,29 @@ def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
 def test_redaction_preference(canvas, tool):
     panel = ToolOptions(canvas)
     canvas.set_tool_by_id(tool)
-    assert panel._mode_buttons[False].isChecked()
-    panel._mode_buttons[True].click()
+    assert panel._mode_buttons["blur"].isChecked()
+    panel._mode_buttons["solid"].click()
     assert canvas._undo.isClean()
     canvas._settings.sync()
     restarted = AnnotationCanvas(canvas.scene_background())
-    assert restarted.styles["mosaic"].solid_redaction
+    assert restarted.styles["mosaic"].mosaic_mode == "solid"
     canvas.set_tool_by_id("mosaic")
-    assert panel._mode_buttons[True].isChecked()
+    assert panel._mode_buttons["solid"].isChecked()
     assert all(control.isHidden() for control in panel._mosaic_controls)
-    panel._mode_buttons[False].click()
-    assert all(not control.isHidden() for control in panel._mosaic_controls)
-    assert not AnnotationCanvas(canvas.scene_background()).styles["mosaic"].solid_redaction
+    for mode in ("pixel", "blur"):
+        panel._mode_buttons[mode].click()
+        assert all(not control.isHidden() for control in panel._mosaic_controls)
+        assert AnnotationCanvas(canvas.scene_background()).styles["mosaic"].mosaic_mode == mode
+    # 兼容旧版 annotation/mosaic/solid 布尔键，切换后移除旧键。
+    canvas._settings.setValue("annotation/mosaic/solid", True)
+    legacy = AnnotationCanvas(canvas.scene_background())
+    assert legacy.styles["mosaic"].mosaic_mode == "solid"
+    legacy.set_mosaic_mode("pixel")
+    assert not legacy._settings.contains("annotation/mosaic/solid")
+    assert AnnotationCanvas(canvas.scene_background()).styles["mosaic"].mosaic_mode == "pixel"
     panel.deleteLater()
     restarted.deleteLater()
+    legacy.deleteLater()
 
 
 @pytest.mark.parametrize("dpr", [1, 1.5])
@@ -313,8 +331,13 @@ def test_solid_output(qapp, tmp_path, dpr, action):
             window = AnnotationWindow(source, QPoint())
         canvas = window._canvas
         canvas.set_tool_by_id("mosaic")
+        window._options._mode_buttons["solid"].click()
         canvas.update_style("mosaic_shape", "rect")
         draw(canvas, "mosaic", (40, 40), (220, 64))
+        # 选中刚画好的矩形纯色遮罩后切换模式，不能回改该旧遮罩。
+        window._options._mode_buttons["blur"].click()
+        assert canvas._selected_marks()[0].style.mosaic_mode == "solid"
+        window._options._mode_buttons["solid"].click()
         canvas.scene().clearSelection()
         canvas.update_style("mosaic_shape", "brush")
         canvas._tool.on_press(canvas.scene(), QPointF(40, 112), canvas._undo)
@@ -324,20 +347,16 @@ def test_solid_output(qapp, tmp_path, dpr, action):
         window.select_tool("smart")
         controller._finished(controller._request, rows, "")
         assert any(isinstance(i, RedactionItem) for i in canvas.scene().items())
-        blurred = window._render().toImage()
-        window._options._mode_buttons[True].click()
         solid = window._render().toImage()
-        canvas.undo()
-        assert window._render().toImage() == blurred
-        canvas.redo()
-        assert window._render().toImage() == solid
         target = QColor(T.REDACTION_COLOR)
         assert target.alpha() == 255
         for box in boxes:
             colors = [(x, y) for y in range(round(box.y() * dpr), round((box.y() + box.height()) * dpr))
                       for x in range(round(box.x() * dpr), round((box.x() + box.width()) * dpr))]
             assert all(solid.pixelColor(x, y) == target for x, y in colors)
-            assert any(blurred.pixelColor(x, y) != target for x, y in colors)
+        # 切换回模糊后旧纯色块仍保持纯色，后续新块才是模糊。
+        window._options._mode_buttons["blur"].click()
+        assert window._render().toImage() == solid
         path = str(tmp_path / "masked.png")
         canvas._settings.setValue("image_format", "jpg")
         with patch("export.image.QFileDialog.getSaveFileName", return_value=(path, "PNG (*.png)")) as choose, \
@@ -363,7 +382,7 @@ def test_solid_output(qapp, tmp_path, dpr, action):
 
 def test_solid_erase_delete_and_overlap(canvas):
     canvas.set_tool_by_id("mosaic")
-    canvas.set_redaction_mode(True)
+    canvas.set_mosaic_mode("solid")
     canvas.update_style("mosaic_shape", "rect")
     before = canvas.render_to_pixmap().toImage()
     mark = draw(canvas, "mosaic")
@@ -399,19 +418,21 @@ def test_change_mode_while_recognizing(qapp, tmp_path, tool):
         try:
             canvas = window._canvas
             apply_redactions(canvas, [QRect(10, 10, 30, 30)])
+            old_mask = next(i for i in canvas.scene().items() if isinstance(i, RedactionItem))
             copied = []
             window.finished.connect(copied.append)
             window.select_tool(tool)
             if tool == "same":
                 canvas.matchRequested.emit(QRectF(rows[0].box))
             request = window._privacy._request
-            window._options._mode_buttons[True].click()
+            window._options._mode_buttons["solid"].click()
             assert window._privacy.running and window._privacy._request is request
             assert not request.cancelled.is_set() and window._pending_redactions
             window.trigger_action("copy")
             assert not copied
             window._privacy._finished(request, rows, "")
             window.trigger_action("copy")
+            assert old_mask.style.mosaic_mode == "blur"
             output = copied[0].toImage()
             for row in rows:
                 assert all(output.pixelColor(x, y) == QColor(T.REDACTION_COLOR)
@@ -423,7 +444,7 @@ def test_change_mode_while_recognizing(qapp, tmp_path, tool):
 @pytest.mark.parametrize("operation", ["delete", "erase", "undo"])
 def test_saved_solid_history(canvas, operation):
     canvas.set_tool_by_id("mosaic")
-    canvas.set_redaction_mode(True)
+    canvas.set_mosaic_mode("solid")
     canvas.update_style("mosaic_shape", "rect")
     mark = draw(canvas, "mosaic")
     solid = canvas.render_to_pixmap().toImage()
@@ -437,34 +458,29 @@ def test_saved_solid_history(canvas, operation):
     else:
         canvas.undo()
     assert not canvas._undo.isClean()
-    canvas.set_redaction_mode(False)
+    canvas.set_mosaic_mode("blur")
     if operation == "undo":
         canvas.redo()
     else:
         canvas.undo()
     assert canvas._undo.isClean() and canvas.render_to_pixmap().toImage() == solid
-    canvas.set_redaction_mode(False)
-    assert not canvas._undo.isClean() and canvas.render_to_pixmap().toImage() != solid
-    canvas.undo()
+    # 切换偏好不改变已保存状态，也不改写旧纯色块。
+    canvas.set_mosaic_mode("pixel")
     assert canvas._undo.isClean() and canvas.render_to_pixmap().toImage() == solid
 
 
 def test_mixed_redactions_keep_solid_in_lens(canvas):
     panel = ToolOptions(canvas)
     canvas.set_tool_by_id("mosaic")
-    canvas.set_redaction_mode(True)
+    canvas.set_mosaic_mode("solid")
     canvas.update_style("mosaic_shape", "rect")
-    draw(canvas, "mosaic")
-    canvas.undo()
-    canvas.set_redaction_mode(False)
-    canvas.redo()
-    assert not panel._mode_note.isHidden()
+    solid_mark = draw(canvas, "mosaic")
+    canvas.set_mosaic_mode("blur")
+    assert solid_mark.style.mosaic_mode == "solid"
     apply_redactions(canvas, [QRect(40, 40, 20, 20)])
     lens = draw(canvas, "magnifier").lens()
     mixed = canvas.render_to_pixmap().toImage()
     assert pixel(mixed, *lens.center().toTuple()) == QColor(T.REDACTION_COLOR)
-    canvas.set_redaction_mode(False)
-    assert pixel(canvas.render_to_pixmap().toImage(), *lens.center().toTuple()) != QColor(T.REDACTION_COLOR)
-    canvas.undo()
+    canvas.set_mosaic_mode("pixel")
     assert canvas.render_to_pixmap().toImage() == mixed
     panel.deleteLater()

@@ -61,9 +61,8 @@ def check_navigation_hover(app):
         sample = QPoint(round((rect.left() + bounds(dialog, icon).left()) / 2), point.y())
         outside = QPoint(round(area.left() / 2), point.y())
         selected = QPoint(sample.x(), away.y())
-        language = dialog._language
         pills = []
-        for control in (language, dialog._theme):
+        for control in (dialog._theme,):
             box = bounds(dialog, control)
             pills.append((control, QPoint(round(box.left() + T.GEMINI_METRICS["small"]), round(box.center().y()))))
 
@@ -112,8 +111,6 @@ def check_navigation_hover(app):
                     rgb = pixel(frame, pos)
                     assert all(min(a, b) <= v <= max(a, b) for a, b, v in zip(idle, active, rgb)), (
                         new, control.objectName(), rgb)
-                    if control is language:
-                        assert rgb == idle
                 QTest.qWait(16)
             for control, pos in pills:
                 hover_cycle(control, pos, new, idle, active)
@@ -135,9 +132,16 @@ def check_short_navigation():
         assert sidebar.clip() and area.bottom() == dialog._root.height() - T.GEMINI_METRICS["medium"]
         assert dialog._item("save") is None and dialog._item("cancel") is None
         assert sidebar.property("contentY") == 0
-        search = bounds(dialog, dialog._item("search"))
+        search_item = dialog._item("search")
+        search = search_item.mapRectToItem(dialog._root, QRectF(0, 0, search_item.width(), search_item.height()))
+        title = bounds(dialog, dialog._item("pageTitle"))
+        assert abs(search.center().y() - title.center().y()) <= 1
         assert dialog.childAt(search.topLeft().toPoint() + view.pos()) is view
-        assert isinstance(dialog.childAt(QPoint(48, 24)), FramelessChrome)
+        assert dialog.childAt(search.center().toPoint() + view.pos()) is view
+        assert dialog._item("language") is None
+        chrome = dialog.findChild(FramelessChrome)
+        assert chrome._drag_left == round(dialog._root.property("sidebarWidth"))
+        assert isinstance(dialog.childAt(QPoint(round(dialog._root.property("sidebarWidth")) + 24, 24)), FramelessChrome)
         nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
         assert len(nav) == 7
         for index in (*range(7), *range(5, -1, -1)):
@@ -179,7 +183,7 @@ def check_narrow_pages(app, output):
     dialog.show()
     assert dialog.size() == QSize(352, 352)
     scroll = dialog._item("scroll")
-    pages = ("theme language autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
+    pages = ("theme autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
              "ocrCopy ocrPin", "screenshot pin record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
              "copyVersion update advanced updateSource help dataFolder teams maintainer project license notices")
@@ -323,7 +327,10 @@ def check_caption(app):
         assert dwm.call_args.args[1] == 33 and dwm.call_args.args[2]._obj.value == 2
         chrome = dialog.findChild(FramelessChrome)
         buttons = window_buttons(dialog)
-        for start in (QPoint(48, 20), QPoint(320, 20)):
+        search_item = dialog._item("search")
+        search_box = search_item.mapRectToItem(dialog._root, QRectF(0, 0, search_item.width(), search_item.height()))
+        assert dialog.childAt(search_box.center().toPoint()) is dialog._view
+        for start in (QPoint(round(dialog._root.property("sidebarWidth")) + 20, 20), QPoint(320, 20)):
             assert dialog.childAt(start) is chrome
             before = dialog.pos()
             delta = QPoint(30, 20)
@@ -331,6 +338,18 @@ def check_caption(app):
             QTest.mouseMove(chrome, start + delta)
             QTest.mouseRelease(chrome, Qt.LeftButton, pos=start)
             assert dialog.pos() == before + delta
+        # 缩窄进入 compact 态时，拖窗起点必须同步跟随侧栏宽度，搜索框不被拦截。
+        wide_sidebar = round(dialog._root.property("sidebarWidth"))
+        dialog.setMinimumSize(320, 320)
+        dialog.resize(340, 400)
+        app.processEvents()
+        compact_sidebar = round(dialog._root.property("sidebarWidth"))
+        assert compact_sidebar < wide_sidebar and chrome._drag_left == compact_sidebar
+        compact_search = bounds(dialog, dialog._item("search"))
+        assert dialog.childAt(compact_search.center().toPoint()) is dialog._view
+        dialog.resize(817, 577)
+        app.processEvents()
+        assert chrome._drag_left == wide_sidebar
         QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
         app.processEvents()
         assert not dialog._root.property("rounded")
@@ -1290,6 +1309,49 @@ def check_selection_settings(app, config):
         doc.deleteLater()
 
 
+def check_search_focus_ring(app):
+    dialog = SettingsDialog()
+    dialog.show()
+    QTest.qWait(40)
+    search = dialog._item("search")
+    title = dialog._item("pageTitle")
+    search.forceActiveFocus()
+    QTest.qWait(40)
+    sb = search.mapRectToItem(dialog._root, QRectF(0, 0, search.width(), search.height()))
+    tb = bounds(dialog, title)
+    assert abs(sb.center().y() - tb.center().y()) <= 1
+    assert dialog._item("language") is None
+    ring = T.GEMINI_METRICS["ring"]
+    for mode in ("light", "dark"):
+        apply_theme(app, mode)
+        QTest.qWait(50)
+        frame = dialog._view.grabFramebuffer()
+        dpr = frame.devicePixelRatio()
+        accent = QColor(T.GEMINI[mode]["accent"]).getRgb()[:3]
+        sidebar = QColor(T.GEMINI[mode]["sidebar"]).getRgb()[:3]
+
+        def hits(x0, y0, x1, y1):
+            found = 0
+            for y in range(round(y0 * dpr), round(y1 * dpr) + 1):
+                for x in range(round(x0 * dpr), round(x1 * dpr) + 1):
+                    rgb = frame.pixelColor(x, y).getRgb()[:3]
+                    if all(abs(a - b) <= 8 for a, b in zip(rgb, accent)):
+                        found += 1
+            return found
+
+        cx, cy = sb.center().x(), sb.center().y()
+        # 聚焦环外扩 2 * ring；四边中段必须完整呈现蓝色像素且外侧留有侧栏底色不被裁切。
+        top = hits(cx - 2, sb.top() - 2 * ring - 1, cx + 2, sb.top() - ring + 1)
+        bottom = hits(cx - 2, sb.bottom() + ring - 1, cx + 2, sb.bottom() + 2 * ring + 1)
+        left = hits(sb.left() - 2 * ring - 1, cy - 2, sb.left() - ring + 1, cy + 2)
+        right = hits(sb.right() + ring - 1, cy - 2, sb.right() + 2 * ring + 1, cy + 2)
+        assert min(top, bottom, left, right) >= round(ring * dpr), (mode, top, bottom, left, right)
+        outer_top = frame.pixelColor(round(cx * dpr), round((sb.top() - 2 * ring - 1.5) * dpr)).getRgb()[:3]
+        assert outer_top == sidebar, (mode, outer_top, sidebar)
+    dialog.reject()
+    dialog.deleteLater()
+
+
 def main():
     app = QApplication([])
     if sys.platform == "win32" and app.platformName() == "offscreen":
@@ -1305,6 +1367,7 @@ def main():
         check_caption(app)
         check_windows(app)
         check_short_navigation()
+        check_search_focus_ring(app)
         check_navigation_hover(app)
         config.clear()
         check_surfaces(app)

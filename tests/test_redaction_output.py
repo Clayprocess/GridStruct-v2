@@ -37,7 +37,7 @@ def check_edges(folder, scale):
             for shape in ("rect", "brush"):
                 flow = start_flow(app, raw, scale, "blur")
                 canvas = flow._ann._canvas
-                canvas.set_redaction_mode(True)
+                canvas.set_mosaic_mode("solid")
                 canvas.update_style("mosaic_shape", shape)
                 drag(canvas.viewport(), QPoint(42, 31), QPoint(226, 60))
                 canvas.scene().clearSelection()

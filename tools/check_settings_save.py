@@ -329,8 +329,7 @@ def check_immediate(app, folder):
         assert not config.allKeys()
         dialog._theme.setCurrentIndex(dialog._theme.findData("dark"))
         assert config.value("theme") == app.property("theme_mode") == "dark"
-        dialog._language.setCurrentIndex(dialog._language.findData("zh_CN"))
-        toast.assert_called_once()
+        assert dialog._item("language") is None
         dialog._img_fmt.setCurrentIndex(dialog._img_fmt.findData("jpg"))
         toggles = {"autostart": True, "snapOnly": True, "guides": True, "sameColor": False,
                    "confirmExit": True, "ocrCopy": True, "ocrPin": False, "warmup": True,
@@ -369,7 +368,7 @@ def check_immediate(app, folder):
         copy.write_bytes(path.read_bytes())
         with patch("settings.dialog.get_settings", return_value=QSettings(str(copy), QSettings.IniFormat)):
             reopened = SettingsDialog(apply_hotkeys=register)
-        assert reopened._theme.currentData() == "dark" and reopened._language.currentData() == "zh_CN"
+        assert reopened._theme.currentData() == "dark" and reopened._item("language") is None
         assert reopened._img_fmt.currentData() == "jpg" and reopened._shot_dir.property("text") == "D:/audit"
         assert reopened._source.property("text") == url + "?v=2"
         assert reopened._hotkey_texts()["pin"] == "F8"
