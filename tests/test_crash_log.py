@@ -109,3 +109,62 @@ def test_feedback_summary_never_reads_crash_log(qapp, tmp_path):
         summary = feedback.feedback_template(VERSION)
     assert "SECRET_CRASH_MARKER" not in summary
     assert "crash.log" not in summary
+
+
+def test_install_crash_logger_is_idempotent(tmp_path):
+    log = tmp_path / "crash.log"
+    seen_sys = []
+    seen_thread = []
+    orig_sys = sys.excepthook
+    orig_thread = threading.excepthook
+    try:
+        sys.excepthook = lambda t, v, tb: seen_sys.append(t)
+        threading.excepthook = lambda args: seen_thread.append(args.exc_type)
+        crash.install_crash_logger("0.3.4", log_path=log)
+        crash.install_crash_logger("0.3.4", log_path=log)
+
+        exc_type, exc_value, tb = _capture_traceback()
+        sys.excepthook(exc_type, exc_value, tb)
+        threading.excepthook(SimpleNamespace(exc_type=exc_type, exc_value=exc_value, exc_traceback=tb,
+                                             thread=SimpleNamespace(name="Worker")))
+        assert seen_sys == [RuntimeError]
+        assert seen_thread == [RuntimeError]
+        assert log.read_text(encoding="utf-8").count("RuntimeError") == 2
+    finally:
+        sys.excepthook = orig_sys
+        threading.excepthook = orig_thread
+
+
+def test_thread_name_with_surrogate_logs_and_chains(tmp_path):
+    log = tmp_path / "crash.log"
+    seen = []
+    orig_sys = sys.excepthook
+    orig_thread = threading.excepthook
+    try:
+        threading.excepthook = lambda args: seen.append(args.exc_type)
+        crash.install_crash_logger("0.3.4", log_path=log)
+        exc_type, exc_value, tb = _capture_traceback()
+        threading.excepthook(SimpleNamespace(exc_type=exc_type, exc_value=exc_value, exc_traceback=tb,
+                                             thread=SimpleNamespace(name="Bad\ud800Thread")))
+        assert seen == [RuntimeError]
+        text = log.read_text(encoding="utf-8")
+        assert "RuntimeError" in text and "Bad?Thread" in text
+    finally:
+        sys.excepthook = orig_sys
+        threading.excepthook = orig_thread
+
+
+def test_sanitize_text_handles_spaced_usernames_and_case_variants():
+    root = Path("/Applications/GridStruct-V2")
+    raw = (
+        r"win C:\users\Alice Smith\Documents\a.pdf "
+        r"mac /users/Bob Jones/Desktop/b.pdf "
+        r"linux /home/Carol Lee/work/c.pdf "
+        r"host wkstn-fin01 root /applications/gridstruct-v2/table/model.py"
+    )
+    cleaned = crash.sanitize_text(raw, root=root, home=Path("/Users/Bob Jones"), hostname="WKSTN-FIN01")
+    for secret in ("Alice", "Smith", "Bob", "Jones", "Carol", "Lee", "wkstn-fin01", "/applications/gridstruct-v2"):
+        assert secret not in cleaned, cleaned
+    assert "table/model.py" in cleaned
+    assert cleaned.count("<user>") == 3
+    assert "<host>" in cleaned

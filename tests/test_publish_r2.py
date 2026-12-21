@@ -693,3 +693,88 @@ def test_orphan_upload_hours_validation(site):
         with pytest.raises(SystemExit) as error:
             main([*args, "--orphan-upload-hours", bad])
         assert error.value.code == 2
+
+
+def test_cleanup_translation_only_never_deletes_old_layers_or_non_translation_uploads(site, tmp_path):
+    args, objects, requests, _, state = site
+    uploads, upload_times, _ = state
+    bundle = Path(args[0])
+    t1 = tmp_path / "t1.zip"
+    t1.write_bytes(b"t1")
+    t2 = tmp_path / "t2.zip"
+    t2.write_bytes(b"t2")
+
+    publish(bundle, "1.0", "v1", BASE, translation_zip=t1)
+    # 放入一个已不在清单里的 N-2 旧 App 层包及超时 App 分片上传。
+    orphan_app = f"app-{'9' * 64}.zip"
+    orphan_models = f"models-{'8' * 64}.zip"
+    objects[orphan_app] = b"old-app"
+    objects[orphan_models] = b"old-models"
+    old_app_upload = (f"app-{'7' * 64}.zip", "app-up")
+    old_trans_upload = (f"translation-{'6' * 64}.zip", "trans-up")
+    past = datetime.now(timezone.utc) - timedelta(hours=48)
+    for pair in (old_app_upload, old_trans_upload):
+        uploads[pair] = {}
+        upload_times[pair] = past
+
+    main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE])
+    assert orphan_app in objects and orphan_models in objects
+    assert old_app_upload in uploads
+    assert old_trans_upload not in uploads
+
+
+def test_cleanup_protects_urls_with_query_and_fragment(site):
+    args, objects, *_ = site
+    from tools.publish_r2 import R2
+
+    app_name = f"app-{'a' * 64}.zip"
+    trans_name = f"translation-{'b' * 64}.zip"
+    stale_name = f"app-{'c' * 64}.zip"
+    for name in (app_name, trans_name, stale_name):
+        objects[name] = b"zip"
+    current = {
+        "layers": {"app": {"url": f"{BASE}/{app_name}?v=2.1#sha"}},
+        "translation": {"url": f"{BASE}/{trans_name}?token=ok#pack"},
+    }
+    deleted, aborted = cleanup_stale(R2(), current, None, base_url=BASE)
+    assert deleted == [stale_name]
+    assert aborted == []
+    assert app_name in objects and trans_name in objects and stale_name not in objects
+
+
+def test_cleanup_skips_unmanaged_expired_multipart_uploads(site):
+    args, objects, requests, _, state = site
+    uploads, upload_times, _ = state
+    from tools.publish_r2 import R2
+
+    now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
+    past = now - timedelta(hours=72)
+    managed = (f"app-{'d' * 64}.zip", "managed-1")
+    unmanaged = (
+        ("archive/custom.zip", "u-1"),
+        ("guide.html", "u-2"),
+        (PORTABLE, "u-3"),
+    )
+    for pair in (managed, *unmanaged):
+        uploads[pair] = {}
+        upload_times[pair] = past
+
+    _, aborted = cleanup_stale(R2(), None, None, base_url=BASE, orphan_hours=24, now=now)
+    assert aborted == [managed]
+    assert managed not in uploads
+    for pair in unmanaged:
+        assert pair in uploads
+
+
+def test_list_endpoints_return_empty_on_404(site, capsys):
+    args, objects, requests, faults, _ = site
+    faults["r2", "GET", "list"] = response(404)
+    faults["r2", "GET", "uploads-list"] = response(404)
+    from tools.publish_r2 import R2
+
+    r2 = R2()
+    assert r2.list_objects() == []
+    assert r2.list_multipart_uploads() == []
+    deleted, aborted = cleanup_stale(r2, None, None, base_url=BASE)
+    assert (deleted, aborted) == ([], [])
+    assert "::warning::" not in capsys.readouterr().out

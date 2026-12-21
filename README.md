@@ -33,7 +33,7 @@ Click the folder icon at the top left, press `Ctrl+O` or drop files onto the wor
 
 1. **Extract.** Read usable text directly from digital PDFs and use OCR for scans. On borderless tables, spacing and repeated alignments help recover columns and wrapped entries.
 2. **Verify.** Compare cells with the source and correct grid lines. Each `Finding` records an issue such as uncertain text, incomplete detail (totals marked unverifiable) or a total mismatch. Press `F8` to jump to the next item or `Ctrl+Enter` to submit/confirm and continue across pages. Excel exports preserve review flags and notes, including acknowledged discrepancies.
-3. **Join pages deliberately.** Continuation tables are detected automatically when headers match (or when a headerless continuation follows a matching layout), stopping at grand totals or new table titles (while treating `单位:` / `币种:` lines as metadata rather than new titles). Conflicting tables stay separate with a lightweight locator banner. Click a failed page number to retry only that page.
+3. **Join pages deliberately.** Continuation tables are detected automatically when headers match (or when a headerless continuation follows a matching layout), stopping at grand totals or new table titles (while treating `单位:` / `币种:` lines as metadata rather than new titles). Conflicting tables stay separate with a lightweight locator banner on the Table tab (jump to the conflicting column or dismiss the notice). Click a failed page number to jump to that page, then click Retry this page.
 4. **Export.** Foreground-priority scheduling yields background work to the page you are viewing, and cached results are reused across Document, Table and Translation views. Wait for all pages or explicitly export completed pages. Failed pages require confirmation before skipping. Partial filenames show page counts. Spreadsheet copy and export treat suspected formulas as text and export true numbers with display formats where safe. Prefer XLSX for long account numbers and leading zeros.
 
 ### Portable distribution and three entry points
@@ -109,7 +109,7 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 1. **还原版面**　电子 PDF 优先直读可用文字层，扫描件使用 OCR。工作台前台优先让路，优先识别当前页并跨「文档 / 表格 / 译文」视图复用缓存结果。无框表结合留白、横线和多行对齐关系划分列，尽量把折行放回同一格。可手动调框、拖动网格线或合并单元格。
 2. **核对差异**　低置信度文字、明细不全（提示合计无法完整验算）和合计不符统一记录为 `Finding`。按 `F8` 跳到下一处，按 `Ctrl+Enter` 提交修改或确认原值并跨页连续跳转。即使确认了原件上的错误合计，XLSX 仍保留红色底纹和确认说明。
-3. **自动续表与冲突保护**　表头匹配或满足条件且无新标题、未遇总计行时自动接续跨页表格并去除重复表头；`单位：`、`币种：` 等伴随元信息不会误判为新标题。存在新增列、表头重复或无法唯一匹配时保持分表，并显示轻量定位提示。识别失败的页码可点击单独重试。
+3. **自动续表与冲突保护**　表头匹配或满足条件且无新标题、未遇总计行时自动接续跨页表格并去除重复表头；`单位：`、`币种：` 等伴随元信息不会误判为新标题。存在新增列、表头重复或无法唯一匹配时保持分表，并在表格卡显示轻量定位提示（可定位冲突列或关闭提示）。点击失败页码可跳转到该页，再点击「重试此页」单独重试。
 4. **核对导出范围**　可等待全部识别完成，也可只导出已完成页。失败页会列出页码，确认后才跳过。部分导出的默认文件名带已完成页数和总页数。
 5. **保留原值**　数值列按 Excel 真数值写入并保留显示格式（如千分位），复制表格和导出时防止疑似公式被执行。HTML 与 XLSX 对疑似公式和标识列按文本写入，纯文本和 CSV 在疑似公式前加单引号。长账号和前导零编号优先用 XLSX，避免打开 CSV 时被表格软件自动改写。
 

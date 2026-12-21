@@ -17,7 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import sleep
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
@@ -40,6 +40,7 @@ ORPHAN_UPLOAD_HOURS = 24
 PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, "guide.html"))
 # 仅匹配本程序产出的内容寻址层包，绝不触碰任何未知或自定义对象。
 VERSIONED_OBJECT = re.compile(r"(?:app|models|runtime|translation)-[0-9a-f]{64}\.zip")
+TRANSLATION_OBJECT = re.compile(r"translation-[0-9a-f]{64}\.zip")
 EMPTY_SHA256 = sha256(b"").hexdigest()
 CLEANUP_ERRORS = (OSError, HTTPException, ValueError, ElementTree.ParseError)
 S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
@@ -147,10 +148,11 @@ class R2:
             fields = {"list-type": 2, "prefix": prefix}
             if token is not None:
                 fields["continuation-token"] = token
-            with self._send("GET", f"/{self.bucket}", query=canonical_query(**fields),
-                            label=f"list({prefix})") as response:
-                if response is None:
-                    raise ValueError(f"R2 列举 {prefix} 返回 404")
+            response = self._send("GET", f"/{self.bucket}", query=canonical_query(**fields),
+                                  label=f"list({prefix})")
+            if response is None:
+                return keys
+            with response:
                 root = _s3_root(response.read())
             for item in _s3_elements(root, "Contents"):
                 key = _s3_text(item, "Key")
@@ -179,10 +181,11 @@ class R2:
                     fields["key-marker"] = key_marker
                 if upload_id_marker:
                     fields["upload-id-marker"] = upload_id_marker
-            with self._send("GET", f"/{self.bucket}", query=canonical_query(**fields),
-                            label=f"uploads({prefix})") as response:
-                if response is None:
-                    raise ValueError(f"R2 列举未完成分片 {prefix} 返回 404")
+            response = self._send("GET", f"/{self.bucket}", query=canonical_query(**fields),
+                                  label=f"uploads({prefix})")
+            if response is None:
+                return uploads
+            with response:
                 root = _s3_root(response.read())
             for item in _s3_elements(root, "Upload"):
                 key = _s3_text(item, "Key")
@@ -310,18 +313,30 @@ def verify_public(url, expected):
     print(f"公开清单及 {len(entries)} 个下载地址验证通过")
 
 
-def _manifest_objects(manifest):
+def _manifest_objects(manifest, base_url=None):
     if not manifest:
         return set()
-    names = {layer["url"].rsplit("/", 1)[1] for layer in manifest.get("layers", {}).values()}
+    base_path = urlsplit(base_url).path.rstrip("/") if base_url else ""
+    entries = [*manifest.get("layers", {}).values()]
     if "translation" in manifest:
-        names.add(manifest["translation"]["url"].rsplit("/", 1)[1])
+        entries.append(manifest["translation"])
+    names = set()
+    for entry in entries:
+        path = urlsplit(entry["url"]).path
+        if base_path and path.startswith(base_path + "/"):
+            names.add(path[len(base_path) + 1:])
+        elif path.startswith("/"):
+            names.add(path.rsplit("/", 1)[-1])
+        else:
+            names.add(path)
     return names
 
 
-def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, orphan_hours=ORPHAN_UPLOAD_HOURS, now=None):
+def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
+                  orphan_hours=ORPHAN_UPLOAD_HOURS, translation_only=False, now=None):
     """清单写入并验证后执行 best-effort 清理：保留当前版、上一版、固定名与全部未知对象。"""
-    keep = PROTECTED_OBJECTS | _manifest_objects(current) | _manifest_objects(previous)
+    keep = PROTECTED_OBJECTS | _manifest_objects(current, base_url) | _manifest_objects(previous, base_url)
+    allowed = TRANSLATION_OBJECT if translation_only else VERSIONED_OBJECT
     deleted = []
     aborted = []
     try:
@@ -329,7 +344,7 @@ def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, orphan_hours=ORP
             if not key.startswith(prefix):
                 continue
             name = key.removeprefix(prefix)
-            if name in keep or not VERSIONED_OBJECT.fullmatch(name):
+            if name in keep or not allowed.fullmatch(name):
                 continue
             try:
                 r2.delete_object(name)
@@ -345,6 +360,8 @@ def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, orphan_hours=ORP
             if not key.startswith(prefix) or initiated >= cutoff:
                 continue
             name = key.removeprefix(prefix)
+            if not allowed.fullmatch(name):
+                continue
             if r2.abort(name, upload_id):
                 aborted.append((name, upload_id))
     except CLEANUP_ERRORS as error:
@@ -388,7 +405,7 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
             r2.upload_page("guide.html", guide.read_bytes(), "text/html")
         r2.upload_page(MANIFEST, raw, "application/json", **condition)
     verify_public(url, data)
-    cleanup_stale(r2, data, previous, orphan_hours=orphan_hours)
+    cleanup_stale(r2, data, previous, base_url=base, orphan_hours=orphan_hours)
 
 
 def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_hours=ORPHAN_UPLOAD_HOURS):
@@ -418,7 +435,7 @@ def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_
     verify_public(url, data)
     with open_update_url(translation["url"], head=True) as response:
         check_object(response.headers, translation["size"], f"公开地址 {translation['url']}")
-    cleanup_stale(r2, data, previous, orphan_hours=orphan_hours)
+    cleanup_stale(r2, data, previous, base_url=base, orphan_hours=orphan_hours, translation_only=True)
     print(f"翻译包已发布：{translation['url']}")
 
 

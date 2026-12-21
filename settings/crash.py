@@ -12,10 +12,16 @@ import traceback
 
 MAX_CRASH_LOG = 200 * 1024
 _WRITE_LOCK = threading.Lock()
+_INSTALLED_SYS = None
+_INSTALLED_THREAD = None
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_WIN_USER_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s'\"]+", re.IGNORECASE)
-_MAC_USER_RE = re.compile(r"/Users/[^/\s'\"]+")
-_LINUX_USER_RE = re.compile(r"/home/[^/\s'\"]+")
+# 含空格用户名（如 Alice Smith）在后接路径分隔符时按整段匹配；无分隔符时停在空白或标点前。
+_WIN_USER_RE = re.compile(
+    r"[A-Za-z]:[\\/]+Users[\\/]+(?:[^\\/\r\n'\":\]),]+(?=[\\/])|[^\\/\s'\":\]),]+)",
+    re.IGNORECASE,
+)
+_MAC_USER_RE = re.compile(r"/Users/(?:[^/\r\n'\":\]),]+(?=/)|[^/\s'\":\]),]+)", re.IGNORECASE)
+_LINUX_USER_RE = re.compile(r"/home/(?:[^/\r\n'\":\]),]+(?=/)|[^/\s'\":\]),]+)", re.IGNORECASE)
 
 
 def _app_root() -> Path:
@@ -37,7 +43,7 @@ def _replace_prefix(text: str, prefix: str, replacement: str) -> str:
     variants.add(prefix.rstrip("\\/").replace("\\", "/"))
     variants.add(prefix.rstrip("\\/").replace("/", "\\"))
     for variant in sorted((v for v in variants if v), key=len, reverse=True):
-        pattern = re.compile(re.escape(variant) + r"(?:[\\/])?", re.IGNORECASE if variant[1:2] == ":" else 0)
+        pattern = re.compile(re.escape(variant) + r"(?:[\\/])?", re.IGNORECASE)
         text = pattern.sub(replacement, text)
     return text
 
@@ -135,16 +141,20 @@ def record_crash(
     try:
         target = log_path if log_path is not None else _default_log_path()
         record = format_crash(exc_type, tb, version=version, thread_name=thread_name)
+        payload = record.encode("utf-8", errors="replace")
         with _WRITE_LOCK:
-            return target if _append_bounded(target, record.encode("utf-8"), max_bytes=max_bytes) else None
-    except OSError:
+            return target if _append_bounded(target, payload, max_bytes=max_bytes) else None
+    except Exception:
         return None
 
 
 def install_crash_logger(version: str, *, log_path: Path | None = None):
-    """注册主线程与子线程未捕获异常兜底钩子，并继续链式调用原有钩子。"""
+    """注册主线程与子线程未捕获异常兜底钩子（幂等），并继续链式调用原有钩子。"""
+    global _INSTALLED_SYS, _INSTALLED_THREAD
     prev_sys = sys.excepthook
     prev_thread = threading.excepthook
+    if prev_sys is _INSTALLED_SYS and prev_thread is _INSTALLED_THREAD:
+        return prev_sys, prev_thread
 
     def _sys_hook(exc_type, exc_value, tb):
         if not issubclass(exc_type, (KeyboardInterrupt, SystemExit)):
@@ -157,6 +167,8 @@ def install_crash_logger(version: str, *, log_path: Path | None = None):
             record_crash(args.exc_type, args.exc_traceback, version=version, thread_name=name, log_path=log_path)
         prev_thread(args)
 
+    _INSTALLED_SYS = _sys_hook
+    _INSTALLED_THREAD = _thread_hook
     sys.excepthook = _sys_hook
     threading.excepthook = _thread_hook
     return prev_sys, prev_thread
