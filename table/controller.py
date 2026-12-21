@@ -309,13 +309,14 @@ def _connect_workbench(dialog):
             return
         state = dialog.session.states[index]
         # 当前页尚未分析或有改框重算时，作为前台请求优先插队或原地升级。
-        if not state.analyzed or state.regions is not None:
+        # 先确认目标页确实可升格或需新提交，再清理同窗旧待执行页，避免切到失败页时断链停排。
+        if (not state.analyzed and not state.error) or state.regions is not None:
+            if state.queued:
+                if isinstance(_service, _Service) and _service.promote(dialog, index):
+                    _service.drop_stale_queued(dialog, index)
+                return
             if isinstance(_service, _Service):
                 _service.drop_stale_queued(dialog, index)
-            if state.queued:
-                if isinstance(_service, _Service):
-                    _service.promote(dialog, index)
-                return
             if state.regions is None:
                 taken = dialog.take_next_page()
                 if taken is not None:
@@ -323,6 +324,8 @@ def _connect_workbench(dialog):
                     return
             state.queued = True
             _submit_page(dialog, index, foreground=True)
+            return
+        if isinstance(_service, _Service) and _service._has_dialog_request(dialog):
             return
         request = _active.get(dialog)
         if request is not None and not request.cancelled and dialog.session.states[request.page] is request.state and request.state.queued:

@@ -876,3 +876,104 @@ def test_multi_table_yield_resumes_without_recomputing_first_table():
     assert len(slanet_calls) == 3
     assert len(finished) == 1 and finished[0][1] == ""
     assert len(finished[0][0][1]) == 3
+
+
+def test_viewing_failed_page_does_not_strand_background_queue_with_other_window():
+    # 双窗回归：窗口 A（4 页，第 1 页失败）在窗口 B 占住 worker 且 A 的第 3 页排队时回看失败页 1，
+    # 不得误删 A 的后台队列，窗口 B 结束后 A 必须完整跑完其余页（第 2、3、4 页）。
+    app = _app()
+    from table.session import WorkbenchSession
+    from PySide6.QtCore import QObject, Signal
+
+    class StubDialog(QObject):
+        analysisRequested = Signal()
+        finished = Signal()
+        filesRequested = Signal(object)
+
+        def __init__(self, count):
+            super().__init__()
+            self.session = WorkbenchSession(count)
+            self.pages = [SimpleNamespace(results=None, render=lambda: _blank_image()) for _ in range(count)]
+            self.applied = []
+            self.errors = []
+
+        def take_next_page(self):
+            return self.session.take_next_page()
+
+        def page_request(self, index):
+            return self.session.page_request(index)
+
+        def set_stage(self, stage, page):
+            self.session.set_stage(stage, page)
+
+        def apply_text_results(self, results, page, image):
+            self.pages[page].results = results
+
+        def apply_analysis(self, tokens, tables, page=None, *, page_height=0):
+            self.session.states[page].tokens = tokens
+            self.applied.append(page)
+
+        def show_error(self, message, page=None):
+            self.session.states[page].error = message
+            self.errors.append(page)
+
+    b_entered = Event()
+    release_b = Event()
+
+    def fake_analyze(image, results=None, on_stage=None, tokens=None, regions=None,
+                     on_results=None, *, cancelled=None, foreground=False, should_yield=None, resume=None):
+        if image.width() == 111:
+            b_entered.set()
+            release_b.wait(timeout=5)
+        if on_results is not None:
+            on_results(())
+        return (), ()
+
+    service = table_ctrl._Service(app)
+    dialog_a = StubDialog(4)
+    dialog_b = StubDialog(1)
+    dialog_b.pages[0].render = lambda: _blank_image(111, 100)
+    table_ctrl._connect_workbench(dialog_a)
+    table_ctrl._connect_workbench(dialog_b)
+    try:
+        with (patch.object(table_ctrl, "analyze", side_effect=fake_analyze),
+              patch.object(table_ctrl, "_service", service)):
+            # 模拟窗口 A：第 1 页（索引 0）已失败且 queued=True；第 2 页（索引 1）已完成。
+            dialog_a.session.states[0].error = "识别失败"
+            dialog_a.session.states[0].queued = True
+            dialog_a.session.states[1].tokens = ()
+            dialog_a.session.states[1].queued = True
+            dialog_a.applied.append(1)
+
+            # 窗口 B 占住 worker。
+            dialog_b.analysisRequested.emit()
+            _wait_for(app, b_entered.is_set, "窗口 B 未启动")
+
+            # 窗口 A 的第 3 页（索引 2）排入后台队列。
+            dialog_a.session.states[2].queued = True
+            req_a2 = table_ctrl._Request(_blank_image(), None, dialog_a, 2,
+                                         state=dialog_a.session.states[2], foreground=False)
+            service.requested.emit(req_a2)
+            assert [req.page for req in service._bg_queue] == [2]
+
+            # 用户回看失败页 1（索引 0），即使直接触发 analysisRequested 也不得清掉 A 的后台页 2。
+            dialog_a.session.index = 0
+            dialog_a.analysisRequested.emit()
+            assert [req.page for req in service._bg_queue] == [2]
+            assert dialog_a.session.states[2].queued is True
+
+            # 释放窗口 B，窗口 A 必须继续跑完第 3、4 页（索引 2、3），总计处理 4/4 页。
+            release_b.set()
+            _wait_for(app, lambda: dialog_b.session.states[0].analyzed
+                      and dialog_a.session.states[2].analyzed
+                      and dialog_a.session.states[3].analyzed,
+                      "窗口 A 后台队列断链停排")
+
+        assert set(dialog_a.applied) == {1, 2, 3}
+        assert dialog_a.session.states[0].error == "识别失败"
+        assert all(s.queued for s in dialog_a.session.states)
+    finally:
+        release_b.set()
+        dialog_a.finished.emit()
+        dialog_b.finished.emit()
+        service.shutdown()
