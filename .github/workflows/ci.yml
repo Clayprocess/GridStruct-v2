@@ -67,7 +67,7 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       # 按测试文件分片：同一文件的用例留在同一进程并保持原顺序。曾按单条用例分片，
       # test_ui_kit.py::test_toast[dark] 离开同文件前序用例后在 Windows 上反复失败。
-      # 收集后按文件路径排序名次取模，每个文件（含以后新增的）恰好落入一个分片，无需维护名单或 pytest-xdist；
+      # 按预计耗时从长到短分配给当前最轻的分片，同耗时按路径、同负载按分片编号打破平局。
       # 收集清单交给 pytest-partition 核对并集与全集一致。
       - name: pytest 分片
         shell: python
@@ -79,18 +79,45 @@ jobs:
           import pytest
 
 
+          # Windows CI 51072140595 的逐文件估算秒数。其余文件平均约 2 秒，新文件自动参与分配。
+          SECONDS = {
+              "tests/test_longshot_stability.py": 428,
+              "tests/test_update_manifest.py": 175,
+              "tests/test_data_integrity_gate.py": 83,
+              "tests/test_publish_r2.py": 30,
+              "tests/test_ocr_small_crop.py": 16,
+              "tests/test_annotation_privacy.py": 16,
+              "tests/test_booktabs_and_nospace_meta.py": 13,
+              "tests/test_longshot_short_region.py": 12,
+              "tests/test_benchmark_tables.py": 10,
+              "tests/test_page_layout.py": 9,
+              "tests/test_capture_document.py": 9,
+              "tests/test_prop_longshot.py": 9,
+              "tests/test_web_table_bounds.py": 8,
+              "tests/test_pin_thumbnail.py": 8,
+              "tests/test_icons.py": 6,
+          }
+
+
           class Shard:
               def __init__(self):
                   self.shard = int(os.environ["SHARD"])
                   self.total = int(os.environ["SHARD_TOTAL"])
                   self.out = Path(os.environ["RUNNER_TEMP"], "pytest-shard")
-                  self.out.mkdir()
+                  self.out.mkdir(exist_ok=True)
 
               # trylast：先让 -m 过滤掉 windows_integration，再对实际要跑的用例分片。
               @pytest.hookimpl(trylast=True)
               def pytest_collection_modifyitems(self, config, items):
-                  files = sorted({item.nodeid.split("::", 1)[0] for item in items})
-                  mine = set(files[self.shard::self.total])
+                  files = {item.nodeid.split("::", 1)[0] for item in items}
+                  weights = {path: SECONDS.get(path, 2) for path in files}
+                  loads = [0] * self.total
+                  mine = set()
+                  for path in sorted(files, key=lambda path: (-weights[path], path)):
+                      shard = loads.index(min(loads))
+                      loads[shard] += weights[path]
+                      if shard == self.shard:
+                          mine.add(path)
                   kept = [item for item in items if item.nodeid.split("::", 1)[0] in mine]
                   dropped = [item for item in items if item.nodeid.split("::", 1)[0] not in mine]
                   (self.out / "all.txt").write_text(
