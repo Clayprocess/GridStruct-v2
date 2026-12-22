@@ -19,6 +19,16 @@ _MODELS = {
 }
 
 
+_SMALL_CROP_MAX_SHORT = 120
+_SMALL_CROP_MAX_LONG = 1600
+_RETRY_TARGET_SHORT = 48
+_RETRY_MAX_SCALE = 3.0
+_REC_FALLBACK_MAX_HEIGHT = 64
+_REC_FALLBACK_MAX_WIDTH = 1200
+_REC_FALLBACK_MIN_SCORE = 0.85
+_CONTRAST_THRESHOLD = 24
+
+
 def _cpu_threads() -> int:
     return max(1, min(4, (os.cpu_count() or 4) // 2))
 
@@ -144,7 +154,7 @@ class OCREngine:
                 return []
             if on_stage is not None:
                 on_stage("recognizing")
-            return self._recognize_image(image)
+            return self._recognize_image(image, cancelled=cancelled)
 
     def recognize_lines(self, crops, *, cancelled: Event | None = None,
                         foreground: bool = False) -> tuple[tuple[str, float], ...]:
@@ -158,8 +168,7 @@ class OCREngine:
             result = self._engine.recognize_txt(crops)
             return tuple(zip(result.txts, result.scores))
 
-    def _recognize_image(self, image: QImage) -> list[OCRResult]:
-        from capture import ScreenManager
+    def _recognize_image(self, image: QImage, *, cancelled: Event | None = None) -> list[OCRResult]:
         img = image.convertToFormat(QImage.Format_BGR888)
         w, h = img.width(), img.height()
         import numpy as np
@@ -168,23 +177,120 @@ class OCREngine:
         arr = rows[:, :w * 3].reshape(h, w, 3).copy()
         # 逐字位置来自识别模型的 CTC 解码位置，不多跑一次识别；表格分格靠它沿列线切开跨列文字框。
         res = self._engine(arr, return_word_box=True, return_single_char_box=True)
-        out = []
-        if res.boxes is not None:
-            words = getattr(res, "word_results", None) or ()
-            words = words if len(words) == len(res.txts) else ()
-            for index, (box, txt, score) in enumerate(zip(res.boxes, res.txts, res.scores)):
-                xs = [p[0] for p in box]
-                ys = [p[1] for p in box]
-                physical = QRectF(float(min(xs)), float(min(ys)),
-                                  float(max(xs) - min(xs)), float(max(ys) - min(ys)))
-                r = ScreenManager.image_rect_to_logical(physical, image).toAlignedRect()
-                polygon = tuple((float(point[0]), float(point[1])) for point in box)
-                chars = _chars(words[index]) if words else ()
-                out.append(OCRResult(r, txt or "", float(score or 0), polygon=polygon, raw_index=index, chars=chars))
-        return out
+        out = _build_results(res, image)
+        if out or (cancelled is not None and cancelled.is_set()):
+            return out
+        # 仅在首轮检出为空且属于紧贴文字边缘的窄小裁图时触发兜底，正常大图零额外开销。
+        if not _is_small_crop(w, h):
+            return []
+        bg = _border_color(arr)
+        fg = np.abs(arr.astype(np.int16) - bg.astype(np.int16)).max(axis=2) >= _CONTRAST_THRESHOLD
+        fg_ratio = float(fg.mean())
+        if fg_ratio < 0.003:
+            return []
+        canvas, pad, sx, sy = _pad_and_scale(arr, bg)
+        res = self._engine(canvas, return_word_box=True, return_single_char_box=True)
+        out = _build_results(res, image, pad=pad, sx=sx, sy=sy, width=w, height=h)
+        if out or (cancelled is not None and cancelled.is_set()):
+            return out
+        return self._recognize_single_line_fallback(arr, image, fg, fg_ratio)
+
+    def _recognize_single_line_fallback(self, arr, image: QImage, fg, fg_ratio: float) -> list[OCRResult]:
+        """补白放大重检仍为空时，仅对具备笔画跳变的单行窄条直走 rec，防止空白或纯色块幻觉。"""
+        recognize_txt = getattr(self._engine, "recognize_txt", None)
+        if not callable(recognize_txt):
+            return []
+        h, w = arr.shape[:2]
+        if not _is_single_line_text_strip(w, h, fg, fg_ratio):
+            return []
+        rec = recognize_txt([arr])
+        if not rec.txts or not rec.scores:
+            return []
+        text = (rec.txts[0] or "").strip()
+        score = float(rec.scores[0] or 0.0)
+        if not text or score < _REC_FALLBACK_MIN_SCORE or not any(ch.isalnum() for ch in text):
+            return []
+        from capture import ScreenManager
+        physical = QRectF(0.0, 0.0, float(w), float(h))
+        r = ScreenManager.image_rect_to_logical(physical, image).toAlignedRect()
+        polygon = ((0.0, 0.0), (float(w), 0.0), (float(w), float(h)), (0.0, float(h)))
+        return [OCRResult(r, text, score, polygon=polygon, raw_index=0, chars=())]
 
 
-def _chars(words):
+def _is_small_crop(w: int, h: int) -> bool:
+    return w >= 4 and h >= 4 and min(w, h) <= _SMALL_CROP_MAX_SHORT and max(w, h) <= _SMALL_CROP_MAX_LONG
+
+
+def _border_color(arr):
+    """取四周边缘像素的中位数作为补白底色，兼容浅色/灰底/深色模式且不被触边笔画带偏。"""
+    import numpy as np
+    border = np.concatenate((arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]), axis=0)
+    return np.median(border, axis=0).astype(np.uint8)
+
+
+def _pad_and_scale(arr, bg):
+    """先按边缘底色补白再适度放大，避免触边字形插值振铃并让 det 下采样后仍能检出。"""
+    import numpy as np
+    h, w = arr.shape[:2]
+    pad = max(20, min(48, round(min(w, h) * 0.8)))
+    padded = np.full((h + 2 * pad, w + 2 * pad, 3), bg, dtype=np.uint8)
+    padded[pad:pad + h, pad:pad + w] = arr
+    short = min(w, h)
+    scale = 1.0 if short >= _RETRY_TARGET_SHORT else min(_RETRY_MAX_SCALE, _RETRY_TARGET_SHORT / short)
+    ph, pw = padded.shape[:2]
+    if max(pw, ph) * scale > _SMALL_CROP_MAX_LONG:
+        scale = max(1.0, _SMALL_CROP_MAX_LONG / max(pw, ph))
+    if scale > 1.01:
+        import cv2
+        sw, sh = max(1, round(pw * scale)), max(1, round(ph * scale))
+        canvas = cv2.resize(padded, (sw, sh), interpolation=cv2.INTER_CUBIC)
+        return canvas, pad, sw / pw, sh / ph
+    return padded, pad, 1.0, 1.0
+
+
+def _is_single_line_text_strip(w: int, h: int, fg, fg_ratio: float) -> bool:
+    """要求单行几何、适中前景占比、足够垂直跨度与多笔画水平跳变，拦截双色色块/边框/分割线。"""
+    if not (6 <= h <= _REC_FALLBACK_MAX_HEIGHT and w >= h and w <= _REC_FALLBACK_MAX_WIDTH):
+        return False
+    if not (0.01 <= fg_ratio <= 0.75):
+        return False
+    import numpy as np
+    if int(fg.any(axis=1).sum()) < 4:
+        return False
+    return int(np.count_nonzero(fg[:, 1:] != fg[:, :-1], axis=1).max()) >= 4
+
+
+def _build_results(res, image: QImage, *, pad: int = 0, sx: float = 1.0, sy: float = 1.0,
+                   width: int | None = None, height: int | None = None) -> list[OCRResult]:
+    if res.boxes is None:
+        return []
+    from capture import ScreenManager
+    remap = pad != 0 or sx != 1.0 or sy != 1.0
+    words = getattr(res, "word_results", None) or ()
+    words = words if len(words) == len(res.txts) else ()
+    out = []
+    for index, (box, txt, score) in enumerate(zip(res.boxes, res.txts, res.scores)):
+        if remap:
+            polygon = tuple(
+                (min(float(width), max(0.0, float(point[0]) / sx - pad)),
+                 min(float(height), max(0.0, float(point[1]) / sy - pad)))
+                for point in box
+            )
+        else:
+            polygon = tuple((float(point[0]), float(point[1])) for point in box)
+        xs = [p[0] for p in polygon]
+        ys = [p[1] for p in polygon]
+        if remap and (max(xs) <= min(xs) or max(ys) <= min(ys)):
+            continue
+        physical = QRectF(float(min(xs)), float(min(ys)),
+                          float(max(xs) - min(xs)), float(max(ys) - min(ys)))
+        r = ScreenManager.image_rect_to_logical(physical, image).toAlignedRect()
+        chars = _chars(words[index], pad=pad, sx=sx, max_x=float(width) if remap else None) if words else ()
+        out.append(OCRResult(r, txt or "", float(score or 0), polygon=polygon, raw_index=len(out), chars=chars))
+    return out
+
+
+def _chars(words, *, pad: int = 0, sx: float = 1.0, max_x: float | None = None):
     """RapidOCR 的逐字结果 ((字, 置信度, 四点框), ...) 转成 ((字, left, right), ...)，原图物理像素。"""
     if not isinstance(words, (tuple, list)):
         return ()
@@ -197,7 +303,11 @@ def _chars(words):
             return ()
         if not isinstance(text, str) or len(text) != 1 or not xs or not all(math.isfinite(x) for x in xs):
             return ()
-        if min(xs) >= max(xs):
+        left, right = min(xs), max(xs)
+        if max_x is not None:
+            left = min(max_x, max(0.0, left / sx - pad))
+            right = min(max_x, max(0.0, right / sx - pad))
+        if left >= right:
             return ()
-        chars.append((text, min(xs), max(xs)))
+        chars.append((text, left, right))
     return tuple(chars)
