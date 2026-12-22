@@ -1642,7 +1642,9 @@ def test_translation_sources(bundle, tmp_path, monkeypatch, case):
         if case == "partial":
             fixture.reply(body=fixture.body[:123], ETag='"private"')
         if case == "zip503":
-            fixture.reply(503, b"")
+            for _ in range(3):
+                fixture.reply(503, b"")
+            hosts += ["updates.example.org"] * 2
         if case == "timeout":
             from translation import transport
 
@@ -1681,7 +1683,7 @@ def test_translation_sources(bundle, tmp_path, monkeypatch, case):
         assert [h["Host"] for _, h in fixture.server.requests] == hosts
         if case == "partial":
             headers = fixture.server.requests[-1][1]
-            assert (headers["Range"], headers["If-Range"]) == ("bytes=123-", '"private"')
+            assert (headers["Range"], headers["If-Range"]) == (f"bytes=123-{fixture.size - 1}", '"private"')
     finally:
         fixture.doCleanups()
 

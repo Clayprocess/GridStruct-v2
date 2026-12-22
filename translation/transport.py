@@ -16,6 +16,8 @@ from urllib.parse import unquote, urlsplit
 
 from .package import TranslationCancelled, TranslationError
 
+_HEADER_TIMEOUT = 20
+
 
 def check(cancel):
     if cancel and cancel():
@@ -176,6 +178,8 @@ def get(target, headers, deadline, timeout, cancel):
         if target.query:
             path += "?" + target.query
         connection.request("GET", path, headers=headers)
+        # 握手和代理扫描各自计时；响应头不能靠逐字节发送无限延长，正文则按单次读取计时。
+        channel.deadline = monotonic() + _HEADER_TIMEOUT
         with connection.getresponse() as response:
             channel.interval()
             channel.body = True

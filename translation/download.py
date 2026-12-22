@@ -26,9 +26,10 @@ from .package import PACKAGE_ID, TranslationError
 
 _URL = f"{GITHUB_RELEASES}/download/translation-pack-v2/{PACKAGE_ID}.zip"
 
-_TIMEOUT = 12
-# 每块都是新连接，1 GB 包按 1 MiB 切分兼顾握手开销与单块重试代价；内存至多暂存 _WINDOW 块。
-_CHUNK = 1024 * 1024
+_CONNECT_TIMEOUT = 20
+_READ_TIMEOUT = 20
+# 与应用更新相同，限制企业代理在返回首字节前需要扫描的数据量。
+_CHUNK = 512 * 1024
 _WORKERS = 4
 _WINDOW = 2 * _WORKERS
 _ATTEMPTS = 3
@@ -115,6 +116,10 @@ class _Interrupted(TranslationError):
     """只有临时网络故障可以留下受验证器约束的残件。"""
 
 
+class _StreamInterrupted(_Interrupted):
+    """顺序流已落盘，不在首段重试里重复下载整包。"""
+
+
 class _RangeIgnored(TranslationError):
     """代理忽略 Range 并返回 200 时，立即终止分块并改走一次顺序流式下载。"""
 
@@ -140,21 +145,23 @@ def _retry(action, cancel, statuses=_RETRY_STATUS):
         try:
             return action(attempt)
         except _Interrupted as exc:
-            if attempt + 1 == _ATTEMPTS or isinstance(exc, _Unavailable) and exc.status not in statuses:
+            if (attempt + 1 == _ATTEMPTS or isinstance(exc, _StreamInterrupted)
+                    or isinstance(exc, _Unavailable) and exc.status not in statuses):
                 raise
         _pause(cancel, _BACKOFF * (attempt + 1))
 
 
 @contextmanager
-def _network(cancel):
+def _network(cancel, interrupted=_Interrupted, *, stage="读取响应"):
     _check(cancel)
     try:
         yield
     except (IncompleteRead, OSError) as exc:
         _check(cancel)
-        if isinstance(exc, ssl.SSLError):
+        if isinstance(exc, ssl.SSLError) and not isinstance(exc, ssl.SSLEOFError):
             raise TranslationError("网络连接或证书验证失败，请检查网络和代理设置后重试。") from exc
-        raise _Interrupted("下载中断或超时，请检查网络后重试。") from exc
+        cause = package._Diagnostic(f"{stage}：{type(exc).__name__}")
+        raise interrupted("下载中断或超时，请检查网络后重试。") from cause
     except (HTTPException, ValueError) as exc:
         raise TranslationError(_UNAVAILABLE + "下载地址或响应未通过安全校验。") from exc
 
@@ -199,23 +206,26 @@ def _source(url, cancel):
 def _request(cancel, source, offset=0, tag=None, end=None):
     # Cloudflare 会拦截没有应用标识的自动化请求（1010），与主更新使用同一 UA。
     headers = {"Accept-Encoding": "identity", "User-Agent": "GridStruct-V2"}
-    if offset:
-        headers["Range"] = f"bytes={offset}-{'' if end is None else end}"
+    if end is not None:
+        headers["Range"] = f"bytes={offset}-{end}"
     if tag:
         headers["If-Range"] = tag
     url, hosts = source
-    deadline = monotonic() + _TIMEOUT
     for _ in range(6):
         with ExitStack() as stack:
-            with _network(cancel):
+            with _network(cancel, stage="连接或响应头"):
                 target = urlsplit(url)
                 if origin(url) not in hosts:
                     raise TranslationError(_UNAVAILABLE + "已拒绝不受信的下载重定向。")
-                response = stack.enter_context(transport.get(target, headers, deadline, _TIMEOUT, cancel))
+                deadline = monotonic() + _CONNECT_TIMEOUT
+                response = stack.enter_context(transport.get(target, headers, deadline, _READ_TIMEOUT, cancel))
                 if "Transfer-Encoding" in response.headers and "Content-Length" in response.headers:
                     raise TranslationError(_INVALID) from ValueError("下载响应同时包含 Transfer-Encoding 和 Content-Length。")
-                if hosts != GITHUB_HOSTS and 400 <= response.status < 600 and not (offset and response.status == 416):
-                    raise _Unavailable(response.status) from ValueError(f"HTTP {response.status}")
+                if 400 <= response.status < 600 and not (offset and response.status == 416):
+                    cause = package._Diagnostic(f"HTTP {response.status}")
+                    if hosts == GITHUB_HOSTS and response.status not in _RETRY_STATUS:
+                        raise TranslationError(_UNAVAILABLE) from cause
+                    raise _Unavailable(response.status) from cause
                 if response.status in {301, 302, 303, 307, 308}:
                     location = response.headers.get("Location")
                     if not location:
@@ -264,79 +274,67 @@ def _check_media_type(headers):
         raise TranslationError(_INVALID) from ValueError("下载响应的 Content-Type 不唯一，请重新下载。")
 
 
-def _receive(response, cache, offset, tag, cancel, report, source, *, allow_ranges=True):
-    """处理首个响应，返回写到的位置和验证器。未写完的部分由调用方改走并发分块。"""
+def _reset(cache, headers, source):
+    tags = headers.get_all("ETag", [])
+    tag = tags[0] if len(tags) == 1 else None
+    # 没有强验证器时只允许本次下载，不把前缀留给下次续传。
+    cache.reset(json.dumps(_metadata(tag, source)).encode("ascii") if _strong(tag) else None)
+    return tag
+
+
+def _stream(response, cache, cancel, report, source):
+    """代理忽略 Range 或 If-Range 不匹配时，从头写入整条 200 流，不再探测分块。"""
+    if response.status != 200:
+        raise TranslationError(_INVALID)
     total = package.ARCHIVE_BYTES
     headers = response.headers
-    tags = headers.get_all("ETag", [])
-    etag = tags[0] if len(tags) == 1 else None
-    if response.status in {200, 206}:
-        _check_media_type(headers)
-    if response.status == 206:
-        expected = f"bytes {offset}-{total - 1}/{total}"
-        if (not 0 < offset < total or headers.get_all("Content-Range") != [expected]
-                or tags and etag != tag):
-            raise TranslationError("续传校验未通过，请重新下载。") from ValueError("续传响应的 Content-Range 或版本不符，请重新下载。")
-    elif response.status == 200:
-        # ETag 变化（If-Range 不匹配）或不支持 Range 都会回到这里，从头顺序写入新残件。
-        offset = 0
-        tag = etag if _strong(etag) else None
-        cache.reset(json.dumps(_metadata(tag, source)).encode("ascii") if tag else None)
-    elif response.status == 404:
-        raise TranslationError(_UNAVAILABLE) from ValueError("HTTP 404，发行资产尚未发布或暂不可用，可先使用本地 ZIP 导入。")
-    elif response.status in _RETRY_STATUS:
-        raise _Interrupted(_UNAVAILABLE) from ValueError(f"下载服务暂不可用（HTTP {response.status}），请稍后重试。")
-    else:
-        raise TranslationError(_UNAVAILABLE) from ValueError(f"下载失败（HTTP {response.status}），可使用本地 ZIP 导入。")
-    if "Content-Length" in headers and headers.get_all("Content-Length") != [str(total - offset)]:
+    _check_media_type(headers)
+    if "Content-Length" in headers and headers.get_all("Content-Length") != [str(total)]:
         raise TranslationError(_INVALID) from ValueError(_SIZE_ERROR)
-    # 只有强验证器加上已证实的 Range 支持才能拼接分块，否则整包顺序流式写入。
-    ranged = (allow_ranges and _strong(tag)
-              and (response.status == 206 or headers.get("Accept-Ranges", "").strip().lower() == "bytes"))
-    switch = offset + _CHUNK if ranged else total
+    _reset(cache, headers, source)
+    offset = 0
     while True:
-        if switch <= offset < total:
-            return offset, tag
-        with _network(cancel):
+        interrupted = _StreamInterrupted if offset else _Interrupted
+        with _network(cancel, interrupted):
             chunk = response.read1(min(256 * 1024, total - offset + 1))
         _check(cancel)
         if not chunk:
-            break
+            if offset != total:
+                raise interrupted("下载中断，请检查网络后重试。") from package._Diagnostic("顺序流提前结束")
+            return
         offset += len(chunk)
         if offset > total:
             raise TranslationError(_INVALID) from ValueError(_SIZE_ERROR)
         cache.write(PART, chunk)
         report(offset)
-    if offset != total:
-        raise _Interrupted("下载中断，请检查网络后重试。")
-    return offset, tag
 
 
-def _chunk(response, start, end, tag, cancel):
-    """分块只接受与请求完全对齐的 206。错位和短读可重试，版本变化只能整包重来。"""
+def _chunk(response, start, end, tag, cancel, *, first=False):
+    """首段和续传先确认数据位置；后续并发块若错位，允许单块重试。"""
     status = response.status
     if status not in {200, 206}:
-        raise _Unavailable(status) from ValueError(f"分块下载失败（HTTP {status}）。")
+        raise TranslationError(_INVALID) from package._Diagnostic(f"HTTP {status}")
     headers = response.headers
     tags = headers.get_all("ETag", [])
-    if tags and tags != [tag]:
+    if len(tags) > 1 or start and tags and tags != [tag]:
         raise TranslationError("下载文件已变化，请重新下载。") from ValueError("分块响应的 ETag 与首段不一致。")
     if status == 200:
         raise _RangeIgnored("下载链路忽略了分块请求。")
-    if status != 206:
-        raise _Interrupted(_INVALID) from ValueError("分块请求未返回 206。")
     _check_media_type(headers)
     length = end - start + 1
     if (headers.get_all("Content-Range") != [f"bytes {start}-{end}/{package.ARCHIVE_BYTES}"]
             or "Content-Length" in headers and headers.get_all("Content-Length") != [str(length)]):
-        raise _Interrupted(_INVALID) from ValueError("分块响应的 Content-Range 或 Content-Length 与请求不符。")
+        cause = package._Diagnostic("分块响应的 Content-Range 或 Content-Length 与请求不符。")
+        if first:
+            raise TranslationError("续传校验未通过，请重新下载。" if start else "首段校验未通过，请重新下载。") from cause
+        raise _Interrupted(_INVALID) from cause
     data = bytearray(length)
     received = 0
     while received < length:
         with _network(cancel):
             count = response.readinto(memoryview(data)[received:])
         if not count:
-            raise _Interrupted("下载中断，请检查网络后重试。")
+            raise _Interrupted("下载中断，请检查网络后重试。") from package._Diagnostic("分块提前结束")
         received += count
     with _network(cancel):
         if response.read1(1):
@@ -381,47 +379,73 @@ def _ranges(cache, offset, tag, cancel, report, source):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
-def _transfer(cache, cancel, on_stage, source):
+@contextmanager
+def _diagnose(stage):
+    try:
+        yield
+    except TranslationError as exc:
+        exc.log_diagnostic("翻译包" + stage)
+        raise
+
+
+def _transfer(cache, cancel, on_stage, source, label):
     source_id = sha256(source[0].encode()).hexdigest()
     offset, tag = _resume(cache, source_id)
+    total = package.ARCHIVE_BYTES
+    if offset == total:
+        return  # 已写完但上次未发布，仍须完整安装校验。
     report = _reporter(on_stage)
-    with _request(cancel, source, offset, tag) as response:
-        if response.status == 416 and offset:
-            if offset == package.ARCHIVE_BYTES:
-                return  # 已写完但上次未发布，仍须完整安装校验。
-            offset = None
-        else:
-            offset, tag = _receive(response, cache, offset, tag, cancel, report, source_id)
-    if offset is None:
-        cache.clear()
-        with _request(cancel, source) as response:
-            offset, tag = _receive(response, cache, 0, None, cancel, report, source_id)
-    if offset < package.ARCHIVE_BYTES:
-        try:
-            _ranges(cache, offset, tag, cancel, report, source)
-        except _RangeIgnored:
-            # 链路忽略 Range 返回完整 200：停掉分块并清残件，改为一次不切块的顺序流式下载。
-            cache.clear()
-            with _request(cancel, source) as response:
-                _receive(response, cache, 0, None, cancel, report, source_id, allow_ranges=False)
+
+    def first(_attempt):
+        nonlocal offset, tag
+        end = min(offset + _CHUNK, total) - 1
+        with _request(cancel, source, offset, tag, end) as response:
+            if response.status == 416 and offset:
+                # 残件不再适用，下一次尝试也从零开始请求有界首段。
+                cache.clear()
+                offset, tag = 0, None
+                raise _Interrupted(_UNAVAILABLE) from package._Diagnostic("HTTP 416")
+            if response.status == 200:
+                offset, tag = 0, None
+                _stream(response, cache, cancel, report, source_id)
+                return total
+            data = _chunk(response, offset, end, tag, cancel, first=True)
+            if not offset:
+                tag = _reset(cache, response.headers, source_id)
+            cache.write(PART, data)
+            report(end + 1)
+            return end + 1
+
+    with _diagnose(label + ("续传" if offset else "首段")):
+        offset = _retry(first, cancel)
+    if offset < total:
+        with _diagnose(label + "分块"):
+            try:
+                _ranges(cache, offset, tag, cancel, report, source)
+            except _RangeIgnored:
+                cache.clear()
+                with _request(cancel, source) as response:
+                    _stream(response, cache, cancel, report, source_id)
 
 
 def _download(cache, cancel, on_stage, url):
     if url:
         before = cache.expected.get(PART)
         try:
-            source = _source(url, cancel)
+            with _diagnose("主源清单"):
+                source = _source(url, cancel)
             if source:
-                return _transfer(cache, cancel, on_stage, source)
+                return _transfer(cache, cancel, on_stage, source, "主源")
+            logging.warning("翻译包主源清单未提供匹配的翻译包")
         except _Interrupted:
             _check(cancel)
             # 自有源已续写出可续传的前缀时保留给下次；换站会因来源不同而整包重来。
             if cache.expected.get(PART) != before and _resume(cache)[0]:
                 raise
-        logging.info("自有源不可用或未提供翻译包，已切换到 GitHub")
+        _check(cancel)
         if on_stage:
-            on_stage("已切换到 GitHub 下载翻译包…")
-    _transfer(cache, cancel, on_stage, (_URL, GITHUB_HOSTS))
+            on_stage("已切换到备用源下载翻译包…")
+    _transfer(cache, cancel, on_stage, (_URL, GITHUB_HOSTS), "备用源" if url else "下载源")
 
 
 def download_package(data_dir=None, cancel=None, *, on_stage=None, queued_identity=None, update_url=""):

@@ -569,8 +569,9 @@ Rectangle {
                     id: packageSection
                     category: 5
                     GeminiRow {
+                        objectName: "packageRow"
                         title: "离线翻译包（中英互译） · " + (root.packageInfo.status || "")
-                        hint: "约 1 GB，本机离线运行。仅点击下载时连接 GitHub。"
+                        hint: "约 1 GB，安装后可离线使用。仅点击下载时联网。"
                         keywords: "扩展包 离线包 中英互译扩展包 下载 继续下载 取消 清除 ZIP 导入 安装"
                         stacked: true
                         GeminiPillButton {

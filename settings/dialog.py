@@ -348,8 +348,6 @@ class SettingsDialog(BaseDialog):
         self._source.textChanged.connect(self._interrupt_modal)
         self._source.textChanged.connect(self._reset_update)
         self._item("update").clicked.connect(self._update_action)
-        self._root.pageChanged.connect(self._reset_update)
-        self._root.queryChanged.connect(self._reset_update)
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
         self._chrome = FramelessChrome(self, rounded=True)

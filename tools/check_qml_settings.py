@@ -749,6 +749,8 @@ def check_app_updates(app, config):
                 if self.tell() and not resume.is_set():
                     paused.set()
                     assert resume.wait(5)
+                    if stop == "failure":
+                        raise ValueError("更新文件 SHA-256 不符")
                 return super().read(size)
 
         github = "https://github.com/Clayprocess/GridStruct-v2/releases/latest/download/manifest.json"
@@ -847,7 +849,8 @@ def check_app_updates(app, config):
         address.setProperty("text", "")
         stack.enter_context(patch.dict(os.environ, GRIDSTRUCT_UPDATE_URL=url))
 
-        for stop in ("cancel", "navigate", "late", "minimize", "chrome", "ready", "close"):
+        search = dialog._item("search")
+        for stop in ("cancel", "source", "navigate", "failure", "late", "minimize", "chrome", "ready", "close"):
             click_setting(dialog, action)
             until("2.1.0")
             paused.clear()
@@ -858,13 +861,33 @@ def check_app_updates(app, config):
             assert action.property("text") == "取消" and not action.property("primary")
             progress = dialog._item("updateProgress")
             wait(app, lambda: progress.isVisible() and 0 < progress.property("value") < 1, "下载进度未显示")
-            if stop == "cancel":
-                capture("downloading")
-                click_setting(dialog, action)
-                assert action.property("text") == "检查更新"
-            elif stop == "navigate":
+            job = dialog._job
+            if stop in ("cancel", "source"):
+                if stop == "cancel":
+                    capture("downloading")
+                    click_setting(dialog, action)
+                else:
+                    address.setProperty("text", url)
+                assert job.cancelled.is_set() and dialog._job is dialog._plan is None
+                assert action.property("text") == "检查更新" and not progress.isVisible()
+                address.setProperty("text", "")
+            elif stop in ("navigate", "failure"):
+                value = progress.property("value")
                 dialog._root.navigate(0)
+                assert not action.isVisible() and dialog._job is job
                 dialog._root.navigate(6)
+                assert progress.isVisible() and progress.property("value") == value
+                search.forceActiveFocus()
+                search.setProperty("text", "截图")
+                assert not action.isVisible() and dialog._job is job
+                search.setProperty("text", "")
+                assert action.isVisible() and action.property("text") == "取消"
+                assert progress.isVisible() and progress.property("value") == value
+                assert dialog._job is job and not job.cancelled.is_set()
+                if stop == "failure":
+                    search.setProperty("text", "截图")
+                else:
+                    dialog._root.navigate(0)
             elif stop == "close":
                 dialog.setAttribute(Qt.WA_DeleteOnClose)
                 dialog.close()
@@ -872,10 +895,23 @@ def check_app_updates(app, config):
             resume.set()
             if stop == "late":
                 # 让后台完成暂存，但不派发 Qt 定时器，模拟在完成通知前切页。
-                stage = dialog._job.future.result(timeout=5)
+                stage = job.future.result(timeout=5)
                 assert stage.directory.exists()
                 dialog._root.navigate(0)
                 dialog._root.navigate(6)
+            if stop in ("navigate", "failure", "late"):
+                wait(app, lambda: dialog._job is None, "离开关于页后未同步下载结果")
+                dialog._root.navigate(6)
+                QTest.qWait(50)
+                assert not job.cancelled.is_set() and action.isVisible() and not progress.isVisible()
+                if stop == "failure":
+                    assert "校验未通过" in row.property("hint") and action.property("text") == "检查更新"
+                else:
+                    assert dialog._stage is job.future.result() and dialog._stage.directory.is_dir()
+                    assert "更新已就绪" in row.property("hint") and action.property("text") == "立即重启更新"
+                    address.setProperty("text", url)
+                    assert dialog._stage is None
+                    address.setProperty("text", "")
             if stop in ("minimize", "chrome"):
                 until("更新已就绪，重启后生效")
                 ready = dialog._stage
@@ -975,7 +1011,7 @@ def check_app_updates(app, config):
                 assert download.call_args.kwargs["update_url"] == url
         opened.deleteLater()
         config.clear()
-    print("PASS 手动检查、仅应用层、断网与证书、取消下载、切页及关窗清理、更新源保存")
+    print("PASS 手动检查、仅应用层、断网与证书、切页和搜索保留下载进度及结果、取消/改源/关窗清理、更新源保存")
     print("PASS 最小化保留暂存、最小化后关闭清理、齿轮及托盘重启确认、返回后撤销重做、确认后单次交接")
 
 
@@ -1030,6 +1066,7 @@ def check_package_layout(app):
     scroll = dialog._item("scroll")
     bar = dialog._item("pageScrollBar")
     info = dialog._root.property("packageInfo")
+    assert "GitHub" not in dialog._item("packageRow").property("hint")
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         for state in (dict(busy=True, downloading=True, percent=45, download="取消下载",
