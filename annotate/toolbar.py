@@ -936,11 +936,9 @@ class FloatPanel(QWidget):
             action.setIcon(menu_icon(icon_name))
         self.update()  # 卡片背景色也在 paintEvent 里取自主题，需重绘
 
-    def hide_action(self, action_id: str) -> None:
-        """当前场景用不上的操作按钮（如贴图标注时的长截图）直接不显示，免得点了没反应。"""
-        self._buttons[action_id].hide()
-        if action_id in self._overflow:
-            self._overflow[action_id].setVisible(False)
+    def set_longshot_visible(self, visible: bool) -> None:
+        # 历史帧和贴图没有实时滚动目标。主条按钮由 _fit_rows 按菜单项和屏宽同步。
+        self._overflow["longshot"].setVisible(visible)
 
     def set_undo_hint(self, *, trimming=False):
         self._buttons["undo"].setToolTip(

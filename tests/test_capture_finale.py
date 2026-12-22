@@ -113,6 +113,60 @@ def test_history_restores_source_and_live_selection(flow, qapp, tmp_path):
     assert not any(p.suffix != ".ini" for p in tmp_path.rglob("*") if p.is_file())
 
 
+@pytest.fixture
+def recalled(flow, qapp):
+    flow._win._set_selection(BOX)
+    assert flow._win.confirm()
+    flow.cancel()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    flow.start()
+    c = flow._win
+    QTest.keyClick(c._windows[0], Qt.Key_Comma)
+    assert c._sel == BOX
+    return c
+
+
+def test_history_return_redetects_stationary_pointer(recalled, monkeypatch):
+    c = recalled
+    point = BOX.center()
+    c.mouse_move(event(point))
+    detector = Detector()
+    detector.result = BOX
+    monkeypatch.setattr("capture.overlay.RegionDetector", lambda **kwargs: detector)
+    QTest.keyClick(c._windows[0], Qt.Key_Period)
+    assert c._sel.isNull() and c._snap.requests == [point]
+    assert c._snap_rect == c._snap_shown == BOX
+
+
+def test_history_blocks_longshot_until_live(flow, recalled):
+    c = recalled
+    window = c._windows[0]
+    panel = flow._panel
+    flow._longshot = Mock(is_active=True)
+    actions = []
+    c.actionRequested.connect(actions.append)
+    QTest.keyClick(window, Qt.Key_L)
+    flow.start_longshot()
+    flow._longshot.start_region.assert_not_called()
+    assert not actions and flow._win is c and not c._frozen
+    assert panel._buttons["longshot"].isHidden() and not panel._overflow["longshot"].isVisible()
+    QTest.keyClick(window, Qt.Key_Period)
+    c._set_selection(BOX)
+    assert panel._overflow["longshot"].isVisible()
+    QTest.keyClick(window, Qt.Key_L)
+    flow._longshot.start_region.assert_called_once_with(c.capture, BOX, None)
+
+
+def test_history_annotation_blocks_longshot(flow, recalled):
+    assert recalled.confirm()
+    ann = flow._ann
+    requests = []
+    ann.longshotRequested.connect(requests.append)
+    QTest.keyClick(ann._canvas, Qt.Key_L)
+    assert not requests and flow._ann is ann and not flow._longshot_timer.isActive()
+    assert ann._toolbar._buttons["longshot"].isHidden() and not ann._toolbar._overflow["longshot"].isVisible()
+
+
 def test_one_panel_and_single_dispatch(flow, qapp):
     c = flow._win
     c._set_selection(BOX)
@@ -155,12 +209,26 @@ def test_reused_panel_ocr_reopen(flow, qapp, light_theme, monkeypatch):
     document = OCRDocument(records(), window._render())
     assert window._ocr.adopt_document(document, window._render())
     flush(qapp)
+
+    def check_editor(editor):
+        bar.activateWindow()
+        editor.setFocus()
+        flush(qapp)
+        assert editor.hasFocus()
+        with patch.object(window, "_on_action") as action:
+            QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+            QTest.keyClicks(editor, "topl")
+            action.assert_not_called()
+        assert editor.hasFocus()
+
     card = bar._ocr_feedback
+    check_editor(bar.ocr_editor)
     initial = bar.height()
     bar._translate.click()
     flush(qapp)
     preview = card.findChild(TranslationPreview)
     assert preview.isVisible() and bar.height() > initial
+    check_editor(preview.output)
     preview.settings.click()
     flush(qapp)
     dialog = qapp.activeModalWidget()

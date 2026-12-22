@@ -92,6 +92,11 @@ def check_size_editor():
             assert area.contains(editor.geometry()), editor.geometry()
             for control in (editor._w, editor._h, editor._lock):
                 assert control.isVisible() and area.contains(QRect(control.mapToGlobal(QPoint()), control.size()))
+            with patch.object(c, "key_press") as command:
+                QTest.keyClick(editor._w, Qt.Key_S, Qt.ControlModifier)
+                QTest.keyClicks(editor._w, "topl")
+                command.assert_not_called()
+            assert editor.isVisible() and editor._w.value() == 80
             QTest.mouseClick(editor._lock, Qt.LeftButton)
             editor._w.setValue(160)
             assert editor._h.value() == 80
@@ -216,10 +221,17 @@ def check_handles(output=None):
             if row:
                 painter.fillRect(100, 92 + row * 52, 440, 1, QColor(T.LIGHT["border"]))
     try:
+        empty = render(window, 1)
         c.mouse_press(event(box.topLeft()))
+        c.mouse_move(event(box.bottomRight()))
+        assert c._drag_mode == "create" and c._sel == box
+        creating = render(window, 1)
         c.mouse_release(event(box.bottomRight()))
         idle = render(window, 1)
         assert c._sel == box and c._hover_handle is None
+        base_tip = c.size_tip()[0].adjusted(0, 0, -1, -1)
+        assert idle.copy(base_tip) != empty.copy(base_tip), "静止时应显示尺寸提示"
+        assert creating.copy(base_tip) == idle.copy(base_tip), "新建拖动时尺寸提示应保持显示"
         for point, cursor in ((box.topLeft(), Qt.SizeFDiagCursor), (box.topRight(), Qt.SizeBDiagCursor),
                               (QPoint(200, 96), Qt.SizeVerCursor), (QPoint(100, 170), Qt.SizeHorCursor)):
             c.mouse_move(event(point))
@@ -234,9 +246,12 @@ def check_handles(output=None):
                     assert hover.pixelColor(handle.topLeft()) == idle.pixelColor(handle.topLeft())
         c.mouse_move(event(box.center()))
         assert window.cursor().shape() == Qt.SizeAllCursor and render(window, 1) == idle
-        for point in (box.center(), box.bottomRight()):
+        for point, mode in ((box.center(), "move"), (box.topLeft(), 0), (box.bottomRight(), 4)):
             c.mouse_press(event(point))
-            assert render(window, 1) == hover
+            assert c._drag_mode == mode
+            dragging = render(window, 1)
+            assert dragging.copy(base_tip) == idle.copy(base_tip), f"{mode} 拖动时尺寸提示应保持显示"
+            assert dragging == hover
             c.mouse_release(event(point))
         c.mouse_move(event(box.bottomRight()))
         if output:

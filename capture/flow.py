@@ -109,6 +109,7 @@ class ScreenshotFlow(QObject):
         if rect.width() < 4 or rect.height() < 4 or self._win.dragging():
             self._panel.hide()
             return
+        self._panel.set_longshot_visible(not self._win.browsing_history)
         self._panel.set_undo_enabled(self._win.can_undo_trim())
         # 标注窗口在选区外还有一像素描边，交接前后用同一个外框锚定主条。
         self._panel.set_position_near(rect.adjusted(-1, -1, 1, 1))
@@ -167,6 +168,8 @@ class ScreenshotFlow(QObject):
             self._win.record()
             return
         if action == "longshot":
+            if self._win.browsing_history:
+                return
             # confirm() 同步发出 regionSelected，_on_region 按这个阶段改走长截图。
             self._phase = Phase.LONGSHOT_PENDING
             if not self._win.confirm():
@@ -292,6 +295,7 @@ class ScreenshotFlow(QObject):
         # 跨屏导出保留各屏原生像素，单个标注视口不能再假定统一的屏幕 DPR。
         self._ann = AnnotationWindow(cropped, position, mode, scrollable=crosses_screens,
                                      capture_region=rect, toolbar_pos=toolbar_pos, toolbar=panel,
+                                     longshot=not self._win.browsing_history,
                                      record=bool(getattr(self._app, "record_flow", None)))
         self._ann.recordRequested.connect(self._record_region)
         self._ann.finished.connect(self._on_finished)

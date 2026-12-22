@@ -27,7 +27,7 @@ A single amount may need a quick check against a screenshot. A multi-page statem
 
 #### Professional workbench
 
-Press `W` after selecting a region, or open `GridStruct-Doc.exe` for images, multi-page TIFFs and PDFs. Every entry opens the Document tab. Click an embedded table to refine it in the Table tab, or press `Ctrl+Tab` to switch tabs.
+Press `T` after selecting a region, or open `GridStruct-Doc.exe` for images, multi-page TIFFs and PDFs. Every entry opens the Document tab. Click an embedded table to refine it in the Table tab, or press `Ctrl+Tab` to switch tabs.
 
 Click the folder icon at the top left, press `Ctrl+O` or drop files onto the workbench. If it already contains a document or a capture, the files open in a separate window so edits and recognition can continue.
 
@@ -103,7 +103,7 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 ### 专业工作台
 
-截图框选后按 `W`，或用独立入口打开图片、多页 TIFF 或未加密的 PDF。所有入口都默认打开「文档」卡。左侧对照原图，右侧编辑识别结果，可按需展开译文。点击文档内的表格可直接进入「表格」卡精修，也可按 `Ctrl+Tab` 切换。
+截图框选后按 `T`，或用独立入口打开图片、多页 TIFF 或未加密的 PDF。所有入口都默认打开「文档」卡。左侧对照原图，右侧编辑识别结果，可按需展开译文。点击文档内的表格可直接进入「表格」卡精修，也可按 `Ctrl+Tab` 切换。
 
 点击左上角文件夹按钮、按 `Ctrl+O` 或拖入文件即可打开图片或 PDF。当前窗口已有内容时，文件会在独立窗口打开，原窗口保留改字并继续识别。
 
@@ -122,7 +122,7 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 | 全局 | `Alt+1` / `Alt+2` | 截图 / 从剪贴板贴图 |
 | 全局 | `Alt+4` / `Alt+T` | 录制区域 / 划词翻译 |
 | 截图 | `1`–`7` | 形状、画笔、线条、马赛克、文字、序号、橡皮擦，连按循环切换组内工具 |
-| 截图 | `O` / `W` / `P` / `L` | 快捷识别 / 工作台 / 贴图 / 长截图 |
+| 截图 | `O` / `T` / `P` / `L` | 快捷识别 / 工作台 / 贴图 / 长截图 |
 | 截图 | `R` / `Shift+R` | 复用上次选区 / 录制当前选区 |
 | 截图 | `Enter` / `Ctrl+S` / `Esc` | 复制并结束 / 保存 / 先收起弹层，无弹层时取消截图 |
 | 图片贴图 | `Ctrl+C` / `Ctrl+S` | 优先复制选中的单元格 / 保存图片 |

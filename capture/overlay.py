@@ -94,6 +94,10 @@ class ScreenShotWindow(QObject):
     def capture(self):
         return self._shot
 
+    @property
+    def browsing_history(self):
+        return self._live is not None
+
     def dragging(self):
         """正在拖出、移动或调整选区（按下后选区已经变化）。同 PixPin，这时不显示工具条。"""
         return self._drag_mode is not None and self._sel != self._sel_start
@@ -598,7 +602,7 @@ class ScreenShotWindow(QObject):
             self._before_trim = None
             self._set_selection(self._vg if self._sel == screen else screen)
         elif self._keep_open and not self._sel.isNull() and (action := shortcut_action(event)):
-            if not event.isAutoRepeat():
+            if not event.isAutoRepeat() and not (action == "longshot" and self.browsing_history):
                 self.actionRequested.emit(action)
         elif self._keep_open and not self._sel.isNull() and (tool := shortcut_tool(event)):
             if not event.isAutoRepeat():
@@ -665,6 +669,8 @@ class ScreenShotWindow(QObject):
             window.loupe.set_source(frame.pixmap)
         self._before_trim = None
         self._set_selection(QRect(rect), pixels)
+        if not self.browsing_history and self._sel.isNull():
+            self._snap.redetect(self._pointer_pos)
         self._set_hover_handle(None)
         self.update()
 
