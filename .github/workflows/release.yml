@@ -85,7 +85,7 @@ jobs:
         env:
           PYINSTALLER_COMPILE_BOOTLOADER: "1"
         run: |
-          python -m pip install --no-binary pyinstaller "pyinstaller>=6,<7"
+          python -m pip install --no-cache-dir --no-binary pyinstaller "pyinstaller>=6,<7"
           $version = python -c "from importlib.metadata import version; print(version('pyinstaller'))"
           python -m pip download --no-deps --only-binary :all: "pyinstaller==$version" -d build/stock-pyinstaller
           python tools/build_portable.py --check-bootloader (Get-Item build/stock-pyinstaller/*.whl).FullName
