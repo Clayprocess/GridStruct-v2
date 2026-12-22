@@ -83,7 +83,7 @@ Item {
                 height: width
                 anchors.verticalCenter: parent.verticalCenter
                 // 将 SVG 左侧内留白扣掉，让第一块的实边与卡片文字对齐。
-                x: -12 * unit
+                x: -16 * unit
                 readonly property real unit: width / 256
 
                 Repeater {
@@ -100,11 +100,11 @@ Item {
                         readonly property real remaining: Math.pow(1 - time, 3)
                         readonly property real distance: Math.abs(hero.sweepProgress - order)
                         readonly property real glint: distance < 0.25 ? (1 + Math.cos(4 * Math.PI * distance)) / 2 : 0
-                        width: (52 - 5 * diagonal) * logo.unit
+                        width: (diagonal <= 2 ? 48 : diagonal === 3 ? 40 : 32) * logo.unit
                         height: width
                         radius: width * 0.3
-                        x: (38 + 60 * col) * logo.unit - width / 2
-                        y: (38 + 60 * row) * logo.unit - height / 2 + remaining * g.medium / 4
+                        x: (40 + 60 * col) * logo.unit - width / 2
+                        y: (40 + 60 * row) * logo.unit - height / 2 + remaining * g.medium / 4
                         opacity: 1 - remaining
                         scale: 1 - 0.14 * remaining
                         color: Qt.tint(g.text, Qt.alpha(g.note, 0.38 * glint))
