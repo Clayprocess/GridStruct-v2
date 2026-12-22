@@ -496,10 +496,69 @@ def _empty_top_row(grid, tokens, rules):
                         for line in rules.vertical_lines))
 
 
-def suggest(image, tokens, structure=None, *, masks=None, region_source="manual", projected=None):
+def _complete_axis(lines, edges, count):
+    # 长表缺一格时整线覆盖仍可能超过 93%。最长连续段必须连接两侧外框。
+    borders = [line.position for line in edges if line.support >= .93]
+    pitch = min(b - a for a, b in pairwise(borders))
+    full = 0
+    for line in lines:
+        if line.support >= .93:
+            if line.span_start > borders[0] + 2 or line.span_end < borders[-1] - 1:
+                return False
+            full += 1
+        elif line.span >= pitch - 2:
+            # 只有一行的短分隔线也可能是合并证据，排除不足一格的字形笔画。
+            return False
+    return full == count + 1
+
+
+def can_skip_structure(candidate, tokens, rules):
+    """规则能独立定格时才跳过结构推理。候选分数本身不能排除合并表头。"""
+    spec = candidate.grid
+    if spec.merges or min(spec.row_count, spec.column_count) < 2 or not tokens:
+        return False
+    if candidate.strategy == RULES:
+        h, v = rules.horizontal_lines, rules.vertical_lines
+        return (_complete_axis(h, v, spec.row_count) and _complete_axis(v, h, spec.column_count)
+                and not _crossing_ratio(spec, tokens))
+
+    if candidate.strategy not in (BORDERLESS, PDF_COLUMNS) or spec.row_count < 3:
+        return False
+    if (_strong(rules.horizontal_lines, rules.image_width)
+            or _strong(rules.vertical_lines, rules.image_height)):
+        return False
+    # 无线表须逐行满列且有公共列缝。空格、多行、粘连框或跨列表头交给模型。
+    if len(tokens) != spec.row_count * spec.column_count or any(t.score < .85 for t in tokens):
+        return False
+    rows = [[] for _ in range(spec.row_count)]
+    columns = [[] for _ in range(spec.column_count)]
+    unit = median(t.box.height for t in tokens)
+    for token in tokens:
+        box = token.box
+        r, c = spec.cell_at(box.center_x, box.center_y)
+        if (c and box.left < spec.vertical_lines[c] + .15 * unit
+                or c + 1 < spec.column_count and box.right > spec.vertical_lines[c+1] - .15 * unit):
+            return False
+        rows[r].append((c, box.center_y))
+        columns[c].append((box.left, box.center_x, box.right))
+    for row in rows:
+        if len({c for c, _ in row}) != spec.column_count:
+            return False
+        centers = [y for _, y in row]
+        if max(centers) - min(centers) > .4 * unit:
+            return False
+    for column in columns:
+        if min(max(xs) - min(xs) for xs in zip(*column)) > unit:
+            return False
+    return not _crossing_ratio(spec, tokens)
+
+
+def suggest(image, tokens, structure=None, *, masks=None, region_source="manual", projected=None,
+            rules=None):
     """structure 为 SLANet 网格（失败时 None）；返回按分数排好的候选。"""
     height, width = image.shape[:2]
-    rules = detect_rules(image, masks)
+    if rules is None:
+        rules = detect_rules(image, masks)
     candidates = []
     if projected is not None:
         candidates.append(score(projected, BORDERLESS, tokens, rules, alignment=1., topology=1.))

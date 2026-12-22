@@ -197,11 +197,11 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
         pixels = pixels[area].copy()
         tokens = tuple(_inside(tokens, rect))
-    if quick:
-        # 完整横竖线和对齐留白已能定格时，避免额外加载结构模型。
-        suggestion = grid.suggest(pixels, tokens, masks=masks, region_source=region_source,
+    rules = grid.detect_rules(pixels, masks)
+    if quick and tokens and (rules.strong or projected is not None or all(t.pdf_text for t in tokens)):
+        suggestion = grid.suggest(pixels, tokens, rules=rules, region_source=region_source,
                                   projected=projected)
-        if suggestion.selected.strategy in (grid.RULES, grid.BORDERLESS) or len(tokens) < 2:
+        if grid.can_skip_structure(suggestion.selected, tokens, rules):
             return TableResult(rect, tokens, suggestion, text_source=source)
     note = ""
     try:
@@ -212,7 +212,7 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
             raise
         # 结构模型对无线表、碎表经常给不出自洽结构；规则网格仍可用，不算失败。
         structure, note = None, str(exc)
-    suggestion = grid.suggest(pixels, tokens, structure, masks=masks, region_source=region_source,
+    suggestion = grid.suggest(pixels, tokens, structure, rules=rules, region_source=region_source,
                               projected=projected)
     return TableResult(rect, tokens, suggestion, note, source)
 
@@ -396,7 +396,7 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
             ))
         try:
             table_results.append(analyze_region(
-                pixels, tokens, rect, masks=masks, region_source=source,
+                pixels, tokens, rect, masks=masks, region_source=source, quick=True,
                 projected=projected, structure_recognizer=structure_recognizer,
                 cancelled=cancelled, foreground=foreground,
             ))

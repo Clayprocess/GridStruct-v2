@@ -3,7 +3,7 @@
 from ctypes import c_int
 from dataclasses import replace
 from statistics import median
-from unicodedata import category
+from unicodedata import category, east_asian_width, normalize
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, QSizeF
@@ -92,36 +92,74 @@ def _glyphs(pdf, index, selection, image, path):
     return glyphs
 
 
+def _adjacent(text, start, end):
+    # PDFium 可在同一基线的相邻字形间插入换行。空格、遮盖字和跨栏流序不作相邻。
+    return 0 < end - start <= 3 and text[start+1:end] in ("", "\r", "\n", "\r\n")
+
+
+def _number_marks(glyphs, text):
+    # 逗号常低于整行，甚至更靠近下一行。只借同一数字串两侧可见数字的基线，
+    # 不从可能被遮盖的原文补字，也不按整页内容流重排。
+    for i, (ch, box, pos) in enumerate(glyphs):
+        center = box.center().y()
+        if (ch in (",", ".") and 0 < i < len(glyphs) - 1
+                and glyphs[i-1][0].isdecimal() and glyphs[i+1][0].isdecimal()
+                and _adjacent(text, glyphs[i-1][2], pos) and _adjacent(text, pos, glyphs[i+1][2])):
+            left, right = glyphs[i-1][1], glyphs[i+1][1]
+            unit = max(left.height(), right.height())
+            if (abs(left.center().y() - right.center().y()) < .4 * unit
+                    and left.center().x() < right.center().x()
+                    and right.left() - left.right() < 3 * unit
+                    and left.center().x() - .2 * unit <= box.center().x() <= right.center().x() + .2 * unit
+                    and abs(center - left.center().y()) <= .9 * unit):
+                center = left.center().y()
+                if not left.center().x() < box.center().x() < right.center().x():
+                    box = box.translated((left.right() + right.left()) / 2 - box.center().x(), 0)
+        yield center, ch, box, pos
+
+
 def _lines(glyphs, text):
-    # 内容流可以先写第二行，也可以逐列写。先按字框中心聚行，再按横坐标排序。
-    height = median(box.height() for _, box, _ in glyphs)
-    ordered = sorted(glyphs, key=lambda g: g[1].center().y())
-    band = ordered[0][1]
+    # 原始索引只用于核对字框和相邻关系。兼容连字展开后按等宽子框保留分格证据。
+    normalized = [(normalize("NFKC", ch), box, pos) for ch, box, pos in glyphs]
+    height = median([b.height() for ch, b, _ in normalized if ch.isalnum()]
+                    or [b.height() for _, b, _ in normalized])
+    ordered = sorted(_number_marks(normalized, text), key=lambda g: g[0])
+    band = ordered[0][2]
     rows = [[]]
-    for glyph in ordered:
-        box = glyph[1]
-        if box.center().y() - band.center().y() > .55 * height:
+    for center, ch, box, pos in ordered:
+        if center - band.center().y() > .55 * height:
             rows.append([])
             band = box
-        rows[-1].append(glyph)
+        rows[-1].append((ch, box, pos))
         band = band.united(box)
 
     result = []
     for row in rows:
         row.sort(key=lambda g: g[1].center().x())
-        value, line, last = row[0]
-        chars = [(value, line.left(), line.right())]
-        for ch, box, pos in row[1:]:
-            gap = box.left() - chars[-1][2]
-            if gap > height * .65:
-                result.append(_result(line, value, chars, len(result)))
-                chars = []
-                line, value = box, ""
-            elif gap > height * .45 or (pos - last <= 3 and " " in text[last + 1:pos]):
-                value += " "
+        chars = []
+        value = ""
+        line = QRectF()
+        last = -1
+        for ch, box, pos in row:
+            if chars:
+                gap = box.left() - chars[-1][2]
+                prev = chars[-1][0]
+                # 全角数字和标点的字面留白很宽，明确空格和跨列大间距仍要保留。
+                wide = east_asian_width(text[last]) == "F" or east_asian_width(text[pos]) == "F"
+                number = (_adjacent(text, last, pos) and prev in "-(0123456789,."
+                          and ch in "0123456789,.)"
+                          and gap <= height * (1.6 if wide else .65))
+                if not number and gap > height * .65:
+                    result.append(_result(line, value, chars, len(result)))
+                    chars = []
+                    line, value = QRectF(), ""
+                elif not number and (gap > height * .45 or (pos - last <= 3 and " " in text[last + 1:pos])):
+                    value += " "
             line = line.united(box)
             value += ch
-            chars.append((ch, box.left(), box.right()))
+            width = box.width() / len(ch)
+            chars.extend((part, box.left() + i * width, box.left() + (i + 1) * width)
+                         for i, part in enumerate(ch) if not part.isspace())
             last = pos
         result.append(_result(line, value, chars, len(result)))
     return tuple(result)
