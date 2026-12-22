@@ -479,6 +479,8 @@ class TableDialog(BaseDialog):
                                     | QAbstractItemView.AnyKeyPressed)
         self._table.itemChanged.connect(self._item_changed)
         self._table.currentCellChanged.connect(self._table_cell_changed)
+        # 手动移开原图后再点击同一格，Qt 不会发 currentCellChanged。
+        self._table.cellPressed.connect(self._locate_source_cell)
 
         self._table.geometryChanged.connect(self.space.schedule)
         self._table.reveal.connect(self.space.reveal_cursor)
@@ -892,6 +894,7 @@ class TableDialog(BaseDialog):
     def _choose_tool(self, tool):
         target = SELECT if self._canvas.tool == tool else tool
         if target != SELECT:
+            self.space.stop()
             self.space.dismiss()
         self._canvas.set_tool(target)
         self._sync_tool_buttons()
@@ -1788,6 +1791,8 @@ class TableDialog(BaseDialog):
         self._save_position()
         self._state.current = index
         self._show_table()
+        if self._review is not None:
+            self.space.center_cell()
 
     def _sync_tabs(self):
         """只改标签文字，表数没变时不增删标签，不打断正在输入的单元格。"""
@@ -1861,6 +1866,7 @@ class TableDialog(BaseDialog):
             canvas.boundsChanged.connect(self._resize_table_bounds)
             canvas.gridChanged.connect(self._grid_changed)
             canvas.gridPreviewCanceled.connect(self._cancel_grid_preview)
+            canvas.selectionChanged.connect(self.space._cell_move.stop)
             canvas.selectionChanged.connect(self._refresh_actions)
             canvas.cellSelected.connect(self._select_in_table)
         self.space.stop()
@@ -1893,6 +1899,8 @@ class TableDialog(BaseDialog):
         grid = table.review.document.grid
         if row < 0 or row >= grid.row_count or column >= grid.column_count:
             row = column = 0
+        # 翻页只恢复选格，不能启动滚动。相邻两表的当前行列也可能恰好相同。
+        self._syncing = True
         if first_result and self.space.isVisible():
             # 异步结果到达时仍选中首个待复核格，首屏优先留出操作区。
             self._table.setCurrentCell(row, column, QItemSelectionModel.ClearAndSelect)
@@ -1900,6 +1908,8 @@ class TableDialog(BaseDialog):
             self.space._cursor.stop()
         else:
             self._focus_cell(row, column)
+        self._syncing = False
+        self._canvas.select_cell(row, column)
 
     def _sync_page_progress(self):
         finished = self.session.completed_count()
@@ -2078,10 +2088,9 @@ class TableDialog(BaseDialog):
         self._refresh_cells(self._review.edit(item.row(), item.column(), item.text()))
 
     def _table_cell_changed(self, row, column, _previous_row, _previous_column):
-        if not self._syncing and row >= 0 and self._review is not None:
-            self._canvas.select_cell(row, column)
+        if not self._syncing and self._review is not None:
+            self._locate_source_cell(row, column)
             self.space.queue_cursor()
-            self._refresh_actions()
 
     def _select_in_table(self, row, column):
         self._syncing = True
@@ -2193,7 +2202,7 @@ class TableDialog(BaseDialog):
             return
         current = (self._table.currentRow(), self._table.currentColumn())
         target = next((cell for cell in cells if cell > current), cells[0])
-        self._focus_cell(*target)
+        self._locate_cell(*target)
 
     def _focus_cell(self, row, column):
         # Ctrl+Enter 跳转时 Ctrl 还按着，不能把上一格保留在待复制选区。
@@ -2204,26 +2213,19 @@ class TableDialog(BaseDialog):
     def _locate_cell(self, row, column, *, reveal_source=False):
         grid = self._review.document.grid
         row, column = grid.anchor(row, column)
-        self._focus_cell(row, column)
-        self._locate_source_cell(row, column, reveal_source=reveal_source)
-
-    def _locate_source_cell(self, row, column, *, reveal_source=False):
-        if self.mode != "table" or self._canvas is None or self._review is None:
-            return
         if reveal_source and self.space.hidden:
             self.space.show_card("source")
-        if not isinstance(self._canvas, GridCanvas):
-            return
-        row, column = self._canvas.grid.anchor(row, column)
-        self._canvas.select_cell(row, column)
-        rect = self._canvas.grid.cell_rect(row, column)
-        scale = self._canvas.scale
-        x = (self._canvas.bounds.x() + rect.center_x) * scale
-        y = (self._canvas.bounds.y() + rect.center_y) * scale
-        view = self._area.viewport().size()
-        xmargin = max(24, min(round(rect.width * scale / 2), view.width() // 4))
-        ymargin = max(24, min(round(rect.height * scale / 2), view.height() // 4))
-        self._area.ensureVisible(round(x), round(y), xmargin, ymargin)
+        # 续表冲突按钮要求当场展示目标列；F8 即使绕回同一格也重新定位。
+        self._commit_editor()
+        self._syncing = True
+        self._focus_cell(row, column)
+        self._syncing = False
+        self._locate_source_cell(row, column, immediate=reveal_source)
+
+    def _locate_source_cell(self, row, column, *, immediate=False):
+        if self.mode == "table" and self._review is not None:
+            self._canvas.select_cell(row, column)
+            self.space.center_cell(immediate=immediate)
 
     def _commit_editor(self):
         # 快捷键会先于编辑器收键，输出和确认前先保存仍在输入框里的改字。

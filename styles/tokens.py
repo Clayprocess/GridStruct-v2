@@ -269,6 +269,7 @@ PIN_OPACITY_STEP = 0.05
 PIN_CLICK_THROUGH_OPACITY = 0.5
 # 表格网格叠在任意截图上，明暗主题共用中性灰，只调透明度分层。
 TABLE_GRID = "#666970"
+TABLE_CELL_FILL_ALPHA = 26
 TABLE_GRID_ALPHA = {"line": 190, "active": 255, "selection": 48, "merge": 26, "frame": 255}
 TABLE_HANDLE = "#ffffff"
 # 表格识别画布上当前表格框以外的整页内容压暗一层，看得出正在改哪张表。
