@@ -9,10 +9,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QSpinBox, QTextEdit, QToolTip
 
-from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
+from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, ScreenshotFlow
 from capture.longshot import LongShotBar
 from ocr import OCRDocument
 from styles import apply_theme
@@ -23,6 +24,34 @@ from ui import install_theme_updates
 
 CTRL, SHIFT, ALT = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier
 OUTPUTS = {Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot", Qt.Key_O: "ocr"}
+
+
+def check_text_confirm(app, frame):
+    flow = ScreenshotFlow(app)
+    for key, modifiers in ((Qt.Key_Return, CTRL), (Qt.Key_Enter, CTRL | Qt.KeypadModifier)):
+        with patch("capture.flow.capture_virtual_desktop", return_value=DesktopCapture([frame])):
+            flow.start()
+        flow._win._set_selection(frame.geometry)
+        assert flow._win.confirm()
+        window = flow._ann
+        finished = []
+        window.finished.connect(finished.append)
+        window.select_tool("text")
+        canvas = window._canvas
+        flush(app)
+        QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(24, 64))
+        QTest.keyClicks(canvas, "wasdt,.topl")
+        text = canvas.scene().focusItem()
+        assert text.textInteractionFlags() & Qt.TextEditable
+        app.clipboard().setText("before")
+        QTest.keyClick(canvas, key, modifiers)
+        assert len(finished) == 1 and flow.idle and not window.isVisible(), (key, modifiers)
+        assert text.toPlainText() == "wasdt,.topl" and not text.textInteractionFlags() & Qt.TextEditable
+        image = app.clipboard().image().convertToFormat(QImage.Format_RGB32)
+        assert image == finished[0].toImage().convertToFormat(QImage.Format_RGB32)
+        assert image.size() == frame.pixmap.size() and image != frame.pixmap.toImage().convertToFormat(QImage.Format_RGB32)
+        flush(app)
+    flow.deleteLater()
 
 
 def check_capture(app):
@@ -128,8 +157,6 @@ def check_capture(app):
         QTest.keyClicks(canvas, "topl")
         action.assert_not_called()
     assert text.toPlainText() == "wasdt,.topl" and window.isVisible()
-    QTest.keyClick(canvas, Qt.Key_Return, CTRL)
-    assert window.isVisible() and not text.textInteractionFlags() & Qt.TextEditable
     QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(24, 135))
     QTest.keyClicks(canvas, "ok")
     second = canvas.scene().focusItem()
@@ -147,6 +174,8 @@ def check_capture(app):
         QTest.keyClicks(spin, "topl")
         action.assert_not_called()
     close(app, window)
+
+    check_text_confirm(app, frame)
 
     window = open_window(app, longshot=False)
     calls = []

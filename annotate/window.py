@@ -438,11 +438,10 @@ class AnnotationWindow(QWidget):
         text = self._canvas.scene().focusItem()
         if (obj.window() is self and isinstance(text, QGraphicsTextItem)
                 and text.textInteractionFlags() & Qt.TextEditable):
-            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and event.modifiers() == Qt.ControlModifier:
-                self._canvas.finish_editing()
-                event.accept()
-                return True
-            return False
+            # 仅 Ctrl+回车走下方的整图确认，小键盘回车会附带 KeypadModifier。
+            if (event.key() not in (Qt.Key_Return, Qt.Key_Enter)
+                    or event.modifiers() & ~Qt.KeypadModifier != Qt.ControlModifier):
+                return False
         if event.key() == Qt.Key_F8 and self._toolbar.ocr_document is not None:
             self._toolbar.expand_ocr()
             self._toolbar.ocr_editor.next_pending()
