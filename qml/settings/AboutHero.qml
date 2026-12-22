@@ -191,6 +191,8 @@ Item {
             GeminiText {
                 width: parent.width
                 note: true
+                // 光带经过时仍要保持小字与底色的对比度。
+                color: Qt.tint(g.note, Qt.alpha(g.text, g.mode === "dark" ? 0.22 : 0.12))
                 text: "截图、文档识别与翻译均在本机离线完成"
             }
         }
