@@ -18,7 +18,7 @@ from styles import tokens as T
 from tools import build_app_icon, build_portable
 from tray import create_tray
 from ui import APP_ICON_SIZES, app_icon, taskbar
-from ui.icons import app_icon_cells, app_icon_image
+from ui.icons import _AppIconEngine, app_icon_cells, app_icon_image
 
 
 def _contrast(first, second):
@@ -37,37 +37,70 @@ BACKGROUNDS = {"dark": QColor(28, 28, 31), "light": QColor(243, 243, 245)}
 
 
 @pytest.mark.parametrize("size,widths", [
-    (16, [4, 4, 4, 3]), (20, [5, 5, 4, 4]), (24, [6, 6, 5, 4]),
-    (32, [9, 8, 7, 6]), (256, [52, 47, 42, 37, 32]),
+    (16, [4, 4, 4, 3]), (20, [5, 5, 5, 4]), (24, [6, 6, 5, 5]),
+    (28, [7, 7, 6, 5]), (32, [8, 8, 7, 6]), (36, [9, 9, 8, 7]),
+    (40, [8, 8, 8, 7, 5]), (48, [9, 9, 9, 8, 6]), (56, [11, 11, 11, 9, 7]),
+    (64, [12, 12, 12, 10, 8]), (72, [14, 14, 14, 12, 9]), (96, [18, 18, 18, 15, 12]),
+    (128, [24, 24, 24, 20, 16]), (256, [48, 48, 48, 40, 32]),
 ])
-def test_centered_grid(size, widths):
+def test_scheme_one_sizes(size, widths):
+    n = len(widths) - 1
+    cells = [(i, j) for i in range(n) for j in range(n) if i + j <= n]
+    dots = list(app_icon_cells(size, dense=n == 4))
+    assert [w for x, y, w, rx in dots] == [widths[i + j] for i, j in cells]
+
+
+@pytest.mark.parametrize("size", [16, 20, 24, 32, 256])
+def test_centered_grid(size):
     name = "gridstruct.svg" if size == 256 else f"gridstruct-{size}.svg"
     svg = ElementTree.parse(Path(taskbar.APP_DIR) / name)
     assert svg.getroot().get("viewBox") == f"0 0 {size} {size}"
     dots = svg.findall(".//{*}rect")
-    n = len(widths) - 1
-    cells = [(i, j) for i in range(n) for j in range(n) if i + j <= n]
-    geometry = list(app_icon_cells(size, dense=n == 4))
-    for dot, (row, col), cell in zip(dots, cells, geometry, strict=True):
+    geometry = app_icon_cells(size, dense=size == 256)
+    n = 4 if size == 256 else 3
+    cells = [(r, c) for r in range(n) for c in range(n) if r + c <= n]
+    for dot, cell, (row, col) in zip(dots, geometry, cells, strict=True):
         x, y, w, h = (int(dot.get(key)) for key in ("x", "y", "width", "height"))
         rx = float(dot.get("rx"))
-        assert w == h == widths[row + col]
+        assert w == h
         assert rx == (1 if w == 4 else pytest.approx(0.3 * w))
         assert (x, y, w, rx) == cell
+        if size == 256:
+            assert (x + w / 2, y + h / 2) == (40 + 60 * col, 40 + 60 * row)
 
 
-@pytest.mark.parametrize("compact", [False, True])
-def test_pixel_grid_and_edges(compact):
-    for size in range(16, 257):
-        dense = size >= 40 and not compact
+def test_empty_icon_skips_painting(qapp, monkeypatch):
+    draw = Mock()
+    monkeypatch.setattr("ui.icons.app_icon_image", draw)
+    engine = _AppIconEngine("light", False)
+    assert engine._pixmap(QSize(0, 0), 1.5).isNull()
+    draw.assert_not_called()
+
+
+@pytest.mark.parametrize("dense,start", [(False, 16), (True, 32)])
+def test_pixel_grid_and_edges(dense, start):
+    for size in range(start, 257):
         n = 4 if dense else 3
-        image = app_icon_image(size, compact=compact)
+        image = app_icon_image(size, dense=dense)
         cells = [(r, c) for r in range(n) for c in range(n) if r + c <= n]
         dots = dict(zip(cells, app_icon_cells(size, dense), strict=True))
         margin = dots[0, 0][0]
         assert margin >= 1
         assert max(x + w for x, y, w, rx in dots.values()) == size - margin
+        core = dots[0, 0][2]
+        first = margin + core / 2
+        last = size - margin - dots[0, n - 1][2] / 2
+        pitch = (last - first) / (n - 1)
         for (row, col), (x, y, w, rx) in dots.items():
+            # 奇偶边长混排时，整数直边离理想等距中心最多半个物理像素。
+            assert abs(x + w / 2 - (first + col * pitch)) <= 0.5
+            assert abs(y + w / 2 - (first + row * pitch)) <= 0.5
+            d = row + col
+            if d < n - 1:
+                assert w == core
+            else:
+                ratios = (5 / 6, 2 / 3) if dense else (0.9, 0.75)
+                assert abs(w - core * ratios[d - (n - 1)]) <= 0.5
             assert dots[col, row] == (y, x, w, rx)
             if col:
                 prev, _, width, _ = dots[row, col - 1]
@@ -115,20 +148,22 @@ def test_about_icon(qapp, mode):
         reported = QSize()
         image = provider.requestImage(f"{mode}/text/gridstruct", reported, requested)
         assert image.size() == reported == requested
-        assert image == app_icon_image(pixels, mode, dense=False)
-        _check_mark(image, QColor(T.APP_ICON_MARK[mode]), compact=True)
+        assert image == app_icon_image(pixels, mode, dense=True)
+        _check_mark(image, QColor(T.APP_ICON_MARK[mode]), dense=True)
         image.fill(Qt.transparent)
-        assert app_icon_image(pixels, mode, dense=False) != image
+        assert app_icon_image(pixels, mode, dense=True) != image
 
 
-def _check_mark(image, color, *, compact=False):
+def _check_mark(image, color, *, dense=None):
     size = image.width()
     assert image.pixelColor(size // 2, 0).alpha() == 0
     assert image.pixelColor(0, 0).alpha() == 0
-    n = 3 if compact or size < 40 else 4
+    if dense is None:
+        dense = size >= 40
+    n = 4 if dense else 3
     for i in range(n):
         for j in range(n):
-            x, y = (int(size * (0.2 + k * 0.3 if n == 3 else (38 + 60 * k) / 256)) for k in (i, j))
+            x, y = (int(size * (0.2 + k * 0.3 if n == 3 else (40 + 60 * k) / 256)) for k in (i, j))
             if i + j <= n:
                 assert image.pixelColor(x, y) == color
             else:
@@ -174,7 +209,7 @@ def test_tray_stays_sparse_at_high_dpi(qapp):
     for size, dpr in ((16, 1), (24, 1.5), (32, 2), (40, 2.5)):
         image = tray.icon().pixmap(QSize(size, size), dpr).toImage()
         assert image.width() == size * dpr
-        _check_mark(image, color, compact=True)
+        _check_mark(image, color, dense=False)
     tray.deleteLater()
 
 
@@ -200,7 +235,7 @@ def test_taskbar_broadcast(qapp, monkeypatch):
             qapp.processEvents()
             assert qapp.property("theme_mode") == "light"
             _check_mark(tray.icon().pixmap(QSize(32, 32), 2).toImage(),
-                        QColor(T.APP_ICON_MARK[background]), compact=True)
+                        QColor(T.APP_ICON_MARK[background]), dense=False)
             for icon in (dialog.windowIcon(), qapp.windowIcon()):
                 assert icon.cacheKey() == app_icon(background).cacheKey()
         dialog.close()

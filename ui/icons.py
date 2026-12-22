@@ -42,11 +42,11 @@ def paint_svg(painter: QPainter, name: str, color: str, rect: QRectF) -> None:
     QSvgRenderer(_svg_bytes(name, color)).render(painter, rect)
 
 
-def icon_image(name: str, color: str, pixels: QSize, *, logical_size: int | None = None) -> QImage:
+def icon_image(name: str, color: str, pixels: QSize) -> QImage:
     """两端直接画到相同的物理像素画布，避免中间缩放改变轮廓边缘。"""
     if name == "gridstruct":
-        dense = None if logical_size is None else logical_size >= APP_ICON_DENSE_SIZE
-        return app_icon_image(pixels.width(), color=color, dense=dense)
+        # 关于页始终使用完整的 13 格标识，独立于窗口和托盘的小尺寸版本。
+        return app_icon_image(pixels.width(), color=color, dense=True)
     # QImage 隐式共享，返回副本避免调用方设置 DPR 时改到缓存。
     return QImage(_render_icon(name, color, pixels.width(), pixels.height()))
 
@@ -132,39 +132,28 @@ APP_ICON_DENSE_SIZE = 40
 
 
 def app_icon_cells(pixels: int, dense: bool):
-    """按原稿的中心距和各条斜线的边长，返回物理像素方格及圆角半径。"""
-    if dense:
-        base, pitch, widths = 256, 60, (52, 47, 42, 37, 32)
-    elif pixels <= 16:
-        base, pitch, widths = 16, 5, (4.2, 4, 3.6, 3.2)
-    elif pixels <= 20:
-        base, pitch, widths = 20, 6, (5.4, 5, 4.4, 4)
-    elif pixels <= 24:
-        base, pitch, widths = 24, 7, (6.4, 6, 5.2, 4.4)
-    else:
-        base, pitch, widths = 32, 9.6, (8.6, 7.8, 6.8, 6)
-
-    n = len(widths) - 1
-    sides = [round(w * pixels / base) for w in widths]
+    """先定等距中心网格，再将各条斜线的方格贴到最近的整像素边界。"""
+    n = 4 if dense else 3
     gap = 2 if pixels >= 24 else 1
-    # 先按首行的实际轮廓居中，给每个间隔留足整数像素。其余各行只在列内缩小。
-    span = (n - 1) * pitch * pixels / base + (sides[0] + sides[n - 1]) / 2
-    room = pixels - sum(sides[:n]) - (n - 1) * gap
-    margin = min(round((pixels - span) / 2), room // 2)
-    first = margin + sides[0] / 2
-    last = pixels - margin - sides[n - 1] / 2
-    starts = [margin]
-    for i in range(1, n):
-        center = first + (last - first) * i / (n - 1)
-        starts.append(max(starts[-1] + sides[i - 1] + gap, round(center - sides[i] / 2)))
-
+    core = int(pixels * (3 / 16 if dense else 1 / 4) + 0.5)
+    # 小尺寸需先留出间隙和两侧各 1px 外边距，核心格共用同一边长。
+    room = pixels - (n - 1) * gap
+    core = min(core, (room - 2) // n)
+    shoulder = int(core * (5 / 6 if dense else 0.9) + 0.5)
+    tip = int(core * (2 / 3 if dense else 0.75) + 0.5)
+    sides = [core] * (n - 1) + [shoulder, tip]
+    margin = min(round(pixels / 16), (room - n * core) // 2)
+    # 两端按实际外轮廓居中，中间各列共用等距中心，不逐格累积舍入误差。
+    first = margin + core / 2
+    last = pixels - margin - shoulder / 2
+    step = (last - first) / (n - 1)
     for row in range(n):
         for col in range(n):
             if row + col > n:
                 break
             side = sides[row + col]
-            x = starts[col] + (sides[col] - side) // 2
-            y = starts[row] + (sides[row] - side) // 2
+            x = int(first + col * step - side / 2 + 0.5)
+            y = int(first + row * step - side / 2 + 0.5)
             # 4px 方格的 1.2px 圆角会覆盖两个中间像素，收至 1px 以保留实色直边。
             yield x, y, side, 1 if side == 4 else round(side * 0.3, 2)
 
@@ -208,6 +197,8 @@ class _AppIconEngine(QIconEngine):
         return [QSize(s, s) for s in APP_ICON_SIZES]
 
     def _pixmap(self, size, scale):
+        if size.isEmpty():
+            return QPixmap()
         pixels = size * scale
         side = min(pixels.width(), pixels.height())
         dense = min(size.width(), size.height()) >= APP_ICON_DENSE_SIZE

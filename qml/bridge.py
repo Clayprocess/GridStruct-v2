@@ -20,8 +20,7 @@ class _Icons(QQuickImageProvider):
         size.setWidth(requested.width())
         size.setHeight(requested.height())
         if name == "gridstruct":
-            # 关于页的宽度绑定 g.control，requested 已含屏幕缩放。
-            return icon_image(name, T.APP_ICON_MARK[mode], requested, logical_size=T.GEMINI_METRICS["control"])
+            return icon_image(name, T.APP_ICON_MARK[mode], requested)
         return icon_image(name, T.GEMINI[mode][role], requested)
 
 
