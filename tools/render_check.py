@@ -75,8 +75,8 @@ def render_settings():
                 dialog.resize(width, height)
                 for row in range(7):
                     dialog._root.navigate(row)
-                    # 离屏首帧可能延迟，等导航过渡的最后一帧实际绘制后再取色。
-                    QTest.qWait(T.MOTION_BASE * 2)
+                    # 关于页的点阵入场长于导航过渡，整窗截图需要等最后一块落定。
+                    QTest.qWait(T.MOTION_BASE * (6 if row == 6 else 2))
                     scroll = dialog._item("scroll")
                     assert dialog.width() == width and dialog.height() == height
                     assert scroll.property("contentWidth") == scroll.width()

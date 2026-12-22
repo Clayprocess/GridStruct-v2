@@ -621,6 +621,8 @@ Rectangle {
                     version: root.version
                     query: root.query
                     selected: root.page === 6
+                    inViewport: y + height + root.contentTop > scroll.contentY + g.caption
+                        && y + root.contentTop < scroll.contentY + scroll.availableHeight
                     keywords: "关于 GridStruct-V2 复制版本号 Windows 便携版 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
                 }
                 Section {
@@ -690,7 +692,6 @@ Rectangle {
                             id: advanced
                             objectName: "advanced"
                             anchors.fill: parent
-                            anchors.margins: g.tiny
                             hoverEnabled: true
                             Accessible.name: (root.sourceError ? "修改" : root.advancedOpen ? "收起" : "展开") + advancedRow.title
                             Keys.onReturnPressed: clicked()
@@ -702,6 +703,8 @@ Rectangle {
                                     root.advancedOpen = !root.advancedOpen
                             }
                             background: Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: g.tiny
                                 radius: g.navRadius
                                 property real highlight: advanced.down ? 1.5 : advanced.hovered ? 1 : 0
                                 Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
@@ -712,7 +715,7 @@ Rectangle {
                             contentItem: Item {
                                 Column {
                                     id: advancedCopy
-                                    x: advancedRow.inset - g.tiny
+                                    x: advancedRow.inset
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: Math.max(0, advancedTrailing.x - x - g.medium)
                                     spacing: g.tiny
@@ -722,7 +725,7 @@ Rectangle {
                                 Row {
                                     id: advancedTrailing
                                     anchors.right: parent.right
-                                    anchors.rightMargin: advancedRow.inset - g.tiny
+                                    anchors.rightMargin: advancedRow.inset
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: g.small
                                     GeminiText {
@@ -753,7 +756,7 @@ Rectangle {
                                     }
                                 }
                             }
-                            GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
+                            GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: g.ring }
                         }
                     }
                     Item {

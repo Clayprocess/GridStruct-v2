@@ -30,10 +30,20 @@ class GeminiView(QQuickWidget):
         self.setResizeMode(QQuickWidget.SizeRootObjectToView)
         self.setFocusPolicy(Qt.StrongFocus)
         self.engine().addImageProvider("icons", _Icons())
+        self.rootContext().setContextProperty("hostWindow", None)
         subscribe_theme(self._refresh)
         self.setSource(QUrl.fromLocalFile(str(Path(__file__).parent / source)))
         if self.status() == QQuickWidget.Error:
             raise RuntimeError("\n".join(error.toString() for error in self.errors()))
+
+    # QQuickWidget 的离屏 Quick 窗口不随桌面窗口激活，动效需观察真正的顶层窗口。
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.rootContext().setContextProperty("hostWindow", self.window().windowHandle())
+
+    def hideEvent(self, event):
+        self.rootContext().setContextProperty("hostWindow", None)
+        super().hideEvent(event)
 
     @Slot(str)
     def _refresh(self, mode):
