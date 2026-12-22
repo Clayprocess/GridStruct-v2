@@ -615,46 +615,13 @@ Rectangle {
                         hint: "保存在应用数据目录的 translation 文件夹，内附许可。"
                     }
                 }
-                Section {
-                    category: 6
+                AboutHero {
+                    id: aboutHero
+                    objectName: "aboutHero"
+                    version: root.version
+                    query: root.query
+                    selected: root.page === 6
                     keywords: "关于 GridStruct-V2 复制版本号 Windows 便携版 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
-                    Column {
-                        readonly property bool matches: parent.filterText
-                            ? parent.groupText.toLowerCase().includes(parent.filterText) : parent.activeGroup
-                        visible: matches
-                        x: parent.width < 2 * g.comboMin ? g.medium : g.inset
-                        width: parent.width - 2 * x
-                        topPadding: g.rowPadding
-                        bottomPadding: g.rowPadding
-                        spacing: g.small
-                        Flow {
-                            width: parent.width
-                            spacing: g.medium
-                            readonly property bool compact: width < g.control + 2 * spacing + g.comboMin + copyVersion.width
-                            Grid {
-                                columns: width < g.comboMin + g.control + spacing ? 1 : 2
-                                spacing: g.medium
-                                width: parent.compact ? parent.width : parent.width - copyVersion.width - parent.spacing
-                                GeminiIcon {
-                                    objectName: "aboutIcon"
-                                    name: "gridstruct"
-                                    width: g.control
-                                }
-                                Column {
-                                    width: parent.columns === 1 ? parent.width : parent.width - g.control - g.medium
-                                    GeminiText { text: "GridStruct-V2"; font.pixelSize: g.titleSize; width: parent.width }
-                                    GeminiText {
-                                        objectName: "identityVersion"
-                                        text: "v" + root.version + " · Windows 便携版"
-                                        note: true
-                                        width: parent.width
-                                    }
-                                }
-                            }
-                            GeminiPillButton { id: copyVersion; objectName: "copyVersion"; text: "复制版本号" }
-                        }
-                        GeminiText { width: parent.width; note: true; text: "截图、文档识别与翻译均在本机离线完成" }
-                    }
                 }
                 Section {
                     category: 6
@@ -696,54 +663,152 @@ Rectangle {
                             }
                         }
                     }
-                    GeminiRow {
+                    Item {
+                        id: advancedRow
                         objectName: "advancedRow"
-                        title: "高级更新设置"
-                        hint: !source.text.trim() ? "GitHub 更新源"
+                        readonly property string title: "高级更新设置"
+                        readonly property string hint: !source.text.trim() ? "GitHub 更新源"
                             : source.text.trim() === root.defaultSource ? "默认更新源" : "自定义更新源"
-                        GeminiPillButton {
+                        readonly property string keywords: "展开 收起 更新源地址 自定义更新源"
+                        readonly property bool matches: parent.filterText
+                            ? [parent.groupText, title, hint, keywords].join(" ").toLowerCase().includes(parent.filterText)
+                            : parent.activeGroup
+                        visible: matches
+                        width: parent.width
+                        readonly property real inset: width < 2 * g.comboMin ? g.medium : g.inset
+                        readonly property real available: width - 2 * inset
+                        implicitHeight: Math.max(g.rowHeight, advancedCopy.implicitHeight + g.rowPadding * 2)
+
+                        Rectangle {
+                            visible: advancedRow.y > 0
+                            x: advancedRow.inset
+                            width: advancedRow.available
+                            height: 1
+                            color: g.line
+                        }
+                        AbstractButton {
+                            id: advanced
                             objectName: "advanced"
-                            text: root.sourceError ? "修改" : root.advancedOpen ? "收起" : "展开"
-                            Accessible.name: text + "高级更新设置"
+                            anchors.fill: parent
+                            anchors.margins: g.tiny
+                            hoverEnabled: true
+                            Accessible.name: (root.sourceError ? "修改" : root.advancedOpen ? "收起" : "展开") + advancedRow.title
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
                             onClicked: {
                                 if (root.sourceError)
                                     source.forceActiveFocus()
                                 else
                                     root.advancedOpen = !root.advancedOpen
                             }
+                            background: Rectangle {
+                                radius: g.navRadius
+                                property real highlight: advanced.down ? 1.5 : advanced.hovered ? 1 : 0
+                                Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                                color: highlight <= 1
+                                    ? Qt.tint(g.card, Qt.alpha(g.hover, highlight))
+                                    : Qt.tint(g.hover, Qt.alpha(g.selected, highlight - 1))
+                            }
+                            contentItem: Item {
+                                Column {
+                                    id: advancedCopy
+                                    x: advancedRow.inset - g.tiny
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(0, advancedTrailing.x - x - g.medium)
+                                    spacing: g.tiny
+                                    GeminiText { text: advancedRow.title; width: parent.width }
+                                    GeminiText { text: advancedRow.hint; note: true; width: parent.width }
+                                }
+                                Row {
+                                    id: advancedTrailing
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: advancedRow.inset - g.tiny
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: g.small
+                                    GeminiText {
+                                        visible: !!root.sourceError
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "需修改"
+                                        note: true
+                                        color: g.error
+                                    }
+                                    Rectangle {
+                                        width: g.iconSize + g.medium
+                                        height: width
+                                        radius: width / 2
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        property real activeLevel: advanced.hovered || root.advancedOpen ? 1 : 0
+                                        Behavior on activeLevel { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                                        color: Qt.alpha(g.selected, activeLevel * (g.mode === "dark" ? 0.55 : 0.45))
+                                        GeminiIcon {
+                                            objectName: "advancedChevron"
+                                            anchors.centerIn: parent
+                                            width: g.iconSize + 2
+                                            height: g.iconSize + 2
+                                            name: "chevron-down"
+                                            role: advanced.hovered || root.advancedOpen ? "text" : "note"
+                                            rotation: root.advancedOpen ? 180 : 0
+                                            Behavior on rotation { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                                        }
+                                    }
+                                }
+                            }
+                            GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: -g.ring }
                         }
                     }
-                    GeminiRow {
-                        id: sourceRow
-                        visible: matches && root.advancedOpen
-                        title: "更新源地址"
-                        hint: root.sourceError || "填写 HTTPS 清单地址。清空或连接失败时使用 GitHub。"
-                        stacked: true
-                        TextField {
-                            id: source
-                            objectName: "updateSource"
-                            onTextChanged: root.sourceError = ""
-                            Accessible.name: sourceRow.title
-                            placeholderText: "留空使用 GitHub，或填写 HTTPS 清单地址"
-                            color: g.text
-                            placeholderTextColor: g.note
-                            font.pixelSize: g.bodySize
-                            padding: g.tiny
-                            leftPadding: g.medium
-                            rightPadding: g.medium
+                    Item {
+                        id: sourceDisclosure
+                        readonly property string filterText: parent.filterText
+                        readonly property string groupText: parent.groupText
+                        readonly property bool activeGroup: parent.activeGroup
+                        readonly property bool matches: sourceRow.matches
+                        visible: matches && (root.advancedOpen || height > 0)
+                        width: parent.width
+                        height: root.advancedOpen && matches ? sourceRow.implicitHeight : 0
+                        clip: height < sourceRow.implicitHeight
+                        Behavior on height { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                        Rectangle {
+                            visible: root.advancedOpen
+                            x: sourceRow.inset
                             width: sourceRow.available
-                            height: g.control
-                            verticalAlignment: Text.AlignVCenter
-                            background: Rectangle { color: g.pill; radius: height / 2 }
-                            GeminiFocus { visible: parent.activeFocus }
+                            height: 1
+                            color: g.line
+                            opacity: 0.65
                         }
-                        GeminiPillButton {
-                            objectName: "restoreSource"
-                            text: "恢复默认"
-                            enabled: source.text !== root.defaultSource
-                            onClicked: {
-                                source.text = root.defaultSource
-                                source.editingFinished()
+                        GeminiRow {
+                            id: sourceRow
+                            visible: matches && root.advancedOpen
+                            opacity: root.advancedOpen ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                            title: "更新源地址"
+                            hint: root.sourceError || "填写 HTTPS 清单地址。清空或连接失败时使用 GitHub。"
+                            stacked: true
+                            TextField {
+                                id: source
+                                objectName: "updateSource"
+                                onTextChanged: root.sourceError = ""
+                                Accessible.name: sourceRow.title
+                                placeholderText: "留空使用 GitHub，或填写 HTTPS 清单地址"
+                                color: g.text
+                                placeholderTextColor: g.note
+                                font.pixelSize: g.bodySize
+                                padding: g.tiny
+                                leftPadding: g.medium
+                                rightPadding: g.medium
+                                width: sourceRow.available
+                                height: g.control
+                                verticalAlignment: Text.AlignVCenter
+                                background: Rectangle { color: g.pill; radius: height / 2 }
+                                GeminiFocus { visible: parent.activeFocus }
+                            }
+                            GeminiPillButton {
+                                objectName: "restoreSource"
+                                text: "恢复默认"
+                                enabled: source.text !== root.defaultSource
+                                onClicked: {
+                                    source.text = root.defaultSource
+                                    source.editingFinished()
+                                }
                             }
                         }
                     }
