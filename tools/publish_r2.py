@@ -28,6 +28,7 @@ from update import MAX_MANIFEST, describe, open_update_url, parse_manifest, pars
 
 BASE_URL = "https://downloads.clayclay.cc/stable"
 IMMUTABLE = "public, max-age=31536000, immutable"
+PORTABLE_ALIAS_CACHE = "public, max-age=300"
 REVALIDATE = "no-cache, max-age=60"
 PORTABLE = "GridStruct-V2-portable.zip"
 MANIFEST = "manifest.json"
@@ -38,8 +39,10 @@ PART_ATTEMPTS = 3
 PREFIX = "stable/"
 ORPHAN_UPLOAD_HOURS = 24
 PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, "guide.html"))
-# 仅匹配本程序产出的内容寻址层包，绝不触碰任何未知或自定义对象。
-VERSIONED_OBJECT = re.compile(r"(?:app|models|runtime|translation)-[0-9a-f]{64}\.zip")
+# 仅匹配本程序产出的内容寻址层包与版本化便携整包，绝不触碰任何未知或自定义对象。
+VERSIONED_OBJECT = re.compile(
+    r"(?:(?:app|models|runtime|translation)-[0-9a-f]{64}|GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}-portable)\.zip"
+)
 TRANSLATION_OBJECT = re.compile(r"translation-[0-9a-f]{64}\.zip")
 EMPTY_SHA256 = sha256(b"").hexdigest()
 CLEANUP_ERRORS = (OSError, HTTPException, ValueError, ElementTree.ParseError)
@@ -94,6 +97,11 @@ def s3_xml(raw, name):
     if not value:
         raise ValueError(f"R2 响应缺少 {name}")
     return value
+
+
+def portable_name(version):
+    version_key(version)
+    return f"GridStruct-V2-v{version}-portable.zip"
 
 
 def check_object(headers, size, where):
@@ -218,7 +226,7 @@ class R2:
     def upload_zip(self, path, name, entry, force=False):
         headers = {
             "content-type": "application/zip",
-            "cache-control": REVALIDATE if name == PORTABLE else IMMUTABLE,
+            "cache-control": PORTABLE_ALIAS_CACHE if name == PORTABLE else IMMUTABLE,
         }
         condition = {}
         if name != PORTABLE and not force:
@@ -321,6 +329,9 @@ def _manifest_objects(manifest, base_url=None):
     if "translation" in manifest:
         entries.append(manifest["translation"])
     names = set()
+    if "version" in manifest:
+        # 不向 manifest.json 新增字段以保持老客户端兼容，直接由版本号推导需保留的整包名。
+        names.add(portable_name(manifest["version"]))
     for entry in entries:
         path = urlsplit(entry["url"]).path
         if base_path and path.startswith(base_path + "/"):
@@ -332,6 +343,21 @@ def _manifest_objects(manifest, base_url=None):
     return names
 
 
+def _same_release(current, previous, translation_only):
+    if not current or not previous:
+        return False
+    if translation_only:
+        curr_trans = current.get("translation")
+        prev_trans = previous.get("translation")
+        if not curr_trans or not prev_trans:
+            return False
+        return any(curr_trans.get(key) and curr_trans.get(key) == prev_trans.get(key)
+                   for key in ("url", "sha256"))
+    curr_ver = current.get("version")
+    prev_ver = previous.get("version")
+    return bool(curr_ver and prev_ver and version_key(curr_ver) == version_key(prev_ver))
+
+
 def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
                   orphan_hours=ORPHAN_UPLOAD_HOURS, translation_only=False, now=None):
     """清单写入并验证后执行 best-effort 清理：保留当前版、上一版、固定名与全部未知对象。"""
@@ -339,20 +365,24 @@ def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
     allowed = TRANSLATION_OBJECT if translation_only else VERSIONED_OBJECT
     deleted = []
     aborted = []
-    try:
-        for key in r2.list_objects(prefix):
-            if not key.startswith(prefix):
-                continue
-            name = key.removeprefix(prefix)
-            if name in keep or not allowed.fullmatch(name):
-                continue
-            try:
-                r2.delete_object(name)
-                deleted.append(name)
-            except CLEANUP_ERRORS as error:
-                print(f"::warning::无法清理旧对象 {key}：{error}")
-    except CLEANUP_ERRORS as error:
-        print(f"::warning::列举 R2 旧对象失败，已跳过清理：{error}")
+    if _same_release(current, previous, translation_only):
+        # 同版本或同翻译包重跑时 previous 已指向当前版，跳过对象删除以免误删上一版。
+        print("同版本重跑，已跳过旧对象清理（仍检查超时分片上传）")
+    else:
+        try:
+            for key in r2.list_objects(prefix):
+                if not key.startswith(prefix):
+                    continue
+                name = key.removeprefix(prefix)
+                if name in keep or not allowed.fullmatch(name):
+                    continue
+                try:
+                    r2.delete_object(name)
+                    deleted.append(name)
+                except CLEANUP_ERRORS as error:
+                    print(f"::warning::无法清理旧对象 {key}：{error}")
+        except CLEANUP_ERRORS as error:
+            print(f"::warning::列举 R2 旧对象失败，已跳过清理：{error}")
 
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=orphan_hours)
     try:
@@ -372,10 +402,12 @@ def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
 
 
 def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None, guide=None,
-            orphan_hours=ORPHAN_UPLOAD_HOURS):
+            orphan_hours=ORPHAN_UPLOAD_HOURS, force=False):
     base = base_url.rstrip("/")
     url = f"{base}/{MANIFEST}"
     r2 = R2()
+    portable_entry = None
+    versioned_portable = portable_name(version) if portable_zip else None
     with TemporaryDirectory() as tmp:
         output = Path(tmp) / "layers"
         data = build_release(bundle, output, version, notes, base, translation_zip)
@@ -399,12 +431,17 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
             r2.upload_zip(translation_zip, name, translation)
         if portable_zip:
             with portable_zip.open("rb") as source:
-                entry = describe(source)
-            r2.upload_zip(portable_zip, PORTABLE, entry)
+                portable_entry = describe(source)
+            r2.upload_zip(portable_zip, versioned_portable, portable_entry, force)
+            r2.upload_zip(portable_zip, PORTABLE, portable_entry)
         if guide:
             r2.upload_page("guide.html", guide.read_bytes(), "text/html")
         r2.upload_page(MANIFEST, raw, "application/json", **condition)
     verify_public(url, data)
+    if portable_entry:
+        portable_url = f"{base}/{versioned_portable}"
+        with open_update_url(portable_url, head=True) as response:
+            check_object(response.headers, portable_entry["size"], f"公开地址 {portable_url}")
     cleanup_stale(r2, data, previous, base_url=base, orphan_hours=orphan_hours)
 
 
@@ -452,7 +489,7 @@ def main(argv=None):
     parser.add_argument("--guide", type=Path)
     parser.add_argument("--translation-only", action="store_true",
                         help="只发布 --translation-zip 并更新线上清单的 translation 字段")
-    parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包")
+    parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包或版本化便携整包")
     parser.add_argument("--orphan-upload-hours", type=float, default=ORPHAN_UPLOAD_HOURS,
                         help="中止超过该小时数的未完成分片上传（默认 24 小时）")
     args = parser.parse_args(argv)
@@ -462,17 +499,17 @@ def main(argv=None):
     if args.translation_only:
         if not args.translation_zip or any(release):
             parser.error("--translation-only 只接受 --translation-zip、--base-url、--force-upload 和 --orphan-upload-hours")
-    elif args.force_upload:
-        parser.error("--force-upload 只能与 --translation-only 一起使用")
     elif not all(release[:3]):
         parser.error("完整发布需要 bundle、--version 和 --notes/--notes-file")
+    elif args.force_upload and not args.portable_zip:
+        parser.error("--force-upload 只能与 --translation-only 或 --portable-zip 一起使用")
     try:
         if args.translation_only:
             publish_translation(args.translation_zip, args.base_url, args.force_upload, args.orphan_upload_hours)
             return
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
         publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide,
-                args.orphan_upload_hours)
+                args.orphan_upload_hours, args.force_upload)
     except (KeyError, OSError, HTTPException, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 

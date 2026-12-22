@@ -218,15 +218,19 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     args, objects, requests, _, _ = site
     portable = tmp_path / "full.zip"
     portable.write_bytes(b"first install")
+    versioned = "GridStruct-V2-v2.1-portable.zip"
     main([*args, "--portable-zip", str(portable)])
-    data = json.loads(objects[MANIFEST])
+    data = parse_manifest(objects[MANIFEST], f"{BASE}/{MANIFEST}")
     assert (data["version"], data["notes"]) == ("2.1", "说明")
+    assert set(data) == {"schema", "version", "notes", "layers"}
     names = [f"{key}-{data['layers'][key]['sha256']}.zip" for key in ("app", "models", "runtime")]
     assert _ops(requests) == [
         ("r2", "GET", MANIFEST),
         *(("r2", method, name) for name in names for method in ("HEAD", "PUT")),
+        ("r2", "HEAD", versioned), ("r2", "PUT", versioned),
         ("r2", "PUT", PORTABLE), ("r2", "PUT", MANIFEST),
         ("public", "GET", MANIFEST), *(("public", "HEAD", name) for name in names),
+        ("public", "HEAD", versioned),
     ]
     # 清理列举必须严格发生在 manifest 写入与公开校验之后。
     put_idx = next(i for i, r in enumerate(requests) if r[:3] == ("r2", "PUT", MANIFEST))
@@ -234,12 +238,14 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     uploads_idx = next(i for i, r in enumerate(requests) if r[:3] == ("r2", "GET", "uploads-list"))
     assert put_idx < list_idx < uploads_idx
     puts = {name: req for _, method, name, req in requests if method == "PUT"}
-    for name in names:
+    for name in (*names, versioned):
         assert puts[name].get_header("Cache-control") == "public, max-age=31536000, immutable"
         assert puts[name].get_header("If-none-match") == "*"
-    assert objects[PORTABLE] == portable.read_bytes() and PORTABLE not in str(data)
-    for name in (PORTABLE, MANIFEST):
-        assert puts[name].get_header("Cache-control") == "no-cache, max-age=60"
+    assert objects[versioned] == objects[PORTABLE] == portable.read_bytes()
+    assert PORTABLE not in str(data) and versioned not in str(data)
+    assert puts[PORTABLE].get_header("Cache-control") == "public, max-age=300"
+    assert puts[PORTABLE].get_header("If-none-match") is None
+    assert puts[MANIFEST].get_header("Cache-control") == "no-cache, max-age=60"
     assert puts[MANIFEST].get_header("Content-type") == "application/json; charset=utf-8"
     assert puts[MANIFEST].get_header("If-none-match") == "*"
 
@@ -248,6 +254,22 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     assert [name for _, method, name, _ in requests if method == "PUT"] == [MANIFEST]
     assert [name for host, method, name, _ in requests if (host, method) == ("r2", "HEAD")] == names
     assert next(req for _, m, _, req in requests if m == "PUT").get_header("If-match") == '"previous"'
+
+    # 同大小版本化整包幂等跳过；只更新固定别名与清单。
+    requests.clear()
+    main([*args, "--portable-zip", str(portable)])
+    assert [name for _, method, name, _ in requests if method == "PUT"] == [PORTABLE, MANIFEST]
+    assert [name for host, method, name, _ in requests if (host, method) == ("r2", "HEAD")] == [*names, versioned]
+
+    # 已有同名版本化整包且大小不同时，非强制模式拒绝覆盖并保留原清单。
+    changed = tmp_path / "changed.zip"
+    changed.write_bytes(b"different length payload")
+    requests.clear()
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--portable-zip", str(changed)])
+    assert error.value.code == 1
+    assert objects[versioned] == portable.read_bytes()
+    assert not any(m == "PUT" and n == MANIFEST for _, m, n, _ in requests)
 
 
 def test_publish_033_over_032_with_legacy_document(site, tmp_path, monkeypatch):
@@ -361,7 +383,7 @@ def test_retry_after_interrupted_release(site, tmp_path):
     faults["r2", "PUT", PORTABLE] = response(503)
     with pytest.raises(SystemExit):
         main(args)
-    assert len(objects) == 3 and MANIFEST not in objects
+    assert len(objects) == 4 and "GridStruct-V2-v2.1-portable.zip" in objects and MANIFEST not in objects
     requests.clear()
     faults.clear()
     main(args)
@@ -420,16 +442,20 @@ def test_guide(site, tmp_path):
 
     args, objects, requests, _, _ = site
     guide = tmp_path / "guide.html"
-    build_guide(guide)
+    build_guide(guide, version="2.1")
     main([*args, "--guide", str(guide)])
     html = objects["guide.html"].decode()
     assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
+    assert 'href="https://downloads.clayclay.cc/stable/GridStruct-V2-v2.1-portable.zip"' in html
+    assert "curl.exe -C - -L -O https://downloads.clayclay.cc/stable/GridStruct-V2-v2.1-portable.zip" in html
+    assert "<details " in html and "<details open" not in html
     assert all(word in html for word in ("截图与贴图", "二维码", "离线解码", "主动点击", "HTTP(S)", "系统默认浏览器"))
     assert all(word in html for word in ("卸载", "关闭开机自启", "系统托盘", "删除便携程序目录", "user-data", "不上传"))
     assert all(word in html for word in ("light dark", "Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档"))
     puts = {name: req for _, method, name, req in requests if method == "PUT"}
     assert puts["guide.html"].get_header("Content-type") == "text/html; charset=utf-8"
     assert puts["guide.html"].get_header("Cache-control") == puts[MANIFEST].get_header("Cache-control")
+    assert puts["guide.html"].get_header("Cache-control") == "no-cache, max-age=60"
 
 
 @pytest.fixture
@@ -557,6 +583,33 @@ def test_release_large_layers_use_multipart(site, monkeypatch):
     assert [n for _, m, n, _ in requests if m in ("PUT", "POST")] == [MANIFEST]
 
 
+def test_versioned_portable_multipart_and_force_upload(site, tmp_path, monkeypatch):
+    args, objects, requests, _, _ = site
+    monkeypatch.setattr("tools.publish_r2.MULTIPART_THRESHOLD", 8)
+    monkeypatch.setattr("tools.publish_r2.PART_SIZE", 5)
+    portable = tmp_path / "portable-full.zip"
+    portable.write_bytes(b"portable-zip")
+    versioned = "GridStruct-V2-v2.1-portable.zip"
+    command = [*args, "--portable-zip", str(portable)]
+    main(command)
+    sent = {r[2]: r[3] for r in requests if r[0] == "r2"}
+    assert objects[versioned] == objects[PORTABLE] == b"portable-zip"
+    assert sent[f"{versioned}?uploads"].get_header("Cache-control") == "public, max-age=31536000, immutable"
+    assert sent[f"{versioned}?complete"].get_header("If-none-match") == "*"
+    assert sent[f"{PORTABLE}?uploads"].get_header("Cache-control") == "public, max-age=300"
+    assert sent[f"{PORTABLE}?complete"].get_header("If-none-match") is None
+
+    # --force-upload 跳过 HEAD 且不带 If-None-Match，允许重新分片覆盖版本化整包。
+    portable.write_bytes(b"portable-v2!")
+    requests.clear()
+    main([*command, "--force-upload"])
+    sent = {r[2]: r[3] for r in requests if r[0] == "r2"}
+    assert ("r2", "HEAD", versioned) not in [r[:3] for r in requests]
+    assert f"{versioned}?uploads" in sent
+    assert sent[f"{versioned}?complete"].get_header("If-none-match") is None
+    assert objects[versioned] == objects[PORTABLE] == b"portable-v2!"
+
+
 def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
     args, objects, requests, _, state = site
     _, _, bucket_page_size = state
@@ -570,20 +623,26 @@ def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
     new_trans.write_bytes(b"t3")
     guide = tmp_path / "guide.html"
     guide.write_text("<html></html>", encoding="utf-8")
-    portable = tmp_path / "portable.zip"
-    portable.write_bytes(b"full")
+    portable_1 = tmp_path / "portable-1.zip"
+    portable_1.write_bytes(b"full-v1")
+    portable_2 = tmp_path / "portable-2.zip"
+    portable_2.write_bytes(b"full-v2")
+    portable_3 = tmp_path / "portable-3.zip"
+    portable_3.write_bytes(b"full-v3")
 
-    # v1 -> v2 -> v3，确保只有 v1（N-2）的层包与翻译包被清理，v2（N-1）与 v3（N）全部保留。
-    publish(bundle, "1.0", "v1", BASE, translation_zip=old_trans, portable_zip=portable, guide=guide)
+    # v1 -> v2 -> v3，确保只有 v1（N-2）的层包、翻译包与版本化整包被清理，v2（N-1）与 v3（N）全部保留。
+    publish(bundle, "1.0", "v1", BASE, translation_zip=old_trans, portable_zip=portable_1, guide=guide)
     v1 = json.loads(objects[MANIFEST])
     v1_app = v1["layers"]["app"]["url"].rsplit("/", 1)[1]
     v1_trans = v1["translation"]["url"].rsplit("/", 1)[1]
+    v1_portable = "GridStruct-V2-v1.0-portable.zip"
 
     write(bundle, APP, b"app-v2")
-    publish(bundle, "2.0", "v2", BASE, translation_zip=mid_trans)
+    publish(bundle, "2.0", "v2", BASE, translation_zip=mid_trans, portable_zip=portable_2)
     v2 = json.loads(objects[MANIFEST])
     v2_app = v2["layers"]["app"]["url"].rsplit("/", 1)[1]
     v2_trans = v2["translation"]["url"].rsplit("/", 1)[1]
+    v2_portable = "GridStruct-V2-v2.0-portable.zip"
 
     # 放入绝不能删除的自定义/异常命名对象。
     protected_custom = (
@@ -593,21 +652,26 @@ def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
         f"app-{'a' * 63}.zip",
         f"app-{'A' * 64}.zip",
         f"backup/app-{'b' * 64}.zip",
+        "GridStruct-V2-v0.4.0-rc1-portable.zip",
+        "GridStruct-V2-v1.2.3.4-portable.zip",
+        "backup/GridStruct-V2-v1.0-portable.zip",
     )
     for name in protected_custom:
         objects[name] = b"keep"
 
     write(bundle, APP, b"app-v3")
     requests.clear()
-    publish(bundle, "3.0", "v3", BASE, translation_zip=new_trans)
+    publish(bundle, "3.0", "v3", BASE, translation_zip=new_trans, portable_zip=portable_3)
     v3 = json.loads(objects[MANIFEST])
     v3_app = v3["layers"]["app"]["url"].rsplit("/", 1)[1]
     v3_trans = v3["translation"]["url"].rsplit("/", 1)[1]
+    v3_portable = "GridStruct-V2-v3.0-portable.zip"
 
     # 验证分页确实触发了多次 ListObjectsV2。
     assert [r[:3] for r in requests].count(("r2", "GET", "list")) > 1
-    assert v1_app not in objects and v1_trans not in objects
-    for name in (MANIFEST, PORTABLE, "guide.html", v2_app, v2_trans, v3_app, v3_trans, *protected_custom):
+    assert v1_app not in objects and v1_trans not in objects and v1_portable not in objects
+    for name in (MANIFEST, PORTABLE, "guide.html", v2_app, v2_trans, v2_portable,
+                 v3_app, v3_trans, v3_portable, *protected_custom):
         assert name in objects, name
     for key in ("models", "runtime"):
         assert v3["layers"][key]["url"].rsplit("/", 1)[1] in objects
@@ -649,9 +713,10 @@ def test_cleanup_aborts_only_expired_multipart_uploads(site):
     now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
     stale_1 = (f"translation-{'1' * 64}.zip", "old-1")
     stale_2 = (f"app-{'2' * 64}.zip", "old-2")
+    stale_3 = ("GridStruct-V2-v0.3.4-portable.zip", "old-3")
     fresh = (f"translation-{'3' * 64}.zip", "new-1")
     boundary = (f"runtime-{'4' * 64}.zip", "edge-1")
-    for pair, age in ((stale_1, 25), (stale_2, 48), (fresh, 2), (boundary, 24)):
+    for pair, age in ((stale_1, 25), (stale_2, 48), (stale_3, 30), (fresh, 2), (boundary, 24)):
         uploads[pair] = {}
         upload_times[pair] = now - timedelta(hours=age)
 
@@ -659,10 +724,10 @@ def test_cleanup_aborts_only_expired_multipart_uploads(site):
 
     deleted, aborted = cleanup_stale(R2(), None, None, orphan_hours=24, now=now)
     assert deleted == []
-    assert set(aborted) == {stale_1, stale_2}
-    assert stale_1 not in uploads and stale_2 not in uploads
+    assert set(aborted) == {stale_1, stale_2, stale_3}
+    assert stale_1 not in uploads and stale_2 not in uploads and stale_3 not in uploads
     assert fresh in uploads and boundary in uploads
-    assert [r[:3] for r in requests].count(("r2", "GET", "uploads-list")) >= 4
+    assert [r[:3] for r in requests].count(("r2", "GET", "uploads-list")) >= 5
 
 
 def test_cleanup_failure_does_not_break_release(site, capsys):
@@ -705,21 +770,26 @@ def test_cleanup_translation_only_never_deletes_old_layers_or_non_translation_up
     t2.write_bytes(b"t2")
 
     publish(bundle, "1.0", "v1", BASE, translation_zip=t1)
-    # 放入一个已不在清单里的 N-2 旧 App 层包及超时 App 分片上传。
+    # 放入已不在清单里的 N-2 旧 App 层包、旧版本化整包及超时分片上传。
     orphan_app = f"app-{'9' * 64}.zip"
     orphan_models = f"models-{'8' * 64}.zip"
+    orphan_portable = "GridStruct-V2-v0.1.0-portable.zip"
     objects[orphan_app] = b"old-app"
     objects[orphan_models] = b"old-models"
+    objects[orphan_portable] = b"old-portable"
+    objects[PORTABLE] = b"alias"
     old_app_upload = (f"app-{'7' * 64}.zip", "app-up")
+    old_portable_upload = ("GridStruct-V2-v0.2.0-portable.zip", "portable-up")
     old_trans_upload = (f"translation-{'6' * 64}.zip", "trans-up")
     past = datetime.now(timezone.utc) - timedelta(hours=48)
-    for pair in (old_app_upload, old_trans_upload):
+    for pair in (old_app_upload, old_portable_upload, old_trans_upload):
         uploads[pair] = {}
         upload_times[pair] = past
 
     main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE])
     assert orphan_app in objects and orphan_models in objects
-    assert old_app_upload in uploads
+    assert orphan_portable in objects and PORTABLE in objects
+    assert old_app_upload in uploads and old_portable_upload in uploads
     assert old_trans_upload not in uploads
 
 
@@ -778,3 +848,77 @@ def test_list_endpoints_return_empty_on_404(site, capsys):
     deleted, aborted = cleanup_stale(r2, None, None, base_url=BASE)
     assert (deleted, aborted) == ([], [])
     assert "::warning::" not in capsys.readouterr().out
+
+
+def test_rerun_same_version_preserves_previous_release_objects(site, tmp_path):
+    args, objects, requests, faults, state = site
+    uploads, upload_times, _ = state
+    bundle = Path(args[0])
+    portable_1 = tmp_path / "p1.zip"
+    portable_1.write_bytes(b"portable-1")
+    portable_2 = tmp_path / "p2.zip"
+    portable_2.write_bytes(b"portable-2")
+    t1 = tmp_path / "t1.zip"
+    t1.write_bytes(b"trans-1")
+
+    publish(bundle, "1.0", "v1", BASE, translation_zip=t1, portable_zip=portable_1)
+    v1 = json.loads(objects[MANIFEST])
+    v1_app = v1["layers"]["app"]["url"].rsplit("/", 1)[1]
+    v1_trans = v1["translation"]["url"].rsplit("/", 1)[1]
+    v1_portable = "GridStruct-V2-v1.0-portable.zip"
+    v2_portable = "GridStruct-V2-v2.0-portable.zip"
+
+    # 1.0 -> 2.0 首发写入 manifest(2.0) 后公开校验失败，再重跑 2.0 时不得误删 1.0 的整包和层包。
+    write(bundle, APP, b"app-v2")
+    faults["public", "HEAD", v2_portable] = response(503)
+    with pytest.raises(SystemExit) as error:
+        main([str(bundle), "--version", "2.0", "--notes", "v2", "--base-url", BASE, "--portable-zip", str(portable_2)])
+    assert error.value.code == 1
+    assert json.loads(objects[MANIFEST])["version"] == "2.0"
+
+    stale_upload = ("GridStruct-V2-v0.9-portable.zip", "stale-1")
+    uploads[stale_upload] = {}
+    upload_times[stale_upload] = datetime.now(timezone.utc) - timedelta(hours=30)
+
+    faults.clear()
+    requests.clear()
+    publish(bundle, "2.0", "v2", BASE, portable_zip=portable_2)
+    assert v1_portable in objects and v1_app in objects and v1_trans in objects
+    assert v2_portable in objects and PORTABLE in objects
+    assert not any(m == "DELETE" and "?" not in n for _, m, n, _ in requests)
+    assert stale_upload not in uploads
+
+
+def test_rerun_same_translation_preserves_previous_translation(site, tmp_path):
+    args, objects, requests, faults, state = site
+    uploads, upload_times, _ = state
+    bundle = Path(args[0])
+    t1 = tmp_path / "t1.zip"
+    t1.write_bytes(b"t1")
+    t2 = tmp_path / "t2.zip"
+    t2.write_bytes(b"t2")
+
+    publish(bundle, "1.0", "v1", BASE, translation_zip=t1)
+    t1_name = json.loads(objects[MANIFEST])["translation"]["url"].rsplit("/", 1)[1]
+    t2_name = f"translation-{sha256(b't2').hexdigest()}.zip"
+
+    # 写入 t2 清单后公开校验失败，重跑同一 t2（含 --force-upload）时必须保留上一版 t1。
+    faults["public", "HEAD", t2_name] = response(503)
+    with pytest.raises(SystemExit) as error:
+        main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE])
+    assert error.value.code == 1
+    assert json.loads(objects[MANIFEST])["translation"]["url"].endswith(t2_name)
+
+    stale_trans = (f"translation-{'5' * 64}.zip", "stale-t")
+    stale_app = (f"app-{'4' * 64}.zip", "stale-a")
+    past = datetime.now(timezone.utc) - timedelta(hours=30)
+    for pair in (stale_trans, stale_app):
+        uploads[pair] = {}
+        upload_times[pair] = past
+
+    faults.clear()
+    requests.clear()
+    main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE, "--force-upload"])
+    assert t1_name in objects and t2_name in objects
+    assert not any(m == "DELETE" and "?" not in n for _, m, n, _ in requests)
+    assert stale_trans not in uploads and stale_app in uploads
