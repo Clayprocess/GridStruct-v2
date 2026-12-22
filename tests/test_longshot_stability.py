@@ -4,16 +4,17 @@ from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtTest import QTest
 
 from capture import DesktopCapture, ScreenFrame
 from capture.longshot import ImageStitcher, LongShotFlow, MAX_STITCH_LENGTH
 from capture.longshot_matching import context_matches, find_overlap, find_shift
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 
 
 def texture(rows, width=240):
@@ -98,6 +99,49 @@ def test_short_context_scrollbar_does_not_move_fixed_margins(qapp, width):
     assert [(m.delta, m.header, m.footer) for m in motions] == [(52, 24, 16)]
 
 
+@pytest.mark.parametrize('layout', ['CNY', '', 'Edit | Delete', 'chapters', 'cards'],
+                         ids=['currency', 'empty-grid', 'order-actions', 'hidpi-chapters', 'hidpi-cards'])
+def test_scrollbar_does_not_hide_unique_content(qapp, layout):
+    dpr = 2 if layout in ('chapters', 'cards') else 1
+    height, shift = 480 * dpr + 1, 107 * dpr + 1
+    paper, ink, rule, thumb = (QColor(T.LIGHT[key]).getRgb()[:3]
+                               for key in ('card', 'foreground', 'table_grid', 'muted_foreground'))
+    page = np.full((height + shift, 760 * dpr, 3), paper, dtype=np.uint8)
+    width = page.shape[1]
+    # 使用内置矢量字形，避免离屏环境的系统字体缺失把不同编号画成相同方框。
+    def text(value, x, y):
+        cv2.putText(page, value, (x * dpr, y), cv2.FONT_HERSHEY_SIMPLEX, .55 * dpr, ink, dpr, cv2.LINE_AA)
+
+    if layout == 'cards':
+        rng = np.random.default_rng(72)
+        for y in range(0, len(page), 160):
+            card = page[y:y + 144, 20:-20]
+            colors = rng.integers(0, 256, (3, 5, 3), dtype=np.uint8)
+            card[:] = cv2.resize(colors, (card.shape[1], len(card)), interpolation=cv2.INTER_CUBIC)
+        page = cv2.GaussianBlur(page, (15, 15), 3)
+    elif layout == 'chapters':
+        for row, y in enumerate(range(0, len(page), 80)):
+            cv2.line(page, (0, y), (width, y), rule, 4)
+            text(f'Chapter {row + 1}: invoice {row * 7919:07d} / order {row * 757:06d}', 25, y + 52)
+    else:
+        for x in (20, 260, 500, 740):
+            cv2.line(page, (x, 0), (x, len(page)), rule)
+        for row, y in enumerate(range(0, len(page), 32)):
+            cv2.line(page, (0, y), (width, y), rule)
+            text(f'{row * 7919:08d}', 36, y + 23)
+            text(f'{row * 123.57:,.2f}', 276, y + 23)
+            text(layout, 516, y + 23)
+    before, after = page[:height].copy(), page[shift:].copy()
+    before[:, -12:] = after[:, -12:] = rule
+    before[:90, -12:] = after[12:102, -12:] = thumb
+    a, b = pixmap(before, dpr), pixmap(after, dpr)
+    assert find_overlap(a, b) == 0
+    assert find_shift(a, b) == (height - shift, 0, 0)
+    stitcher = ImageStitcher()
+    assert stitcher.feed(a) and stitcher.feed(b)
+    assert stitcher.result.toImage() == pixmap(np.vstack([before, after[-shift:]]), dpr).toImage()
+
+
 def test_repeated_noisy_rows_are_ambiguous(qapp):
     repeated = np.tile(texture(48), (12, 1, 1))
     after = repeated[23:535].copy()
@@ -126,6 +170,8 @@ def test_auto_smooth_step_blink_and_unscrollable_target(session):
     assert send.call_args.args[1] == .5
     flow._on_injected_wheel(-60)
     assert flow._sample_timer.isActive() and not flow._auto_pending
+    flow._enter_recovery()
+    assert flow._settled_step == 0
 
 
 def test_first_no_motion_is_not_bottom_or_recovery(session):

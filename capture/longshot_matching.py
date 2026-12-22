@@ -245,7 +245,7 @@ def context_matches(previous, new, start, rows):
             hi = int(active.max(initial=end - 1)) + 1
             left, right = lo + max(0, -d), hi - max(0, d)
             src, dst = _visible_rows(left, right, d, start, end, header, footer)
-            if _consistent(a[src], b[dst]):
+            if len(overlap := a[src]) > 0 and _consistent(overlap, b[dst]):
                 matches = [Motion(d, left, right, header, footer)]
     if matches and all(m.last <= start and m.first + m.delta >= end for m in matches):
         # 两端孤立图案相等时，查找是否另有穿过选区两界的连续正文，不能只取框内短重复块。
@@ -376,9 +376,12 @@ def _vote(a, b):
     step = max(1, width // 256)
     source = np.ascontiguousarray(a[:, ::step], dtype=np.float32)
     target = np.ascontiguousarray(b[:, ::step], dtype=np.float32)
-    # 每个高度最多一票，横向分块避免一处悬停遮住整条带。
-    votes = np.zeros(2 * rows - 1, dtype=np.int32)
-    possible = np.zeros_like(votes)
+    # 横向各块独立计票，避免统一的币种、操作列或网格线替整行投票。
+    shifts = np.arange(1 - rows, rows)
+    votes = np.zeros_like(shifts)
+    possible = np.zeros_like(shifts)
+    bands = np.zeros_like(shifts)
+    strength = np.zeros_like(shifts, dtype=float)
     for y in np.linspace(0, rows - band, 10, dtype=int):
         scores = []
         for strip, block in zip(np.array_split(source, 3, axis=1), np.array_split(target[y:y + band], 3, axis=1)):
@@ -388,16 +391,24 @@ def _vote(a, b):
         if scores:
             offset = rows - 1 - y
             region = slice(offset, offset + rows - band + 1)
-            possible[region] += 1
-            votes[region] += np.max(scores, axis=0) >= .94
-    # 只按票数会偏爱交叠较长的假位置。可见条带少的重复副本也有否决权。
-    confidence = np.where(votes >= 2, votes / np.maximum(1, possible), 0)
-    best = int(confidence.argmax())
-    if votes[best] < 3 or confidence[best] < .65:
+            scores = np.asarray(scores)
+            hits = scores >= .94
+            possible[region] += len(scores)
+            votes[region] += hits.sum(axis=0)
+            bands[region] += hits.any(axis=0)
+            strength[region] += np.where(hits, scores, 0).sum(axis=0)
+    # 至少三票且来自不同高度；只有两票或超出可信交叠范围的远端副本不参加排名。
+    eligible = (votes >= 3) & (bands >= 2) & (np.abs(shifts) <= rows * 2 // 3)
+    confidence = np.where(eligible, votes / np.maximum(1, possible), 0)
+    peak = confidence.max()
+    if peak < .65:
         return None
-    if np.partition(confidence, -2)[-2] >= confidence[best] - .15:
+    # 高 DPI 平滑边缘会让主峰附近几行同票，按相关度定位峰心，邻行不算独立竞争位置。
+    tied = np.flatnonzero(confidence == peak)
+    best = tied[np.argmax(strength[tied] / votes[tied])]
+    if np.any((np.abs(shifts - shifts[best]) > 2) & (confidence >= peak - .15)):
         return None
-    return best - rows + 1
+    return int(shifts[best])
 
 
 def _voted_motion(a, b):
@@ -412,7 +423,7 @@ def _voted_motion(a, b):
     if rows < 24:
         return None
     shift = _vote(a[top:height - bottom], b[top:height - bottom])
-    if not shift or abs(shift) > rows * 2 // 3:
+    if not shift:
         return None
     left, right = top + max(0, -shift), height - bottom - max(0, shift)
     if not _local_noise(a[left + shift:right + shift], b[left:right]):

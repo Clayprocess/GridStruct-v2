@@ -1138,6 +1138,7 @@ class LongShotFlow(QObject):
 
     def _enter_recovery(self):
         self._recovering = True
+        self._settled_step = 0
         self._attempted_frame = self._candidate
         self._auto_pending = False
         self._hook.cancel_scroll()
