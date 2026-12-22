@@ -22,7 +22,7 @@ from tools.check_recognition_workbench import close, flush, ready_dialog, wait
 from ui import install_theme_updates
 
 CTRL, SHIFT, ALT = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier
-OUTPUTS = {Qt.Key_W: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot", Qt.Key_O: "ocr"}
+OUTPUTS = {Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot", Qt.Key_O: "ocr"}
 
 
 def check_capture(app):
@@ -35,7 +35,7 @@ def check_capture(app):
         QTest.keyClick(overlay._windows[0], key)
     assert not signals
     overlay._set_selection(QRect(5, 5, 300, 160))
-    QTest.keyClick(overlay._windows[0], Qt.Key_T)
+    QTest.keyClick(overlay._windows[0], Qt.Key_W)
     for key in OUTPUTS:
         QTest.keyClick(overlay._windows[0], key, SHIFT)
     assert not signals
@@ -58,16 +58,16 @@ def check_capture(app):
             edit.show()
             edit.setFocus()
             assert edit.hasFocus()
-            QTest.keyClicks(edit, "owtplrc12345678")
+            QTest.keyClicks(edit, "owtasd,.plrc12345678")
             QTest.keyClick(edit, Qt.Key_Backspace)
-            assert (edit.text() if isinstance(edit, QLineEdit) else edit.toPlainText()) == "owtplrc1234567"
+            assert (edit.text() if isinstance(edit, QLineEdit) else edit.toPlainText()) == "owtasd,.plrc1234567"
             edit.hide()
         action.assert_not_called()
         select.assert_not_called()
         button.setFocus()
-        QTest.keyClick(button, Qt.Key_T)
+        QTest.keyClick(button, Qt.Key_W)
         action.assert_not_called()
-        assert bar._overflow["table"].text() == "工作台\tW"
+        assert bar._overflow["table"].text() == "工作台\tT"
         for key, name in OUTPUTS.items():
             hint = chr(key)
             assert f"({hint})" in bar._buttons[name].toolTip()
@@ -85,16 +85,23 @@ def check_capture(app):
     draw_rect(app, window)
     canvas = window._canvas
     mark = next(i for i in canvas.scene().items() if getattr(i, "tool_id", "") == "rect")
-    mark.setSelected(True)
+    canvas.scene().clearSelection()
     canvas.restore_focus()
     flush(app)
+    QTest.keyClick(canvas, Qt.Key_A, CTRL)
+    assert mark.isSelected()
     QTest.keyClick(canvas, Qt.Key_Backspace)
+    assert mark.scene() is None
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
+    mark.setSelected(True)
     QTest.keyClick(canvas, Qt.Key_Delete)
     assert mark.scene() is None
     QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
     QTest.keyClick(canvas, Qt.Key_Z, CTRL | SHIFT)
+    assert mark.scene() is None
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
     QTest.keyClick(canvas, Qt.Key_Y, CTRL)
     assert mark.scene() is None

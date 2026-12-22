@@ -1,6 +1,6 @@
 # 标注画布：QGraphicsView + QGraphicsScene。
 # 背景为截图（按 DPR 缩放到逻辑坐标），标注图元画在上面。
-# 工具状态机：当前工具为 None 时为选择模式（点选/Delete 删除）。
+# 工具状态机：当前工具为 None 时为选择模式（点选后 Delete 或 Backspace 删除）。
 
 from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsPixmapItem, QGraphicsItem, QGraphicsTextItem, QFrame, QMenu, QApplication,
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import (
     QPainter, QPixmap, QKeySequence, QUndoStack, QPen, QColor, QCursor, QTextCursor, QTransform, QUndoCommand,
 )
-from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QSize, Signal
+from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QSize, Signal, QSignalBlocker
 from copy import copy
 
 from .items import (MarkStyle, arrow_heads, SerialMarkItem, TextMarkItem, ArrowMarkItem, LineMarkItem,
@@ -29,6 +29,13 @@ _REMEMBERED_STYLE = ("color", "width", "font_size", "font_family",
                      "text_alignment", "text_background",
                      "text_outline", "background_color", "outline_color", "mosaic_shape", "mosaic_mode",
                      "mosaic_strength", "mosaic_size", "opacity", "eraser_size", "wheel_enabled")
+
+
+def redo_shortcut(event):
+    return (event.key(), event.modifiers()) in (
+        (Qt.Key_Y, Qt.ControlModifier),
+        (Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier),
+    )
 
 
 def _handles(item):
@@ -225,6 +232,14 @@ class AnnotationCanvas(QGraphicsView):
     def options_tool_id(self):
         selected = self._selected_marks()
         return selected[0].tool_id if selected else self._tool_id
+
+    def select_all_marks(self):
+        self._finish_tool()
+        with QSignalBlocker(self._scene):
+            for item in self._scene.items():
+                if hasattr(item, "style_keys") and item.flags() & QGraphicsItem.ItemIsSelectable:
+                    item.setSelected(True)
+        self._selection_changed()
 
     def _selected_marks(self):
         return [item for item in self._scene.selectedItems() if hasattr(item, "style_keys")]
@@ -596,7 +611,7 @@ class AnnotationCanvas(QGraphicsView):
                 targets = [hit]
             if targets:
                 menu = _DeleteMenu(self)
-                label = "删除此标注" if selectable else "删除选中标注\tDelete"
+                label = "删除此标注" if selectable else "删除选中标注\tDelete / Backspace"
                 delete = menu.addAction(menu_icon("trash"), label)
                 if menu.exec(e.globalPosition().toPoint()) is delete:
                     self._delete_marks(targets)
@@ -719,10 +734,10 @@ class AnnotationCanvas(QGraphicsView):
         if e.matches(QKeySequence.Undo):
             self.undo()
             return
-        if e.key() == Qt.Key_Y and e.modifiers() == Qt.ControlModifier:
+        if redo_shortcut(e):
             self.redo()
             return
-        if e.key() == Qt.Key_Delete and not e.modifiers():
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and not e.modifiers():
             self._finish_drag()
             sel = self._scene.selectedItems()
             if sel:

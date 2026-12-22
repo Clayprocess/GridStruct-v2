@@ -84,7 +84,7 @@ _END_BUTTONS: list[tuple[str, str, str]] = [
     (CANCEL_ID, "退出截图", "x"),
     (CONFIRM_ID, "复制截图", "copy"),
 ]
-_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_W: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
+_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
 
 
 def shortcut_action(event):
@@ -377,7 +377,7 @@ class FloatPanel(QWidget):
         undo = self._make_button(*UNDO_ACTION)
         undo.setEnabled(False)
         # 同 PixPin 默认工具条只放撤销；重做没有按钮，在提示里写上快捷键。
-        undo.setToolTip("撤销 (Ctrl+Z)，重做 (Ctrl+Y)")
+        self.set_undo_hint()
         undo.clicked.connect(lambda: self.actionTriggered.emit("undo"))
         layout.addWidget(undo)
         layout.addWidget(self._make_separator())
@@ -941,6 +941,10 @@ class FloatPanel(QWidget):
         self._buttons[action_id].hide()
         if action_id in self._overflow:
             self._overflow[action_id].setVisible(False)
+
+    def set_undo_hint(self, *, trimming=False):
+        self._buttons["undo"].setToolTip(
+            "撤销去白边 (Ctrl+Z)" if trimming else "撤销 (Ctrl+Z)，重做 (Ctrl+Y) 或 Ctrl+Shift+Z")
 
     def set_undo_enabled(self, enabled: bool) -> None:
         self._buttons["undo"].setEnabled(enabled)

@@ -55,9 +55,11 @@ def _edges(pixels, lines, cross):
     return solid & (ink.sum(axis=2) >= 9)
 
 
-def _tiles(horizontal, vertical, xs, ys):
+def _tiles(horizontal, vertical, xs, ys, cancelled):
     tiles = {}
     for r, top in enumerate(horizontal[:-1]):
+        if cancelled():
+            return {}
         for c, edge in enumerate(top):
             if not edge or not vertical[c][r]:
                 continue
@@ -90,17 +92,20 @@ def _tiles(horizontal, vertical, xs, ys):
     return tiles
 
 
-def visual_grids(frame, window):
+def visual_grids(image, origin, window, cancelled=lambda: False):
     """只保留共享边线的二维连通表格。相互隔开的网页卡片不能连成表。"""
-    region = QRect(frame.physical_origin, frame.pixmap.size()).intersected(window)
-    local = region.translated(-frame.physical_origin)
-    image = _image(frame)
+    region = QRect(origin, image.size()).intersected(window)
+    if region.width() < 36 or region.height() < 27 or cancelled():
+        return ()
+    local = region.translated(-origin)
+    if image.depth() != 32:
+        image = image.convertToFormat(QImage.Format_RGB32)
     pixels = _pixels(image)[local.top() : local.bottom() + 1, local.left() : local.right() + 1]
     xs = _lines(pixels, 7)
-    if len(xs) < 4 or len(xs) > region.width() // 12 + 1:
+    if cancelled() or len(xs) < 4 or len(xs) > region.width() // 12 + 1:
         return ()
     ys = _lines(pixels.T, 13)
-    if len(ys) < 4 or len(ys) > region.height() // 9 + 1:
+    if cancelled() or len(ys) < 4 or len(ys) > region.height() // 9 + 1:
         return ()
     vertical = _edges(pixels, xs, ys)
     horizontal = _edges(pixels.T, ys, xs)
@@ -121,12 +126,15 @@ def visual_grids(frame, window):
         vertical.tolist(),
         (xs + region.x()).tolist(),
         (ys + region.y()).tolist(),
+        cancelled,
     )
     grids = []
     while tiles:
         pending = [next(iter(tiles))]
         cells = {}
         while pending:
+            if cancelled():
+                return ()
             r, c = pending.pop()
             cell = tiles.pop((r, c), None)
             if cell is None:

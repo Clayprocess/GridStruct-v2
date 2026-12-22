@@ -276,6 +276,27 @@ class ScreenManager(QObject):
                                         round((offset.y() + rect.height()) / dpr))
         return QRect(start, QSize(end.x() - start.x(), end.y() - start.y()))
 
+    def step_cursor(self, pos, delta):
+        """Windows 以原生像素瞄准，避免 150% 下按一步跳过像素。"""
+        from PySide6.QtGui import QCursor
+
+        if QApplication.platformName() == "windows":
+            from ctypes import wintypes
+            point = wintypes.POINT()
+            user = ctypes.windll.user32
+            if user.GetCursorPos(ctypes.byref(point)):
+                pixel = QPoint(point.x, point.y) + delta
+                screen = self.physical_screen_at(pixel)
+                if screen and user.SetCursorPos(pixel.x(), pixel.y()):
+                    return self.physical_to_logical(pixel, screen), pixel
+            return pos, None
+        target = pos + delta
+        screen = self.screen_at(target)
+        if screen and self._records[screen][0].contains(target):
+            QCursor.setPos(target)
+            return target, None
+        return pos, None
+
     def cursor_position(self):
         from PySide6.QtGui import QCursor
         if sys.platform == "win32":

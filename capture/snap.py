@@ -19,9 +19,9 @@
 
 import ctypes
 import sys
-from threading import Condition, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 import time
-from PySide6.QtCore import QObject, QTimer, Signal, QRect, QPoint, Slot, Qt
+from PySide6.QtCore import QObject, QTimer, Signal, QRect, QPoint, Slot, Qt, QThreadPool
 
 from .teams import TeamsProbe
 from .visual_grid import visual_grids
@@ -33,6 +33,7 @@ class _Results(QObject):
     """住在界面线程的转发器：工作线程发信号会自动排队到界面线程，不用轮询。"""
 
     done = Signal(object)
+    gridReady = Signal(object, object)
 
 
 _results = None
@@ -167,6 +168,13 @@ class _Worker:
                     _abandoned -= 1
 
 
+def _scan_grid(channel, cancel, image, origin, window):
+    # 只读取冻结的 QImage，屏幕、QPixmap 和吸附状态留在界面线程。
+    grids = visual_grids(image, origin, window, cancel.is_set)
+    if not cancel.is_set():
+        channel.gridReady.emit(cancel, grids)
+
+
 class RegionDetector(QObject):
     """同步命中窗口快照，后台用 MSAA 点命中补出鼠标下的控件层级。"""
 
@@ -181,6 +189,7 @@ class RegionDetector(QObject):
         self._cells = {}
         self._frames = {frame.screen: frame for frame in frames}
         self._grids = {}
+        self._grid_request = None
         self._visual_cells = ()
         self._cell = None
         self._slow = {}
@@ -198,6 +207,7 @@ class RegionDetector(QObject):
         self._level = 0
         self._channel = _result_channel()
         self._channel.done.connect(self._on_result)
+        self._channel.gridReady.connect(self._on_grid)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setTimerType(Qt.PreciseTimer)
@@ -205,6 +215,30 @@ class RegionDetector(QObject):
         if _IS_WIN and not only_window and _abandoned < _MAX_ABANDONED:
             # 第一次悬停前就在工作线程里建好对象，首个框不用再等 AccessibleObjectFromWindow。
             self._worker = _Worker(self._channel, _warm_targets(self._window_api, self._windows))
+
+    def _cancel_grid(self):
+        if self._grid_request is not None:
+            self._grid_request[1].set()
+            self._grid_request = None
+
+    def _request_grid(self, key, screen, window):
+        if self._grid_request is not None:
+            return
+        frame = self._frames[screen]
+        image, origin = frame.pixmap.toImage(), QPoint(frame.physical_origin)
+        cancel = Event()
+        self._grid_request = (key, screen), cancel
+        channel = self._channel
+        QThreadPool.globalInstance().start(lambda: _scan_grid(channel, cancel, image, origin, window))
+
+    @Slot(object, object)
+    def _on_grid(self, cancel, grids):
+        if self._grid_request is None or self._grid_request[1] is not cancel:
+            return
+        target, _ = self._grid_request
+        self._grid_request = None
+        self._grids[target] = grids
+        self.detect(self._last)
 
     def _refresh_hover(self):
         self.detect(self._last)
@@ -227,6 +261,7 @@ class RegionDetector(QObject):
             self._point = (point.x(), point.y())
             hit = self._lookup(*self._point)
         if hit is None:
+            self._cancel_grid()
             self._chain = []
             self._shown_key = None
             self._publish(QRect())
@@ -234,6 +269,8 @@ class RegionDetector(QObject):
         hwnd, window_rect = hit
         key = (hwnd, window_rect.getRect())
         x, y = self._point
+        if self._grid_request and (self._grid_request[0] != (key, screen) or self._cells.get(key)):
+            self._cancel_grid()
         if not self._only_window:
             native = self._cells.get(key)
             if native:
@@ -241,8 +278,8 @@ class RegionDetector(QObject):
             elif screen in self._frames:
                 # 桌面已冻结，每个窗口在每块屏幕上只解析一次，包括没有表格的结果。
                 if (key, screen) not in self._grids:
-                    self._grids[key, screen] = visual_grids(self._frames[screen], window_rect)
-                for cells in self._grids[key, screen]:
+                    self._request_grid(key, screen, window_rect)
+                for cells in self._grids.get((key, screen), ()):
                     self._cell = next((c for c in cells if c.contains(point)), None)
                     if self._cell is not None:
                         self._visual_cells = cells
@@ -393,6 +430,8 @@ class RegionDetector(QObject):
             return
         self._stopping = True
         self._refresh_timer.stop()
+        self._cancel_grid()
+        self._channel.gridReady.disconnect(self._on_grid)
         self._channel.done.disconnect(self._on_result)
         if self._worker is not None:
             # 还卡在查询里的线程计入丢弃名额，反复截图同一个卡住的程序时不会越堆越多。

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
 from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 
-from .canvas import AnnotationCanvas
+from .canvas import AnnotationCanvas, redo_shortcut
 from .toolbar import FloatPanel, shortcut_action, shortcut_tool
 from .options import ToolOptions
 from .privacy import apply_redactions, matching_boxes
@@ -51,7 +51,8 @@ class AnnotationWindow(QWidget):
 
     def __init__(self, pixmap: QPixmap, pos: QPoint, theme_mode: str = "light", *,
                  scrollable: bool = False, capture_region: QRect | None = None,
-                 toolbar_pos: QPoint | None = None, longshot: bool = True, record: bool = False):
+                 toolbar_pos: QPoint | None = None, toolbar: FloatPanel | None = None,
+                 longshot: bool = True, record: bool = False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self._mode = theme_mode
         self._capture_position = QPoint(pos)
@@ -77,7 +78,13 @@ class AnnotationWindow(QWidget):
         self.resize(pixmap.deviceIndependentSize().toSize() + QSize(2 * _FRAME, 2 * _FRAME))
         self.move(pos - QPoint(_FRAME, _FRAME))
 
-        self._toolbar = FloatPanel(mode=theme_mode, parent=self, record=record)
+        self._toolbar = toolbar or FloatPanel(mode=theme_mode, parent=self, record=record)
+        if toolbar is not None:
+            # 重设原生父窗口会先隐藏工具条；沿用当前窗口直到标注结束。
+            self.destroyed.connect(toolbar.deleteLater)
+            toolbar.set_undo_hint()
+            toolbar.set_undo_enabled(False)
+            toolbar.clear_selection()
         # 显示前就沿用框选主条的位置，二级面板单独布局。
         self._toolbar.set_manual_position(toolbar_pos)
         if not longshot:
@@ -480,7 +487,10 @@ class AnnotationWindow(QWidget):
                 self.select_tool(tool)
         elif event.matches(QKeySequence.Undo):
             self._on_action("undo")
-        elif event.key() == Qt.Key_Y and event.modifiers() == Qt.ControlModifier:
+        elif event.matches(QKeySequence.SelectAll):
+            self._canvas.select_all_marks()
+            self._focus_canvas()
+        elif redo_shortcut(event):
             self._on_action("redo")
         else:
             return False

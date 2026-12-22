@@ -293,3 +293,78 @@ def test_automatic_ocr_borderless_table(qapp, monkeypatch):
         service.shutdown()
         qapp.clipboard().clear()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_double_click_and_output_keys(make_pin, qapp, tmp_path, monkeypatch):
+    image, records = sheet()
+    pin = make_pin(image, records)
+    view = pin._content.viewport()
+    point = QPoint(175, 100)
+    QTest.mouseClick(view, Qt.LeftButton, pos=point)
+    QTest.mouseDClick(view, Qt.LeftButton, pos=point)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=point)
+    assert qapp.clipboard().text() == "USD 1 200" and pin.isVisible()
+    QTest.keyClick(view, Qt.Key_1)
+    assert pin._rotation == 270
+    QTest.keyClick(view, Qt.Key_2)
+    assert pin._rotation == 0
+    QTest.mouseClick(view, Qt.LeftButton, pos=QPoint(8, 8))
+    QTest.keyClick(view, Qt.Key_C, Qt.ControlModifier)
+    assert qapp.clipboard().image() == image
+    path = tmp_path / "pin.png"
+    monkeypatch.setattr("pin.window.QFileDialog.getSaveFileName", lambda *_: (str(path), "PNG (*.png)"))
+    QTest.keyClick(view, Qt.Key_S, Qt.ControlModifier)
+    assert QImage(str(path)) == image
+    QTest.mouseDClick(view, Qt.LeftButton, pos=QPoint(8, 8))
+    assert pin._closed
+
+
+def test_toggle_visible_pins(qapp, monkeypatch, tmp_path):
+    import pin
+    from main import _bind_hotkeys
+    from PySide6.QtCore import QSettings
+    from tray import create_tray
+
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    monkeypatch.setattr(pin, "_schedule_save", Mock())
+    monkeypatch.setattr(pin, "save_pins", Mock())
+    monkeypatch.setattr(pin, "_open_pins", [])
+    monkeypatch.setattr(pin, "_hidden_pins", set())
+    callbacks = dict.fromkeys(("pin", "screenshot", "record", "document", "selection"), Mock())
+    tray = create_tray(qapp, callbacks)
+    keys = Mock()
+    keys.register.side_effect = range(1, 10)
+    settings = QSettings(str(tmp_path / "keys.ini"), QSettings.IniFormat)
+    apply, _ = _bind_hotkeys(keys, callbacks, settings, tray)
+    assert not apply({"toggle_pins": "F7"})
+    toggle = keys.register.call_args.args[1]
+    menu = tray.contextMenu()
+    action = next(a for a in menu.actions() if a.text() == "隐藏全部贴图\tF7")
+    try:
+        first = pin.show_text_pin("first", QPoint(70, 80))
+        first.set_topmost(False)
+        first.set_locked(True)
+        first.set_opacity(.65)
+        second = pin.show_text_pin("second")
+        other = pin.show_text_pin("editing")
+        other.hide()
+        before = first.geometry(), first.state(), first.windowOpacity()
+        action.trigger()
+        assert not first.isVisible() and not second.isVisible()
+        menu.aboutToShow.emit()
+        assert action.text() == "显示全部贴图\tF7"
+        second._allow_close = True
+        second.close()
+        new = pin.show_text_pin("new")
+        toggle()
+        assert first.isVisible() and new.isVisible() and not other.isVisible()
+        assert (first.geometry(), first.state(), first.windowOpacity()) == before
+        assert not pin.pins_hidden()
+        menu.aboutToShow.emit()
+        assert action.text() == "隐藏全部贴图\tF7"
+    finally:
+        for window in list(pin._open_pins):
+            window._allow_close = True
+            window.close()
+        tray.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)

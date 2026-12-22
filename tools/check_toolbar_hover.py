@@ -50,7 +50,7 @@ def first_hover(editor, panel, group):
 
 
 def check_recognition_buttons(panel):
-    for key, hint, icon in (("ocr", "快捷识别 (O)", "scan-text"), ("table", "工作台 (W)", "sidebar")):
+    for key, hint, icon in (("ocr", "快捷识别 (O)", "scan-text"), ("table", "工作台 (T)", "sidebar")):
         button = panel._buttons[key]
         assert button.toolTip() == button.accessibleName() == hint
         assert panel._icon_names[key] == icon and not button.icon().isNull()
@@ -228,9 +228,8 @@ def button_state(panel, group):
 
 
 class ButtonPaints(QObject):
-    def __init__(self, old, group):
+    def __init__(self, group):
         super().__init__()
-        self.old = old
         self.group = group
         self.frames = []
         self.new_paints = 0
@@ -243,9 +242,9 @@ class ButtonPaints(QObject):
             if isinstance(panel, FloatPanel) and widget is panel._buttons[self.group]:
                 if event.type() == QEvent.Paint:
                     self.frames.append(button_state(panel, self.group))
-                    if panel is not self.old:
+                    if panel._options is not None:
                         self.new_paints += 1
-                elif panel is not self.old:
+                else:
                     self.frames.append("标注按钮被隐藏")
         return False
 
@@ -309,12 +308,13 @@ def check_button_frames(app, group, region, above, animate, mode, native=None):
     old = flow._panel
     expected = button_state(old, group)
     assert expected[2:] == (True, True, 1)
-    watch = ButtonPaints(old, group)
+    watch = ButtonPaints(group)
     app.installEventFilter(watch)
     try:
         # 首次 Show 与延后定位之间可能已绘制，不能手动补调定位。
         QTest.mouseClick(old._buttons[group], Qt.LeftButton)
         panel = flow._ann._toolbar
+        assert panel is old
         watch.frames.append(button_state(panel, group))
         deadline = monotonic() + 3
         while monotonic() < deadline:
@@ -364,7 +364,7 @@ def check_scrolling_toolbar(app):
         apply_theme(app, mode)
         flow = ScreenshotFlow(app)
         flow._longshot = SimpleNamespace(region=QRect(110, 124, 300, 220))
-        watch = ButtonPaints(None, "text")
+        watch = ButtonPaints("text")
         app.installEventFilter(watch)
         try:
             with patch("ui.motion.motion_enabled", return_value=motion):
