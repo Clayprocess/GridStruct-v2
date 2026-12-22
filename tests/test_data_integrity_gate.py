@@ -520,3 +520,16 @@ def test_joined_scope_and_confirmation(multipage, tmp_path, label, total, delta)
     multipage._join.click()
     if label == "合计":
         assert "差额 +100" in cell.toolTip()
+
+
+@pytest.mark.parametrize("raw", ["12,345.67①", "123²", "123₄", "123⑳", "123½", "123¼"])
+def test_pdf_numeric_footnotes_stay_text_in_excel(tmp_path, raw):
+    from PySide6.QtCore import QRectF
+
+    from table.pdf_text import _lines
+
+    glyphs = [(ch, QRectF(i * 7, 0, 6, 11), i) for i, ch in enumerate(raw)]
+    result, = _lines(glyphs, raw)
+    assert_xlsx(tmp_path, result.text, expected=(raw,))
+    assert result.text == raw
+    assert "".join(ch for ch, _, _ in result.chars) == raw

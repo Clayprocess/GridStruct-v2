@@ -19,6 +19,7 @@ MIN_RULE_KERNEL = 12
 RULE_KERNEL_RATIO = 0.04
 RULE_EVIDENCE_THRESHOLD = 0.10
 STRONG_RULE_SUPPORT = 0.34
+FULL_RULE_SUPPORT = 0.93
 STRONG_RULE_SPAN = 0.42
 MIN_HORIZONTAL_RULES = 2
 MIN_VERTICAL_RULES = 2
@@ -103,6 +104,7 @@ class RuleEvidence:
     strong: bool
     image_width: int
     image_height: int
+    local_divider: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,8 +132,8 @@ class _TextRow:
         return (self.top + self.bottom) / 2
 
 
-def rule_masks(image):
-    """原分辨率上的长横线、竖线掩膜；Otsu 叠加自适应阈值，兼顾浅色细线和扫描底色。"""
+def _rule_ink(image):
+    """Otsu 叠加自适应阈值，兼顾浅色细线和扫描底色。"""
     import cv2
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -143,6 +145,14 @@ def rule_masks(image):
         adaptive = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, threshold_type,
                                          block, ADAPTIVE_THRESHOLD_C)
         ink = cv2.bitwise_or(ink, adaptive)
+    return ink
+
+
+def rule_masks(image):
+    """原分辨率上的长横线、竖线掩膜。"""
+    import cv2
+    height, width = image.shape[:2]
+    ink = _rule_ink(image)
     horizontal_mask = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(
         cv2.MORPH_RECT, (max(MIN_RULE_KERNEL, round(width * RULE_KERNEL_RATIO)), 1)))
     vertical_mask = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(
@@ -166,7 +176,8 @@ def detect_rules(image, masks=None):
     strong = (len(strong_horizontal) >= MIN_HORIZONTAL_RULES and len(strong_vertical) >= MIN_VERTICAL_RULES
               and strong_intersections >= MIN_RULE_INTERSECTIONS
               and strong_intersections / possible >= MIN_INTERSECTION_DENSITY)
-    return RuleEvidence(horizontal, vertical, strong, width, height)
+    local = strong and _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask)
+    return RuleEvidence(horizontal, vertical, strong, width, height, local)
 
 
 def _strong(lines, extent):
@@ -203,14 +214,45 @@ def _longest_run(values):
 
 # ---- 按 OCR 行和列空白建网格 ----
 
+def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask):
+    # 一格长的分隔线在长表中可能不足整轴的 10%。按相邻框线之间的跨度
+    # 查贯通墨迹，避免把重复对齐、彼此断开的字形当成分隔线。
+    borders = [[line.position for line in lines if line.support >= FULL_RULE_SUPPORT]
+               for lines in (horizontal, vertical)]
+    if min(map(len, borders)) < 2:
+        return False
+    ink = None
+    for axis, mask in enumerate((vertical_mask, horizontal_mask.T)):
+        kernel = max(MIN_RULE_KERNEL, round(len(mask) * RULE_KERNEL_RATIO))
+        limit = max(kernel, len(mask) * RULE_EVIDENCE_THRESHOLD)
+        for start, end in pairwise(borders[axis]):
+            if end - start > limit + 2:
+                continue
+            # 比形态学核更短的线会在开运算时消失，仅此时回查原图。
+            source = mask
+            if end - start < kernel + 2:
+                if ink is None:
+                    ink = _rule_ink(image)
+                source = ink if axis == 0 else ink.T
+            band = source[start+1:end]
+            through = np.count_nonzero(band, axis=0) >= len(band) * FULL_RULE_SUPPORT
+            for edge in borders[1-axis]:
+                through[max(0, edge - 3):edge + 4] = False
+            if through.any():
+                return True
+    return False
+
+
 def _ruled_grid(rules):
     """只在横竖线完整贯通时直接还原网格，局部断线仍交给结构模型识别合并格。"""
+    if rules.local_divider:
+        return None
     axes = []
     for lines, extent in ((rules.horizontal_lines, rules.image_height),
                           (rules.vertical_lines, rules.image_width)):
-        full = [line.position for line in lines if line.support >= .93]
+        full = [line.position for line in lines if line.support >= FULL_RULE_SUPPORT]
         if (len(full) < 2 or full[0] > 6 or full[-1] < extent - 7
-                or any(.34 <= line.support < .93 for line in lines)):
+                or any(STRONG_RULE_SUPPORT <= line.support < FULL_RULE_SUPPORT for line in lines)):
             return None
         axes.append((0, *full[1:-1], extent))
     if len(axes[0]) + len(axes[1]) >= 5:
@@ -498,11 +540,11 @@ def _empty_top_row(grid, tokens, rules):
 
 def _complete_axis(lines, edges, count):
     # 长表缺一格时整线覆盖仍可能超过 93%。最长连续段必须连接两侧外框。
-    borders = [line.position for line in edges if line.support >= .93]
+    borders = [line.position for line in edges if line.support >= FULL_RULE_SUPPORT]
     pitch = min(b - a for a, b in pairwise(borders))
     full = 0
     for line in lines:
-        if line.support >= .93:
+        if line.support >= FULL_RULE_SUPPORT:
             if line.span_start > borders[0] + 2 or line.span_end < borders[-1] - 1:
                 return False
             full += 1

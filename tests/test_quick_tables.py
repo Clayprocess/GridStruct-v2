@@ -7,8 +7,10 @@ import sys
 from unittest.mock import Mock, patch
 
 import pytest
-from PySide6.QtGui import QColor, QFontDatabase, QPainter
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QFontDatabase, QImage, QPainter, QTransform
 
+from ocr import OCRResult
 from styles import tokens as T
 from table.analysis import analyze
 from table.review import build_document
@@ -58,9 +60,6 @@ def test_ambiguous_tables_require_structure(qapp, kind):
 
 @pytest.mark.parametrize("kind", ["red", "blue", "tilt+8", "tilt-8", "highlight", "metadata", "booktabs"])
 def test_font_sources_preserve_cells(qapp, kind):
-    from PySide6.QtCore import QRect
-
-    from ocr import OCRResult
     from table.continuation import AmountMeta, PageContext, extract_amount_meta
     from table.deskew import detect_skew, straighten
     from table.model import Rect
@@ -100,3 +99,65 @@ def test_short_divider_in_only_one_row_needs_structure(qapp):
     model.suggest_grid.return_value = None
     analyze(image, results, structure_recognizer=model)
     assert model.suggest_grid.call_count == 1
+
+
+@pytest.mark.parametrize("pdf_text", [False, True])
+def test_long_table_local_header_divider_preserves_merges(qapp, pdf_text):
+    from table.model import CellMerge, GridSpec
+
+    image = QImage(621, 669, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    results = []
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        for y in range(10, 659, 54):
+            painter.drawLine(10, y, 610, y)
+        for x in range(10, 611, 200):
+            painter.drawLine(x, 10, x, 658)
+        for r in range(12):
+            first = ((60, "12"), (160, "34")) if r == 0 else ((110, "12"),)
+            for x, value in (*first, (310, "56"), (510, "78")):
+                box = QRect(x - 12, 27 + 54 * r, 24, 20)
+                painter.drawText(box, Qt.AlignCenter, value)
+                results.append(OCRResult(box, value, .99, pdf_text=pdf_text))
+
+    # 同样的文字框，只有画出首行的分隔线才要求模型补出下方 11 个合并格。
+    merges = tuple(CellMerge(r, 0, r + 1, 2) for r in range(1, 12))
+    model = Mock()
+    model.suggest_grid.return_value = GridSpec(
+        (0, *(2 + 54 * r for r in range(1, 12)), 654), (0, 102, 202, 402, 606), merges)
+    analyze(image, results, structure_recognizer=model)
+    model.suggest_grid.assert_not_called()
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        painter.drawLine(110, 10, 110, 64)
+    _, (table,) = analyze(image, results, structure_recognizer=model)
+    model.suggest_grid.assert_called_once()
+    doc = build_document(table.tokens, table.suggestion.selected.grid)
+    assert doc.grid.column_count == 4 and doc.grid.merges == merges
+    assert doc.rows[0] == ("12", "34", "56", "78")
+    assert doc.rows[1:] == (("12", "", "56", "78"),) * 11
+
+
+@pytest.mark.parametrize("angle", [0, 90])
+def test_divider_shorter_than_morphology_kernel(qapp, angle):
+    # 30 个行带使单行线段短于整图 4% 的形态学核，转置后同样不能丢局部横线。
+    image = QImage(621, 1641, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        for y in range(10, 1631, 54):
+            painter.drawLine(10, y, 610, y)
+        for x in range(10, 611, 200):
+            painter.drawLine(x, 10, x, 1630)
+    model = Mock()
+    model.suggest_grid.return_value = None
+    results = [OCRResult(QRect(25, 25, 20, 18), "12", .99)]
+    transform = QTransform().rotate(angle)
+    analyze(image.transformed(transform), results, structure_recognizer=model)
+    model.suggest_grid.assert_not_called()
+    with QPainter(image) as painter:
+        painter.setPen(QColor(T.LIGHT["foreground"]))
+        painter.drawLine(110, 550, 110, 604)
+    analyze(image.transformed(transform), results, structure_recognizer=model)
+    model.suggest_grid.assert_called_once()

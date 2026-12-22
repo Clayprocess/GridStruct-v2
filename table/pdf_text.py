@@ -97,6 +97,17 @@ def _adjacent(text, start, end):
     return 0 < end - start <= 3 and text[start+1:end] in ("", "\r", "\n", "\r\n")
 
 
+def _safe_glyph(ch):
+    # 数字脚注、带圈序号和分数不能兼容分解，否则可能把注号写入 Excel 金额。
+    if ch in "−﹣‐‑":
+        return "-"
+    if ("\uff01" <= ch <= "\uff5e" or ch in "﹐﹒"
+            or "\u2e80" <= ch <= "\u2fdf" or "\uf900" <= ch <= "\ufaff"
+            or "\ufb00" <= ch <= "\ufb06"):
+        return normalize("NFKC", ch)
+    return ch
+
+
 def _number_marks(glyphs, text):
     # 逗号常低于整行，甚至更靠近下一行。只借同一数字串两侧可见数字的基线，
     # 不从可能被遮盖的原文补字，也不按整页内容流重排。
@@ -120,7 +131,8 @@ def _number_marks(glyphs, text):
 
 def _lines(glyphs, text):
     # 原始索引只用于核对字框和相邻关系。兼容连字展开后按等宽子框保留分格证据。
-    normalized = [(normalize("NFKC", ch), box, pos) for ch, box, pos in glyphs]
+    text = text.translate(str.maketrans("\u3000\u00a0\u202f\u2009", "    "))
+    normalized = [(_safe_glyph(ch), box, pos) for ch, box, pos in glyphs]
     height = median([b.height() for ch, b, _ in normalized if ch.isalnum()]
                     or [b.height() for _, b, _ in normalized])
     ordered = sorted(_number_marks(normalized, text), key=lambda g: g[0])
@@ -144,16 +156,20 @@ def _lines(glyphs, text):
             if chars:
                 gap = box.left() - chars[-1][2]
                 prev = chars[-1][0]
-                # 全角数字和标点的字面留白很宽，明确空格和跨列大间距仍要保留。
+                # 全角标点的墨迹可能偏在字框一侧。两个数字之间则按实际字宽
+                # 折算中心距，超过一个全角字的步长就不能把列缝当作字内留白。
                 wide = east_asian_width(text[last]) == "F" or east_asian_width(text[pos]) == "F"
+                limit = height * (1.6 if wide else .65)
+                if wide and prev.isdecimal() and ch.isdecimal():
+                    width = (chars[-1][2] - chars[-1][1] + box.width()) / 2
+                    limit = min(height, limit - width)
                 number = (_adjacent(text, last, pos) and prev in "-(0123456789,."
-                          and ch in "0123456789,.)"
-                          and gap <= height * (1.6 if wide else .65))
+                          and ch in "0123456789,.)" and gap <= limit)
                 if not number and gap > height * .65:
                     result.append(_result(line, value, chars, len(result)))
                     chars = []
                     line, value = QRectF(), ""
-                elif not number and (gap > height * .45 or (pos - last <= 3 and " " in text[last + 1:pos])):
+                elif not number and (gap > height * .45 or (0 < pos - last <= 3 and " " in text[last+1:pos])):
                     value += " "
             line = line.united(box)
             value += ch

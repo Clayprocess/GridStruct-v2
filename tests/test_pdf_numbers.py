@@ -39,3 +39,17 @@ def test_pdfium_fragment_breaks_in_fullwidth_numbers():
     boxes = [(0, 0), (14, 3), (28, 6), (42, 8)]
     glyphs = [(text[i], QRectF(x, 0, 7, 11), i) for x, i in boxes]
     assert [line.text for line in _lines(glyphs, text)] == ["007 8"]
+
+
+def test_fullwidth_numbers_do_not_bridge_column_gap():
+    text = "００２９"
+    glyphs = [(ch, QRectF(x, 0, 6, 11), i) for i, (ch, x) in enumerate(zip(text, (0, 7, 26, 33)))]
+    assert [line.text for line in _lines(glyphs, text)] == ["00", "29"]
+
+
+def test_safe_compatibility_forms_keep_explicit_spaces():
+    text = "ＡＢ　﹣１﹐２３４﹒５６\u00a0Ｃ\u202fＤ\u2009Ｅ"
+    glyphs = [(ch, QRectF(i * 7, 0, 6, 11), pos)
+              for i, (pos, ch) in enumerate((p, c) for p, c in enumerate(text) if not c.isspace())]
+    line, = _lines(glyphs, text)
+    assert line.text == "AB -1,234.56 C D E"
