@@ -371,6 +371,70 @@ def check_combo_selection(combo, mode):
         combo.hidePopup()
 
 
+def check_capture_settings():
+    window, _ = capture.open_window(app, capture.sample())
+    bar = window._toolbar
+    card = bar._ocr_feedback
+    flag = Qt.WindowStaysOnTopHint
+    assert window.windowFlags() & flag and bar.windowFlags() & flag
+    with patch("translation.is_installed", return_value=False):
+        panel = preview(window, bar._translate)
+        dialog = open_settings(panel)
+        assert dialog.isVisible() and dialog.parentWidget() is panel
+        assert dialog.windowFlags() & flag and dialog.windowHandle().flags() & flag
+        dialog.reject()
+        flush(app)
+        assert app.activeModalWidget() is None
+
+        tray = SettingsDialog.open_from_tray(None)
+        assert not tray.windowFlags() & flag
+        for _ in range(2):
+            panel.settings.click()
+            flush(app)
+            assert tray.isVisible() and tray.windowHandle().flags() & flag and tray.windowFlags() & flag
+            assert tray.parentWidget() is None and not tray.isModal() and tray._import_zip.isVisible()
+            assert SettingsDialog.open_from_tray(None) is tray
+            assert not (tray.windowFlags() | tray.windowHandle().flags()) & flag
+        panel.settings.click()
+        panel.close()
+        flush(app)
+        assert tray.isVisible() and not tray.windowFlags() & flag
+        tray.close()
+        flush(app)
+
+        def tight():
+            assert card.height() == card.sizeHint().height(), (card.size(), card.sizeHint())
+            assert bar.height() == bar.sizeHint().height()
+            assert bar._ocr_layout.y() == card.layout().contentsMargins().top()
+
+        tight()
+        initial = bar.geometry()
+        for close_hidden in (False, True):
+            panel = preview(window, bar._translate)
+            dismissed = QSignalSpy(panel.dismissed)
+            assert bar.height() > initial.height()
+            bar.hide()
+            assert not dismissed.count()
+            if close_hidden:
+                panel.close()
+            bar.show()
+            tight()
+            if not close_hidden:
+                assert panel.isVisible() and not dismissed.count()
+                panel.collapse.click()
+            assert dismissed.count() == 1
+            flush(app)
+            tight()
+            assert bar.geometry() == initial
+        assert bar._ocr_notes.isVisible()
+        bar.ocr_editor.setPlainText("Invoice")
+        flush(app)
+        assert bar._ocr_notes.isHidden() and bar.height() < initial.height()
+        tight()
+    window.close()
+    flush(app)
+
+
 def check_capture_heights():
     from ocr import OCRDocument, OCRResult
     window, _ = capture.open_window(app, capture.sample())
@@ -445,6 +509,9 @@ def check_capture():
     select(bar.ocr_editor, 7)
     panel = preview(window, bar._translate)
     stop = streaming(panel)
+    bar.hide()
+    bar.show()
+    assert not stop.is_set() and panel.isVisible()
     ended = []
     window.finished.connect(ended.append)
     bar.activateWindow()
@@ -1277,6 +1344,7 @@ def main():
                 run_case(check_tray_interrupts)
                 run_case(check_package, base)
                 run_case(check_settings_interrupts)
+                run_case(check_capture_settings)
             run_case(check_install_reopen)
             if os.name == "nt":
                 run_case(check_windows_release, base)

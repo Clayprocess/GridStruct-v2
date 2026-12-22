@@ -1079,7 +1079,7 @@ def toolbar_group_shortcuts():
                 canvas, panel = window._canvas, window._toolbar
                 assert canvas.tool_id == "magnifier"
                 groups = (("geo", ("rect", "ellipse", "spotlight", "magnifier")), ("pen", ("pencil", "highlight")),
-                          ("lines", ("arrow", "line", "polyline")), ("mosaic", ("mosaic", "smart", "same")),
+                          ("lines", ("arrow", "line", "polyline")), ("mosaic", ("mosaic", "same")),
                           ("text", ("text",)), ("serial", ("serial",)), ("eraser", ("eraser",)))
                 for number, (group, members) in enumerate(groups, 1):
                     key = Qt.Key(Qt.Key_0 + number)
@@ -1089,7 +1089,11 @@ def toolbar_group_shortcuts():
                         assert str(number) in panel._buttons[group].toolTip()
                     if len(members) > 1:
                         actions = panel._carets[number - 1].menu().actions()
-                        assert all(str(number) in action.text() for action in actions)
+                        for action in actions:
+                            if action.text().startswith("智能脱敏"):
+                                assert "\t" not in action.text() and not action.isCheckable()
+                            else:
+                                assert str(number) in action.text()
                 # 菜单和快捷键共用所选成员；切走再回来先选回折线，再按才轮到箭头。
                 panel._carets[2].menu().actions()[2].trigger()
                 QTest.keyClick(panel, Qt.Key_5, Qt.NoModifier)

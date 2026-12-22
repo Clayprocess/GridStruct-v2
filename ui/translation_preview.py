@@ -380,7 +380,7 @@ class TranslationPreview(QFrame):
     @staticmethod
     def dismiss(owner):
         for panel in owner.findChildren(TranslationPreview):
-            if panel.isVisible():
+            if not panel.isHidden():
                 panel.close()
                 return True
         return False
@@ -508,7 +508,7 @@ class TranslationPreview(QFrame):
 
     def eventFilter(self, obj, event):
         if obj is self.parentWidget():
-            if event.type() == QEvent.Hide:
+            if event.type() == QEvent.Hide and obj.isHidden():
                 self.close()
         elif event.type() == QEvent.KeyPress and event.matches(QKeySequence.Copy):
             # 原生表格会复制当前列，文本框无选区时也可能直接吃掉复制。
@@ -534,8 +534,8 @@ class TranslationPreview(QFrame):
             self._copy()
 
     def hideEvent(self, event):
-        # 分栏折叠只隐藏父容器；真正关闭或离开页面才结束翻译。
-        if self.spatial and not self.isHidden():
+        # 分栏折叠、浮条暂隐都会向子控件发送 Hide，但并没有关闭译文。
+        if not self.isHidden():
             return super().hideEvent(event)
         if self._settings_dialog is not None:
             for child in self._settings_dialog.findChildren(QDialog):

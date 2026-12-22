@@ -218,28 +218,46 @@ class SettingsDialog(BaseDialog):
         if about:
             dialog._root.navigate(6)
         if existing:
+            dialog._follow_caller(parent)
             if dialog.isMinimized():
                 dialog.setWindowState(dialog.windowState() & ~Qt.WindowMinimized)
-            dialog.raise_()
-            dialog.activateWindow()
         else:
             dialog.setAttribute(Qt.WA_DeleteOnClose)
             if parent is None:
                 cls._standalone = dialog
                 dialog.finished.connect(cls._release_window)
-                dialog.show()
             else:
-                dialog.open()
+                # macOS 的 QDialog.open() 会改成 Sheet，连同置顶和自绘标题栏标志一起替换。
+                dialog.setWindowModality(Qt.WindowModal)
+            dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
         return dialog
 
     @classmethod
     def _release_window(cls):
         cls._standalone = None
 
+    def _follow_caller(self, caller):
+        # 借用托盘窗口时不换所有者、不重开窗口；截图结束后还原原窗口层级。
+        if self._caller_connection is not None:
+            self.disconnect(self._caller_connection)
+            self._caller_connection = None
+        self.inherit_topmost(caller)
+        if caller is not self.parentWidget() and self.windowFlags() & Qt.WindowStaysOnTopHint:
+            self._caller_connection = caller.destroyed.connect(self._reset_topmost)
+
+    @Slot()
+    def _reset_topmost(self):
+        self._follow_caller(None)
+
     def __init__(self, parent=None, apply_hotkeys=None):
         """apply_hotkeys(texts) 在录入时注册新热键，失败返回原因；不传时禁止修改托盘管理的设置。"""
         super().__init__(parent)
         standard_window(self)
+        self._caller_connection = None
+        self._follow_caller(parent)
+        self.finished.connect(self._reset_topmost)
         self._apply_hotkeys = apply_hotkeys
         self.setWindowTitle("设置")
         center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()

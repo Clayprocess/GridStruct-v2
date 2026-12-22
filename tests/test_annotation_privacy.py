@@ -231,7 +231,7 @@ def test_toolbar(qapp, tmp_path, mode):
         panel.deleteLater()
 
 
-@pytest.mark.parametrize("index, tool, icon", [(1, "smart", "eye-off"), (2, "same", "select-all")])
+@pytest.mark.parametrize("index, tool, icon", [(0, "mosaic", "checkerboard"), (2, "same", "select-all")])
 def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
     source = QPixmap(200, 100)
     source.fill(T.LIGHT["card"])
@@ -249,8 +249,14 @@ def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
         assert canvas.tool_id == "mosaic" and canvas.style.mosaic_mode == "blur"
         canvas.update_style("mosaic_mode", "pixel")
         canvas.update_style("mosaic_shape", "rect")
-        panel._carets[3].menu().actions()[index].trigger()
+        menu = panel._carets[3].menu()
+        menu.actions()[index].trigger()
         assert canvas.tool_id == tool
+        menu.actions()[1].trigger()
+        assert canvas.tool_id == "smart" and not menu.actions()[1].isCheckable()
+        panel._buttons["mosaic"].click()
+        assert canvas.tool_id == tool
+        menu.actions()[1].trigger()
         panel.deleteLater()
         canvas.deleteLater()
         qapp.processEvents()
@@ -279,6 +285,18 @@ def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
             assert (mark.style.mosaic_mode, mark.style.mosaic_shape) == ("pixel", "rect")
             panel.deleteLater()
             canvas.deleteLater()
+
+
+def test_legacy_smart_preference(qapp, tmp_path):
+    with patch("settings.storage.data_directory", return_value=tmp_path):
+        from settings import get_settings
+        get_settings().setValue("annotation/mosaic_tool", "smart")
+        panel = FloatPanel()
+        selected = []
+        panel.toolSelected.connect(selected.append)
+        panel._buttons["mosaic"].click()
+        assert selected == ["mosaic"]
+        panel.deleteLater()
 
 
 @pytest.mark.parametrize("tool", ["mosaic", "smart", "same"])

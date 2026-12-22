@@ -99,7 +99,7 @@ class AnnotationWindow(QWidget):
         self._toolbar.toolSelected.connect(self._on_tool)
         self._toolbar.actionTriggered.connect(self._on_action)
         self._canvas.toolChanged.connect(self._tool_changed)
-        self._canvas.optionsChanged.connect(self._options_changed)
+        self._canvas.optionsChanged.connect(self._position_toolbar)
         # 同一后台服务串行执行。打码始终识别原图，不能覆盖复核草稿、自动复制全文或打开文字层。
         self._privacy = OCRController(self)
         self._pending_redactions = []
@@ -128,9 +128,6 @@ class AnnotationWindow(QWidget):
             self._focus_canvas()
         else:
             self._toolbar.clear_selection()
-
-    def _options_changed(self, tool_id):
-        QTimer.singleShot(0, self, self._position_toolbar)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -215,15 +212,20 @@ class AnnotationWindow(QWidget):
         rows = document.raw_results
         dpr = self._canvas.scene_background().devicePixelRatio()
         count = missed = 0
+        smart_missed = False
         # 每次松手对应一步历史，识别是否命中缓存不影响撤销粒度。
         for selection in self._pending_redactions:
             boxes = matching_boxes(rows, selection, dpr)
             if boxes:
                 count += apply_redactions(self._canvas, boxes)
+            elif selection is None:
+                smart_missed = True
             else:
                 missed += 1
         self._pending_redactions.clear()
-        if missed:
+        if smart_missed:
+            notice = "未检测到敏感信息，可手动打码"
+        elif missed:
             notice = f"有 {missed} 处未找到匹配文字 · 请重试或手动打码"
         elif count:
             notice = "已打码 · 点击遮罩可单独取消，请核对遗漏"
