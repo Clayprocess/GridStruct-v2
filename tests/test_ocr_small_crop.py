@@ -17,27 +17,36 @@ from ocr.engine import _PriorityGate
 from styles import tokens as T
 
 
-_FONTS_LOADED = False
 _WIN_LATIN_FAMILY = ""
 _WIN_CJK_FAMILY = ""
 
 
-def _ensure_fonts(qapp):
-    global _FONTS_LOADED, _WIN_LATIN_FAMILY, _WIN_CJK_FAMILY
-    if _FONTS_LOADED:
-        return
-    _FONTS_LOADED = True
+@pytest.fixture(scope="module", autouse=True)
+def _win_offscreen_fonts(qapp):
+    """Windows 离屏插件不枚举系统字体；模块结束后卸载，避免污染后续用例的字体度量。"""
+    global _WIN_LATIN_FAMILY, _WIN_CJK_FAMILY
     if sys.platform != "win32":
+        yield
         return
     fonts_dir = Path(os.environ["WINDIR"]) / "Fonts"
+    loaded_ids = []
     for filename, is_cjk in (("arial.ttf", False), ("msyh.ttc", True)):
         font_id = QFontDatabase.addApplicationFont(str(fonts_dir / filename))
-        families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-        if families:
-            if is_cjk:
-                _WIN_CJK_FAMILY = families[0]
-            else:
-                _WIN_LATIN_FAMILY = families[0]
+        if font_id >= 0:
+            loaded_ids.append(font_id)
+            families = QFontDatabase.applicationFontFamilies(font_id)
+            if families:
+                if is_cjk:
+                    _WIN_CJK_FAMILY = families[0]
+                else:
+                    _WIN_LATIN_FAMILY = families[0]
+    try:
+        yield
+    finally:
+        for font_id in loaded_ids:
+            QFontDatabase.removeApplicationFont(font_id)
+        _WIN_LATIN_FAMILY = ""
+        _WIN_CJK_FAMILY = ""
 
 
 def _isolated_engine(mock_engine=None):
@@ -57,7 +66,6 @@ def _qimage_to_bgr(image: QImage) -> np.ndarray:
 def _render_tight_crop(qapp, text: str, *, font_px: int = 15, pad_x: int = 1, pad_y: int = 1,
                        bg: QColor, fg: QColor, extra_left: int = 0, extra_top: int = 0,
                        fixed_size: tuple[int, int] | None = None, dpr: float = 1.0) -> tuple[QImage, tuple[int, int, int, int]]:
-    _ensure_fonts(qapp)
     font = QFont()
     if sys.platform == "win32":
         family = _WIN_CJK_FAMILY if any(ord(ch) > 127 for ch in text) else _WIN_LATIN_FAMILY
