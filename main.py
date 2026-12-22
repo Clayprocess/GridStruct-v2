@@ -12,6 +12,10 @@ import sys
 
 # 必须先于 Qt 和其他可能创建 HWND 的模块初始化进程 DPI 模式。
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--smoke-check-imports"]:
+        from import_smoke import check_imports
+        sys.exit(check_imports())
+
     if sys.argv[1:] == ["--translation-host"]:
         from translation import run_host
         sys.exit(run_host())

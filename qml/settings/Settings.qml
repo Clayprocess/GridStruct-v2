@@ -30,7 +30,7 @@ Rectangle {
     property int page: 0
     readonly property string query: search.text.trim().toLowerCase()
     readonly property int contentTop: g.header + g.small
-    // 顶部拖动区与 FramelessChrome 的按钮和上下留白等高，搜索框与其垂直居中对齐。
+    // 两栏共用完整的拖动区，搜索框从 FramelessChrome 的按钮和上下留白之后开始。
     readonly property int topInset: g.control + 2 * g.small
     // 给蓝色聚焦环（外扩 2 * g.ring）额外留 2px 抗锯齿余量，不被 Flickable 裁平。
     readonly property int ringPad: 2 * g.ring + 2
@@ -88,7 +88,7 @@ Rectangle {
             id: sidebar
             objectName: "sidebar"
             x: g.medium - g.ring - 2
-            y: g.small - root.ringPad
+            y: root.topInset - root.ringPad
             width: parent.width - 2 * x
             height: parent.height - g.medium - y
             clip: true

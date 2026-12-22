@@ -10,6 +10,13 @@ on:
     paths:
       - .github/workflows/release.yml
       - gridstruct-v2.spec
+      - main.py
+      - document_main.py
+      - import_smoke.py
+      - table/__init__.py
+      - selection/__init__.py
+      - translation/__init__.py
+      - tests/test_frozen_imports.py
       - app.manifest
       - qml/**
       - tools/hooks/**
@@ -92,8 +99,10 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "publish=$env:PUBLISH" >> $env:GITHUB_OUTPUT
 
-      - name: 构建便携包并逐一核验三个 EXE 的 Windows 版本资源
+      # build_portable 在压缩前依次运行两个冻结入口的 --smoke-check-imports（各限 30 秒）。
+      - name: 构建便携包、核验版本资源并自检托盘和文档 EXE 导入
         env:
+          QT_QPA_PLATFORM: offscreen
           FEEDBACK_TEAMS_EMAIL: ${{ github.event_name != 'pull_request' && secrets.FEEDBACK_TEAMS_EMAIL || '' }}
         run: |
           python tools/build_portable.py --output dist/release

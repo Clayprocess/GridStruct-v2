@@ -299,6 +299,24 @@ def verify_runtime(bundle):
     return hashes
 
 
+def verify_frozen_imports(bundle, work):
+    for name in EXECUTABLES:
+        if name == UPDATER:
+            continue
+        report = work / f"{name}.imports.log"
+        print(f"冻结导入自检：{name}", flush=True)
+        result = subprocess.run(
+            [bundle / name, "--smoke-check-imports"], cwd=bundle, timeout=30,
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "GRIDSTRUCT_SMOKE_ERROR": str(report)},
+        )
+        if result.returncode:
+            detail = report.read_text(encoding="utf-8") if report.exists() else ""
+            raise RuntimeError(f"{name} 导入自检失败（退出码 {result.returncode}）\n{detail}")
+        if (bundle / "user-data").exists():
+            raise RuntimeError(f"{name} 导入自检不应创建 user-data。")
+        print(f"冻结导入自检通过：{name}")
+
+
 def verify_archive(archive, bundle, resource_hashes):
     notices = [bundle / "LICENSE", bundle / "THIRD_PARTY_NOTICES.md"]
     notices.extend(path for path in (bundle / "licenses").rglob("*") if path.is_file())
@@ -384,6 +402,7 @@ def main():
     verify_executables(bundle, version)
     normalize_runtime(bundle / "_internal")
     hashes = verify_runtime(bundle)
+    verify_frozen_imports(bundle, work)
     write_feedback(bundle)
     copy_licenses(bundle)
     manifest = {
@@ -395,6 +414,7 @@ def main():
         "bootloader_sha256": sha256(installed_bootloader()),
         "resource_sha256": hashes,
         "native_dependency_load_verified": True,
+        "frozen_imports_verified": True,
         "runtime_verified": False,
     }
     (bundle / "build-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -416,13 +436,13 @@ def main():
     verify_archive(archive, bundle, hashes)
     print(f"便携目录：{bundle}")
     print(f"ZIP：{archive}")
-    print("资源校验通过；未启动程序或进行真实桌面验收。")
+    print("资源与冻结入口导入自检通过；尚未进行真实桌面验收。")
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"构建失败：{exc}", file=sys.stderr)
         raise SystemExit(1)

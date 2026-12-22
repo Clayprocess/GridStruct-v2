@@ -352,8 +352,7 @@ class SettingsDialog(BaseDialog):
         self._root.queryChanged.connect(self._reset_update)
         QApplication.instance().aboutToQuit.connect(self._reset_update)
         self._root.navigate(0)
-        self._chrome = FramelessChrome(self, drag_left=round(self._root.property("sidebarWidth")), rounded=True)
-        self._root.sidebarWidthChanged.connect(self._sync_drag_left)
+        self._chrome = FramelessChrome(self, rounded=True)
         for button in self._chrome.findChildren(AppButton):
             button.setFocusPolicy(Qt.NoFocus)
         if self.testAttribute(Qt.WA_TranslucentBackground):
@@ -371,10 +370,6 @@ class SettingsDialog(BaseDialog):
     @Slot(str)
     def _clear_canvas(self, mode):
         self._view.setClearColor(QColor(T.GEMINI[mode]["canvas"]))
-
-    @Slot()
-    def _sync_drag_left(self):
-        self._chrome.set_drag_left(round(self._root.property("sidebarWidth")))
 
     def showEvent(self, event):
         super().showEvent(event)

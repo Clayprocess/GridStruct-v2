@@ -134,14 +134,13 @@ def check_short_navigation():
         assert sidebar.property("contentY") == 0
         search_item = dialog._item("search")
         search = search_item.mapRectToItem(dialog._root, QRectF(0, 0, search_item.width(), search_item.height()))
-        title = bounds(dialog, dialog._item("pageTitle"))
-        assert abs(search.center().y() - title.center().y()) <= 1
+        assert search.top() == dialog._root.property("topInset")
         assert dialog.childAt(search.topLeft().toPoint() + view.pos()) is view
         assert dialog.childAt(search.center().toPoint() + view.pos()) is view
         assert dialog._item("language") is None
         chrome = dialog.findChild(FramelessChrome)
-        assert chrome._drag_left == round(dialog._root.property("sidebarWidth"))
-        assert isinstance(dialog.childAt(QPoint(round(dialog._root.property("sidebarWidth")) + 24, 24)), FramelessChrome)
+        assert dialog.childAt(QPoint(round(search.center().x()), 24)) is chrome
+        assert dialog.childAt(QPoint(round(dialog._root.property("sidebarWidth")) + 24, 24)) is chrome
         nav = [c for c in dialog._item("search").parentItem().childItems() if c.objectName().startswith("nav")]
         assert len(nav) == 7
         for index in (*range(7), *range(5, -1, -1)):
@@ -330,7 +329,8 @@ def check_caption(app):
         search_item = dialog._item("search")
         search_box = search_item.mapRectToItem(dialog._root, QRectF(0, 0, search_item.width(), search_item.height()))
         assert dialog.childAt(search_box.center().toPoint()) is dialog._view
-        for start in (QPoint(round(dialog._root.property("sidebarWidth")) + 20, 20), QPoint(320, 20)):
+        assert search_box.top() == max(b.geometry().bottom() + 1 for b in buttons.values()) + T.GEMINI_METRICS["small"]
+        for start in (QPoint(round(search_box.center().x()), 20), QPoint(320, 20)):
             assert dialog.childAt(start) is chrome
             before = dialog.pos()
             delta = QPoint(30, 20)
@@ -338,18 +338,18 @@ def check_caption(app):
             QTest.mouseMove(chrome, start + delta)
             QTest.mouseRelease(chrome, Qt.LeftButton, pos=start)
             assert dialog.pos() == before + delta
-        # 缩窄进入 compact 态时，拖窗起点必须同步跟随侧栏宽度，搜索框不被拦截。
+        # 缩窄进入 compact 态时，搜索框上方仍可拖窗，搜索框不被拦截。
         wide_sidebar = round(dialog._root.property("sidebarWidth"))
         dialog.setMinimumSize(320, 320)
         dialog.resize(340, 400)
         app.processEvents()
         compact_sidebar = round(dialog._root.property("sidebarWidth"))
-        assert compact_sidebar < wide_sidebar and chrome._drag_left == compact_sidebar
+        assert compact_sidebar < wide_sidebar and dialog.childAt(QPoint(compact_sidebar // 2, 20)) is chrome
         compact_search = bounds(dialog, dialog._item("search"))
         assert dialog.childAt(compact_search.center().toPoint()) is dialog._view
         dialog.resize(817, 577)
         app.processEvents()
-        assert chrome._drag_left == wide_sidebar
+        assert dialog._root.property("sidebarWidth") == wide_sidebar
         QTest.mouseClick(buttons["最大化"], Qt.LeftButton)
         app.processEvents()
         assert not dialog._root.property("rounded")
@@ -1314,12 +1314,11 @@ def check_search_focus_ring(app):
     dialog.show()
     QTest.qWait(40)
     search = dialog._item("search")
-    title = dialog._item("pageTitle")
     search.forceActiveFocus()
     QTest.qWait(40)
     sb = search.mapRectToItem(dialog._root, QRectF(0, 0, search.width(), search.height()))
-    tb = bounds(dialog, title)
-    assert abs(sb.center().y() - tb.center().y()) <= 1
+    assert sb.top() == dialog._root.property("topInset")
+    assert dialog.childAt(sb.topLeft().toPoint() + dialog._view.pos()) is dialog._view
     assert dialog._item("language") is None
     ring = T.GEMINI_METRICS["ring"]
     for mode in ("light", "dark"):
