@@ -10,7 +10,7 @@ from bisect import bisect_left, bisect_right
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from styles import tokens as T
 from ui import menu_icon
@@ -117,11 +117,25 @@ class GridCanvas(QWidget):
         self.update()
 
     def select_cell(self, row, column):
-        self._selected = {self.grid.anchor(row, column)}
-        self._cursor_cell = self._anchor = (row, column)
+        if 0 <= row < self.grid.row_count and 0 <= column < self.grid.column_count:
+            self._selected = {self.grid.anchor(row, column)}
+            self._cursor_cell = self._anchor = (row, column)
+        else:
+            self._selected.clear()
+            self._cursor_cell = self._anchor = None
         self._keyboard_line = None
         self.selectionChanged.emit()
         self.update()
+
+    def focus_rect(self):
+        """绘制和定位共用处理后的整页坐标，旋转与纠偏已在识别之前完成。"""
+        if (len(self._selected) != 1 or self.tool != SELECT or self._dragging
+                or self._bounds_drag or self._keyboard_line):
+            return QRectF()
+        rect = self._rect(*next(iter(self._selected))).translated(self.bounds.topLeft())
+        if not QRectF(self.bounds).contains(rect) or not QRectF(self._pixmap.rect()).contains(rect):
+            return QRectF()
+        return rect
 
     @property
     def can_merge(self):
@@ -159,7 +173,8 @@ class GridCanvas(QWidget):
         painter.translate(self.bounds.topLeft())
         for merge in self.grid.merges:
             painter.fillRect(self._rect(merge.top, merge.left), _color("merge"))
-        for cell in self._selected:
+        multiple = self._selected if len(self._selected) > 1 else ()
+        for cell in multiple:
             painter.fillRect(self._rect(*cell), _color("selection"))
         pen = QPen(_color("line"), 1)
         pen.setCosmetic(True)
@@ -174,10 +189,11 @@ class GridCanvas(QWidget):
         pen.setCosmetic(True)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
-        for cell in self._selected:
+        for cell in multiple:
             painter.drawRect(self._rect(*cell))
         inset = 0.75 / self._scale
         painter.drawRect(QRectF(0, 0, self.bounds.width(), self.bounds.height()).adjusted(inset, inset, -inset, -inset))
+        self._draw_focus(painter)
         delete_target = self._delete_target()
         if delete_target is not None:
             self._draw_delete(painter, delete_target)
@@ -199,6 +215,23 @@ class GridCanvas(QWidget):
             radius = 3.5 / self._scale
             for point in (segments[0][0], segments[-1][1]):
                 painter.drawEllipse(point, radius, radius)
+
+    def _draw_focus(self, painter):
+        focus = self.focus_rect()
+        if focus.isEmpty():
+            return
+        painter.save()
+        focus.translate(-self.bounds.topLeft())
+        mode = QApplication.instance().property("theme_mode") or "light"
+        green = QColor(T.THEMES[mode]["table_green"])
+        # 描边向格内收半个笔宽，位于页边的格子也能完整显示。
+        width = min(T.GEMINI_METRICS["ring"] / self._scale, focus.width() / 2, focus.height() / 2)
+        painter.setPen(QPen(green, width))
+        green.setAlpha(T.TABLE_CELL_FILL_ALPHA)
+        painter.setBrush(green)
+        half = width / 2
+        painter.drawRect(focus.adjusted(half, half, -half, -half))
+        painter.restore()
 
     def _draw_bounds_handles(self, painter):
         if self.tool != SELECT or not self._bounds_editable:

@@ -1,6 +1,6 @@
 """固定分栏；只有原图视口改变比例，表格与正文由 Qt 原生滚动。"""
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor, QInputMethodEvent, QKeyEvent, QKeySequence, QPainter, QPainterPath, QRegion, QTextCursor, QTransform,
 )
@@ -10,8 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from styles import tokens as T
-from ui import AppSegmented, menu_icon, show_toast, zoom_step
-from ui.motion import tween
+from ui import AppSegmented, menu_icon, motion, show_toast, zoom_step
 from .reference import ComparisonLink
 from .document_view import DocumentPane
 from .image_tools import ImageTools
@@ -77,7 +76,7 @@ class TaskProgress(QProgressBar):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setTextVisible(False)
         self._fill = 0.
-        self._slide = tween(self)
+        self._slide = motion.tween(self)
         self._slide.valueChanged.connect(self._set_fill)
         self.hide()
 
@@ -159,6 +158,8 @@ class WorkbenchSplit(QWidget):
         self.scale = 1.
         self._fit = True
         self._view = self._center = None
+        self._cell_move = motion.tween(self)
+        self._cell_move.valueChanged.connect(self._scroll_to_cell)
         self._layout = QTimer(self, singleShot=True)
         self._layout.timeout.connect(self.arrange)
         self._cursor = QTimer(self, singleShot=True)
@@ -409,6 +410,7 @@ class WorkbenchSplit(QWidget):
         self._apply_scale()
 
     def _apply_scale(self):
+        self._cell_move.stop()
         self.image_tools.sync_zoom(self.scale, self._fit)
         if self.host.mode == "table":
             self.host._canvas.set_scale(self.scale)
@@ -420,6 +422,39 @@ class WorkbenchSplit(QWidget):
             margin = 0 if self._fit or scene.height() * scale <= self._view.height() - row * 2 else row / scale
             self._view.setSceneRect(scene.adjusted(0, -margin, 0, margin))
             self._view.setTransform(QTransform.fromScale(scale, scale))
+
+    def center_cell(self, *, immediate=False):
+        self._cell_move.stop()
+        canvas = self.host._canvas
+        rect = canvas.focus_rect()
+        if rect.isEmpty() or self._press or not canvas.isVisible():
+            return
+        view = QRectF(self._view.viewport().rect())
+        target = QRectF(rect.topLeft() * canvas.scale, rect.size() * canvas.scale)
+        visible = target.translated(canvas.pos())
+        # 中间三分之一区域内完整可见的格子无需反复微调。
+        dx, dy = view.width() / 3, view.height() / 3
+        if view.contains(visible) and view.adjusted(dx, dy, -dx, -dy).contains(visible.center()):
+            return
+        x, y = self._view.horizontalScrollBar(), self._view.verticalScrollBar()
+        start = QPoint(x.value(), y.value())
+        end = (target.center() - view.center()).toPoint()
+        end = QPoint(max(0, min(end.x(), x.maximum())), max(0, min(end.y(), y.maximum())))
+        if start == end:
+            return
+        if immediate or not motion.motion_enabled():
+            self._scroll_to_cell(end)
+            return
+        # 重新指定端点时 Qt 也会发 valueChanged，不能让上一段的进度带动新目标。
+        with QSignalBlocker(self._cell_move):
+            self._cell_move.setDuration(T.MOTION_BASE)
+            self._cell_move.setStartValue(start)
+            self._cell_move.setEndValue(end)
+        self._cell_move.start()
+
+    def _scroll_to_cell(self, point):
+        self._view.horizontalScrollBar().setValue(point.x())
+        self._view.verticalScrollBar().setValue(point.y())
 
     def reset(self):
         if not self.host._amount_preview:
@@ -438,11 +473,13 @@ class WorkbenchSplit(QWidget):
         self._align(pixel, anchor)
 
     def pan(self, delta):
+        self._cell_move.stop()
         for bar, distance in ((self._view.horizontalScrollBar(), delta.x()),
                               (self._view.verticalScrollBar(), delta.y())):
             bar.setValue(bar.value() - round(distance))
 
     def stop(self):
+        self._cell_move.stop()
         self._cursor.stop()
         self.space_down = False
         if self._press:
@@ -663,6 +700,7 @@ class WorkbenchSplit(QWidget):
                 self.set_scale(self.scale * 1.08 ** (delta / 120), view.viewport().mapFromGlobal(event.globalPosition().toPoint()))
             return True
         if kind == QEvent.MouseButtonPress:
+            self._cell_move.stop()
             point = event.position().toPoint()
             if self.host.mode == "table":
                 blank = obj is view.viewport() or obj.pans_at(point)
@@ -686,6 +724,8 @@ class WorkbenchSplit(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
+        if kind == QEvent.Hide and obj is self._view:
+            self._cell_move.stop()
         if kind == QEvent.LayoutRequest and obj in (self.result.currentWidget(), self.panel, self.image_tools):
             self.schedule()
         # 文件交给文档窗口，不能由正文或单元格编辑器把路径插入草稿。
