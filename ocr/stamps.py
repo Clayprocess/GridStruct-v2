@@ -31,14 +31,33 @@ def stamp_regions(image):
             if min(width, height) < 22 or max(width, height) > min(w, h) * .65:
                 continue
             area = width * height
-            if not .55 <= width / height <= 1.8 or cv2.contourArea(contour) < .60 * area:
+            # 缩略图只负责聚类。再按原图像素排除闭运算粘在一起的负号、数字和短词。
+            if min(width * scale_x, height * scale_y) < 48 or area * scale_x * scale_y < 64 ** 2:
                 continue
-            count = cv2.countNonZero(mask[y:y + height, x:x + width])
+            outline = cv2.contourArea(contour)
+            if not .55 <= width / height <= 1.8 or outline < .60 * area:
+                continue
+            # 反白文字会降低彩色像素密度，但表头的外轮廓仍填满旋转外接矩形。
+            # 圆章和椭圆章约占外接矩形的 π/4，粘连的文字则常有较大缺口。
+            side_a, side_b = cv2.minAreaRect(contour)[1]
+            coverage = outline / (side_a * side_b)
+            if not .70 <= coverage < .97:
+                continue
+            region = np.s_[y:y + height, x:x + width]
+            count = cv2.countNonZero(mask[region])
             if not .04 <= count / area <= .72:
                 continue
+            # 倾斜表头的锯齿边缘会压低矩形占比。近矩形只接受墨色有明显深浅变化的方章，
+            # 用中间一半的像素判断，避免白字边缘的抗锯齿假扮深浅变化。
+            dense_block = coverage >= .85
+            if dense_block:
+                if not .92 <= width / height <= 1.08 or count < .5 * area:
+                    continue
+                ink_values = strength[region][mask[region] != 0]
+                if np.ptp(np.percentile(ink_values, (25, 75))) < 32:
+                    continue
             # 大号红字也可能形成闭环，左右还有同排墨迹时拒绝把单个字母或数字当章。
             band = mask[y:y + height, max(0, x - 2 * height):x + width + 2 * height]
-            dense_block = .92 <= width / height <= 1.08 and count >= .5 * area
             if cv2.countNonZero(band) > (1.8 if dense_block else 1.15) * count:
                 continue
             rect = QRect(int((x - 2) * scale_x), int((y - 2) * scale_y),
@@ -55,6 +74,9 @@ def remove_stamps(image, regions=None):
     pixels = np.frombuffer(result.bits(), np.uint8).reshape(image.height(), image.width(), 4)
     for rect in regions or (image.rect(),):
         _clean(pixels[rect.y():rect.y() + rect.height(), rect.x():rect.x() + rect.width()])
+    # 转回索引格式会重新生成整页调色板，连章外的未处理像素也会变色。
+    if image.format() == QImage.Format_Indexed8:
+        return result if image.hasAlphaChannel() else result.convertToFormat(QImage.Format_RGB32)
     return result.convertToFormat(image.format())
 
 
