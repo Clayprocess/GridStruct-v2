@@ -5,7 +5,8 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, QSettings, SIGNAL
+from PySide6.QtCore import QPoint, QRect, QSettings, SIGNAL, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 
 from annotate import AnnotationWindow
@@ -185,8 +186,8 @@ def test_path1_capture_in_progress_to_workbench_relays_ocr(env, monkeypatch):
     assert entered.wait(timeout=5), "OCR 后台未启动"
     assert window._ocr.running
 
-    # O 尚在运行时按 W 转入工作台：接力同一个请求，不另起第二次 OCR。
-    window.trigger_action("table")
+    # O 尚在运行时按 T 转入工作台：接力同一个请求，不另起第二次 OCR。
+    QTest.keyClick(window._canvas, Qt.Key_T)
     dialog = track(next(iter(table_controller._documents)))
     assert dialog.session.states[0].queued
     assert not dialog.session.states[0].analyzed

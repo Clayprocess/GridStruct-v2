@@ -109,10 +109,12 @@ def capture_checks(app, helpers, dpr, mode):
             image = helpers.render(c._windows[0], dpr)
             crop = pixels(image.copy(physical(selection, dpr)))
             expected = pixels(source.copy(physical(selection, dpr)))
-            if stage == "settled":
+            if stage in ("move", "resize"):
                 # 控制点是明确保留的操作 UI，仅把其占用区域排除；其余源像素逐点相等。
                 with QPainter(crop) as painter:
-                    for _, handle in c._handles():
+                    for index, handle in c._handles():
+                        if index % 2:
+                            continue
                         rect = handle.adjusted(-2, -2, 2, 2).translated(-selection.topLeft())
                         left, top = math.floor(rect.x() * dpr), math.floor(rect.y() * dpr)
                         area = QRect(left, top, math.ceil(rect.width() * dpr), math.ceil(rect.height() * dpr))

@@ -6,7 +6,7 @@ import sys
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, Qt, QThreadPool, QCoreApplication
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPixmap
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, snap
@@ -31,6 +31,11 @@ def grid_font(qapp):
         QFontDatabase.removeApplicationFont(font_id)
     else:
         yield
+
+
+def finish_grid():
+    assert QThreadPool.globalInstance().waitForDone(5000)
+    QCoreApplication.processEvents()
 
 
 def sheet(dpr, ink, thickness):
@@ -66,11 +71,11 @@ def test_visual_grid(qapp, dpr, ink, thickness):
         QPoint(-image.width(), 40),
     )
     window = QRect(frame.physical_origin, image.size())
-    (grid,) = visual_grids(frame, window)
+    (grid,) = visual_grids(frame.pixmap.toImage(), frame.physical_origin, window)
     assert sorted(c.getRect() for c in grid) == sorted(
         c.translated(frame.physical_origin).getRect() for c in cells
     )
-    assert not visual_grids(frame, window.adjusted(0, 0, 0, -image.height() + 100))
+    assert not visual_grids(frame.pixmap.toImage(), frame.physical_origin, window.adjusted(0, 0, 0, -image.height() + 100))
 
 
 @pytest.mark.parametrize("page", ["blank", "text", "cards", "ruled"])
@@ -91,7 +96,7 @@ def test_no_grid(qapp, page):
                     for i in range(3):
                         p.drawText(x + 8, y + 20 + i * 20, "Weekly summary 12345")
     frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
-    assert not visual_grids(frame, image.rect())
+    assert not visual_grids(frame.pixmap.toImage(), frame.physical_origin, image.rect())
 
 
 @pytest.fixture
@@ -131,6 +136,7 @@ def test_cell_crop_and_drag(overlay, native, thickness):
     merged = next(cell for cell in cells if cell.width() > 300)
     end = logical(merged).center()
     c._snap.detect(start)
+    finish_grid()
     assert c._snap_rect == logical(cells[0])
 
     def check_crop(rect):
@@ -214,7 +220,7 @@ def test_ordinary_windows_do_not_snap(qapp, kind):
             p.drawText(240, y + 40, "Please review the attached file.")
             p.setPen(LIGHT)
     frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
-    assert visual_grids(frame, image.rect()) == ()
+    assert visual_grids(frame.pixmap.toImage(), frame.physical_origin, image.rect()) == ()
 
 
 @pytest.mark.parametrize("with_grid", [False, True])
@@ -233,6 +239,7 @@ def test_hover_cache_and_native_priority(overlay, monkeypatch, with_grid):
     sd._only_window = False
     for cell in cells:
         sd.detect(cell.center())
+        finish_grid()
         assert c._snap_rect == (cell if with_grid else image.rect())
     scan.assert_called_once()
     point = cells[-1].center()
@@ -254,7 +261,7 @@ def test_grid_sampling_aligned_with_crossings(qapp):
         for y in range(0, 420, 21):
             p.fillRect(0, y, 730, 1, LIGHT)
     frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
-    (grid,) = visual_grids(frame, image.rect())
+    (grid,) = visual_grids(frame.pixmap.toImage(), frame.physical_origin, image.rect())
     assert len(grid) == 8 * 19
 
 
@@ -284,9 +291,10 @@ def test_repeated_notes_do_not_close_horizontal_rules(overlay):
     c = overlay(image, 1)
     point = QPoint(80, 130)
     c._snap.detect(point)
+    finish_grid()
     assert not c._snap.cells_at(point)
     assert c._snap_rect == image.rect()
-    assert not visual_grids(c.capture.frames[0], image.rect())
+    assert not visual_grids(image, QPoint(), image.rect())
 
 
 def test_repeated_digits_do_not_split_cells(overlay):
@@ -294,6 +302,7 @@ def test_repeated_digits_do_not_split_cells(overlay):
     c = overlay(image, 1)
     point = QPoint(55, 130)
     c._snap.detect(point)
+    finish_grid()
     assert sorted(cell.getRect() for cell in c._snap.cells_at(point)) == [
         (33 + col * 80, 121 + row * 20, 80, 20) for col in range(6) for row in range(10)
     ]
@@ -311,6 +320,7 @@ def test_line_elsewhere_does_not_bridge_one_pixel_gaps(overlay):
             p.fillRect(74, y + 2, 1, 17, DARK)
     c = overlay(image, 1)
     c._snap.detect(QPoint(55, 130))
+    finish_grid()
     assert c._snap_rect == QRect(33, 121, 80, 20)
 
 
@@ -329,6 +339,7 @@ def test_border_stops_at_gap_before_neighbor_text(overlay):
     c._snap._cells[1, image.rect().getRect()] = (QRect(33, 121, 80, 20),)
     point = QPoint(55, 130)
     c._snap.detect(point)
+    finish_grid()
     c.mouse_press(event(point))
     c.mouse_release(event(point))
     assert c.selection_pixels == QRect(32, 120, 81, 21)
@@ -349,3 +360,43 @@ def test_native_window_skips_visual_grid_outside_native_cells(overlay, monkeypat
     assert c._snap_rect == image.rect()
     assert not sd.cells_at(point)
     assert sd.cells_at(cells[1].center()) == native
+
+
+@pytest.mark.parametrize("interrupt", ["leave", "close", "native"])
+def test_grid_worker_cancellation(overlay, monkeypatch, interrupt):
+    from threading import Event, get_ident
+
+    started, release = Event(), Event()
+    seen = []
+
+    def delayed(image, origin, window, cancelled):
+        seen.append((get_ident(), isinstance(image, QImage), cancelled))
+        started.set()
+        release.wait(3)
+        return ((QRect(0, 0, 200, 200),),)
+
+    monkeypatch.setattr(snap, "visual_grids", delayed)
+    image, cells = sheet(1, LIGHT, 1)
+    c = overlay(image, 1)
+    sd = c._snap
+    point = cells[0].center()
+    try:
+        sd.detect(point)
+        assert started.wait(2)
+        thread, safe_image, cancelled = seen[0]
+        assert thread != get_ident() and safe_image and not cancelled()
+        assert c._snap_rect == image.rect()
+        if interrupt == "leave":
+            sd._windows.clear()
+            sd.detect(point)
+        elif interrupt == "close":
+            c.close()
+        else:
+            sd._on_result((sd._token, sd._shown_key, point.x(), point.y(), cells, 0, tuple(cells)))
+            assert c._snap_rect == cells[0]
+        assert cancelled()
+        before = QRect(c._snap_rect)
+    finally:
+        release.set()
+        finish_grid()
+    assert c._snap_rect == before and not sd._grids

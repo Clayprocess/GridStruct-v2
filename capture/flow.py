@@ -1,6 +1,7 @@
 # 截图流程编排：截图 -> 框选 -> 工具条 -> 复制/确认。
 # P0-A 垂直切片拥有者。标注工具的具体实现后续挂到 FloatPanel.toolSelected 上。
 
+from collections import deque
 from enum import Enum, auto
 import logging
 
@@ -40,6 +41,8 @@ class ScreenshotFlow(QObject):
         self._ann: AnnotationWindow | None = None
         self._shot = None
         self._last_region = None
+        self._history = deque(maxlen=10)
+        ScreenManager.instance().changed.connect(self._clear_history)
         self._panel = None
         self._longshot = None
         self._qr_revision = 0
@@ -53,6 +56,10 @@ class ScreenshotFlow(QObject):
         self._longshot_timer.setSingleShot(True)
         self._longshot_timer.setInterval(100)
         self._longshot_timer.timeout.connect(self.start_pending_longshot)
+
+    @Slot()
+    def _clear_history(self):
+        self._history.clear()
 
     def _blocked_by_modal(self):
         if self._app.activeModalWidget() is None:
@@ -72,7 +79,7 @@ class ScreenshotFlow(QObject):
             logging.exception("截图失败")
             show_message(None, "无法截图", "无法读取屏幕，请检查显示设置后重试。" if isinstance(exc, OSError) else str(exc))
             return
-        self._win = ScreenShotWindow(self._shot, keep_open=True, last_region=self._last_region,
+        self._win = ScreenShotWindow(self._shot, keep_open=True, last_region=self._last_region, history=self._history,
                                      hotkeys=self._hotkeys)
         self._win.regionSelected.connect(self._on_region)
         self._win.selectionChanged.connect(self._on_selection)
@@ -80,9 +87,8 @@ class ScreenshotFlow(QObject):
         self._win.cancelled.connect(self._cleanup)
         self._phase = Phase.SELECTING
         self._win.show()
-        # 工具条有二十多个按钮和图标，现场创建要几十毫秒；以前在刚拖出选区时创建，拖动会卡一下。
-        # 遮罩先画出来，再趁用户还没开始拖时建好；人的反应时间远大于这 100ms。
-        QTimer.singleShot(100, self._prepare_panel)
+        # 遮罩先显示，下一轮就预排版，快速框选也不必在松手时等首轮样式计算。
+        QTimer.singleShot(0, self, self._prepare_panel)
 
     def _prepare_panel(self):
         if self._phase is not Phase.SELECTING or self._panel is not None:
@@ -94,6 +100,8 @@ class ScreenshotFlow(QObject):
         self._panel.actionTriggered.connect(self._trigger_action)
         # 提前建好原生窗口，第一次显示时不再付这笔开销。
         self._panel.winId()
+        self._panel.ensurePolished()
+        self._panel.adjustSize()
 
     def _on_selection(self, rect):
         self._clear_qr()
@@ -101,6 +109,7 @@ class ScreenshotFlow(QObject):
         if rect.width() < 4 or rect.height() < 4 or self._win.dragging():
             self._panel.hide()
             return
+        self._panel.set_longshot_visible(not self._win.browsing_history)
         self._panel.set_undo_enabled(self._win.can_undo_trim())
         # 标注窗口在选区外还有一像素描边，交接前后用同一个外框锚定主条。
         self._panel.set_position_near(rect.adjusted(-1, -1, 1, 1))
@@ -159,6 +168,8 @@ class ScreenshotFlow(QObject):
             self._win.record()
             return
         if action == "longshot":
+            if self._win.browsing_history:
+                return
             # confirm() 同步发出 regionSelected，_on_region 按这个阶段改走长截图。
             self._phase = Phase.LONGSHOT_PENDING
             if not self._win.confirm():
@@ -265,17 +276,17 @@ class ScreenshotFlow(QObject):
             self._settle_longshot()
             return
         cropped = capture.crop(rect, pixels)
-        # 只记本次运行确认的截图坐标，取消框选、录屏和长截图不替换它。
+        # 仅保留本次运行确认的冻结桌面和坐标。取消框选、录屏和长截图不写入历史。
         self._last_region = QRect(rect), pixels
+        self._history.append((capture, *self._last_region))
         crosses_screens = sum(frame.geometry.intersects(rect) for frame in capture.frames) > 1
 
         panel, self._panel = self._panel, None
         # 跨屏标注会重新裁定视口，交接时沿用屏幕上实际显示的主条锚点。
         toolbar_pos = panel.main_position() if panel is not None and panel.isVisible() else None
         if panel is not None:
-            # 保存对话框会进入嵌套事件循环，deleteLater 要等外层点击返回。
-            panel.hide()
-            panel.deleteLater()
+            panel.toolSelected.disconnect(self._select_tool)
+            panel.actionTriggered.disconnect(self._trigger_action)
         self._shot = None
 
         # 标注窗口放在选区原位置
@@ -283,7 +294,8 @@ class ScreenshotFlow(QObject):
         mode = self._app.property("theme_mode") or self._mode
         # 跨屏导出保留各屏原生像素，单个标注视口不能再假定统一的屏幕 DPR。
         self._ann = AnnotationWindow(cropped, position, mode, scrollable=crosses_screens,
-                                     capture_region=rect, toolbar_pos=toolbar_pos,
+                                     capture_region=rect, toolbar_pos=toolbar_pos, toolbar=panel,
+                                     longshot=not self._win.browsing_history,
                                      record=bool(getattr(self._app, "record_flow", None)))
         self._ann.recordRequested.connect(self._record_region)
         self._ann.finished.connect(self._on_finished)

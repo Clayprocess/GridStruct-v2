@@ -816,7 +816,7 @@ def check_image_entries(image, result, png):
             window.show()
             flush(app)
             if entry == "截图":
-                QTest.keyClick(window._canvas, Qt.Key_W)
+                QTest.keyClick(window._canvas, Qt.Key_T)
             else:
                 rendered = window._render()
                 assert window._ocr.adopt_document(OCRDocument(records, rendered), rendered)

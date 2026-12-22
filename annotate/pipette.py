@@ -59,10 +59,16 @@ class PipettePopup(QWidget):
         width = max(self._preview.width(), _SWATCH + _PAD + widest + 2 * _PAD)
         self.setFixedSize(width, self._preview.height() + _PAD + (2 + len(self._hints)) * self._line + _PAD)
 
-    def pick(self, scene_pos: QPoint, cursor_global: QPoint):
+    def set_source(self, pixmap):
+        self.hide()
+        self._pm = pixmap
+        self._crop = None
+
+    def pick(self, scene_pos: QPoint, cursor_global: QPoint, *, physical=None):
         """scene_pos 为逻辑坐标。返回 QColor。"""
         from capture import ScreenManager
-        pixel = ScreenManager.image_point_to_physical(scene_pos, self._pm)
+        pixel = (physical - self._origin if physical is not None
+                 else ScreenManager.image_point_to_physical(scene_pos, self._pm))
         img = self._pm
         px = max(0, min(img.width() - 1, pixel.x()))
         py = max(0, min(img.height() - 1, pixel.y()))

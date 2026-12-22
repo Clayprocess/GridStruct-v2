@@ -179,11 +179,12 @@ def check_narrow_pages(app, output):
     dialog._hotkeys["document"].setKeySequence(longest)
     dialog._hotkeys["document"].setProperty("unavailable", longest)
     dialog._hotkeys["selection"].setKeySequence("Ctrl+Shift+D")
+    dialog._hotkeys["toggle_pins"].setKeySequence("Ctrl+Shift+P")
     dialog.show()
     assert dialog.size() == QSize(352, 352)
     scroll = dialog._item("scroll")
     pages = ("theme autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
-             "ocrCopy ocrPin", "screenshot pin record document selection reset shortcutGuide",
+             "ocrCopy ocrPin", "screenshot pin toggle_pins record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
              "copyVersion update advanced updateSource help dataFolder teams maintainer project license notices")
     for mode in ("light", "dark"):
@@ -198,7 +199,7 @@ def check_narrow_pages(app, output):
             if index == 4:
                 clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
                          and c.property("glyph") == "trash"]
-                assert len(clear) == 4
+                assert len(clear) == 5
                 controls.extend(clear)
             for control in controls:
                 control.forceActiveFocus(Qt.TabFocusReason)
@@ -1283,7 +1284,16 @@ def check_shortcut_guide(app, config):
                 click(dialog, button.parentItem().parentItem())
             assert button.property("text") != label
     register.assert_not_called()
-    assert len(dialog._hotkeys) == 5
+    assert len(dialog._hotkeys) == 6
+    toggle = dialog._hotkeys["toggle_pins"]
+    assert toggle.property("sequence") == ""
+    click_setting(dialog, toggle)
+    QTest.keyClick(dialog._view, Qt.Key_F7)
+    assert config.value("hotkey/toggle_pins") == register.call_args.args[0]["toggle_pins"] == "F7"
+    toggle.setKeySequence("Alt+2")
+    assert toggle.property("sequence") == config.value("hotkey/toggle_pins") == "F7"
+    toggle.clear()
+    assert not toggle.property("sequence") and config.value("hotkey/toggle_pins") == ""
     record = dialog._hotkeys["record"]
     dialog._root.ensureVisible(record)
     assert record.property("sequence") == "Alt+4"
@@ -1311,7 +1321,7 @@ def check_keypad(config, write):
         assert dialog._root.property("hotkeyField") == "document"
         assert "相同的快捷键" in dialog._root.property("hotkeyError")
         register.assert_not_called()
-        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}
+        assert dialog._hotkey_texts() == {"screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4", "toggle_pins": ""}
         edit.setKeySequence("Alt+Num+1")
         assert dialog.isVisible() and "相同的快捷键" in dialog._root.property("hotkeyError")
         assert not edit.property("sequence")

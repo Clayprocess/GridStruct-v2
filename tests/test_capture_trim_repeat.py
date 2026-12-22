@@ -204,3 +204,27 @@ def test_repeat_in_gap_and_changed_scale(qapp, overlay):
     c = overlay(frame(qapp, dpr=1.5), last=(BOX, BOX))
     QTest.keyClick(c._windows[0], Qt.Key_R)
     assert c._sel == BOX and c.selection_pixels is None
+
+
+@pytest.mark.parametrize("dpr", [1.25, 1.5, 2])
+def test_nudge_one_native_pixel(qapp, overlay, dpr):
+    c = overlay(frame(qapp, dpr=dpr))
+    c._set_selection(BOX)
+    original = c.capture.pixel_bounds(BOX)
+    QTest.keyClick(c._windows[0], Qt.Key_W)
+    assert c.selection_pixels == original.translated(0, -1)
+    QTest.keyClick(c._windows[0], Qt.Key_Left, Qt.ControlModifier)
+    assert c.selection_pixels == original.translated(0, -1).adjusted(-1, 0, 0, 0)
+    QTest.keyClick(c._windows[0], Qt.Key_A, Qt.ShiftModifier)
+    QTest.keyClick(c._windows[0], Qt.Key_Down)
+    assert c.selection_pixels == original
+
+
+def test_nudge_mixed_screens_does_not_include_extra_rows(qapp, overlay):
+    left = frame(qapp, QRect(-480, 0, 320, 220), 1.5)
+    right = frame(qapp)
+    c = overlay(left, right)
+    rect = QRect(-280, 60, 400, 100)
+    c._set_selection(rect)
+    QTest.keyClick(c._windows[0], Qt.Key_D)
+    assert c._sel == rect.translated(1, 0) and c.selection_pixels is None

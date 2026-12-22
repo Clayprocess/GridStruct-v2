@@ -483,7 +483,7 @@ def check_active_selection(app):
         QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, b)
         QTimer.singleShot(0, lambda: menu(delete))
         QTest.mouseClick(view, Qt.RightButton, pos=QPoint(180, 200))
-        assert labels.pop() == "删除选中标注\tDelete"
+        assert labels.pop() == "删除选中标注\tDelete / Backspace"
         if not delete:
             assert set(canvas._selected_marks()) == {first, second}
             QTest.keyClick(canvas, Qt.Key_Delete)

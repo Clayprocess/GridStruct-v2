@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QPixmap, QKeySequence, QPainter, QColor
 from PySide6.QtCore import Qt, QPoint, QRect, QSize, Signal, QTimer, QEvent
 
-from .canvas import AnnotationCanvas
+from .canvas import AnnotationCanvas, redo_shortcut
 from .toolbar import FloatPanel, shortcut_action, shortcut_tool
 from .options import ToolOptions
 from .privacy import apply_redactions, matching_boxes
@@ -51,7 +51,8 @@ class AnnotationWindow(QWidget):
 
     def __init__(self, pixmap: QPixmap, pos: QPoint, theme_mode: str = "light", *,
                  scrollable: bool = False, capture_region: QRect | None = None,
-                 toolbar_pos: QPoint | None = None, longshot: bool = True, record: bool = False):
+                 toolbar_pos: QPoint | None = None, toolbar: FloatPanel | None = None,
+                 longshot: bool = True, record: bool = False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self._mode = theme_mode
         self._capture_position = QPoint(pos)
@@ -77,12 +78,16 @@ class AnnotationWindow(QWidget):
         self.resize(pixmap.deviceIndependentSize().toSize() + QSize(2 * _FRAME, 2 * _FRAME))
         self.move(pos - QPoint(_FRAME, _FRAME))
 
-        self._toolbar = FloatPanel(mode=theme_mode, parent=self, record=record)
+        self._toolbar = toolbar or FloatPanel(mode=theme_mode, parent=self, record=record)
+        if toolbar is not None:
+            # 重设原生父窗口会先隐藏工具条；沿用当前窗口直到标注结束。
+            self.destroyed.connect(toolbar.deleteLater)
+            toolbar.set_undo_hint()
+            toolbar.set_undo_enabled(False)
+            toolbar.clear_selection()
         # 显示前就沿用框选主条的位置，二级面板单独布局。
         self._toolbar.set_manual_position(toolbar_pos)
-        if not longshot:
-            # 贴图上标注：贴图不对应屏幕上可滚动的区域，长截图无从谈起。
-            self._toolbar.hide_action("longshot")
+        self._toolbar.set_longshot_visible(longshot)
         self._options = ToolOptions(self._canvas)
         self._toolbar.set_options_widget(self._options)
         if scrollable:
@@ -429,6 +434,14 @@ class AnnotationWindow(QWidget):
             self._on_action("escape")
             event.accept()
             return True
+        # 图元未处理的键会从画布继续冒泡到窗口，整条路径都归文字编辑器。
+        text = self._canvas.scene().focusItem()
+        if (obj.window() is self and isinstance(text, QGraphicsTextItem)
+                and text.textInteractionFlags() & Qt.TextEditable):
+            # 仅 Ctrl+回车走下方的整图确认，小键盘回车会附带 KeypadModifier。
+            if (event.key() not in (Qt.Key_Return, Qt.Key_Enter)
+                    or event.modifiers() & ~Qt.KeypadModifier != Qt.ControlModifier):
+                return False
         if event.key() == Qt.Key_F8 and self._toolbar.ocr_document is not None:
             self._toolbar.expand_ocr()
             self._toolbar.ocr_editor.next_pending()
@@ -441,14 +454,10 @@ class AnnotationWindow(QWidget):
                    for panel in self._toolbar.findChildren(TranslationPreview)):
                 return False
         # 未处理的按键会冒泡到父控件，判断实际焦点才能让输入框独占这些按键。
-        editors = (QLineEdit, QTextEdit, QPlainTextEdit)
+        editors = (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
         if isinstance(obj, editors) or isinstance(obj.window().focusWidget(), editors):
             return False
-        text = self._canvas.scene().focusItem()
-        if (isinstance(text, QGraphicsTextItem) and text.textInteractionFlags() & Qt.TextEditable
-                and (obj is self._canvas or obj is self._canvas.viewport())):
-            return False
-        if event.matches(QKeySequence.Copy) and not isinstance(obj, (QAbstractSpinBox, QComboBox, AppDropdown)):
+        if event.matches(QKeySequence.Copy) and not isinstance(obj, (QComboBox, AppDropdown)):
             if self._ocr_selected_text:
                 # 原图选字时 Ctrl+C 只复制文字、留在截图里，可以接着选下一段。
                 QApplication.clipboard().setText(self._ocr_selected_text)
@@ -457,7 +466,7 @@ class AnnotationWindow(QWidget):
                 self._on_action("copy")
             event.accept()
             return True
-        if isinstance(obj, QAbstractSpinBox) or (isinstance(obj, QComboBox) and obj.isEditable()):
+        if isinstance(obj, QComboBox) and obj.isEditable():
             return False
         action = shortcut_action(event)
         if event.key() == Qt.Key_R and event.modifiers() == Qt.ShiftModifier and "record" in self._toolbar._buttons:
@@ -480,23 +489,15 @@ class AnnotationWindow(QWidget):
                 self.select_tool(tool)
         elif event.matches(QKeySequence.Undo):
             self._on_action("undo")
-        elif event.key() == Qt.Key_Y and event.modifiers() == Qt.ControlModifier:
+        elif event.matches(QKeySequence.SelectAll):
+            self._canvas.select_all_marks()
+            self._focus_canvas()
+        elif redo_shortcut(event):
             self._on_action("redo")
         else:
             return False
         event.accept()
         return True
-
-    def keyPressEvent(self, event):
-        key, modifiers = event.key(), event.modifiers()
-        if key == Qt.Key_Escape:
-            self._on_action("escape")
-        elif modifiers & Qt.ControlModifier and key in (Qt.Key_S, Qt.Key_C):
-            self._on_action("save" if key == Qt.Key_S else "copy")
-        elif key in (Qt.Key_Return, Qt.Key_Enter):
-            self._on_action("confirm")
-        else:
-            super().keyPressEvent(event)
 
     def closeEvent(self, event):
         QApplication.instance().removeEventFilter(self)

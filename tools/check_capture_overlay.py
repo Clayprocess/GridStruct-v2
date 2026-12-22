@@ -92,6 +92,11 @@ def check_size_editor():
             assert area.contains(editor.geometry()), editor.geometry()
             for control in (editor._w, editor._h, editor._lock):
                 assert control.isVisible() and area.contains(QRect(control.mapToGlobal(QPoint()), control.size()))
+            with patch.object(c, "key_press") as command:
+                QTest.keyClick(editor._w, Qt.Key_S, Qt.ControlModifier)
+                QTest.keyClicks(editor._w, "topl")
+                command.assert_not_called()
+            assert editor.isVisible() and editor._w.value() == 80
             QTest.mouseClick(editor._lock, Qt.LeftButton)
             editor._w.setValue(160)
             assert editor._h.value() == 80
@@ -195,24 +200,68 @@ def check_repaint():
     print("PASS: outside tiny-selection cancellation redetects; dirty-region repaint matches full repaint; animated snap and click stay lit")
 
 
-def check_handles():
-    c = controller([QRect(0, 0, 600, 400)], [1])
-    c._sel = QRect(80, 80, 300, 220)
+def check_handles(output=None):
+    c = controller([QRect(0, 0, 640, 400)], [1])
+    window = c._windows[0]
+    box = QRect(100, 96, 440, 208)
+    with QPainter(window.frame.pixmap) as painter:
+        painter.fillRect(box, QColor(T.LIGHT["card"]))
+        painter.fillRect(100, 96, 440, 48, QColor(T.LIGHT["table_control"]))
+        rows = [("Item", "Units", "Amount"), ("Paper", "120", "360.00"),
+                ("Folders", "48", "192.00"), ("Total", "168", "552.00")]
+        for row, values in enumerate(rows):
+            painter.setPen(QColor(T.LIGHT["foreground"]))
+            font = painter.font()
+            font.setBold(row in (0, 3))
+            font.setPixelSize(T.FONT_LG)
+            painter.setFont(font)
+            for column, value in enumerate(values):
+                pos = QRect(120 + 132 * column, 96 + row * 52, 136, 50)
+                painter.drawText(pos, Qt.AlignVCenter | (Qt.AlignRight if column else Qt.AlignLeft), value)
+            if row:
+                painter.fillRect(100, 92 + row * 52, 440, 1, QColor(T.LIGHT["border"]))
     try:
-        idle = render(c._windows[0], 1)
-        # 左上手柄超出边框的圆环像素；新框外侧线最多只占 3px。
-        probe = QPoint(76, 76)
+        empty = render(window, 1)
+        c.mouse_press(event(box.topLeft()))
+        c.mouse_move(event(box.bottomRight()))
+        assert c._drag_mode == "create" and c._sel == box
+        creating = render(window, 1)
+        c.mouse_release(event(box.bottomRight()))
+        idle = render(window, 1)
+        assert c._sel == box and c._hover_handle is None
         base_tip = c.size_tip()[0].adjusted(0, 0, -1, -1)
-        for mode in ("create", "move", 0):
-            c._drag_mode = mode
-            dragging = render(c._windows[0], 1)
-            assert color_at(c, [dragging], probe) != color_at(c, [idle], probe), mode
-            assert dragging.copy(base_tip) == idle.copy(base_tip), "拖动时尺寸提示应保持显示"
-        c._drag_mode = None
-        assert render(c._windows[0], 1) == idle
+        assert idle.copy(base_tip) != empty.copy(base_tip), "静止时应显示尺寸提示"
+        assert creating.copy(base_tip) == idle.copy(base_tip), "新建拖动时尺寸提示应保持显示"
+        for point, cursor in ((box.topLeft(), Qt.SizeFDiagCursor), (box.topRight(), Qt.SizeBDiagCursor),
+                              (QPoint(200, 96), Qt.SizeVerCursor), (QPoint(100, 170), Qt.SizeHorCursor)):
+            c.mouse_move(event(point))
+            assert window.cursor().shape() == cursor
+            hover = render(window, 1)
+            for index, handle in c._handles():
+                if index % 2:
+                    assert hover.copy(handle) == idle.copy(handle)
+                else:
+                    assert hover.pixelColor(handle.center()) == QColor(T.CAPTURE_ACCENT)
+                    assert idle.pixelColor(handle.center()) != QColor(T.CAPTURE_ACCENT)
+                    assert hover.pixelColor(handle.topLeft()) == idle.pixelColor(handle.topLeft())
+        c.mouse_move(event(box.center()))
+        assert window.cursor().shape() == Qt.SizeAllCursor and render(window, 1) == idle
+        for point, mode in ((box.center(), "move"), (box.topLeft(), 0), (box.bottomRight(), 4)):
+            c.mouse_press(event(point))
+            assert c._drag_mode == mode
+            dragging = render(window, 1)
+            assert dragging.copy(base_tip) == idle.copy(base_tip), f"{mode} 拖动时尺寸提示应保持显示"
+            assert dragging == hover
+            c.mouse_release(event(point))
+        c.mouse_move(event(box.bottomRight()))
+        if output:
+            assert idle.save(str(output / "capture-handles-idle.png"))
+            assert render(window, 1).save(str(output / "capture-handles-hover.png"))
+        c.mouse_move(event(QPoint(40, 180)))
+        assert window.cursor().shape() == Qt.CrossCursor and render(window, 1) == idle
     finally:
         c.close()
-    print("PASS: create/move/resize hide handles, preserve size tip, and restore handles on release")
+    print("PASS: clean release, four round corner handles on hover and resize, directional cursors")
 
 
 def check_wheel():

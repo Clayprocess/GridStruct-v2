@@ -24,7 +24,7 @@ def test_new_install(legacy):
     settings = get_settings()
     assert settings.value("config_version", type=int) == 2
     assert stored_hotkeys(settings) == HOTKEY_DEFAULTS == {
-        "screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4"}
+        "screenshot": "Alt+1", "document": "", "selection": "Alt+T", "pin": "Alt+2", "record": "Alt+4", "toggle_pins": ""}
     assert not settings.contains("hotkey/screenshot")
 
 

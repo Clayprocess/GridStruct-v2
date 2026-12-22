@@ -9,10 +9,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit, QToolTip
+from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QSpinBox, QTextEdit, QToolTip
 
-from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
+from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, ScreenshotFlow
 from capture.longshot import LongShotBar
 from ocr import OCRDocument
 from styles import apply_theme
@@ -22,7 +23,35 @@ from tools.check_recognition_workbench import close, flush, ready_dialog, wait
 from ui import install_theme_updates
 
 CTRL, SHIFT, ALT = Qt.ControlModifier, Qt.ShiftModifier, Qt.AltModifier
-OUTPUTS = {Qt.Key_W: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot", Qt.Key_O: "ocr"}
+OUTPUTS = {Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot", Qt.Key_O: "ocr"}
+
+
+def check_text_confirm(app, frame):
+    flow = ScreenshotFlow(app)
+    for key, modifiers in ((Qt.Key_Return, CTRL), (Qt.Key_Enter, CTRL | Qt.KeypadModifier)):
+        with patch("capture.flow.capture_virtual_desktop", return_value=DesktopCapture([frame])):
+            flow.start()
+        flow._win._set_selection(frame.geometry)
+        assert flow._win.confirm()
+        window = flow._ann
+        finished = []
+        window.finished.connect(finished.append)
+        window.select_tool("text")
+        canvas = window._canvas
+        flush(app)
+        QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(24, 64))
+        QTest.keyClicks(canvas, "wasdt,.topl")
+        text = canvas.scene().focusItem()
+        assert text.textInteractionFlags() & Qt.TextEditable
+        app.clipboard().setText("before")
+        QTest.keyClick(canvas, key, modifiers)
+        assert len(finished) == 1 and flow.idle and not window.isVisible(), (key, modifiers)
+        assert text.toPlainText() == "wasdt,.topl" and not text.textInteractionFlags() & Qt.TextEditable
+        image = app.clipboard().image().convertToFormat(QImage.Format_RGB32)
+        assert image == finished[0].toImage().convertToFormat(QImage.Format_RGB32)
+        assert image.size() == frame.pixmap.size() and image != frame.pixmap.toImage().convertToFormat(QImage.Format_RGB32)
+        flush(app)
+    flow.deleteLater()
 
 
 def check_capture(app):
@@ -35,7 +64,7 @@ def check_capture(app):
         QTest.keyClick(overlay._windows[0], key)
     assert not signals
     overlay._set_selection(QRect(5, 5, 300, 160))
-    QTest.keyClick(overlay._windows[0], Qt.Key_T)
+    QTest.keyClick(overlay._windows[0], Qt.Key_W)
     for key in OUTPUTS:
         QTest.keyClick(overlay._windows[0], key, SHIFT)
     assert not signals
@@ -58,16 +87,18 @@ def check_capture(app):
             edit.show()
             edit.setFocus()
             assert edit.hasFocus()
-            QTest.keyClicks(edit, "owtplrc12345678")
+            QTest.keyClicks(edit, "owtasd,.plrc12345678")
+            QTest.keyClick(edit, Qt.Key_S, CTRL)
+            assert edit.hasFocus()
             QTest.keyClick(edit, Qt.Key_Backspace)
-            assert (edit.text() if isinstance(edit, QLineEdit) else edit.toPlainText()) == "owtplrc1234567"
+            assert (edit.text() if isinstance(edit, QLineEdit) else edit.toPlainText()) == "owtasd,.plrc1234567"
             edit.hide()
         action.assert_not_called()
         select.assert_not_called()
         button.setFocus()
-        QTest.keyClick(button, Qt.Key_T)
+        QTest.keyClick(button, Qt.Key_W)
         action.assert_not_called()
-        assert bar._overflow["table"].text() == "工作台\tW"
+        assert bar._overflow["table"].text() == "工作台\tT"
         for key, name in OUTPUTS.items():
             hint = chr(key)
             assert f"({hint})" in bar._buttons[name].toolTip()
@@ -85,20 +116,66 @@ def check_capture(app):
     draw_rect(app, window)
     canvas = window._canvas
     mark = next(i for i in canvas.scene().items() if getattr(i, "tool_id", "") == "rect")
-    mark.setSelected(True)
+    canvas.scene().clearSelection()
     canvas.restore_focus()
     flush(app)
+    QTest.keyClick(canvas, Qt.Key_A, CTRL)
+    assert mark.isSelected()
     QTest.keyClick(canvas, Qt.Key_Backspace)
+    assert mark.scene() is None
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
+    mark.setSelected(True)
     QTest.keyClick(canvas, Qt.Key_Delete)
     assert mark.scene() is None
     QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
     QTest.keyClick(canvas, Qt.Key_Z, CTRL | SHIFT)
+    assert mark.scene() is None
+    QTest.keyClick(canvas, Qt.Key_Z, CTRL)
     assert mark.scene() is canvas.scene()
     QTest.keyClick(canvas, Qt.Key_Y, CTRL)
     assert mark.scene() is None
     close(app, window)
+
+    window = open_window(app)
+    window.activateWindow()
+    window.select_tool("text")
+    canvas = window._canvas
+    flush(app)
+    QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(24, 64))
+    assert app.focusWidget() is canvas
+    QTest.keyClicks(canvas, "wasdt,.")
+    text = canvas.scene().focusItem()
+    assert text.toPlainText() == "wasdt,." and text.textInteractionFlags() & Qt.TextEditable
+    with patch("annotate.window.save_image", return_value=False) as save:
+        QTest.keyClick(canvas, Qt.Key_S, CTRL)
+        save.assert_not_called()
+    assert app.focusWidget() is canvas and canvas.scene().focusItem() is text
+    assert text.textInteractionFlags() & Qt.TextEditable
+    with patch.object(window, "_on_action") as action:
+        QTest.keyClicks(canvas, "topl")
+        action.assert_not_called()
+    assert text.toPlainText() == "wasdt,.topl" and window.isVisible()
+    QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(24, 135))
+    QTest.keyClicks(canvas, "ok")
+    second = canvas.scene().focusItem()
+    with patch("annotate.window._confirm_exit", return_value=False) as confirm:
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        confirm.assert_called_once()
+    assert window.isVisible() and second.toPlainText() == "ok" and not second.textInteractionFlags() & Qt.TextEditable
+    window._toolbar.activateWindow()
+    spin = next(spin for spin in window._options.findChildren(QSpinBox) if spin.isVisible())
+    spin.setFocus()
+    flush(app)
+    assert spin.hasFocus()
+    with patch.object(window, "_on_action") as action:
+        QTest.keyClick(spin, Qt.Key_S, CTRL)
+        QTest.keyClicks(spin, "topl")
+        action.assert_not_called()
+    close(app, window)
+
+    check_text_confirm(app, frame)
 
     window = open_window(app, longshot=False)
     calls = []

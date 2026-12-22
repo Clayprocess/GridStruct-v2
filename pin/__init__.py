@@ -17,10 +17,11 @@ from .window import PinWindow, PinTextWindow, _ConfirmDialog
 __all__ = [
     "PinWindow", "PinTextWindow", "show_pin", "show_text_pin",
     "show_pin_from_clipboard", "disable_click_through", "restore_pins",
-    "save_pins", "shutdown_pins",
+    "save_pins", "shutdown_pins", "toggle_pins", "pins_hidden",
 ]
 
 _open_pins: list[PinWindow | PinTextWindow] = []
+_hidden_pins = set()
 _save_timer = None
 _restoring = False
 _shutting_down = False
@@ -42,6 +43,7 @@ def _schedule_save():
 
 
 def _closed(window):
+    _hidden_pins.discard(window)
     if not _shutting_down:
         _open_pins.remove(window)
         save_pins()
@@ -128,6 +130,25 @@ def show_pin_from_clipboard():
         return show_text_pin(clipboard.text())
     show_message(None, "贴图", "剪贴板中没有可贴出的图片或文字。")
     return None
+
+
+def pins_hidden():
+    return bool(_hidden_pins)
+
+
+def toggle_pins():
+    """保留原窗口和各自属性。隐藏期间新贴的图可立即用，下次只恢复之前隐藏的那批。"""
+    if _hidden_pins:
+        for window in _open_pins:
+            if window in _hidden_pins:
+                window.show()
+        _hidden_pins.clear()
+    else:
+        for window in _open_pins:
+            # 正在标注的原贴图会临时隐藏，由标注窗口自己负责恢复。
+            if window.isVisible() and not window._closing:
+                _hidden_pins.add(window)
+                window.hide()
 
 
 def disable_click_through():

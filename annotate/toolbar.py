@@ -84,7 +84,7 @@ _END_BUTTONS: list[tuple[str, str, str]] = [
     (CANCEL_ID, "退出截图", "x"),
     (CONFIRM_ID, "复制截图", "copy"),
 ]
-_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_W: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
+_OUTPUT_KEYS = {Qt.Key_O: "ocr", Qt.Key_T: "table", Qt.Key_P: "pin", Qt.Key_L: "longshot"}
 
 
 def shortcut_action(event):
@@ -377,7 +377,7 @@ class FloatPanel(QWidget):
         undo = self._make_button(*UNDO_ACTION)
         undo.setEnabled(False)
         # 同 PixPin 默认工具条只放撤销；重做没有按钮，在提示里写上快捷键。
-        undo.setToolTip("撤销 (Ctrl+Z)，重做 (Ctrl+Y)")
+        self.set_undo_hint()
         undo.clicked.connect(lambda: self.actionTriggered.emit("undo"))
         layout.addWidget(undo)
         layout.addWidget(self._make_separator())
@@ -936,11 +936,13 @@ class FloatPanel(QWidget):
             action.setIcon(menu_icon(icon_name))
         self.update()  # 卡片背景色也在 paintEvent 里取自主题，需重绘
 
-    def hide_action(self, action_id: str) -> None:
-        """当前场景用不上的操作按钮（如贴图标注时的长截图）直接不显示，免得点了没反应。"""
-        self._buttons[action_id].hide()
-        if action_id in self._overflow:
-            self._overflow[action_id].setVisible(False)
+    def set_longshot_visible(self, visible: bool) -> None:
+        # 历史帧和贴图没有实时滚动目标。主条按钮由 _fit_rows 按菜单项和屏宽同步。
+        self._overflow["longshot"].setVisible(visible)
+
+    def set_undo_hint(self, *, trimming=False):
+        self._buttons["undo"].setToolTip(
+            "撤销去白边 (Ctrl+Z)" if trimming else "撤销 (Ctrl+Z)，重做 (Ctrl+Y) 或 Ctrl+Shift+Z")
 
     def set_undo_enabled(self, enabled: bool) -> None:
         self._buttons["undo"].setEnabled(enabled)
