@@ -221,10 +221,28 @@ _CURRENCY_TOKEN_RE = (
     r"(?:RMB¥|CN¥|US\$|HK\$|RMB|CNY|USD|HKD|EUR|JPY|GBP|[¥￥$€£])"
 )
 _UNIT_TOKEN_RE = r"百万元|十万元|千元|万元|亿元|百万|十万|千|万|亿|元"
-_META_CLAUSE_RE = re.compile(
-    r"(?<![一-龥A-Za-z])(?P<key>(?:金额)?(?:币种|货币|单位)|currency|unit)\s*:\s*"
-    r"(?P<value>[^/|,;、。()（）\n]+?)"
-    r"(?=$|[/|,;、。()（）]|\s+(?:[^\s/:]+:|第\s*\d+\s*页|page\s*\d+|\d{4}\s*[-/.年]|\d{1,2}:\d{2}|(?:制表|编制|打印|导出|日期|时间|页码)))",
+_CURRENCY_KEYS = frozenset(("币种", "货币", "金额币种", "金额货币", "currency"))
+_UNIT_KEYS = frozenset(("单位", "金额单位", "unit"))
+_COLON_RE = re.compile(r"(?<!\d):|:(?!\d)")
+_KEY_BOUNDARY_RE = re.compile(r"[\s/|,;、。()（）\d\-]")
+_VALUE_END_PATTERN = (
+    r"(?=$"
+    r"|\s*[/|,;、。()（）\n]"
+    r"|\s*(?:第\s*\d+\s*页|page\s*\d+)"
+    r"|\s*(?:\d{4}\s*[-/.年]|\d{1,2}:\d{2})"
+    r"|\s+[\u4e00-\u9fffA-Za-z]{1,8}\s*:"
+    r"|(?:[\u4e00-\u9fff]{1,5}|[A-Za-z]{1,8})\s*:)"
+)
+_CURRENCY_VALUE_RE = re.compile(
+    rf"(?P<currency>{_CURRENCY_TOKEN_RE}|[A-Za-z]{{3}}(?![A-Za-z]))"
+    rf"(?:\s*[/·,，、]?\s*(?P<unit1>{_UNIT_TOKEN_RE}))?"
+    rf"{_VALUE_END_PATTERN}",
+    re.IGNORECASE,
+)
+_UNIT_VALUE_RE = re.compile(
+    rf"(?:(?P<currency>{_CURRENCY_TOKEN_RE})(?:\s*[/·,，、]?\s*(?P<unit1>{_UNIT_TOKEN_RE}))?"
+    rf"|(?P<unit2>{_UNIT_TOKEN_RE}))"
+    rf"{_VALUE_END_PATTERN}",
     re.IGNORECASE,
 )
 _HEADER_AMOUNT_COL_RE = re.compile(
@@ -259,60 +277,64 @@ def _normalize_unit(raw: str) -> str:
     return _UNIT_ALIASES.get(cleaned, "")
 
 
-_META_VALUE_AFTER_KEY_RE = re.compile(
-    rf"(?P<clause>(?:[一-龥]*(?:币种|货币|单位)|\b(?:currency|unit))\s*:\s*"
-    rf"(?:(?:{_CURRENCY_TOKEN_RE})(?:\s*[/·,，、]?\s*(?:{_UNIT_TOKEN_RE}))?|(?:{_UNIT_TOKEN_RE})))"
-    r"(?=(?:[一-龥A-Za-z]+:|第\s*\d+\s*页|page\s*\d+))",
-    re.IGNORECASE,
-)
-# 显式无歧义键本身就是子句起点，前面可能紧贴公司名等任意值。复合键写在前面且整键消费，
-# 「原币种/金额单位/制表日期」不会再被内部的「币种/单位/日期」拆碎；裸「单位」可能是组织名后缀，不在此列。
-_EXPLICIT_META_KEY_RE = re.compile(
-    r"(?:(?:金额|计价|计量|编制|预算|对方|往来|收款|付款|开票)单位|金额(?:币种|货币)|原币种|币种|货币"
-    r"|(?:制表|打印|导出|编制|生成|开票|截止)?日期|页码|制表人|审核人)(?=\s*:)"
-)
-_DIGIT_BEFORE_META_KEY_RE = re.compile(
-    r"(?<=\d)(?=(?:[一-龥]*(?:币种|货币|单位)|\b(?:currency|unit))\s*:)",
-    re.IGNORECASE,
-)
-
-
-def _split_adjacent_meta(text: str) -> str:
-    """真实 OCR 常吞掉连续键值对间的空格：显式键前一律补边界，裸「单位」仅在已识别的值或数字后补。"""
-    text = _EXPLICIT_META_KEY_RE.sub(
-        lambda m: m.group(0) if m.start() == 0 or text[m.start() - 1].isspace() else f" {m.group(0)}", text)
-    text = _DIGIT_BEFORE_META_KEY_RE.sub(" ", text)
-    return _META_VALUE_AFTER_KEY_RE.sub(r"\g<clause> ", text)
+def _classify_meta_key(raw_before: str, in_open_value: bool) -> str:
+    """判定冒号前的键是否为合法金额键：有边界时整键全匹配，无边界紧贴前值时仅认无歧义显式键。"""
+    before = raw_before.rstrip()
+    if not before:
+        return ""
+    parts = _KEY_BOUNDARY_RE.split(before)
+    key = parts[-1]
+    folded = key.casefold()
+    if folded in _CURRENCY_KEYS:
+        return "currency"
+    if folded in _UNIT_KEYS:
+        return "unit"
+    if key.endswith(("金额币种", "金额货币")):
+        return "currency"
+    if key.endswith("金额单位"):
+        return "unit"
+    # 仅在无任何边界字符且紧贴上一非金额键值（如「单位：星辰制造有限公司币种：人民币」）时允许切出币种/货币；
+    # 裸「单位」易与复合组织键混淆不切出，「原币种」非本位币明确排除。
+    if len(parts) == 1 and in_open_value and key.endswith(("币种", "货币")) and not key.endswith(("原币种", "原货币")):
+        return "currency"
+    return ""
 
 
 def _parse_meta_text(text: str) -> AmountMeta:
-    """从元数据文本行提取明确的币种与金额单位，忽略「单位：某公司」等组织名。"""
-    normalized = _split_adjacent_meta(normalize("NFKC", text).strip())
+    """按结构化 Key:Value 从元数据文本提取明确的币种与金额单位，忽略组织名与复合非金额键。"""
+    normalized = normalize("NFKC", text).strip()
     currency = ""
     unit = ""
-    for match in _META_CLAUSE_RE.finditer(normalized):
-        key = match.group("key").casefold()
-        value = match.group("value").strip()
-        compact = re.sub(r"\s+", "", value)
-        if key in ("币种", "货币", "currency", "金额币种", "金额货币"):
+    pos = 0
+    in_open_value = False
+    for colon in _COLON_RE.finditer(normalized):
+        kind = _classify_meta_key(normalized[pos:colon.start()], in_open_value)
+        if not kind:
+            pos = colon.end()
+            in_open_value = True
+            continue
+        val_start = colon.end()
+        while val_start < len(normalized) and normalized[val_start].isspace():
+            val_start += 1
+        pattern = _CURRENCY_VALUE_RE if kind == "currency" else _UNIT_VALUE_RE
+        match = pattern.match(normalized, val_start)
+        if not match:
+            pos = colon.end()
+            in_open_value = True
+            continue
+        if kind == "currency":
             if not currency:
-                pair = _HEADER_CURRENCY_UNIT_RE.fullmatch(compact)
-                if pair and pair.group("currency"):
-                    currency = _normalize_currency(pair.group("currency"))
-                    if not unit and pair.group("unit1"):
-                        unit = _normalize_unit(pair.group("unit1"))
-                else:
-                    currency = _normalize_currency(value)
+                currency = _normalize_currency(match.group("currency"))
+            if not unit and match.group("unit1"):
+                unit = _normalize_unit(match.group("unit1"))
         else:
-            # 单位/金额单位/unit：严格限定为币种词和封闭的金额量纲，绝不把公司名当单位。
-            pair = _HEADER_CURRENCY_UNIT_RE.fullmatch(compact)
-            if not pair:
-                continue
-            if not currency and pair.group("currency"):
-                currency = _normalize_currency(pair.group("currency"))
-            found_unit = pair.group("unit1") or pair.group("unit2")
+            if not currency and match.group("currency"):
+                currency = _normalize_currency(match.group("currency"))
+            found_unit = match.group("unit1") or match.group("unit2")
             if not unit and found_unit:
                 unit = _normalize_unit(found_unit)
+        pos = match.end()
+        in_open_value = False
     return AmountMeta(currency, unit)
 
 
@@ -384,10 +406,17 @@ def extract_amount_meta(context: PageContext) -> AmountMeta:
     unit = ""
     nearby = _nearby_tokens(context)
     if nearby:
-        for _top, _bottom, text in _visual_lines(nearby, _line_height(context)):
-            meta = _parse_meta_text(text)
-            currency = currency or meta.currency
-            unit = unit or meta.unit
+        for _top, _bottom, texts in _visual_line_tokens(nearby, _line_height(context)):
+            # 先按 OCR 原框边界逐框解析，避免同行后框键反噬前框已提取的值；
+            # 仍有缺失项且同行含多框时再补查整行，兼容键值被拆成相邻两框的情况。
+            for text in texts:
+                meta = _parse_meta_text(text)
+                currency = currency or meta.currency
+                unit = unit or meta.unit
+            if len(texts) > 1 and not (currency and unit):
+                meta = _parse_meta_text(" ".join(texts))
+                currency = currency or meta.currency
+                unit = unit or meta.unit
             if currency and unit:
                 return AmountMeta(currency, unit)
     header = header_amount_meta(context.document)
@@ -509,7 +538,7 @@ def _line_height(context: PageContext) -> float:
     return max(12.0, float(median(heights))) if heights else 20.0
 
 
-def _visual_lines(tokens, line_h: float):
+def _visual_line_tokens(tokens, line_h: float):
     # 按中心纵坐标归并同一行 OCR 片段，再由下往上（离表最近优先）检查。
     ordered = sorted(tokens, key=lambda t: (t.box.center_y, t.box.left))
     groups = []
@@ -523,13 +552,15 @@ def _visual_lines(tokens, line_h: float):
     lines = []
     for _cy, items in groups:
         items.sort(key=lambda t: t.box.left)
-        top = min(t.box.top for t in items)
-        bottom = max(t.box.bottom for t in items)
-        text = " ".join(t.text.strip() for t in items if t.text.strip())
-        if text:
-            lines.append((top, bottom, text))
+        texts = tuple(t.text.strip() for t in items if t.text.strip())
+        if texts:
+            lines.append((min(t.box.top for t in items), max(t.box.bottom for t in items), texts))
     lines.sort(key=lambda item: item[1], reverse=True)
     return lines
+
+
+def _visual_lines(tokens, line_h: float):
+    return [(top, bottom, " ".join(texts)) for top, bottom, texts in _visual_line_tokens(tokens, line_h)]
 
 
 def _normalize_title(text: str) -> str:

@@ -137,6 +137,18 @@ def _dialog(page_count=2):
     ("单位：星辰制造有限公司原币种：美元", AmountMeta("", "")),
     ("单位：星辰制造有限公司原币种：美元币种：人民币", AmountMeta("CNY", "")),
     ("单位：星辰制造有限公司计价单位：元", AmountMeta("", "")),
+    # 任意未穷举的复合非金额键（交易日期/报表日期/记账日期/结算币种等）与「元」开头公司名反例。
+    ("币种：人民币 单位：元 交易日期：2026-12-31", AmountMeta("CNY", "元")),
+    ("币种：人民币 单位：万元 交易日期：2026-12-31", AmountMeta("CNY", "万元")),
+    ("币种：人民币 报表日期：2026-12-31", AmountMeta("CNY", "")),
+    ("币种：美元 报表日期：2026-12-31", AmountMeta("USD", "")),
+    ("币种：人民币单位：元记账日期：2026-12-31", AmountMeta("CNY", "元")),
+    ("币种：人民币单位：万元记账日期：2026-12-31", AmountMeta("CNY", "万元")),
+    ("单位：元 结算币种：人民币", AmountMeta("", "元")),
+    ("单位：万元 结算币种：人民币", AmountMeta("", "万元")),
+    ("单位：元亨有限公司", AmountMeta("", "")),
+    ("单位：元亨有限公司 币种：人民币", AmountMeta("CNY", "")),
+    ("单位：元亨有限公司币种：人民币", AmountMeta("CNY", "")),
 ])
 def test_nospace_meta_clause_parsing_and_org_exclusion(line, expected):
     ctx = PageContext(_doc(("项目", "金额"), ("设备A", "100")), (_tok(line, 40, 180),), Rect(40, 220, 440, 320), 1000)
@@ -162,6 +174,10 @@ def test_nospace_org_unit_does_not_block_auto_join():
     ("单位：星辰制造有限公司币种：人民币", "单位：星辰制造有限公司币种：美元", "currency", "人民币", "美元"),
     ("币种：人民币编制单位：星辰制造有限公司金额单位：元",
      "币种：人民币编制单位：星辰制造有限公司金额单位：万元", "unit", "元", "万元"),
+    ("币种：人民币单位：元记账日期：2026-12-31",
+     "币种：人民币单位：万元记账日期：2026-12-31", "unit", "元", "万元"),
+    ("单位：元 结算币种：人民币",
+     "单位：万元 结算币种：人民币", "unit", "元", "万元"),
 ])
 def test_nospace_conflict_splits_and_exports_two_sheets(qapp, tmp_path, meta1, meta2, kind, a, b):
     openpyxl = pytest.importorskip("openpyxl")
@@ -216,6 +232,58 @@ def test_three_same_line_meta_boxes_split_unit_conflict(qapp, org):
         assert "金额单位冲突" in text and "元" in text and "万元" in text
     finally:
         dialog.close()
+
+
+@pytest.mark.parametrize("boxes1, boxes2, expected1, expected2, kind, a, b", [
+    (("币种：人民币", "单位：元", "交易日期：2026-12-31"),
+     ("币种：人民币", "单位：万元", "交易日期：2026-12-31"),
+     AmountMeta("CNY", "元"), AmountMeta("CNY", "万元"), "unit", "元", "万元"),
+    (("币种：人民币", "报表日期：2026-12-31"),
+     ("币种：美元", "报表日期：2026-12-31"),
+     AmountMeta("CNY", ""), AmountMeta("USD", ""), "currency", "人民币", "美元"),
+])
+def test_multi_box_arbitrary_keys_split_and_export_two_sheets(
+    qapp, tmp_path, boxes1, boxes2, expected1, expected2, kind, a, b,
+):
+    openpyxl = pytest.importorskip("openpyxl")
+    rows1 = (("项目", "金额"), ("设备A", "120"))
+    rows2 = (("项目", "金额"), ("设备B", "8"))
+    toks1 = tuple(_tok(t, 40 + 130 * i, 180, 40 + 130 * i + 120) for i, t in enumerate(boxes1))
+    toks2 = tuple(_tok(t, 40 + 130 * i, 180, 40 + 130 * i + 120) for i, t in enumerate(boxes2))
+    assert extract_amount_meta(PageContext(_doc(*rows1), toks1, Rect(40, 220, 440, 320), 1000)) == expected1
+    assert extract_amount_meta(PageContext(_doc(*rows2), toks2, Rect(40, 220, 440, 320), 1000)) == expected2
+
+    dialog = _dialog(2)
+    try:
+        _apply(dialog, 0, rows1, meta_boxes=boxes1)
+        _apply(dialog, 1, rows2, meta_boxes=boxes2)
+        assert not dialog._states[1].table.joined
+        assert len(dialog._sheets()) == 2
+        dialog.show()
+        dialog.show_page(1)
+        assert not dialog._conflict_bar.isHidden()
+        expected_label = "金额单位冲突" if kind == "unit" else "币种冲突"
+        text = dialog._conflict_text.text()
+        assert expected_label in text and a in text and b in text
+
+        path = tmp_path / f"multibox_{kind}.xlsx"
+        with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")), \
+                patch("settings.get_settings") as settings, patch("table.dialog.show_toast"):
+            settings.return_value.value.return_value = str(tmp_path)
+            dialog._export_file()
+
+        book = openpyxl.load_workbook(path)
+        assert len(book.sheetnames) == 2
+        assert book.worksheets[0]["B2"].value == 120
+        assert book.worksheets[1]["B2"].value == 8
+    finally:
+        dialog.close()
+
+
+def test_split_key_value_across_boxes_still_extracts_meta():
+    rows = (("项目", "金额"), ("设备A", "100"))
+    toks = (_tok("单位：", 40, 180, 100), _tok("万元", 105, 180, 160))
+    assert extract_amount_meta(PageContext(_doc(*rows), toks, Rect(40, 220, 440, 320), 1000)) == AmountMeta("", "万元")
 
 
 def test_real_ocr_nospace_meta_line_blocks_join(qapp, request):
