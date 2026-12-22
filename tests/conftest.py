@@ -30,6 +30,7 @@ def light_theme(qapp):
     """按真实应用主题测量控件，退出时也能回到未加载主题的 Qt 初始状态。"""
     from styles import apply_theme
     from styles.theme import _system_scheme_changed
+    from ui import install_theme_updates
 
     previous = qapp.property("theme_preference")
     sheet = qapp.styleSheet()
@@ -42,7 +43,13 @@ def light_theme(qapp):
             qapp.styleHints().colorSchemeChanged.disconnect(_system_scheme_changed)
             qapp.setStyleSheet(sheet)
             qapp.setPalette(palette)
-            qapp.setProperty("theme_mode", None)
+            # 清除测试属性不代表切换主题，不能让监听器把 None 广播给只接受明暗模式的控件。
+            updates = install_theme_updates(qapp)
+            qapp.removeEventFilter(updates)
+            try:
+                qapp.setProperty("theme_mode", None)
+            finally:
+                qapp.installEventFilter(updates)
             qapp.setProperty("theme_preference", None)
         else:
             apply_theme(qapp, previous)
