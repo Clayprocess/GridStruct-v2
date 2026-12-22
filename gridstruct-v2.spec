@@ -38,6 +38,10 @@ hiddenimports = collect_submodules(
     "rapidocr", filter=lambda name: not name.startswith(optional_engines)
 )
 
+# 两个入口独立生成 PYZ。PEP 562 导出（尤其是 table._EXPORTS 拼出的模块名）不能靠静态分析收齐。
+hiddenimports += collect_submodules("table", on_error="raise")
+hiddenimports += collect_submodules("selection", on_error="raise")
+hiddenimports += collect_submodules("translation", on_error="raise")
 hiddenimports += ["PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.QtQuickControls2"]
 
 
