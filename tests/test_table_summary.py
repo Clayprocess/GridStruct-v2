@@ -106,10 +106,13 @@ def test_copy_percent_and_long_amount(qapp):
             assert not bar.isVisible()
             # 15 位以内的合法长金额仍可汇总、省略并复制准确值。
             dialog.resize(420, 500)
+            # 主题和平台会改变窗口最小宽度。直接限定汇总栏，确保长金额确实放不下。
+            bar.setMaximumWidth(bar.total.fontMetrics().horizontalAdvance("求和 1,000,000"))
             dialog._table.item(0, 0).setText("1" + "0" * 12 + ".00")
             dialog._table.item(0, 1).setText("1")
             qapp.processEvents()
             assert "…" in bar.total.text() and bar.average.text() in bar.total.toolTip()
+            assert "1,000,000,000,001.00" in bar.total.toolTip()
             QTest.mouseClick(bar.total, Qt.LeftButton)
             assert qapp.clipboard().text() == "1" + "0" * 11 + "1.00"
     finally:

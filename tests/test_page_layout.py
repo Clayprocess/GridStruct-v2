@@ -494,3 +494,23 @@ def test_narrow_pdf_table(qapp, tmp_path, rules):
     review.set_grid(GridSpec((0, original.horizontal_lines[-1]), original.vertical_lines))
     review.set_grid(original)
     assert review.document.rows[-2:] == tuple(expected)
+
+
+def test_pdf_table_keeps_thousands_and_normalizes_fullwidth(qapp, tmp_path):
+    # 用真实 PDF 字体指令，避免 Windows 离屏环境把字形写成轮廓。
+    stream = "0.5 w " + "".join(f"{x} 600 m {x} 720 l S " for x in (50, 180, 340))
+    stream += "".join(f"50 {y} m 340 {y} l S " for y in (600, 640, 680, 720))
+    for y, code, value in ((695, "007", "3,751.50"), (655, "008", "－１，２３４．５６"),
+                           (615, "009", "-9,876,543.21")):
+        stream += f"BT /F 12 Tf 60 {y} Td ({code}) Tj ET "
+        stream += (f"BT /F 12 Tf 190 {y} Td ({value}) Tj ET " if value.isascii()
+                   else f"BT /C 12 Tf 190 {y} Td <{value.encode('utf-16-be').hex()}> Tj ET ")
+    page, = pdf_pages(tmp_path, qapp, stream)
+    image = page.render()
+    results = controller.read_pdf_text(*page.pdf_source(), image)
+    page.source.close()
+    assert results and all(item.pdf_text for item in results)
+    _, (table,) = analysis.analyze(image, results)
+    assert TableReview(table.tokens, table.suggestion.selected.grid).document.rows == (
+        ("007", "3,751.50"), ("008", "-1,234.56"), ("009", "-9,876,543.21"),
+    )
