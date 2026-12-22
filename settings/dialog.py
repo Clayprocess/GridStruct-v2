@@ -429,10 +429,12 @@ class SettingsDialog(BaseDialog):
             # 切页后马上返回或最小化后马上恢复，也不能执行上一次点击。
             if self._modal_pending is not request:
                 return
-            if self.isVisible() and not self.isMinimized() and self._root.property("page") == page:
-                action()
-            if self._modal_pending is request:
-                self._modal_pending = None
+            try:
+                if self.isVisible() and not self.isMinimized() and self._root.property("page") == page:
+                    action()
+            finally:
+                if self._modal_pending is request:
+                    self._modal_pending = None
 
         self._modal_pending = request
         QTimer.singleShot(0, self, run)

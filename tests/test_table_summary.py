@@ -28,7 +28,7 @@ def test_summary(values, expected):
     assert summarize(values) == expected
 
 
-def test_selection_summary(qapp):
+def test_selection_summary(qapp, light_theme):
     dialog = merged_dialog(qapp, (("18,400.00", "", "50"), ("", "", "日期")), (CellMerge(0, 0, 2, 2),))
     table = dialog._table
     bar = dialog._summary

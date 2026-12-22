@@ -37,7 +37,14 @@ def skip_reason(text):
         return "金额或公式"
     if any(c.isdigit() for c in value):
         return "含数字"
-    if (_IDENTIFIER.search(value) or re.search(r"[A-Za-z]+[-_/][A-Za-z]+", value)
+    if identifier := _IDENTIFIER.search(value):
+        # 表头本身不含编号；无数字的编码也要保护，如「编号：ABC」。
+        suffix = value[identifier.end():]
+        if not suffix.strip(" .:#"):
+            return None
+        if re.fullmatch(r"\s*[.:#]\s*[A-Za-z]+|\s*[A-Z]+", suffix):
+            return "疑似编号"
+    if (re.search(r"[A-Za-z]+[-_/][A-Za-z]+", value)
             or re.fullmatch(r"[A-Za-z]+[.!]?", value) or value.isascii() and value.isupper()):
         return "疑似编号"
     return "" if any(c.isalpha() for c in value) else "非文字"

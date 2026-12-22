@@ -4,7 +4,7 @@ from functools import cache, lru_cache
 import os
 
 from PySide6.QtCore import QLibraryInfo, QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QIconEngine, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QIconEngine, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QStyleOption
 
@@ -44,6 +44,9 @@ def paint_svg(painter: QPainter, name: str, color: str, rect: QRectF) -> None:
 
 def icon_image(name: str, color: str, pixels: QSize) -> QImage:
     """两端直接画到相同的物理像素画布，避免中间缩放改变轮廓边缘。"""
+    if name == "gridstruct":
+        # 关于页始终使用完整的 13 格标识，独立于窗口和托盘的小尺寸版本。
+        return app_icon_image(pixels.width(), color=color, dense=True)
     # QImage 隐式共享，返回副本避免调用方设置 DPR 时改到缓存。
     return QImage(_render_icon(name, color, pixels.width(), pixels.height()))
 
@@ -124,26 +127,98 @@ def workbench_icon(name: str, mode: str) -> QIcon:
 
 
 APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "app"))
-APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+APP_ICON_SIZES = (16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 96, 128, 256)
+APP_ICON_DENSE_SIZE = 40
+
+
+def app_icon_cells(pixels: int, dense: bool):
+    """先定等距中心网格，再将各条斜线的方格贴到最近的整像素边界。"""
+    n = 4 if dense else 3
+    gap = 2 if pixels >= 24 else 1
+    core = int(pixels * (3 / 16 if dense else 1 / 4) + 0.5)
+    # 小尺寸需先留出间隙和两侧各 1px 外边距，核心格共用同一边长。
+    room = pixels - (n - 1) * gap
+    core = min(core, (room - 2) // n)
+    shoulder = int(core * (5 / 6 if dense else 0.9) + 0.5)
+    tip = int(core * (2 / 3 if dense else 0.75) + 0.5)
+    sides = [core] * (n - 1) + [shoulder, tip]
+    margin = min(round(pixels / 16), (room - n * core) // 2)
+    # 两端按实际外轮廓居中，中间各列共用等距中心，不逐格累积舍入误差。
+    first = margin + core / 2
+    last = pixels - margin - shoulder / 2
+    step = (last - first) / (n - 1)
+    for row in range(n):
+        for col in range(n):
+            if row + col > n:
+                break
+            side = sides[row + col]
+            x = int(first + col * step - side / 2 + 0.5)
+            y = int(first + row * step - side / 2 + 0.5)
+            # 4px 方格的 1.2px 圆角会覆盖两个中间像素，收至 1px 以保留实色直边。
+            yield x, y, side, 1 if side == 4 else round(side * 0.3, 2)
+
+
+@lru_cache(maxsize=128)
+def _render_app_icon(pixels: int, color: str, dense: bool) -> QImage:
+    image = QImage(pixels, pixels, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color))
+        for x, y, side, radius in app_icon_cells(pixels, dense):
+            painter.drawRoundedRect(QRectF(x, y, side, side), radius, radius)
+    return image
+
+
+def app_icon_image(pixels: int, mode: str = "light", *, color: str | None = None,
+                   compact: bool = False, dense: bool | None = None) -> QImage:
+    """静态资源按原生尺寸选点阵，界面显式传入逻辑尺寸对应的点阵。"""
+    if dense is None:
+        dense = pixels >= APP_ICON_DENSE_SIZE
+    # 各线程只读取缓存，返回隐式共享副本，隔离调用方的 DPR 或像素修改。
+    return QImage(_render_app_icon(pixels, color or T.APP_ICON_MARK[mode], dense and not compact))
 
 
 def app_icon_pixmap(size: int, mode: str = "light", *, color: str | None = None, compact: bool = False) -> QPixmap:
-    """托盘即使请求高分辨率位图，显示空间仍只有小图大小，始终保留八点。"""
-    variant = next((limit for limit in (16, 20, 24) if size <= limit), 32)
-    name = f"gridstruct-{variant}.svg" if compact or size < 48 else "gridstruct.svg"
-    with open(os.path.join(APP_DIR, name), "rb") as f:
-        svg = tint_svg(f.read(), color or T.APP_ICON_MARK[mode])
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    with QPainter(pm) as painter:
-        QSvgRenderer(svg).render(painter)
-    return pm
+    return QPixmap.fromImage(app_icon_image(size, mode, color=color, compact=compact))
+
+
+class _AppIconEngine(QIconEngine):
+    def __init__(self, mode, compact):
+        super().__init__()
+        self.mode = mode
+        self.compact = compact
+
+    def clone(self):
+        return _AppIconEngine(self.mode, self.compact)
+
+    def availableSizes(self, mode, state):
+        return [QSize(s, s) for s in APP_ICON_SIZES]
+
+    def _pixmap(self, size, scale):
+        if size.isEmpty():
+            return QPixmap()
+        pixels = size * scale
+        side = min(pixels.width(), pixels.height())
+        dense = min(size.width(), size.height()) >= APP_ICON_DENSE_SIZE
+        image = app_icon_image(side, self.mode, compact=self.compact, dense=dense)
+        pm = QPixmap.fromImage(image)
+        pm.setDevicePixelRatio(scale)
+        return pm
+
+    def pixmap(self, size, mode, state):
+        return self._pixmap(size, 1.0)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        return self._pixmap(size / scale if _LEGACY_SIZE else size, scale)
+
+    def paint(self, painter, rect, mode, state):
+        scale = painter.device().devicePixelRatioF()
+        pm = self._pixmap(rect.size(), scale)
+        painter.drawPixmap(rect.topLeft(), pm)
 
 
 @cache
 def app_icon(mode: str = "light", *, compact: bool = False) -> QIcon:
-    """按实际背景色选择点阵，应用内展示仍可独立传入应用主题。"""
-    result = QIcon()
-    for size in APP_ICON_SIZES:
-        result.addPixmap(app_icon_pixmap(size, mode, compact=compact))
-    return result
+    return QIcon(_AppIconEngine(mode, compact))

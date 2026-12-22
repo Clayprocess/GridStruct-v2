@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from annotate.toolbar import FloatPanel
 from number_summary import Summary, summarize_text
 from ocr import OCRDocument, OCRResult, OCRState
-from styles import apply_theme, tokens as T
+from styles import tokens as T
 from tools.check_ocr_capture_card import flush
 
 
@@ -41,10 +41,9 @@ def displayed(editor):
 
 
 @pytest.fixture
-def panel(qapp, tmp_path):
+def panel(qapp, light_theme, tmp_path):
     with patch("settings.storage.data_directory", return_value=tmp_path), \
             patch("ui.motion.motion_enabled", return_value=False):
-        apply_theme(qapp, "light")
         bar = FloatPanel()
         bar.show()
         bar.set_ocr_document(column("1,200.00", "34.50", "10"), True)
