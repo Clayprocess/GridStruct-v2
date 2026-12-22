@@ -388,6 +388,79 @@ def check_corners(dialog):
     assert shot.pixelColor(shot.width() // 2, inset + 2).alpha() == 255
 
 
+def check_about_motion(app):
+    from xml.etree import ElementTree
+
+    with patch("ui.motion.motion_enabled", return_value=True):
+        dialog = SettingsDialog()
+    dialog.resize(920, 660)
+    dialog.show()
+    dialog.activateWindow()
+    root = dialog._root
+    hero = dialog._item("aboutHero")
+    icon = dialog._item("aboutIcon")
+    mist = dialog._item("aboutMist")
+    QTest.qWait(80)
+    root.navigate(6)
+    QTest.qWait(100)
+    assert hero.property("active") and 0 < hero.property("introProgress") < 1
+    assert mist.property("phase") > 0
+    root.navigate(0)
+    assert not hero.property("active") and hero.property("introProgress") == 1
+    phase = mist.property("phase")
+    QTest.qWait(60)
+    assert mist.property("phase") == phase
+    root.navigate(6)
+    assert hero.property("introProgress") == 0
+    QTest.qWait(950)
+    assert hero.property("introProgress") == 1
+    svg = Path(__file__).resolve().parents[1] / "assets/app/gridstruct.svg"
+    rects = ElementTree.parse(svg).findall(".//{*}rect")
+    cells = [item for item in icon.childItems() if item.property("radius") is not None]
+    assert len(cells) == len(rects) == 13
+    foreground = QColor(T.GEMINI[app.property("theme_mode")]["text"])
+    for cell, rect in zip(cells, rects):
+        for key in ("x", "y", "width", "height", "rx"):
+            actual = cell.property("radius" if key == "rx" else key)
+            assert abs(actual * 256 / icon.width() - float(rect.get(key))) < 0.001
+        assert cell.scale() == cell.opacity() == 1 and cell.property("color") == foreground
+
+    row = dialog._item("advancedRow")
+    arrow = dialog._item("advancedChevron")
+    point = bounds(dialog, row).center().toPoint()
+    point.setX(round(bounds(dialog, row).left()) + 2)
+    QTest.mouseClick(dialog._view, Qt.LeftButton, pos=point)
+    QTest.qWait(60)
+    assert dialog._source.isVisible() and 0 < arrow.rotation() < 180
+    QTest.qWait(T.MOTION_BASE)
+    assert arrow.rotation() == 180
+    click(dialog, arrow)
+    QTest.qWait(T.MOTION_BASE)
+    assert not dialog._source.isVisible() and arrow.rotation() == 0
+
+    other = QDialog()
+    other.show()
+    other.activateWindow()
+    QTest.qWait(60)
+    assert not hero.property("active")
+    other.close()
+    dialog.activateWindow()
+    QTest.qWait(60)
+    assert hero.property("active") and hero.property("introProgress") == 1
+    dialog.showMinimized()
+    QTest.qWait(60)
+    assert not hero.property("active")
+    dialog.showNormal()
+    dialog.activateWindow()
+    QTest.qWait(60)
+    click(dialog, icon)
+    assert hero.property("sweepProgress") > -1
+    dialog.hide()
+    QTest.qWait(40)
+    assert not hero.property("active") and hero.property("sweepProgress") == -1
+    dialog.deleteLater()
+
+
 def check_windows(app):
     output = Path(__file__).resolve().parents[1] / ".scratch" / "settings_frameless"
     output.mkdir(parents=True, exist_ok=True)
@@ -407,6 +480,8 @@ def check_windows(app):
             shot = dialog.grab().toImage()
             assert shot.save(str(output / f"{mode}-{name}.png"))
             if name == "about":
+                assert not dialog._item("aboutHero").property("active")
+                assert dialog._item("aboutHero").property("introProgress") == 1
                 icon = bounds(dialog, dialog._item("aboutIcon"))
                 scale = shot.devicePixelRatio()
                 # 关于页固定四列，第二行第二格中心为 (100, 100)，画布正中心应留空。
@@ -1404,6 +1479,7 @@ def main():
         config.clear()
         check_caption(app)
         check_windows(app)
+        check_about_motion(app)
         check_short_navigation()
         check_search_focus_ring(app)
         check_navigation_hover(app)
