@@ -216,7 +216,8 @@ class Download(unittest.TestCase):
 
     def test_header_deadline(self):
         self.reply("drip")
-        with patch("translation.download._TIMEOUT", .6), self.assertRaisesRegex(tr.TranslationError, "超时"):
+        with patch("translation.transport._HEADER_TIMEOUT", .6), patch("translation.download._ATTEMPTS", 1), \
+                self.assertRaisesRegex(tr.TranslationError, "超时"):
             start = monotonic()
             self.download()
         self.assertLess(monotonic() - start, 1.5)
@@ -260,14 +261,14 @@ class Download(unittest.TestCase):
                                             "Content-Type": ("Application/Zip", "application/zip")})
         self.installed()
         headers = self.server.requests[-1][1]
-        self.assertEqual(headers["Range"], "bytes=123-")
+        self.assertEqual(headers["Range"], f"bytes=123-{self.size - 1}")
         self.assertEqual(headers["If-Range"], '"first"')
 
     def test_reset(self):
         self.interrupted()
         self.reply(200, ETag='"second"', **{"Content-Type": 'application/zip; name="a,b.zip"'})
         self.installed()
-        self.assertEqual(self.server.requests[-1][1]["Range"], "bytes=123-")
+        self.assertEqual(self.server.requests[-1][1]["Range"], f"bytes=123-{self.size - 1}")
 
     def test_no_validator(self):
         for etag in ('""', 'W/"weak"', 'no', '"a","b"'):
@@ -283,25 +284,26 @@ class Download(unittest.TestCase):
         self.reply()
         self.installed()
         self.assertNotIn("If-Range", self.server.requests[-1][1])
-        self.assertNotIn("Range", self.server.requests[-1][1])
+        self.assertEqual(self.server.requests[-1][1]["Range"], f"bytes=0-{self.size - 1}")
 
     def test_416(self):
         self.interrupted()
         self.reply(416, b"")
         self.reply()
         self.installed()
-        self.assertNotIn("Range", self.server.requests[-1][1])
+        self.assertEqual(self.server.requests[-1][1]["Range"], f"bytes=0-{self.size - 1}")
         tr.uninstall_package(self.data)
         for body in (bytes(self.size), self.body):
             self.interrupted()
             next(self.cache.glob("*.part")).write_bytes(body)
-            self.reply(416, b"")
+            self.server.requests.clear()
             if body == self.body:
                 self.installed()
             else:
                 with self.assertRaisesRegex(tr.TranslationError, "安装包不完整"):
                     self.download()
                 self.clean()
+            self.assertFalse(self.server.requests)
 
     def test_invalid_media_type(self):
         for status, mime in ((200, "multipart/byteranges; boundary=xyz"),
@@ -321,7 +323,7 @@ class Download(unittest.TestCase):
                 self.assertIn("Content-Type", str(failure.exception.__cause__))
                 self.clean()
                 self.interrupted()
-                self.assertNotIn("Range", self.server.requests[-1][1])
+                self.assertEqual(self.server.requests[-1][1]["Range"], f"bytes=0-{self.size - 1}")
                 tr.discard_download(self.data)
 
     def test_bad_ranges(self):
@@ -502,7 +504,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
 
     def test_timeout_and_discard(self):
         self.reply(body=self.body[:123], pause=True, ETag='"first"')
-        with patch("translation.download._TIMEOUT", .4), self.assertRaisesRegex(tr.TranslationError, "超时"):
+        with patch("translation.download._READ_TIMEOUT", .4), self.assertRaisesRegex(tr.TranslationError, "超时"):
             self.download(cancel=Event().is_set)
         self.assertTrue(tr.can_resume_download(self.data))
         tr.discard_download(self.data)

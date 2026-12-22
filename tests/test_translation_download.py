@@ -175,7 +175,7 @@ def test_parallel_chunks_retry_and_install(site):
     calls = site.requests()
     assert {host for host, _, _ in calls} == {"downloads.example.org"}
     first, *chunks = calls
-    assert "Range" not in first[2] and "If-Range" not in first[2]
+    assert first[2]["Range"] == f"bytes=0-{CHUNK - 1}" and "If-Range" not in first[2]
     for host, path, headers in calls:
         assert headers["User-Agent"] == "GridStruct-V2" and headers["Accept-Encoding"] == "identity"
     for _, path, headers in chunks:
@@ -187,9 +187,73 @@ def test_parallel_chunks_retry_and_install(site):
     for n in (2, 3, 4, 5, 6):
         paths = [path for _, path, h in chunks if h["Range"].startswith(f"bytes={CHUNK * n}-")]
         assert paths == [pack_path, pack_path]
-    assert sorted(set(chunk_starts(site, None))) == list(range(CHUNK, size, CHUNK))
+    assert sorted(set(chunk_starts(site, None))) == list(range(0, size, CHUNK))
     assert site.ahead <= download._WINDOW * CHUNK
     assert stages[-1].endswith("（100%）") or any("100%" in s for s in stages)
+
+
+def test_first_range_retries_without_query(site):
+    site.faults["downloads.example.org", 0] = [disconnect, short]
+    stages = []
+    assert run(site, on_stage=stages.append)
+    tr.verify_install(site.data)
+    calls = site.requests()
+    assert calls[:3] == [calls[0]] * 3
+    assert calls[0][2]["Range"] == f"bytes=0-{CHUNK - 1}"
+    assert all(host == "downloads.example.org" and "?" not in path for host, path, _ in calls)
+    assert not any("备用源" in stage or "GitHub" in stage for stage in stages)
+
+
+def test_cancel_before_first_retry(site):
+    cancelled = threading.Event()
+
+    def interrupt(*args):
+        cancelled.set()
+        return Reply(503)
+
+    site.faults["downloads.example.org", 0] = [interrupt]
+    with pytest.raises(tr.TranslationCancelled):
+        run(site, cancel=cancelled.is_set)
+    assert len(site.requests()) == 1 and tr.download_state(site.data) == (False, False)
+
+
+@pytest.mark.parametrize("bad", ["start", "end", "total", "duplicate", "length"])
+def test_first_range_rejects_invalid_response(site, bad):
+    def malformed(site, start, end, cancel):
+        reply = site.slice(start, end, {"Range": ""})
+        if bad == "length":
+            reply.headers.replace_header("Content-Length", str(CHUNK + 1))
+        else:
+            if bad != "duplicate":
+                del reply.headers["Content-Range"]
+            start = 1 if bad == "start" else start
+            end = end + 1 if bad == "end" else end
+            size = len(site.body) + 1 if bad == "total" else len(site.body)
+            reply.headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return reply
+
+    site.faults["downloads.example.org", 0] = [malformed] * 3
+    with pytest.raises(tr.TranslationError, match="校验"):
+        run(site)
+    assert tr.download_state(site.data) == (False, False) and not tr.is_installed(site.data)
+    assert {host for host, _, _ in site.calls} == {"downloads.example.org"}
+
+
+def test_fallback_diagnostics_redact_both_sources(site, caplog):
+    def timeout(*args):
+        raise TimeoutError("https://user:secret@downloads.example.org/pack?sig=private")
+
+    site.faults["downloads.example.org", 0] = [timeout] * 3
+    site.faults["release-assets.githubusercontent.com", 0] = [unavailable] * 3
+    stages = []
+    with pytest.raises(tr.TranslationError) as failure:
+        run(site, on_stage=stages.append)
+    assert len(site.requests("downloads.example.org")) == len(site.requests("github.com")) == 3
+    assert "主源首段" in caplog.text and "连接或响应头：TimeoutError" in caplog.text
+    assert "备用源首段" in caplog.text and "HTTP 503" in caplog.text
+    assert stages == ["已切换到备用源下载翻译包…"]
+    for secret in ("secret", "sig=", "example.org", "github", "private"):
+        assert secret not in (caplog.text + str(failure.value)).lower()
 
 
 def test_manifest_retry_and_github_fallback(site):
@@ -206,7 +270,7 @@ def test_manifest_retry_and_github_fallback(site):
                    ("release-assets.githubusercontent.com", CHUNK * 3): [disconnect]}
     stages = []
     assert run(site, on_stage=stages.append)
-    assert "已切换到 GitHub 下载翻译包…" in stages
+    assert "已切换到备用源下载翻译包…" in stages
     assert len([c for c in site.calls if c[1].endswith("manifest.json")]) == 1
     hosts = [host for host, _, _ in site.requests()]
     # 每块都从 github.com 重新取得签名地址（并发线程交错，不强求逐对相邻）；不拼查询参数。
@@ -219,12 +283,11 @@ def test_manifest_retry_and_github_fallback(site):
 def test_no_range_support_streams_whole_file(site):
     site.ranges = False
     assert run(site)
-    assert len(site.requests()) == 1 and "Range" not in site.requests()[0][2]
+    assert len(site.requests()) == 1 and site.requests()[0][2]["Range"] == f"bytes=0-{CHUNK - 1}"
 
 
 def test_proxy_ignoring_range_falls_back_to_stream(site):
-    # 首段返回强 ETag + Accept-Ranges: bytes，但后续代理始终忽略 Range 返回 200 OK：
-    # 必须立即停止并发分块、清空残件并改为一次顺序流式下载，不得卡在首段或循环切块。
+    # 即便 200 声明 Accept-Ranges: bytes，也应直接读完这条流。
     site.ignore_range = True
     assert run(site)
     tr.verify_install(site.data)
@@ -232,10 +295,18 @@ def test_proxy_ignoring_range_falls_back_to_stream(site):
     calls = site.requests()
     assert all("?" not in path for _, path, _ in calls)
     assert {host for host, _, _ in calls} == {"downloads.example.org"}
-    # 首段 1 次 + 至多一个并发窗口探测到 200 即刻中止（不按块重试 3 次）+ 1 次无 Range 顺序流式完成。
-    assert "Range" not in calls[0][2]
-    assert "Range" not in calls[-1][2]
-    assert 1 <= sum("Range" in headers for _, _, headers in calls) <= download._WINDOW
+    assert len(calls) == 1 and calls[0][2]["Range"] == f"bytes=0-{CHUNK - 1}"
+
+    # 若只有后续请求被忽略，停止并发并清除前缀，只再请求一次顺序流。
+    tr.uninstall_package(site.data)
+    site.calls.clear()
+    site.ignore_range = False
+    site.faults["downloads.example.org", CHUNK] = [lambda s, *a: s.slice(0, len(s.body) - 1, {})]
+    assert run(site)
+    tr.verify_install(site.data)
+    calls = site.requests()
+    assert 2 <= len(calls) - 1 <= download._WINDOW + 1
+    assert all("Range" in headers for _, _, headers in calls[:-1]) and "Range" not in calls[-1][2]
 
     # 即使已有续传残件且代理持续忽略 Range，也能平滑清空并完整流式下载成功。
     tr.uninstall_package(site.data)
@@ -249,7 +320,7 @@ def test_proxy_ignoring_range_falls_back_to_stream(site):
     assert run(site)
     tr.verify_install(site.data)
     calls = site.requests()
-    assert "Range" in calls[0][2] and "Range" not in calls[-1][2]
+    assert len(calls) == 1 and calls[0][2]["Range"] == f"bytes={CHUNK * 4}-{CHUNK * 5 - 1}"
     assert all("?" not in path for _, path, _ in calls)
 
 
@@ -262,7 +333,7 @@ def test_resume_prefix_and_etag_change(site):
     site.calls.clear()
     assert run(site)
     _, path, headers = site.requests()[0]
-    assert (headers["Range"], headers["If-Range"]) == (f"bytes={CHUNK * 6}-", '"v1"')
+    assert (headers["Range"], headers["If-Range"]) == (f"bytes={CHUNK * 6}-{CHUNK * 7 - 1}", '"v1"')
     assert min(chunk_starts(site, None)) == CHUNK * 6
 
     # ETag 变化：If-Range 不匹配时整包从头写入，残件不会混入旧版本字节。
@@ -274,7 +345,19 @@ def test_resume_prefix_and_etag_change(site):
     site.calls.clear()
     assert run(site)
     first = site.requests()[0][2]
-    assert first["If-Range"] == '"v1"' and chunk_starts(site, None)[1] == CHUNK
+    assert first["If-Range"] == '"v1"' and len(site.requests()) == 1
+
+
+@pytest.mark.parametrize("fault", [changed, misaligned, missing_range])
+def test_bad_resume_response_discards_prefix(site, fault):
+    site.faults["downloads.example.org", CHUNK] = [disconnect] * 3
+    with pytest.raises(tr.TranslationError, match="中断"):
+        run(site)
+    assert tr.can_resume_download(site.data)
+    site.faults["downloads.example.org", CHUNK] = [fault]
+    with pytest.raises(tr.TranslationError, match="已变化|续传校验"):
+        run(site)
+    assert tr.download_state(site.data) == (False, False) and not tr.is_installed(site.data)
 
 
 def test_changed_mid_download_and_bad_digest_clear_cache(site):
@@ -355,5 +438,6 @@ def test_memory_stays_bounded(tmp_path, monkeypatch):
     finally:
         tracemalloc.stop()
     assert digests == [package.ARCHIVE_SHA256]
-    assert len(site.requests("release-assets.githubusercontent.com")) == 40
+    calls = site.requests("release-assets.githubusercontent.com")
+    assert len(calls) == 80 and calls[0][2]["Range"] == "bytes=0-524287"
     assert peak < (download._WINDOW + 3) * download._CHUNK, peak
