@@ -1,7 +1,7 @@
 """python tools/benchmark_font_tables.py 离线真实字体合成门禁。
 
-按来源逐格与独立答案比较。蓝章的一个存量错误单列，新增错格、结构变化或路由不符即失败。
-扫描使用已有的手动去章或纠偏流程。时间只作对照，不用主机速度决定是否通过。
+按来源逐格与独立答案比较。任何错格、结构变化或路由不符即失败。
+扫描使用工作台的自动去章和纠偏流程。时间只作对照，不用主机速度决定是否通过。
 """
 
 import os
@@ -22,13 +22,12 @@ from ocr import OCRResult
 from styles import tokens as T
 from table.analysis import _auto_regions, analyze, analyze_region, image_to_bgr
 from table.continuation import AmountMeta, PageContext, extract_amount_meta
-from table.deskew import detect_skew, straighten
+from table.deskew import straighten
 from table.model import CellMerge, Rect
-from table.pages import collect_pages
+from table.pages import ImagePage, collect_pages
 from table.pdf_text import read_pdf_text
 from table.review import build_document
 from table.slanet import SlanetPlus
-from table.stamps import remove_stamps
 
 
 SOURCES = {
@@ -147,12 +146,14 @@ def evaluate(kind, directory):
         page.source.close()
         expected = (("项目", "编号", "金额"), ("样例", "007", "-1,234.56"),
                     ("测试", "009", "3,751.50"))
-    elif kind in ("red", "blue"):
-        image = remove_stamps(image)
-    elif kind.startswith("tilt"):
-        angle = detect_skew(image)
-        assert abs(angle + float(kind[4:])) < .5
-        image = straighten(image, angle)
+    else:
+        page = ImagePage(image)
+        image = page.render()
+        assert page.stamp_removal == (kind in ("red", "blue"))
+        if kind.startswith("tilt"):
+            assert abs(page.correction + float(kind[4:])) < .5
+        else:
+            assert not page.correction
     model = CountModel()
     tokens, (table,) = analyze(image, results, structure_recognizer=model)
     spec = table.suggestion.selected.grid
@@ -178,9 +179,7 @@ def evaluate(kind, directory):
           f" SLANet {model.calls} 分析 {elapsed:.1f} ms 错格 {sorted(errors)}")
     if kind in ("ruled", "plain", "merged"):
         structure_times(image, tokens)
-    # 原版同图实测蓝章在第三行末列多识别一个字符，仍按错格统计。
-    return not errors or (kind == "blue" and errors == {(2, 2)}
-                          and doc.rows[2][2] == "T" + expected[2][2])
+    return not errors
 
 
 def main():

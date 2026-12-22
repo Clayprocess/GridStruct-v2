@@ -3,6 +3,7 @@
 from ctypes import c_int
 from dataclasses import replace
 from statistics import median
+from threading import Lock
 from unicodedata import category, east_asian_width, normalize
 
 import numpy as np
@@ -13,6 +14,35 @@ from PySide6.QtPdf import QPdfDocument
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
 from .session import AnalysisYielded
+
+
+# 扫描页判别在提交线程，逐字取框在分析线程。PDFium 不支持跨线程同时调用。
+_pdf_lock = Lock()
+
+
+def is_scan(path, index):
+    """没有文字层的矢量页也要跳过，只有大幅位图才作为扫描件。"""
+    import pypdfium2 as pdfium
+
+    try:
+        with _pdf_lock, pdfium.PdfDocument(path) as doc:
+            if index >= len(doc):
+                return False
+            page = doc[index]
+            width, height = page.get_size()
+            # 横向扫描可能只覆盖竖版纸的上半页。只接受纯位图（含分片），
+            # 即使文字被转成轮廓，混有矢量路径的电子页也不自动处理。
+            area = 0.
+            for obj in page.get_objects():
+                if obj.type == pdfium.raw.FPDF_PAGEOBJ_FORM:
+                    continue
+                if obj.type != pdfium.raw.FPDF_PAGEOBJ_IMAGE:
+                    return False
+                left, bottom, right, top = obj.get_bounds()
+                area += (right - left) * (top - bottom)
+            return area >= .25 * width * height
+    except (OSError, pdfium.PdfiumError):
+        return False
 
 
 def _page_boxes(path, index, text, size):
@@ -28,7 +58,7 @@ def _page_boxes(path, index, text, size):
 
     width, height = size.toSize().toTuple()
     try:
-        with pdfium.PdfDocument(path) as doc:
+        with _pdf_lock, pdfium.PdfDocument(path) as doc:
             if index >= len(doc):
                 return None
             page = doc[index]

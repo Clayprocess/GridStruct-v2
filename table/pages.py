@@ -9,12 +9,14 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QTransform
 from PySide6.QtPdf import QPdfDocument
 
+from ocr import remove_stamps, stamp_regions
 from styles import tokens as T
-from .deskew import straighten
-from .stamps import remove_stamps
+from .deskew import detect_skew, straighten
+from .pdf_text import is_scan
 
 # 扫描件 OCR 的常用分辨率；再高检测会先缩小，只是更慢。
 PDF_DPI = 200
@@ -36,14 +38,39 @@ class _Page:
     correction: float = 0.
     stamp_removal: bool = False
 
+    # None 表示还未检查。保留空元组以区分未命中与用户之后主动关闭。
+    stamp_areas: tuple[QRect, ...] | None = field(default=None, init=False)
+    source_to_render: QTransform = field(default_factory=QTransform, init=False, compare=False)
+
+    def prepare(self, image):
+        if self.stamp_areas is not None:
+            return
+        self.stamp_areas = ()
+        if self.rotation or self.correction or self.stamp_removal or not self._is_scan():
+            return
+        self.stamp_areas = stamp_regions(image)
+        self.stamp_removal = bool(self.stamp_areas)
+        self.correction = detect_skew(image, automatic=True)
+        if self.correction or self.stamp_removal:
+            self.results = None
+
     def render(self):
         # 始终从原始像素计算，避免翻页、连续旋转或还原纠偏时累积插值损失。
         image = self._original()
+        self.prepare(image)
+        source = image.size()
+        if self.stamp_removal:
+            image = remove_stamps(image, self.stamp_areas or None)
         if self.rotation:
             image = image.transformed(QTransform().rotate(self.rotation))
         if self.correction:
             image = straighten(image, self.correction)
-        return remove_stamps(image) if self.stamp_removal else image
+        # 以物理像素边界为坐标。两步旋转都保持画布中心，OpenCV 正角与 Qt 方向相反。
+        # OCR 框和表格框已在渲染坐标系内，只有映回未处理底图时才需要逆变换。
+        self.source_to_render = (QTransform().translate(image.width() / 2, image.height() / 2)
+                                 .rotate(self.rotation - self.correction)
+                                 .translate(-source.width() / 2, -source.height() / 2))
+        return image
 
 
 @dataclass
@@ -52,6 +79,9 @@ class ImagePage(_Page):
     image: QImage
     results: object = None
     label: str = ""
+
+    def _is_scan(self):
+        return True
 
     def _original(self):
         return self.image
@@ -64,6 +94,10 @@ class FilePage(_Page):
     label: str
     path: str  # PDF 句柄不保留可查询的文件名，最近记录只收已通过校验的文件。
     results: object = None  # 仅缓存文字证据，不常驻 PDF 页面的像素
+
+    def _is_scan(self):
+        return not isinstance(self.source, QPdfDocument) or (
+            self.pdf_source() is None and is_scan(self.path, self.index))
 
     def pdf_source(self):
         # 变换后字形已经不在 PDF 原坐标上，不能沿用旧框。

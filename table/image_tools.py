@@ -94,7 +94,10 @@ class ImageTools(QWidget):
 
     def set_page(self, page, editing_regions, has_view):
         self.stamp.setChecked(page.stamp_removal)
-        self.deskew.set_symbol("还原纠偏" if page.correction else "纠偏", "undo-2" if page.correction else "scan")
+        self.stamp.setToolTip("已去除红/蓝印章，点击还原并重新识别" if page.stamp_removal
+                              else "去除红/蓝印章并重新识别")
+        self.deskew.set_symbol(f"还原纠偏（{page.correction:+.1f}°）" if page.correction else "纠偏",
+                               "undo-2" if page.correction else "scan")
         self.stamp.setEnabled(not editing_regions)
         for button in (self.left, self.right, self.deskew):
             button.setEnabled(not editing_regions)

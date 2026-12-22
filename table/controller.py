@@ -330,6 +330,10 @@ def _submit_next(dialog):
 
 
 def _connect_workbench(dialog, *, pending_ocr=None):
+    # 快捷识别不旋转截图。工作台纠偏后必须重新取框，不能接回原坐标的结果。
+    if pending_ocr is not None and dialog.pages[0].correction:
+        pending_ocr[1].cancelled.set()
+        pending_ocr = None
     relay = pending_ocr
     relay_state = dialog.session.states[0] if relay is not None and dialog.session.states else None
     if relay is not None and (relay_state is None or relay[1].cancelled.is_set()):
@@ -375,7 +379,7 @@ def _connect_workbench(dialog, *, pending_ocr=None):
         if error:
             dialog.show_error(error, 0)
             return
-        dialog.apply_text_results(results, 0, req.image)
+        dialog.apply_text_results(results, 0, dialog.pages[0].render())
         if not state.analyzed and not state.queued:
             state.queued = True
             _submit_page(dialog, 0, foreground=True)

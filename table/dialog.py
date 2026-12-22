@@ -103,6 +103,14 @@ class TableDialog(BaseDialog):
         self.pages = [ImagePage(source)] if isinstance(source, QImage) else list(source)
         # 识别文档的工作表按“第N页-表M”命名；截图、贴图只有一张图，按“表M”。
         file_document = (isinstance(self.pages[0], FilePage) if self.pages else text_document is None)
+        if self.pages and isinstance(self.pages[0], ImagePage):
+            page = self.pages[0]
+            if text_document is not None and text_document.draft is not None:
+                page.stamp_areas = ()
+            else:
+                page.prepare(page.image)
+                if page.correction or page.stamp_removal:
+                    text_document = None
         self.session = WorkbenchSession(len(self.pages), file_document=file_document)
         self._pending_export = None
         self.finished.connect(self._cancel_export)
@@ -1704,7 +1712,8 @@ class TableDialog(BaseDialog):
             page.correction = angle
             show_toast(f"已自动纠偏 {abs(angle):.1f}°")
 
-        if degrees is None:
+        # 检出的印章可能挡住文字，切换后重新取证。保留原有手动过滤的撤销快照。
+        if degrees is None and not page.stamp_areas:
             page.results = self.session.swap_stamp_alternate(page.results, edited=edited)
         else:
             page.results = None

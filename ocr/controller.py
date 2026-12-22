@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 from recognition import OCRResultDialog
 from .engine import OCREngine
 from .layout import saved_layout
+from .stamps import remove_stamps, stamp_regions
 from .model import OCRDocument, _image_key
 
 
@@ -72,8 +73,9 @@ class _Worker(QObject):
             self.finished.emit(request, [], "")
             return
         try:
+            image = remove_stamps(request.image, stamp_regions(request.image))
             results = OCREngine().recognize_image(
-                request.image, on_stage=lambda stage: self._stage(request, stage),
+                image, on_stage=lambda stage: self._stage(request, stage),
                 cancelled=request.cancelled, foreground=request.foreground)
         except Exception as exc:
             logging.exception("文字识别失败")
@@ -83,7 +85,7 @@ class _Worker(QObject):
         else:
             if request.prepare and results and not request.cancelled.is_set() and not request.handed_off:
                 try:
-                    request.capture = request.prepare(request.image, results, request.cancelled)
+                    request.capture = request.prepare(image, results, request.cancelled)
                 except Exception:
                     logging.exception("截图版式分析失败，保留识别原文")
             self.finished.emit(request, results, "")

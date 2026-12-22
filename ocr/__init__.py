@@ -1,4 +1,5 @@
 from recognition import OCRResultDialog
+from .stamps import remove_stamps, stamp_regions
 from .engine import OCREngine
 from .model import OCRResult, OCRDocument
 from .dialog import OCRReviewPane
@@ -8,6 +9,6 @@ from .layer import add_text_layer
 from .layout import LAYOUTS, format_text
 
 __all__ = [
-    "OCREngine", "OCRResult", "OCRDocument", "OCRResultDialog", "OCRReviewPane", "OCRController", "OCRState",
+    "remove_stamps", "stamp_regions", "OCREngine", "OCRResult", "OCRDocument", "OCRResultDialog", "OCRReviewPane", "OCRController", "OCRState",
     "OCRTextEdit", "add_text_layer", "LAYOUTS", "format_text",
 ]

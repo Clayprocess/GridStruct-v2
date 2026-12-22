@@ -107,6 +107,8 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 点击左上角文件夹按钮、按 `Ctrl+O` 或拖入文件即可打开图片或 PDF。当前窗口已有内容时，文件会在独立窗口打开，原窗口保留改字并继续识别。
 
+扫描图片会自动检测局部红蓝印章和 0.5° 到 15° 的倾斜，识别和找表使用原图卡显示的画面。原图卡底部的橡皮擦可切换去章，纠偏图标可还原角度。切换前若有未导出的人工修改或确认，会先询问。电子 PDF 跳过自动处理。截图快捷识别仅在后台副本上去章，保留原截图。
+
 1. **还原版面**　电子 PDF 优先直读可用文字层，扫描件使用 OCR。工作台前台优先让路，优先识别当前页并跨「文档 / 表格 / 译文」视图复用缓存结果。无框表结合留白、横线和多行对齐关系划分列，尽量把折行放回同一格。可手动调框、拖动网格线或合并单元格。
 2. **核对差异**　低置信度文字、明细不全（提示合计无法完整验算）和合计不符统一记录为 `Finding`。按 `F8` 跳到下一处，按 `Ctrl+Enter` 提交修改或确认原值并跨页连续跳转。即使确认了原件上的错误合计，XLSX 仍保留红色底纹和确认说明。
 3. **自动续表与冲突保护**　表头匹配或满足条件且无新标题、未遇总计行时自动接续跨页表格并去除重复表头；`单位：`、`币种：` 等伴随元信息不会误判为新标题。存在新增列、表头重复或无法唯一匹配时保持分表，并在表格卡显示轻量定位提示（可定位冲突列或关闭提示）。点击失败页码可跳转到该页，再点击「重试此页」单独重试。
@@ -194,7 +196,7 @@ git diff --check
 | `update/` | 便携版更新与恢复 | `check_update`、`stage_update`、`handoff`、`recover_update` |
 | `annotate/` | 标注画布、工具、样式和浮动工具条 | `AnnotationWindow`、`AnnotationCanvas`、`MarkStyle`、`FloatPanel`、`create_tool`；输出动作调用其他模块的公开接口 |
 | `pin/` | 图片/文字贴图、窗口管理、会话保存恢复 | `show_pin`、`show_text_pin`、`show_pin_from_clipboard`、`restore_pins`、`save_pins`、`shutdown_pins`、`disable_click_through`；图片识别调用 OCR 接口 |
-| `ocr/` | 原始证据和全文文档、本地推理、后台任务、复核对话框与文字层 | `OCREngine`、`OCRResult`、`OCRDocument`、`OCRController`、`OCRResultDialog`、`OCRReviewPane`、`OCRTextEdit`、`LAYOUTS`、`add_text_layer`、`format_text`；不包含表格/公式识别 |
+| `ocr/` | 原始证据和全文文档、本地推理、后台任务、复核对话框与文字层 | `stamp_regions`、`remove_stamps`、`OCREngine`、`OCRResult`、`OCRDocument`、`OCRController`、`OCRResultDialog`、`OCRReviewPane`、`OCRTextEdit`、`LAYOUTS`、`add_text_layer`、`format_text`；不包含表格/公式识别 |
 | `recognition.py` | 组合文字文档和统一工作台 | `OCRResultDialog` 兼容旧调用，仍从 `ocr` 公开导出 |
 | `table/` | PDF 文字直读、页面分栏与嵌表、表格网格分析、网格校对与表格导出 | `open_table`、`open_document`、`open_text_workbench`、`TableDialog`、`capture_layout`、`capture_tables`、`copy_capture_table`、`CaptureReference`、`selection_document`、`spreadsheet_text`、`summarize_selection`、`SelectionSummary`、`has_header`、`to_html`、`to_tsv`、`build_page_layout`（返回 `PageLayout`，含 `ColumnGroup`、`TextBlock`、`TableBlock`、`SourceSpan`）；文字框来自 `ocr` 的 `OCREngine`/`OCRResult`，网格与文档是纯数据（`table/model.py`） |
 | `export/` | 截图图片保存 | `save_image`；当前支持 PNG/JPG；表格的 xlsx/CSV 导出在 `table/` |
