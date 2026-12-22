@@ -3,19 +3,22 @@
 import ctypes
 import struct
 import sys
+from math import ceil
 from pathlib import Path
 from xml.etree import ElementTree
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
-from PySide6.QtCore import QSize
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 import pytest
 
+from qml.bridge import _Icons
 from styles import tokens as T
 from tools import build_app_icon, build_portable
 from tray import create_tray
 from ui import APP_ICON_SIZES, app_icon, taskbar
+from ui.icons import app_icon_cells, app_icon_image
 
 
 def _contrast(first, second):
@@ -33,30 +36,96 @@ def _contrast(first, second):
 BACKGROUNDS = {"dark": QColor(28, 28, 31), "light": QColor(243, 243, 245)}
 
 
-@pytest.mark.parametrize("size,pitch", [(16, 5), (20, 6), (24, 7), (32, 9.6), (256, 60)])
-def test_centered_grid(size, pitch):
+@pytest.mark.parametrize("size,widths", [
+    (16, [4, 4, 4, 3]), (20, [5, 5, 4, 4]), (24, [6, 6, 5, 4]),
+    (32, [9, 8, 7, 6]), (256, [52, 47, 42, 37, 32]),
+])
+def test_centered_grid(size, widths):
     name = "gridstruct.svg" if size == 256 else f"gridstruct-{size}.svg"
     svg = ElementTree.parse(Path(taskbar.APP_DIR) / name)
+    assert svg.getroot().get("viewBox") == f"0 0 {size} {size}"
     dots = svg.findall(".//{*}rect")
-    n = 4 if size == 256 else 3
+    n = len(widths) - 1
     cells = [(i, j) for i in range(n) for j in range(n) if i + j <= n]
-    assert len(dots) == len(cells)
-    widths = {}
-    for dot, (row, col) in zip(dots, cells):
-        x, y, w, h, rx = (float(dot.get(key)) for key in ("x", "y", "width", "height", "rx"))
-        assert w == h and rx == pytest.approx(0.3 * w)
-        for pos, index in ((x, col), (y, row)):
-            assert pos + w / 2 == pytest.approx(size / 2 + (index - (n - 1) / 2) * pitch)
-        assert widths.setdefault(row + col, w) == w
-    assert all(widths[i] > widths[i + 1] for i in range(n))
-    assert widths[n] >= 3.2
+    geometry = list(app_icon_cells(size, dense=n == 4))
+    for dot, (row, col), cell in zip(dots, cells, geometry, strict=True):
+        x, y, w, h = (int(dot.get(key)) for key in ("x", "y", "width", "height"))
+        rx = float(dot.get("rx"))
+        assert w == h == widths[row + col]
+        assert rx == (1 if w == 4 else pytest.approx(0.3 * w))
+        assert (x, y, w, rx) == cell
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_pixel_grid_and_edges(compact):
+    for size in range(16, 257):
+        dense = size >= 40 and not compact
+        n = 4 if dense else 3
+        image = app_icon_image(size, compact=compact)
+        cells = [(r, c) for r in range(n) for c in range(n) if r + c <= n]
+        dots = dict(zip(cells, app_icon_cells(size, dense), strict=True))
+        margin = dots[0, 0][0]
+        assert margin >= 1
+        assert max(x + w for x, y, w, rx in dots.values()) == size - margin
+        for (row, col), (x, y, w, rx) in dots.items():
+            assert dots[col, row] == (y, x, w, rx)
+            if col:
+                prev, _, width, _ = dots[row, col - 1]
+                assert width >= w
+                assert x - prev - width >= (2 if size >= 24 else 1)
+            # 每格四条直边的内侧必须实色，紧邻的外侧必须全透明。圆角允许抗锯齿。
+            assert 2 * ceil(rx) < w
+            for i in range(ceil(rx), w - ceil(rx)):
+                for offset, alpha in ((-1, 0), (0, 255), (w - 1, 255), (w, 0)):
+                    assert image.pixelColor(x + offset, y + i).alpha() == alpha, (size, row, col)
+                    assert image.pixelColor(x + i, y + offset).alpha() == alpha, (size, row, col)
+
+
+DPRS = (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+
+
+@pytest.mark.parametrize("logical", [16, 24, 32, 39, 40, 48])
+@pytest.mark.parametrize("compact", [False, True])
+def test_logical_grid_at_all_scales(qapp, logical, compact):
+    icon = app_icon(compact=compact)
+    for scale in DPRS:
+        pixels = int(logical * scale + 0.5)
+        pm = icon.pixmap(QSize(logical, logical), scale)
+        assert pm.devicePixelRatio() == scale
+        assert pm.size() == QSize(pixels, pixels)
+        expected = app_icon_image(pixels, dense=logical >= 40 and not compact)
+        image = pm.toImage()
+        image.setDevicePixelRatio(1)
+        assert image == expected
+        canvas = QImage(pm.size(), QImage.Format_ARGB32_Premultiplied)
+        canvas.setDevicePixelRatio(scale)
+        canvas.fill(Qt.transparent)
+        with QPainter(canvas) as painter:
+            icon.paint(painter, QRect(0, 0, logical, logical))
+        canvas.setDevicePixelRatio(1)
+        assert canvas == expected
+
+
+@pytest.mark.parametrize("mode", BACKGROUNDS)
+def test_about_icon(qapp, mode):
+    provider = _Icons()
+    for dpr in DPRS:
+        pixels = int(T.GEMINI_METRICS["control"] * dpr)
+        requested = QSize(pixels, pixels)
+        reported = QSize()
+        image = provider.requestImage(f"{mode}/text/gridstruct", reported, requested)
+        assert image.size() == reported == requested
+        assert image == app_icon_image(pixels, mode, dense=False)
+        _check_mark(image, QColor(T.APP_ICON_MARK[mode]), compact=True)
+        image.fill(Qt.transparent)
+        assert app_icon_image(pixels, mode, dense=False) != image
 
 
 def _check_mark(image, color, *, compact=False):
     size = image.width()
     assert image.pixelColor(size // 2, 0).alpha() == 0
     assert image.pixelColor(0, 0).alpha() == 0
-    n = 3 if compact or size < 48 else 4
+    n = 3 if compact or size < 40 else 4
     for i in range(n):
         for j in range(n):
             x, y = (int(size * (0.2 + k * 0.3 if n == 3 else (38 + 60 * k) / 256)) for k in (i, j))
@@ -64,7 +133,8 @@ def _check_mark(image, color, *, compact=False):
                 assert image.pixelColor(x, y) == color
             else:
                 assert image.pixelColor(x, y).alpha() == 0
-    gap = int(size * (0.35 if n == 3 else 68 / 256))
+    x, _, w, _ = next(app_icon_cells(size, dense=n == 4))
+    gap = x + w
     assert image.pixelColor(gap, gap).alpha() == 0
 
 
@@ -139,18 +209,25 @@ def test_taskbar_broadcast(qapp, monkeypatch):
     updates.refresh_icons()
 
 
-def test_portable_icon(qapp, monkeypatch, tmp_path):
-    data = build_app_icon.ICO.read_bytes()
-    target = tmp_path / "generated.ico"
-    monkeypatch.setattr(build_app_icon, "ICO", target)
+def test_generated_assets(monkeypatch, tmp_path):
+    monkeypatch.setattr(build_app_icon, "ICO", tmp_path / "gridstruct.ico")
     build_app_icon.main()
-    assert APP_ICON_SIZES == (16, 20, 24, 32, 40, 48, 64, 128, 256)
-    assert data == target.read_bytes()
-    for mode in BACKGROUNDS:
-        name = f"gridstruct-{mode}.ico"
-        assert (tmp_path / name).read_bytes() == (Path(taskbar.APP_DIR) / name).read_bytes()
-    color = QColor(T.APP_EXE_ICON_COLOR)
-    assert all(_contrast(color, bg) >= 3 for bg in BACKGROUNDS.values())
+    for path in Path(taskbar.APP_DIR).glob("gridstruct*.svg"):
+        assert (tmp_path / path.name).read_text() == path.read_text()
+    for path in Path(taskbar.APP_DIR).glob("gridstruct*.ico"):
+        assert (tmp_path / path.name).read_bytes() == path.read_bytes()
+
+
+@pytest.mark.parametrize("mode", [None, "light", "dark"])
+def test_portable_icon(mode):
+    target = build_app_icon.ICO
+    if mode:
+        target = target.with_name(f"gridstruct-{mode}.ico")
+    data = target.read_bytes()
+    assert APP_ICON_SIZES == (16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 96, 128, 256)
+    color = QColor(T.APP_ICON_MARK[mode] if mode else T.APP_EXE_ICON_COLOR)
+    if mode is None:
+        assert all(_contrast(color, bg) >= 3 for bg in BACKGROUNDS.values())
     group = data[:6]
     images = {}
     assert struct.unpack_from("<HHH", data) == (0, 1, len(APP_ICON_SIZES))
@@ -159,16 +236,26 @@ def test_portable_icon(qapp, monkeypatch, tmp_path):
         w, h, _, _, planes, depth, length, start = struct.unpack_from("<BBBBHHII", data, entry)
         assert (w or 256, h or 256, planes, depth) == (size, size, 1, 32)
         png = data[start:start + length]
+        assert png[24:26] == bytes([8, 6])  # PNG IHDR：每通道 8 位的 RGBA。
         image = QImage.fromData(png, "PNG")
         assert image.size() == QSize(size, size) and image.hasAlphaChannel()
         _check_mark(image, color)
+        expected = app_icon_image(size, color=color.name())
+        assert image.convertToFormat(QImage.Format_Alpha8) == expected.convertToFormat(QImage.Format_Alpha8)
         group += data[entry:entry + 12] + struct.pack("<H", index + 1)
         images[index + 1] = {0: png}
+    if mode is not None:
+        return
     resources = {14: {1: {0: group}}, 3: images}
-    build_portable.verify_exe_icon(target, resources)
-    del images[1]
-    with pytest.raises(RuntimeError, match="图标资源"):
-        build_portable.verify_exe_icon(target, resources)
+    for name in build_portable.EXECUTABLES:
+        build_portable.verify_exe_icon(Path(name), resources)
+    with pytest.raises(RuntimeError, match="图标组"):
+        build_portable.verify_exe_icon(target, {3: images})
+    for missing in (1, len(APP_ICON_SIZES)):
+        partial = images.copy()
+        del partial[missing]
+        with pytest.raises(RuntimeError, match="图标资源"):
+            build_portable.verify_exe_icon(target, {**resources, 3: partial})
 
 
 def test_restore_missing_native_icons(monkeypatch):

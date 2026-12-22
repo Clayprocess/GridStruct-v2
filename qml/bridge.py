@@ -7,7 +7,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtQuickWidgets import QQuickWidget
 
 from styles import tokens as T
-from ui import app_icon_pixmap, icon_image, subscribe_theme
+from ui import icon_image, subscribe_theme
 import ui.motion
 
 
@@ -20,7 +20,8 @@ class _Icons(QQuickImageProvider):
         size.setWidth(requested.width())
         size.setHeight(requested.height())
         if name == "gridstruct":
-            return app_icon_pixmap(requested.width(), mode=mode).toImage()
+            # 关于页的宽度绑定 g.control，requested 已含屏幕缩放。
+            return icon_image(name, T.APP_ICON_MARK[mode], requested, logical_size=T.GEMINI_METRICS["control"])
         return icon_image(name, T.GEMINI[mode][role], requested)
 
 
