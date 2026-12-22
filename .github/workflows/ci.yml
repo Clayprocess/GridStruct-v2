@@ -77,30 +77,35 @@ jobs:
 
           import pytest
 
-          shard, total = int(os.environ["SHARD"]), int(os.environ["SHARD_TOTAL"])
-          out = Path(os.environ["RUNNER_TEMP"], "pytest-shard")
-          out.mkdir()
-
 
           class Shard:
+              def __init__(self):
+                  self.shard = int(os.environ["SHARD"])
+                  self.total = int(os.environ["SHARD_TOTAL"])
+                  self.out = Path(os.environ["RUNNER_TEMP"], "pytest-shard")
+                  self.out.mkdir()
+
               # trylast：先让 -m 过滤掉 windows_integration，再对实际要跑的用例分片。
               @pytest.hookimpl(trylast=True)
               def pytest_collection_modifyitems(self, config, items):
                   order = sorted(range(len(items)), key=lambda i: items[i].nodeid)
-                  mine = {i for rank, i in enumerate(order) if rank % total == shard}
+                  mine = {i for rank, i in enumerate(order) if rank % self.total == self.shard}
                   kept = [item for i, item in enumerate(items) if i in mine]
                   dropped = [item for i, item in enumerate(items) if i not in mine]
-                  (out / "all.txt").write_text(
+                  (self.out / "all.txt").write_text(
                       "\n".join(sorted(item.nodeid for item in items)), encoding="utf-8"
                   )
-                  (out / "selected.txt").write_text(
+                  (self.out / "selected.txt").write_text(
                       "\n".join(item.nodeid for item in kept), encoding="utf-8"
                   )
                   config.hook.pytest_deselected(items=dropped)
                   items[:] = kept
 
 
-          sys.exit(pytest.main(["-v", "-ra", "-m", "not windows_integration"], plugins=[Shard()]))
+          # Windows 上 multiprocessing 以 spawn 启动子进程时会重新执行本脚本作为 __mp_main__，
+          # 不加守卫会在子进程里再跑一遍 pytest（python -m pytest 的入口自带守卫，所以原版没有这个问题）。
+          if __name__ == "__main__":
+              sys.exit(pytest.main(["-v", "-ra", "-m", "not windows_integration"], plugins=[Shard()]))
       - uses: actions/upload-artifact@v5
         with:
           name: pytest-shard-${{ matrix.shard }}
