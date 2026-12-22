@@ -504,10 +504,14 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     if text is not None:
         candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1], topology=TEXT_TOPOLOGY_VALIDITY))
 
-    # 完整框线或重复的列间空白优先；证据不足时继续按原分数选模型和文字行。
+    # 完整框线或纯空白对齐列优先；存在明显横线（如三线表）时按分数与结构模型择优。
+    has_horizontal_rules = bool(_strong(rules.horizontal_lines, width))
     ranked, seen = [], set()
     def rank(item):
-        exact = item.strategy in (RULES, PDF_COLUMNS, BORDERLESS) and item.score >= MIN_AUTOMATIC_SCORE
+        exact = (
+            item.strategy in (RULES, PDF_COLUMNS)
+            or (item.strategy == BORDERLESS and not has_horizontal_rules)
+        ) and item.score >= MIN_AUTOMATIC_SCORE
         return exact, item.score, rules.strong and item.strategy == STRUCTURE
 
     for candidate in sorted(candidates, key=rank, reverse=True):

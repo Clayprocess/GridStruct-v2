@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from itertools import pairwise
+import re
 from statistics import median
 
 import numpy as np
@@ -26,21 +27,64 @@ def _aligned_header(header, first, unit):
                     for t in first[1:]))
 
 
-def _bands(rows, ink, unit):
+_TOTAL_LABEL_RE = re.compile(
+    r"(?:合\s*计|小\s*计|总\s*计|\b(?:grand\s+)?(?:sub\s*[-]?\s*)?total\b)",
+    re.IGNORECASE,
+)
+_NUMERIC_TOKEN_RE = re.compile(r"^[+-¥￥$€£(（]?\d[\d,.]*(?:\.\d+)?[)）%]?$")
+
+
+def _horizontal_bars(rows, ink, unit):
     import cv2
     # 轻微倾斜的点线可能分散到相邻像素行。先纵向接齐，再填一字以内的小缺口。
     height = max(1, round(.15 * unit))
     joined = cv2.dilate(ink, np.ones((height, 1), np.uint8))
     joined = cv2.morphologyEx(joined, cv2.MORPH_CLOSE, np.ones((1, round(.55 * unit)), np.uint8))
     width = max(t.box.right for row in rows for t in row) - min(t.box.left for row in rows for t in row)
-    bars = cv2.morphologyEx(joined, cv2.MORPH_OPEN, np.ones((1, round(.6 * width)), np.uint8))
+    return cv2.morphologyEx(joined, cv2.MORPH_OPEN, np.ones((1, round(.6 * width)), np.uint8))
+
+
+def _x_aligned_pairs(upper, lower, unit):
+    tol = .25 * unit
+    return sum(
+        1 for a in upper
+        if any(a.box.left - tol < b.box.right and b.box.left - tol < a.box.right for b in lower)
+    )
+
+
+def _is_total_row(row):
+    return (any(_TOTAL_LABEL_RE.search(t.text) for t in row)
+            and any(_NUMERIC_TOKEN_RE.fullmatch(t.text.strip()) for t in row))
+
+
+def _is_table_rule(band, row, unit):
+    """三线表的表头下横线与合计上横线两侧列区间对齐，属于表内分隔而非多表边界。"""
+    if len(row) < 2:
+        return False
+    # 合计前若末条明细有折行，向上回溯最近的多列行核对列对齐。
+    upper = next((r for r in reversed(band) if len(r) >= 2), band[-1])
+    if len(upper) < 2:
+        return False
+    if _is_total_row(row):
+        return _x_aligned_pairs(row, upper, unit) >= 2
+    if len(band) == 1 and _x_aligned_pairs(row, upper, unit) >= 2:
+        left = min(t.box.left for t in upper) - unit
+        right = max(t.box.right for t in upper) + unit
+        return len(row) <= len(upper) + 1 and all(left <= t.box.center_x <= right for t in row)
+    return False
+
+
+def _bands(rows, bars, unit):
+    width = max(t.box.right for row in rows for t in row) - min(t.box.left for row in rows for t in row)
     separators = bars.any(axis=1)
     band = []
     previous = 0
     for i, row in enumerate(rows):
         y = round(_center(row))
         gap = y - previous
-        if band and (gap > 3.5 * unit or separators[previous:y].any()
+        has_rule = bool(separators[previous:y].any())
+        split_rule = has_rule and not (band and _is_table_rule(band, row, unit))
+        if band and (gap > 3.5 * unit or split_rule
                      or len(row) == 1 and gap > 2 * unit and row[0].box.width > 4 * unit):
             yield band
             band = []
@@ -54,7 +98,7 @@ def _bands(rows, ink, unit):
                 yield band
                 band = []
         elif band or len(row) >= 3:
-            if (not band and i and gap <= 2.5 * unit and not separators[previous:y].any()
+            if (not band and i and gap <= 2.5 * unit and not has_rule
                     and _aligned_header(rows[i-1], row, unit)):
                 band.append(rows[i-1])
             band.append(row)
@@ -129,6 +173,10 @@ def _table(rows, ink, unit):
         starts.extend(i for i in range(first + 1, len(rows))
                       if len(occupied[i]) == 2 and 0 in occupied[i] and len(rows[i]) >= 2
                       and abs(centers[i] - centers[i-1] - pitch) <= .3 * unit)
+    # 含合计/小计/总计/Total 且带数值的末行（即使仅占 2 列且行距略宽）并入表尾。
+    last = len(rows) - 1
+    if last > first and last not in starts and len(occupied[last]) >= 2 and _is_total_row(rows[last]):
+        starts.append(last)
     horizontal = [round((centers[i-1] + centers[i]) / 2) - top for i in sorted(starts) if i]
     rect = QRect(left, top, right - left, bottom - top)
     grid = GridSpec((0, *horizontal, rect.height()), (0, *(x-left for x in cuts), rect.width()))
@@ -148,7 +196,11 @@ def scan_tables(pixels, tokens):
         return []
     gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
     ink = cv2.threshold(gray, 0, 1, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-    return [table for band in _bands(rows, ink, unit) if (table := _table(band, ink, unit))]
+    bars = _horizontal_bars(rows, ink, unit)
+    # 清零表内横线后再做列投影，防止三线表横线把相邻列粘成 1 列。
+    clean_ink = ink.copy()
+    clean_ink[bars > 0] = 0
+    return [table for band in _bands(rows, bars, unit) if (table := _table(band, clean_ink, unit))]
 
 
 def _line_boxes(pixels, left, top, right, bottom, unit):

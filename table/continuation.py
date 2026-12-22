@@ -259,9 +259,37 @@ def _normalize_unit(raw: str) -> str:
     return _UNIT_ALIASES.get(cleaned, "")
 
 
+_META_KEY_SPLIT_RE = re.compile(
+    r"(?:(?:编制|制表|打印|导出|收款|付款|核算|开票|申报|报送|主管|业务|所属|归属|管理|承建|使用|申请|填报|购买|销售)单位"
+    r"|(?:金额)?(?:币种|货币|单位)"
+    r"|(?:打印|制表|导出|生成)?(?:日期|时间)"
+    r"|编制|制表|打印|导出|页码"
+    r"|\b(?:currency|unit))\s*:",
+    re.IGNORECASE,
+)
+
+
+def _split_adjacent_meta(text: str) -> str:
+    """真实 OCR 常吞掉连续键值对间的空格；按完整字段名补回边界，避免拆散「编制单位/金额单位」。"""
+    def _pad(match: re.Match[str]) -> str:
+        start = match.start()
+        if start == 0:
+            return match.group(0)
+        prev = text[start - 1]
+        if prev.isspace() or prev in "/|,;、。()（）":
+            return match.group(0)
+        token = match.group(0)
+        # 裸「单位:」仅在前方已有键值冒号或日期数字时切分，避免误拆「某单位：」等未知组织前缀。
+        if token.startswith("单位") and ":" not in text[:start] and not prev.isdigit():
+            return token
+        return f" {token}"
+
+    return _META_KEY_SPLIT_RE.sub(_pad, text)
+
+
 def _parse_meta_text(text: str) -> AmountMeta:
     """从元数据文本行提取明确的币种与金额单位，忽略「单位：某公司」等组织名。"""
-    normalized = normalize("NFKC", text).strip()
+    normalized = _split_adjacent_meta(normalize("NFKC", text).strip())
     currency = ""
     unit = ""
     for match in _META_CLAUSE_RE.finditer(normalized):
