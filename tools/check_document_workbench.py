@@ -554,7 +554,12 @@ def check_deskew_zoom(image, result):
     flush(app)
     bar = dialog.space.image_tools
     with patch("table.dialog.show_toast"):
+        automatic = controller._active[dialog]
+        assert automatic.image.width() > tilted.width() and "还原" in bar.deskew.toolTip()
         top_click(bar.deskew)
+        assert automatic.cancelled and controller._active[dialog].image == tilted
+        top_click(bar.deskew)
+        assert controller._active[dialog].image == automatic.image
         assert controller._active[dialog].image.width() > tilted.width()
         corrected = controller._active[dialog].image
         # 透明角在白纸上合成，不能变成黑色楔形。

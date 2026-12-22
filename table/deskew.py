@@ -21,7 +21,7 @@ def _on_paper(image):
     return paper
 
 
-def detect_skew(image):
+def detect_skew(image, *, automatic=False):
     import cv2
 
     # 限制检测成本。只统计接近水平方向的长边，文字的上下边缘也能投票。
@@ -44,6 +44,12 @@ def detect_skew(image):
     if agree.mean() < .6 or np.ptp(offsets[agree]) < 12:
         return 0.
     angle = round(float(np.median(angles[agree])), 2)
+    # 接近死区时，远离主峰的投票容易把端正页面推过自动门槛。
+    if automatic and (abs(angle) < .5 or (abs(angle) < .7 and np.mean(abs(angles - angle) < .25) < .75)):
+        return 0.
+    # 峰值量化到 0.1°，边界相邻票仍只按上限旋转。
+    if abs(angle) == 15.1 and np.any(abs(angles[agree]) <= 15):
+        return float(np.sign(angle) * 15)
     return angle if .4 <= abs(angle) <= 15 else 0.
 
 
