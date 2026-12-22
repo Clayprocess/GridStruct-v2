@@ -848,3 +848,77 @@ def test_list_endpoints_return_empty_on_404(site, capsys):
     deleted, aborted = cleanup_stale(r2, None, None, base_url=BASE)
     assert (deleted, aborted) == ([], [])
     assert "::warning::" not in capsys.readouterr().out
+
+
+def test_rerun_same_version_preserves_previous_release_objects(site, tmp_path):
+    args, objects, requests, faults, state = site
+    uploads, upload_times, _ = state
+    bundle = Path(args[0])
+    portable_1 = tmp_path / "p1.zip"
+    portable_1.write_bytes(b"portable-1")
+    portable_2 = tmp_path / "p2.zip"
+    portable_2.write_bytes(b"portable-2")
+    t1 = tmp_path / "t1.zip"
+    t1.write_bytes(b"trans-1")
+
+    publish(bundle, "1.0", "v1", BASE, translation_zip=t1, portable_zip=portable_1)
+    v1 = json.loads(objects[MANIFEST])
+    v1_app = v1["layers"]["app"]["url"].rsplit("/", 1)[1]
+    v1_trans = v1["translation"]["url"].rsplit("/", 1)[1]
+    v1_portable = "GridStruct-V2-v1.0-portable.zip"
+    v2_portable = "GridStruct-V2-v2.0-portable.zip"
+
+    # 1.0 -> 2.0 首发写入 manifest(2.0) 后公开校验失败，再重跑 2.0 时不得误删 1.0 的整包和层包。
+    write(bundle, APP, b"app-v2")
+    faults["public", "HEAD", v2_portable] = response(503)
+    with pytest.raises(SystemExit) as error:
+        main([str(bundle), "--version", "2.0", "--notes", "v2", "--base-url", BASE, "--portable-zip", str(portable_2)])
+    assert error.value.code == 1
+    assert json.loads(objects[MANIFEST])["version"] == "2.0"
+
+    stale_upload = ("GridStruct-V2-v0.9-portable.zip", "stale-1")
+    uploads[stale_upload] = {}
+    upload_times[stale_upload] = datetime.now(timezone.utc) - timedelta(hours=30)
+
+    faults.clear()
+    requests.clear()
+    publish(bundle, "2.0", "v2", BASE, portable_zip=portable_2)
+    assert v1_portable in objects and v1_app in objects and v1_trans in objects
+    assert v2_portable in objects and PORTABLE in objects
+    assert not any(m == "DELETE" and "?" not in n for _, m, n, _ in requests)
+    assert stale_upload not in uploads
+
+
+def test_rerun_same_translation_preserves_previous_translation(site, tmp_path):
+    args, objects, requests, faults, state = site
+    uploads, upload_times, _ = state
+    bundle = Path(args[0])
+    t1 = tmp_path / "t1.zip"
+    t1.write_bytes(b"t1")
+    t2 = tmp_path / "t2.zip"
+    t2.write_bytes(b"t2")
+
+    publish(bundle, "1.0", "v1", BASE, translation_zip=t1)
+    t1_name = json.loads(objects[MANIFEST])["translation"]["url"].rsplit("/", 1)[1]
+    t2_name = f"translation-{sha256(b't2').hexdigest()}.zip"
+
+    # 写入 t2 清单后公开校验失败，重跑同一 t2（含 --force-upload）时必须保留上一版 t1。
+    faults["public", "HEAD", t2_name] = response(503)
+    with pytest.raises(SystemExit) as error:
+        main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE])
+    assert error.value.code == 1
+    assert json.loads(objects[MANIFEST])["translation"]["url"].endswith(t2_name)
+
+    stale_trans = (f"translation-{'5' * 64}.zip", "stale-t")
+    stale_app = (f"app-{'4' * 64}.zip", "stale-a")
+    past = datetime.now(timezone.utc) - timedelta(hours=30)
+    for pair in (stale_trans, stale_app):
+        uploads[pair] = {}
+        upload_times[pair] = past
+
+    faults.clear()
+    requests.clear()
+    main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE, "--force-upload"])
+    assert t1_name in objects and t2_name in objects
+    assert not any(m == "DELETE" and "?" not in n for _, m, n, _ in requests)
+    assert stale_trans not in uploads and stale_app in uploads

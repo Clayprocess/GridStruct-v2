@@ -343,6 +343,21 @@ def _manifest_objects(manifest, base_url=None):
     return names
 
 
+def _same_release(current, previous, translation_only):
+    if not current or not previous:
+        return False
+    if translation_only:
+        curr_trans = current.get("translation")
+        prev_trans = previous.get("translation")
+        if not curr_trans or not prev_trans:
+            return False
+        return any(curr_trans.get(key) and curr_trans.get(key) == prev_trans.get(key)
+                   for key in ("url", "sha256"))
+    curr_ver = current.get("version")
+    prev_ver = previous.get("version")
+    return bool(curr_ver and prev_ver and version_key(curr_ver) == version_key(prev_ver))
+
+
 def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
                   orphan_hours=ORPHAN_UPLOAD_HOURS, translation_only=False, now=None):
     """清单写入并验证后执行 best-effort 清理：保留当前版、上一版、固定名与全部未知对象。"""
@@ -350,20 +365,24 @@ def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
     allowed = TRANSLATION_OBJECT if translation_only else VERSIONED_OBJECT
     deleted = []
     aborted = []
-    try:
-        for key in r2.list_objects(prefix):
-            if not key.startswith(prefix):
-                continue
-            name = key.removeprefix(prefix)
-            if name in keep or not allowed.fullmatch(name):
-                continue
-            try:
-                r2.delete_object(name)
-                deleted.append(name)
-            except CLEANUP_ERRORS as error:
-                print(f"::warning::无法清理旧对象 {key}：{error}")
-    except CLEANUP_ERRORS as error:
-        print(f"::warning::列举 R2 旧对象失败，已跳过清理：{error}")
+    if _same_release(current, previous, translation_only):
+        # 同版本或同翻译包重跑时 previous 已指向当前版，跳过对象删除以免误删上一版。
+        print("同版本重跑，已跳过旧对象清理（仍检查超时分片上传）")
+    else:
+        try:
+            for key in r2.list_objects(prefix):
+                if not key.startswith(prefix):
+                    continue
+                name = key.removeprefix(prefix)
+                if name in keep or not allowed.fullmatch(name):
+                    continue
+                try:
+                    r2.delete_object(name)
+                    deleted.append(name)
+                except CLEANUP_ERRORS as error:
+                    print(f"::warning::无法清理旧对象 {key}：{error}")
+        except CLEANUP_ERRORS as error:
+            print(f"::warning::列举 R2 旧对象失败，已跳过清理：{error}")
 
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=orphan_hours)
     try:
