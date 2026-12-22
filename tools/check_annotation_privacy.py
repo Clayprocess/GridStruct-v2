@@ -60,7 +60,73 @@ def check(app):
         assert canvas.tool_id == "mosaic"
     win.close()
     app.processEvents()
+    with TemporaryDirectory() as folder, patch("settings.storage.data_directory", return_value=Path(folder)):
+        check_mosaic_height(app, image)
+        check_smart_miss(app, image)
     check_consecutive_selections(app, image)
+
+
+def check_mosaic_height(app, image):
+    win = AnnotationWindow(image, QPoint(0, 720))
+    win.show()
+    bar, options = win._toolbar, win._options
+    win.select_tool("mosaic")
+    win._canvas.update_style("mosaic_shape", "brush")
+    app.processEvents()
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
+        screen.return_value.availableGeometry.return_value = QRect(0, 0, 1024, 800)
+        bar.set_position_near(win.geometry())
+        single = options.height()
+        margins = bar.layout().contentsMargins()
+        width = options.sizeHint().width() + margins.left() + margins.right() - 1
+        screen.return_value.availableGeometry.return_value = QRect(0, 0, width, 800)
+        bar.set_position_near(win.geometry())
+        anchor = bar.main_position()
+        for tool in ("blur", "solid", "pixel", "same", "mosaic", "solid", "same", "mosaic", "blur"):
+            if tool in ("solid", "pixel"):
+                bar.hide()
+            if tool in ("same", "mosaic"):
+                win.select_tool(tool)
+            else:
+                options._mode_buttons[tool].click()
+            if bar.isHidden():
+                bar.show()
+            for _ in range(2):
+                assert bar.main_position() == anchor and bar._options_above
+                assert options.height() == options.sizeHint().height()
+                if tool == "same" or win._canvas.styles["mosaic"].mosaic_mode == "solid":
+                    assert options.height() == single
+                else:
+                    assert options.height() > single
+                assert bar.height() == (margins.top() + bar._button_row.height() + bar.layout().spacing()
+                                        + options.height() + margins.bottom())
+                app.processEvents()
+    win.close()
+    app.processEvents()
+
+
+def check_smart_miss(app, image):
+    win = AnnotationWindow(image, QPoint())
+    win.show()
+    app.processEvents()
+    panel = win._toolbar
+    controller = win._privacy
+    with patch.object(controller._service, "requested") as requested:
+        win.select_tool("same")
+        panel._carets[3].menu().actions()[1].trigger()
+        requested.emit.assert_called_once()
+        controller._finished(controller._request, [OCRResult(QRect(10, 10, 120, 24), "hello", 1)], "")
+        assert win._options.notice.text() == "未检测到敏感信息，可手动打码"
+        with patch.object(win, "_request_redaction") as scan:
+            panel._buttons["mosaic"].click()
+            assert win._canvas.tool_id == "same"
+            QTest.keyClick(win._canvas.viewport(), Qt.Key_4)
+            assert win._canvas.tool_id == "mosaic"
+            QTest.keyClick(win._canvas.viewport(), Qt.Key_4)
+            assert win._canvas.tool_id == "same"
+            scan.assert_not_called()
+    win.close()
+    app.processEvents()
 
 
 def check_consecutive_selections(app, image):

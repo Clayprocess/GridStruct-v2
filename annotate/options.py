@@ -226,6 +226,9 @@ class ToolOptions(QWidget):
         frame = self.layout()
         frame.setDirection(QHBoxLayout.LeftToRight)
         self._controls.setDirection(QHBoxLayout.LeftToRight)
+        # 子布局恢复横排后必须清掉外层缓存，否则重复测量时会在折行与单行之间跳动。
+        frame.invalidate()
+        frame.activate()
         if self._palette.count():
             first = self._leading if self._leading.count() else self._layout
             separator = first.itemAt(0).widget()
@@ -237,6 +240,8 @@ class ToolOptions(QWidget):
             self._controls.setDirection(QHBoxLayout.TopToBottom)
 
     def set_tool(self, tool_id):
+        # 在已显示的布局里添加控件，Qt 会延迟到下一轮才显示；整行重建后一起显示才能立即量准。
+        self.hide()
         for layout in (self._palette, self._leading, self._layout):
             while layout.count():
                 item = layout.takeAt(0)
@@ -247,7 +252,6 @@ class ToolOptions(QWidget):
         self._icons.clear()
         self._tool_id = tool_id
         if not tool_id:
-            self.hide()
             return
         if tool_id in ("smart", "same", "spotlight"):
             if tool_id != "spotlight":
@@ -260,7 +264,6 @@ class ToolOptions(QWidget):
             }[tool_id])
             self.notice.setMinimumHeight(T.GEMINI_METRICS["control"])
             self._sync(tool_id)
-            self.adjustSize()
             self.show()
             return
         more = []
@@ -354,7 +357,6 @@ class ToolOptions(QWidget):
                     button.setFixedWidth(T.GEMINI_METRICS["control"])
             if button.menu() is None and button.objectName() != "PickerItem":
                 button.clicked.connect(self._canvas.restore_focus)
-        self.adjustSize()
         self.show()
 
     # ---- 控件构造 ----
@@ -719,11 +721,8 @@ class ToolOptions(QWidget):
             self._mode_buttons[mode].setChecked(True)
             if tool_id == "mosaic":
                 solid = mode == "solid"
-                changed = any(control.isHidden() != solid for control in self._mosaic_controls)
                 for control in self._mosaic_controls:
                     control.setVisible(not solid)
-                if changed:
-                    self.adjustSize()
         style = self._canvas.style
         for key, widget, refresh in self._bindings:
             widget.setEnabled(self._canvas.style_key_enabled(key))

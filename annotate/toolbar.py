@@ -46,7 +46,8 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
     ("serial", [("serial", "序号", "circle-number")]),
     ("eraser", [("eraser", "擦除标注", "eraser")]),
 ]
-_GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools}
+# 智能脱敏是下拉菜单的一次性动作，不参与主按钮记忆、旧配置恢复和数字键轮换。
+_GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools if tool[0] != "smart"}
 _TOOL_INFO = {tool[0]: tool[1:] for _group, tools in TOOL_GROUPS for tool in tools}
 
 
@@ -60,9 +61,9 @@ def shortcut_tool(event, current_tool=None):
     if not 0 <= index < len(TOOL_GROUPS):
         return None
     group, tools = TOOL_GROUPS[index]
-    for position, (tool_id, _label, _icon) in enumerate(tools):
-        if tool_id == current_tool:
-            return tools[(position + 1) % len(tools)][0]
+    members = [tool_id for tool_id, _, _ in tools if tool_id in _GROUP_OF]
+    if current_tool in members:
+        return members[(members.index(current_tool) + 1) % len(members)]
     return group
 
 # 操作 id -> (中文名, 图标名)。撤销单独一组，其余是输出。
@@ -99,7 +100,7 @@ _SHORTCUTS = {"record": "Shift+R", "undo": "Ctrl+Z", "save": "Ctrl+S",
 _SHORTCUTS.update({
     tool_id: str(number) + (" 循环切换" if len(tools) > 1 else "")
     for number, (_group, tools) in enumerate(TOOL_GROUPS, 1)
-    for tool_id, _label, _icon in tools
+    for tool_id, _label, _icon in tools if tool_id in _GROUP_OF
 })
 
 
@@ -517,6 +518,16 @@ class FloatPanel(QWidget):
         for widget in self._ocr_full:
             widget.hide()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 祖先暂隐时 Qt 不向上层传递尺寸变化，重显首帧前按原锚点重算。
+        if self._near is not None:
+            self.set_position_near(self._near)
+
+    def closeEvent(self, event):
+        TranslationPreview.dismiss(self)
+        super().closeEvent(event)
+
     def eventFilter(self, watched, event):
         if watched is self._options and event.type() == QEvent.Show and self._card_end is None:
             # 向上展开时布局会立刻挤动主条。首帧前同步补偿窗口位置，不能等下一轮事件。
@@ -671,12 +682,14 @@ class FloatPanel(QWidget):
         menu.setObjectName("ActionChecks")
         for tool_id, label, icon_name in tools:
             action = menu.addAction(_menu_text(tool_id, label), lambda _=False, tid=tool_id: self._pick(tid))
+            self._menu_icons.append((action, icon_name))
+            if tool_id not in _GROUP_OF:
+                continue
             action.setCheckable(True)
             if _GROUP_OF[tool_id] == "mosaic":
                 menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self._variant["mosaic"] == tid))
             else:
                 menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self.selected_tool() == tid))
-            self._menu_icons.append((action, icon_name))
         caret.setMenu(menu)
         self._carets.append(caret)
         return caret
@@ -800,8 +813,14 @@ class FloatPanel(QWidget):
         self._ocr_size = self._ocr_feedback.size()
 
     def _fit_translation(self):
-        self._ocr_feedback.layout().activate()
-        self.set_position_near(self._near)
+        if self.isVisible():
+            self.set_position_near(self._near)
+
+    @staticmethod
+    def _measure_row(row):
+        row.layout().invalidate()
+        row.layout().activate()
+        row.updateGeometry()
 
     def _fit_bodies(self, panel, room, full_room):
         # 头部、工具选项、提示和阴影不参与正文比例。两侧都放不下时允许整体平移。
@@ -837,8 +856,7 @@ class FloatPanel(QWidget):
         else:
             self._swap_text.setChecked(False)
         target.setFixedHeight(target_height)
-        panel.layout().activate()
-        panel.updateGeometry()
+        self._measure_row(panel)
         return height
 
     def _choose_ocr_layout(self, mode):
@@ -851,6 +869,10 @@ class FloatPanel(QWidget):
         只在换结果、换排版时定一次，打字时不跟着变，免得工具条上下跳。"""
         fitted = (self.ocr_document, self.ocr_document.layout)
         if fitted == self._ocr_fitted:
+            # 编辑不重算正文行数，但改完最后一处待核对文字时，提示行的空间要收回。
+            card = self._ocr_feedback
+            if card.isVisible() and card.height() != card.sizeHint().height():
+                self.set_position_near(self._near)
             return
         self._ocr_fitted = fitted
         self._translate.setToolTip("按文档版式翻译全文" if self.ocr_document.preview is not None
@@ -969,8 +991,7 @@ class FloatPanel(QWidget):
         self._uncheck_tools()
         if self._options is not None:
             self._options.hide()
-            self._reveal_options()
-            self.adjustSize()
+            self.set_position_near(self._near)
 
     def set_options_widget(self, widget):
         """工具配置跟随浮动面板，避免挤占截图画布。"""
@@ -1041,8 +1062,7 @@ class FloatPanel(QWidget):
         if self._options is not None and not self._options.isHidden():
             self._options.layout().setContentsMargins(T.SPACE_2, pad, T.SPACE_2, pad)
             self._options.fit_width(available)
-            self._options.layout().activate()
-            self._options.updateGeometry()
+            self._measure_row(self._options)
         return pad, gap
 
     def expanded_height(self, geo):
@@ -1091,9 +1111,10 @@ class FloatPanel(QWidget):
                 panel.layout().setSpacing(gap)
                 panel.title.setVisible(not narrow)
                 panel.set_body_visible(True)
-                panel.layout().activate()
-            self._ocr_feedback.layout().activate()
-            self._ocr_feedback.updateGeometry()
+                self._measure_row(panel)
+        if not self._ocr_feedback.isHidden():
+            self._measure_row(self._ocr_feedback)
+        self._root_layout.invalidate()
         self._root_layout.activate()
         size = self.sizeHint()
         bar = self._button_row.size()
@@ -1144,8 +1165,7 @@ class FloatPanel(QWidget):
                 if self._ocr_size is None:
                     height = min(self._ocr_preferred_height, height)
             self.ocr_editor.setFixedHeight(height)
-            self._ocr_feedback.layout().activate()
-            self._ocr_feedback.updateGeometry()
+            self._measure_row(card)
             self._root_layout.activate()
             size = self.sizeHint()
         fits_above = size.height() <= above

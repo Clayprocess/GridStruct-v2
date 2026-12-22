@@ -13,7 +13,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QAbstractAnimation, QEvent, QEventLoop, QObject, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton, QToolTip
@@ -316,11 +316,17 @@ def check_button_frames(app, group, region, above, animate, mode, native=None):
         QTest.mouseClick(old._buttons[group], Qt.LeftButton)
         panel = flow._ann._toolbar
         watch.frames.append(button_state(panel, group))
-        for _ in range(0, T.MOTION_BASE + 65, 5):
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
             QTest.qWait(5)
             watch.frames.append(button_state(panel, group))
+            if watch.new_paints and panel._slide.state() == QAbstractAnimation.Stopped:
+                break
+        assert panel._slide.state() == QAbstractAnimation.Stopped
         assert watch.new_paints and panel._options_above == above
-        assert panel._options.isVisible() and panel._options.mask().isEmpty()
+        assert panel._options.isVisible()
+        assert panel._options.mask().isEmpty()
+        check_compact_options(panel)
         for frame in watch.frames:
             assert frame == expected, (region, group, mode, above, animate, expected, frame)
         if native is not None:
@@ -333,6 +339,14 @@ def check_button_frames(app, group, region, above, animate, mode, native=None):
         app.removeEventFilter(watch)
         flow.cancel()
         app.processEvents()
+
+
+def check_compact_options(panel):
+    margins = panel.layout().contentsMargins()
+    height = panel._options.sizeHint().height()
+    assert panel._options.height() == height
+    assert panel.height() == (margins.top() + panel._button_row.height() + panel.layout().spacing()
+                              + height + margins.bottom())
 
 
 def check_scrolling_toolbar(app):

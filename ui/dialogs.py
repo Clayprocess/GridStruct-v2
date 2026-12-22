@@ -24,6 +24,12 @@ class BaseDialog(QDialog):
         self.setWindowFlag(Qt.WindowStaysOnTopHint)
         self._fade = animation(self, b"windowOpacity", T.MOTION_BASE)
 
+    def inherit_topmost(self, caller):
+        # 调用者可能是卡片内的子控件，只有所在顶层窗口的标志决定层级。
+        on = caller is not None and bool(caller.window().windowFlags() & Qt.WindowStaysOnTopHint)
+        if on != bool(self.windowFlags() & Qt.WindowStaysOnTopHint):
+            set_topmost(self, on)
+
     def nativeEvent(self, kind, message):
         if native_corners() and self.windowFlags() & Qt.FramelessWindowHint:
             msg = wintypes.MSG.from_address(int(message))
