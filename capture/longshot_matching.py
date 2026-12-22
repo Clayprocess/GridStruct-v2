@@ -7,7 +7,8 @@ from PySide6.QtGui import QImage, QPixmap
 
 
 def _pixels(pixmap):
-    image = pixmap.toImage().convertToFormat(QImage.Format_RGB32)
+    image = pixmap if isinstance(pixmap, QImage) else pixmap.toImage()
+    image = image.convertToFormat(QImage.Format_RGB32)
     pixels = np.frombuffer(image.constBits(), dtype=np.uint32).reshape(
         image.height(), image.bytesPerLine() // 4)[:, :image.width()]
     return image, pixels
@@ -91,7 +92,7 @@ def _rows_agree(a, b):
 def history_agrees(saved, current):
     saved_image, a = _pixels(saved)
     current_image, b = _pixels(current)
-    return _agree(a, b)
+    return _consistent(a, b)
 
 
 def _offsets(source, target, keys):
@@ -134,7 +135,7 @@ def context_agrees(previous, new, start, rows, delta, motion):
     src, dst = _visible_rows(left, right, delta, start, start + rows, motion.header, motion.footer)
     previous_image, a = _pixels(previous)
     new_image, b = _pixels(new)
-    return _agree(a[src], b[dst])
+    return _consistent(a[src], b[dst])
 
 
 def _edge_copies(a, b, motion):
@@ -232,6 +233,20 @@ def context_matches(previous, new, start, rows):
         header, footer = int(inner[0]), rows - 1 - int(inner[-1])
         if header or footer:
             matches = candidates(first, last, header, footer)
+    if not matches:
+        # 仅在旧路径完全没有候选时投票；不能用容差结果覆盖竞争位置。
+        gray_a, gray_b = _gray_rows(a), _gray_rows(b)
+        motion = _voted_motion(gray_a[start:end], gray_b[start:end])
+        if motion:
+            d, _, _, header, footer = motion
+            # 滚动条也可能贯穿框外参考带，不能据此把静止的桌面当作滚动正文。
+            active = _moving_rows(_interior(gray_a), _interior(gray_b))
+            lo = int(active.min(initial=start))
+            hi = int(active.max(initial=end - 1)) + 1
+            left, right = lo + max(0, -d), hi - max(0, d)
+            src, dst = _visible_rows(left, right, d, start, end, header, footer)
+            if len(overlap := a[src]) > 0 and _consistent(overlap, b[dst]):
+                matches = [Motion(d, left, right, header, footer)]
     if matches and all(m.last <= start and m.first + m.delta >= end for m in matches):
         # 两端孤立图案相等时，查找是否另有穿过选区两界的连续正文，不能只取框内短重复块。
         cut = _matching_rows(a[start:end], b[start:end], 24)
@@ -307,13 +322,7 @@ def find_viewport_end(stitched: QPixmap, frame: QPixmap, *, header=0, footer=0) 
 
 
 # ---------- 容差匹配（精确重叠找不到时的后备） ----------
-# 参考成熟截图工具的位移评分：灰度差 >10 记为不一致，只统计有细节的像素，
-# 取不一致比例最小的位移；位移超过 2/3 帧视为不可信。这里还要求
-# 最优位移唯一，重复内容宁可不拼也不重复（反向滚动时容易出现行号回跳）。
 _GRAY_TOLERANCE = 10
-_MAX_ERROR = 0.1
-_AMBIGUOUS_MARGIN = 0.05
-_MIN_DETAIL = 200
 
 
 def _gray(pixmap):
@@ -326,21 +335,100 @@ def _gray_rows(pixels):
     return ((r * 77 + g * 150 + b * 29) >> 8).astype(np.int16)
 
 
-def _static_rows(a, b, limit):
-    """两帧逐行比较：返回顶部、底部原地不动的行数（吸顶栏、底部工具栏），各不超过 limit。"""
-    still = np.all(np.abs(a - b) <= _GRAY_TOLERANCE, axis=1)
-    top = int(np.argmin(still)) if not still.all() else len(still)
-    bottom = int(np.argmin(still[::-1])) if not still.all() else len(still)
-    return min(top, limit), min(bottom, limit)
+def quiet_frame(previous, current):
+    """只判断静止度，不作为历史定位或补尾凭证。局部闪烁不应无限延长采样。"""
+    old, a = _pixels(previous)
+    new, b = _pixels(current)
+    step = max(1, a.shape[1] // 320)
+    diff = np.abs(_gray_rows(a[:, ::step]) - _gray_rows(b[:, ::step])) > 6
+    return diff.mean() < .05 and np.mean(diff.mean(axis=1) > .015) < .20
 
 
-def _error(a, b):
-    detail = (np.abs(np.diff(a, axis=1, prepend=a[:, :1])) > _GRAY_TOLERANCE) | \
-             (np.abs(np.diff(b, axis=1, prepend=b[:, :1])) > _GRAY_TOLERANCE)
-    count = int(detail.sum())
-    if count < _MIN_DETAIL:
-        return 1.0
-    return float((np.abs(a - b)[detail] > _GRAY_TOLERANCE).sum()) / count
+def _interior(gray):
+    # 竖向滚动条（横向时图已旋转）不参与位移估计，也不裁掉输出边缘。
+    inset = min(20, gray.shape[1] // 6)
+    return gray[:, inset:gray.shape[1] - inset]
+
+
+def _moving_rows(a, b):
+    # 插入符和抗锯齿微变不应截断固定栏。
+    return np.flatnonzero(np.mean(np.abs(a - b) > _GRAY_TOLERANCE, axis=1) > .015)
+
+
+def _local_noise(a, b):
+    diff = np.abs(a - b) > _GRAY_TOLERANCE
+    # 允许局部高亮，但整行冲突（即使只有一行）不能被大块相同正文稀释。
+    return diff.mean() < .085 and diff.mean(axis=1).max() < .80
+
+
+def _consistent(a, b):
+    if _agree(a, b):
+        return True
+    return len(a) >= 24 and _local_noise(_interior(_gray_rows(a)), _interior(_gray_rows(b)))
+
+
+def _vote(a, b):
+    """分散的纹理块独立定位；比较所有正反向峰值，不按位移大小打破平局。"""
+    import cv2
+
+    rows, width = a.shape
+    band = max(4, min(32, rows // 10))
+    step = max(1, width // 256)
+    source = np.ascontiguousarray(a[:, ::step], dtype=np.float32)
+    target = np.ascontiguousarray(b[:, ::step], dtype=np.float32)
+    # 横向各块独立计票，避免统一的币种、操作列或网格线替整行投票。
+    shifts = np.arange(1 - rows, rows)
+    votes = np.zeros_like(shifts)
+    possible = np.zeros_like(shifts)
+    bands = np.zeros_like(shifts)
+    strength = np.zeros_like(shifts, dtype=float)
+    for y in np.linspace(0, rows - band, 10, dtype=int):
+        scores = []
+        for strip, block in zip(np.array_split(source, 3, axis=1), np.array_split(target[y:y + band], 3, axis=1)):
+            if block.shape[1] < 3 or np.std(np.diff(block, axis=0)) < 5 or block.std() < 8:
+                continue
+            scores.append(cv2.matchTemplate(strip, block, cv2.TM_CCOEFF_NORMED)[:, 0])
+        if scores:
+            offset = rows - 1 - y
+            region = slice(offset, offset + rows - band + 1)
+            scores = np.asarray(scores)
+            hits = scores >= .94
+            possible[region] += len(scores)
+            votes[region] += hits.sum(axis=0)
+            bands[region] += hits.any(axis=0)
+            strength[region] += np.where(hits, scores, 0).sum(axis=0)
+    # 至少三票且来自不同高度；只有两票或超出可信交叠范围的远端副本不参加排名。
+    eligible = (votes >= 3) & (bands >= 2) & (np.abs(shifts) <= rows * 2 // 3)
+    confidence = np.where(eligible, votes / np.maximum(1, possible), 0)
+    peak = confidence.max()
+    if peak < .65:
+        return None
+    # 高 DPI 平滑边缘会让主峰附近几行同票，按相关度定位峰心，邻行不算独立竞争位置。
+    tied = np.flatnonzero(confidence == peak)
+    best = tied[np.argmax(strength[tied] / votes[tied])]
+    if np.any((np.abs(shifts - shifts[best]) > 2) & (confidence >= peak - .15)):
+        return None
+    return int(shifts[best])
+
+
+def _voted_motion(a, b):
+    a, b = _interior(a), _interior(b)
+    height = len(a)
+    moving = _moving_rows(a, b)
+    if not len(moving):
+        return None
+    top = min(int(moving[0]), height // 3)
+    bottom = min(height - 1 - int(moving[-1]), height // 3)
+    rows = height - top - bottom
+    if rows < 24:
+        return None
+    shift = _vote(a[top:height - bottom], b[top:height - bottom])
+    if not shift:
+        return None
+    left, right = top + max(0, -shift), height - bottom - max(0, shift)
+    if not _local_noise(a[left + shift:right + shift], b[left:right]):
+        return None
+    return Motion(shift, left, right, top, bottom)
 
 
 def find_shift(previous: QPixmap, new: QPixmap):
@@ -348,25 +436,7 @@ def find_shift(previous: QPixmap, new: QPixmap):
     已拼接结果需先去掉末尾 footer 行旧底栏；无法唯一确认时返回 (0, 0, 0)。"""
     if previous.size() != new.size():
         return 0, 0, 0
-    a, b = _gray(previous), _gray(new)
-    height = a.shape[0]
-    top, bottom = _static_rows(a, b, height // 3)
-    rows = height - top - bottom
-    if rows < 16:
+    motion = _voted_motion(_gray(previous), _gray(new))
+    if motion is None or motion.delta <= 0:
         return 0, 0, 0
-    # 先用抽样列的逐行均值粗筛位移，再在抽样列上算误差，最后全分辨率确认。
-    step = max(1, a.shape[1] // 256)
-    sa, sb = a[top:height - bottom, ::step], b[top:height - bottom, ::step]
-    profile_a, profile_b = sa.mean(axis=1), sb.mean(axis=1)
-    limit = rows * 2 // 3
-    distances = np.array([np.mean((profile_a[s:] - profile_b[:rows - s]) ** 2) for s in range(1, limit + 1)])
-    candidates = np.argsort(distances)[:16] + 1
-    scored = sorted((_error(sa[s:], sb[:rows - s]), int(s)) for s in candidates)
-    best_error, shift = scored[0]
-    rivals = [error for error, s in scored[1:] if abs(s - shift) > 2]
-    if best_error > _MAX_ERROR or (rivals and rivals[0] < best_error + _AMBIGUOUS_MARGIN):
-        return 0, 0, 0
-    full_a, full_b = a[top:height - bottom], b[top:height - bottom]
-    if _error(full_a[shift:], full_b[:rows - shift]) > _MAX_ERROR:
-        return 0, 0, 0
-    return height - bottom - shift, top, bottom
+    return motion.last, motion.header, motion.footer
