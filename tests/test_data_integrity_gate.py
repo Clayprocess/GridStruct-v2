@@ -3,6 +3,7 @@
 import csv
 from decimal import Decimal
 import re
+import sys
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -533,3 +534,46 @@ def test_pdf_numeric_footnotes_stay_text_in_excel(tmp_path, raw):
     assert_xlsx(tmp_path, result.text, expected=(raw,))
     assert result.text == raw
     assert "".join(ch for ch, _, _ in result.chars) == raw
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="复现 macOS PingFang SC 的 PDF 字形取整")
+@pytest.mark.parametrize("width, last, expected", [
+    (400, "００１２３４５６", "00123456"),
+    (560, "１２３４５６７８９０１２３４５６７８", "123456789012345678"),
+])
+def test_pdf_fullwidth_rounding_to_xlsx(qapp, tmp_path, width, last, expected):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QPainter, QPdfWriter
+
+    from table.analysis import analyze
+    from table.pages import collect_pages
+    from table.pdf_text import read_pdf_text
+    from table.review import build_document
+
+    path = str(tmp_path / "fullwidth.pdf")
+    writer = QPdfWriter(path)
+    writer.setResolution(200)
+    font = QFont("PingFang SC")
+    font.setPixelSize(28)
+    with QPainter(writer) as painter:
+        painter.setFont(font)
+        for r, value in enumerate(("１２３", "１２３．４５", last)):
+            for c, text in enumerate((str(800 + r), value)):
+                # 18 位全角长号需加宽右栏，避免绘制时截掉首尾。
+                cell = QRect(100 + c * 400, 100 + r * 70, width if c else 400, 70)
+                painter.drawRect(cell)
+                painter.drawText(cell, Qt.AlignCenter, text)
+    del writer
+    (page,), _ = collect_pages([path], qapp)
+    image = page.render()
+    results = read_pdf_text(*page.pdf_source(), image)
+    page.source.close()
+    assert results and all(item.pdf_text for item in results)
+    _, (table,) = analyze(image, results)
+    doc = build_document(table.tokens, table.suggestion.selected.grid)
+    output = tmp_path / "fullwidth.xlsx"
+    export.save(doc, str(output))
+    with ZipFile(output) as book:
+        assert_sheet(book, ((Decimal("800"), Decimal("123")), (Decimal("801"), Decimal("123.45")),
+                            (Decimal("802"), expected)))
+    assert doc.rows == (("800", "123"), ("801", "123.45"), ("802", expected))

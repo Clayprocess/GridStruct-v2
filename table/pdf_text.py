@@ -162,7 +162,8 @@ def _lines(glyphs, text):
                 limit = height * (1.6 if wide else .65)
                 if wide and prev.isdecimal() and ch.isdecimal():
                     width = (chars[-1][2] - chars[-1][1] + box.width()) / 2
-                    limit = min(height, limit - width)
+                    # PDF 页宽高独立取整，等长的横向字距与纵向字高换算后可能相差不到半像素。
+                    limit = min(height, limit - width) + .5
                 number = (_adjacent(text, last, pos) and prev in "-(0123456789,."
                           and ch in "0123456789,.)" and gap <= limit)
                 if not number and gap > height * .65:

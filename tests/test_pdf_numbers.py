@@ -47,6 +47,13 @@ def test_fullwidth_numbers_do_not_bridge_column_gap():
     assert [line.text for line in _lines(glyphs, text)] == ["00", "29"]
 
 
+def test_fullwidth_rounding_after_pdf_coordinate_conversion():
+    # 各平台均复测 200 DPI 下两个方向的点到像素比例略有差异的情形。
+    glyphs = [("１", QRectF(0, 0, 8, 22.22328), 0),
+              ("２", QRectF(30.22521, 0, 14, 22.22328), 1)]
+    assert [line.text for line in _lines(glyphs, "１２")] == ["12"]
+
+
 def test_safe_compatibility_forms_keep_explicit_spaces():
     text = "ＡＢ　﹣１﹐２３４﹒５６\u00a0Ｃ\u202fＤ\u2009Ｅ"
     glyphs = [(ch, QRectF(i * 7, 0, 6, 11), pos)
