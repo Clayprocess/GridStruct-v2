@@ -481,6 +481,21 @@ def _repeated_alignment(grid, tokens):
 
 # ---- 汇总 ----
 
+def _empty_top_row(grid, tokens, rules):
+    lines = grid.horizontal_lines
+    if (grid.row_count < 2 or any(m.top == 0 for m in grid.merges)
+            or any(t.box.center_y < lines[1] for t in tokens)):
+        return False
+    if not any(line.position <= 6 and line.support >= .70 for line in rules.horizontal_lines):
+        return True
+    # 有顶线时只消除模型在留白里虚构的短行，保留实际有线分隔的空表头。
+    return (lines[1] < .65 * median(b - a for a, b in pairwise(lines))
+            and not any(abs(line.position - lines[1]) <= RULE_MATCH_MIN_TOLERANCE
+                        for line in rules.horizontal_lines)
+            and not any(line.support >= .70 and (line.position <= 6 or line.position >= rules.image_width - 7)
+                        for line in rules.vertical_lines))
+
+
 def suggest(image, tokens, structure=None, *, masks=None, region_source="manual", projected=None):
     """structure 为 SLANet 网格（失败时 None）；返回按分数排好的候选。"""
     height, width = image.shape[:2]
@@ -498,6 +513,8 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
             candidates.append(score(projected, PDF_COLUMNS, tokens, rules, alignment=1., topology=1.))
     if structure is not None:
         snapped = snap_grid(structure, rules, tokens)
+        if region_source != "manual" and tokens and _empty_top_row(snapped, tokens, rules):
+            snapped = snapped.without_line("h", 1)
         candidates.append(score(snapped, STRUCTURE, tokens, rules,
                                 alignment=_repeated_alignment(snapped, tokens), topology=1.0))
     text = text_grid(tokens, width, height) if tokens else None
