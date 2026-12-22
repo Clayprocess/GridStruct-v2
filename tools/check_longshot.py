@@ -852,7 +852,7 @@ def check_interrupted_scroll():
                 patch.object(flow, "_grab", return_value=viewport):
             flow._hook.wheel.emit(-60 if case == "partial" else -120)
             flush()
-            assert flow._sample_timer.isActive() == (case != "partial")
+            assert flow._sample_timer.isActive(), "高精度滚轮不足一格也必须立即开始采样"
             if case in ("pause-auto", "lost"):
                 QTest.keyClick(bar.mode, Qt.Key_Space)
                 assert not flow._running and not flow._sample_timer.isActive()
