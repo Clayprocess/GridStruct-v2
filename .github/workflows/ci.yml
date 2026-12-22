@@ -65,9 +65,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
-      # 按用例而不是按文件分片：test_update_manifest.py 单文件约 4 分钟，按文件分片最慢一片仍要 5 分钟。
-      # 收集后按 nodeid 排序名次取模，每条用例（含以后新增的）恰好落入一个分片，无需维护名单或 pytest-xdist；
-      # 分片内保持原收集顺序。收集清单交给 pytest-partition 核对并集与全集一致。
+      # 按测试文件分片：同一文件的用例留在同一进程并保持原顺序。曾按单条用例分片，
+      # test_ui_kit.py::test_toast[dark] 离开同文件前序用例后在 Windows 上反复失败。
+      # 收集后按文件路径排序名次取模，每个文件（含以后新增的）恰好落入一个分片，无需维护名单或 pytest-xdist；
+      # 收集清单交给 pytest-partition 核对并集与全集一致。
       - name: pytest 分片
         shell: python
         run: |
@@ -88,15 +89,15 @@ jobs:
               # trylast：先让 -m 过滤掉 windows_integration，再对实际要跑的用例分片。
               @pytest.hookimpl(trylast=True)
               def pytest_collection_modifyitems(self, config, items):
-                  order = sorted(range(len(items)), key=lambda i: items[i].nodeid)
-                  mine = {i for rank, i in enumerate(order) if rank % self.total == self.shard}
-                  kept = [item for i, item in enumerate(items) if i in mine]
-                  dropped = [item for i, item in enumerate(items) if i not in mine]
+                  files = sorted({item.nodeid.split("::", 1)[0] for item in items})
+                  mine = set(files[self.shard::self.total])
+                  kept = [item for item in items if item.nodeid.split("::", 1)[0] in mine]
+                  dropped = [item for item in items if item.nodeid.split("::", 1)[0] not in mine]
                   (self.out / "all.txt").write_text(
-                      "\n".join(sorted(item.nodeid for item in items)), encoding="utf-8"
+                      "\n".join(sorted(item.nodeid for item in items)), encoding="utf-8", newline="\n"
                   )
                   (self.out / "selected.txt").write_text(
-                      "\n".join(item.nodeid for item in kept), encoding="utf-8"
+                      "\n".join(item.nodeid for item in kept), encoding="utf-8", newline="\n"
                   )
                   config.hook.pytest_deselected(items=dropped)
                   items[:] = kept
