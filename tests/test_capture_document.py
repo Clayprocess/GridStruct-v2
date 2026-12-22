@@ -42,11 +42,10 @@ def prepare(image, results):
 
 
 @pytest.fixture
-def panel(qapp, tmp_path, monkeypatch):
+def panel(qapp, light_theme, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat)
     monkeypatch.setattr("settings.get_settings", lambda: settings)
     monkeypatch.setattr("ui.motion.motion_enabled", lambda: True)
-    apply_theme(qapp, "light")
     bar = FloatPanel()
     bar.show()
     with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
