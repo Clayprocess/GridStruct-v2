@@ -1,16 +1,18 @@
 """一次表格分析：OCR 文字框 + SLANet_plus 结构 + 规则网格，在后台线程跑。"""
 
 from dataclasses import dataclass, replace
+from statistics import median
 
 import numpy as np
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 
 from . import grid
-from .borderless import recover_lines, scan_tables
+from .borderless import _column_bands, recover_lines, scan_tables
 from .candidates import local_candidates
+from .continuation import _CONTINUATION_CUE
 from .model import Rect, SourceSpan, Token
-from .review import partition_sources, split_boundary
+from .review import partition_sources, split_boundary, visual_rows
 from .session import AnalysisYielded, text_source
 from .slanet import SlanetPlus, TableStructureError
 
@@ -215,10 +217,79 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
     return TableResult(rect, tokens, suggestion, note, source)
 
 
+def _refine_ruled_regions(regions, tokens, masks):
+    horizontal, vertical = masks
+    for index, original in enumerate(regions):
+        rect = QRect(original)
+        top, bottom = rect.top(), rect.bottom() + 1
+        body = [t for t in tokens if top <= t.box.center_y < bottom]
+        sides = []
+        for edge in (rect.left(), rect.right() + 1):
+            strip = vertical[top:bottom, max(0, edge - 4):edge + 5]
+            sides.append(strip.any(axis=1).mean() >= .70)
+            crossing = [t for t in body if t.box.left < edge < t.box.right]
+            if sides[-1] or len(visual_rows(crossing)) < 2:
+                continue
+            # 断开的横线可能从折行短尾的中间才恢复，必须在逐字裁切前找回整列。
+            if edge == rect.left():
+                rect.setLeft(max(0, min(t.box.left for t in crossing) - 2))
+            else:
+                rect.setRight(min(vertical.shape[1] - 1, max(t.box.right for t in crossing) + 1))
+
+        data = [t for t in body if rect.left() <= t.box.center_x < rect.right() + 1]
+        if data:
+            _include_header(rect, data, body, tokens, horizontal, sides)
+        # 两张表相交时，文档排版会把其中一张整表留待人工核对。
+        if rect != original and not any(rect.intersects(r) for r in regions if r is not original):
+            regions[index] = rect
+
+
+def _include_header(rect, data, body, tokens, horizontal, sides):
+    top, left, right = rect.top(), rect.left(), rect.right() + 1
+    unit = median(t.box.height for t in data)
+    above = visual_rows([t for t in tokens
+                         if t.box.center_y < top and top - t.box.bottom <= 2.2 * unit
+                         and left - 2 * unit <= t.box.right and t.box.left < right])
+    if not above:
+        return
+    header = above[-1]
+    # 窄列表头可能只剩一个折行尾框，不能越过独立正文去找上一行。
+    if len(header) == 1 and len(above) > 1:
+        tail = header[0].box
+        if tail.width <= 4 * unit and any(
+                abs(t.box.left - tail.left) < unit and tail.top - t.box.bottom < .6 * unit
+                for t in above[-2]):
+            header = above[-2] + header
+    if any(":" in t.text or "：" in t.text or _CONTINUATION_CUE.search(t.text) for t in header):
+        return
+    centers = [t.box.center_x for t in header if left <= t.box.center_x < right]
+    if len(centers) < 2:
+        return
+    rows = visual_rows(data)
+    if len(rows[0]) == 1 and rows[0][0].box.width > .6 * rect.width():
+        return
+    # 列区间之间至少相距四分之一字高，每侧只放宽一半，避免同一个框命中两列。
+    hits = sum(any(a - .125 * unit <= x <= b + .125 * unit for x in centers)
+               for a, b in _column_bands(rows, unit))
+    if hits < 2:
+        return
+    # 无外框时，表区第一条横线可能就是表头底线。
+    start = min(t.box.top for t in header)
+    end = top + 5 if any(sides) else top
+    if np.any(np.count_nonzero(horizontal[start:end, left:right], axis=1) >= .9 * rect.width()):
+        return
+    rect.setTop(max(0, start - 2))
+    narrow = min((t.box.left for t in header if t.box.center_x < left and t.box.width <= 4 * unit),
+                 default=left)
+    if narrow < left and not sides[0] and not any(narrow - 2 <= t.box.center_x < left for t in body):
+        rect.setLeft(max(0, narrow - 2))
+
+
 def _auto_regions(pixels, tokens, *, fallback=True):
     masks = grid.rule_masks(pixels)
     ruled = document_regions(pixels, tokens, masks)
     if ruled:
+        _refine_ruled_regions(ruled, tokens, masks)
         areas, source = [(rect, None) for rect in ruled], "ruled"
     elif scanned := scan_tables(pixels, tokens):
         areas, source = scanned, "borderless"
