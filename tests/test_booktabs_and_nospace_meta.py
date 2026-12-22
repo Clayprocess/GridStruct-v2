@@ -11,7 +11,7 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPen
 
 from ocr import OCRResult
-from table import TableDialog, analysis, grid
+from table import TableDialog, analysis, export, grid
 from table.continuation import (
     AmountMeta,
     PageContext,
@@ -124,6 +124,19 @@ def _dialog(page_count=2):
     ("单位：万元第 2 页", AmountMeta("", "万元")),
     ("单位：元制表人：张三", AmountMeta("", "元")),
     ("单位：万元制表人：李四", AmountMeta("", "万元")),
+    # 公司名后紧接显式键：无论前面是不是数字或已知金额值都须切出新子句，且按最长键匹配不拆碎复合键。
+    ("单位：星辰制造有限公司币种：人民币", AmountMeta("CNY", "")),
+    ("单位：星辰制造有限公司币种：美元", AmountMeta("USD", "")),
+    ("单位：星辰制造有限公司货币：港币", AmountMeta("HKD", "")),
+    ("币种：人民币编制单位：星辰制造有限公司金额单位：元", AmountMeta("CNY", "元")),
+    ("币种：人民币编制单位：星辰制造有限公司金额单位：万元", AmountMeta("CNY", "万元")),
+    ("单位：星辰制造有限公司金额单位：千元制表日期：2026-12-31", AmountMeta("", "千元")),
+    ("预算单位：星辰制造有限公司币种：人民币审核人：王五", AmountMeta("CNY", "")),
+    ("收款单位：甲公司付款单位：乙公司开票单位：丙公司币种：美元", AmountMeta("USD", "")),
+    ("对方单位：甲公司往来单位：乙公司页码：1币种：欧元", AmountMeta("EUR", "")),
+    ("单位：星辰制造有限公司原币种：美元", AmountMeta("", "")),
+    ("单位：星辰制造有限公司原币种：美元币种：人民币", AmountMeta("CNY", "")),
+    ("单位：星辰制造有限公司计价单位：元", AmountMeta("", "")),
 ])
 def test_nospace_meta_clause_parsing_and_org_exclusion(line, expected):
     ctx = PageContext(_doc(("项目", "金额"), ("设备A", "100")), (_tok(line, 40, 180),), Rect(40, 220, 440, 320), 1000)
@@ -146,6 +159,9 @@ def test_nospace_org_unit_does_not_block_auto_join():
      "币种：人民币 单位：万元 对方单位：甲公司", "unit", "元", "万元"),
     ("币种：人民币 单位：元 往来单位：乙公司",
      "币种：人民币 单位：万元 往来单位：乙公司", "unit", "元", "万元"),
+    ("单位：星辰制造有限公司币种：人民币", "单位：星辰制造有限公司币种：美元", "currency", "人民币", "美元"),
+    ("币种：人民币编制单位：星辰制造有限公司金额单位：元",
+     "币种：人民币编制单位：星辰制造有限公司金额单位：万元", "unit", "元", "万元"),
 ])
 def test_nospace_conflict_splits_and_exports_two_sheets(qapp, tmp_path, meta1, meta2, kind, a, b):
     openpyxl = pytest.importorskip("openpyxl")
@@ -297,13 +313,7 @@ def _render_booktabs_bank(font, *, two_col_total=False):
 
 
 def _render_booktabs_expense(font, *, wrong_total=False):
-    w, h = 760, 320
-    img = QImage(w, h, QImage.Format_RGB32)
-    img.fill(QColor(255, 255, 255))
-    p = QPainter(img)
-    p.setFont(font)
-    xs = [30, 150, 300, 440, 580, 720]
-    header = ["部门", "科目", "单据数", "预算金额", "实际金额"]
+    header = ("部门", "科目", "单据数", "预算金额", "实际金额")
     rows = [
         ("销售部", "差旅费", "12", "50,000.00", "48,200.00"),
         ("研发部", "办公费", "8", "20,000.00", "18,500.00"),
@@ -311,6 +321,15 @@ def _render_booktabs_expense(font, *, wrong_total=False):
         ("行政部", "物业费", "6", "40,000.00", "40,000.00"),
     ]
     total = ("合计", "", "29", "140,000.00", "135,701.00" if wrong_total else "135,700.00")
+    return _render_booktabs(font, [30, 150, 300, 440, 580, 720], header, rows, total, numeric_from=2)
+
+
+def _render_booktabs(font, xs, header, rows, total, *, numeric_from):
+    w, h = xs[-1] + 40, 320
+    img = QImage(w, h, QImage.Format_RGB32)
+    img.fill(QColor(255, 255, 255))
+    p = QPainter(img)
+    p.setFont(font)
 
     def draw_rule(y):
         p.setPen(QPen(QColor(0, 0, 0), 2))
@@ -321,21 +340,21 @@ def _render_booktabs_expense(font, *, wrong_total=False):
     draw_rule(y)
     y += 6
     for c, text in enumerate(header):
-        align = Qt.AlignRight | Qt.AlignVCenter if c >= 2 else Qt.AlignLeft | Qt.AlignVCenter
+        align = Qt.AlignRight | Qt.AlignVCenter if c >= numeric_from else Qt.AlignLeft | Qt.AlignVCenter
         p.drawText(xs[c], y, xs[c + 1] - xs[c] - 16, 26, align, text)
     y += 30
     draw_rule(y)
     y += 6
     for row in rows:
         for c, text in enumerate(row):
-            align = Qt.AlignRight | Qt.AlignVCenter if c >= 2 else Qt.AlignLeft | Qt.AlignVCenter
+            align = Qt.AlignRight | Qt.AlignVCenter if c >= numeric_from else Qt.AlignLeft | Qt.AlignVCenter
             p.drawText(xs[c], y, xs[c + 1] - xs[c] - 16, 26, align, text)
         y += 30
     draw_rule(y + 2)
     y += 8
     for c, text in enumerate(total):
         if text:
-            align = Qt.AlignRight | Qt.AlignVCenter if c >= 2 else Qt.AlignLeft | Qt.AlignVCenter
+            align = Qt.AlignRight | Qt.AlignVCenter if c >= numeric_from else Qt.AlignLeft | Qt.AlignVCenter
             p.drawText(xs[c], y, xs[c + 1] - xs[c] - 16, 26, align, text)
     y += 30
     draw_rule(y)
@@ -396,6 +415,28 @@ def test_booktabs_expense_e2e_and_total_validation(qapp, request):
     assert bad_actual.rows == tuple(bad_expected)
     mismatch = [f for items in bad_actual.findings.values() for f in items if f.kind == Kind.TOTAL_MISMATCH]
     assert len(mismatch) == 1 and "差额 +1.00" in mismatch[0].message
+
+
+def test_booktabs_integer_total_in_year_range_is_kept(qapp, request, tmp_path):
+    # 合计行的整数金额 2000/2011 落在 1900–2099，不得被当成年表表头整行丢弃。
+    openpyxl = pytest.importorskip("openpyxl")
+    font = _cjk_font(request, 13)
+    header = ("项目", "数量", "预算金额", "实际金额")
+    rows = [("甲", "18", "700", "634"), ("乙", "10", "500", "500"), ("丙", "12", "800", "876")]
+    total = ("合计", "40", "2000", "2011")
+    img, expected = _render_booktabs(font, [30, 170, 300, 440, 580], header, rows, total, numeric_from=1)
+    _, (table,) = analysis.analyze(img)
+    actual = build_document(table.tokens, table.suggestion.selected.grid)
+    assert actual.rows == tuple(expected)
+    mismatch = [f for items in actual.findings.values() for f in items if f.kind == Kind.TOTAL_MISMATCH]
+    assert len(mismatch) == 1 and "+1" in mismatch[0].message
+
+    path = tmp_path / "integer_total.xlsx"
+    export.save(actual, str(path))
+    sheet = openpyxl.load_workbook(path).active
+    assert sheet.max_row == 5
+    assert [c.value for c in sheet[5]] == ["合计", 40, 2000, 2011]
+    assert sheet["D5"].comment is not None and "+1" in sheet["D5"].comment.text
 
 
 def test_booktabs_rule_does_not_collapse_columns_or_break_split(monkeypatch):
@@ -469,6 +510,20 @@ def test_booktabs_rule_does_not_collapse_columns_or_break_split(monkeypatch):
     d_blank = build_document(t_blank.tokens, t_blank.suggestion.selected.grid)
     assert (d_blank.grid.row_count, d_blank.grid.column_count) == (4, 4)
     assert d_blank.rows[-1] == ("合计", "", "", "1234.00")
+
+    # 合计行右侧全落在 1900–2099，但下方没有数据行（三线表底线收尾），仍是合计行而非年表表头。
+    pixels_int = np.full((260, 520, 3), 255, np.uint8)
+    for y in (12, 42, 120, 156):
+        pixels_int[y, 35:400] = 0
+    raw_int = [word(40 + 95 * c, 20, h) for c, h in enumerate(("项目", "数量", "预算", "实际"))]
+    raw_int += [word(40, 54, "甲"), word(135, 54, "990"), word(230, 54, "1000"), word(325, 54, "1006")]
+    raw_int += [word(40, 82, "乙"), word(135, 82, "1000"), word(230, 82, "1000"), word(325, 82, "1005")]
+    raw_int += [word(40, 130, "合计"), word(135, 130, "1990"), word(230, 130, "2000"), word(325, 130, "2011")]
+    image_int = QImage(pixels_int.data, 520, 260, pixels_int.strides[0], QImage.Format_BGR888)
+    _, (t_int,) = analysis.analyze(image_int, raw_int)
+    d_int = build_document(t_int.tokens, t_int.suggestion.selected.grid)
+    assert (d_int.grid.row_count, d_int.grid.column_count) == (4, 4)
+    assert d_int.rows[-1] == ("合计", "1990", "2000", "2011")
 
     # 三线表内部 70% 宽横线不得在列投影时把相邻列粘成 1 列。
     pixels3 = np.full((240, 520, 3), 255, np.uint8)

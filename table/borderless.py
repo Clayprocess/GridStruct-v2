@@ -66,21 +66,36 @@ def _column_bands(band, unit):
 
 
 def _is_total_row(row):
-    # 合计标签必须位于行首且右侧有数值；拒绝表尾「合计」列名或同行多个四位年份表头。
-    if len(row) < 2 or not _TOTAL_LABEL_RE.search(row[0].text):
+    # 合计标签在行首且右侧有数值；表尾「合计」列名（项目｜2024｜…｜合计）不在行首，不算。
+    return (len(row) >= 2 and bool(_TOTAL_LABEL_RE.search(row[0].text))
+            and any(_NUMERIC_TOKEN_RE.fullmatch(t.text.strip()) for t in row[1:]))
+
+
+def _heads_next_table(row, below, separators, unit):
+    """行首合计行是否其实是下一张表的表头，如「合计｜2024｜2025｜2026」。
+
+    年份区间的整数合计（合计｜40｜2000｜2011）很常见，三线表合计行下方又常是底线，
+    所以须右侧全是年份、且下方紧跟两行同列数据（常规行距、中间无横线）才算表头。
+    """
+    if len(below) < 2 or not all(_YEAR_HEADER_RE.fullmatch(t.text.strip()) for t in row[1:]):
         return False
-    nums = [t.text.strip() for t in row[1:] if _NUMERIC_TOKEN_RE.fullmatch(t.text.strip())]
-    return bool(nums) and sum(bool(_YEAR_HEADER_RE.fullmatch(v)) for v in nums) < 2
+    previous = round(_center(row))
+    for r in below[:2]:
+        y = round(_center(r))
+        if y - previous > 2.5 * unit or separators[previous:y].any() or _x_aligned_pairs(r, row, unit) < 2:
+            return False
+        previous = y
+    return True
 
 
-def _is_table_rule(band, row, unit):
+def _is_table_rule(band, row, below, separators, unit):
     """三线表的表头下横线与合计上横线两侧列区间对齐，属于表内分隔而非多表边界。"""
     if len(row) < 2:
         return False
     upper = next((r for r in reversed(band) if len(r) >= 2), band[-1])
     if len(upper) < 2:
         return False
-    if _is_total_row(row):
+    if _is_total_row(row) and not _heads_next_table(row, below, separators, unit):
         bands = _column_bands(band, unit)
         tol = .25 * unit
         hits = sum(
@@ -105,7 +120,7 @@ def _bands(rows, bars, unit):
         y = round(_center(row))
         gap = y - previous
         has_rule = bool(separators[previous:y].any())
-        split_rule = has_rule and not (band and _is_table_rule(band, row, unit))
+        split_rule = has_rule and not (band and _is_table_rule(band, row, rows[i + 1:], separators, unit))
         if band and (gap > 3.5 * unit or split_rule
                      or len(row) == 1 and gap > 2 * unit and row[0].box.width > 4 * unit):
             yield band

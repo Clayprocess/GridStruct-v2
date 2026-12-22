@@ -265,6 +265,12 @@ _META_VALUE_AFTER_KEY_RE = re.compile(
     r"(?=(?:[一-龥A-Za-z]+:|第\s*\d+\s*页|page\s*\d+))",
     re.IGNORECASE,
 )
+# 显式无歧义键本身就是子句起点，前面可能紧贴公司名等任意值。复合键写在前面且整键消费，
+# 「原币种/金额单位/制表日期」不会再被内部的「币种/单位/日期」拆碎；裸「单位」可能是组织名后缀，不在此列。
+_EXPLICIT_META_KEY_RE = re.compile(
+    r"(?:(?:金额|计价|计量|编制|预算|对方|往来|收款|付款|开票)单位|金额(?:币种|货币)|原币种|币种|货币"
+    r"|(?:制表|打印|导出|编制|生成|开票|截止)?日期|页码|制表人|审核人)(?=\s*:)"
+)
 _DIGIT_BEFORE_META_KEY_RE = re.compile(
     r"(?<=\d)(?=(?:[一-龥]*(?:币种|货币|单位)|\b(?:currency|unit))\s*:)",
     re.IGNORECASE,
@@ -272,7 +278,9 @@ _DIGIT_BEFORE_META_KEY_RE = re.compile(
 
 
 def _split_adjacent_meta(text: str) -> str:
-    """真实 OCR 常吞掉连续键值对间的空格；仅在已识别的值或数字后补回边界，绝不拆散「预算单位/原币种」等复合键。"""
+    """真实 OCR 常吞掉连续键值对间的空格：显式键前一律补边界，裸「单位」仅在已识别的值或数字后补。"""
+    text = _EXPLICIT_META_KEY_RE.sub(
+        lambda m: m.group(0) if m.start() == 0 or text[m.start() - 1].isspace() else f" {m.group(0)}", text)
     text = _DIGIT_BEFORE_META_KEY_RE.sub(" ", text)
     return _META_VALUE_AFTER_KEY_RE.sub(r"\g<clause> ", text)
 
