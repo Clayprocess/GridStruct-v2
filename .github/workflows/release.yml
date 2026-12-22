@@ -170,7 +170,7 @@ jobs:
           $zip = "dist/GridStruct-V2-v$env:VERSION-portable.zip"
           python -m zipfile -e $zip dist/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/build_guide.py dist/guide.html
+          python tools/build_guide.py dist/guide.html --version $env:VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # manifest 写入并公开校验后，自动清理过旧层包（保留当前+上一版）并中止超时 24h 的孤儿分片上传。
+          # manifest 写入并公开校验后，自动清理过旧层包与版本化整包（保留当前+上一版）并中止超时 24h 的孤儿分片上传。
           python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/v$env:VERSION.md" --portable-zip $zip --guide dist/guide.html --orphan-upload-hours 24
