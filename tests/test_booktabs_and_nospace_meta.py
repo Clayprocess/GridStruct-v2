@@ -50,7 +50,7 @@ def _tok(text, left, top, right=None, bottom=None, score=1.0):
     )
 
 
-def _apply(dialog, page, rows, *, meta_lines=()):
+def _apply(dialog, page, rows, *, meta_lines=(), meta_boxes=()):
     rect = QRect(40, 220, 400, 40 * len(rows))
     cols = len(rows[0])
     col_w = rect.width() // cols
@@ -70,6 +70,11 @@ def _apply(dialog, page, rows, *, meta_lines=()):
     extra = tuple(
         _tok(line, rect.x(), rect.y() - 32 - 24 * i, rect.x() + 360, rect.y() - 12 - 24 * i)
         for i, line in enumerate(meta_lines)
+    )
+    # 同一行多个独立 OCR 框，模拟真实识别把「币种/单位/预算单位」拆成三框。
+    extra += tuple(
+        _tok(text, rect.x() + 130 * i, rect.y() - 32, rect.x() + 130 * i + 120, rect.y() - 12)
+        for i, text in enumerate(meta_boxes)
     )
     dialog.apply_analysis(
         extra + page_tokens,
@@ -103,6 +108,22 @@ def _dialog(page_count=2):
     ("日期：2026-12-31单位：万元", AmountMeta("", "万元")),
     ("单位：人民币万元制表：示例", AmountMeta("CNY", "万元")),
     ("币种：CNY单位：万元", AmountMeta("CNY", "万元")),
+    ("币种：人民币 单位：元 预算单位：星辰制造有限公司", AmountMeta("CNY", "元")),
+    ("币种：人民币 单位：元 对方单位：甲公司", AmountMeta("CNY", "元")),
+    ("币种：人民币 单位：元 往来单位：乙公司", AmountMeta("CNY", "元")),
+    ("币种：人民币单位：元预算单位：星辰制造有限公司", AmountMeta("CNY", "元")),
+    ("币种：人民币单位：元对方单位：甲公司", AmountMeta("CNY", "元")),
+    ("币种：人民币单位：元往来单位：乙公司", AmountMeta("CNY", "元")),
+    ("日期：2026-12-31 原币种：美元 币种：人民币 单位：元", AmountMeta("CNY", "元")),
+    ("日期：2026-12-31原币种：美元币种：人民币单位：元", AmountMeta("CNY", "元")),
+    ("原币种：美元", AmountMeta("", "")),
+    ("预算单位：元", AmountMeta("", "")),
+    ("对方单位：元", AmountMeta("", "")),
+    ("往来单位：元", AmountMeta("", "")),
+    ("单位：元第1页", AmountMeta("", "元")),
+    ("单位：万元第 2 页", AmountMeta("", "万元")),
+    ("单位：元制表人：张三", AmountMeta("", "元")),
+    ("单位：万元制表人：李四", AmountMeta("", "万元")),
 ])
 def test_nospace_meta_clause_parsing_and_org_exclusion(line, expected):
     ctx = PageContext(_doc(("项目", "金额"), ("设备A", "100")), (_tok(line, 40, 180),), Rect(40, 220, 440, 320), 1000)
@@ -119,6 +140,12 @@ def test_nospace_org_unit_does_not_block_auto_join():
 @pytest.mark.parametrize("meta1, meta2, kind, a, b", [
     ("币种：人民币单位：元", "币种：人民币单位：万元", "unit", "元", "万元"),
     ("币种：美元单位：元", "币种：人民币单位：元", "currency", "美元", "人民币"),
+    ("币种：人民币 单位：元 预算单位：星辰制造有限公司",
+     "币种：人民币 单位：万元 预算单位：星辰制造有限公司", "unit", "元", "万元"),
+    ("币种：人民币 单位：元 对方单位：甲公司",
+     "币种：人民币 单位：万元 对方单位：甲公司", "unit", "元", "万元"),
+    ("币种：人民币 单位：元 往来单位：乙公司",
+     "币种：人民币 单位：万元 往来单位：乙公司", "unit", "元", "万元"),
 ])
 def test_nospace_conflict_splits_and_exports_two_sheets(qapp, tmp_path, meta1, meta2, kind, a, b):
     openpyxl = pytest.importorskip("openpyxl")
@@ -148,6 +175,29 @@ def test_nospace_conflict_splits_and_exports_two_sheets(qapp, tmp_path, meta1, m
         assert len(book.sheetnames) == 2
         assert book.worksheets[0]["B2"].value == 120
         assert book.worksheets[1]["B2"].value == 8
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("org", ["预算单位：星辰制造有限公司", "对方单位：甲公司", "往来单位：乙公司", "编制单位：星辰制造有限公司"])
+def test_three_same_line_meta_boxes_split_unit_conflict(qapp, org):
+    p1 = PageContext(_doc(("项目", "金额"), ("设备A", "100")),
+                     (_tok("币种：人民币", 40, 180, 160), _tok("单位：元", 170, 180, 290), _tok(org, 300, 180, 520)),
+                     Rect(40, 220, 440, 320), 1000)
+    assert extract_amount_meta(p1) == AmountMeta("CNY", "元")
+
+    dialog = _dialog(2)
+    try:
+        rows1 = (("项目", "金额"), ("设备A", "120"))
+        rows2 = (("项目", "金额"), ("设备B", "8"))
+        _apply(dialog, 0, rows1, meta_boxes=("币种：人民币", "单位：元", org))
+        _apply(dialog, 1, rows2, meta_boxes=("币种：人民币", "单位：万元", org))
+        assert not dialog._states[1].table.joined
+        assert len(dialog._sheets()) == 2
+        dialog.show()
+        dialog.show_page(1)
+        text = dialog._conflict_text.text()
+        assert "金额单位冲突" in text and "元" in text and "万元" in text
     finally:
         dialog.close()
 
@@ -354,23 +404,71 @@ def test_booktabs_rule_does_not_collapse_columns_or_break_split(monkeypatch):
     def word(x, y, text, w=45):
         return OCRResult(QRect(x, y, w, 14), text, 0.99)
 
-    # 两张列结构不对齐的独立无线表（4 列 vs 6 列），即使使用实线分隔仍须拆成两表。
+    # 两张列结构不对齐的独立无线表（4 列 vs 6 列），近间距（gap=38 < 3.5*14=49）实线分隔仍须拆成两表。
     pixels = np.full((320, 620, 3), 255, np.uint8)
-    pixels[102, 25:560] = 0
+    pixels[86, 25:560] = 0
     raw = [word(40 + 85 * c, 20 + 24 * r, f"A{r}{c}") for r in range(3) for c in range(4)]
-    raw += [word(40 + 85 * c, 120 + 24 * r, f"B{r}{c}") for r in range(3) for c in range(6)]
+    raw += [word(40 + 85 * c, 106 + 24 * r, f"B{r}{c}") for r in range(3) for c in range(6)]
     image = QImage(pixels.data, 620, 320, pixels.strides[0], QImage.Format_BGR888)
     _, tables = analysis.analyze(image, raw)
     assert [t.suggestion.selected.grid.column_count for t in tables] == [4, 6]
 
-    # 两张同列数但无合计语义的独立表，实线分隔仍须拆成两表。
+    # 两张同列数但无合计语义的独立表，近间距（gap=38 < 3.5*14=49）实线分隔仍须拆成两表。
     pixels2 = np.full((320, 460, 3), 255, np.uint8)
-    pixels2[102, 25:380] = 0
+    pixels2[86, 25:380] = 0
     raw2 = [word(40 + 85 * c, 20 + 24 * r, f"A{r}{c}") for r in range(3) for c in range(4)]
-    raw2 += [word(40 + 85 * c, 120 + 24 * r, f"B{r}{c}") for r in range(3) for c in range(4)]
+    raw2 += [word(40 + 85 * c, 106 + 24 * r, f"B{r}{c}") for r in range(3) for c in range(4)]
     image2 = QImage(pixels2.data, 460, 320, pixels2.strides[0], QImage.Format_BGR888)
     _, tables2 = analysis.analyze(image2, raw2)
     assert [t.suggestion.selected.grid.row_count for t in tables2] == [3, 3]
+
+    # 近间距（gap=36 < 3.5*14=49）4x4 部门表 + 横线 + 3x5 年表（表头含「合计」列），绝不得误拼或误报年份合计。
+    pixels_year = np.full((320, 560, 3), 255, np.uint8)
+    pixels_year[112, 25:500] = 0
+    raw_year = [word(40 + 90 * c, 20 + 24 * r, f"D{r}{c}") for r in range(4) for c in range(4)]
+    year_rows = (
+        ("项目", "2024", "2025", "2026", "合计"),
+        ("收入", "100", "200", "300", "600"),
+        ("成本", "60", "110", "150", "320"),
+    )
+    raw_year += [word(40 + 90 * c, 128 + 24 * r, val)
+                 for r, row in enumerate(year_rows) for c, val in enumerate(row)]
+    image_year = QImage(pixels_year.data, 560, 320, pixels_year.strides[0], QImage.Format_BGR888)
+    _, tables_year = analysis.analyze(image_year, raw_year)
+    docs_year = [build_document(t.tokens, t.suggestion.selected.grid) for t in tables_year]
+    assert [(d.grid.row_count, d.grid.column_count) for d in docs_year] == [(4, 4), (3, 5)]
+    assert docs_year[1].rows[0] == ("项目", "2024", "2025", "2026", "合计")
+    assert not docs_year[1].findings
+
+    # 近间距 4x4 + 横线 + 3x4（行首「合计」后跟多个四位年份表头），也不得误判为表尾合计行。
+    pixels_yh = np.full((320, 460, 3), 255, np.uint8)
+    pixels_yh[112, 25:400] = 0
+    raw_yh = [word(40 + 90 * c, 20 + 24 * r, f"D{r}{c}") for r in range(4) for c in range(4)]
+    yh_rows = (
+        ("合计", "2024", "2025", "2026"),
+        ("收入", "100", "200", "300"),
+        ("成本", "60", "110", "150"),
+    )
+    raw_yh += [word(40 + 90 * c, 128 + 24 * r, val)
+               for r, row in enumerate(yh_rows) for c, val in enumerate(row)]
+    image_yh = QImage(pixels_yh.data, 460, 320, pixels_yh.strides[0], QImage.Format_BGR888)
+    _, tables_yh = analysis.analyze(image_yh, raw_yh)
+    assert [(t.suggestion.selected.grid.row_count, t.suggestion.selected.grid.column_count)
+            for t in tables_yh] == [(4, 4), (3, 4)]
+
+    # 三线表末行明细金额为空时，2 列末行合计（合计｜1234.00）仍须完整保留。
+    pixels_blank = np.full((260, 520, 3), 255, np.uint8)
+    for y in (12, 42, 120, 156):
+        pixels_blank[y, 35:400] = 0
+    raw_blank = [word(40 + 95 * c, 20, h) for c, h in enumerate(("项目", "说明", "编号", "金额"))]
+    raw_blank += [word(40, 54, "甲"), word(135, 54, "收入"), word(230, 54, "001"), word(325, 54, "1234.00")]
+    raw_blank += [word(40, 82, "乙"), word(135, 82, "备注"), word(230, 82, "002")]  # 末行明细金额为空
+    raw_blank += [word(40, 130, "合计"), word(325, 130, "1234.00")]
+    image_blank = QImage(pixels_blank.data, 520, 260, pixels_blank.strides[0], QImage.Format_BGR888)
+    _, (t_blank,) = analysis.analyze(image_blank, raw_blank)
+    d_blank = build_document(t_blank.tokens, t_blank.suggestion.selected.grid)
+    assert (d_blank.grid.row_count, d_blank.grid.column_count) == (4, 4)
+    assert d_blank.rows[-1] == ("合计", "", "", "1234.00")
 
     # 三线表内部 70% 宽横线不得在列投影时把相邻列粘成 1 列。
     pixels3 = np.full((240, 520, 3), 255, np.uint8)

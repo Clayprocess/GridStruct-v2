@@ -32,6 +32,7 @@ _TOTAL_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMERIC_TOKEN_RE = re.compile(r"^[+-¥￥$€£(（]?\d[\d,.]*(?:\.\d+)?[)）%]?$")
+_YEAR_HEADER_RE = re.compile(r"(?:19|20)\d{2}")
 
 
 def _horizontal_bars(rows, ink, unit):
@@ -52,21 +53,42 @@ def _x_aligned_pairs(upper, lower, unit):
     )
 
 
+def _column_bands(band, unit):
+    # 从表内全部多列行汇总列区间，避免末行明细金额为空时丢失该列锚点。
+    spans = sorted((t.box.left, t.box.right) for r in band if len(r) >= 2 for t in r)
+    merged = []
+    for left, right in spans:
+        if merged and left <= merged[-1][1] + .25 * unit:
+            merged[-1][1] = max(merged[-1][1], right)
+        else:
+            merged.append([left, right])
+    return merged
+
+
 def _is_total_row(row):
-    return (any(_TOTAL_LABEL_RE.search(t.text) for t in row)
-            and any(_NUMERIC_TOKEN_RE.fullmatch(t.text.strip()) for t in row))
+    # 合计标签必须位于行首且右侧有数值；拒绝表尾「合计」列名或同行多个四位年份表头。
+    if len(row) < 2 or not _TOTAL_LABEL_RE.search(row[0].text):
+        return False
+    nums = [t.text.strip() for t in row[1:] if _NUMERIC_TOKEN_RE.fullmatch(t.text.strip())]
+    return bool(nums) and sum(bool(_YEAR_HEADER_RE.fullmatch(v)) for v in nums) < 2
 
 
 def _is_table_rule(band, row, unit):
     """三线表的表头下横线与合计上横线两侧列区间对齐，属于表内分隔而非多表边界。"""
     if len(row) < 2:
         return False
-    # 合计前若末条明细有折行，向上回溯最近的多列行核对列对齐。
     upper = next((r for r in reversed(band) if len(r) >= 2), band[-1])
     if len(upper) < 2:
         return False
     if _is_total_row(row):
-        return _x_aligned_pairs(row, upper, unit) >= 2
+        bands = _column_bands(band, unit)
+        tol = .25 * unit
+        hits = sum(
+            1 for left, right in bands
+            if any(left - tol < t.box.right and t.box.left - tol < right for t in row)
+        )
+        left, right = bands[0][0] - unit, bands[-1][1] + unit
+        return hits >= 2 and all(left <= t.box.center_x <= right for t in row)
     if len(band) == 1 and _x_aligned_pairs(row, upper, unit) >= 2:
         left = min(t.box.left for t in upper) - unit
         right = max(t.box.right for t in upper) + unit

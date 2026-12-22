@@ -259,32 +259,22 @@ def _normalize_unit(raw: str) -> str:
     return _UNIT_ALIASES.get(cleaned, "")
 
 
-_META_KEY_SPLIT_RE = re.compile(
-    r"(?:(?:编制|制表|打印|导出|收款|付款|核算|开票|申报|报送|主管|业务|所属|归属|管理|承建|使用|申请|填报|购买|销售)单位"
-    r"|(?:金额)?(?:币种|货币|单位)"
-    r"|(?:打印|制表|导出|生成)?(?:日期|时间)"
-    r"|编制|制表|打印|导出|页码"
-    r"|\b(?:currency|unit))\s*:",
+_META_VALUE_AFTER_KEY_RE = re.compile(
+    rf"(?P<clause>(?:[一-龥]*(?:币种|货币|单位)|\b(?:currency|unit))\s*:\s*"
+    rf"(?:(?:{_CURRENCY_TOKEN_RE})(?:\s*[/·,，、]?\s*(?:{_UNIT_TOKEN_RE}))?|(?:{_UNIT_TOKEN_RE})))"
+    r"(?=(?:[一-龥A-Za-z]+:|第\s*\d+\s*页|page\s*\d+))",
+    re.IGNORECASE,
+)
+_DIGIT_BEFORE_META_KEY_RE = re.compile(
+    r"(?<=\d)(?=(?:[一-龥]*(?:币种|货币|单位)|\b(?:currency|unit))\s*:)",
     re.IGNORECASE,
 )
 
 
 def _split_adjacent_meta(text: str) -> str:
-    """真实 OCR 常吞掉连续键值对间的空格；按完整字段名补回边界，避免拆散「编制单位/金额单位」。"""
-    def _pad(match: re.Match[str]) -> str:
-        start = match.start()
-        if start == 0:
-            return match.group(0)
-        prev = text[start - 1]
-        if prev.isspace() or prev in "/|,;、。()（）":
-            return match.group(0)
-        token = match.group(0)
-        # 裸「单位:」仅在前方已有键值冒号或日期数字时切分，避免误拆「某单位：」等未知组织前缀。
-        if token.startswith("单位") and ":" not in text[:start] and not prev.isdigit():
-            return token
-        return f" {token}"
-
-    return _META_KEY_SPLIT_RE.sub(_pad, text)
+    """真实 OCR 常吞掉连续键值对间的空格；仅在已识别的值或数字后补回边界，绝不拆散「预算单位/原币种」等复合键。"""
+    text = _DIGIT_BEFORE_META_KEY_RE.sub(" ", text)
+    return _META_VALUE_AFTER_KEY_RE.sub(r"\g<clause> ", text)
 
 
 def _parse_meta_text(text: str) -> AmountMeta:
