@@ -151,6 +151,12 @@ def test_pin_menu(qapp, monkeypatch, text):
         assert bool(pin._qr_actions) == bool(text)
         if text:
             preview, = pin._qr_actions.findChildren(AppButton)
+            if text.startswith(("https://", "http://")):
+                assert "点击打开 · 右键复制" in preview.toolTip()
+                preview.customContextMenuRequested.emit(QPoint())
+                assert not opened and qapp.clipboard().text() == text
+            else:
+                assert "点击复制" in preview.toolTip()
             QTest.mouseClick(preview, Qt.LeftButton)
             assert pin.isVisible()
             if text.startswith(("https://", "http://")):

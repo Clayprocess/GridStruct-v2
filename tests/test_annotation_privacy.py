@@ -85,6 +85,41 @@ def test_multiple_matches_in_one_row():
     assert second.contains(QRect(200, 0, 110, 20)) and second.left() >= 190
 
 
+@pytest.mark.parametrize("parts", [("8603111000023505", "0"), ("1234.", "56")])
+@pytest.mark.parametrize("tool", ["smart", "same"])
+def test_wrapped_cell_masks_all_sources(qapp, tmp_path, parts, tool):
+    from threading import Event
+    from PySide6.QtCore import QPoint
+    from annotate import AnnotationWindow
+    from tools.check_pin_cells import sheet
+
+    image, rows = sheet()
+    top = OCRResult(QRect(30, 84, 94, 17), parts[0], 1)
+    tail = OCRResult(QRect(30, 106, 18, 17), parts[1], 1)
+    full = OCRResult(rows[6].box, "".join(parts), 1)
+    rows[4] = OCRResult(rows[4].box, "1200", 1)
+    rows[6] = full
+    rows[3:4] = [tail, top]
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service"):
+        window = AnnotationWindow(QPixmap.fromImage(image), QPoint())
+        try:
+            window.select_tool(tool)
+            if tool == "same":
+                window._canvas.matchRequested.emit(QRectF(top.box.united(tail.box)))
+            request = window._privacy._request
+            request.capture = request.prepare(image, rows, Event())
+            assert request.capture.tables[0].document.rows[1][0] == full.text
+            window._privacy._finished(request, rows, "")
+            masks = window._canvas.redactions()
+            for item in (top, tail, full):
+                assert any(mask.boundingRect().contains(QRectF(item.box)) for mask in masks)
+            assert len(masks) == 3
+            window._canvas.undo()
+            assert not window._canvas.redactions()
+        finally:
+            window.close()
+
+
 @pytest.fixture(params=[1, 1.5])
 def canvas(qapp, tmp_path, request):
     scale = request.param
@@ -221,6 +256,8 @@ def test_toolbar(qapp, tmp_path, mode):
         row = panel._button_row
         assert T.OCR_CARD_WIDTH <= row.width() <= 622 and row.height() == 44
         assert len(panel._carets) == 4
+        assert "下拉含智能脱敏、同类打码" in panel._buttons["mosaic"].toolTip()
+        assert "含聚光灯、局部放大镜" in panel._buttons["geo"].toolTip()
         for caret, (name, tools) in zip(panel._carets, TOOL_GROUPS):
             assert caret.iconSize().width() == 12 and not caret.icon().isNull()
             assert panel._buttons[name].geometry().right() < caret.x()

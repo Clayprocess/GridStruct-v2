@@ -831,6 +831,10 @@ def check_image_entries(image, result, png):
         dialog.resize(1120, 640)
         dialog.activateWindow()
         flush(app)
+        if entry == "贴图":
+            assert dialog.mode == "table" and dialog._mode_bar.button("table").isChecked()
+            dialog.set_mode("text")
+            flush(app)
         assert dialog.mode == "text" and dialog._mode_bar.button("text").isChecked()
         assert dialog._pin.isChecked() == (entry in ("浮卡", "纯文字"))
         pending = controller._active.get(dialog)

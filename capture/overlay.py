@@ -57,6 +57,8 @@ class ScreenShotWindow(QObject):
         self._live = None
         self._pointer_pixel = None
         self._hover_handle = None
+        self._edge_wait = QTimer(self, singleShot=True, interval=350)
+        self._edge_wait.timeout.connect(lambda: self.update(self._hover_region()))
         self._before_trim = None
         # _snap_rect 是吸附目标，_snap_shown 是正在画的框：切换元素时由旧框滑到新框。
         self._snap_rect = QRect()
@@ -705,6 +707,10 @@ class ScreenShotWindow(QObject):
         """尺寸提示的全局矩形和文字。"""
         size = self._shot.pixel_size(self._sel, self.selection_pixels)
         text = f"{size.width()} × {size.height()} px"
+        if self.browsing_history:
+            text += f" · 历史 {self._index + 1}/{len(self._history)} · 按 . 前进"
+        if self._hover_handle is not None and self._drag_mode is None and not self._edge_wait.isActive():
+            text += " · 双击去白边"
         fm = self._windows[0].fontMetrics()
         width, height = fm.horizontalAdvance(text) + 16, fm.height() + 10
         # 同 PixPin：尺寸固定在选区左上角上方，才点得到；上方放不下就放进选区内侧。
@@ -806,7 +812,11 @@ class ScreenShotWindow(QObject):
 
     def _set_hover_handle(self, handle):
         if (self._hover_handle is None) != (handle is None):
-            self.update(self._border_region(self._sel))
+            self.update(self._border_region(self._sel) | self._hover_region())
+            if handle is not None:
+                self._edge_wait.start()
+            else:
+                self._edge_wait.stop()
         self._hover_handle = handle
 
     def _square_by_handle(self, h: int):

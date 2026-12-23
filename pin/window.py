@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, Si
 from capture import QRActions, scan_qr, web_url
 from styles import tokens as T
 from ui import (
-    floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
+    AppButton, floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
     show_toast, zoom_step,
 )
 
@@ -72,6 +72,17 @@ def _arrange_pins():
         slots = grid(screen.availableGeometry(), [pin.size() for pin in pins], minimum_side)
         for pin, slot in zip(pins, slots):
             pin._fit_slot(slot)
+
+
+def _add_all_pins(menu):
+    if len(_visible_pins()) < 2:
+        return
+    from settings import get_settings
+    from . import hide_pins, pins_hidden
+    group = menu.addMenu(menu_icon("pin"), "全部贴图")
+    group.addAction(menu_icon("table"), "整齐排列全部贴图", _arrange_pins)
+    shortcut = "" if pins_hidden() else get_settings().value("hotkey/toggle_pins", "")
+    group.addAction(menu_icon("eye-off"), "隐藏全部贴图" + (f"\t{shortcut}" if shortcut else ""), hide_pins)
 
 
 class _PinBase(QWidget):
@@ -466,8 +477,7 @@ class _PinBase(QWidget):
                 menu.addAction(menu_icon("scan-text"), "重新识别文字", self._rerun_ocr)
             menu.addAction(menu_icon("table"), "表格识别", self._recognize_table)
         menu.addSeparator()
-        if len(_visible_pins()) >= 2:
-            menu.addAction(menu_icon("table"), "整齐排列全部贴图", _arrange_pins)
+        _add_all_pins(menu)
         top = menu.addAction(menu_icon("pin"), "窗口置顶")
         top.setShortcut("T")
         top.setCheckable(True)
@@ -553,8 +563,21 @@ class _PinImageView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.NoAnchor)
         self._press_on_text = False
         self._anchor = None
+        self._plain_drag = None
         self.tables = ()
         self.cells = None
+        self.word_popup = None
+
+    def word_hit(self, pos):
+        item = self.itemAt(pos)
+        if self.parentWidget()._expanded_pos is not None or not isinstance(item, QGraphicsTextItem):
+            return
+        point = item.mapFromScene(self.mapToScene(pos))
+        doc = item.document()
+        offset = doc.documentLayout().hitTest(point, Qt.ExactHit)
+        rect = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
+        rect.setLeft(pos.x())
+        return doc, offset, rect
 
     def _on_text(self, pos):
         return isinstance(self.itemAt(pos), QGraphicsTextItem)
@@ -632,13 +655,18 @@ class _PinImageView(QGraphicsView):
         return self.mapToScene(event.position().toPoint()) * self.parentWidget()._base.devicePixelRatio()
 
     def _begin_cells(self, event):
+        self._plain_drag = None
         if not self.tables or self.parentWidget()._expanded_pos is not None:
-            return False
-        if event.modifiers() not in (Qt.ShiftModifier, Qt.ControlModifier):
             return False
         point = self._pixel(event)
         block = hit_table(self.tables, point)
         if block is None:
+            return False
+        if event.modifiers() == Qt.NoModifier:
+            self._plain_drag = CellSelection(block)
+            self._plain_drag.begin(point, False)
+            return False
+        if event.modifiers() not in (Qt.ShiftModifier, Qt.ControlModifier):
             return False
         self._anchor = None
         self._press_on_text = False
@@ -675,11 +703,13 @@ class _PinImageView(QGraphicsView):
             document = pin._document
             if document is not None:
                 document.focus(())
-            pin.mousePressEvent(event)
+            if self._plain_drag is None:
+                pin.mousePressEvent(event)
         else:
             super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        self._plain_drag = None
         if event.button() == Qt.LeftButton and event.modifiers() == Qt.ShiftModifier:
             self.parentWidget()._toggle_thumbnail()
             event.accept()
@@ -709,7 +739,35 @@ class _PinImageView(QGraphicsView):
         else:
             self.parentWidget().keyPressEvent(event)
 
+    def _cross_cells(self, event):
+        cells = self._plain_drag
+        point = self._pixel(event)
+        if hit_table(self.tables, point) is not cells.block:
+            self.clear_cells()
+            return
+        changed = cells.drag(point)
+        if len(cells.selected) == 1:
+            self.clear_cells()
+            return
+        if self.cells is None:
+            # 保留文字起点，划回原格时恢复逐字选择。释放图元抓取，避免松手重复选字。
+            if item := self.scene().mouseGrabberItem():
+                item.ungrabMouse()
+            self._clear_selection()
+            self.scene().setFocusItem(None)
+            self.parentWidget()._document.focus(())
+            self.cells = cells
+            self._cells_changed()
+        elif changed:
+            self._cells_changed()
+
     def mouseMoveEvent(self, event):
+        if not event.buttons() and self.tables:
+            self.parentWidget()._update_hint(hit_table(self.tables, self._pixel(event)) is not None)
+        if self._plain_drag is not None:
+            self._cross_cells(event)
+            if self.cells:
+                return
         if self.cells and self.cells.press is not None:
             if self.cells.drag(self._pixel(event)):
                 self._cells_changed()
@@ -721,6 +779,13 @@ class _PinImageView(QGraphicsView):
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._plain_drag is not None:
+            self._cross_cells(event)
+            self._plain_drag = None
+            if self.cells:
+                self._anchor = None
+                self.cells.press = None
+                return
         if self.cells and event.button() == Qt.LeftButton:
             if self.cells.press is not None:
                 self.mouseMoveEvent(event)
@@ -753,8 +818,10 @@ class _PinImageView(QGraphicsView):
             text = item.toPlainText()
             menu.addAction(menu_icon("mode-text"), "复制这一行", lambda: QApplication.clipboard().setText(text))
             menu.addAction(menu_icon("open-wb"), "打开识别工作台", pin._ocr_controller.show_results)
+            menu.addAction(menu_icon("table"), "表格识别", pin._recognize_table)
             pin._add_qr_actions(menu)
             pin._add_thumbnail_action(menu)
+            _add_all_pins(menu)
             menu.exec(event.globalPos())
             menu.deleteLater()
         else:
@@ -805,6 +872,13 @@ class PinWindow(_PinBase):
             return
         if self._qr_actions is None:
             self._qr_actions = QRActions(self, self._qr_text)
+            button = self._qr_actions.findChild(AppButton)
+            link = web_url(self._qr_text)
+            hint = "点击打开 · 右键复制" if link else "点击复制"
+            button.setToolTip(button.toolTip().removesuffix("</qt>") + f"<br>{hint}</qt>")
+            if link:
+                button.setContextMenuPolicy(Qt.CustomContextMenu)
+                button.customContextMenuRequested.connect(lambda: QApplication.clipboard().setText(self._qr_text))
         view = self._content
         ratio = 1 / self._base.devicePixelRatio()
         rect = (self._qr_transform * QTransform.fromScale(ratio, ratio)).mapRect(self._qr_rect)
@@ -822,10 +896,12 @@ class PinWindow(_PinBase):
         if numbers is None:
             self._remove_summary()
             return
+        # 公开接口只返回参与计算的计数。与工作台一样，空白格不算排除项。
+        filled = sum(1 for pos in cells.selected if cells.block.document.cell(*pos).text.strip())
         if self._summary is None:
             self._summary = SummaryBar(self)
             self.stateChanged.connect(self._place_summary)
-        self._summary.display(numbers, _screen_for(self.geometry()).availableGeometry())
+        self._summary.display(numbers, _screen_for(self.geometry()).availableGeometry(), filled - numbers.count)
         self._place_summary()
 
     def _place_summary(self):
@@ -870,6 +946,8 @@ class PinWindow(_PinBase):
 
     def _end_drag(self):
         super()._end_drag()
+        self._content._plain_drag = None
+        self._content._anchor = None
         if self._content.cells:
             self._content.cells.press = None
 
@@ -878,9 +956,11 @@ class PinWindow(_PinBase):
             self._content.clear_cells()
         super().mousePressEvent(event)
 
-    def _update_hint(self):
+    def _update_hint(self, over_table=False):
         if self._expanded_pos is not None:
             hint = "展开原图 (Shift+双击) · 平移 (Shift+滚轮)"
+        elif over_table:
+            hint = "跨格拖选 · Shift 拖选格 · Ctrl 点选增减 · Ctrl+C 复制到 Excel"
         else:
             hint = "滑选文字 · Ctrl+C 复制" if self._text_layer is not None else self._ocr_status or self._HINT
             hint += " · 折叠为缩略图 (Shift+双击)"
@@ -959,6 +1039,7 @@ class PinWindow(_PinBase):
     def keyPressEvent(self, event):
         key, modifiers = event.key(), event.modifiers() & ~Qt.KeypadModifier
         if key == Qt.Key_Escape and self._content.cells:
+            self._end_drag()
             self._content.clear_cells()
         elif key == Qt.Key_C and modifiers == Qt.ControlModifier:
             if self._content.cells:
@@ -1081,9 +1162,10 @@ class PinWindow(_PinBase):
         from table import open_table
         document = self._document
         if not self._rotation and document is not None and document.matches(self._base):
-            open_table(self._base, document.raw_results, text_document=document)
+            dialog = open_table(self._base, document.raw_results, text_document=document)
         else:
-            open_table(self.image(), None)
+            dialog = open_table(self.image(), None)
+        dialog.set_mode("table")
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,
@@ -1121,6 +1203,7 @@ class PinWindow(_PinBase):
             self._table_scan.set()
             self._table_scan = None
         self._content.tables = ()
+        self._content._plain_drag = None
         self._content.clear_cells()
 
     def _show_text_layer(self, document):
@@ -1132,11 +1215,15 @@ class PinWindow(_PinBase):
         self._set_document(document)
         scene = self._content.scene()
         if self._text_layer is not None:
+            self._content.word_popup.dismiss()
             self._content._anchor = None
             scene.removeItem(self._text_layer)
             self._text_layer.deleteLater()
             self._text_layer = None
         if document is not None and document.results:
+            if self._content.word_popup is None:
+                from annotate import WordPopup
+                self._content.word_popup = WordPopup(self._content, hit_test=self._content.word_hit)
             mode = QApplication.instance().property("theme_mode") or "light"
             self._text_layer = add_text_layer(
                 scene, document, mode, on_show_results=self._ocr_controller.show_results, toast_anchor=self)

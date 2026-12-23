@@ -13,12 +13,13 @@ _WORD = QRegularExpression(HOVER_PATTERN)
 
 
 class WordPopup(QWidget):
-    def __init__(self, editor):
+    def __init__(self, editor, *, hit_test=None):
         super().__init__(editor, Qt.Tool | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
         self.setObjectName("OCRWordPopup")
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.editor = editor
+        self._hit_test = hit_test or self._editor_hit
         self.view = editor.viewport()
         self._composing = False
         self.view.setMouseTracking(True)
@@ -65,7 +66,8 @@ class WordPopup(QWidget):
         editor.installEventFilter(self)
         editor.window().installEventFilter(self)
         editor.verticalScrollBar().valueChanged.connect(self.dismiss)
-        editor.document().contentsChange.connect(self.dismiss)
+        if hit_test is None:
+            editor.document().contentsChange.connect(self.dismiss)
 
     def dismiss(self):
         visible = self.isVisible()
@@ -93,6 +95,8 @@ class WordPopup(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
+        if kind == QEvent.ToolTip and self.isVisible() and obj in (self.view, self.editor):
+            return True
         if obj is self.meaning:
             if self._copy_value and kind == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
                 QApplication.clipboard().setText(self._copy_value)
@@ -115,7 +119,8 @@ class WordPopup(QWidget):
                 return False
             self._point = event.position().toPoint()
             if self.isVisible():
-                if self._start <= self._hit() < self._end:
+                hit = self._hit_test(self._point)
+                if hit and hit[0] is self._document and self._start <= hit[1] < self._end:
                     self._keep()
                     self._wait.stop()
                     return False
@@ -123,18 +128,21 @@ class WordPopup(QWidget):
             self._wait.start()
         return False
 
-    def _hit(self):
+    def _editor_hit(self, point):
         # cursorForPosition 会把整行尾部空白也归到最后一个字。
         offset = QPoint(self.editor.horizontalScrollBar().value(), self.editor.verticalScrollBar().value())
-        return self.editor.document().documentLayout().hitTest(QPointF(self._point + offset), Qt.ExactHit)
+        document = self.editor.document()
+        pos = document.documentLayout().hitTest(QPointF(point + offset), Qt.ExactHit)
+        return document, pos, self.editor.cursorRect(self.editor.cursorForPosition(point))
 
     def _lookup(self):
         if QApplication.mouseButtons() or QApplication.activePopupWidget():
             return
-        pos = self._hit()
-        if pos < 0:
+        hit = self._hit_test(self._point)
+        if not hit or hit[1] < 0:
             return
-        block = self.editor.document().findBlock(pos)
+        document, pos, line = hit
+        block = document.findBlock(pos)
         # Qt 位置按 UTF-16 计，正则匹配也用 Qt 的偏移量。
         matches = _WORD.globalMatch(block.text())
         while matches.hasNext():
@@ -144,11 +152,11 @@ class WordPopup(QWidget):
             if start <= pos < end:
                 entry = lookup(match.captured())
                 if entry:
-                    self._start, self._end = start, end
-                    self._present(entry)
+                    self._document, self._start, self._end = document, start, end
+                    self._present(entry, line)
                 return
 
-    def _present(self, entry):
+    def _present(self, entry, line):
         self._copied.stop()
         self._copy_value = entry.get("copyValue")
         self.meaning.setCursor(Qt.PointingHandCursor if self._copy_value else Qt.ArrowCursor)
@@ -157,10 +165,11 @@ class WordPopup(QWidget):
         self.meaning.setText(entry["result"])
         self.forms.setText("  ·  ".join(entry["forms"]))
         self.forms.setVisible(bool(entry["forms"]))
-        area = self.editor.screen().availableGeometry()
+        # QWidget.screen() 会把共享的 QScreen 包装归给贴图，关窗后截图与录制将无法取屏。
+        screen = QApplication.screenAt(self.view.mapToGlobal(self._point)) or QApplication.primaryScreen()
+        area = screen.availableGeometry()
         self.setFixedWidth(min(T.OCR_WORD_WIDTH, area.width()))
         self.resize(self.width(), self.heightForWidth(self.width()))
-        line = self.editor.cursorRect(self.editor.cursorForPosition(self._point))
         point = self.view.mapToGlobal(line.bottomLeft())
         x = min(point.x() - T.SPACE_3, area.right() + 1 - self.width())
         y = point.y() + T.SPACE_1

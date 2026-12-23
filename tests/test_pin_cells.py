@@ -143,6 +143,120 @@ def test_formula_selection(make_pin, qapp):
     assert r"""<td style="mso-number-format:'\@'">+1+2</td><td>-500.00</td>""" in qapp.clipboard().mimeData().html()
 
 
+@pytest.mark.parametrize("start", [QPoint(45, 100), QPoint(133, 117)])
+def test_plain_drag_promotes_cross_cell_only(make_pin, qapp, start):
+    from dataclasses import replace
+    from table.summary import selection_summary
+
+    image, records = sheet()
+    records[0] = replace(records[0], text="编号")
+    records[3] = replace(records[3], text="0012345678901234567")
+    records[6] = replace(records[6], text="=1+2")
+    pin = make_pin(image, records)
+    view = pin._content.viewport()
+    origin = pin.pos()
+    QTest.mousePress(view, Qt.LeftButton, pos=start)
+    end = QPoint(180, 150)
+    QTest.mouseMove(view, end)
+    assert pin._summary.row.total.text() == "求和 1,180"
+    assert pin._summary.row.excluded.text() == "· 已排除 2 格"
+    cells = pin._content.cells
+    stats = selection_summary(cells.block.document, cells.selected)
+    assert (pin._summary.row._summary, pin._summary.row._excluded) == (stats.summary, stats.excluded)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+    assert pin.pos() == origin and not pin._content.selected_text()
+    assert copy(pin, qapp).splitlines() == ["0012345678901234567\tUSD 1 200", "'=1+2\t(20)"]
+    data = qapp.clipboard().mimeData()
+    assert data.hasHtml() and r"mso-number-format:'\@'" in data.html()
+    assert "0012345678901234567" in data.html()
+
+    QTest.mousePress(view, Qt.LeftButton, pos=QPoint(42, 100))
+    if start.x() == 133:
+        QTest.mouseMove(view, end)
+        assert pin._content.cells
+    QTest.mouseMove(view, QPoint(78, 100))
+    QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(78, 100))
+    part = copy(pin, qapp)
+    assert part and part in records[3].text and len(part) < len(records[3].text)
+    assert pin._content.cells is None and pin._summary is None
+
+
+def test_hover_conversion_and_table_hint(make_pin, qapp):
+    from dataclasses import replace
+    from capture import ScreenManager
+    from shiboken6 import isValid
+
+    screens = ScreenManager.instance().screens
+    image, records = sheet()
+    records[4] = replace(records[4], text="250 bps")
+    pin = make_pin(image, records)
+    popup = pin._content.word_popup
+    assert popup._wait.interval() == 350
+    for point in (QPoint(8, 8), QPoint(175, 100)):
+        QTest.mouseMove(pin.windowHandle(), pin._content.viewport().mapTo(pin, point))
+    assert "跨格拖选" in pin._content.toolTip()
+    QTest.qWait(430)
+    assert popup.isVisible() and "2.50%" in popup.meaning.text()
+    QTest.mousePress(pin._content.viewport(), Qt.LeftButton, pos=point)
+    assert not popup.isVisible()
+    QTest.mouseRelease(pin._content.viewport(), Qt.LeftButton, pos=point)
+    pin.close()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert screens and all(isValid(screen) for screen in screens)
+
+
+@pytest.mark.parametrize("ink", ["red", "blue"])
+def test_scan_uses_clean_pixels_and_quick_grid(make_pin, ink):
+    from ocr import remove_stamps, stamp_regions
+    from table.capture import analyze_region
+    from tools.benchmark_font_tables import render
+
+    image, records, rows = render(ink)
+    cleaned = remove_stamps(image, stamp_regions(image))
+    assert cleaned != image
+    from table import capture_tables
+    with patch("table.capture_tables", wraps=capture_tables) as scan, \
+            patch("table.capture.analyze_region", wraps=analyze_region) as analyze:
+        pin = make_pin(image, records)
+    assert scan.call_args.args[0] == cleaned
+    assert analyze.call_args.kwargs["quick"] and analyze.call_args.kwargs["selected_only"]
+    assert pin._content.tables[0].document.rows == rows
+    assert pin.image().toImage().convertToFormat(image.format()) == image
+
+
+def test_all_pins_menu_on_text_and_background(make_pin, qapp, monkeypatch, tmp_path):
+    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtGui import QContextMenuEvent
+    import pin
+
+    settings = QSettings(str(tmp_path / "keys.ini"), QSettings.IniFormat)
+    settings.setValue("hotkey/toggle_pins", "F7")
+    monkeypatch.setattr("settings.get_settings", lambda: settings)
+    first, second = make_pin(*sheet()), make_pin(*sheet())
+    monkeypatch.setattr(pin, "_open_pins", [first, second])
+    monkeypatch.setattr(pin, "_hidden_pins", set())
+    view = first._content.viewport()
+    for pos in (QPoint(8, 8), QPoint(175, 100)):
+        labels = []
+
+        def choose():
+            menu = qapp.activePopupWidget()
+            menu.close()
+            for action in menu.actions():
+                if action.text() == "全部贴图":
+                    for child in action.menu().actions():
+                        labels.append(child.text())
+                        if child.text() == "隐藏全部贴图\tF7":
+                            child.trigger()
+
+        QTimer.singleShot(0, choose)
+        qapp.sendEvent(view, QContextMenuEvent(QContextMenuEvent.Mouse, pos, view.mapToGlobal(pos)))
+        assert labels == ["整齐排列全部贴图", "隐藏全部贴图\tF7"]
+        assert not first.isVisible() and not second.isVisible()
+        pin.toggle_pins()
+        assert first.isVisible() and second.isVisible()
+
+
 def test_copy_unwrap_and_clean_menu(make_pin, qapp):
     from dataclasses import replace
     from PySide6.QtCore import QTimer

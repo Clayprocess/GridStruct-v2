@@ -95,7 +95,7 @@ def _reviews(image, tokens, cancelled, *, selected_only=False):
 def capture_tables(image, results, cancelled):
     """贴图仅需分格；无表时跳过正文排版，也无需再生成一份全文。"""
     tokens = tokens_from_results(results, image)
-    reviews = _reviews(image, tokens, cancelled)
+    reviews = _reviews(image, tokens, cancelled, selected_only=True)
     if not reviews or cancelled.is_set():
         return ()
     page = build_page_layout(ImagePage(image, results), image.size().toTuple(), tokens, reviews)

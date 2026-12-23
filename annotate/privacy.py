@@ -54,10 +54,27 @@ def _matching_ranges(row, pattern, dpr):
     return boxes
 
 
-def matching_boxes(results, selection, dpr):
+def _wrapped_cells(tables):
+    # 分格时已经按视觉行拼好原文，按来源标识回到截图坐标，避免用相同文字猜位置。
+    for block in tables:
+        for row in block.document.cells:
+            for cell in row:
+                if len(cell.tokens) < 2:
+                    continue
+                first = cell.tokens[0].box
+                if any(t.box.center_y - first.center_y > .3 * first.height for t in cell.tokens[1:]):
+                    yield cell.original_text, {t.source.item_id for t in cell.tokens}
+
+
+def matching_boxes(results, selection, dpr, tables=()):
     rows = [row for row in results if not row.box.isEmpty() and row.text.strip()]
+    wrapped = list(_wrapped_cells(tables))
     if selection is None:
-        return [row.box for row in rows if sensitive(row.text)]
+        hits = {row.item_id for row in rows if sensitive(row.text)}
+        for text, ids in wrapped:
+            if hits.intersection(ids) or sensitive(text):
+                hits.update(ids)
+        return [row.box for row in rows if row.item_id in hits]
     # 取与框选交叠面积最大的文字框，避免蹭到邻行就连带打码。
     def overlap(row):
         part = selection.intersected(QRectF(row.box))
@@ -66,8 +83,9 @@ def matching_boxes(results, selection, dpr):
     seed = max(rows, key=overlap, default=None)
     if seed is None or not overlap(seed):
         return []
-    key = normalized(seed.text)
-    if seed.chars:
+    unit = next((text for text, ids in wrapped if seed.item_id in ids), None)
+    key = normalized(unit or seed.text)
+    if not unit and seed.chars:
         selected = "".join(ch for ch, left, right in seed.chars
                            if selection.left() * dpr <= (left + right) / 2 <= selection.right() * dpr)
         if selected.strip():
@@ -75,8 +93,18 @@ def matching_boxes(results, selection, dpr):
     # 只容许目标内部出现分组空白，保留标签后的词界，同时排除更长的连续账号。
     value = r"\s*".join(re.escape(ch) for ch in key)
     pattern = re.compile(rf"(?<![a-z0-9]){value}(?![a-z0-9])")
+    grouped = set()
+    hits = set()
+    for text, ids in wrapped:
+        grouped.update(ids)
+        if seed.item_id in ids or pattern.search(unicodedata.normalize("NFKC", text).casefold()):
+            hits.update(ids)
     boxes = []
     for row in rows:
+        if row.item_id in grouped:
+            if row.item_id in hits:
+                boxes.append(row.box)
+            continue
         matches = _matching_ranges(row, pattern, dpr)
         if not matches and row is seed:
             # 框选落在单词内部时，仍要保护用户显式选中的原文。

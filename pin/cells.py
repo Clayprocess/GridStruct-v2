@@ -28,8 +28,10 @@ class _Scan(QRunnable):
         if self.cancelled.is_set():
             return
         try:
+            from ocr import remove_stamps, stamp_regions
             from table import capture_tables
-            blocks = capture_tables(self.image, self.results, self.cancelled)
+            image = remove_stamps(self.image, stamp_regions(self.image))
+            blocks = capture_tables(image, self.results, self.cancelled)
         except Exception:
             logging.exception("贴图表格分析失败")
             blocks = ()
@@ -125,11 +127,11 @@ class SummaryBar(QWidget):
         self.row.total.setCursor(Qt.PointingHandCursor)
         self.row.move(T.SPACE_3, 0)
 
-    def display(self, summary, area):
+    def display(self, summary, area, excluded):
         padding = 2 * T.SPACE_3
         self.row.ensurePolished()
         self.row.resize(area.width() - padding, self.row.height())
-        self.row.display(summary)
+        self.row.display(summary, excluded=excluded)
         width = min(area.width(), self.row.sizeHint().width() + padding)
         self.resize(width, self.row.height())
         self.card.setGeometry(self.rect())

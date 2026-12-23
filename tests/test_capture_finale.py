@@ -95,6 +95,7 @@ def test_history_restores_source_and_live_selection(flow, qapp, tmp_path):
     for i in range(10, 0, -1):
         QTest.keyClick(window, Qt.Key_Comma)
         assert c._sel == c.selection_pixels == BOX.translated(i, 0)
+        assert f"历史 {i}/10 · 按 . 前进" in c.size_tip()[1]
         assert window.frame is c.capture.frames[0]
         assert window.loupe.pick(QPoint(5, 5), QPoint(5, 5)) == QColor(T.ANNOTATION_COLORS[i % 6])
     QTest.keyClick(window, Qt.Key_Comma)
@@ -105,6 +106,7 @@ def test_history_restores_source_and_live_selection(flow, qapp, tmp_path):
     for _ in range(11):
         QTest.keyClick(window, Qt.Key_Period)
     assert c.capture is live and c._sel == BOX and c.selection_pixels is None
+    assert "历史" not in c.size_tip()[1]
     QTest.keyClick(window, Qt.Key_Comma)
     QTest.keyClick(window, Qt.Key_W)
     assert c.selection_pixels == BOX.translated(10, -1)

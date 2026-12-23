@@ -144,11 +144,15 @@ def toggle_pins():
                 window.show()
         _hidden_pins.clear()
     else:
-        for window in _open_pins:
-            # 正在标注的原贴图会临时隐藏，由标注窗口自己负责恢复。
-            if window.isVisible() and not window._closing:
-                _hidden_pins.add(window)
-                window.hide()
+        hide_pins()
+
+
+def hide_pins():
+    # 托盘隐藏后仍可新贴图，此时右键隐藏要把新贴图加入同一批。
+    for window in _open_pins:
+        if window.isVisible() and not window._closing:
+            _hidden_pins.add(window)
+            window.hide()
 
 
 def disable_click_through():

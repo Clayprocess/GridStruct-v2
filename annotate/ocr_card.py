@@ -1,11 +1,14 @@
 """在截图的同一文字视口内排段落和原生表格，保留选字、查词与铺开动画。"""
 
+from html import escape
+
 from PySide6.QtCore import QMimeData, QSignalBlocker
 from PySide6.QtGui import (
     QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLength, QTextTableFormat,
 )
+from PySide6.QtWidgets import QApplication
 
-from number_summary import summarize, summarize_text
+from number_summary import summarize_text
 from ocr import OCRTextEdit
 from styles import tokens as T
 from ui import AppButton, show_toast
@@ -23,6 +26,35 @@ def _copy_table(document):
     from table import copy_capture_table
     copy_capture_table(document)
     show_toast("已复制表格")
+
+
+def _capture_mime(page):
+    from table import TableBlock, to_html, to_tsv
+    text, html = [], []
+    for block in page.reading_order():
+        if isinstance(block, TableBlock):
+            text.append(to_tsv(block.document).removesuffix("\r\n"))
+            html.append(to_html(block.document, excel_clipboard=True))
+        else:
+            text.append(block.text)
+            html.append("<p>" + escape(block.text).replace("\n", "<br>") + "</p>")
+    data = QMimeData()
+    data.setText("\n\n".join(text))
+    data.setHtml("".join(html))
+    return data
+
+
+def copy_capture(document):
+    page = document.preview
+    if page is None or not document.capture.tables:
+        QApplication.clipboard().setText(document.capture_text())
+        return
+    from table import copy_capture_table
+    blocks = list(page.reading_order())
+    if len(blocks) == 1:
+        copy_capture_table(blocks[0].document, trim=True)
+    else:
+        QApplication.clipboard().setMimeData(_capture_mime(page))
 
 
 class CaptureEditor(OCRTextEdit):
@@ -232,19 +264,36 @@ class CaptureEditor(OCRTextEdit):
         if not self.isReadOnly():
             return super()._numbers()
         cursor = self.textCursor()
-        if cursor.hasSelection():
-            return summarize_text(cursor.selection().toPlainText())
         if not self._tables:
-            return summarize_text(self.document_model.capture_text())
-        from table import TableBlock
-        # 只汇总整格数值，避免把列名、编号和“250 bps”里的数字混进金额。
-        return summarize(cell.text for block in self.document_model.preview.reading_order()
-                         if isinstance(block, TableBlock) for row in block.document.cells for cell in row)
+            return summarize_text(cursor.selection().toPlainText() if cursor.hasSelection()
+                                  else self.document_model.capture_text())
+        from table import summarize_selection
+        blocks = self.document_model.capture.tables
+        # Qt 跨格选择返回矩形。始终在完整原表上判列类型，跨多表不猜求和范围。
+        if cursor.hasComplexSelection():
+            for (table, _, _), block in zip(self._tables, blocks):
+                if cursor.currentTable() == table:
+                    top, rows, left, columns = cursor.selectedTableCells()
+                    grid = block.document.grid
+                    selected = {grid.anchor(r, c) for r in range(top, top + rows)
+                                for c in range(left, left + columns)}
+                    return summarize_selection(block.document, selected)
+        if len(blocks) != 1:
+            return None
+        table = self._tables[0][0]
+        if cursor.hasSelection() and (cursor.selectionStart() > table.firstPosition()
+                                      or cursor.selectionEnd() < table.lastPosition()):
+            return None
+        document = blocks[0].document
+        return summarize_selection(document, ((r, c) for r, row in enumerate(document.cells)
+                                              for c in range(len(row))))
 
     def createMimeDataFromSelection(self):
         cursor = self.textCursor()
         if (self.isReadOnly() and cursor.selectionStart() == 0
                 and cursor.selectionEnd() == self.document().characterCount() - 1):
+            if self._tables:
+                return _capture_mime(self.document_model.preview)
             data = QMimeData()
             data.setText(self.document_model.capture_text())
             return data
