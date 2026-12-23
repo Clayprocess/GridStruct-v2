@@ -6,7 +6,7 @@ v1 只允许同形网格重跑，这里网格随拖线实时变化，所以按�
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from statistics import median
 from math import isfinite
 from unicodedata import east_asian_width
@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .continuation import assess, stack
 from .validation import ReviewChecks
-from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, Rect, TableCell, TableDocument
+from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, GridSpec, Rect, TableCell, TableDocument
 
 
 def visual_rows(tokens):
@@ -218,51 +218,25 @@ def split_at_columns(token, grid):
                  for positions, box, glyphs in parts)
 
 
-def _record_notes(tokens, grid):
-    # 单独占行、跨过列缝的附注不是粘连字段。保留它的原框，连同同起点的续行
-    # 挂在起笔处的短标记旁，避免把附注切进相邻的长字段。
-    lines = visual_rows(tokens)
-    if len(lines) < 2 or len(lines[0]) < 2:
-        return
-    main, tails = lines[0], lines[1:]
-    unit = median(t.box.height for t in main)
-    left = tails[0][0].box.left
-    if any(len(line) >= len(main) or abs(line[0].box.left - left) > unit for line in tails):
-        return
-    right = max(line[0].box.right for line in tails)
-    if not any(left + unit < x < right - .3 * unit for x in grid.vertical_lines[1:-1]):
-        return
-    marker = next((t for t in main if left - unit <= t.box.left < right + 2 * unit
-                   and t.box.width <= 2 * unit), None)
-    column = grid.cell_at(marker.box.center_x if marker else left, tails[0][0].box.center_y)[1]
-    return column, [t for line in tails for t in line]
+@dataclass(frozen=True, slots=True)
+class RecordGrid(GridSpec):
+    """分笔时确认的附行原框及挂靠横坐标。拖线后按新网格落格，不重猜普通折行。"""
+    notes: tuple[tuple[Rect, float], ...] = ()
 
 
-def record_notes(tokens, grid):
-    """同一批原框的附注归属，供投影评分和最终落格共用。"""
-    if grid.column_count < 3 or grid.row_count < 2:
+def record_notes(grid):
+    if not isinstance(grid, RecordGrid):
         return {}
-    rows = defaultdict(list)
-    for token in tokens:
-        rows[grid.cell_at(token.box.center_x, token.box.center_y)[0]].append(token)
-    notes = {}
-    for row in range(grid.row_count):
-        if attachment := _record_notes(rows[row], grid):
-            column, lines = attachment
-            notes.update((id(t), grid.anchor(row, column)) for t in lines)
-        elif row:
-            # 可选的首行表头以外应逐笔重复，不把普通无线表里的一次折行挪到别列。
-            return {}
-    return notes
+    return {box: grid.anchor(*grid.cell_at(x, box.center_y)) for box, x in grid.notes}
 
 
 def build_document(tokens, grid):
     """文字按中心点落格，落进合并区域的归锚点格；跨列线的文字框先沿线切开。"""
     buckets = [[[] for _ in range(grid.column_count)] for _ in range(grid.row_count)]
-    notes = record_notes(tokens, grid) if grid.region_source == "borderless" else {}
+    notes = record_notes(grid)
     for token in tokens:
-        if id(token) in notes:
-            row, column = notes[id(token)]
+        if token.box in notes:
+            row, column = notes[token.box]
             buckets[row][column].append(token)
             continue
         for part in split_at_columns(token, grid):
@@ -273,7 +247,7 @@ def build_document(tokens, grid):
         row = []
         for cell_tokens in row_tokens:
             lines = visual_rows(tuple(cell_tokens))
-            attached = any(id(t) in notes for t in cell_tokens)
+            attached = any(t.box in notes for t in cell_tokens)
             texts = (" ".join(token.text.strip() for token in line) for line in lines)
             text = "\n".join(texts) if attached else join_lines(texts)
             cell = TableCell(text, text, tuple(token for line in lines for token in line))

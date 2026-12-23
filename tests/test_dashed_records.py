@@ -1,11 +1,14 @@
 """合成的分笔横线、粘连主字段与跨列附行。"""
 
+import os
+from pathlib import Path
+import sys
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from PySide6.QtCore import QRect
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QFont, QFontDatabase, QImage, QPainter
 
 from ocr import OCRResult
 from table import analysis
@@ -31,7 +34,7 @@ def _analyze(pixels, raw):
     return [build_document(t.tokens, t.suggestion.selected.grid) for t in tables]
 
 
-def _records(pixels, raw, top, count, *, header=True, extra=False, solid=False):
+def _records(pixels, raw, top, count, *, header=True, extra=False, solid=False, skip_note=None):
     columns = [(32, 150), (230, 18), (312, 90), (474, 90)]
     if extra:
         columns.append((648, 74))
@@ -46,7 +49,7 @@ def _records(pixels, raw, top, count, *, header=True, extra=False, solid=False):
         for (x, width), text in zip(columns, fields):
             pixels[y:y+16, x:x+width] = 0
             raw.append(_word(x, y, text, width))
-        if i >= 0:
+        if i >= 0 and i != skip_note:
             for j in range(3):
                 y += 21
                 text = f"附行{i}段{j}结束"
@@ -119,6 +122,67 @@ def test_repeated_question_and_letter_lines_are_not_records():
                 _word(32, y+27, "一段正文", 670), _word(32, y+51, "一段答复", 390)]
         pixels[y+83, 20:760:5] = 0
     assert not _analyze(pixels, raw)
+
+
+def test_numbered_questions_with_three_aligned_boxes_are_prose(qapp, request):
+    pixels, raw = _page()
+    if sys.platform == "win32":
+        fid = QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / "msyh.ttc"))
+        request.addfinalizer(lambda: QFontDatabase.removeApplicationFont(fid))
+    font = QFont("Microsoft YaHei" if sys.platform == "win32" else "PingFang SC")
+    font.setPixelSize(20)
+    image = QImage(pixels.data, 800, 1200, pixels.strides[0], QImage.Format_BGR888)
+    with QPainter(image) as painter:
+        painter.setFont(font)
+        for i in range(4):
+            y = 40 + 113*i
+            for x, dy, text in ((32, 0, f"{i+1:02}"), (94, 0, "问"), (154, 0, "如何选择适合自己的课程和学习计划"),
+                                (32, 29, "请按个人需要选择课程并在开始前核对上课时间和地点"),
+                                (32, 58, "如需调整学习计划，可以在下次上课之前联系助教确认")):
+                painter.drawText(x, y+dy+19, text)
+                raw.append(OCRResult(QRect(x, y+dy, painter.fontMetrics().horizontalAdvance(text), 24), text, .99))
+            pixels[y+95, 24:740:6] = 0
+    assert not _analyze(pixels, raw)
+
+
+def test_header_rule_and_one_wrapped_cell_keep_single_table():
+    pixels, raw = _page()
+    pixels[64, 24:660] = 0
+    for i, y in enumerate((32, 80, 132, 166, 200)):
+        raw.extend(_word(x, y, f"R{i}C{j}", 64) for j, x in enumerate((32, 190, 340, 520)))
+    raw.append(_word(190, 101, "1234", 64))
+    doc, = _analyze(pixels, raw)
+    assert (doc.grid.row_count, doc.grid.column_count) == (5, 4)
+    assert doc.rows[1][1] == "R1C11234"
+
+
+def test_one_missing_note_does_not_split_other_records_notes():
+    pixels, raw = _page()
+    expected = _records(pixels, raw, 36, 5, header=False, skip_note=2)
+    doc, = _analyze(pixels, raw)
+    assert len(doc.rows) == 5
+    for i, (account, marker, amount, date) in enumerate(expected):
+        note = "" if i == 2 else "".join(f"\n附行{i}段{j}结束" for j in range(3))
+        assert doc.rows[i] == (account, marker + note, amount, date)
+
+
+@pytest.mark.parametrize("separator", [False, True])
+def test_wrapped_cells_respect_measured_character_positions(separator):
+    pixels, raw = _page()
+    for i in range(4):
+        y = 32 + i*56
+        for x, text in zip((32, 150, 285, 460), (str(i), "ABCD", "EFGH", "尾列")):
+            raw.append(_word(x, y, text, 48))
+            pixels[y:y+16, x:x+48] = 0
+        chars = []
+        for x, text in ((150, "1234"), (285, "5678")):
+            pixels[y+21:y+37, x:x+48] = 0
+            chars.extend((ch, x+12*j, x+12*j+12) for j, ch in enumerate(text))
+        raw.append(OCRResult(QRect(150, y+21, 183, 16), "12345678", .99, chars=tuple(chars)))
+        if separator:
+            pixels[y+46, 24:650:6] = 0
+    doc, = _analyze(pixels, raw)
+    assert [row[1:3] for row in doc.rows] == [("ABCD1234", "EFGH5678")] * 4
 
 
 def test_portrait_labels_beside_horizontal_prose_are_not_tables():

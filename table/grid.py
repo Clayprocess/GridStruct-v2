@@ -738,8 +738,8 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     notes = {}
     if projected is not None:
         # 跨列附注不参与列缝投影，也不应作为列线切字的反证。
-        notes = record_notes(tokens, projected)
-        main = [t for t in tokens if id(t) not in notes]
+        notes = record_notes(projected)
+        main = [t for t in tokens if t.box not in notes]
         candidates.append(score(projected, BORDERLESS, main, rules, alignment=1., topology=1.))
     pdf = any(t.pdf_text for t in tokens)
     scan = region_source == "ruled" and bool(tokens) and not pdf

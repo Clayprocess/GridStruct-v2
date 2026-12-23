@@ -9,8 +9,8 @@ from statistics import median
 import numpy as np
 from PySide6.QtCore import QRect
 
-from .model import GridSpec
-from .review import visual_rows
+from .model import GridSpec, Rect
+from .review import RecordGrid, visual_rows
 
 
 def _center(row):
@@ -285,10 +285,50 @@ def _record_runs(rows, separators, ink, unit):
         yield run
 
 
-def _record_table(run, rows, unit):
-    # 单条横线也可能隔开两张普通表，只有下挂附行或连续分隔才接通。
-    if len(run) < 2 or (len(run) == 2 and run[1].start == run[1].end):
+def _bridges_gutter(token, cuts, unit):
+    # 框虽跨列，逐字位置却在列界留出明显空白时，是相邻格的折行粘在一起。
+    return any(token.box.left + unit < x < token.box.right - .3 * unit
+               and not any(a <= x <= b and b - a >= .45 * unit
+                           for (_, _, a), (_, b, _) in pairwise(token.chars))
+               for x in cuts)
+
+
+def _note_anchors(record, rows, cuts, rect):
+    # 一笔可以完全没有附行；只把同起点的跨列长行及其续行挂到邻近短标记。
+    main = rows[record.start]
+    tails = [[t for t in row if t.box.left <= rect.right()]
+             for row in rows[record.start+1:record.end+1]]
+    tails = [line for line in tails if line]
+    if not tails:
         return
+    unit = median(t.box.height for t in main)
+    left = tails[0][0].box.left
+    if any(len(line) >= len(main) or abs(line[0].box.left - left) > unit for line in tails):
+        return
+    if not any(_bridges_gutter(line[0], cuts, unit) for line in tails):
+        return
+    right = max(line[0].box.right for line in tails)
+    marker = next((t for t in main if left - unit <= t.box.left < right + 2 * unit
+                   and t.box.width <= 2 * unit), None)
+    x = (marker.box.center_x if marker else left) - rect.x()
+    for line in tails:
+        for token in line:
+            box = token.box
+            yield Rect(box.left - rect.x(), box.top - rect.y(), box.right - rect.x(), box.bottom - rect.y()), x
+
+
+def _record_table(run, rows, separators, unit):
+    if len(run) < 2:
+        return
+    first, last = run[0].start, run[-1].end
+    if len(run) == 2:
+        # 只有表头和一笔时还需笔末横线；孤立表头线不能把普通表的首笔截走。
+        y = _center(rows[last])
+        stop = y + 2 * unit
+        if last + 1 < len(rows):
+            stop = min(stop, _center(rows[last+1]) - .55 * unit)
+        if not separators[round(y + .55 * unit):round(stop)].any():
+            return
     # 仅靠段内字间留白可能把同一段问答拆成多列，至少有一条主行须有独立文字框佐证。
     if not any(len(rows[r.start]) >= 3 for r in run):
         return
@@ -297,18 +337,24 @@ def _record_table(run, rows, unit):
         spans = [span for span in column if span is not None]
         if len(spans) >= 2:
             bands.append((min(a for a, _ in spans), max(b for _, b in spans)))
-    if any(c <= b for (_, b), (c, _) in pairwise(bands)):
+    # 各笔的公共列缝也要足够宽，不能把彼此错开的词间距当成稳定列界。
+    if any(c - b < .45 * unit for (_, b), (c, _) in pairwise(bands)):
         return
     cuts = [(b + c) // 2 for (_, b), (c, _) in pairwise(bands)]
     # 首行右侧超出重复列范围的独立印记不入表。附注可能比整条主行还宽，仍保留原框。
-    first, last = run[0].start, run[-1].end
     body = [t for row in rows[first:last+1] for t in row if t.box.left < bands[-1][1] + unit]
     left, right = min(t.box.left for t in body), max(t.box.right for t in body)
+    # 编号、短标签加一段正文也能逐行左对齐。独立字段起点应分布到版面的右半边。
+    if bands[-1][0] - bands[0][0] < .5 * (right - left):
+        return
     top, bottom = min(t.box.top for t in body), max(t.box.bottom for t in body)
     ys = [round((_center(rows[a.end]) + _center(rows[b.start])) / 2) for a, b in pairwise(run)]
     rect = QRect(left, top, right-left, bottom-top)
-    return rect, GridSpec((0, *(y-top for y in ys), rect.height()),
-                          (0, *(x-left for x in cuts), rect.width())).compact()
+    notes = tuple(note for record in run for note in _note_anchors(record, rows, cuts, rect))
+    if len(run) == 2 and not notes:
+        return
+    return rect, RecordGrid((0, *(y-top for y in ys), rect.height()),
+                            (0, *(x-left for x in cuts), rect.width()), notes=notes).compact()
 
 
 def scan_tables(pixels, tokens):
@@ -335,8 +381,9 @@ def scan_tables(pixels, tokens):
 
     tables = []
     start = 0
-    for run in _record_runs(rows, bars.any(axis=1), clean_ink, unit):
-        if table := _record_table(run, rows, unit):
+    separators = bars.any(axis=1)
+    for run in _record_runs(rows, separators, clean_ink, unit):
+        if table := _record_table(run, rows, separators, unit):
             tables.extend(ordinary(rows[start:run[0].start]))
             tables.append(table)
             start = run[-1].end + 1
