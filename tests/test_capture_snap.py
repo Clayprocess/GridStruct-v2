@@ -1,0 +1,505 @@
+"""冻结桌面上的物理坐标、异步点命中与遮罩回归，不访问真实窗口。"""
+import ctypes
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap
+
+from capture import DesktopCapture, ScreenFrame, ScreenManager, ScreenShotWindow, snap
+from styles import tokens as T
+from tools.check_capture_overlay import event, render
+from tools.check_snap_hit import CLOSE, NEXT_TAB, FakeAccessible, FakeUiaTree, FakeUser32, WINDOW, tree
+
+
+@pytest.fixture
+def desktop(qapp, monkeypatch):
+    monkeypatch.setattr(snap, "_IS_WIN", False)
+    controllers = []
+
+    def build(records=((WINDOW, WINDOW, 1),), target=WINDOW):
+        frames, screens = [], {}
+        for logical, physical, scale in records:
+            screen = qapp.primaryScreen() if not frames else object()
+            screens[screen] = logical, physical, scale
+            pixmap = QPixmap(physical.size())
+            pixmap.fill(QColor(T.LIGHT["foreground"]))
+            with QPainter(pixmap) as painter:
+                painter.fillRect(target.translated(-physical.topLeft()), QColor(T.LIGHT["background"]))
+            pixmap.setDevicePixelRatio(scale)
+            frames.append(ScreenFrame(screen, logical, pixmap, physical.topLeft()))
+        monkeypatch.setattr(ScreenManager.instance(), "_records", screens)
+        # 离屏平台只有一个 QScreen；第二块屏的拓扑保存在快照中。
+        from capture.overlay import _ScreenOverlay
+        monkeypatch.setattr(_ScreenOverlay, "setScreen", lambda *_: None)
+        c = ScreenShotWindow(DesktopCapture(frames))
+        controllers.append(c)
+        monkeypatch.setattr(c._manager, "cursor_sample", lambda: (c._pointer_pos, c._pointer_pixel, c._pointer_screen))
+        d = c._snap
+        d._only_window = True
+        d._windows = [(7, target)]
+        d._window_api = FakeUser32
+        return c
+
+    yield build
+    for c in controllers:
+        c.close()
+
+
+LEFT = (QRect(0, 0, 2560, 1440), QRect(0, 0, 3840, 2160), 1.5)
+RIGHT = (QRect(3840, 0, 1920, 1080), QRect(3840, 0, 1920, 1080), 1)
+
+
+@pytest.mark.parametrize("target, point", [
+    (QRect(101, 101, 101, 41), QPoint(80, 80)),
+    (QRect(3800, 600, 100, 150), QPoint(3860, 650)),
+    (QRect(3701, 2051, 139, 109), QPoint(2550, 1430)),
+])
+def test_physical_click_no_extra_pixels(desktop, target, point):
+    c = desktop((LEFT, RIGHT), target)
+    c._snap.detect(point)
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c.capture.pixel_bounds(c._sel, c.selection_pixels) == target
+    image = c.capture.crop(c._sel, c.selection_pixels).toImage()
+    expected = image.copy()
+    expected.fill(QColor(T.LIGHT["background"]))
+    assert image == expected
+
+
+def test_per_screen_mask_and_hits(desktop):
+    target = QRect(3800, 600, 100, 150)
+    c = desktop((LEFT, RIGHT), target)
+    point = QPoint(3860, 650)
+    c._snap.detect(point)
+    for selected in (False, True):
+        if selected:
+            c.mouse_press(event(point))
+            c.mouse_release(event(point))
+        for window, scale, outside, inside in [(c._windows[0], 1.5, (3820, 850), (3820, 700)),
+                                                (c._windows[1], 1, (30, 500), (30, 700))]:
+            image = render(window, scale)
+            assert image.pixelColor(*outside) != window.frame.pixmap.toImage().pixelColor(*outside)
+            assert image.pixelColor(*inside) == QColor(T.LIGHT["background"])
+    c.mouse_press(event(QPoint(3870, 500)))
+    assert c._drag_mode == "create"
+
+
+@pytest.mark.parametrize("reversed_dpi", [False, True])
+def test_negative_origin_and_cross_screen_resize(desktop, monkeypatch, reversed_dpi):
+    left = (QRect(-1920, 0, 1920, 1080), QRect(-1920, 0, 1920, 1080), 1)
+    right = LEFT
+    if reversed_dpi:
+        left = (QRect(-3840, 0, 2560, 1440), QRect(-3840, 0, 3840, 2160), 1.5)
+        right = (WINDOW, WINDOW, 1)
+    target = QRect(-90, 300, 200, 160)
+    c = desktop((left, right), target)
+    pos = QPoint(20, 230 if not reversed_dpi else 320)
+    c._snap.detect(pos)
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert c.selection_pixels == target
+    handle = c._manager.physical_rect_to_logical(target, c._windows[1].frame.screen).bottomRight()
+    c.mouse_press(event(handle))
+    assert c._drag_mode == 4
+    new_pixel = c._drag_pixel + QPoint(13, 11)
+    sample = c._manager._native_sample(new_pixel, c._windows[1].frame.screen)
+    monkeypatch.setattr(c._manager, "cursor_sample", lambda: sample)
+    c.mouse_release(event(sample[0]))
+    assert c.selection_pixels == target.adjusted(0, 0, 13, 11)
+
+
+def test_same_logical_box_and_wheel_keep_exact_pixels(desktop):
+    area = QRect(0, 0, 500, 400)
+    target = QRect(100, 100, 60, 40)
+    c = desktop(((area, QRect(0, 0, 1000, 800), 2),), target)
+    point = QPoint(55, 56)
+    d = c._snap
+    d.detect(point)
+    original = QRect(c._snap_rect)
+    target.translate(1, 0)
+    d.detect(point)
+    assert c._snap_rect == original
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c.selection_pixels == target
+    c._set_selection(QRect())
+    key = d._shown_key
+    child = QRect(105, 105, 15, 12)
+    d._hits[key] = child, [child], 0, (110, 112)
+    d.redetect(point)
+    d.step_level(1)
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c.selection_pixels == target
+
+
+def test_pixel_sample_reused_on_retry_and_wasd(desktop, monkeypatch):
+    c = desktop((LEFT,), LEFT[1])
+    d = c._snap
+    sample = c._manager.event_sample(QPointF(100 / 1.5, 101 / 1.5))
+    assert sample[1] == QPoint(100, 101)
+    monkeypatch.setattr(c._manager, "step_cursor", lambda *_: sample)
+    c.key_press(SimpleNamespace(key=lambda: Qt.Key_D, modifiers=lambda: Qt.NoModifier), c._windows[0])
+    assert d._point == (100, 101) and c._windows[0].loupe._pixel == QPoint(100, 101)
+    d._refresh_hover()
+    assert d._point == (100, 101)
+
+
+def test_cross_screen_cell_and_physical_move(desktop, monkeypatch):
+    raw = QRect(3800, 600, 100, 150)
+    c = desktop((LEFT, RIGHT), raw.adjusted(-1, -1, 0, 0))
+    c._select_cells(raw)
+    assert c.selection_pixels == raw.adjusted(-1, -1, 0, 0)
+    point = QPoint(3860, 675)
+    c.mouse_press(event(point))
+    end = QPoint(2540, 450)
+    monkeypatch.setattr(c._manager, "cursor_sample", Mock(return_value=(end, QPoint(3810, 675), c._windows[0].frame.screen)))
+    c.mouse_release(event(end))
+    assert c.selection_pixels == raw.adjusted(-1, -1, 0, 0).translated(-50, 0)
+
+
+@pytest.fixture
+def detector(desktop):
+    c = desktop()
+    d = c._snap
+    d._only_window = False
+    d._worker = Mock()
+    d._worker.abandon_if_hung.return_value = None
+    d._frames = {}
+    return c, d
+
+
+def reply(d, rects, request=None, **kwargs):
+    d._on_result(snap._Result(request or d._worker.submit.call_args.args[0], rects, **kwargs))
+
+
+def test_1000_swaps_only_publish_current(detector):
+    c, d = detector
+    published = []
+    d.regionDetected.connect(published.append)
+    for i in range(1000):
+        a, b = (CLOSE, NEXT_TAB) if i % 2 == 0 else (NEXT_TAB, CLOSE)
+        d.detect(a.center())
+        request = d._active
+        d.detect(b.center())
+        before = len(published)
+        reply(d, [a], request)
+        assert len(published) == before
+    reply(d, [b])
+    assert c._snap_rect == b and published == [WINDOW, b]
+
+
+def test_stale_points_and_parents(detector):
+    c, d = detector
+    a, b = CLOSE.center(), NEXT_TAB.center()
+    boxes = []
+    d.regionDetected.connect(boxes.append)
+    d.detect(a)
+    first = d._worker.submit.call_args.args[0]
+    d.detect(b)
+    second = d._worker.submit.call_args.args[0]
+    reply(d, [CLOSE], first)
+    assert CLOSE not in boxes and not d._hits
+    d.detect(a)
+    reply(d, [CLOSE], first)
+    assert CLOSE not in boxes
+    reply(d, [CLOSE], cells=(CLOSE,))
+    reply(d, [], second, elapsed_ms=350)
+    reply(d, [NEXT_TAB], second, parents=True)
+    assert not d._slow and d.cells_at(a) == (CLOSE,) and c._snap_rect == CLOSE
+    reply(d, [NEXT_TAB], parents=True)
+    assert d._chain == [CLOSE, WINDOW]
+
+
+@pytest.mark.parametrize("when", ["pressed", "released", "drag", "escape", "timeout"])
+def test_fast_click(detector, when, monkeypatch):
+    toast = Mock()
+    monkeypatch.setattr("capture.overlay.show_toast", toast)
+    c, d = detector
+    a, b = CLOSE.center(), NEXT_TAB.center()
+    d.detect(a)
+    reply(d, [CLOSE])
+    c.mouse_press(event(b))
+    assert d._point == b.toTuple()
+    if when == "pressed":
+        reply(d, [NEXT_TAB])
+    end = QPoint(400, 220) if when == "drag" else b
+    request = d._worker.submit.call_args.args[0]
+    c.mouse_release(event(end))
+    if when == "escape":
+        c.close()
+    if when == "timeout":
+        assert 0 < c._click_timer.interval() <= 40
+        c._click_timer.timeout.emit()
+        toast.assert_called_once()
+    if when != "pressed":
+        reply(d, [NEXT_TAB], request)
+    if when in ("escape", "timeout"):
+        assert c._sel.isNull()
+    elif when == "drag":
+        assert c._sel == QRect(b, end) and c.selection_pixels is None
+    else:
+        assert c._sel == NEXT_TAB and c.selection_pixels == NEXT_TAB
+        assert not d._refresh_timer.isActive()
+
+
+def test_press_in_old_container_waits_for_same_point(detector):
+    c, d = detector
+    pos = NEXT_TAB.center()
+    d.detect(pos - QPoint(20, 0))
+    reply(d, [NEXT_TAB])
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert c._sel.isNull()
+    reply(d, [NEXT_TAB])
+    assert c.selection_pixels == NEXT_TAB and not c._click_timer.isActive()
+
+
+def test_press_frozen_against_late_packets(detector):
+    c, d = detector
+    pos = CLOSE.center()
+    d.detect(pos)
+    reply(d, [CLOSE])
+    c.mouse_press(event(pos))
+    reply(d, [WINDOW, CLOSE], parents=True)
+    c.mouse_release(event(pos))
+    assert c.selection_pixels == CLOSE and not d._refresh_timer.isActive()
+
+
+@pytest.mark.parametrize("kind", [50000, 50011, 50014, 50020])
+@pytest.mark.parametrize("visual_first", [True, False])
+def test_control_over_visual(detector, kind, visual_first):
+    c, d = detector
+    pos = CLOSE.center()
+    cell = CLOSE.adjusted(-14, -5, 14, 5)
+    screen = c._windows[0].frame.screen
+    d._frames = {screen: c._windows[0].frame}
+    grid = ((cell,),)
+    target = (7, WINDOW.getRect()), screen
+    d._grids[target] = grid if visual_first else ()
+    d.detect(pos)
+    provider = FakeAccessible(tree(), uia={7})
+    provider._uia = FakeUiaTree({"window": [("leaf", CLOSE)]}, {"leaf": kind})
+    path = provider.hit_path(7, *pos.toTuple())
+    reply(d, path, control=provider.control)
+    d._grids[target] = grid
+    d.detect(pos)
+    expected = cell if kind == 50020 else CLOSE
+    assert c._snap_rect == expected
+    assert bool(d.cells_at(pos)) == (kind == 50020)
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert c.selection_pixels == (cell.adjusted(-1, -1, 0, 0) if kind == 50020 else CLOSE)
+
+
+@pytest.mark.parametrize("preferred", [True, False])
+def test_uia_when_msaa_unavailable(preferred):
+    provider = FakeAccessible(tree(), uia={1} if preferred else ())
+    provider._uia = FakeUiaTree({"window": [("button", CLOSE)]})
+    failed = provider._oleacc.AccessibleObjectFromWindow = Mock(return_value=-1)
+    provider._user32.SendMessageTimeoutW = Mock(return_value=0)
+    assert provider.hit_path(1, 115, 18) == [] and not provider._uia.fetched
+    provider._user32.SendMessageTimeoutW.return_value = 1
+    assert provider.hit_path(1, 115, 18) == [CLOSE]
+    assert failed.call_count == int(not preferred)
+
+
+@pytest.mark.parametrize("kind", [0, 50030])
+def test_uia_weak_wrappers_and_hidden_leaf(kind):
+    uia = FakeUiaTree({"window": [("hidden", CLOSE), ("shell", CLOSE), ("empty", QRect())],
+                       "empty": [("button", NEXT_TAB.united(CLOSE))]}, {"empty": 50033, "shell": kind})
+    uia._offscreen = {"hidden"}
+    assert uia.path(1, 115, 18) == [NEXT_TAB.united(CLOSE)]
+    assert uia._leaf[1].value == "button"
+
+
+def test_refresh_keeps_msaa_role_and_parent(detector):
+    c, d = detector
+    cell = CLOSE.adjusted(-14, -5, 14, 5)
+    screen = c._windows[0].frame.screen
+    d._frames = {screen: c._windows[0].frame}
+    d._grids[(7, WINDOW.getRect()), screen] = ((cell,),)
+    pos = CLOSE.center()
+    d.detect(pos)
+    assert d._active.check_role
+    reply(d, [cell, CLOSE], control=CLOSE)
+    d.step_level(1)
+    assert c._snap_rect == cell and not d.cells_at(pos)
+    d.detect(pos + QPoint(1, 0))
+    assert d._active.check_role
+    refined = CLOSE.adjusted(-1, 0, 0, 0)
+    reply(d, [cell, refined], control=refined)
+    assert c._snap_rect == cell
+    d.step_level(-1)
+    assert d.pixels == refined and not d.cells_at(pos)
+
+
+def test_msaa_action_role_and_interrupt_release():
+    provider = FakeAccessible(tree())
+    provider.check_role = True
+    assert provider.hit_path(1, 115, 18)[-1] == provider.control == CLOSE
+    provider.interrupted = lambda: provider.calls >= 4
+    provider.hit_path(1, 115, 18)
+    assert provider.calls == 4
+    provider.close()
+    assert sorted(provider.acquired) == sorted(provider.released)
+
+
+def test_uia_interrupted_batch_releases_partial_cache():
+    uia = snap._UiaTree.__new__(snap._UiaTree)
+    uia._condition = uia._request = None
+    uia._types, uia._offscreen, uia._children = {}, set(), {}
+    released, fetched = [], []
+
+    def call(pointer, index, types, *args):
+        out = args[-1]._obj
+        if index == 8:
+            out.value = 101
+        elif index == 3:
+            out.value = 80
+        elif index == 4:
+            out.value = args[0] + 1
+            fetched.append(out.value)
+        elif index == 75:
+            out.right, out.bottom = 10, 10
+        elif index == 53:
+            out.value = 50000
+        else:
+            assert index == 70
+            out.value = 1
+
+    uia._call = call
+    uia._release = lambda p: released.append(p.value)
+    uia.interrupted = lambda: len(fetched) >= 32
+    assert not uia._kids(ctypes.c_void_p(102))
+    assert released == list(range(1, 33)) + [101]
+    assert not uia._children and not uia._types and not uia._offscreen
+
+
+def test_uia_cell_over_its_text():
+    provider = FakeAccessible(tree(), uia={1})
+    provider.processes[1] = "excel.exe"
+    provider._uia = FakeUiaTree({"window": [("cell", WINDOW), ("hidden", NEXT_TAB)], "cell": [("text", CLOSE)]},
+                                {"cell": 50029, "hidden": 50029, "text": 50020})
+    provider._uia._offscreen = {"hidden"}
+    provider.hit_path(1, 115, 18)
+    assert provider.cells == (WINDOW,)
+
+
+def test_warm_yields_to_real_point(qapp, monkeypatch):
+    entered, release, done = Event(), Event(), Event()
+    calls = []
+
+    def warm(hwnd, cursor):
+        calls.append(hwnd)
+        if hwnd == 1:
+            entered.set()
+            release.wait(3)
+        else:
+            done.set()
+
+    provider = Mock(warm=warm, hit_path=lambda *_: calls.append("hit") or [CLOSE], cells=(), one_off=False)
+    provider.ancestors.return_value = None
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+    worker = snap._Worker(Mock(), [(1, None), (2, None)])
+    try:
+        assert entered.wait(2)
+        worker.submit(snap._Request(object(), (7, WINDOW.getRect()), (115, 18), 1))
+        release.set()
+        assert done.wait(2)
+        assert calls == [1, "hit", 2]
+    finally:
+        release.set()
+        worker.stop()
+
+
+@pytest.mark.parametrize("shell", [[], [NEXT_TAB]])
+def test_slow_hit_kept_and_empty_retry(detector, shell):
+    c, d = detector
+    d.detect(NEXT_TAB.topLeft())
+    reply(d, shell, weak=bool(shell))
+    assert 100 <= d._refresh_timer.interval() <= 151
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB], elapsed_ms=350)
+    assert c._snap_rect == NEXT_TAB
+    count = d._worker.submit.call_count
+    d.detect(NEXT_TAB.center() + QPoint(1, 0))
+    assert d._worker.submit.call_count == count and c._snap_rect == NEXT_TAB
+
+
+def test_4000_cells_reuse_index_and_fast_sweep(detector, monkeypatch):
+    c, d = detector
+    cells = tuple(QRect(x * 10, y * 12, 10, 12) for y in range(50) for x in range(80))
+    d._cells[7, WINDOW.getRect()] = cells
+    clock = [10.0]
+    monkeypatch.setattr("capture.overlay.time.monotonic", lambda: clock[0])
+    d.detect(cells[0].center())
+    first = d.grid_at(cells[0].center())
+    for cell in cells[1:100] + cells[-2:]:
+        clock[0] += .008
+        d.detect(cell.center())
+        assert d.grid_at(cell.center()) is first
+        assert d.pixels == cell and c._snap_shown == cell
+    assert c._snap_anim.state() == c._snap_anim.State.Stopped
+
+
+def test_coalesced_motion_and_immediate_press(detector):
+    c, d = detector
+    c._pick_pixel()
+    move = c._windows[0].mouseMoveEvent
+    for x in range(100, 200):
+        move(event(QPoint(x, 20)))
+    assert not d._worker.submit.called
+    c._flush_move()
+    assert d._point == (199, 20) and d._worker.submit.call_count == 1
+    move(event(QPoint(250, 40)))
+    c.mouse_press(event(CLOSE.center()))
+    c._flush_move()
+    assert d._point == CLOSE.center().toTuple() and d._worker.submit.call_count == 2
+
+
+def test_reduced_motion(desktop, monkeypatch):
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    c = desktop()
+    c._show_snap(CLOSE, pixels=CLOSE)
+    target = CLOSE.translated(35, 0)
+    c._show_snap(target, animate=True, pixels=target)
+    assert c._snap_shown == target and c._snap_anim.duration() == 0
+
+
+def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    clock = [90.0]
+    monkeypatch.setattr("capture.overlay.time.monotonic", lambda: clock[0])
+    c._show_snap(CLOSE, pixels=CLOSE)
+    for dx in (1, 2, 320):
+        clock[0] += .3
+        box = CLOSE.translated(dx, 0)
+        c._show_snap(box, animate=True, pixels=box)
+        assert c._snap_shown == box
+    clock[0] += .3
+    final = box.translated(40, 0)
+    c._show_snap(final, animate=True, pixels=final)
+    assert 50 <= c._snap_anim.duration() <= 70
+    assert c._snap_shown != final
+    c._snap_step(.5)
+    d._windows = [(7, final)]
+    d._only_window = True
+    c.mouse_press(event(final.center()))
+    c.mouse_release(event(final.center()))
+    assert c.selection_pixels == final
+
+
+def test_dark_grid(qapp):
+    from capture.visual_grid import cell_pixels, visual_grids
+    from tests.test_capture_grid import sheet, DARK
+    image, cells = sheet(1, DARK, 2)
+    image.invertPixels()
+    (grid,) = visual_grids(image, QPoint(), image.rect())
+    assert sorted(r.getRect() for r in grid) == sorted(r.getRect() for r in cells)
+    frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
+    assert cell_pixels(frame, cells[0]) == cells[0].adjusted(-1, -1, 1, 1)

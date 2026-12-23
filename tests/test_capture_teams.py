@@ -56,7 +56,7 @@ def test_lost_focus_during_blocked_query(capture, monkeypatch):
 
     provider = Mock(hit_path=blocked, close=closed.set, one_off=False, cells=())
     monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
-    monkeypatch.setattr(win._manager, "cursor_position", lambda: POINT)
+    monkeypatch.setattr(win._manager, "cursor_sample", lambda: (POINT, POINT, win._windows[0].frame.screen))
     win._pointer_pos = QPoint(5, 5)
     win._windows[0].clearFocus()
     try:

@@ -174,6 +174,7 @@ SCROLL_EXTENT = 6
 SCROLL_MIN = 30
 
 # 动效时长（ms）：小控件的状态切换用 FAST，滑块、面板这类位移用 BASE。超过 200ms 就会显得拖沓。
+MOTION_SNAP = 60
 MOTION_FAST = 120
 MOTION_BASE = 180
 

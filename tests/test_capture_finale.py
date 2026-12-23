@@ -22,7 +22,7 @@ def flow(qapp, monkeypatch, tmp_path):
     area = QRect(0, 0, 640, 400)
     manager = ScreenManager.instance()
     monkeypatch.setattr(manager, "_records", {screen: (area, area, 1)})
-    monkeypatch.setattr(manager, "cursor_position", lambda: QPoint(80, 90))
+    monkeypatch.setattr(manager, "cursor_sample", lambda: (QPoint(80, 90), QPoint(80, 90), screen))
     monkeypatch.setattr("settings.storage.data_directory", lambda: tmp_path)
     monkeypatch.setattr("ocr.controller._get_service", Mock())
     monkeypatch.setattr("capture.overlay.RegionDetector", Detector)

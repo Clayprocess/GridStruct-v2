@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -21,16 +21,24 @@ class Detector(QObject):
     def __init__(self, **_kwargs):
         super().__init__()
         self.result = QRect()
+        self.pixels = None
         self.requests = []
         self.steps = []
         self.cells = ()
 
-    def cells_at(self, pos):
-        return self.cells if any(cell.contains(pos) for cell in self.cells) else ()
+    def press(self, *_sample):
+        return None
 
-    def redetect(self, pos):
+    def grid_at(self, pos):
+        from capture.visual_grid import CellGrid
+        return CellGrid(self.cells) if any(cell.contains(pos) for cell in self.cells) else None
+
+    def redetect(self, pos, *sample):
         self.requests.append(QPoint(pos))
         self.regionDetected.emit(self.result)
+
+    def pause(self):
+        pass
 
     def shutdown(self):
         pass
@@ -148,12 +156,13 @@ def check_edges():
 
 
 def event(point, modifiers=Qt.NoModifier):
-    return SimpleNamespace(button=lambda: Qt.LeftButton, globalPosition=lambda: SimpleNamespace(toPoint=lambda: point),
+    return SimpleNamespace(button=lambda: Qt.LeftButton, globalPosition=lambda: QPointF(point),
                            modifiers=lambda: modifiers)
 
 
 def check_repaint():
-    c = controller([QRect(0, 0, 600, 400)], [1])
+    with patch("ui.motion.motion_enabled", return_value=True):
+        c = controller([QRect(0, 0, 600, 400)], [1])
     dirty = QRegion()
     original_update = c.update
 
@@ -176,7 +185,7 @@ def check_repaint():
         assert before == after, "局部刷新范围没有覆盖全部变化，实际窗口会留下旧遮罩或边框"
 
     try:
-        old, new = QRect(40, 40, 170, 120), QRect(300, 200, 140, 100)
+        old, new = QRect(40, 40, 170, 120), QRect(120, 90, 140, 100)
         c._show_snap(old)
         transition(lambda: c.mouse_press(event(QPoint(270, 180))))
         assert c._snap_rect.isNull() and c._snap_shown.isNull()
@@ -184,6 +193,7 @@ def check_repaint():
         transition(lambda: c.mouse_release(event(QPoint(271, 181))))
         assert c._sel.isNull() and c._snap.requests == [QPoint(271, 181)]
         assert c._snap_shown == old, "小选区取消后应重新发布相同吸附目标"
+        c._snap_at -= T.MOTION_SNAP / 1000  # 孤立切换；连扫应直接到位。
         transition(lambda: c._on_snap(new))
         assert c._snap_from == old and c._snap_rect == new
         transition(lambda: c._snap_step(.5))
