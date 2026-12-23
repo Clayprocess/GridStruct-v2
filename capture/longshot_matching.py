@@ -487,8 +487,6 @@ def _vote(a, b):
 
 def _voted_motion(a, b):
     a, b = _interior(a), _interior(b)
-    cols = _body_columns(a, b)
-    a, b = a[:, cols], b[:, cols]
     height = len(a)
     moving = _moving_rows(a, b)
     if not len(moving):
@@ -517,7 +515,9 @@ def _voted_motion(a, b):
     left, right = top + max(0, -shift), height - bottom - max(0, shift)
     if right - left < 4:
         return None
-    src, dst = a[left + shift:right + shift], b[left:right]
+    # 顶底栏要按全幅占比判定。先裁成窄正文，会把底栏里的局部计数变化放大成整栏移动。
+    cols = _body_columns(a[top:height - bottom], b[top:height - bottom])
+    src, dst = a[left + shift:right + shift, cols], b[left:right, cols]
     if not _local_noise(src, dst) or not _shared_detail(src, dst):
         return None
     return Motion(shift, left, right, top, bottom)

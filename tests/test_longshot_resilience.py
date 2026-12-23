@@ -355,6 +355,47 @@ def test_footer_counter_does_not_cover_orders(qapp):
             assert s._footer == 36
 
 
+@pytest.mark.parametrize("automatic", [False, True], ids=["direct", "auto"])
+def test_full_width_footer_above_sparse_orders(scroll, automatic):
+    flow, _, send = scroll
+    page = np.full((1000, 320, 3), 255, np.uint8)
+    ink = (0, 0, 0)
+    for i in range(35):
+        cv2.putText(page, f"Order {i * 19725:09d}", (44, 28 * i + 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, .56, ink, 1, cv2.LINE_AA)
+    page[435:] = 255
+    for y in (587, 682):
+        cv2.putText(page, "ORDER 7824", (44, y), cv2.FONT_HERSHEY_SIMPLEX, .5, ink, 1, cv2.LINE_AA)
+
+    stitcher = ImageStitcher()
+    for i, offset in enumerate((0, 95, 190)):
+        view = page[offset:offset + 600].copy()
+        view[-36:] = 235
+        cv2.putText(view, "Footer", (135, 579), cv2.FONT_HERSHEY_SIMPLEX, .5, ink, 1, cv2.LINE_8)
+        view[-5:, 100:180] -= 15 * i
+        if not automatic:
+            assert stitcher.feed(pixmap(view))
+        elif not i:
+            flow._last_frame = pixmap(view)
+            flow._seed(False)
+            flow._manager.capture_region = lambda *_: flow._last_frame
+        else:
+            flow._auto_tick()
+            assert flow._auto_pending
+            flow._on_injected_wheel(round(-120 * send.call_args.args[1]))
+            observe(flow, view, 0, 5)
+            assert not flow._recovering and not flow._sample_timer.isActive()
+
+    if automatic:
+        assert send.call_count == 2 and all(call.args[1] > 0 for call in send.call_args_list)
+        stitcher = flow._stitcher
+    # 两行订单恰好都曾被旧底栏遮住，核对整张成图可同时排除漏字和底栏副本。
+    expected = page[:790].copy()
+    expected[-36:] = view[-36:]
+    assert stitcher._footer == 36
+    assert stitcher.result.toImage() == pixmap(expected).toImage()
+
+
 @pytest.mark.parametrize("step", [1, 5, 10])
 def test_small_scroll_keeps_one_complete_floating_circle(qapp, step):
     page = texture()
