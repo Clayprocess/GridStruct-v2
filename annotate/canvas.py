@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QGraphicsView, QGraphicsPixmapItem, QGraphicsItem, QGraphicsTextItem, QFrame, QMenu, QApplication,
 )
 from PySide6.QtGui import (
-    QPainter, QPixmap, QKeySequence, QUndoStack, QPen, QColor, QCursor, QTextCharFormat, QTextCursor, QTransform, QUndoCommand,
+    QPainter, QPixmap, QKeySequence, QUndoStack, QPen, QColor, QCursor, QTextCursor, QTransform, QUndoCommand,
 )
 from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QSize, Signal, QSignalBlocker
 from copy import copy
@@ -298,14 +298,8 @@ class AnnotationCanvas(QGraphicsView):
         return self.style.color, False
 
     def update_style(self, key, value):
-        if key == "color" and (item := self.editing_text) is not None:
-            cursor = item.textCursor()
-            if cursor.hasSelection():
-                fmt = QTextCharFormat()
-                fmt.setForeground(value)
-                cursor.mergeCharFormat(fmt)
-                item.setTextCursor(cursor)
-                return
+        if key == "color" and (item := self.editing_text) is not None and item.color_selection(value):
+            return
         if key == "mosaic_mode":
             self.set_mosaic_mode(value)
             return

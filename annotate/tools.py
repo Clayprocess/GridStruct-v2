@@ -118,6 +118,8 @@ class TextTool(MarkTool):
         self.finish(undo)
         self._scene, self._item = scene, item
         self._before = item.toHtml()
+        # 上次提交已经归画布撤销栈，不能再从文档内越过会话边界。
+        item.document().clearUndoRedoStacks()
         item.setTextInteractionFlags(Qt.TextEditorInteraction)
         item.setFocus()
 

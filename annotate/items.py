@@ -757,9 +757,22 @@ class TextMarkItem(QGraphicsTextItem):
             block = block.next()
 
     def foreground(self, cursor):
+        if not cursor.hasSelection():
+            return self.style.color, False
         colors = self._foregrounds(cursor)
         first = next(colors, self.style.color)
         return first, any(color != first for color in colors)
+
+    def color_selection(self, color):
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            return False
+        if self.foreground(cursor) != (color, False):
+            fmt = QTextCharFormat()
+            fmt.setForeground(color)
+            cursor.mergeCharFormat(fmt)
+            self.setTextCursor(cursor)
+        return True
 
     def has_other_colors(self):
         cursor = self.textCursor()
