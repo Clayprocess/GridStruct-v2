@@ -167,6 +167,25 @@ def pdf_pages(tmp_path, qapp, *streams, rotate=0):
     return pages
 
 
+def test_adjacent_pdf_paths_are_separate_slashes_inside_page_only(qapp, tmp_path):
+    stream = (
+        "BT /F 12 Tf 102 730 Td (A) Tj 20 0 Td (B) Tj 22 0 Td (1) Tj ET "
+        "0.6 w 96 700 60 44 re S 96 722 m 156 722 l S 116 700 m 116 744 l S 136 700 m 136 744 l S "
+        "102 707 m 110 715 l S 122 707 m 130 715 l S "
+        "602 707 m 610 715 l S 102 860 m 110 868 l S "
+        "q 136 700 20 22 re W n 180 707 m 188 715 l S Q"
+    )
+    page, = pdf_pages(tmp_path, qapp, stream)
+    image = page.render()
+    results = pdf_text.read_pdf_text(*page.pdf_source(), image)
+    marks = [r for r in results if not r.pdf_text]
+    assert [r.text for r in marks] == ["/", "/"]
+    assert all(image.rect().contains(r.box) for r in marks)
+    _, (table,) = analysis.analyze(image, results)
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    assert review.document.rows == (("A", "B", "1"), ("/", "/", ""))
+
+
 def test_dense_pdf_reads_one_text_page(qapp, tmp_path, monkeypatch):
     import pypdfium2 as pdfium
 

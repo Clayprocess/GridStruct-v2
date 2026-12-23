@@ -13,6 +13,7 @@ from PySide6.QtPdf import QPdfDocument
 
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
+from .review import slash_stroke
 from .session import AnalysisYielded
 
 
@@ -263,6 +264,8 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
     size = max(60, height * 3) | 1
     for shape in ((1, size), (size, 1)):
         ink -= cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+    # 只在最终页面像素上判断，页外、被裁掉和被遮住的路径不参与补字。
+    original = ink.copy()
     marks = np.zeros_like(ink)
     # 整页宽的裁图会让短表头缩得过小。保留遮盖条实际宽度，兼顾覆盖层比原文长的情况。
     marks[hidden_rows] = (gray[hidden_rows] < 180) * 255
@@ -273,12 +276,20 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
         ink[max(0, y-3):y+h+3, max(0, x-3):x+w+3] = 0
 
     # 成行的小字也保留。独立图形须有字形尺度和笔画，不能漏掉孤立的位图数字。
+    slashes = []
     for x, y, w, h, area in cv2.connectedComponentsWithStats(ink)[2][1:].tolist():
         if w < 2 or h < 5 or area < 12 or w > 4*h or h > 10*w or area >= .72*w*h:
             continue
         part = ink[y:y+h, x:x+w]
         if min(part[0].mean(), part[-1].mean(), part[:, 0].mean(), part[:, -1].mean()) > 190:
             continue
+        # 膨胀前逐笔判别。用未抹字的邻域排除日期、文字残笔和多笔画符号。
+        if .5 * height <= h <= 2 * height and not hidden_rows[y:y+h].any() and slash_stroke(part, min_slope=.46):
+            pad = max(3, h // 3)
+            neighborhood = original[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
+            if cv2.countNonZero(neighborhood) == area:
+                slashes.append(QRect(x, y, w, h))
+                continue
         marks[y:y+h, x:x+w] = 255
     padding = max(16, height // 2)
     joined = cv2.dilate(marks, np.ones((height + 1, 2 * height + 1), np.uint8))
@@ -295,7 +306,7 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
                 rect = rect.united(other)
                 regions.remove(other)
         regions.append(rect)
-    return regions
+    return regions, slashes
 
 
 def _supplement(image, regions, native, on_stage, recognizer=None, *,
@@ -346,6 +357,9 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=Non
     visible, hidden_rows = _trusted_text(gray, glyphs)
     if not visible:
         return None
-    regions = _image_regions(pixels, gray, glyphs, hidden_rows)
-    return _supplement(image, regions, _lines(visible, expected), on_stage, recognizer=recognizer,
+    regions, slashes = _image_regions(pixels, gray, glyphs, hidden_rows)
+    native = _lines(visible, expected)
+    # 图形没有文字层；保留独立的补识框，在相邻裁区中也和已有字形一样遮去。
+    marks = tuple(OCRResult(box, "/", .99, raw_index=len(native) + i) for i, box in enumerate(slashes))
+    return _supplement(image, regions, native + marks, on_stage, recognizer=recognizer,
                        cancelled=cancelled, foreground=foreground, should_yield=should_yield)

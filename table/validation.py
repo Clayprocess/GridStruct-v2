@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, localcontext
 from enum import Enum
 import re
+from statistics import median_low
 from types import MappingProxyType
 
 from .amounts import excel_value
@@ -14,6 +15,8 @@ from .headers import amount_header
 class Kind(Enum):
     LOW_CONFIDENCE = "low_confidence"
     SPLIT = "split"
+    COLUMN_PATTERN = "column_pattern"
+    INK_CONFLICT = "ink_conflict"
     TOTAL_MISMATCH = "total_mismatch"
     INCOMPLETE = "incomplete"
 
@@ -166,13 +169,36 @@ def _check_total(location, current, evidence):
                       evidence=evidence)
 
 
-def _cell_findings(pos, cell, total):
+def _column_outliers(rows, roles, c):
+    """只从明细推断长编号的常见位数；短表和长度分散的列不作推断。"""
+    values = {r: "".join(row[c].split()) for r, row in enumerate(rows)
+              if roles[r] == "detail" and row[c].strip()}
+    # 未识别为金额表头的首行也可能只有列名。续页首行的长号仍参与统计。
+    if 0 in values and not any(ch.isdecimal() for ch in values[0]):
+        del values[0]
+    lengths = [len(s) for s in values.values() if len(s) >= 10 and s.isdecimal()]
+    if len(lengths) < 3 or 2 * len(lengths) <= len(values):
+        return set()
+    length = median_low(lengths)
+    support = sum(abs(n - length) <= 1 for n in lengths)
+    if support < 3 or 2 * support <= len(values):
+        return set()
+    return {r for r, s in values.items() if (s.isdecimal() and abs(len(s) - length) > 1)
+            or (not s.isdecimal() and len(s) > 1)}
+
+
+def _cell_findings(pos, cell, total, outlier):
     items = []
     if total:
         if cell.confirmed_total == total.evidence:
             prefix = "已确认原凭证" if total.kind == Kind.TOTAL_MISMATCH else "已确认原值，"
             total = replace(total, status=Status.CONFIRMED, message=prefix + total.message)
         items.append(total)
+    warning = next((t.ink_warning for t in cell.tokens if getattr(t, "ink_warning", "")), "")
+    if outlier or warning:
+        kind = Kind.COLUMN_PATTERN if outlier else Kind.INK_CONFLICT
+        message = "与同列长编号的字符或位数不符，请对照原图核对。" if outlier else warning
+        items.append(Finding(kind, Severity.WARNING, pos, message, Status(cell.status or Status.PENDING)))
     if cell.status == Status.PENDING or (cell.status and cell.needs_review):
         if cell.split:
             kind, reason = Kind.SPLIT, "原文字跨越多列，已按表格线自动拆分"
@@ -183,12 +209,15 @@ def _cell_findings(pos, cell, total):
 
 
 def findings(document):
-    totals = {item.location: item for item in total_findings(document.rows, document.page_starts)}
+    rows = document.rows
+    totals = {item.location: item for item in total_findings(rows, document.page_starts)}
+    roles = _classify_rows(rows, {**dict(document.page_starts), 0: False})
+    outliers = [_column_outliers(rows, roles, c) for c in range(document.grid.column_count)]
     result = {}
     for r, row in enumerate(document.cells):
         for c, cell in enumerate(row):
             pos = r, c
-            if items := _cell_findings(pos, cell, totals.get(pos)):
+            if items := _cell_findings(pos, cell, totals.get(pos), r in outliers[c]):
                 result[pos] = items
     return MappingProxyType(result)
 
@@ -204,6 +233,7 @@ class ReviewChecks:
         self.starts[0] = False
         self.skip = int(bool(sheet.page_starts and sheet.page_starts[-1][1]))
         self.roles = _classify_rows(self.rows, self.starts)
+        self.outliers = [_column_outliers(self.rows, self.roles, c) for c in columns]
         self._index()
         self._items = {}
         self.findings = MappingProxyType(self._items)
@@ -231,7 +261,7 @@ class ReviewChecks:
             total = _total(self.rows, i, col, self.scopes[i], amount_column=is_amount)
             if total:
                 total = replace(total, location=pos)
-        items = _cell_findings(pos, cell, total)
+        items = _cell_findings(pos, cell, total, r >= self.skip and i in self.outliers[c])
         if self._items.get(pos, ()) == items:
             return False
         if items:
@@ -247,6 +277,7 @@ class ReviewChecks:
     def update(self, document, changed):
         targets = set(changed)
         edits = {}
+        columns = set()
         for r, c in changed:
             i, j = r + self.offset, self.columns[c]
             value = document.cell(r, c).text
@@ -254,6 +285,7 @@ class ReviewChecks:
                 if i not in edits:
                     edits[i] = list(self.rows[i])
                 edits[i][j] = value
+                columns.add(c)
                 targets.update((t - self.offset, c) for t in self.dependents.get(i, ()))
         boundary = False
         header_changed = False
@@ -281,6 +313,10 @@ class ReviewChecks:
                 if i >= self.offset and (
                         old.get(i) != self.scopes.get(i) or old_amount_cols.get(i) != self.amount_cols.get(i)):
                     targets.update((i - self.offset, c) for c in range(len(self.columns)))
+        for c in range(len(self.columns)) if boundary else columns:
+            current = _column_outliers(self.rows, self.roles, self.columns[c])
+            targets.update((i - self.offset, c) for i in current ^ self.outliers[c] if i >= self.offset + self.skip)
+            self.outliers[c] = current
         affected = set()
         for pos in targets:
             if self._check(pos, document.cell(*pos)):

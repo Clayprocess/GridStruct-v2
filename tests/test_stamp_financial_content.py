@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter
 
-from ocr import OCREngine, controller, stamp_regions
+from ocr import OCREngine, controller, remove_stamps, stamp_regions
 from styles import tokens as T
 from table.analysis import image_to_bgr
 from table.deskew import straighten
@@ -89,6 +89,26 @@ def test_large_reversed_header_is_not_a_seal(color, width):
         painter.drawImage(QRect(50, 100, width, 80), cell)
     assert not stamp_regions(image)
     assert not stamp_regions(straighten(image, -8))
+
+
+@pytest.mark.parametrize("text,background", [("-80", None), ("金额", "table_focus")])
+def test_two_adjacent_square_seals_leave_colored_text_intact(text, background):
+    image = financial_table(text, 30, background)
+    ink = QColor(T.LIGHT["destructive"])
+    with QPainter(image) as painter:
+        painter.setPen(Qt.NoPen)
+        for x in (50, 150):
+            painter.setBrush(ink)
+            painter.drawRoundedRect(QRect(x, 118, 80, 80), 18, 18)
+            for y in range(126, 190, 8):
+                painter.fillRect(x+8, y, 64, 4, QColor(T.PAPER_BACKGROUND))
+                painter.fillRect(x+8, y+4, 64, 4, ink.lighter(175))
+    regions = stamp_regions(image)
+    assert len(regions) == 2
+    cleaned = remove_stamps(image, regions)
+    assert cleaned.copy(0, 0, 500, 90) == image.copy(0, 0, 500, 90)
+    for x in (50, 150):
+        assert cleaned.copy(x, 118, 80, 80).isGrayscale()
 
 
 def test_indexed_stamp_preserves_non_ink_pixels_and_amount():

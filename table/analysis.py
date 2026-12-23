@@ -1,18 +1,20 @@
 """一次表格分析：OCR 文字框 + SLANet_plus 结构 + 规则网格，在后台线程跑。"""
 
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from statistics import median
 
 import numpy as np
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QRect, QRectF
 from PySide6.QtGui import QImage
 
 from . import grid
 from .borderless import _column_bands, recover_lines, scan_tables
 from .candidates import local_candidates
 from .continuation import _CONTINUATION_CUE
+from .headers import numeric_evidence
 from .model import Rect, SourceSpan, Token
-from .review import partition_sources, split_boundary, visual_rows
+from .review import partition_sources, slash_stroke, split_boundary, visual_rows
 from .session import AnalysisYielded, text_source
 from .slanet import SlanetPlus, TableStructureError
 
@@ -47,6 +49,132 @@ def tokens_from_results(results, image):
                             chars=tuple(getattr(result, "chars", ())),
                             source=SourceSpan(result.item_id, 0, len(result.text)), pdf_text=result.pdf_text))
     return tuple(tokens)
+
+
+@dataclass(frozen=True, slots=True)
+class _InkConflict(Token):
+    ink_warning: str = ""
+
+
+def _flag(token, message):
+    return _InkConflict(token.text, token.score, token.box, token.chars, token.split,
+                        token.source, token.pdf_text, message)
+
+
+def _cell_slash(gray, box):
+    import cv2
+
+    # 只向内退到格线末端，不能固定切掉一个百分比，否则会漏看贴边的其他字符。
+    def edge(strip):
+        ruled = np.count_nonzero(strip[:len(strip)//8], axis=1) > .35 * strip.shape[1]
+        return int(np.flatnonzero(ruled).max(initial=0)) + 3
+
+    cell = gray[box.top:box.bottom, box.left:box.right]
+    ink = cv2.threshold(cell, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+    left, top = edge(ink.T), edge(ink)
+    inside = ink[top:box.height-edge(ink[::-1]), left:box.width-edge(ink.T[::-1])]
+    if not inside.size:
+        return None
+    x, y, w, h = cv2.boundingRect(inside)
+    if not x or not y or x+w == inside.shape[1] or y+h == inside.shape[0]:
+        return None
+    if slash_stroke(inside[y:y+h, x:x+w]):
+        return QRect(box.left + left + x, box.top + top + y, w, h)
+
+
+def _trailing_ink(gray, box, words):
+    # 小表没有足够的同列样本。长号折行后若仍有整块未解释的重墨，不能当作已读完。
+    digits = [t for t in words if t.text.isdecimal()]
+    if len(digits) < 2 or sum(len(t.text) for t in digits) < 10:
+        return False
+    unit = median(t.box.height for t in digits)
+    bottom = max(t.box.bottom for t in digits)
+    if bottom - min(t.box.top for t in digits) < 1.6 * unit:
+        return False
+    pad = max(3, round(unit / 4))
+    tail = gray[bottom:box.bottom-pad, box.left+pad:box.right-pad]
+    return tail.shape[0] >= .6 * unit and np.count_nonzero(tail < 150) >= .75 * unit ** 2
+
+
+def _scan_column(gray, spec, column, cells, tokens, revised, origin):
+    marks = {}
+    numeric = False
+    for row, ids in cells.items():
+        words = [_shift(tokens[i], *origin) for i in ids]
+        box = spec.cell_rect(row, column)
+        if _trailing_ink(gray, box, words):
+            revised[ids[0]] = _flag(tokens[ids[0]], "长编号下方有额外墨迹，请对照原图核对。")
+        if len(words) == 1 and words[0].text in ("1", "/") and not words[0].split:
+            mark = _cell_slash(gray, box)
+            word = words[0].box
+            if (mark and word.left <= mark.center().x() < word.right
+                    and word.top <= mark.center().y() < word.bottom):
+                marks[row] = mark
+                continue
+        numeric |= any(numeric_evidence(t.text) for t in words)
+    for row in marks:
+        i, = cells[row]
+        token = tokens[i]
+        if token.text == "1":
+            if numeric:
+                revised[i] = _flag(token, "笔画倾斜且同列还有数字，请核对是数字还是斜杠。")
+            else:
+                revised[i] = replace(token, text="/", chars=tuple(("/", a, b) for _, a, b in token.chars))
+    return {} if numeric else marks
+
+
+def _missing_slashes(gray, spec, column, cells, marks):
+    height = median(m.height() for m in marks.values())
+    center = median(m.center().x() for m in marks.values())
+    for row in range(spec.row_count):
+        if row not in cells:
+            mark = _cell_slash(gray, spec.cell_rect(row, column))
+            if mark and .75 * height <= mark.height() <= 1.25 * height and abs(mark.center().x() - center) < height:
+                yield mark
+
+
+def _scan_marks(pixels, tokens, areas, image, *, result_count):
+    """只在有闭合格线的扫描表内复核，保留原 OCR 框的来源、分数和原文下标。"""
+    import cv2
+    from ocr import OCRResult
+
+    revised = list(tokens)
+    extra = []
+    for rect, _ in areas:
+        left, top, w, h = rect.getRect()
+        indices = [i for i, t in enumerate(tokens) if left <= t.box.center_x < left+w
+                   and top <= t.box.center_y < top+h]
+        if not any(tokens[i].text in ("1", "/") or len(tokens[i].text) >= 5 and tokens[i].text.isdecimal()
+                   for i in indices):
+            continue
+        crop = pixels[top:top+h, left:left+w]
+        spec = grid.closed_grid(grid.detect_rules(crop))
+        if not spec:
+            continue
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        columns = defaultdict(lambda: defaultdict(list))
+        for i in indices:
+            box = tokens[i].box
+            row, col = spec.cell_at(box.center_x-left, box.center_y-top)
+            columns[col][row].append(i)
+        for col, cells in columns.items():
+            marks = _scan_column(gray, spec, col, cells, tokens, revised, (left, top))
+            # 漏检格也要有自己的整页证据；复用已有全文草稿时不增加来源。
+            if result_count is None or len(marks) < 2:
+                continue
+            for mark in _missing_slashes(gray, spec, col, cells, marks):
+                mark.translate(left, top)
+                # 跨列原框的中心可能在邻格，已覆盖的日期分隔符不能再补一次。
+                center = mark.center()
+                if any(t.box.left <= center.x() < t.box.right and t.box.top <= center.y() < t.box.bottom
+                       for t in tokens):
+                    continue
+                x, y, width, depth = mark.getRect()
+                dpr = image.devicePixelRatio()
+                box = QRectF(x/dpr, y/dpr, width/dpr, depth/dpr).toAlignedRect()
+                polygon = ((x, y), (x+width, y), (x+width, y+depth), (x, y+depth))
+                extra.append(OCRResult(box, "/", .99, polygon=polygon, raw_index=result_count + len(extra)))
+    return tuple(revised) + tokens_from_results(extra, image), tuple(extra)
 
 
 def content_rect(tokens, pixels):
@@ -418,6 +546,11 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
             pixels = image_to_bgr(image)
             if regions is None:
                 areas, source, masks = _auto_regions(pixels, tokens, fallback=not skip_fallback)
+                if source == "ruled" and not any(t.pdf_text for t in tokens):
+                    tokens, extra = _scan_marks(pixels, tokens, areas, image,
+                                                result_count=len(results) if fresh else None)
+                    if extra:
+                        results += extra
                 if fresh and source == "borderless":
                     results = recover_lines(pixels, tokens, results, areas, image.devicePixelRatio(),
                                             recognizer=recognizer, cancelled=cancelled,

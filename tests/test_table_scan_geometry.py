@@ -5,14 +5,16 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPointF, QRect
 from PySide6.QtGui import QImage
 
+from ocr import OCRResult
 from table import analysis, grid
 from table.deskew import detect_skew, straighten
 from table.model import CellMerge, GridSpec, Rect, SourceSpan, Token
 from table.pages import ImagePage
-from table.review import build_document
+from table.review import TableReview, build_document
+from table.validation import Kind
 
 
 def _image(pixels):
@@ -57,6 +59,63 @@ def test_supported_light_divider_survives(tone):
     x, y, w, h = rect.getRect()
     result = grid.suggest(pixels[y:y+h, x:x+w], [_word("A", 40, 40)], region_source="ruled")
     assert result.selected.grid.column_count == 2
+
+
+def test_only_isolated_slashes_in_non_numeric_columns_replace_ones():
+    pixels = np.full((300, 840, 3), 255, np.uint8)
+    pixels[30:271:80, 20:821] = 0
+    pixels[30:271, 20:821:100] = 0
+    results = []
+    for row, y in enumerate((70, 150, 230)):
+        for c, value in enumerate(("1", "1", str(row+1), "1", "1", "-", "3/4", "1")):
+            x = 70 + 100*c
+            if c == 0 or (c == 2 and row == 0):
+                cv2.line(pixels, (x-6, y+13), (x+6, y-13), 0, 2)
+            elif c == 1:
+                cv2.line(pixels, (x, y-13), (x, y+13), 0, 2)
+            elif c in (3, 4, 7):
+                cv2.line(pixels, (x-6, y+13), (x+8, y-13), 0, 2)
+                if c == 3:
+                    cv2.line(pixels, (x-6, y+13), (x-14, y+4), 0, 2)
+                elif c == 4:
+                    cv2.line(pixels, (x+8, y-13), (x-3, y-8), 0, 2)
+                else:
+                    cv2.line(pixels, (x+18, y-8), (x+18, y+8), 0, 2)
+            else:
+                cv2.putText(pixels, value, (x-18, y+8), cv2.FONT_HERSHEY_SIMPLEX, .7, 0, 2)
+            if c or row != 1:
+                results.append(OCRResult(QRect(x-24, y-20, 48, 40), value, .99))
+    engine, model = Mock(), Mock()
+    engine.recognize_image.return_value = results
+    model.suggest_grid.return_value = None
+    delivered = []
+    tokens, (table,) = analysis.analyze(_image(pixels), recognizer=engine, structure_recognizer=model,
+                                       on_results=delivered.extend)
+    assert {t.source.item_id for t in tokens} == {r.item_id for r in delivered}
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    assert review.document.rows == tuple(("/", "1", str(i), "1", "1", "-", "3/4", "1") for i in range(1, 4))
+    assert review.pending_cells() == [(0, 2)]
+    assert review.findings[0, 2][0].kind == Kind.INK_CONFLICT
+    assert review.confirm(0, 2) and not review.pending_cells()
+
+
+def test_unexplained_ink_under_wrapped_digits_is_only_a_warning():
+    pixels = np.full((200, 460, 3), 255, np.uint8)
+    pixels[20:181:160, 30:431] = 0
+    pixels[20:181, 30:431:200] = 0
+    words = []
+    for x in (60, 260):
+        for y in (45, 80):
+            words.append(_word("0000000000", x, y, 140))
+            cv2.putText(pixels, words[-1].text, (x, y+20), cv2.FONT_HERSHEY_SIMPLEX, .7, 0, 2)
+    cv2.ellipse(pixels, (130, 144), (80, 24), 0, 0, 360, 0, 5)
+    model = Mock()
+    model.suggest_grid.return_value = None
+    _, (table,) = analysis.analyze(_image(pixels), tokens=words, structure_recognizer=model)
+    document = build_document(table.tokens, table.suggestion.selected.grid)
+    assert document.rows == (("0"*20, "0"*20),)
+    assert document.pending_cells == ((0, 0),)
+    assert document.findings[0, 0][0].kind == Kind.INK_CONFLICT
 
 
 def test_critical_tilt_uses_one_render_transform():

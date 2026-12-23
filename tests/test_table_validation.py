@@ -44,6 +44,35 @@ def exported(document, path, ref, color):
         return value, "".join(comment.itertext())
 
 
+def test_long_identifier_outliers_keep_text_and_follow_review_changes():
+    rows = (("标签", "序列"), ("甲", "001122334455"), ("乙", "001122334456"),
+            ("丙", "001122334457"), ("丁", "0011甲2233445"), ("戊", "00112233"),
+            ("己", "0011223344589"), ("庚", "0011!2233445"))
+    review = review_for(rows)
+    assert review.document.rows == rows
+    assert review.findings == review.document.findings
+    assert review.pending_cells() == [(4, 1), (5, 1), (7, 1)]
+    assert all(item.kind == Kind.COLUMN_PATTERN and item.severity == Severity.WARNING
+               for items in review.findings.values() for item in items)
+    assert review.confirm(4, 1) and not review.confirm(4, 1)
+    assert review.document.rows == rows
+    assert review.findings[4, 1][0].status == Status.CONFIRMED
+    review.edit(5, 1, "001122334459")
+    assert review.pending_cells() == [(7, 1)]
+    review.edit_many([(r, 1, "不适用") for r in (1, 2, 3)], manual=True)
+    assert not review.pending_cells()
+    review.undo()
+    assert review.pending_cells() == [(7, 1)]
+    assert review.findings == review.document.findings
+
+
+def test_long_identifier_inference_requires_a_dominant_pattern():
+    for values in (("0000000000", "0000000000", "123甲"),
+                   ("0000000000", "0000000000000", "0000000000000000", "123甲"),
+                   ("123", "456", "789", "12甲")):
+        assert not review_for(tuple((value,) for value in values)).findings
+
+
 def test_confirm_original_total(tmp_path):
     review = review_for()
     original = review.document
