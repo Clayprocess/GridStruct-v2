@@ -172,8 +172,8 @@ def _check_total(location, current, evidence):
 def _column_outliers(rows, roles, c):
     """只从明细推断长编号的常见位数；短表和长度分散的列不作推断。"""
     # 非金额表头也可能单独标出数量或单价，沿用 Excel 的列名判定。
-    if len(rows) < 4 or any(_header_type(row[c]) == "number" for r, row in enumerate(rows)
-                            if r == 0 or roles[r] == "header"):
+    types = {_header_type(row[c]) for r, row in enumerate(rows) if r == 0 or roles[r] == "header"}
+    if len(rows) < 4 or "number" in types:
         return set()
     values = {r: "".join(row[c].split()) for r, row in enumerate(rows)
               if roles[r] == "detail" and row[c].strip()}
@@ -183,9 +183,12 @@ def _column_outliers(rows, roles, c):
     lengths = [len(s) for s in values.values() if len(s) >= 10 and s.isdecimal()]
     if len(lengths) < 3 or 2 * len(lengths) <= len(values):
         return set()
-    # 无表头时，小数、带符号数和括号负数也是数值列证据；不把夹杂的任意标点当成金额。
-    if any(not s.isdecimal() and excel_value(s, allow_long=True) is not None for s in values.values()):
-        return set()
+    # 单个小数点可能是识别杂点。无明确列名时，非纯数字格中须有重复且占多数的数值证据。
+    if "text" not in types:
+        mixed = [s for s in values.values() if not s.isdecimal()]
+        numbers = sum(excel_value(s, allow_long=True) is not None for s in mixed)
+        if numbers >= 2 and 2 * numbers > len(mixed):
+            return set()
     length = median_low(lengths)
     support = sum(abs(n - length) <= 1 for n in lengths)
     if support < 3 or 2 * support <= len(values):

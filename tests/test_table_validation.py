@@ -77,6 +77,22 @@ def test_numeric_columns_are_not_long_identifier_outliers(label, short):
     assert review.document.rows == rows
 
 
+@pytest.mark.parametrize("header", [(), (("编号",),)])
+def test_decimal_noise_does_not_silence_other_identifier_outliers(header):
+    rows = header + tuple((str(123456789010 + i),) for i in range(6))
+    rows += (("12345678",), ("123甲45678901",), ("123456.789012",))
+    review = review_for(rows)
+    assert review.pending_cells() == [(r, 0) for r in range(len(rows) - 3, len(rows))]
+    assert review.findings == review.document.findings
+    assert review.document.rows == rows
+
+
+def test_repeated_decimals_suggest_amounts_only_without_identifier_header():
+    rows = (("123456789012",),) * 6 + (("123456.789012",), ("123456.789013",))
+    assert not review_for(rows).pending_cells()
+    assert review_for((("编号",),) + rows).pending_cells() == [(7, 0), (8, 0)]
+
+
 def test_numeric_header_edit_updates_identifier_review_scope():
     rows = (("项目", "编号"),) + (("甲", "1234567890"),) * 4 + (("乙", "3"),)
     review = review_for(rows)
