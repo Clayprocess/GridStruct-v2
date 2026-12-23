@@ -172,15 +172,24 @@ def test_keep_partial_total_row(start):
     assert analysis.unassigned_sources(tokens, (table,)) == ((), ())
 
 
-def test_solid_divider_in_narrow_glyph_gap():
+@pytest.mark.parametrize("breaks", [(), (80,), (80, 160)])
+def test_solid_divider_in_narrow_glyph_gap(breaks):
     pixels = np.full((211, 301, 3), 255, np.uint8)
     pixels[5:206:40, 5:296] = 0
     pixels[5:206, 5:296:145] = 0
+    for y in breaks:
+        pixels[y, 150] = 255
     chars = tuple((str(i), x, x + 8) for i, x in enumerate(range(80, 141, 10), 1)) + (("8", 152, 158),)
     words = [Token("12345678", .99, Rect(75, y, 158, y + 20), chars) for y in range(15, 206, 40)]
     spec = grid.suggest(pixels, words, region_source="ruled").selected.grid
     assert spec.vertical_lines == (0, 150, 301)
     assert build_document(words, spec).rows == (("1234567", "8"),) * 5
+    proposed = grid.suggest(pixels, words, spec, region_source="ruled")
+    assert build_document(words, proposed.selected.grid).rows == (("1234567", "8"),) * 5
+    # 不得将断口上下的线段合成一整条，误切没有连续实线覆盖的词框。
+    if breaks:
+        across_break = Token("12345678", .99, Rect(75, 68, 158, 88), chars)
+        assert build_document([across_break], spec).rows[1] == ("12345678", "")
     restored = spec.with_merge(CellMerge(0, 0, 1, 2)).without_merges({(0, 0)})
     assert restored.region_source == "ruled"
     assert build_document(words, restored).rows == (("1234567", "8"),) * 5

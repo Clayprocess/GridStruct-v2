@@ -93,6 +93,7 @@ class RuleLine:
     span_start: int
     span_end: int
     radius: int = 0
+    runs: tuple = ()
 
     @property
     def span(self):
@@ -223,20 +224,17 @@ def _extract_lines(mask, evidence, horizontal):
         weights = np.maximum(evidence[group], 1e-6)
         position = round(float(np.dot(group, weights) / weights.sum()))
         region = mask[group, :] if horizontal else mask[:, group]
-        start, end = _longest_run(np.any(region > 0, axis=0 if horizontal else 1))
+        runs = _runs(np.any(region > 0, axis=0 if horizontal else 1))
+        start, end = max(runs, key=lambda run: run[1] - run[0])
         radius = max(position - group[0], group[-1] - position)
-        lines.append(RuleLine(position, min(1.0, float(evidence[group].max())), start, end, radius))
+        lines.append(RuleLine(position, min(1.0, float(evidence[group].max())), start, end, radius, runs))
     return tuple(lines)
 
 
-def _longest_run(values):
+def _runs(values):
     padded = np.concatenate(([False], values, [False]))
-    edges = np.flatnonzero(padded[1:] != padded[:-1])
-    if not len(edges):
-        return 0, 0
-    starts, ends = edges[0::2], edges[1::2]
-    best = int(np.argmax(ends - starts))
-    return int(starts[best]), int(ends[best])
+    edges = np.flatnonzero(padded[1:] != padded[:-1]).tolist()
+    return tuple(zip(edges[::2], edges[1::2]))
 
 
 # ---- 按 OCR 行和列空白建网格 ----
@@ -470,7 +468,7 @@ def snap_grid(grid, rules, tokens):
     return GridSpec(horizontal, vertical, grid.merges).compact()
 
 
-def _avoid_words(spec, rules, tokens):
+def _avoid_words(spec, rules, tokens, vertical_rules):
     """只移动缺少贯通线支撑的模型轴。真实列线旁的框边重叠在落格时处理。"""
     if spec.merges:
         return spec, 1.
@@ -482,7 +480,7 @@ def _avoid_words(spec, rules, tokens):
         if any(abs(line.position - cut) <= 2 and line.span >= .5 * rules.image_height
                for line in rules.vertical_lines):
             continue
-        crossing = [t for t in tokens if compact_edge(t, cut)]
+        crossing = [t for t in tokens if compact_edge(t, cut, vertical_rules)]
         if not crossing:
             continue
         radius = round(.5 * median(t.box.height for t in crossing))
@@ -493,7 +491,7 @@ def _avoid_words(spec, rules, tokens):
         if axis[0][x] < axis[0][cut]:
             spec = spec.with_moved_line("v", i, x)
             vertical = spec.vertical_lines
-        if any(compact_edge(t, vertical[i]) for t in crossing):
+        if any(compact_edge(t, vertical[i], vertical_rules) for t in crossing):
             topology = 0.
 
     # 两条基线在同列上下分离且相邻整行空着，才把错位的横轴移到两者之间。
@@ -741,6 +739,12 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
         candidates.append(score(projected, BORDERLESS, tokens, rules, alignment=1., topology=1.))
     pdf = any(t.pdf_text for t in tokens)
     scan = region_source == "ruled" and bool(tokens) and not pdf
+    # 闭合判断仍看最长连续段；避让和落格时断口两侧各自有效，多个断口也不能丢掉短段。
+    vertical_rules = ()
+    if scan:
+        vertical_rules = tuple(line for line in rules.vertical_lines
+                               if line.support >= STRONG_RULE_SUPPORT
+                               and sum(b - a for a, b in line.runs) >= height * STRONG_RULE_SPAN)
     ruled = closed_grid(rules) if scan else None
     if ruled is None and tokens and (structure is None or pdf) and rules.strong:
         ruled = _ruled_grid(rules, scan=scan)
@@ -752,7 +756,7 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
         snapped = snap_grid(structure, rules, tokens)
         topology = 1.
         if scan:
-            snapped, topology = _avoid_words(snapped, rules, tokens)
+            snapped, topology = _avoid_words(snapped, rules, tokens, vertical_rules)
         if region_source != "manual" and tokens and _empty_top_row(snapped, tokens, rules):
             snapped = snapped.without_line("h", 1)
         candidates.append(score(snapped, STRUCTURE, tokens, rules,
@@ -765,7 +769,6 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
 
     # 完整框线或纯空白对齐列优先；存在明显横线（如三线表）时按分数与结构模型择优。
     ranked, seen = [], set()
-    vertical_rules = _strong(rules.vertical_lines, height) if scan else ()
     def rank(item):
         return _has_priority(item, rules), item.score, rules.strong and item.strategy == STRUCTURE
 

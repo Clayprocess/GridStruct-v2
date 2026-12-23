@@ -168,8 +168,9 @@ def compact_edge(token, cut, vertical_rules=()):
             or len(token.text.split()) != 1 or box.width > len(token.text) * box.height * 1.1):
         return False
     # 字间有实线时即使缝窄也分列。轴线穿过字形或没有实线时仍保护紧凑词尾。
-    solid = any(line.position == cut and line.span_start <= box.top and line.span_end >= box.bottom
-                for line in vertical_rules) and _measured(token)
+    solid = any(start <= box.top and end >= box.bottom
+                for line in vertical_rules if line.position == cut
+                for start, end in line.runs) and _measured(token)
     return not any(a <= cut <= b and (b - a >= .25 * box.height or solid and a < cut < b)
                    for (_, _, a), (_, b, _) in zip(token.chars, token.chars[1:]))
 
