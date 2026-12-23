@@ -92,6 +92,7 @@ def test_drag_toggle_interrupt_and_move(make_pin, qapp):
     QTest.mouseMove(view, QPoint(40, 40))
     QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(40, 40))
     assert pin.pos() == start + QPoint(30, 30) and copy(pin, qapp) == ""
+    assert pin._content.cells is None and not qapp.clipboard().image().isNull()
     QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(60, 100))
     QTest.keyClick(view, Qt.Key_Escape)
     assert pin.isVisible()
@@ -181,8 +182,9 @@ def test_plain_drag_promotes_cross_cell_only(make_pin, qapp, start):
     assert pin._content.cells is None and pin._summary is None
 
 
+@pytest.mark.parametrize("move_inside", [True, False])
 @pytest.mark.parametrize("move_outside", [False, True])
-def test_plain_drag_past_bottom_keeps_table_copy(make_pin, qapp, move_outside):
+def test_plain_drag_past_bottom_keeps_table_copy(make_pin, qapp, move_inside, move_outside):
     from dataclasses import replace
 
     image, records = sheet()
@@ -191,13 +193,15 @@ def test_plain_drag_past_bottom_keeps_table_copy(make_pin, qapp, move_outside):
     pin = make_pin(image, records)
     view = pin._content.viewport()
     QTest.mousePress(view, Qt.LeftButton, pos=QPoint(31, 100))
-    QTest.mouseMove(view, QPoint(130, 150))
-    QTest.mouseMove(view, QPoint(130, 183))
-    assert pin._content.cells.selected == {(1, 0), (2, 0)}
+    if move_inside:
+        QTest.mouseMove(view, QPoint(130, 150))
+        QTest.mouseMove(view, QPoint(130, 183))
+        assert pin._content.cells.selected == {(1, 0), (2, 0)}
     outside = QPoint(130, 184)
     if move_outside:
         QTest.mouseMove(view, outside)
     QTest.mouseRelease(view, Qt.LeftButton, pos=outside)
+    assert pin._content.cells.selected == {(1, 0), (2, 0)}
     assert copy(pin, qapp).splitlines() == ["0012345678901234567", "'=1+2"]
     data = qapp.clipboard().mimeData()
     assert data.hasHtml() and r"mso-number-format:'\@'" in data.html()

@@ -169,6 +169,50 @@ def test_shared_ocr_box_masks_only_wrapped_account(qapp, tmp_path, dpr, selectio
             window.close()
 
 
+@pytest.mark.parametrize("selection", [None, QRectF(45, 90, 102, 18), QRectF(45, 130, 102, 18)])
+@pytest.mark.parametrize("prefix", ["", "12 "])
+def test_continuous_account_crosses_shifted_column(selection, prefix):
+    from PySide6.QtGui import QImage
+    from table import TableBlock
+    from table.analysis import tokens_from_results
+    from table.model import GridSpec, Rect
+    from table.review import TableReview
+
+    account = "86031110000235050"
+    chars = ()
+    if prefix:
+        chars = (("1", 8, 14), ("2", 14, 20)) + tuple(
+            (ch, 45 + 6 * i, 51 + 6 * i) for i, ch in enumerate(account))
+    box = QRect(8, 90, 139, 18) if prefix else QRect(45, 90, 102, 18)
+    row = OCRResult(box, prefix + account, 1, chars=chars)
+    other = OCRResult(QRect(45, 130, 102, 18), account, 1)
+    tokens = tokens_from_results([row], QImage(220, 150, QImage.Format_RGB32))
+    grid = GridSpec((0, 120), (0, 30, 140, 220))
+    review = TableReview(tokens, grid)
+    assert review.document.rows[0] == (prefix.strip(), account[:-1], "0")
+    block = TableBlock(Rect(0, 0, 220, 120), review.region_id, review.sources, review.document)
+    masks = matching_boxes([row, other], selection, 1, (block,), margin=2)
+    assert len(masks) == 2 and all(mask.left() >= 30 for mask in masks)
+    for y in (90, 130):
+        assert any(QRectF(mask).contains(QRectF(43, y - 2, 106, 22)) for mask in masks)
+
+
+def test_continuous_account_with_partial_glyphs_keeps_both_neighbors():
+    from PySide6.QtGui import QImage
+    from table import TableBlock
+    from table.analysis import tokens_from_results
+    from table.model import GridSpec, Rect
+    from table.review import TableReview
+
+    row = OCRResult(QRect(27, 90, 137, 18), "12 86031110000235050 34", 1, chars=(("1", 27, 34),))
+    tokens = tokens_from_results([row], QImage(220, 150, QImage.Format_RGB32))
+    review = TableReview(tokens, GridSpec((0, 120), (0, 42, 140, 151, 220)))
+    assert review.document.rows[0] == ("12", "8603111000023505", "0", "34")
+    block = TableBlock(Rect(0, 0, 220, 120), review.region_id, review.sources, review.document)
+    mask, = matching_boxes([row], None, 1, (block,), margin=2)
+    assert 42 <= mask.left() < 44 and 147 < mask.right() <= 151
+
+
 def test_shared_box_keeps_account_outside_table():
     from table import TableBlock
     from table.analysis import _inside, tokens_from_results

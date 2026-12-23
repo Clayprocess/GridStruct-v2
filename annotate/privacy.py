@@ -85,6 +85,34 @@ def _outside_parts(row, spans, dpr):
         start = following
 
 
+def _cross_column_matches(row, pieces, dpr):
+    # 保留原文空白，避免把「12 8603…」拼成同一账号。兼容字符展开后仍按原文下标取框。
+    folded = [unicodedata.normalize("NFKC", ch).casefold() for ch in row.text]
+    positions = [i for i, letters in enumerate(folded) for _ in letters]
+    cuts = {edge for span, _, _ in pieces for edge in (span.start, span.end)}
+    # 原框可能只有部分逐字位置，表内优先沿用分格时已对齐的字框。
+    visible = (i for i, ch in enumerate(row.text) if not ch.isspace())
+    glyphs = dict(zip(visible, row.chars))
+    for span, part, _ in pieces:
+        indices = span.indices or range(span.start, span.end)
+        glyphs.update(zip((i for i in indices if not row.text[i].isspace()), part.chars))
+    for match in _SENSITIVE.finditer("".join(folded)):
+        start, last = positions[match.start()], positions[match.end() - 1]
+        if not any(start < cut <= last for cut in cuts):
+            continue
+        box = QRectF(row.box)
+        if row.text[:start].strip():
+            box.setLeft(glyphs[start][1] / dpr)
+        if row.text[last + 1:].strip():
+            box.setRight(glyphs[last][2] / dpr)
+        # 扩边只能跨过串内的列线，不能越过整串两侧的相邻列。
+        bounds = QRectF()
+        for span, _, cell in pieces:
+            if span.start <= last and start < span.end:
+                bounds = bounds.united(cell)
+        yield replace(row, box=box, text=match.group(), chars=()), bounds.united(box)
+
+
 def _units(rows, tables, dpr):
     if not tables:
         for row in rows:
@@ -92,6 +120,7 @@ def _units(rows, tables, dpr):
         return
     items = {row.item_id: row for row in rows}
     claimed = defaultdict(list)
+    split = defaultdict(list)
     for block in tables:
         for span in block.sources:
             claimed[span.item_id].append(span)
@@ -101,6 +130,9 @@ def _units(rows, tables, dpr):
                     continue
                 bounds = _scene_rect(block.document.grid.cell_rect(r, c), block.rect, dpr)
                 parts = tuple(_cell_part(items[t.source.item_id], t, block.rect, dpr) for t in cell.tokens)
+                for token, part in zip(cell.tokens, parts):
+                    if token.split:
+                        split[token.source.item_id].append((token.source, part, bounds))
                 first = cell.tokens[0].box
                 if any(t.box.center_y - first.center_y > .3 * first.height for t in cell.tokens[1:]):
                     # original_text 已按视觉行拼接分格后的切片，不使用复核草稿。
@@ -109,6 +141,9 @@ def _units(rows, tables, dpr):
                     for part in parts:
                         yield None, (part,), bounds
     for row in rows:
+        if row.item_id in split:
+            for part, bounds in _cross_column_matches(row, split[row.item_id], dpr):
+                yield part.text, (part,), bounds
         if row.item_id not in claimed:
             yield None, (row,), None
         elif any(span.start or span.end < len(row.text) for span in claimed[row.item_id]):
@@ -143,27 +178,32 @@ def matching_boxes(results, selection, dpr, tables=(), *, margin=0):
         seed, unit = target
         pattern = _pattern(seed, unit, selection, dpr)
 
-    boxes = []
+    boxes = defaultdict(list)
     for text, parts, bounds in units:
         if selection is None:
             if not (text and sensitive(text) or any(sensitive(part.text) for part in parts)):
                 continue
-            matches = [part.box for part in parts]
+            matches = [(part.item_id, part.box) for part in parts]
         elif text:
             if seed not in parts and not pattern.search(unicodedata.normalize("NFKC", text).casefold()):
                 continue
-            matches = [part.box for part in parts]
+            matches = [(part.item_id, part.box) for part in parts]
         else:
             row = parts[0]
-            matches = _matching_ranges(row, pattern, dpr)
+            matches = [(row.item_id, box) for box in _matching_ranges(row, pattern, dpr)]
             if not matches and row is seed:
                 # 框选落在单词内部时，仍要保护用户显式选中的原文。
-                matches = [row.box]
-        for box in matches:
+                matches = [(row.item_id, row.box)]
+        for item_id, box in matches:
             # 先扩边再裁到本格，避免首字或尾数贴线时遮住邻列。
             rect = box.adjusted(-margin, -margin, margin, margin)
-            boxes.append(QRectF(rect).intersected(bounds) if bounds else rect)
-    return boxes
+            if bounds:
+                rect = QRectF(rect).intersected(bounds)
+            if text and len(parts) == 1:
+                # 同一原框内已被整串覆盖的短片只保留一个遮罩，点击可一次取消。
+                boxes[item_id] = [prior for prior in boxes[item_id] if not rect.contains(QRectF(prior))]
+            boxes[item_id].append(rect)
+    return [box for group in boxes.values() for box in group]
 
 
 class RedactionItem(MosaicMarkItem):
