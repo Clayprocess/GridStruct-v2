@@ -961,8 +961,9 @@ class TableDialog(BaseDialog):
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
         self._pending.setToolTip("黄色表示识别需核对或金额有空白，红色表示合计不符")
-        self._mismatch = QLabel()
-        self._mismatch.setObjectName("TablePending")
+        self._mismatch = AppButton("")
+        self._mismatch.setFocusPolicy(Qt.TabFocus)
+        self._mismatch.clicked.connect(lambda: self._review_command(self._next_mismatch, clicked=True))
         self._mismatch.hide()
         self._position = QLabel()
         self._next = self._review_button("下一处", "arrow-right", self._next_pending, "跳到下一处待核对 (F8)")
@@ -1093,7 +1094,7 @@ class TableDialog(BaseDialog):
 
     def _fit_table_tools(self):
         # 留足选区求和与复制操作的宽度，多表时优先折叠标签。
-        reserve = self._summary.fontMetrics().horizontalAdvance("求和 18,450.00") + 6 * T.SPACE_1
+        reserve = self._summary.total.fontMetrics().horizontalAdvance("求和 18,450.00") + 6 * T.SPACE_1
         for button in (self._copy_button, self._export, self._page_count, self._failed_pages,
                        self._retry_page, self._text_source):
             if not button.isHidden():
@@ -1103,17 +1104,22 @@ class TableDialog(BaseDialog):
         for button in (self._next, self._confirm_button, self._amount_button, self._amount_caret, self._join):
             if button.isVisibleTo(self._review_tools):
                 width -= button.width() + spacing
-        # 窄卡把同一条差额提示移到表旁底栏，不能截掉数字和 F8。
+        # 求和区会按可用宽度省略文字。两栏都放不下提示时，让它贴在表下，不挤占求和。
         if not self._mismatch.isHidden():
             needed = self._mismatch.sizeHint().width() + spacing
+            picker = T.WORKBENCH_PILL_HEIGHT if self._tabs.count() > 1 else 0
+            index = 0
             if width >= needed:
                 row = self._review_tools.layout()
                 width -= needed
-            else:
+            elif self._table.width() >= reserve + picker + needed:
                 row = self._table_pane.notice
                 reserve += needed
+            else:
+                row = self._table_pane.layout()
+                index = row.indexOf(self._table) + 1
             if row.indexOf(self._mismatch) < 0:
-                row.insertWidget(0, self._mismatch)
+                row.insertWidget(index, self._mismatch, 0, Qt.AlignLeft)
                 self._mismatch.show()
         self._table_picker.available = self._table.width() - reserve
         self._table_picker.refresh()
@@ -2214,7 +2220,7 @@ class TableDialog(BaseDialog):
             return
         if action not in (self._undo, self._redo):
             # 没有草稿时「下一处」只导航到待核格，不能先把视口带回旧格。
-            if editor or action in (self._preview_amounts, self._next_pending) or self.space.prepare_write(table):
+            if editor or action in (self._preview_amounts, self._next_pending, self._next_mismatch) or self.space.prepare_write(table):
                 action()
             return
         history = review._undo if action == self._undo else review._redo
@@ -2276,11 +2282,17 @@ class TableDialog(BaseDialog):
         self._canvas.bounds = bounds
         self._canvas.set_grid(grid)
 
-    def _next_pending(self):
+    def _next_mismatch(self):
+        self._next_pending(totals_only=True)
+
+    def _next_pending(self, *, totals_only=False):
         if self._amount_preview or self._review is None or not self.space.result_interactive:
             return
         self._commit_editor()
-        cells = self._review.pending_cells()
+        if totals_only:
+            cells = sorted(item.location for item in total_mismatches(self._review.findings))
+        else:
+            cells = self._review.pending_cells()
         if not cells:
             return
         current = (self._table.currentRow(), self._table.currentColumn())

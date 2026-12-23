@@ -299,18 +299,24 @@ class TableReference(WorkbenchReference):
         self.output.setContextMenuPolicy(Qt.CustomContextMenu)
         self.output.customContextMenuRequested.connect(self._selection_menu)
 
+    def _selected_anchors(self):
+        # 列头选区可能只穿过合并格的覆盖部分，那里没有 QTableWidgetItem。
+        selected = {self.document.grid.anchor(r, c) for area in self.output.selectedRanges()
+                    for r in range(area.topRow(), area.bottomRow() + 1)
+                    for c in range(area.leftColumn(), area.rightColumn() + 1)}
+        return selected if any(self.output.item(*pos).text().strip() for pos in selected) else set()
+
     def _selection_menu(self, point):
         menu = QMenu(self.output)
         action = menu.addAction(menu_icon("copy"), "复制选中译文", self._copy_focused)
         action.setShortcut(QKeySequence.Copy)
-        action.setEnabled(any(item.text().strip() for item in self.output.selectedItems()))
+        action.setEnabled(bool(self._selected_anchors()))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.output.viewport().mapToGlobal(point))
 
     def _copy_focused(self):
-        items = self.output.selectedItems()
-        if any(item.text().strip() for item in items):
-            self._copy_table({(item.row(), item.column()) for item in items})
+        if selected := self._selected_anchors():
+            self._copy_table(selected)
 
     def _copy(self):
         self._copy_table(None)

@@ -74,6 +74,38 @@ def test_translated_range_and_whole_table(qapp, desk):
     assert dialog._review.document.rows[0] == ("编号", "金额")
 
 
+@pytest.mark.parametrize("column", [True, False], ids=["column-header", "covered-cell-menu"])
+def test_translated_merge_from_covered_range(qapp, desk, column):
+    number = "001234567890123456"
+    merge = CellMerge(1, 1, 2 if column else 3, 3)
+    dialog = desk((("甲", "乙", "丙"), ("丁", number, ""), ("庚", "辛" if column else "", "壬" if column else "")),
+                  (merge,))
+    with patch.object(TableReference, "_start"):
+        dialog._translate_table()
+    output = dialog.space.panel.output
+    values = ("A", "B", "C", "D", number, "G", "H", "I") if column else ("A", "B", "C", "D", number, "G")
+    for item, value in zip(output.entries, values, strict=True):
+        item.setText(value)
+    output.setFocus()
+    output.clearSelection()
+    if column:
+        output.selectColumn(2)
+        QTest.keySequence(output, QKeySequence(QKeySequence.Copy))
+    else:
+        output.setRangeSelected(QTableWidgetSelectionRange(2, 2, 2, 2), True)
+        with patch.object(QMenu, "popup"):
+            output.customContextMenuRequested.emit(output.visualItemRect(output.item(1, 1)).center())
+        menu = output.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)[-1]
+        copy, = menu.actions()
+        assert copy.isEnabled()
+        copy.trigger()
+    mime = qapp.clipboard().mimeData()
+    assert mime.text().splitlines() == (["\tC", number + "\t", "\tI"] if column else [number + "\t", "\t"])
+    assert 'colspan="2"' in mime.html()
+    assert ('rowspan="2"' in mime.html()) == (not column)
+    assert rf'''mso-number-format:'\@'">{number}</td>''' in mime.html()
+
+
 def test_clean_and_fill_use_real_menu(desk):
     dialog = desk((("字段", "金额", "编号"), ("1 200", "(1,200.50)", "1 200"), ("甲", "50", "123456789012345678")))
     table = dialog._table
@@ -95,6 +127,33 @@ def test_clean_and_fill_use_real_menu(desk):
     assert dialog._review.document.rows[2] == before.rows[1]
     dialog._undo()
     assert dialog._review.document == before
+
+
+def test_large_font_narrow_summary_with_mismatches(qapp, desk):
+    dialog = desk((("A", "10", "1"), ("B", "20", "2"), ("合计", "31", "3")))
+    dialog.resize(738, 550)
+    for widget in (dialog, dialog._summary.total, dialog._copy_button, dialog._export, dialog._mismatch):
+        font = widget.font()
+        font.setPixelSize(18)
+        widget.setFont(font)
+    qapp.processEvents()
+    dialog.space.arrange()
+    qapp.processEvents()
+    assert dialog._mismatch.isVisible()
+    table = dialog._table
+    table.clearSelection()
+    table.setRangeSelected(QTableWidgetSelectionRange(0, 1, 2, 2), True)
+    QTest.keyClick(table, Qt.Key_D, Qt.ControlModifier)
+    bar = dialog._summary
+    assert bar.total.text() == "求和 33"
+    qapp.processEvents()
+    assert bar.total.isVisible() and bar.total.text() == "求和 33"
+    assert bar.rect().contains(bar.total.geometry()) and bar.total.width() >= bar.total.sizeHint().width()
+    QTest.mouseClick(bar.total, Qt.LeftButton)
+    assert qapp.clipboard().text() == "33"
+    table.clearSelection()
+    qapp.processEvents()
+    assert dialog._mismatch.isVisible() and dialog._mismatch.text() == "合计不符 2 · F8"
 
 
 def test_document_warning_copy_and_jump(qapp, desk):
@@ -124,6 +183,29 @@ def test_document_warning_copy_and_jump(qapp, desk):
     assert dialog._mismatch.isHidden()
     dialog.set_mode("text")
     assert dialog.text_pane.body.views[0].warning.isHidden()
+
+
+@pytest.mark.parametrize("width", [738, 1400])
+def test_click_mismatch_cycles_only_incorrect_totals(qapp, desk, width):
+    dialog = desk((("甲", "10", "20", "30"), ("乙", "", "2", "3"), ("合计", "11", "25", "34")))
+    dialog.resize(width, 560)
+    qapp.processEvents()
+    table = dialog._table
+    table.setCurrentCell(0, 0)
+    assert "无法完整验算" in table.item(2, 1).toolTip()
+    assert dialog._mismatch.isVisible() and dialog._mismatch.text() == "合计不符 2 · F8"
+    for column in (2, 3, 2):
+        QTest.mouseClick(dialog._mismatch, Qt.LeftButton)
+        assert table.currentItem() is table.item(2, column)
+        assert table.selectedItems() == [table.item(2, column)]
+        assert dialog._canvas._selected == {(2, column)}
+    table.item(2, 2).setText("22")
+    QTest.mouseClick(dialog._mismatch, Qt.LeftButton)
+    assert table.currentItem() is table.item(2, 3)
+    table.item(2, 3).setText("33")
+    assert dialog._mismatch.isHidden() and dialog._pending.text() == "待核对 1 处"
+    QTest.keyClick(table, Qt.Key_F8)
+    assert table.currentItem() is table.item(2, 1)
 
 
 def test_finance_tip_follows_findings(desk):
