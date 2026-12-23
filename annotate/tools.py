@@ -109,6 +109,7 @@ class TextTool(MarkTool):
         scene.clearSelection()
         self._scene = scene
         self._item = TextMarkItem(self._style)
+        self._item.selectionChanged.connect(scene.parent().textColorChanged)
         self._item.setPos(pos)
         scene.addItem(self._item)
         self._item.setFocus()

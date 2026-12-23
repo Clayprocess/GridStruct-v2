@@ -121,6 +121,7 @@ class AnnotationCanvas(QGraphicsView):
     matchRequested = Signal(QRectF)
     toolChanged = Signal(str)
     optionsChanged = Signal(str)
+    textColorChanged = Signal()
 
     def __init__(self, pixmap: QPixmap):
         super().__init__()
@@ -289,6 +290,12 @@ class AnnotationCanvas(QGraphicsView):
     def editing_text(self):
         # 浮动工具条会短暂接管焦点，编辑会话仍归文字工具。
         return self._tool._item if isinstance(self._tool, TextTool) else None
+
+    def foreground(self):
+        item = self.editing_text
+        if item is not None:
+            return item.foreground(item.textCursor())
+        return self.style.color, False
 
     def update_style(self, key, value):
         if key == "color" and (item := self.editing_text) is not None:
@@ -789,7 +796,7 @@ class AnnotationCanvas(QGraphicsView):
                 or not self.style_key_enabled("color")):
             event.ignore()
             return
-        color = QColor(self.style.color)
+        color = QColor(self.foreground()[0])
         step = 0.1 if event.angleDelta().y() > 0 else -0.1
         color.setAlphaF(round(max(0.1, min(1.0, color.alphaF() + step)), 1))
         self.update_style("color", color)

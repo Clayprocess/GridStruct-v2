@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QImage, QPixmap, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton
 
@@ -215,3 +215,39 @@ def test_explicit_whole_box_color_replaces_mixed_text(window, target, committed)
         assert colors(item) == [RED, BLUE, BLUE, BLUE, RED] and item.style.color == RED
         canvas.redo()
         assert colors(item) == [target] * 5 and item.style.color == target
+
+
+def test_current_color_follows_selection_and_alpha_not_default(window, qapp):
+    canvas = window._canvas
+    item = start_text(window)
+    drag(window, item, 4, 1)
+    shade = QColor(BLUE)
+    shade.setAlpha(128)
+    choose_color(window, item, shade)
+    assert choose_color(window, item, None) == shade
+    assert swatch(window, "蓝").isChecked()
+    swatch(window, "绿").click()
+    shade = QColor(GREEN)
+    shade.setAlpha(128)
+    assert colors(item) == [RED, shade, shade, shade, RED]
+    wheel = QWheelEvent(QPointF(50, 50), QPointF(), QPoint(), QPoint(0, -120), Qt.NoButton,
+                        Qt.ControlModifier, Qt.NoScrollPhase, False)
+    qapp.sendEvent(canvas.viewport(), wheel)
+    shade.setAlphaF(0.4)
+    assert colors(item) == [RED, shade, shade, shade, RED]
+    QTest.keyClick(canvas, Qt.Key_End)
+    assert swatch(window, "红").isChecked() and choose_color(window, item, None) == RED
+    for _ in range(4):
+        QTest.keyClick(canvas, Qt.Key_Left, Qt.ShiftModifier)
+    assert item.textCursor().selectedText() == "BCDE"
+    assert not any(swatch(window, tip).isChecked() for tip in "红黑白蓝绿黄")
+    assert choose_color(window, item, None) == shade
+    QTest.keyClick(canvas, Qt.Key_Home)
+    drag(window, item)
+    assert swatch(window, "绿").isChecked() and canvas.style.color == RED
+    canvas.finish_editing()
+    reopen(canvas, item)
+    drag(window, item)
+    assert swatch(window, "绿").isChecked()
+    canvas.finish_editing()
+    assert swatch(window, "红").isChecked()
