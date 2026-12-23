@@ -190,7 +190,7 @@ def _inside(tokens, rect):
 
 
 def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None, quick=False,
-                   structure_recognizer=None, cancelled=None, foreground=False):
+                   selected_only=False, structure_recognizer=None, cancelled=None, foreground=False):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     source = text_source(tokens)
     if rect is not None:
@@ -201,7 +201,7 @@ def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manu
     if quick and tokens and (rules.strong or projected is not None or all(t.pdf_text for t in tokens)):
         suggestion = grid.suggest(pixels, tokens, rules=rules, region_source=region_source,
                                   projected=projected)
-        if grid.can_skip_structure(suggestion.selected, tokens, rules):
+        if grid.can_skip_structure(suggestion.selected, tokens, rules, selected_only=selected_only):
             return TableResult(rect, tokens, suggestion, text_source=source)
     note = ""
     try:

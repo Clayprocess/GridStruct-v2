@@ -4,6 +4,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import sys
+from threading import Event
 from unittest.mock import Mock, patch
 
 import pytest
@@ -12,7 +13,9 @@ from PySide6.QtGui import QColor, QFontDatabase, QImage, QPainter, QTransform
 
 from ocr import OCRResult
 from styles import tokens as T
+from table import capture_layout, grid
 from table.analysis import analyze
+from table.model import GridSpec
 from table.review import build_document
 from tools.benchmark_font_tables import render
 
@@ -56,6 +59,30 @@ def test_ambiguous_tables_require_structure(qapp, kind):
     model.suggest_grid.return_value = None
     analyze(image, results, structure_recognizer=model)
     model.suggest_grid.assert_called_once()
+
+
+@pytest.mark.parametrize("kind", ["plain", "booktabs"])
+def test_capture_missing_cell_matches_workbench(qapp, kind):
+    image, results, rows = render(kind)
+    with QPainter(image) as painter:
+        painter.fillRect(results.pop(7).box.adjusted(-2, -2, 2, 2), QColor(T.PAPER_BACKGROUND))
+    # 模型给出不同的列线且分数更高。只有三线表允许它反超对齐列。
+    model = Mock()
+    model.suggest_grid.return_value = GridSpec((0, 44, 98, 152, 206, 250), (0, 150, 350, 470))
+    _, (table,) = analyze(image, results, structure_recognizer=model)
+    model.suggest_grid.assert_called_once()
+    selected = table.suggestion.selected
+    candidates = {c.strategy: c for c in (selected, *table.suggestion.alternatives)}
+    assert candidates[grid.STRUCTURE].score > candidates[grid.BORDERLESS].score
+    assert selected.strategy == (grid.BORDERLESS if kind == "plain" else grid.STRUCTURE)
+    reference = build_document(table.tokens, selected.grid)
+
+    model.reset_mock()
+    with patch("table.analysis.SlanetPlus", return_value=model):
+        (block,) = capture_layout(image, results, Event()).tables
+    assert model.suggest_grid.call_count == (0 if kind == "plain" else 1)
+    assert block.document.grid == reference.grid
+    assert block.document.rows == reference.rows == (*rows[:2], ("2036", "", "357.80"), *rows[3:])
 
 
 @pytest.mark.parametrize("kind", ["red", "blue", "tilt+8", "tilt-8", "highlight", "metadata", "booktabs"])
@@ -103,7 +130,7 @@ def test_short_divider_in_only_one_row_needs_structure(qapp):
 
 @pytest.mark.parametrize("pdf_text", [False, True])
 def test_long_table_local_header_divider_preserves_merges(qapp, pdf_text):
-    from table.model import CellMerge, GridSpec
+    from table.model import CellMerge
 
     image = QImage(621, 669, QImage.Format_RGB32)
     image.fill(QColor(T.PAPER_BACKGROUND))
@@ -137,6 +164,13 @@ def test_long_table_local_header_divider_preserves_merges(qapp, pdf_text):
     assert doc.grid.column_count == 4 and doc.grid.merges == merges
     assert doc.rows[0] == ("12", "34", "56", "78")
     assert doc.rows[1:] == (("12", "", "56", "78"),) * 11
+
+    model.reset_mock()
+    with patch("table.analysis.SlanetPlus", return_value=model):
+        (block,) = capture_layout(image, results, Event()).tables
+    model.suggest_grid.assert_called_once()
+    assert block.document.grid == doc.grid
+    assert block.document.rows == doc.rows
 
 
 @pytest.mark.parametrize("angle", [0, 90])

@@ -554,8 +554,18 @@ def _complete_axis(lines, edges, count):
     return full == count + 1
 
 
-def can_skip_structure(candidate, tokens, rules):
-    """规则能独立定格时才跳过结构推理。候选分数本身不能排除合并表头。"""
+def _has_priority(candidate, rules):
+    return candidate.score >= MIN_AUTOMATIC_SCORE and (
+        candidate.strategy in (RULES, PDF_COLUMNS)
+        or (candidate.strategy == BORDERLESS and not _strong(rules.horizontal_lines, rules.image_width))
+    )
+
+
+def can_skip_structure(candidate, tokens, rules, *, selected_only=False):
+    """工作台要保留可切换的候选，只有规则能独立定格时才跳过结构推理。"""
+    # 无强横线时加入模型不会移除对齐列，STRUCTURE 又没有排序优先权。
+    if selected_only and candidate.strategy == BORDERLESS and _has_priority(candidate, rules):
+        return True
     spec = candidate.grid
     if spec.merges or min(spec.row_count, spec.column_count) < 2 or not tokens:
         return False
@@ -623,14 +633,9 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
         candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1], topology=TEXT_TOPOLOGY_VALIDITY))
 
     # 完整框线或纯空白对齐列优先；存在明显横线（如三线表）时按分数与结构模型择优。
-    has_horizontal_rules = bool(_strong(rules.horizontal_lines, width))
     ranked, seen = [], set()
     def rank(item):
-        exact = (
-            item.strategy in (RULES, PDF_COLUMNS)
-            or (item.strategy == BORDERLESS and not has_horizontal_rules)
-        ) and item.score >= MIN_AUTOMATIC_SCORE
-        return exact, item.score, rules.strong and item.strategy == STRUCTURE
+        return _has_priority(item, rules), item.score, rules.strong and item.strategy == STRUCTURE
 
     for candidate in sorted(candidates, key=rank, reverse=True):
         if candidate.grid not in seen:

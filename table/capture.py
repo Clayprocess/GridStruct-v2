@@ -69,7 +69,7 @@ def _prose_columns(document):
     return True
 
 
-def _reviews(image, tokens, cancelled):
+def _reviews(image, tokens, cancelled, *, selected_only=False):
     reviews = []
     if len(tokens) >= 2:
         pixels = image_to_bgr(image)
@@ -78,7 +78,7 @@ def _reviews(image, tokens, cancelled):
             if cancelled.is_set():
                 return None
             result = analyze_region(pixels, tokens, rect, masks=masks, region_source=source,
-                                    projected=projected, quick=True)
+                                    projected=projected, quick=True, selected_only=selected_only)
             grid = result.suggestion.selected.grid
             if grid.row_count < 2 or grid.column_count < 2:
                 continue
@@ -104,7 +104,7 @@ def capture_tables(image, results, cancelled):
 
 def capture_layout(image, results, cancelled):
     tokens = tokens_from_results(results, image)
-    reviews = _reviews(image, tokens, cancelled)
+    reviews = _reviews(image, tokens, cancelled, selected_only=True)
     if reviews is None:
         return None
     page = build_page_layout(ImagePage(image, results), image.size().toTuple(), tokens, reviews)
