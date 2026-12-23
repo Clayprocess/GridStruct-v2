@@ -274,7 +274,7 @@ def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_ma
     return False
 
 
-def _ruled_grid(rules):
+def _ruled_grid(rules, *, scan):
     """只在横竖线完整贯通时直接还原网格，局部断线仍交给结构模型识别合并格。"""
     if rules.local_divider:
         return None
@@ -285,9 +285,17 @@ def _ruled_grid(rules):
         if (len(full) < 2 or full[0] > 6 or full[-1] < extent - 7
                 or any(STRONG_RULE_SUPPORT <= line.support < FULL_RULE_SUPPORT for line in lines)):
             return None
-        axes.append((0, *full[1:-1], extent))
+        axes.append(full)
+    if scan:
+        # 中段小断口可能使最长连续段失效。回退到总覆盖时也不能少掉一整格。
+        for lines, length, edges in ((rules.horizontal_lines, rules.image_width, axes[1]),
+                                     (rules.vertical_lines, rules.image_height, axes[0])):
+            minimum = edges[-1] - edges[0] - min(b - a for a, b in pairwise(edges)) / 3
+            if any(line.support >= FULL_RULE_SUPPORT and line.support * length < minimum for line in lines):
+                return None
     if len(axes[0]) + len(axes[1]) >= 5:
-        return GridSpec(*axes).compact()
+        return GridSpec((0, *axes[0][1:-1], rules.image_height),
+                        (0, *axes[1][1:-1], rules.image_width)).compact()
 
 
 def closed_grid(rules):
@@ -306,9 +314,13 @@ def closed_grid(rules):
     # 触及两个交点的短线可能界定合并格。孤立的字形笔画不算。
     for lines, positions, edges in ((rules.horizontal_lines, *axes),
                                     (rules.vertical_lines, *axes[::-1])):
+        # 按交点到外框的距离复核。宽表的倾斜容差不能吞掉一整行矮表头或合计格。
+        tolerance = min(b - a for a, b in pairwise(edges)) / 3
         for line in lines:
-            if line.position not in positions and sum(
-                    line.span_start - 2 <= edge <= line.span_end + 2 for edge in edges) >= 2:
+            if line.position in positions:
+                if line.span_start > edges[0] + tolerance or line.span_end < edges[-1] - tolerance:
+                    return None
+            elif sum(line.span_start - 2 <= edge <= line.span_end + 2 for edge in edges) >= 2:
                 return None
     if sum(map(len, axes)) >= 5:
         return GridSpec((0, *axes[0][1:-1], rules.image_height),
@@ -731,7 +743,7 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     scan = region_source == "ruled" and bool(tokens) and not pdf
     ruled = closed_grid(rules) if scan else None
     if ruled is None and tokens and (structure is None or pdf) and rules.strong:
-        ruled = _ruled_grid(rules)
+        ruled = _ruled_grid(rules, scan=scan)
     elif tokens and all(t.pdf_text for t in tokens) and not rules.strong:
         projected = _pdf_grid(tokens, width, height)
         if projected:
@@ -753,13 +765,15 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
 
     # 完整框线或纯空白对齐列优先；存在明显横线（如三线表）时按分数与结构模型择优。
     ranked, seen = [], set()
+    vertical_rules = _strong(rules.vertical_lines, height) if scan else ()
     def rank(item):
         return _has_priority(item, rules), item.score, rules.strong and item.strategy == STRUCTURE
 
     for candidate in sorted(candidates, key=rank, reverse=True):
         if candidate.grid not in seen:
             seen.add(candidate.grid)
-            ranked.append(replace(candidate, grid=replace(candidate.grid, region_source=region_source)))
+            spec = replace(candidate.grid, region_source=region_source, vertical_rules=vertical_rules)
+            ranked.append(replace(candidate, grid=spec))
     if not ranked or ranked[0].score < MIN_AUTOMATIC_SCORE:
         manual = Candidate(GridSpec((0, height), (0, width), region_source=region_source), MANUAL, 0.0)
         return Suggestion(manual, tuple(item for item in ranked if item.grid != manual.grid),

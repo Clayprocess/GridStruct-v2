@@ -160,14 +160,17 @@ def _fragment(token, positions, box, chars, split):
     return replace(token, text=text, box=box, chars=chars, source=source, split=split)
 
 
-def compact_edge(token, cut):
+def compact_edge(token, cut, vertical_rules=()):
     """紧凑词框的边缘擦线。保留明确字间空隙、跨列长框和 PDF 字形的逐字归属。"""
     box = token.box
     spill = min(cut - box.left, box.right - cut)
     if (token.pdf_text or len(token.text) < 3 or not 0 < spill <= min(.4 * box.height, .2 * box.width)
             or len(token.text.split()) != 1 or box.width > len(token.text) * box.height * 1.1):
         return False
-    return not any(a <= cut <= b and b - a >= .25 * box.height
+    # 字间有实线时即使缝窄也分列。轴线穿过字形或没有实线时仍保护紧凑词尾。
+    solid = any(line.position == cut and line.span_start <= box.top and line.span_end >= box.bottom
+                for line in vertical_rules) and _measured(token)
+    return not any(a <= cut <= b and (b - a >= .25 * box.height or solid and a < cut < b)
                    for (_, _, a), (_, b, _) in zip(token.chars, token.chars[1:]))
 
 
@@ -183,7 +186,7 @@ def split_at_columns(token, grid):
     cuts = [lines[index] for index in range(1, len(lines) - 1)
             if token.box.left < lines[index] < token.box.right
             and grid.anchor(row, index - 1) != grid.anchor(row, index)]
-    if grid.region_source == "ruled" and cuts and all(compact_edge(token, x) for x in cuts):
+    if grid.region_source == "ruled" and cuts and all(compact_edge(token, x, grid.vertical_rules) for x in cuts):
         return (token,)
     if not cuts:
         return (token,)

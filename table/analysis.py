@@ -87,7 +87,7 @@ def _line_count(mask, axis, extent):
 
 
 def _trim_extensions(across, down, xs, ys, gap):
-    """裁掉越过闭合横边的孤立竖线。外侧还有半宽横线或并行列框时保留原范围。"""
+    """裁掉越过闭合横边的孤立竖线。局部合计格即使不足半宽也要保留。"""
     height, width = across.shape
     coverage = np.count_nonzero(across, axis=1) / width
     borders = np.flatnonzero(coverage >= .85)
@@ -99,6 +99,9 @@ def _trim_extensions(across, down, xs, ys, gap):
         if abs(y - ys[edge]) <= gap:
             continue
         outside = slice(y - direction * gap, None, -direction)
+        # 最后一行可能只剩一格，不能要求两条竖边仍位于整表左右两端。
+        if across[outside].any() and _line_count(down[outside], 0, abs(y - ys[edge]) - gap + 1) >= 2:
+            continue
         if (all(side[y-gap:y+gap+1].any() for side in sides)
                 and not all(side[outside].any() for side in sides)
                 and not np.any(coverage[outside] >= TABLE_LINE_COVERAGE)):

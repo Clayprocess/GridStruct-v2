@@ -99,6 +99,8 @@ class GridSpec:
     merges: tuple = ()
     # 空表也要把外框来源交给校对层。网格方案按几何去重，来源不参与比较。
     region_source: Literal["ruled", "borderless", "manual", "fallback"] = field(default="manual", compare=False)
+    # 落格时需区分穿过字缝的实线和模型估计的列轴。证据保留裁区原坐标，不随拖线平移。
+    vertical_rules: tuple = field(default=(), compare=False, repr=False)
     _merge_map: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
@@ -217,12 +219,10 @@ class GridSpec:
 
     def with_merge(self, merge):
         """新合并吞掉与它相交的旧合并。"""
-        return GridSpec(self.horizontal_lines, self.vertical_lines,
-                        (*(m for m in self.merges if not m.overlaps(merge)), merge))
+        return replace(self, merges=(*(m for m in self.merges if not m.overlaps(merge)), merge))
 
     def without_merges(self, cells):
-        return GridSpec(self.horizontal_lines, self.vertical_lines,
-                        tuple(m for m in self.merges if not any(m.contains(*cell) for cell in cells)))
+        return replace(self, merges=tuple(m for m in self.merges if not any(m.contains(*cell) for cell in cells)))
 
 
 @dataclass(frozen=True, slots=True)

@@ -10,7 +10,7 @@ from PySide6.QtGui import QImage
 
 from table import analysis, grid
 from table.deskew import detect_skew, straighten
-from table.model import GridSpec, Rect, SourceSpan, Token
+from table.model import CellMerge, GridSpec, Rect, SourceSpan, Token
 from table.pages import ImagePage
 from table.review import build_document
 
@@ -154,3 +154,69 @@ def test_nested_regions_deduplicate_only_shared_sources():
     inner = _word("same", 150, 235)
     rect, = analysis.document_regions(pixels, [outside, inner])
     assert rect.contains(150, 50) and rect.contains(150, 235)
+
+
+@pytest.mark.parametrize("start", [320, 450])
+def test_keep_partial_total_row(start):
+    pixels = np.full((840, 640, 3), 255, np.uint8)
+    pixels[60:221:80, 60:581] = 0
+    pixels[60:221, 60:581:130] = 0
+    pixels[220:301, start:581:130] = 0
+    pixels[300, start:581] = 0
+    totals = tuple(_word(str(120 + i), x + 20, 250) for i, x in enumerate(range(60, 580, 130))
+                   if x >= start)
+    model = Mock()
+    model.suggest_grid.return_value = None
+    tokens, (table,) = analysis.analyze(_image(pixels), tokens=totals, structure_recognizer=model)
+    assert table.rect.bottom() >= 300
+    assert analysis.unassigned_sources(tokens, (table,)) == ((), ())
+
+
+def test_solid_divider_in_narrow_glyph_gap():
+    pixels = np.full((211, 301, 3), 255, np.uint8)
+    pixels[5:206:40, 5:296] = 0
+    pixels[5:206, 5:296:145] = 0
+    chars = tuple((str(i), x, x + 8) for i, x in enumerate(range(80, 141, 10), 1)) + (("8", 152, 158),)
+    words = [Token("12345678", .99, Rect(75, y, 158, y + 20), chars) for y in range(15, 206, 40)]
+    spec = grid.suggest(pixels, words, region_source="ruled").selected.grid
+    assert spec.vertical_lines == (0, 150, 301)
+    assert build_document(words, spec).rows == (("1234567", "8"),) * 5
+    restored = spec.with_merge(CellMerge(0, 0, 1, 2)).without_merges({(0, 0)})
+    assert restored.region_source == "ruled"
+    assert build_document(words, restored).rows == (("1234567", "8"),) * 5
+    crossed = Token("12345678", .99, words[0].box, chars[:-1] + (("8", 149, 158),))
+    assert build_document([crossed], spec).rows[0] == ("12345678", "")
+    # 同一缝隙若只有模型轴，不能据此把词尾移到下一格。
+    inferred = GridSpec(spec.horizontal_lines, spec.vertical_lines, region_source="ruled")
+    assert build_document(words, inferred).rows == (("12345678", ""),) * 5
+
+
+@pytest.mark.parametrize("bottom", [False, True])
+def test_short_merged_edge_row_beats_false_full_divider(bottom):
+    pixels = np.full((385, 1600, 3), 255, np.uint8)
+    xs = (4, 320, 640, 960, 1280, 1595)
+    ys = (4, 22, 67, 112, 157, 202, 247, 292, 337, 380)
+    if bottom:
+        ys = tuple(384 - y for y in reversed(ys))
+    for y in ys:
+        cv2.line(pixels, (xs[0], y), (xs[-1], y), (0, 0, 0), 2)
+    for x in xs:
+        top = ys[1] if x == xs[1] and not bottom else ys[0]
+        end = ys[-2] if x == xs[1] and bottom else ys[-1]
+        cv2.line(pixels, (x, top), (x, end), (0, 0, 0), 2)
+    row = 8 if bottom else 0
+    label = Token("HEAD", .99, Rect(296, ys[row] + 2, 344, ys[row] + 16))
+    words = [label, *(_word("data", x + 40, ys[r] + 10)
+                      for r in range(9) if r != row for x in xs[:-1])]
+    proposal = GridSpec((0, *ys[1:-1], 385), (0, *xs[1:-1], 1600), (CellMerge(row, 0, row+1, 2),))
+    spec = grid.suggest(pixels, words, proposal, region_source="ruled").selected.grid
+    assert spec.merges == proposal.merges
+    assert build_document(words, spec).rows[row][:2] == ("HEAD", "")
+    assert grid.suggest(pixels, words, region_source="ruled").selected.strategy != grid.RULES
+
+    # 同样的窄表头，竖线只有中段小缺口时仍可按整列覆盖复原。
+    cv2.line(pixels, (xs[1], ys[0]), (xs[1], ys[-1]), (0, 0, 0), 2)
+    pixels[180:184, xs[1]-1:xs[1]+2] = 255
+    result = grid.suggest(pixels, words[1:], region_source="ruled")
+    assert result.selected.strategy == grid.RULES
+    assert result.selected.grid.column_count == 5
