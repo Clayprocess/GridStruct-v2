@@ -8,6 +8,7 @@ from PySide6.QtCore import (QAbstractNativeEventFilter, QMutex, QMutexLocker,
                             QObject, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Signal)
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import isValid
 from styles import tokens as T
 
 
@@ -91,6 +92,13 @@ def _clamp_point(point, rect):
                   max(rect.top(), min(point.y(), rect.bottom())))
 
 
+def _live_records(manager):
+    # PySide 可能在窗口销毁时释放共享 QScreen 包装，此时没有 screenRemoved 信号。
+    if not all(map(isValid, manager._records)):
+        manager.refresh()
+    return manager._records
+
+
 def _nearest_screen(records, point):
     # 混合 DPI 下 Qt 保留物理原点，显示器之间可能有逻辑空隙。
     for screen, (logical, _, _) in records.items():
@@ -133,6 +141,16 @@ class ScreenManager(QObject):
         if cls._instance is None:
             cls._instance = cls(QApplication.instance())
         return cls._instance
+
+    @property
+    def screens(self):
+        if not all(map(isValid, self._screens)):
+            self.refresh()
+        return self._screens
+
+    @screens.setter
+    def screens(self, screens):
+        self._screens = screens
 
     def _watch(self, screen):
         screen.geometryChanged.connect(self.refresh)
@@ -225,10 +243,10 @@ class ScreenManager(QObject):
         raise RuntimeError("屏幕分辨率或缩放正在切换，请稍候重试截图。")
 
     def screen_at(self, point):
-        return _nearest_screen(self._records, point)
+        return _nearest_screen(_live_records(self), point)
 
     def physical_screen_at(self, point):
-        return next((screen for screen, (logical, physical, dpr) in self._records.items()
+        return next((screen for screen, (logical, physical, dpr) in _live_records(self).items()
                      if physical.contains(point)), None)
 
     def logical_to_physical(self, point, screen):

@@ -5,13 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
+from shiboken6 import isValid
 
 from capture import DesktopCapture, ScreenFrame, ScreenManager, ScreenShotWindow, snap
 from styles import tokens as T
 from tools.check_capture_overlay import event, render
-from tools.check_snap_hit import CLOSE, NEXT_TAB, FakeAccessible, FakeUiaTree, FakeUser32, WINDOW, tree
+from tools.check_snap_hit import CLOSE, NEXT_TAB, FakeAccessible, FakeUiaTree, FakeUser32, TOOLBAR, WINDOW, settle, tree
 
 
 @pytest.fixture
@@ -67,6 +68,36 @@ def test_physical_click_no_extra_pixels(desktop, target, point):
     expected = image.copy()
     expected.fill(QColor(T.LIGHT["background"]))
     assert image == expected
+
+
+def test_overlay_move_and_close_preserves_shared_screen(desktop, qapp):
+    c = desktop()
+    original = c._manager.screens
+    c._pick_pixel()
+    c._windows[0].mouseMoveEvent(event(CLOSE.center()))
+    assert c._frame_timer.isActive()
+    c.close()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert all(isValid(screen) for screen in original)
+    assert original == tuple(qapp.screens())
+
+
+@pytest.mark.parametrize("lookup", ["screens", "logical", "physical"])
+def test_deleted_screen_wrapper_refreshes_mapping(qapp, monkeypatch, lookup):
+    manager = ScreenManager.instance()
+    # 用可安全销毁的 QObject 模拟失效包装，不销毁平台实际显示器。
+    stale = QObject()
+    monkeypatch.setattr(manager, "screens", (stale,))
+    monkeypatch.setattr(manager, "_records", {stale: (WINDOW, WINDOW, 1)})
+    stale.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert not isValid(stale)
+    if lookup == "logical":
+        assert manager.screen_at(QPoint(30, 30)) is qapp.primaryScreen()
+    elif lookup == "physical":
+        assert manager.physical_screen_at(QPoint(30, 30)) is qapp.primaryScreen()
+    assert manager.screens == tuple(qapp.screens()) == tuple(manager._records)
+    assert manager.screens[0].geometry() == qapp.primaryScreen().geometry()
 
 
 def test_per_screen_mask_and_hits(desktop):
@@ -176,6 +207,52 @@ def reply(d, rects, request=None, **kwargs):
     d._on_result(snap._Result(request or d._worker.submit.call_args.args[0], rects, **kwargs))
 
 
+def test_cross_screen_wheel_preview_is_not_confirmed_on_new_leaf(desktop):
+    parent = QRect(3500, 200, 1000, 650)
+    left, right = QRect(3550, 300, 45, 30), QRect(4090, 500, 48, 26)
+    c = desktop((LEFT, RIGHT), parent)
+    d = c._snap
+    d._only_window = False
+    d._worker = Mock()
+    d._worker.abandon_if_hung.return_value = None
+    d._frames = {}
+    d.detect(*c._manager._native_sample(left.center(), c._windows[0].frame.screen))
+    reply(d, [left])
+    d.step_level(1)
+    assert d.pixels == parent and d.confirmed
+    pos = right.center()
+    d.detect(pos)
+    assert d.pixels == parent and not d.confirmed
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert not c._sel and c._click_timer.isActive()
+    reply(d, [right])
+    assert c.selection_pixels == right
+    assert c.capture.crop(c._sel, c.selection_pixels).size() == right.size()
+
+
+def test_worker_retry_excludes_noncontaining_ancestor(desktop, qapp, monkeypatch):
+    bogus = QRect(113, 16, 8, 7)
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (TOOLBAR, [3]), 3: (bogus, [4]), 4: (CLOSE, [])}, deepest=True)
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+    d = desktop()._snap
+    d._only_window = False
+    d._frames = {}
+    boxes = []
+    d.regionDetected.connect(boxes.append)
+    d.detect(CLOSE.center())
+    settle(qapp, d)
+    assert d._chain == [CLOSE, TOOLBAR, WINDOW]
+    parents = provider.parent_calls
+    inner, path, timestamp, point = d._hits[d._shown_key]
+    d._hits[d._shown_key] = inner, path, timestamp - 1.04, point
+    d._refresh_hover()
+    settle(qapp, d)
+    assert provider.parent_calls == parents and provider.calls >= 4
+    assert d._chain == [CLOSE, TOOLBAR, WINDOW] and bogus not in boxes
+    assert all(bogus not in full for full, _ in provider._walks.values())
+
+
 def test_1000_swaps_only_publish_current(detector):
     c, d = detector
     published = []
@@ -246,6 +323,28 @@ def test_fast_click(detector, when, monkeypatch):
         assert not d._refresh_timer.isActive()
 
 
+@pytest.mark.parametrize("dx", [0, 1])
+def test_double_click_invalidates_waiting_single_click(detector, dx):
+    c, d = detector
+    first = CLOSE.center()
+    second = first + QPoint(dx, 0)
+    window = c._windows[0]
+    window.mousePressEvent(event(first))
+    window.mouseReleaseEvent(event(first))
+    stale = d._active
+    assert c._click_timer.isActive()
+    window.mouseDoubleClickEvent(event(second))
+    assert not c._click_timer.isActive() and d._active != stale
+    assert d._active.point == second.toTuple()
+    reply(d, [CLOSE], stale)
+    assert not c._sel and not c._pending_snap
+    target = CLOSE.adjusted(-3, -3, 3, 3)
+    reply(d, [target])
+    assert not c._sel and c._pending_snap == target
+    window.mouseReleaseEvent(event(second))
+    assert c.selection_pixels == target
+
+
 def test_press_in_old_container_waits_for_same_point(detector):
     c, d = detector
     pos = NEXT_TAB.center()
@@ -293,6 +392,48 @@ def test_control_over_visual(detector, kind, visual_first):
     c.mouse_press(event(pos))
     c.mouse_release(event(pos))
     assert c.selection_pixels == (cell.adjusted(-1, -1, 0, 0) if kind == 50020 else CLOSE)
+
+
+@pytest.mark.parametrize("kind", [50000, 50011, 50014])
+def test_image_inside_action_beats_visual_grid(detector, kind):
+    c, d = detector
+    pos = CLOSE.center()
+    cell = CLOSE.adjusted(-30, -10, 30, 10)
+    screen = c._windows[0].frame.screen
+    d._frames = {screen: c._windows[0].frame}
+    d._grids[(7, WINDOW.getRect()), screen] = ((cell,),)
+    d.detect(pos)
+    assert d.pixels == cell
+    provider = FakeAccessible(tree(), uia={7})
+    provider._uia = FakeUiaTree({"window": [("action", CLOSE)], "action": [("icon", CLOSE.adjusted(3, 3, -3, -3))]},
+                                {"action": kind, "icon": 50006})
+    path = provider.hit_path(7, *pos.toTuple())
+    assert provider.control == CLOSE and path == [CLOSE]
+    reply(d, path, control=provider.control)
+    assert d.pixels == CLOSE and not d.cells_at(pos)
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert c.selection_pixels == CLOSE
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_hung_render_child_never_enters_com(warm):
+    provider = FakeAccessible({1: (WINDOW, [])}, browsers={1})
+    provider.widgets[1] = [8, 9]
+    provider._user32.IsWindowVisible = lambda hwnd: True
+    probes = provider._user32.SendMessageTimeoutW = Mock(side_effect=lambda hwnd, *_: hwnd != 8)
+    names = provider._read_name = Mock()
+    provider._uia = FakeUiaTree({"window": [("button", CLOSE)]})
+    roots = provider._uia._root = Mock(wraps=provider._uia._root)
+    if warm:
+        provider.warm(1, None)
+    assert provider.hit_path(1, 115, 18) == [CLOSE]
+    checked = [call.args[0] for call in probes.call_args_list]
+    assert checked.count(8) == 1 and 9 in checked
+    assert [call.args[0] for call in names.call_args_list] == [1, 9]
+    roots.assert_called_once_with(9)
+    provider.close()
+    assert sorted(provider.acquired) == sorted(provider.released)
 
 
 @pytest.mark.parametrize("preferred", [True, False])

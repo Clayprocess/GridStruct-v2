@@ -449,6 +449,8 @@ class ScreenShotWindow(QObject):
     def mouse_press(self, event):
         if self._frozen or self._refreshing or event.button() != Qt.LeftButton:
             return
+        if self._click_timer.isActive():
+            self._snap.pause()
         self._clear_press()
         previous, dirty = (self._sel, self.selection_pixels), self._hover_region()
         # 按下尚未跨屏抓取鼠标，事件坐标可保留队列中的起点而不会被最新光标覆盖。
@@ -495,7 +497,7 @@ class ScreenShotWindow(QObject):
         self._frame_timer.stop()
         self._queued_move = None
 
-    def queue_move(self, event, screen):
+    def queue_move(self, event):
         if self._frozen or self._refreshing or self._click_timer.isActive():
             return
         if self._pending_snap is not None:
@@ -504,6 +506,8 @@ class ScreenShotWindow(QObject):
             return
         self._queued_move = event.globalPosition(), event.modifiers()
         if not self._frame_timer.isActive():
+            # QWidget.screen() 会把共享屏幕包装归给遮罩，关窗后截图、录屏再取就已失效。
+            screen = self._manager.screen_at(self._queued_move[0].toPoint())
             self._frame_timer.start(max(1, int(1000 / screen.refreshRate())))
 
     def _flush_move(self):
@@ -619,6 +623,10 @@ class ScreenShotWindow(QObject):
         self.selectionChanged.emit(QRect(self._sel))
 
     def mouse_double_click(self, event):
+        if self._click_timer.isActive():
+            # Qt 用双击事件替代第二次按下。第一击尚未落框时，必须换到新请求再等松开。
+            self.mouse_press(event)
+            return
         if self._frozen or self._refreshing or event.button() != Qt.LeftButton or self._sel.isEmpty():
             return
         pos, pixel, _ = self._manager.event_sample(event.globalPosition())
@@ -1062,7 +1070,7 @@ class _ScreenOverlay(QWidget):
             # 离开工具条回到遮罩，第一帧立即恢复放大镜。
             self.controller.mouse_move(event)
         else:
-            self.controller.queue_move(event, self.screen())
+            self.controller.queue_move(event)
 
     def mouseReleaseEvent(self, event):
         self.controller.mouse_release(event)

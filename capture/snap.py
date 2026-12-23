@@ -348,6 +348,9 @@ class RegionDetector(QObject):
             # 同步信号可能刚好完成等待中的单击，不能再为它启动轮询。
             if self._shown_key is None:
                 return
+        else:
+            # 同窗等新点时保留旧框仅为防闪；滚轮选中的大父框不能替代新点的叶子。
+            self.confirmed = False
         # 只有鼠标停在上次查询的同一点才沿用结果：在框内移动也要重查，否则停在大容器空白处后
         # 移到里面的按钮上要等结果过期才收紧（Qoder 等网页界面最明显，同 PixPin 每次移动都查）。
         # 停住时结果只沿用 1 秒：Chrome 等程序首次被查询后才逐步建好无障碍树，停住不动也要能细化。
@@ -483,6 +486,7 @@ class RegionDetector(QObject):
         self._refresh_timer.stop()
         self._cancel_grid()
         self._shown_key = None
+        self.confirmed = False
         self._level, self._chain = 0, []
         if self._active is not None:
             self._active = None
@@ -798,6 +802,7 @@ class _Accessibility:
         self._names = {}  # hwnd -> 进程名
         self._classes = {}  # hwnd -> 窗口类名
         self._woken = set()  # 已唤醒无障碍树的浏览器类窗口
+        self._child_retry = {}
         self._uia = None  # 首次用到 UIA 的程序时才创建
         # 本次查询含一次性的大批量取子元素（如 Excel 整屏单元格）：耗时不算进慢窗口降级。
         self.one_off = False
@@ -912,6 +917,15 @@ class _Accessibility:
         elif self._root(hwnd) and self._is_browser(hwnd) and hwnd not in self._woken:
             self._wake(hwnd)
 
+    def _child_responsive(self, hwnd):
+        # 渲染子窗口可能属于另一进程。短暂缓存失败，避免读名与 UIA 连续等待同一个超时。
+        if _hung(hwnd) or time.monotonic() < self._child_retry.get(hwnd, 0):
+            return False
+        if self._responsive(hwnd):
+            return True
+        self._child_retry[hwnd] = time.monotonic() + _HIT_REUSE_S
+        return False
+
     def _wake(self, hwnd, point=None):
         """取一次客户区名字：Chromium/Electron 收到无障碍查询才打开完整的树（同 PixPin），每个窗口一次。
 
@@ -922,7 +936,8 @@ class _Accessibility:
         for target in [hwnd] + self._render_widgets(hwnd, point):
             if self.interrupted():
                 return
-            self._read_name(target)
+            if target == hwnd or self._child_responsive(target):
+                self._read_name(target)
         self._woken.add(hwnd)
 
     def _render_widgets(self, hwnd, point=None):
@@ -955,7 +970,7 @@ class _Accessibility:
             if self.interrupted():
                 return []
             if (self._user32.IsWindowVisible(child) and self._user32.GetWindowRect(child, ctypes.byref(rc))
-                    and rc.left <= x < rc.right and rc.top <= y < rc.bottom):
+                    and rc.left <= x < rc.right and rc.top <= y < rc.bottom and self._child_responsive(child)):
                 path = self._uia_path(child, x, y)
                 if not _shallow(path, QRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)):
                     return path
@@ -1038,7 +1053,8 @@ class _Accessibility:
             if current is not node:
                 self._release(current)
             self._drop_deep()
-        unique = dict.fromkeys(r.getRect() for r in found + rects)
+        # 静止重查直接复用整条缓存，不能把只包含鼠标、不包含叶子的伪父框排成新叶子。
+        unique = dict.fromkeys(r.getRect() for r in found + rects if r.contains(rects[-1]))
         full = sorted((QRect(*r) for r in unique), key=lambda r: r.width() * r.height(), reverse=True)
         self._walks[key] = (full, complete)
         return full
@@ -1258,9 +1274,9 @@ class _UiaTree:
             visible = not rect.isEmpty() and child.value not in self._offscreen
             found = [rect] + below if visible else below
             kind = self._types[child.value]
-            # 文字是按钮/单元格的内容，不改变命中身份；格内有独立按钮则优先按钮。
+            # 图标和文字是控件的装饰；独立的嵌套控件仍有自己的命中身份。
             if visible and kind in self._ACTIONS and self.control is None and (
-                    not solid or self._types[self._leaf[1].value] == 50020):
+                    not solid or self._types[self._leaf[1].value] in (50006, 50020)):
                 self.control = rect
                 self._leaf = (node, child)
                 return [rect], True

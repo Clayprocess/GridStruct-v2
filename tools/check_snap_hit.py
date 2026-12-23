@@ -40,6 +40,7 @@ class FakeAccessible(snap._Accessibility):
         self._walks = {}
         self._names = {}
         self._woken = set()
+        self._child_retry = {}
         self._uia = FakeUiaTree({})  # 默认 UIA 什么也取不到
         self.browser_hwnds = set(browsers)
         self.uia_hwnds = set(uia)
