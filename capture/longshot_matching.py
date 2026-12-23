@@ -5,6 +5,9 @@ from typing import NamedTuple
 import numpy as np
 from PySide6.QtGui import QImage, QPixmap
 
+# 两个以上可信位置是停止注入的证据，不能和暂时没找到交叠混为一谈。
+AMBIGUOUS = object()
+
 
 def _pixels(pixmap):
     image = pixmap if isinstance(pixmap, QImage) else pixmap.toImage()
@@ -34,6 +37,11 @@ def _has_position_detail(pixels, keys):
 
 def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0, footer=0, veto=False) -> int:
     """返回唯一重叠高度；只作反向否决时，任一精确副本均可构成冲突。"""
+    cut = overlap_candidate(stitched, new, strip_h, header=header, footer=footer, veto=veto)
+    return 0 if cut is AMBIGUOUS else cut
+
+
+def overlap_candidate(stitched, new, strip_h=24, *, header=0, footer=0, veto=False):
     height = min(stitched.height(), new.height()) - header - footer
     if stitched.width() != new.width() or height <= 0:
         return 0
@@ -41,6 +49,8 @@ def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0
     source_image, source = _pixels(tail)
     target_image, target = _pixels(new)
     cut = _matching_rows(source, target[header:header + height], strip_h, veto=veto)
+    if cut == 0:
+        return AMBIGUOUS
     return cut + header if cut else 0
 
 
@@ -239,7 +249,7 @@ def context_matches(previous, new, start, rows):
         # 仅在旧路径完全没有候选时投票；不能用容差结果覆盖竞争位置。
         gray_a, gray_b = _gray_rows(a), _gray_rows(b)
         motion = _voted_motion(gray_a[start:end], gray_b[start:end])
-        if motion:
+        if motion and motion is not AMBIGUOUS:
             d, _, _, header, footer = motion
             # 滚动条也可能贯穿框外参考带，不能据此把静止的桌面当作滚动正文。
             active = _moving_rows(_interior(gray_a), _interior(gray_b))
@@ -373,6 +383,23 @@ def _moving_rows(a, b):
     return np.flatnonzero(np.mean(np.abs(a - b) > _GRAY_TOLERANCE, axis=1) > .015)
 
 
+def _fixed_edge(still, shifted):
+    # 时钟可以覆盖一小片边缘。多数列原位不变、按正文平移反而冲突，才把连续边缘判成固定栏。
+    fixed = (still & shifted).mean(axis=1) > .5
+    return int(np.flatnonzero(~fixed).min(initial=len(fixed)))
+
+
+def _shared_detail(a, b):
+    # 纯横线在横向没有梯度。按每行真实边缘的重合比例核对，留白不计票，局部大图只占所在行。
+    left = np.diff(a, axis=1)
+    right = np.diff(b, axis=1)
+    detail = np.maximum(np.abs(left), np.abs(right))
+    shared = (np.abs(left - right) <= detail // 2) & (detail > _GRAY_TOLERANCE)
+    counts = (detail > _GRAY_TOLERANCE).sum(axis=1)
+    supported = shared.sum(axis=1) / np.maximum(1, counts)
+    return np.count_nonzero(supported >= .25) >= max(4, np.count_nonzero(counts) // 3)
+
+
 def _local_noise(a, b):
     residual = a - b
     diff = np.abs(residual) > _GRAY_TOLERANCE
@@ -429,6 +456,8 @@ def _vote(a, b):
         for strip, block in zip(np.array_split(source, 4, axis=1), np.array_split(target[y:y + band], 4, axis=1)):
             if block.shape[1] < 3 or np.std(np.diff(block, axis=0)) < 3 or block[:, :, 0].std() < 5:
                 continue
+            if not np.any(block[:, :, 1]):
+                continue  # 同一根水平线横跨多个块，不能重复投票。
             # 同屏位置静止的栏和角标没有提名权，重复正文仍须检查其他所有位移。
             if np.mean(np.abs(strip[y:y + band] - block)) < 2:
                 continue
@@ -452,7 +481,7 @@ def _vote(a, b):
     tied = np.flatnonzero(confidence == peak)
     best = tied[np.argmax(strength[tied] / votes[tied])]
     if np.any((np.abs(shifts - shifts[best]) > 2) & (confidence >= peak - .15)):
-        return None
+        return AMBIGUOUS
     return int(shifts[best]) if abs(shifts[best]) <= rows * 2 // 3 else None
 
 
@@ -470,6 +499,8 @@ def _voted_motion(a, b):
     if rows < 24:
         return None
     shift = _vote(a[top:height - bottom], b[top:height - bottom])
+    if shift is AMBIGUOUS:
+        return AMBIGUOUS
     if not shift:
         return None
     # 静止也可能是页边留白。只有按实际位移对齐后发生冲突的边缘才视为固定栏。
@@ -479,8 +510,15 @@ def _voted_motion(a, b):
         top = 0
     if bottom and x[-bottom:].std() < 4 and not len(_moving_rows(x[-bottom:], y[height - bottom - d:height - d])):
         bottom = 0
+    still = np.abs(x - y) <= _GRAY_TOLERANCE
+    shifted = np.abs(x[d:] - y[:-d]) > _GRAY_TOLERANCE
+    top = max(top, _fixed_edge(still[:-d], shifted))
+    bottom = max(bottom, _fixed_edge(still[d:][::-1], shifted[::-1]))
     left, right = top + max(0, -shift), height - bottom - max(0, shift)
-    if not _local_noise(a[left + shift:right + shift], b[left:right]):
+    if right - left < 4:
+        return None
+    src, dst = a[left + shift:right + shift], b[left:right]
+    if not _local_noise(src, dst) or not _shared_detail(src, dst):
         return None
     return Motion(shift, left, right, top, bottom)
 
@@ -501,16 +539,18 @@ def restore_overlays(out, previous, current, start, delta, header, cut):
     still = cv2.inRange(cv2.absdiff(before, after[top:edge]), (0,) * 4, (8,) * 4)
     # 白底上静止的图标会与整片纸面连通，用已配准正文的残差分开两者。
     changed = ~cv2.inRange(cv2.absdiff(before, after[header:cut]), (0,) * 4, (10,) * 4)
-    mask = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    mask &= still
-    core = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
-    mask &= cv2.dilate(core, np.ones((3, 3), np.uint8))
+    # 小步时残差只剩两弯月牙，下缘还可能越过接缝。膨胀只用于连通轮廓，写回仍按原残差。
+    residual = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    mask = cv2.dilate(residual, np.ones((7, 7), np.uint8)) & still
+    core = cv2.erode(mask, np.ones((3, 3), np.uint8))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-    for idx, (x, y, w, h, size) in enumerate(stats[1:], 1):
+    for idx in np.unique(labels[core != 0]):
+        x, y, w, h, size = stats[idx]
         if (min(w, h) < 12 or max(w, h) > min(width, height) // 3
-                or x == 0 or y == 0 or x + w >= width or y + h >= len(mask) or size < w * h // 2):
+                or x == 0 or y == 0 or x + w >= width or size < w * h // 4):
             continue
-        block = labels[y:y + h, x:x + w] == idx
+        region = np.s_[y:y + h, x:x + w]
+        block = (labels[region] == idx) & (residual[region] != 0)
         row, col = top + y, slice(x, x + w)
         exposed = b[row - delta:row - delta + h, col]
         fixed = b[row:row + h, col]
@@ -523,12 +563,16 @@ def restore_overlays(out, previous, current, start, delta, header, cut):
             selected[row:row + n, col][block[:n]] = fixed[:n][block[:n]]
 
 
+def shift_candidate(previous, new):
+    if previous.size() != new.size():
+        return None
+    return _voted_motion(_gray(previous), _gray(new))
+
+
 def find_shift(previous: QPixmap, new: QPixmap):
     """向前滚动的容差定位，返回 (cut, header, footer)：new[cut:] 是新内容（含底栏），
     已拼接结果需先去掉末尾 footer 行旧底栏；无法唯一确认时返回 (0, 0, 0)。"""
-    if previous.size() != new.size():
-        return 0, 0, 0
-    motion = _voted_motion(_gray(previous), _gray(new))
-    if motion is None or motion.delta <= 0:
+    motion = shift_candidate(previous, new)
+    if motion is None or motion is AMBIGUOUS or motion.delta <= 0:
         return 0, 0, 0
     return motion.last, motion.header, motion.footer

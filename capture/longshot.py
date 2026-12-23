@@ -23,8 +23,8 @@ from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
 from .longshot_matching import (
-    Motion, context_agrees, context_matches, find_overlap, find_shift, find_viewport_end as _find_viewport_end,
-    history_agrees, quiet_frame, restore_overlays,
+    AMBIGUOUS, Motion, context_agrees, context_matches, find_overlap, find_viewport_end as _find_viewport_end,
+    history_agrees, overlap_candidate, quiet_frame, restore_overlays, shift_candidate,
 )
 
 _IS_WIN = sys.platform == "win32"
@@ -422,6 +422,7 @@ class ImageStitcher:
         self._preserve_tail = False
         self._viewport_end = 0
         self._header = self._footer = 0
+        self.ambiguous = False
 
     def history_position(self, sample, inner, motion=None):
         """两份参考都无法定位时，只查远处历史，并核对选区两侧已保存的正文。"""
@@ -455,6 +456,7 @@ class ImageStitcher:
         return max(0, self._viewport_end - self._last_input.height())
 
     def feed(self, pm: QPixmap | QImage, reverse=False, *, shift=None, position=None, recover=False) -> bool:
+        self.ambiguous = False
         if isinstance(pm, QPixmap):
             pm = pm.toImage()
         if self._horizontal:
@@ -485,13 +487,21 @@ class ImageStitcher:
         if position is None:
             # 保尾时，历史末端不一定是最近的视口。
             source = self._last_input if self._preserve_tail else self._stitched
-            cut = find_overlap(source, pm, header=header, footer=footer)
-            if cut <= 0 and not self._preserve_tail:
-                cut, header, footer = find_shift(self._last_input, pm)
+            cut = overlap_candidate(source, pm, header=header, footer=footer)
+            if not cut and not self._preserve_tail:
+                motion = shift_candidate(self._last_input, pm)
+                if motion is AMBIGUOUS:
+                    cut = AMBIGUOUS
+                elif motion and motion.delta > 0:
+                    cut, header, footer = motion.last, motion.header, motion.footer
+            if cut is AMBIGUOUS:
+                self.ambiguous = True
+                return False
             if cut <= header or cut >= pm.height() - footer:
                 return False
             if find_overlap(pm, self._last_input, header=header, footer=footer, veto=True):
                 # 长周期列表可能各有一个唯一的正向和反向解，滚轮方向不足以消除歧义。
+                self.ambiguous = True
                 return False
             position = self._viewport_end - footer - cut, header, footer
         start, header, footer = position
@@ -700,9 +710,13 @@ class _Match:
         stitcher = self._stitcher
         if self._reference is None:
             # 补偿可能回到上一次已保存的位置。只移动视口，不能走手动反向裁尾。
-            if self._backtracking and stitcher.relocate(self.frame):
-                return True
-            return stitcher.feed(self.frame, reverse=self._reverse, recover=self._recovering)
+            accepted = (self._backtracking and stitcher.relocate(self.frame)) or stitcher.feed(
+                self.frame, reverse=self._reverse, recover=self._recovering)
+            if accepted:
+                self._ambiguity = None
+            elif stitcher.ambiguous:
+                self._ambiguity = AMBIGUOUS
+            return accepted
         before = stitcher.height
         position, motion = self._position() or (None, None)
         previous = stitcher.viewport_start
@@ -1498,6 +1512,9 @@ class LongShotFlow(QObject):
 
     def _settle_sample(self, changed, stable=False):
         automatic = self._bar.mode.isChecked()
+        if automatic and self._samples >= 4 and self._ambiguity is AMBIGUOUS:
+            self._enter_recovery()
+            return
         # 16ms 的两次读屏可能刚好落在同一显示帧，仍需约 50ms 静止才能结束采样。
         if automatic and self._samples >= 4 and (self._matched or (self._injected_step < 0 and not changed)):
             self._sample_timer.stop()

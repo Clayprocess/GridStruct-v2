@@ -322,3 +322,72 @@ def test_auto_worker_keeps_history_when_compensation_overshoots(scroll):
     drive(314)
     assert flow._stitcher.result.toImage() == pixmap(page[:914]).toImage()
     assert not flow._recovering and flow._auto_timer.isActive()
+
+
+def test_single_rule_cannot_align_unrelated_text(qapp):
+    page = np.full((1100, 320, 3), 255, np.uint8)
+    for y, label, baseline, scale in ((315, "old", 390, .6), (770, "NEW", 720, .45)):
+        cv2.line(page, (0, y), (319, y), (0, 0, 0))
+        cv2.putText(page, label, (40, baseline), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0))
+    a, b = pixmap(page[:600]), pixmap(page[500:])
+    s = ImageStitcher()
+    assert s.feed(a)
+    assert not s.feed(b)
+    assert s.result.toImage() == a.toImage()
+    assert find_shift(a, b) == (0, 0, 0)
+
+
+def test_footer_counter_does_not_cover_orders(qapp):
+    page = np.full((790, 320, 3), 255, np.uint8)
+    for i, y in enumerate(range(20, len(page), 30)):
+        cv2.putText(page, f"Order {i * 5317:08d}", (15, y),
+                    cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 0, 0), 1, cv2.LINE_AA)
+    s = ImageStitcher()
+    for i, offset in enumerate((0, 95, 190)):
+        view = page[offset:offset + 600].copy()
+        view[-36:] = 235
+        view[-5:, 100:180] -= 15 * i
+        assert s.feed(pixmap(view))
+        expected = page[:offset + 600].copy()
+        expected[-36:] = view[-36:]
+        assert s.result.toImage() == pixmap(expected).toImage()
+        if i:
+            assert s._footer == 36
+
+
+@pytest.mark.parametrize("step", [1, 5, 10])
+def test_small_scroll_keeps_one_complete_floating_circle(qapp, step):
+    page = texture()
+    page[:, 210:] = 255
+    s = ImageStitcher()
+    for offset in range(0, 6 * step, step):
+        expected = page[:offset + 600].copy()
+        cv2.circle(expected, (265, 574 + offset), 22, (50, 80, 150), -1)
+        assert s.feed(pixmap(expected[offset:]))
+        assert s.result.toImage() == pixmap(expected).toImage(), offset
+
+
+@pytest.mark.parametrize("scrollbar", [False, True])
+def test_repeated_table_stops_without_compensation(scroll, scrollbar):
+    flow, _, send = scroll
+    row = np.full((60, 320, 3), 255, np.uint8)
+    cv2.line(row, (0, 0), (319, 0), (120, 120, 120))
+    cv2.putText(row, "Order 1200  500.00", (18, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (30, 30, 30))
+    page = np.tile(row, (12, 1, 1))
+    flow._last_frame = pixmap(page[:600])
+    original = flow._last_frame.toImage()
+    flow._seed(False)
+    flow._manager.capture_region = lambda *_: pixmap(page[:600])
+    flow._auto_tick()
+    flow._on_injected_wheel(-120)
+    if scrollbar:
+        page[:, -10:] = 123  # 破坏精确匹配，验证容差投票也能传递歧义。
+    for offset in (77, 47, 17):
+        observe(flow, page, offset, 5)
+        assert flow._recovering and not flow._auto_pending
+        flow._sample_deadline = -1
+        observe(flow, page, offset)
+    assert [c.args[1] for c in send.call_args_list] == [1]
+    assert flow._recovering and flow._ambiguity and not flow._auto_timer.isActive()
+    assert "内容重复" in flow._bar._status.text()
+    assert flow._stitcher.result.toImage() == original
