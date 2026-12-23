@@ -32,19 +32,19 @@ def _has_position_detail(pixels, keys):
     return len(np.unique(keys, axis=0)) >= 4 and bool(np.any(pixels[:, 1:] != pixels[:, :-1]))
 
 
-def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0, footer=0) -> int:
-    """返回唯一重叠高度；动态像素或重复位置无法确认时返回 0。"""
+def find_overlap(stitched: QPixmap, new: QPixmap, strip_h: int = 24, *, header=0, footer=0, veto=False) -> int:
+    """返回唯一重叠高度；只作反向否决时，任一精确副本均可构成冲突。"""
     height = min(stitched.height(), new.height()) - header - footer
     if stitched.width() != new.width() or height <= 0:
         return 0
     tail = stitched.copy(0, stitched.height() - footer - height, stitched.width(), height)
     source_image, source = _pixels(tail)
     target_image, target = _pixels(new)
-    cut = _matching_rows(source, target[header:header + height], strip_h)
+    cut = _matching_rows(source, target[header:header + height], strip_h, veto=veto)
     return cut + header if cut else 0
 
 
-def _matching_rows(source, target, strip_h):
+def _matching_rows(source, target, strip_h, *, veto=False):
     """正值为唯一交叠行数，None 表示没有证据，0 表示多个位置均可匹配。"""
     band = min(strip_h, max(4, len(source) // 4))
     if len(source) < band:
@@ -59,6 +59,8 @@ def _matching_rows(source, target, strip_h):
         overlap = source[-cut:]
         if not _has_position_detail(overlap, source_keys[-cut:]) or not np.array_equal(overlap, target[:cut]):
             continue
+        if veto:
+            return cut
         if match:
             return 0
         match = cut
@@ -89,10 +91,10 @@ def _rows_agree(a, b):
     return np.all(np.abs(_gray_rows(a) - _gray_rows(b)) <= _GRAY_TOLERANCE, axis=1)
 
 
-def history_agrees(saved, current):
+def history_agrees(saved, current, previous, frame):
     saved_image, a = _pixels(saved)
     current_image, b = _pixels(current)
-    return _consistent(a, b)
+    return _consistent(a, b, previous, frame)
 
 
 def _offsets(source, target, keys):
@@ -135,7 +137,7 @@ def context_agrees(previous, new, start, rows, delta, motion):
     src, dst = _visible_rows(left, right, delta, start, start + rows, motion.header, motion.footer)
     previous_image, a = _pixels(previous)
     new_image, b = _pixels(new)
-    return _consistent(a[src], b[dst])
+    return _consistent(a[src], b[dst], previous, new)
 
 
 def _edge_copies(a, b, motion):
@@ -245,7 +247,7 @@ def context_matches(previous, new, start, rows):
             hi = int(active.max(initial=end - 1)) + 1
             left, right = lo + max(0, -d), hi - max(0, d)
             src, dst = _visible_rows(left, right, d, start, end, header, footer)
-            if len(overlap := a[src]) > 0 and _consistent(overlap, b[dst]):
+            if len(overlap := a[src]) > 0 and _consistent(overlap, b[dst], previous, new):
                 matches = [Motion(d, left, right, header, footer)]
     if matches and all(m.last <= start and m.first + m.delta >= end for m in matches):
         # 两端孤立图案相等时，查找是否另有穿过选区两界的连续正文，不能只取框内短重复块。
@@ -335,13 +337,21 @@ def _gray_rows(pixels):
     return ((r * 77 + g * 150 + b * 29) >> 8).astype(np.int16)
 
 
-def quiet_frame(previous, current):
+def quiet_frame(previous, current, horizontal=False):
     """只判断静止度，不作为历史定位或补尾凭证。局部闪烁不应无限延长采样。"""
     old, a = _pixels(previous)
     new, b = _pixels(current)
+    if horizontal:
+        a, b = a.T, b.T
+    a, b = _interior(a), _interior(b)
     step = max(1, a.shape[1] // 320)
-    diff = np.abs(_gray_rows(a[:, ::step]) - _gray_rows(b[:, ::step])) > 6
-    return diff.mean() < .05 and np.mean(diff.mean(axis=1) > .015) < .20
+    delta = np.abs(_gray_rows(a[:, ::step]) - _gray_rows(b[:, ::step]))
+    diff = delta > 6
+    if diff.mean() >= .05 or np.mean(diff.mean(axis=1) > .015) >= .20:
+        return False
+    # 白纸上分散的几行字也会滚动。单个插入符或一处悬停没有这种空间分布。
+    lines = np.flatnonzero((delta > 32).sum(axis=1) >= 4)
+    return len(lines) < 6 or lines[-1] - lines[0] < len(delta) // 4
 
 
 def _interior(gray):
@@ -350,55 +360,90 @@ def _interior(gray):
     return gray[:, inset:gray.shape[1] - inset]
 
 
+def _body_columns(a, b):
+    # 同屏坐标下沿两侧找连续的静止列。只有成片的活动正文才能排除固定侧栏。
+    active = np.flatnonzero(np.mean(np.abs(a - b) > _GRAY_TOLERANCE, axis=0) > .03)
+    if len(active) < max(1, a.shape[1] // 3):
+        return slice(None)
+    return slice(active[0], active[-1] + 1)
+
+
 def _moving_rows(a, b):
     # 插入符和抗锯齿微变不应截断固定栏。
     return np.flatnonzero(np.mean(np.abs(a - b) > _GRAY_TOLERANCE, axis=1) > .015)
 
 
 def _local_noise(a, b):
-    diff = np.abs(a - b) > _GRAY_TOLERANCE
-    # 允许局部高亮，但整行冲突（即使只有一行）不能被大块相同正文稀释。
-    return diff.mean() < .085 and diff.mean(axis=1).max() < .80
+    residual = a - b
+    diff = np.abs(residual) > _GRAY_TOLERANCE
+    if diff.mean() < .085 and diff.mean(axis=1).max() < .80:
+        return True
+    # 悬停底色在同一行近似等量变化。扣除有限色差后仍整行冲突的内容必须拒绝。
+    bias = np.median(residual[:, ::8], axis=1).clip(-32, 32).astype(np.int16)
+    error = np.abs(residual - bias[:, None])
+    if np.any((error > _GRAY_TOLERANCE).mean(axis=1) >= .80):
+        return False
+    # 截断单点损失，局部图片加载不能凭大色差否决其他条带的匹配。
+    return np.clip(error - 5, 0, 32).mean() < 5
 
 
-def _consistent(a, b):
+def _consistent(a, b, previous, current):
     if _agree(a, b):
         return True
-    return len(a) >= 24 and _local_noise(_interior(_gray_rows(a)), _interior(_gray_rows(b)))
+    if len(a) < 24:
+        return False
+    x, y = _interior(_gray_rows(a)), _interior(_gray_rows(b))
+    if _local_noise(x, y):
+        return True
+    # 对齐后的残差不能用来推断侧栏，否则会把真正冲突的文字裁掉。
+    cols = _body_columns(_interior(_gray(previous)), _interior(_gray(current)))
+    return cols != slice(None) and _local_noise(x[:, cols], y[:, cols])
+
+
+def _features(gray):
+    import cv2
+
+    # 只在水平方向平滑和降采样，保留原生行坐标。梯度消除底色变化，灰度保留平滑卡片。
+    image = cv2.GaussianBlur(gray.astype(np.float32), (5, 1), 1)
+    if image.shape[1] > 384:
+        image = cv2.resize(image, (384, len(gray)), interpolation=cv2.INTER_AREA)
+    gradient = cv2.Sobel(image, cv2.CV_32F, 1, 0, ksize=1)
+    return cv2.merge((image, gradient))
 
 
 def _vote(a, b):
     """分散的纹理块独立定位；比较所有正反向峰值，不按位移大小打破平局。"""
     import cv2
 
-    rows, width = a.shape
+    rows = len(a)
     band = max(4, min(32, rows // 10))
-    step = max(1, width // 256)
-    source = np.ascontiguousarray(a[:, ::step], dtype=np.float32)
-    target = np.ascontiguousarray(b[:, ::step], dtype=np.float32)
+    source, target = _features(a), _features(b)
     # 横向各块独立计票，避免统一的币种、操作列或网格线替整行投票。
     shifts = np.arange(1 - rows, rows)
     votes = np.zeros_like(shifts)
     possible = np.zeros_like(shifts)
     bands = np.zeros_like(shifts)
     strength = np.zeros_like(shifts, dtype=float)
-    for y in np.linspace(0, rows - band, 10, dtype=int):
+    for y in np.linspace(0, rows - band, 14, dtype=int):
         scores = []
-        for strip, block in zip(np.array_split(source, 3, axis=1), np.array_split(target[y:y + band], 3, axis=1)):
-            if block.shape[1] < 3 or np.std(np.diff(block, axis=0)) < 5 or block.std() < 8:
+        for strip, block in zip(np.array_split(source, 4, axis=1), np.array_split(target[y:y + band], 4, axis=1)):
+            if block.shape[1] < 3 or np.std(np.diff(block, axis=0)) < 3 or block[:, :, 0].std() < 5:
+                continue
+            # 同屏位置静止的栏和角标没有提名权，重复正文仍须检查其他所有位移。
+            if np.mean(np.abs(strip[y:y + band] - block)) < 2:
                 continue
             scores.append(cv2.matchTemplate(strip, block, cv2.TM_CCOEFF_NORMED)[:, 0])
         if scores:
             offset = rows - 1 - y
             region = slice(offset, offset + rows - band + 1)
             scores = np.asarray(scores)
-            hits = scores >= .94
+            hits = scores >= np.maximum(.90, scores.max(axis=1, keepdims=True) - .02)
             possible[region] += len(scores)
             votes[region] += hits.sum(axis=0)
             bands[region] += hits.any(axis=0)
             strength[region] += np.where(hits, scores, 0).sum(axis=0)
-    # 至少三票且来自不同高度；只有两票或超出可信交叠范围的远端副本不参加排名。
-    eligible = (votes >= 3) & (bands >= 2) & (np.abs(shifts) <= rows * 2 // 3)
+    # 至少三票且来自不同高度。远端副本虽不可写入，仍能否决近处的假解。
+    eligible = (votes >= 3) & (bands >= 2)
     confidence = np.where(eligible, votes / np.maximum(1, possible), 0)
     peak = confidence.max()
     if peak < .65:
@@ -408,11 +453,13 @@ def _vote(a, b):
     best = tied[np.argmax(strength[tied] / votes[tied])]
     if np.any((np.abs(shifts - shifts[best]) > 2) & (confidence >= peak - .15)):
         return None
-    return int(shifts[best])
+    return int(shifts[best]) if abs(shifts[best]) <= rows * 2 // 3 else None
 
 
 def _voted_motion(a, b):
     a, b = _interior(a), _interior(b)
+    cols = _body_columns(a, b)
+    a, b = a[:, cols], b[:, cols]
     height = len(a)
     moving = _moving_rows(a, b)
     if not len(moving):
@@ -425,10 +472,55 @@ def _voted_motion(a, b):
     shift = _vote(a[top:height - bottom], b[top:height - bottom])
     if not shift:
         return None
+    # 静止也可能是页边留白。只有按实际位移对齐后发生冲突的边缘才视为固定栏。
+    x, y = (a, b) if shift > 0 else (b, a)
+    d = abs(shift)
+    if top and y[:top].std() < 4 and not len(_moving_rows(x[d:d + top], y[:top])):
+        top = 0
+    if bottom and x[-bottom:].std() < 4 and not len(_moving_rows(x[-bottom:], y[height - bottom - d:height - d])):
+        bottom = 0
     left, right = top + max(0, -shift), height - bottom - max(0, shift)
     if not _local_noise(a[left + shift:right + shift], b[left:right]):
         return None
     return Motion(shift, left, right, top, bottom)
+
+
+def restore_overlays(out, previous, current, start, delta, header, cut):
+    """仅在两帧都看得到的交集内，用新露出的原生像素替换旧悬浮块。"""
+    old, a = _pixels(previous)
+    new, b = _pixels(current)
+    height, width = b.shape
+    top, edge = header + delta, cut + delta
+    if np.array_equal(a[top:edge], b[header:cut]):
+        return
+    import cv2
+
+    # 静止块必须独立于栏、边框和大块纸面，且与随正文平移后的内容明显不同。
+    before = a[top:edge].view(np.uint8).reshape(-1, width, 4)
+    after = b.view(np.uint8).reshape(height, width, 4)
+    still = cv2.inRange(cv2.absdiff(before, after[top:edge]), (0,) * 4, (8,) * 4)
+    # 白底上静止的图标会与整片纸面连通，用已配准正文的残差分开两者。
+    changed = ~cv2.inRange(cv2.absdiff(before, after[header:cut]), (0,) * 4, (10,) * 4)
+    mask = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    mask &= still
+    core = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    mask &= cv2.dilate(core, np.ones((3, 3), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    for idx, (x, y, w, h, size) in enumerate(stats[1:], 1):
+        if (min(w, h) < 12 or max(w, h) > min(width, height) // 3
+                or x == 0 or y == 0 or x + w >= width or y + h >= len(mask) or size < w * h // 2):
+            continue
+        block = labels[y:y + h, x:x + w] == idx
+        row, col = top + y, slice(x, x + w)
+        exposed = b[row - delta:row - delta + h, col]
+        fixed = b[row:row + h, col]
+        pixels = np.frombuffer(out.bits(), np.uint32).reshape(out.height(), out.bytesPerLine() // 4)
+        selected = pixels[start:start + cut]
+        selected[row - delta:row - delta + h, col][block] = exposed[block]
+        # 小步时新角标也可能跨缝，保留末帧一份完整图案。
+        n = min(h, cut - row)
+        if n > 0:
+            selected[row:row + n, col][block[:n]] = fixed[:n][block[:n]]
 
 
 def find_shift(previous: QPixmap, new: QPixmap):
