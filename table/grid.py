@@ -13,6 +13,7 @@ from statistics import median
 import numpy as np
 
 from .model import CellMerge, GridSpec, Rect, MIN_CELL_SIZE
+from .review import compact_edge
 
 # 表格线检测：核长按原图比例，始终在原分辨率上做，不缩放。
 MIN_RULE_KERNEL = 12
@@ -91,6 +92,8 @@ class RuleLine:
     support: float
     span_start: int
     span_end: int
+    radius: int = 0
+    runs: tuple = ()
 
     @property
     def span(self):
@@ -132,11 +135,10 @@ class _TextRow:
         return (self.top + self.bottom) / 2
 
 
-def _rule_ink(image):
+def _rule_ink(gray):
     """Otsu 叠加自适应阈值，兼顾浅色细线和扫描底色。"""
     import cv2
-    height, width = image.shape[:2]
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
     threshold_type = cv2.THRESH_BINARY_INV if float(np.median(gray)) >= 128 else cv2.THRESH_BINARY
     _, ink = cv2.threshold(gray, 0, 255, threshold_type | cv2.THRESH_OTSU)
     block = min(width, height, 51)
@@ -152,12 +154,37 @@ def rule_masks(image):
     """原分辨率上的长横线、竖线掩膜。"""
     import cv2
     height, width = image.shape[:2]
-    ink = _rule_ink(image)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    ink = _rule_ink(gray)
     horizontal_mask = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(
         cv2.MORPH_RECT, (max(MIN_RULE_KERNEL, round(width * RULE_KERNEL_RATIO)), 1)))
     vertical_mask = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(
         cv2.MORPH_RECT, (1, max(MIN_RULE_KERNEL, round(height * RULE_KERNEL_RATIO)))))
-    return horizontal_mask, vertical_mask
+    return horizontal_mask, _supported_verticals(gray, horizontal_mask, vertical_mask)
+
+
+def _supported_verticals(gray, horizontal, vertical):
+    """以横线的对比度为参照。淡线须在两端接上横线，不能沿扫描纹跨越表间空白。"""
+    import cv2
+    if not horizontal.any() or not vertical.any():
+        return vertical
+    paper = cv2.mean(gray)[0]
+    contrast = paper - cv2.mean(gray, mask=horizontal)[0]
+    if contrast <= 2 * ADAPTIVE_THRESHOLD_C:
+        return vertical
+    dark = cv2.inRange(gray, 0, round(paper - .25 * contrast))
+    core = vertical & cv2.dilate(dark, np.ones((7, 3), np.uint8))
+    if np.array_equal(core, vertical):
+        return vertical
+    # 两端恰好落在不同表的横线上时，还须有并行竖线支撑中间的格距。
+    parallel = np.count_nonzero(vertical, axis=1)
+    for contour in cv2.findContours(vertical, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        strip = horizontal[:, max(0, x - 2):x + w + 2]
+        if (strip[max(0, y - 3):y + 3].any() and strip[y + h - 3:y + h + 3].any()
+                and np.mean(parallel[y:y+h] > w) >= FULL_RULE_SUPPORT):
+            core[y:y+h, x:x+w] = vertical[y:y+h, x:x+w]
+    return core
 
 
 def detect_rules(image, masks=None):
@@ -197,19 +224,17 @@ def _extract_lines(mask, evidence, horizontal):
         weights = np.maximum(evidence[group], 1e-6)
         position = round(float(np.dot(group, weights) / weights.sum()))
         region = mask[group, :] if horizontal else mask[:, group]
-        start, end = _longest_run(np.any(region > 0, axis=0 if horizontal else 1))
-        lines.append(RuleLine(position, min(1.0, float(evidence[group].max())), start, end))
+        runs = _runs(np.any(region > 0, axis=0 if horizontal else 1))
+        start, end = max(runs, key=lambda run: run[1] - run[0])
+        radius = max(position - group[0], group[-1] - position)
+        lines.append(RuleLine(position, min(1.0, float(evidence[group].max())), start, end, radius, runs))
     return tuple(lines)
 
 
-def _longest_run(values):
+def _runs(values):
     padded = np.concatenate(([False], values, [False]))
-    edges = np.flatnonzero(padded[1:] != padded[:-1])
-    if not len(edges):
-        return 0, 0
-    starts, ends = edges[0::2], edges[1::2]
-    best = int(np.argmax(ends - starts))
-    return int(starts[best]), int(ends[best])
+    edges = np.flatnonzero(padded[1:] != padded[:-1]).tolist()
+    return tuple(zip(edges[::2], edges[1::2]))
 
 
 # ---- 按 OCR 行和列空白建网格 ----
@@ -217,33 +242,37 @@ def _longest_run(values):
 def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask):
     # 一格长的分隔线在长表中可能不足整轴的 10%。按相邻框线之间的跨度
     # 查贯通墨迹，避免把重复对齐、彼此断开的字形当成分隔线。
-    borders = [[line.position for line in lines if line.support >= FULL_RULE_SUPPORT]
-               for lines in (horizontal, vertical)]
+    import cv2
+    borders = [[line for line in lines
+                if line.support >= FULL_RULE_SUPPORT or line.span >= FULL_RULE_SUPPORT * extent]
+               for lines, extent in ((horizontal, image.shape[1]), (vertical, image.shape[0]))]
     if min(map(len, borders)) < 2:
         return False
     ink = None
     for axis, mask in enumerate((vertical_mask, horizontal_mask.T)):
         kernel = max(MIN_RULE_KERNEL, round(len(mask) * RULE_KERNEL_RATIO))
         limit = max(kernel, len(mask) * RULE_EVIDENCE_THRESHOLD)
-        for start, end in pairwise(borders[axis]):
+        for first, last in pairwise(borders[axis]):
+            start, end = first.position, last.position
             if end - start > limit + 2:
                 continue
             # 比形态学核更短的线会在开运算时消失，仅此时回查原图。
             source = mask
             if end - start < kernel + 2:
                 if ink is None:
-                    ink = _rule_ink(image)
+                    ink = _rule_ink(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
                 source = ink if axis == 0 else ink.T
             band = source[start+1:end]
             through = np.count_nonzero(band, axis=0) >= len(band) * FULL_RULE_SUPPORT
-            for edge in borders[1-axis]:
-                through[max(0, edge - 3):edge + 4] = False
+            for line in borders[1-axis]:
+                radius = max(3, line.radius + 1)
+                through[max(0, line.position - radius):line.position + radius + 1] = False
             if through.any():
                 return True
     return False
 
 
-def _ruled_grid(rules):
+def _ruled_grid(rules, *, scan):
     """只在横竖线完整贯通时直接还原网格，局部断线仍交给结构模型识别合并格。"""
     if rules.local_divider:
         return None
@@ -254,9 +283,46 @@ def _ruled_grid(rules):
         if (len(full) < 2 or full[0] > 6 or full[-1] < extent - 7
                 or any(STRONG_RULE_SUPPORT <= line.support < FULL_RULE_SUPPORT for line in lines)):
             return None
-        axes.append((0, *full[1:-1], extent))
+        axes.append(full)
+    if scan:
+        # 中段小断口可能使最长连续段失效。回退到总覆盖时也不能少掉一整格。
+        for lines, length, edges in ((rules.horizontal_lines, rules.image_width, axes[1]),
+                                     (rules.vertical_lines, rules.image_height, axes[0])):
+            minimum = edges[-1] - edges[0] - min(b - a for a, b in pairwise(edges)) / 3
+            if any(line.support >= FULL_RULE_SUPPORT and line.support * length < minimum for line in lines):
+                return None
     if len(axes[0]) + len(axes[1]) >= 5:
-        return GridSpec(*axes).compact()
+        return GridSpec((0, *axes[0][1:-1], rules.image_height),
+                        (0, *axes[1][1:-1], rules.image_width)).compact()
+
+
+def closed_grid(rules):
+    """扫描线可能横移几个线宽。要求每条连续线都抵达对边，不能只看单列像素数。"""
+    if rules.local_divider:
+        return None
+    axes = []
+    for lines, extent, length in ((rules.horizontal_lines, rules.image_height, rules.image_width),
+                                  (rules.vertical_lines, rules.image_width, rules.image_height)):
+        margin = max(6, round(min(.08 * length, .015 * max(extent, length))))
+        full = [line.position for line in lines
+                if line.span_start <= margin and line.span_end >= length - margin]
+        if len(full) < 2 or full[0] > margin or full[-1] < extent - margin - 1:
+            return None
+        axes.append(full)
+    # 触及两个交点的短线可能界定合并格。孤立的字形笔画不算。
+    for lines, positions, edges in ((rules.horizontal_lines, *axes),
+                                    (rules.vertical_lines, *axes[::-1])):
+        # 按交点到外框的距离复核。宽表的倾斜容差不能吞掉一整行矮表头或合计格。
+        tolerance = min(b - a for a, b in pairwise(edges)) / 3
+        for line in lines:
+            if line.position in positions:
+                if line.span_start > edges[0] + tolerance or line.span_end < edges[-1] - tolerance:
+                    return None
+            elif sum(line.span_start - 2 <= edge <= line.span_end + 2 for edge in edges) >= 2:
+                return None
+    if sum(map(len, axes)) >= 5:
+        return GridSpec((0, *axes[0][1:-1], rules.image_height),
+                        (0, *axes[1][1:-1], rules.image_width)).compact()
 
 
 def _pdf_grid(tokens, width, height):
@@ -402,6 +468,61 @@ def snap_grid(grid, rules, tokens):
     return GridSpec(horizontal, vertical, grid.merges).compact()
 
 
+def _avoid_words(spec, rules, tokens, vertical_rules):
+    """只移动缺少贯通线支撑的模型轴。真实列线旁的框边重叠在落格时处理。"""
+    if spec.merges:
+        return spec, 1.
+    topology = 1.
+    vertical = spec.vertical_lines
+    boxes = [t.box for t in tokens]
+    axis = None
+    for i, cut in enumerate(vertical[1:-1], 1):
+        # 整列是否固定看各段总覆盖。某行断口处的词尾由落格时单独保护。
+        if any(abs(line.position - cut) <= 2 for line in vertical_rules):
+            continue
+        crossing = [t for t in tokens if compact_edge(t, cut, vertical_rules)]
+        if not crossing:
+            continue
+        radius = round(.5 * median(t.box.height for t in crossing))
+        if axis is None:
+            axis = _axis_clearance(boxes, rules.image_width, False)
+        x = _nearest_clear(cut, max(vertical[i-1] + MIN_CELL_SIZE, cut - radius),
+                           min(vertical[i+1] - MIN_CELL_SIZE, cut + radius), axis)
+        if axis[0][x] < axis[0][cut]:
+            spec = spec.with_moved_line("v", i, x)
+            vertical = spec.vertical_lines
+        if any(compact_edge(t, vertical[i], vertical_rules) for t in crossing):
+            topology = 0.
+
+    # 两条基线在同列上下分离且相邻整行空着，才把错位的横轴移到两者之间。
+    rows = [[] for _ in range(spec.row_count)]
+    for box in boxes:
+        r, c = spec.cell_at(box.center_x, box.center_y)
+        rows[r].append((c, box))
+    for i in range(1, len(rows)):
+        above, below = rows[i-1], rows[i]
+        if bool(above) == bool(below):
+            continue
+        cut = spec.horizontal_lines[i]
+        if any(abs(line.position - cut) <= 2 and line.span >= .5 * rules.image_width
+               for line in rules.horizontal_lines):
+            continue
+        ordered = sorted(above or below, key=lambda item: (item[0], item[1].top))
+        gaps = [(a.bottom, b.top) for (c, a), (d, b) in pairwise(ordered)
+                if c == d and b.top - a.bottom >= max(a.height, b.height)
+                and max(a.left, b.left) < min(a.right, b.right)]
+        if not gaps:
+            continue
+        y = round(median((a + b) / 2 for a, b in gaps))
+        if (spec.horizontal_lines[i-1] + MIN_CELL_SIZE <= y <= spec.horizontal_lines[i+1] - MIN_CELL_SIZE
+                and all(a <= y <= b for a, b in gaps) and not any(b.top < y < b.bottom for b in boxes)):
+            spec = spec.with_moved_line("h", i, y)
+            rows[i] = [item for item in ordered if item[1].center_y >= y]
+        else:
+            topology = 0.
+    return spec, topology
+
+
 def _snap_axis(lines, extent, rule_lines, insets, horizontal):
     axis = None
     snapped = [0]
@@ -541,6 +662,8 @@ def _empty_top_row(grid, tokens, rules):
 def _complete_axis(lines, edges, count):
     # 长表缺一格时整线覆盖仍可能超过 93%。最长连续段必须连接两侧外框。
     borders = [line.position for line in edges if line.support >= FULL_RULE_SUPPORT]
+    if len(borders) < 2:
+        return False
     pitch = min(b - a for a, b in pairwise(borders))
     full = 0
     for line in lines:
@@ -614,20 +737,32 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     candidates = []
     if projected is not None:
         candidates.append(score(projected, BORDERLESS, tokens, rules, alignment=1., topology=1.))
-    if tokens and (structure is None or any(t.pdf_text for t in tokens)) and rules.strong:
-        ruled = _ruled_grid(rules)
-        if ruled:
-            candidates.append(score(ruled, RULES, tokens, rules, alignment=1., topology=1.))
+    pdf = any(t.pdf_text for t in tokens)
+    scan = region_source == "ruled" and bool(tokens) and not pdf
+    # 闭合判断仍看最长连续段；避让和落格时断口两侧各自有效，多个断口也不能丢掉短段。
+    vertical_rules = ()
+    if scan:
+        vertical_rules = tuple(line for line in rules.vertical_lines
+                               if line.support >= STRONG_RULE_SUPPORT
+                               and sum(b - a for a, b in line.runs) >= height * STRONG_RULE_SPAN)
+    ruled = closed_grid(rules) if scan else None
+    if ruled is None and tokens and (structure is None or pdf) and rules.strong:
+        ruled = _ruled_grid(rules, scan=scan)
     elif tokens and all(t.pdf_text for t in tokens) and not rules.strong:
         projected = _pdf_grid(tokens, width, height)
         if projected:
             candidates.append(score(projected, PDF_COLUMNS, tokens, rules, alignment=1., topology=1.))
     if structure is not None:
         snapped = snap_grid(structure, rules, tokens)
+        topology = 1.
+        if scan:
+            snapped, topology = _avoid_words(snapped, rules, tokens, vertical_rules)
         if region_source != "manual" and tokens and _empty_top_row(snapped, tokens, rules):
             snapped = snapped.without_line("h", 1)
         candidates.append(score(snapped, STRUCTURE, tokens, rules,
-                                alignment=_repeated_alignment(snapped, tokens), topology=1.0))
+                                alignment=_repeated_alignment(snapped, tokens), topology=topology))
+    if ruled and (not scan or structure is None or ruled != snapped):
+        candidates.append(score(ruled, RULES, tokens, rules, alignment=1., topology=1.))
     text = text_grid(tokens, width, height) if tokens else None
     if text is not None:
         candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1], topology=TEXT_TOPOLOGY_VALIDITY))
@@ -640,7 +775,8 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     for candidate in sorted(candidates, key=rank, reverse=True):
         if candidate.grid not in seen:
             seen.add(candidate.grid)
-            ranked.append(replace(candidate, grid=replace(candidate.grid, region_source=region_source)))
+            spec = replace(candidate.grid, region_source=region_source, vertical_rules=vertical_rules)
+            ranked.append(replace(candidate, grid=spec))
     if not ranked or ranked[0].score < MIN_AUTOMATIC_SCORE:
         manual = Candidate(GridSpec((0, height), (0, width), region_source=region_source), MANUAL, 0.0)
         return Suggestion(manual, tuple(item for item in ranked if item.grid != manual.grid),
