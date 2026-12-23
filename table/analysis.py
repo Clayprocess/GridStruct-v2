@@ -14,7 +14,7 @@ from .candidates import local_candidates
 from .continuation import _CONTINUATION_CUE
 from .headers import numeric_evidence
 from .model import Rect, SourceSpan, Token
-from .review import partition_sources, slash_stroke, split_boundary, visual_rows
+from .review import partition_sources, slash_slope, split_boundary, visual_rows
 from .session import AnalysisYielded, text_source
 from .slanet import SlanetPlus, TableStructureError
 
@@ -61,7 +61,11 @@ def _flag(token, message):
                         token.source, token.pdf_text, message)
 
 
-def _cell_slash(gray, box):
+# 高度超过水平跨度的 2.4 倍时，笔画与竖直方向夹角不足 23°，不再自动补斜杠。
+_MAX_SCAN_SLOPE = 2.4
+
+
+def _cell_slash(gray, box, word=None):
     import cv2
 
     # 只向内退到格线末端，不能固定切掉一个百分比，否则会漏看贴边的其他字符。
@@ -78,8 +82,12 @@ def _cell_slash(gray, box):
     x, y, w, h = cv2.boundingRect(inside)
     if not x or not y or x+w == inside.shape[1] or y+h == inside.shape[0]:
         return None
-    if slash_stroke(inside[y:y+h, x:x+w]):
-        return QRect(box.left + left + x, box.top + top + y, w, h)
+    mark = QRect(box.left + left + x, box.top + top + y, w, h)
+    center = mark.center()
+    if word and not (word.left <= center.x() < word.right and word.top <= center.y() < word.bottom):
+        return None
+    if slope := slash_slope(inside[y:y+h, x:x+w]):
+        return mark, slope
 
 
 def _trailing_ink(gray, box, words):
@@ -104,11 +112,14 @@ def _scan_column(gray, spec, column, cells, tokens, revised, origin):
         box = spec.cell_rect(row, column)
         if _trailing_ink(gray, box, words):
             revised[ids[0]] = _flag(tokens[ids[0]], "长编号下方有额外墨迹，请对照原图核对。")
-        if len(words) == 1 and words[0].text in ("1", "/") and not words[0].split:
-            mark = _cell_slash(gray, box)
-            word = words[0].box
-            if (mark and word.left <= mark.center().x() < word.right
-                    and word.top <= mark.center().y() < word.bottom):
+        if (len(words) == 1 and words[0].text in ("1", "/") and not words[0].split
+                and (stroke := _cell_slash(gray, box, words[0].box))):
+            mark, slope = stroke
+            # 近竖直时，斜体 1 的钩和底衬可能只剩一两个像素；不能靠同列重复推翻模型强证据。
+            ambiguous = slope > _MAX_SCAN_SLOPE or slope > 2 and (words[0].score >= .98 or mark.height() < 16)
+            if words[0].text == "1" and ambiguous:
+                revised[ids[0]] = _flag(tokens[ids[0]], "笔画接近斜体数字，请核对是数字还是斜杠。")
+            else:
                 marks[row] = mark
                 continue
         numeric |= any(numeric_evidence(t.text) for t in words)
@@ -127,9 +138,10 @@ def _missing_slashes(gray, spec, column, cells, marks):
     height = median(m.height() for m in marks.values())
     center = median(m.center().x() for m in marks.values())
     for row in range(spec.row_count):
-        if row not in cells:
-            mark = _cell_slash(gray, spec.cell_rect(row, column))
-            if mark and .75 * height <= mark.height() <= 1.25 * height and abs(mark.center().x() - center) < height:
+        if row not in cells and (stroke := _cell_slash(gray, spec.cell_rect(row, column))):
+            mark, slope = stroke
+            if (slope <= _MAX_SCAN_SLOPE and .75 * height <= mark.height() <= 1.25 * height
+                    and abs(mark.center().x() - center) < height):
                 yield mark
 
 

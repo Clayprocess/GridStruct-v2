@@ -61,7 +61,8 @@ def test_supported_light_divider_survives(tone):
     assert result.selected.grid.column_count == 2
 
 
-def test_only_isolated_slashes_in_non_numeric_columns_replace_ones():
+@pytest.mark.parametrize("dx,score", [(6, .96), (8, .99)])
+def test_only_isolated_slashes_in_non_numeric_columns_replace_ones(dx, score):
     pixels = np.full((300, 840, 3), 255, np.uint8)
     pixels[30:271:80, 20:821] = 0
     pixels[30:271, 20:821:100] = 0
@@ -70,7 +71,7 @@ def test_only_isolated_slashes_in_non_numeric_columns_replace_ones():
         for c, value in enumerate(("1", "1", str(row+1), "1", "1", "-", "3/4", "1")):
             x = 70 + 100*c
             if c == 0 or (c == 2 and row == 0):
-                cv2.line(pixels, (x-6, y+13), (x+6, y-13), 0, 2)
+                cv2.line(pixels, (x-dx, y+13), (x+dx, y-13), 0, 2)
             elif c == 1:
                 cv2.line(pixels, (x, y-13), (x, y+13), 0, 2)
             elif c in (3, 4, 7):
@@ -84,7 +85,7 @@ def test_only_isolated_slashes_in_non_numeric_columns_replace_ones():
             else:
                 cv2.putText(pixels, value, (x-18, y+8), cv2.FONT_HERSHEY_SIMPLEX, .7, 0, 2)
             if c or row != 1:
-                results.append(OCRResult(QRect(x-24, y-20, 48, 40), value, .99))
+                results.append(OCRResult(QRect(x-24, y-20, 48, 40), value, score))
     engine, model = Mock(), Mock()
     engine.recognize_image.return_value = results
     model.suggest_grid.return_value = None
@@ -97,6 +98,31 @@ def test_only_isolated_slashes_in_non_numeric_columns_replace_ones():
     assert review.pending_cells() == [(0, 2)]
     assert review.findings[0, 2][0].kind == Kind.INK_CONFLICT
     assert review.confirm(0, 2) and not review.pending_cells()
+
+
+def test_italic_ones_do_not_turn_into_slashes_even_in_repeated_columns():
+    pixels = np.full((300, 260, 3), 255, np.uint8)
+    pixels[30:271:80, 30:231] = 0
+    pixels[30:271, 30:231:100] = 0
+    # 合成小字号斜体 1，保留短顶钩和仅四像素的底衬线，不依赖离屏系统字体。
+    results = []
+    for row, y in enumerate((70, 150, 230)):
+        if row == 0:
+            for dy, x in enumerate((5, 6, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 0)):
+                width = 4 if dy == 13 else 3 if dy in (0, 2) else 2
+                pixels[y-7+dy, 76+x:76+x+width] = 0
+        else:
+            dx = 5 if row == 1 else 6
+            cv2.line(pixels, (80-dx, y+13), (80+dx, y-13), 0, 2)
+        cv2.putText(pixels, "1", (170, y+10), cv2.FONT_HERSHEY_SIMPLEX, 1, 0, 2)
+        results.extend((OCRResult(QRect(68, y-16, 24, 32), "1", .997),
+                        OCRResult(QRect(168, y-16, 24, 32), "1", .997)))
+    model = Mock()
+    model.suggest_grid.return_value = None
+    _, (table,) = analysis.analyze(_image(pixels), results, structure_recognizer=model)
+    review = TableReview(table.tokens, table.suggestion.selected.grid)
+    assert review.document.rows == (("1", "1"),) * 3
+    assert review.pending_cells() == [(0, 0), (1, 0), (2, 0)]
 
 
 def test_unexplained_ink_under_wrapped_digits_is_only_a_warning():

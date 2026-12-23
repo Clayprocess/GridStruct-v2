@@ -54,8 +54,14 @@ def stamp_regions(image):
             if dense_block:
                 if not .92 <= width / height <= 1.08 or count < .5 * area:
                     continue
-                ink_values = strength[region][mask[region] != 0]
+                ys, xs = np.nonzero(mask[region])
+                ink_values = strength[region][ys, xs]
                 if np.ptp(np.percentile(ink_values, (25, 75))) < 32:
+                    continue
+                # 渐变表头也有整体色差。扣除线性底色后仍须有墨色变化，才允许方章互相豁免。
+                plane = np.column_stack((xs, ys, np.ones(count)))
+                trend = np.linalg.lstsq(plane, ink_values, rcond=None)[0]
+                if np.ptp(np.percentile(ink_values - plane @ trend, (25, 75))) < 32:
                     continue
             candidates.append((x, y, width, height, count, dense_block))
 

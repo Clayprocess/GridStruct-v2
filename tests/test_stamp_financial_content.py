@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QLinearGradient, QPainter
 
 from ocr import OCREngine, controller, remove_stamps, stamp_regions
 from styles import tokens as T
@@ -109,6 +109,31 @@ def test_two_adjacent_square_seals_leave_colored_text_intact(text, background):
     assert cleaned.copy(0, 0, 500, 90) == image.copy(0, 0, 500, 90)
     for x in (50, 150):
         assert cleaned.copy(x, 118, 80, 80).isGrayscale()
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_gradient_headers_with_white_text_never_count_as_stamps(count):
+    image = QImage(420, 220, QImage.Format_RGB32)
+    image.fill(QColor(T.PAPER_BACKGROUND))
+    ink = QColor(T.LIGHT["destructive"])
+    gradient = QLinearGradient(0, 60, 0, 140)
+    gradient.setColorAt(0, ink)
+    gradient.setColorAt(1, ink.lighter(175))
+    font = QFont("Microsoft YaHei" if sys.platform == "win32" else "PingFang SC")
+    font.setPixelSize(32)
+    font.setBold(True)
+    with QPainter(image) as painter:
+        painter.setFont(font)
+        painter.setBrush(gradient)
+        for i, text in enumerate(("本期", "上期")[:count]):
+            x = 60 + 92*i
+            painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(QRect(x, 60, 80, 80), 16, 16)
+            painter.setPen(QColor(T.PAPER_BACKGROUND))
+            painter.drawText(QRect(x, 60, 80, 40), Qt.AlignCenter, text)
+            painter.drawText(QRect(x, 100, 80, 40), Qt.AlignCenter, "金额")
+    assert not stamp_regions(image)
+    assert ImagePage(image).render() == image
 
 
 def test_indexed_stamp_preserves_non_ink_pixels_and_amount():

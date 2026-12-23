@@ -13,7 +13,7 @@ from PySide6.QtPdf import QPdfDocument
 
 from ocr import OCREngine, OCRResult
 from styles import tokens as T
-from .review import slash_stroke
+from .review import slash_slope
 from .session import AnalysisYielded
 
 
@@ -284,7 +284,7 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
         if min(part[0].mean(), part[-1].mean(), part[:, 0].mean(), part[:, -1].mean()) > 190:
             continue
         # 膨胀前逐笔判别。用未抹字的邻域排除日期、文字残笔和多笔画符号。
-        if .5 * height <= h <= 2 * height and not hidden_rows[y:y+h].any() and slash_stroke(part, min_slope=.46):
+        if .5 * height <= h <= 2 * height and not hidden_rows[y:y+h].any() and slash_slope(part, min_slope=.46):
             pad = max(3, h // 3)
             neighborhood = original[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
             if cv2.countNonZero(neighborhood) == area:

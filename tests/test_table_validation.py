@@ -66,6 +66,27 @@ def test_long_identifier_outliers_keep_text_and_follow_review_changes():
     assert review.findings == review.document.findings
 
 
+@pytest.mark.parametrize("label,short", [
+    ("金额", "-7"), ("数量", "7"), ("Price", "7"), ("X", "-7"), ("X", "7.25"), ("X", "(7)"),
+])
+def test_numeric_columns_are_not_long_identifier_outliers(label, short):
+    rows = (("项目", label),) + (("甲", "1234567890"),) * 51 + (("乙", short),) * 49
+    review = review_for(rows)
+    assert review.pending_cells() == []
+    assert not review.document.findings
+    assert review.document.rows == rows
+
+
+def test_numeric_header_edit_updates_identifier_review_scope():
+    rows = (("项目", "编号"),) + (("甲", "1234567890"),) * 4 + (("乙", "3"),)
+    review = review_for(rows)
+    assert review.pending_cells() == [(5, 1)]
+    review.edit(0, 1, "金额")
+    assert not review.pending_cells() and not review.document.findings
+    review.undo()
+    assert review.pending_cells() == [(5, 1)]
+
+
 def test_long_identifier_inference_requires_a_dominant_pattern():
     for values in (("0000000000", "0000000000", "123甲"),
                    ("0000000000", "0000000000000", "0000000000000000", "123甲"),
