@@ -1,0 +1,120 @@
+"""真实画布拖选文字，跨浮动工具条改色。"""
+
+from unittest.mock import patch
+
+import pytest
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QColor, QPixmap, QTextCursor
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QToolButton
+
+from annotate import AnnotationWindow
+from styles import tokens as T
+
+RED, BLUE, GREEN = (QColor(T.ANNOTATION_COLORS[i]) for i in (0, 3, 4))
+
+
+@pytest.fixture
+def window(qapp, tmp_path):
+    (tmp_path / "settings.ini").touch()
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service"):
+        image = QPixmap(400, 240)
+        image.fill(T.PAPER_BACKGROUND)
+        view = AnnotationWindow(image, QPoint(100, 100))
+        view.show()
+        qapp.processEvents()
+        yield view
+        view.close()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def start_text(window):
+    window.select_tool("text")
+    canvas = window._canvas
+    QApplication.processEvents()
+    QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=QPoint(40, 40))
+    QTest.keyClicks(canvas, "ABCDE")
+    return canvas.scene().focusItem()
+
+
+def drag(window, item, start=1, end=4):
+    canvas = window._canvas
+    view = canvas.viewport()
+    layout = item.document().firstBlock().layout()
+    line = layout.lineAt(0)
+
+    def point(pos):
+        local = layout.position() + QPointF(line.cursorToX(pos)[0], line.height() / 2)
+        return canvas.mapFromScene(item.mapToScene(local))
+
+    QTest.mousePress(view, Qt.LeftButton, pos=point(start))
+    QTest.mouseMove(view, point(end))
+    QTest.mouseRelease(view, Qt.LeftButton, pos=point(end))
+    assert item.textCursor().selectedText() == "BCD"
+
+
+def swatch(window, tip):
+    return next(b for b in window._options.findChildren(QToolButton, "Swatch") if b.toolTip() == tip and b.isVisible())
+
+
+def colors(item):
+    result = []
+    cursor = QTextCursor(item.document())
+    while cursor.movePosition(QTextCursor.NextCharacter):
+        brush = cursor.charFormat().foreground()
+        result.append(brush.color() if brush.style() != Qt.NoBrush else item.defaultTextColor())
+    return result
+
+
+def test_drag_preset_keeps_edit_and_tool_preferences(window):
+    canvas = window._canvas
+    item = start_text(window)
+    drag(window, item)
+    defaults = {key: QColor(style.color) for key, style in canvas.styles.items()}
+    prefs = canvas._settings
+    before = {key: prefs.value(key) for key in prefs.allKeys() if key.endswith("/color")}
+    window._toolbar.activateWindow()
+    QApplication.processEvents()
+    QTest.mouseClick(swatch(window, "蓝"), Qt.LeftButton)
+    QApplication.processEvents()
+    assert colors(item) == [RED, BLUE, BLUE, BLUE, RED]
+    assert (item.textCursor().anchor(), item.textCursor().position()) == (1, 4)
+    assert item.hasFocus() and canvas._undo.count() == 0
+    assert item.style.color == RED and {key: s.color for key, s in canvas.styles.items()} == defaults
+    assert {key: prefs.value(key) for key in prefs.allKeys() if key.endswith("/color")} == before
+    QTest.keyClicks(canvas, "X")
+    assert item.toPlainText() == "AXE"
+
+
+def choose_color(window, item, value):
+    initial = []
+
+    def respond():
+        dialog = QApplication.activeModalWidget()
+        initial.append(dialog.currentColor())
+        # 模拟原生对话框接管焦点时收起选区。
+        cursor = item.textCursor()
+        cursor.clearSelection()
+        item.setTextCursor(cursor)
+        if value is None:
+            dialog.reject()
+        else:
+            dialog.setCurrentColor(value)
+            dialog.accept()
+
+    QTimer.singleShot(0, respond)
+    swatch(window, "当前颜色，点击自定义").click()
+    QApplication.processEvents()
+    return initial[0]
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_custom_color_recovers_selection(window, accept):
+    item = start_text(window)
+    drag(window, item, 4, 1)
+    value = QColor(GREEN)
+    value.setAlpha(128)
+    choose_color(window, item, value if accept else None)
+    assert colors(item) == [RED] + [value if accept else RED] * 3 + [RED]
+    assert item.hasFocus() and (item.textCursor().anchor(), item.textCursor().position()) == (4, 1)
+    assert window._canvas.style.color == RED and not window._canvas._undo.count()

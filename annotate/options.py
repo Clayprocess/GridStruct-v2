@@ -702,6 +702,9 @@ class ToolOptions(QWidget):
         self._canvas.update_style(key, color)
 
     def _choose_color(self, key):
+        item = self._canvas.editing_text
+        if item is not None:
+            cursor = item.textCursor()
         # 静态 getColor 不置顶：Windows 上它会落在置顶的截图窗口后面，模态又锁住截图，看起来像打不开。
         dialog = QColorDialog(getattr(self._canvas.style, key), self._canvas.window())
         dialog.setWindowTitle("选择颜色")
@@ -710,6 +713,10 @@ class ToolOptions(QWidget):
         accepted = dialog.exec() == QColorDialog.Accepted
         color = dialog.currentColor()
         dialog.deleteLater()
+        if item is not self._canvas.editing_text:
+            return
+        if item is not None:
+            item.setTextCursor(cursor)
         if accepted:
             self._canvas.update_style(key, color)
 
