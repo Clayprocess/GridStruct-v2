@@ -1159,10 +1159,9 @@ class PinWindow(_PinBase):
         from table import open_table
         document = self._document
         if not self._rotation and document is not None and document.matches(self._base):
-            dialog = open_table(self._base, document.raw_results, text_document=document)
+            open_table(self._base, document.raw_results, text_document=document, initial_mode="table")
         else:
-            dialog = open_table(self.image(), None)
-        dialog.set_mode("table")
+            open_table(self.image(), None, initial_mode="table")
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,

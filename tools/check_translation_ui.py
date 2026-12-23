@@ -21,7 +21,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt, Q
 from PySide6.QtGui import QColor, QContextMenuEvent, QFontDatabase, QKeySequence, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidgetSelectionRange, QToolButton,
+    QAbstractItemView, QApplication, QFileDialog, QPushButton, QTableWidget, QTableWidgetSelectionRange, QToolButton,
 )
 
 from table import TableDialog, export
@@ -131,6 +131,8 @@ def copied(panel, text):
     assert panel.copy.isEnabled()
     panel.copy.click()
     assert app.clipboard().text() == text
+    if isinstance(panel.output, QTableWidget):
+        assert app.clipboard().mimeData().hasHtml()
     app.clipboard().setText("原剪贴板")
 
 
@@ -138,6 +140,8 @@ def copy_selection(widget, expected):
     widget.setFocus()
     QTest.keySequence(widget, QKeySequence(QKeySequence.Copy))
     assert app.clipboard().text() == expected, app.clipboard().text()
+    if isinstance(widget, QTableWidget) and expected != "原剪贴板":
+        assert app.clipboard().mimeData().hasHtml()
     app.clipboard().setText("原剪贴板")
 
 
@@ -1064,7 +1068,7 @@ def check_table_snapshot():
     panel.output.clearSelection()
     copy_selection(panel.output, "原剪贴板")
     panel.output.selectAll()
-    copy_selection(panel.output, '"数量 ""10""\t件"\r\n"数量 ""10""\t件"\r\n123\r\n456\r\n')
+    copy_selection(panel.output, '"数量 ""10""\t件"\t"数量 ""10""\t件"\r\n123\t456\r\n')
     panel.collapse.click()
     assert not panel.isVisible()
     client.result = "译文"

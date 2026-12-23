@@ -5,8 +5,8 @@ import pytest
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
 
-from ocr import OCREngine, OCRResult
-from table import analysis
+from ocr import OCRDocument, OCREngine, OCRResult
+from table import analysis, controller
 from table.review import build_document
 
 
@@ -91,8 +91,7 @@ def test_single_line_records(ruled):
     assert values(table) == tuple(tuple(f"R{r}C{c}" for c in range(4)) for r in range(5))
 
 
-@pytest.mark.parametrize("score", [.99, .4])
-def test_recover_narrow_column_once(monkeypatch, score):
+def narrow_sample():
     pixels = paper()
     raw = []
     for y in (30, 144):
@@ -103,6 +102,12 @@ def test_recover_narrow_column_once(monkeypatch, score):
             pixels[y+j*17:y+j*17+12, 110:140] = 0
             pixels[y+j*17:y+j*17+12, 165:195] = 0
             raw.append(word(110, y+j*17, "乙"))
+    return pixels, raw
+
+
+@pytest.mark.parametrize("score", [.99, .4])
+def test_recover_narrow_column_once(monkeypatch, score):
+    pixels, raw = narrow_sample()
     calls = []
 
     def recognize(self, crops, **_kw):
@@ -118,6 +123,51 @@ def test_recover_narrow_column_once(monkeypatch, score):
     _, (reused,) = run(pixels, delivered[0])
     assert values(reused) == values(table)
     assert calls == [6, 6]
+
+
+@pytest.mark.parametrize("draft", [None, "before", "during"])
+def test_quick_capture_to_workbench(qapp, monkeypatch, draft):
+    from unittest.mock import Mock
+
+    pixels, raw = narrow_sample()
+    image = QImage(pixels.data, 560, 660, pixels.strides[0], QImage.Format_BGR888).copy()
+    document = OCRDocument(raw, image)
+    if draft == "before":
+        document.set_draft("人工草稿")
+    monkeypatch.setattr(OCREngine, "recognize_image", Mock(side_effect=AssertionError("重复整页 OCR")))
+    recognize = Mock(side_effect=lambda crops, **kw: [("甲乙丙", .99)] * len(crops))
+    monkeypatch.setattr(OCREngine, "recognize_lines", recognize)
+    queue = []
+    service = Mock()
+    service.requested.emit.side_effect = queue.append
+    monkeypatch.setattr(controller, "_service", service)
+    worker = controller._Worker()
+    worker.recognized.connect(lambda *args: controller._Service._recognized(None, *args))
+    worker.finished.connect(lambda *args: controller._Service._finished(None, *args))
+    dialog = controller.open_table(image, text_document=document)
+    try:
+        if draft == "during":
+            dialog.text_pane._text.setPlainText("人工草稿")
+        worker.run(queue.pop())
+        if queue:
+            worker.run(queue.pop())
+        assert not queue and dialog._state.analyzed and not dialog._state.error
+        assert not OCREngine.recognize_image.called
+        assert recognize.call_count == (0 if draft == "before" else 2)
+        pane = dialog.text_pane
+        if draft:
+            assert pane._document is document and document.draft == "人工草稿"
+            assert dialog.pages[0].results == document.raw_results
+        else:
+            pane._activate(0)
+            assert dialog._review.document.rows[0][2] == "甲乙丙" * 6
+            dialog.set_mode("text")
+        ids = {r.item_id for r in dialog.pages[0].results}
+        assert ids == {t.source.item_id for t in dialog._state.tokens}
+        assert ids == {r.item_id for r in dialog.text_pane._document.raw_results}
+        assert not queue and document.raw_results == tuple(raw)
+    finally:
+        dialog.close()
 
 
 def test_aligned_starts_without_serial_and_sparse_single_line():

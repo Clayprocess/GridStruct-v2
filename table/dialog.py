@@ -29,7 +29,7 @@ from ui import (
 from ui.motion import unfold_result
 from . import docx_export, export
 from .continuation import format_conflict_summary
-from .excel import excel_cell
+from .excel import column_types, excel_cell
 from .export_plan import (
     ExportPlan, continuation_conflict, next_pending_target, previous_ready, review_completion_note, sheet_groups,
 )
@@ -44,7 +44,7 @@ from .regions import RegionCanvas, region_label
 from .amounts import clean_excel_amount, preview_amount
 from .workbench import AMOUNT_ROLE, AmountDelegate, SelectionSummary, TablePicker, TableTabs, copy_capture_table
 from .summary import selection_summary
-from .result_view import ResultTable
+from .result_view import ResultTable, total_mismatches
 from .reference import TableReference, TextReference
 from .spatial import WorkbenchSplit, ToolRow
 from .panes import RecentFiles, TextPane, UploadFrame
@@ -447,6 +447,7 @@ class TableDialog(BaseDialog):
         # 从文字入口打开时，表格面板要到首次切换才创建。
         if self._table_pane is None:
             return
+        self._amount_caret.setIcon(workbench_icon("chevron-down", mode))
         icon = workbench_icon("table", mode)
         for index in range(self._tabs.count()):
             self._tabs.setTabIcon(index, icon)
@@ -644,6 +645,7 @@ class TableDialog(BaseDialog):
             if layout:
                 pane.refresh(layout)
         if layout:
+            self._sync_document_totals(pane)
             # set_draft 同步触发 _entry_changed，必须先让面板持有新树。
             if refresh_draft:
                 document.set_draft(page_text(layout))
@@ -751,9 +753,19 @@ class TableDialog(BaseDialog):
             layout = pane.pending_layout
         self._show_text_page(chosen_layout=layout)
 
+    def _sync_document_totals(self, pane):
+        # 只有第一张表可能是续表，不能按本页明细误报跨页合计。
+        if self._state.tables:
+            self._check_continuation(0)
+        pane.show_totals({t.review.region_id: t.review for t in self._state.tables})
+
     def _open_block(self, region_id):
+        if self.space.composing:
+            return
         self.set_mode("table")
         self._select_table(next(i for i, t in enumerate(self._state.tables) if t.review.region_id == region_id))
+        if items := total_mismatches(self._review.findings):
+            self._locate_cell(*items[0].location)
 
     def _show_wait(self, message, image=None):
         self.text_pane = None
@@ -763,14 +775,33 @@ class TableDialog(BaseDialog):
         self.space.waiting.update()
         self.space.set_preview(self.space.waiting, None)
 
+    def can_replace_capture(self):
+        pane = self._text_panes.get(0)
+        document = pane._document if pane else self.entry_document
+        return (not self.space.composing and (document is None or document.draft is None)
+                and not (isinstance(pane, TextPane) and pane.has_history))
+
     def apply_text_results(self, results, page, image):
         """只在正在等文字的那一页创建编辑器，迟到或重试的回调不能覆盖草稿。"""
+        previous = self.pages[page].results
+        if (len(self.pages) == 1 and isinstance(self.pages[page], ImagePage)
+                and previous and tuple(previous) != tuple(results)):
+            if not self.can_replace_capture():
+                return False
+            # 窄格补识替换了来源 ID；文字层和版式必须同时改用新证据，原贴图仍保留原文档。
+            if self.entry_document is not None:
+                self.entry_document.changed.disconnect(self._entry_changed)
+                self.entry_document = None
+            if page in self._text_panes:
+                self._remove_pane()
+                self.text_pane = None
         self.pages[page].results = results
         self.session.apply_text_results(page, results)
         if page == self._index:
             self._sync_text_source()
         if self.mode == "text" and page == self._index and self.text_pane is None:
             self._show_text_page(image)
+        return True
 
     def set_mode(self, mode):
         if self.space.composing or mode == self.mode or mode not in ("text", "table") or not self.pages:
@@ -930,13 +961,27 @@ class TableDialog(BaseDialog):
         self._pending = QLabel()
         self._pending.setObjectName("TablePending")
         self._pending.setToolTip("黄色表示识别需核对或金额有空白，红色表示合计不符")
+        self._mismatch = QLabel()
+        self._mismatch.setObjectName("TablePending")
+        self._mismatch.hide()
         self._position = QLabel()
         self._next = self._review_button("下一处", "arrow-right", self._next_pending, "跳到下一处待核对 (F8)")
         self._confirm_button = self._review_button("确认并下一处", "circle-check", self._confirm, "保留当前值，标记为已确认并跳到下一处 (Ctrl+Enter)")
+        self._review_tools.layout().addWidget(self._mismatch)
         self._review_group = self._review_tools.group(self._position, self._pending, self._next, self._confirm_button)
         self._selected_count = QLabel()
-        self._amount_button = self._review_button("统一金额", "list-ordered", self._preview_amounts, "预览选中金额的统一格式")
-        self._amount_group = self._review_tools.group(self._selected_count, self._amount_button)
+        self._amount_button = self._review_button("统一金额", "list-ordered", self._preview_amounts, "统一金额 · 预览选中金额的统一格式")
+        self._amount_caret = QToolButton()
+        self._amount_caret.setObjectName("ToolCaret")
+        self._amount_caret.setIcon(workbench_icon("chevron-down", self._mode))
+        self._amount_caret.setIconSize(QSize(12, 12))
+        self._amount_caret.setAccessibleName("金额选项")
+        self._amount_caret.setToolTip("清洗为 Excel 数值 · 修改选区，可撤销")
+        self._amount_caret.setPopupMode(QToolButton.InstantPopup)
+        amount_menu = QMenu(self._amount_caret)
+        amount_menu.addAction("清洗为 Excel 数值", self._clean_excel_selection)
+        self._amount_caret.setMenu(amount_menu)
+        self._amount_group = self._review_tools.group(self._selected_count, self._amount_button, self._amount_caret)
         self._amount_summary = StatusLabel()
         self._amount_apply = self._label_button("应用", "check", self._apply_amounts)
         self._amount_cancel = self._label_button("取消", "x", self._cancel_amounts, tip="取消 (Esc)")
@@ -1053,16 +1098,29 @@ class TableDialog(BaseDialog):
                        self._retry_page, self._text_source):
             if not button.isHidden():
                 reserve += button.sizeHint().width()
-        self._table_picker.available = self._table.width() - reserve
-        self._table_picker.refresh()
         width = self._review_tools.width()
         spacing = self._review_tools.layout().spacing()
-        for button in (self._next, self._confirm_button, self._amount_button, self._join):
+        for button in (self._next, self._confirm_button, self._amount_button, self._amount_caret, self._join):
             if button.isVisibleTo(self._review_tools):
                 width -= button.width() + spacing
+        # 窄卡把同一条差额提示移到表旁底栏，不能截掉数字和 F8。
+        if not self._mismatch.isHidden():
+            needed = self._mismatch.sizeHint().width() + spacing
+            if width >= needed:
+                row = self._review_tools.layout()
+                width -= needed
+            else:
+                row = self._table_pane.notice
+                reserve += needed
+            if row.indexOf(self._mismatch) < 0:
+                row.insertWidget(0, self._mismatch)
+                self._mismatch.show()
+        self._table_picker.available = self._table.width() - reserve
+        self._table_picker.refresh()
+        show_pending = not self._mismatch.text() and not self._next.isHidden()
         for label in (self._pending, self._position, self._selected_count):
             needed = label.sizeHint().width() + spacing
-            visible = width >= needed and (label is not self._pending or not self._next.isHidden())
+            visible = width >= needed and (label is not self._pending or show_pending)
             label.setVisible(visible)
             if visible:
                 width -= needed
@@ -1115,7 +1173,7 @@ class TableDialog(BaseDialog):
         self._selected_count.setToolTip(
             f"已排除 {stats.excluded} 格（文本、编号、长数字或格式有歧义，不参与求和）" if stats.excluded else ""
         )
-        self._amount_button.setEnabled(count > 0 and not self._amount_preview)
+        self._amount_group.setEnabled(count > 0 and not self._amount_preview)
         self.space.schedule()
 
     @Slot(bool)
@@ -1160,12 +1218,9 @@ class TableDialog(BaseDialog):
             if not document.grid.is_covered(r, c)
         )
         cells = tuple((r, c, f"{_column_name(c)}{r + 1}", document.cell(r, c).text) for r, c in positions)
-        # 合并格只翻译锚点，复制时仍需保留右侧和下方被覆盖的空格。
-        bottom = max(r + self._table.rowSpan(r, c) for r, c, *_ in cells)
-        right = max(c + self._table.columnSpan(r, c) for r, c, *_ in cells)
         spans = [(self._table.rowSpan(r, c), self._table.columnSpan(r, c)) for r, c, *_ in cells]
-        panel = TableReference(self._table_pane, cells=cells, extent=(bottom, right), spans=spans,
-                               show_address=_is_multi_pdf(self.pages[self._index]),
+        panel = TableReference(self._table_pane, document=document, types=self._column_types(document),
+                               cells=cells, spans=spans, show_address=_is_multi_pdf(self.pages[self._index]),
                                cache=self.session.translation_cache)
         self._open_reference(panel)
 
@@ -1192,7 +1247,10 @@ class TableDialog(BaseDialog):
         action = menu.addAction("清洗选区为 Excel 可计算数值", self._clean_excel_selection)
         editable = self._can_edit_selection()
         action.setEnabled(editable)
-        self._export_types(menu, "选区导出类型", self._selected_cells())
+        cells = self._selected_cells()
+        if len({r for r, _ in cells}) > 1:
+            menu.addAction("向下填充\tCtrl+D", lambda: self._batch_edit(True)).setEnabled(editable)
+        self._export_types(menu, "选区导出类型", cells)
         menu.addSeparator()
         menu.addAction("合并单元格", self._merge_selection).setEnabled(editable and self._merge_range() is not None)
         menu.addAction("拆分单元格", self._split_selection).setEnabled(editable and self._selected_merge() is not None)
@@ -1353,14 +1411,21 @@ class TableDialog(BaseDialog):
             return
         self._edit_cells(changes, manual=True)
 
+    def _column_types(self, document):
+        return self.session.selection_types(self._index, self._state.current, document) or column_types(document)
+
     def _clean_excel_selection(self):
         if not self._can_edit_selection():
             return
         self._commit_editor()
         document = self._review.document
+        types = self._column_types(document)
         changes = []
         for row, column in self._selected_cells():
-            raw = document.cell(row, column).text
+            cell = document.cell(row, column)
+            if excel_cell(cell, types[column])[1] == "@":
+                continue
+            raw = cell.text
             cleaned = clean_excel_amount(raw)
             if cleaned != raw:
                 changes.append((row, column, cleaned))
@@ -1394,6 +1459,7 @@ class TableDialog(BaseDialog):
 
     def _lock_amount_preview(self, locked):
         self._cancel_amount_shortcut.setEnabled(locked)
+        self._mismatch.setVisible(not locked and bool(self._mismatch.text()))
         self._review_group.setVisible(not locked)
         self._amount_group.setVisible(not locked)
         self._amount_preview_group.setVisible(locked)
@@ -1479,11 +1545,19 @@ class TableDialog(BaseDialog):
             else:
                 self._show_table()
         self._update_progress()
-        if index < self._index and self.mode == "table" and self._review is not None:
+        self._previous_page_changed(index)
+        self._resume_export()
+
+    def _previous_page_changed(self, index):
+        if index >= self._index:
+            return
+        if self.mode == "text" and isinstance(self.text_pane, DocumentPane):
+            self._table_dirty = True
+            self._sync_document_totals(self.text_pane)
+        elif self.mode == "table" and self._review is not None:
             self._refresh_findings()
             self._sync_join_button()
             self._update_table_status_line()
-        self._resume_export()
 
     def _failure_message(self):
         if self.pages[self._index].results:
@@ -1509,10 +1583,7 @@ class TableDialog(BaseDialog):
                 self._status.setText(f"{self._page_prefix()}重新分析失败，已恢复改框前的表格：{message}")
         elif self.mode == "table" and index == self._index and not _ready(self._current):
             self._show_table_status()
-        if index < self._index and self.mode == "table" and self._review is not None:
-            self._refresh_findings()
-            self._sync_join_button()
-            self._update_table_status_line()
+        self._previous_page_changed(index)
         self._update_progress()
         if self.mode == "text" and index == self._index and self.text_pane is None:
             self._wait_label.setText(self._page_prefix() + self._failure_message())
@@ -1551,7 +1622,7 @@ class TableDialog(BaseDialog):
         self._join_group.setVisible(self._index > 0 and state.current == 0)
         self._sync_join_label()
         self._refresh_actions()
-        self._amount_button.setEnabled(enabled and bool(self._table.selectedIndexes()) and not self._amount_preview)
+        self._amount_group.setEnabled(enabled and bool(self._table.selectedIndexes()) and not self._amount_preview)
         if self._amount_preview:
             self._lock_amount_preview(True)
 
@@ -1737,9 +1808,18 @@ class TableDialog(BaseDialog):
             self._show_text_page()
         else:
             self._display_table_pane()
+        self._sync_source_name()
         self.space.reset()
         self._update_progress()
         self.analysisRequested.emit()
+
+    def _sync_source_name(self):
+        page = self.pages[self._index]
+        if isinstance(page, FilePage):
+            name = page.label.removesuffix(f" 第 {page.index + 1} 页")
+        else:
+            name = page.label or "截图"
+        self._source_name.setText(name + (" · 已去章" if page.stamp_removal else ""))
 
     def show_page(self, index):
         if self.space.composing or not 0 <= index < len(self.pages):
@@ -1756,17 +1836,12 @@ class TableDialog(BaseDialog):
         self.space.dismiss()
         self._index = index
         self._sync_text_source()
-        page = self.pages[index]
-        if isinstance(page, FilePage):
-            name = page.label.removesuffix(f" 第 {page.index + 1} 页")
-        else:
-            name = page.label or "截图"
-        self._source_name.setText(name)
         self._table_dirty = True
         if self.mode == "text":
             self._show_text_page()
         else:
             self._display_table_pane()
+        self._sync_source_name()
         if len(self.pages) > 1:
             self._page_input.setText(str(index + 1))
             self._page_input.setToolTip(f"{self.pages[index].label}；输入页码后回车跳转")
@@ -1972,13 +2047,16 @@ class TableDialog(BaseDialog):
             self._sync_join_label(notify=checked)
             self._update_table_status_line()
 
-    def _check_continuation(self):
+    def _check_continuation(self, index=None):
+        if index is None:
+            index = self._state.current
+        table = self._state.tables[index]
         previous = []
-        if self._current.joined and previous_ready(self._states, self._index):
-            position = (self._index, self._state.current)
+        if table.joined and previous_ready(self._states, self._index):
+            position = (self._index, index)
             group = next(group for group in sheet_groups(self._states)[0] if position in group)
             previous = [self._states[p].tables[i].review.document for p, i in group[:group.index(position)]]
-        self._review.check_continuation(previous)
+        table.review.check_continuation(previous)
 
     def _refresh_findings(self):
         # 后台刚识别完上页时，不能重建表格或提交正在编辑的文字。
@@ -2075,10 +2153,15 @@ class TableDialog(BaseDialog):
         self._redo_button.setEnabled(review is not None and review.can_redo)
         count = review.pending_count if review is not None else 0
         self._pending.setText(f"待核对 {count} 处")
+        items = total_mismatches(review.findings) if count else []
+        self._mismatch.setText(f"合计不符 {len(items)} · F8" if items else "")
+        self._mismatch.setToolTip("\n".join(item.message for item in items))
+        self._mismatch.setVisible(bool(items) and not self._amount_preview)
+        self._pending.setVisible(count > 0 and not items)
         self._next_shortcut.setEnabled(count > 0 and not self._amount_preview)
         row, column = self._table.currentRow(), self._table.currentColumn()
         self._position.setText(f"当前 {_column_name(column)}{row + 1}" if row >= 0 else "")
-        for widget in (self._pending, self._next, self._confirm_button):
+        for widget in (self._next, self._confirm_button):
             widget.setVisible(count > 0)
         self.space.schedule()
 
@@ -2302,8 +2385,7 @@ class TableDialog(BaseDialog):
 
     def _selection_document(self, selected):
         document = self._review.document
-        types = self.session.selection_types(self._index, self._state.current, document)
-        return export.selection_document(document, selected, flatten=False, types=types)
+        return export.selection_document(document, selected, flatten=False, types=self._column_types(document))
 
     def _copy(self):
         """复制当前这张表；跨页接起来的续表一起复制。"""

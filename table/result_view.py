@@ -9,13 +9,19 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QLabel, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
 )
 
+from dictionary import finance_entry
 from styles import tokens as T
 from ui import subscribe_theme
 from .workbench import copy_capture_table
 from .freeze import Divider, FrozenPanes
 from .model import CORRECTED, CellMerge
-from .validation import severity
+from .validation import Kind, severity
 from .workbench import SEVERITY_ROLE
+
+
+def total_mismatches(findings):
+    return [item for items in findings.values() for item in items
+            if item.pending and item.kind == Kind.TOTAL_MISMATCH]
 
 
 def cell_tip(cell, items):
@@ -29,6 +35,8 @@ def cell_tip(cell, items):
         lines.append("导出类型：" + ("数值（无法安全转换时保留原文）" if cell.export_type == "number" else "文本"))
     if cell.status == CORRECTED:
         lines.append(f"已修改（原识别：{cell.original_text or '（空）'}）")
+    if entry := finance_entry(cell.text.strip()):
+        lines.append(entry["result"])
     return "\n".join(lines)
 
 
@@ -168,6 +176,8 @@ class ResultTable(QTableWidget):
         self.layout_panes()
 
     def connect_header_menu(self, header):
+        if header.orientation() == Qt.Horizontal:
+            header.setToolTip("双击边线适宽 · 右键管理列")
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(lambda point: self.headerMenu.emit(header, point))
 
