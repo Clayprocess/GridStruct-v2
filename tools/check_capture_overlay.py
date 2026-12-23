@@ -254,6 +254,8 @@ def check_handles(output=None):
             assert dragging == hover
             c.mouse_release(event(point))
         c.mouse_move(event(box.bottomRight()))
+        QTest.qWait(400)
+        assert "双击去白边" in c.size_tip()[1]
         if output:
             assert idle.save(str(output / "capture-handles-idle.png"))
             assert render(window, 1).save(str(output / "capture-handles-hover.png"))

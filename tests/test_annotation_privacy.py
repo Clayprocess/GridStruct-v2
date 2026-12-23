@@ -85,6 +85,152 @@ def test_multiple_matches_in_one_row():
     assert second.contains(QRect(200, 0, 110, 20)) and second.left() >= 190
 
 
+@pytest.mark.parametrize("parts", [("8603111000023505", "0"), ("1234.", "56")])
+@pytest.mark.parametrize("tool", ["smart", "same"])
+def test_wrapped_cell_masks_all_sources(qapp, tmp_path, parts, tool):
+    from threading import Event
+    from PySide6.QtCore import QPoint
+    from annotate import AnnotationWindow
+    from tools.check_pin_cells import sheet
+
+    image, rows = sheet()
+    top = OCRResult(QRect(30, 84, 94, 17), parts[0], 1)
+    tail = OCRResult(QRect(30, 106, 18, 17), parts[1], 1)
+    full = OCRResult(rows[6].box, "".join(parts), 1)
+    rows[4] = OCRResult(rows[4].box, "1200", 1)
+    rows[6] = full
+    rows[3:4] = [tail, top]
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service"):
+        window = AnnotationWindow(QPixmap.fromImage(image), QPoint())
+        try:
+            window.select_tool(tool)
+            if tool == "same":
+                window._canvas.matchRequested.emit(QRectF(top.box.united(tail.box)))
+            request = window._privacy._request
+            request.capture = request.prepare(image, rows, Event())
+            assert request.capture.tables[0].document.rows[1][0] == full.text
+            window._privacy._finished(request, rows, "")
+            masks = window._canvas.redactions()
+            for item in (top, tail, full):
+                assert any(mask.boundingRect().contains(QRectF(item.box)) for mask in masks)
+            assert len(masks) == 3
+            window._canvas.undo()
+            assert not window._canvas.redactions()
+        finally:
+            window.close()
+
+
+@pytest.mark.parametrize("dpr", [1, 1.5])
+@pytest.mark.parametrize("selection", [None, QRectF(140, 44, 112, 40), QRectF(150, 112, 100, 18)])
+def test_shared_ocr_box_masks_only_wrapped_account(qapp, tmp_path, dpr, selection):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QPoint
+    from annotate import AnnotationWindow
+    from table import TableBlock
+    from table.analysis import _inside, tokens_from_results
+    from table.model import GridSpec, Rect
+    from table.review import TableReview
+
+    image = QPixmap(round(320 * dpr), round(160 * dpr))
+    image.setDevicePixelRatio(dpr)
+    image.fill(T.PAPER_BACKGROUND)
+    number = "8603111000023505"
+    chars = (("1", 108, 120), ("2", 120, 139)) + tuple(
+        (ch, 138 + i * 7, 145 + i * 7) for i, ch in enumerate(number))
+    rows = [
+        OCRResult(QRect(108, 44, 142, 16), "12 " + number, 1,
+                  chars=tuple((ch, left * dpr, right * dpr) for ch, left, right in chars)),
+        OCRResult(QRect(110, 66, 28, 16), "34", 1),
+        OCRResult(QRect(140, 66, 12, 16), "0", 1),
+        OCRResult(QRect(150, 112, 100, 18), number + "0", 1),
+    ]
+    # 固定分格，第一行的首个账号字框压到列线左侧，第二行尾数紧贴列线。
+    rect = Rect(*(round(x * dpr) for x in (20, 30, 260, 90)))
+    grid = GridSpec((0, rect.height), (0, rect.width // 2, rect.width))
+    tokens = _inside(tokens_from_results(rows, image), QRect(rect.left, rect.top, rect.width, rect.height))
+    review = TableReview(tokens, grid, (rect.left, rect.top))
+    assert review.document.rows[0] == ("1234", number + "0")
+    block = TableBlock(rect, review.region_id, review.sources, review.document)
+    capture = SimpleNamespace(ordered=rows, page=None, tables=(block,))
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service"):
+        window = AnnotationWindow(image, QPoint())
+        try:
+            window.select_tool("smart" if selection is None else "same")
+            if selection is not None:
+                window._canvas.matchRequested.emit(selection)
+            request = window._privacy._request
+            request.capture = capture
+            window._privacy._finished(request, rows, "")
+            masks = [item.boundingRect() for item in window._canvas.redactions()]
+            assert len(masks) == 3 and all(mask.left() >= 140 for mask in masks)
+            for box in (QRectF(140, 44, 110, 16), QRectF(rows[2].box), QRectF(rows[3].box)):
+                assert any(mask.contains(box) for mask in masks)
+        finally:
+            window.close()
+
+
+@pytest.mark.parametrize("selection", [None, QRectF(45, 90, 102, 18), QRectF(45, 130, 102, 18)])
+@pytest.mark.parametrize("prefix", ["", "12 "])
+def test_continuous_account_crosses_shifted_column(selection, prefix):
+    from PySide6.QtGui import QImage
+    from table import TableBlock
+    from table.analysis import tokens_from_results
+    from table.model import GridSpec, Rect
+    from table.review import TableReview
+
+    account = "86031110000235050"
+    chars = ()
+    if prefix:
+        chars = (("1", 8, 14), ("2", 14, 20)) + tuple(
+            (ch, 45 + 6 * i, 51 + 6 * i) for i, ch in enumerate(account))
+    box = QRect(8, 90, 139, 18) if prefix else QRect(45, 90, 102, 18)
+    row = OCRResult(box, prefix + account, 1, chars=chars)
+    other = OCRResult(QRect(45, 130, 102, 18), account, 1)
+    tokens = tokens_from_results([row], QImage(220, 150, QImage.Format_RGB32))
+    grid = GridSpec((0, 120), (0, 30, 140, 220))
+    review = TableReview(tokens, grid)
+    assert review.document.rows[0] == (prefix.strip(), account[:-1], "0")
+    block = TableBlock(Rect(0, 0, 220, 120), review.region_id, review.sources, review.document)
+    masks = matching_boxes([row, other], selection, 1, (block,), margin=2)
+    assert len(masks) == 2 and all(mask.left() >= 30 for mask in masks)
+    for y in (90, 130):
+        assert any(QRectF(mask).contains(QRectF(43, y - 2, 106, 22)) for mask in masks)
+
+
+def test_continuous_account_with_partial_glyphs_keeps_both_neighbors():
+    from PySide6.QtGui import QImage
+    from table import TableBlock
+    from table.analysis import tokens_from_results
+    from table.model import GridSpec, Rect
+    from table.review import TableReview
+
+    row = OCRResult(QRect(27, 90, 137, 18), "12 86031110000235050 34", 1, chars=(("1", 27, 34),))
+    tokens = tokens_from_results([row], QImage(220, 150, QImage.Format_RGB32))
+    review = TableReview(tokens, GridSpec((0, 120), (0, 42, 140, 151, 220)))
+    assert review.document.rows[0] == ("12", "8603111000023505", "0", "34")
+    block = TableBlock(Rect(0, 0, 220, 120), review.region_id, review.sources, review.document)
+    mask, = matching_boxes([row], None, 1, (block,), margin=2)
+    assert 42 <= mask.left() < 44 and 147 < mask.right() <= 151
+
+
+def test_shared_box_keeps_account_outside_table():
+    from table import TableBlock
+    from table.analysis import _inside, tokens_from_results
+    from table.model import GridSpec, Rect
+    from table.review import TableReview
+    from PySide6.QtGui import QImage
+
+    text = "86031110000235050 12"
+    chars = tuple((ch, i * 10, i * 10 + 10) for i, ch in enumerate(text) if not ch.isspace())
+    row = OCRResult(QRect(0, 10, 200, 20), text, 1, chars=chars)
+    tokens = tokens_from_results([row], QImage(300, 40, QImage.Format_RGB32))
+    review = TableReview(_inside(tokens, QRect(180, 0, 120, 40)), GridSpec((0, 40), (0, 60, 120)))
+    block = TableBlock(Rect(180, 0, 300, 40), review.region_id, review.sources, review.document)
+    assert review.document.rows[0] == ("12", "")
+    for selection in (None, QRectF(0, 10, 170, 20)):
+        assert matching_boxes([row], selection, 1, (block,)) == [QRectF(0, 10, 170, 20)]
+
+
 @pytest.fixture(params=[1, 1.5])
 def canvas(qapp, tmp_path, request):
     scale = request.param
@@ -221,6 +367,8 @@ def test_toolbar(qapp, tmp_path, mode):
         row = panel._button_row
         assert T.OCR_CARD_WIDTH <= row.width() <= 622 and row.height() == 44
         assert len(panel._carets) == 4
+        assert "下拉含智能脱敏、同类打码" in panel._buttons["mosaic"].toolTip()
+        assert "含聚光灯、局部放大镜" in panel._buttons["geo"].toolTip()
         for caret, (name, tools) in zip(panel._carets, TOOL_GROUPS):
             assert caret.iconSize().width() == 12 and not caret.icon().isNull()
             assert panel._buttons[name].geometry().right() < caret.x()

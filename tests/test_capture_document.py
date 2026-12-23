@@ -252,6 +252,23 @@ def test_card(qapp, panel, tmp_path, mode):
     assert not editor._tables and not editor.viewportMargins().right()
 
 
+def test_resize_then_close_keeps_shared_screen(qapp):
+    from capture import ScreenManager
+    from shiboken6 import isValid
+
+    screens = ScreenManager.instance().screens
+    bar = FloatPanel()
+    bar.show()
+    try:
+        present(bar, prepare(*sheet(3)), qapp)
+        bar.resize_ocr(QPoint(-30, 0), (1, 0), bar.geometry(), bar._ocr_feedback.size())
+    finally:
+        bar.close()
+        bar.deleteLater()
+        flush(qapp)
+    assert screens and all(isValid(screen) for screen in screens)
+
+
 def test_very_wide_table(qapp, panel):
     editor = present(panel, prepare(*sheet(18)), qapp)
     bar = editor.horizontalScrollBar()
@@ -271,6 +288,90 @@ def test_failed_layout_keeps_ocr(qapp):
     with patch.object(OCREngine, "recognize_image", return_value=raw):
         worker.recognize(request)
     assert delivered == [(None, raw, "")]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_protected_capture_copy_paths(qapp, tmp_path, monkeypatch, mixed):
+    from dataclasses import replace
+
+    image, raw = sheet(3)
+    raw[4] = replace(raw[4], text="86031110000235050")
+    raw[6] = replace(raw[6], text="00123")
+    raw[7] = replace(raw[7], text="=1+2")
+    if not mixed:
+        raw = raw[1:-1]
+    settings = QSettings(str(tmp_path / "copy.ini"), QSettings.IniFormat)
+    settings.setValue("ocr/direct_copy", True)
+    monkeypatch.setattr("settings.get_settings", lambda: settings)
+    monkeypatch.setattr(controller, "_get_service", Mock())
+
+    def check():
+        data = qapp.clipboard().mimeData()
+        assert data.hasHtml() and r"mso-number-format:'\@'" in data.html()
+        assert "86031110000235050\t12\t00123" in data.text() and "'=1+2\t34" in data.text()
+        assert "86031110000235050" in data.html() and "00123" in data.html()
+        assert ("Quarterly report" in data.text()) == mixed
+        assert ("Closing notes" in data.html()) == mixed
+        qapp.clipboard().clear()
+
+    window = AnnotationWindow(QPixmap.fromImage(image), QPoint())
+    window.show()
+    try:
+        window.trigger_action("ocr")
+        request = window._ocr._request
+        request.capture = request.prepare(request.image, raw, request.cancelled)
+        window._ocr._finished(request, raw, "")
+        check()
+        editor = window._toolbar.ocr_editor
+        assert "'=1+2" not in editor.document_model.capture_text()
+        editor.selectAll()
+        editor.copy()
+        check()
+        with patch("annotate.window.show_toast"):
+            window._toolbar._copy_full.click()
+        check()
+        assert not window.isVisible()
+    finally:
+        window.close()
+        flush(qapp)
+
+
+def test_table_summary_excludes_identifiers_and_separates_tables(qapp, panel):
+    from dataclasses import replace
+
+    image, raw = sheet(2)
+    rows = [replace(item, text=text) for item, text in zip(
+        raw[1:-1], ("编号", "金额", "101", "10", "102", "20"))]
+    doc = prepare(image, rows)
+    editor = present(panel, doc, qapp)
+    assert editor._numbers().total == "30"
+    editor.selectAll()
+    assert editor._numbers().total == "30"
+    table = editor._tables[0][0]
+    cursor = table.cellAt(1, 0).firstCursorPosition()
+    cursor.setPosition(table.cellAt(2, 1).lastCursorPosition().position(), QTextCursor.KeepAnchor)
+    editor.setTextCursor(cursor)
+    assert editor._numbers().total == "30"
+    page = replace(doc.preview, blocks=doc.preview.blocks * 2)
+    editor = present(panel, OCRDocument(rows, image, capture=replace(doc.capture, page=page)), qapp)
+    assert len(editor._tables) == 2 and editor._numbers() is None
+
+
+@pytest.mark.parametrize("total", ["10", "13"])
+def test_mismatch_is_visible_only_for_incorrect_total(qapp, panel, total):
+    from dataclasses import replace
+
+    image, raw = sheet(2)
+    rows = [replace(item, text=text) for item, text in zip(
+        raw[1:-1], ("项目", "金额", "明细", "10", "合计", total))]
+    present(panel, prepare(image, rows), qapp)
+    label = panel._ocr_pending
+    assert not panel._ocr_buttons["ocr_next"].isVisible()
+    if total == "10":
+        assert not label.isVisible() and "合计不符" not in label.text()
+    else:
+        assert label.isVisible() and label.text() == "合计不符 1（仅核本图）"
+        assert "差额 +3" in label.toolTip()
 
 
 def test_capture_worker_and_copy(qapp, tmp_path, monkeypatch):
@@ -335,6 +436,7 @@ def test_paired_list(qapp, panel):
     editor.selectAll()
     editor.copy()
     assert qapp.clipboard().text() == doc.capture_text()
+    assert not qapp.clipboard().mimeData().hasHtml()
     panel._choose_ocr_layout("paragraph")
     assert not editor.isReadOnly() and editor.isUndoRedoEnabled()
     editor.insertPlainText("Added")

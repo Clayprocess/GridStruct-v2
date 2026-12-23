@@ -457,7 +457,7 @@ class FloatPanel(QWidget):
         tools.setSpacing(T.SPACE_2)
         self._ocr_pending = QLabel()
         self._ocr_pending.setObjectName("OCRPending")
-        self._ocr_pending.setToolTip("波浪线标注了识别把握较低的文字，建议核对；无误可直接忽略。")
+        self._ocr_pending.setWordWrap(True)
         # 标签默认被拉到和排版下拉框一样高，低置信度的底色块会变成一大块。
         tools.addWidget(self._ocr_pending, 0, Qt.AlignVCenter)
         # 等待时可取消、失败后可重试，都留在这张卡片里，不弹窗打断截图。
@@ -541,7 +541,8 @@ class FloatPanel(QWidget):
         tool_id = self._variant[group]
         label, icon_name = _TOOL_INFO[tool_id]
         button = self._buttons[group]
-        button.setToolTip(_tip(tool_id, label))
+        extra = {"mosaic": "下拉含智能脱敏、同类打码", "geo": "含聚光灯、局部放大镜"}.get(group)
+        button.setToolTip(_tip(tool_id, label) + (" · " + extra if extra else ""))
         button.setAccessibleName(label)
         self._icon_names[group] = icon_name
 
@@ -797,7 +798,9 @@ class FloatPanel(QWidget):
 
     def resize_ocr(self, delta, edges, bounds, size):
         x, y = edges
-        geo = self.screen().availableGeometry()
+        # QWidget.screen() 让浮卡关闭时连带销毁截图、录屏缓存的 QScreen 包装对象。
+        screen = QGuiApplication.screenAt(bounds.center()) or QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
         dx = delta.x() * x
         dy = delta.y() * y
         dx = min(dx, bounds.left() - geo.left() if x < 0 else geo.right() - bounds.right())
@@ -904,13 +907,26 @@ class FloatPanel(QWidget):
             self._ocr_buttons["ocr_next"].hide()
             return
         count = len(self.ocr_editor.pending_spans())
-        self._ocr_pending.setText(f"待核对 {count} 处")
-        self._ocr_pending.setVisible(count > 0)
+        notes, details = [], []
+        if document.preview is not None:
+            for i, block in enumerate(document.capture.tables, 1):
+                for (r, c), findings in block.document.findings.items():
+                    for finding in findings:
+                        if finding.pending and finding.kind.value == "total_mismatch":
+                            details.append(f"表 {i} 第 {r+1} 行第 {c+1} 列 · {finding.message}")
+            if details:
+                notes.append(f"合计不符 {len(details)}（仅核本图）")
+        if count:
+            notes.append(f"待核对 {count} 处")
+            details.append("波浪线标注了识别把握较低的文字，建议核对；无误可直接忽略。")
+        self._ocr_pending.setText("\n".join(notes))
+        self._ocr_pending.setToolTip("\n".join(details))
+        self._ocr_pending.setVisible(bool(notes))
         self._ocr_buttons["ocr_next"].setVisible(count > 0)
         # 取消重排或别处修改排版时只同步显示，不能再触发一次确认。
         with QSignalBlocker(self._ocr_layout):
             self._ocr_layout.set_current_value(document.layout)
-        self._ocr_notes.setVisible(count > 0)
+        self._ocr_notes.setVisible(bool(notes))
 
     @Slot(str)
     def refresh_icons(self, mode: str) -> None:

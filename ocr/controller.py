@@ -197,9 +197,10 @@ class OCRController(QObject):
     statusChanged = Signal(str, bool)
     stateChanged = Signal(str)
 
-    def __init__(self, parent=None, *, layer_first=False):
+    def __init__(self, parent=None, *, layer_first=False, copy_document=None):
         super().__init__(parent)
         self._layer_first = layer_first
+        self._copy_document = copy_document
         self._document = None
         self._state = OCRState.IDLE
         self._request = None
@@ -351,7 +352,10 @@ class OCRController(QObject):
         if direct_copy:
             if self._document.preview is None:
                 self._document.set_layout(saved_layout(settings))
-            QApplication.clipboard().setText(self._document.capture_text())
+            if self._copy_document:
+                self._copy_document(self._document)
+            else:
+                QApplication.clipboard().setText(self._document.capture_text())
             message += " · 已复制全文"
         self._set_state(OCRState.COMPLETED, message, True)
         if not (self._automatic or direct_copy or self._layer_first):

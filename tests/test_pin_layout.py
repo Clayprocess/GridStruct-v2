@@ -104,6 +104,7 @@ def test_menu_arranges_visible_pins(pins, qapp):
     second.hide()
     label = "整齐排列全部贴图"
     assert label not in [a.text() for a in first._build_menu().actions()]
+    assert "全部贴图" not in [a.text() for a in first._build_menu().actions()]
     second.show()
     second._toggle_thumbnail()
     before = second.state()
@@ -112,7 +113,8 @@ def test_menu_arranges_visible_pins(pins, qapp):
     text.show()
     for pin in pins:
         pin.move(50, 50)
-    next(a for a in text._build_menu().actions() if a.text() == label).trigger()
+    group = next(a.menu() for a in text._build_menu().actions() if a.text() == "全部贴图")
+    next(a for a in group.actions() if a.text() == label).trigger()
     assert_inside(qapp.primaryScreen().availableGeometry(), [p.geometry() for p in pins])
     assert first._rotation == 90
     assert second._expanded_pos is not None and second.state() == before
@@ -172,5 +174,6 @@ def test_extreme_aspect_ratio_with_text(pins, width, height):
     with patch("pin.window._screen_for") as screen:
         screen.return_value.availableGeometry.return_value = area
         menu = windows[0]._build_menu()
-        next(a for a in menu.actions() if a.text() == "整齐排列全部贴图").trigger()
+        group = next(a.menu() for a in menu.actions() if a.text() == "全部贴图")
+        next(a for a in group.actions() if a.text() == "整齐排列全部贴图").trigger()
     assert_inside(area, [w.geometry() for w in windows])

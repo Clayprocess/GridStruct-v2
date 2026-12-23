@@ -68,6 +68,12 @@ def render(app, mode):
     QTest.keyClick(view, Qt.Key_Escape)
     QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, end)
     assert pin.isVisible() and not bar.isVisible()
+    QTest.mousePress(view, Qt.LeftButton, pos=start)
+    QTest.mouseMove(view, end)
+    assert pin._summary.isVisible()
+    QTest.keyClick(view, Qt.Key_Escape)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+    assert not pin._content.cells and not pin._content.selected_text() and pin._summary is None
     pin.close()
     assert not qr.isVisible()
     app.sendPostedEvents(None, QEvent.DeferredDelete)

@@ -11,6 +11,7 @@ from .canvas import AnnotationCanvas, redo_shortcut
 from .toolbar import FloatPanel, shortcut_action, shortcut_tool
 from .options import ToolOptions
 from .privacy import apply_redactions, matching_boxes
+from .ocr_card import copy_capture, prepare_capture
 from ui import AppButton, AppDropdown, TranslationPreview, ask_confirmation, floating_window_type, MessageDialog, show_toast
 from ui.motion import animation
 from settings import get_settings
@@ -112,7 +113,7 @@ class AnnotationWindow(QWidget):
         self._privacy.recognized.connect(self._redact)
         self._privacy.failed.connect(self._privacy_failed)
         self._canvas.matchRequested.connect(self._request_redaction)
-        self._ocr = OCRController(self, layer_first=True)
+        self._ocr = OCRController(self, layer_first=True, copy_document=copy_capture)
         self._ocr.recognized.connect(self._show_text_layer)
         self._ocr.statusChanged.connect(self._show_ocr_status)
         self._canvas._undo.indexChanged.connect(self._image_changed)
@@ -205,7 +206,7 @@ class AnnotationWindow(QWidget):
             return
         else:
             self._privacy_notice("正在本地识别 · 切换工具取消")
-            self._privacy.start(image, automatic=True)
+            self._privacy.start(image, automatic=True, prepare=prepare_capture)
 
     def _privacy_failed(self, error):
         self._pending_redactions.clear()
@@ -215,12 +216,13 @@ class AnnotationWindow(QWidget):
         if not isinstance(document, OCRDocument):
             return  # OCRController.start 会先通知清除旧结果。
         rows = document.raw_results
+        tables = document.capture.tables if document.capture else ()
         dpr = self._canvas.scene_background().devicePixelRatio()
         count = missed = 0
         smart_missed = False
         # 每次松手对应一步历史，识别是否命中缓存不影响撤销粒度。
         for selection in self._pending_redactions:
-            boxes = matching_boxes(rows, selection, dpr)
+            boxes = matching_boxes(rows, selection, dpr, tables, margin=2)
             if boxes:
                 count += apply_redactions(self._canvas, boxes)
             elif selection is None:
@@ -343,7 +345,6 @@ class AnnotationWindow(QWidget):
                     confirm_text="重新识别", destructive=True):
                 return
             TranslationPreview.dismiss(self)
-            from .ocr_card import prepare_capture
             self._ocr.start(self._render(), prepare=prepare_capture)
         elif action == "ocr_translate":
             self._toolbar.show_translation(self._ocr_selected_text)
@@ -351,7 +352,7 @@ class AnnotationWindow(QWidget):
             self._open_ocr_results()
         elif action == "ocr_copy":
             # 结束截图时不再发图片输出信号，避免覆盖刚复制的全文。
-            QApplication.clipboard().setText(self._toolbar.ocr_document.capture_text())
+            copy_capture(self._toolbar.ocr_document)
             show_toast("已复制全文")
             self.close()
         elif action == "ocr_cancel":
