@@ -724,17 +724,32 @@ class TextMarkItem(QGraphicsTextItem):
         self.setFlags(self.flags() | QGraphicsTextItem.ItemIsSelectable | QGraphicsTextItem.ItemIsMovable)
         self.document().contentsChanged.connect(self._resize_text)
 
-    def set_style(self, style):
+    def has_other_colors(self):
+        block = self.document().begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                brush = it.fragment().charFormat().foreground()
+                if brush.style() != Qt.NoBrush and brush.color() != self.style.color:
+                    return True
+                it += 1
+            block = block.next()
+        return False
+
+    def set_style(self, style, key):
         self.prepareGeometryChange()
         self.style = copy(style)
-        font = _text_font(style)
-        self.setFont(font)
-        self.setDefaultTextColor(style.color)
         cursor = self.textCursor()
         cursor.select(QTextCursor.Document)
         fmt = QTextCharFormat()
+        if key == "color":
+            self.setDefaultTextColor(style.color)
+            fmt.setForeground(style.color)
+            cursor.mergeCharFormat(fmt)
+            return
+        font = _text_font(style)
+        self.setFont(font)
         fmt.setFont(font)
-        fmt.setForeground(style.color)
         fmt.setTextOutline(QPen(style.outline_color, 1) if style.text_outline else QPen(Qt.NoPen))
         cursor.mergeCharFormat(fmt)
         alignment = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}[style.text_alignment]

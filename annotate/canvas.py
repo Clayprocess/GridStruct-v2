@@ -308,7 +308,10 @@ class AnnotationCanvas(QGraphicsView):
             fresh = self._fresh_mark
             changes = {}
             for item in selected:
-                if key not in item.style_keys or getattr(item.style, key) == value:
+                if key not in item.style_keys:
+                    continue
+                if getattr(item.style, key) == value and not (
+                        key == "color" and isinstance(item, TextMarkItem) and item.has_other_colors()):
                     continue
                 style = copy(item.style)
                 setattr(style, key, value)
@@ -317,7 +320,7 @@ class AnnotationCanvas(QGraphicsView):
                 changes[item] = style
             if changes:
                 self._finish_tool()
-                self._undo.push(StyleMarksCommand(changes))
+                self._undo.push(StyleMarksCommand(changes, key))
             # 刚画完的标注会自动选中，这时改样式是在调手里这支笔：同时记成工具的当前样式，
             # 否则下一笔或换工具会跳回旧颜色。Ctrl 点选的旧标注仍只改它自己。
             if fresh is not None and selected == [fresh] and key in fresh.style_keys:
@@ -333,7 +336,7 @@ class AnnotationCanvas(QGraphicsView):
             elif key == "serial_auto_renumber":
                 self._scene.setProperty("serial_auto_renumber", value)
             if isinstance(self._tool, TextTool):
-                self._tool.restyle()
+                self._tool.restyle(key)
         if key == "mosaic_shape":
             self.viewport().setCursor(self._tool_cursor())
             if self.viewport().underMouse():

@@ -126,10 +126,10 @@ class TextTool(MarkTool):
     def on_release(self, pos, undo):
         pass
 
-    def restyle(self):
+    def restyle(self, key):
         # 新建文字还没进撤销栈，样式直接写进图元，随 AddMarkCommand 一起撤销。
         if self._item is not None and self._before is None:
-            self._item.set_style(self._style)
+            self._item.set_style(self._style, key)
 
     def finish(self, undo):
         if self._item is not None:

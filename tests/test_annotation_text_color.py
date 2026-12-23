@@ -163,3 +163,55 @@ def test_export_matches_unselected_pixels(window, qapp, tmp_path, action):
     expected = canvas.render_to_pixmap().toImage()
     assert actual.convertToFormat(QImage.Format_ARGB32) == expected.convertToFormat(QImage.Format_ARGB32)
     assert not selected and canvas._undo.count() == 1
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_other_styles_keep_partial_text_color(window, existing):
+    canvas = window._canvas
+    item = start_text(window)
+    if existing:
+        canvas.finish_editing()
+        reopen(canvas, item)
+    drag(window, item, 4, 1)
+    swatch(window, "蓝").click()
+    choose_color(window, item, None)
+    assert colors(item) == [RED, BLUE, BLUE, BLUE, RED]
+    shade = QColor(GREEN)
+    shade.setAlpha(128)
+    choose_color(window, item, shade)
+    expected = [RED, shade, shade, shade, RED]
+    assert colors(item) == expected and item.hasFocus()
+    assert item.textCursor().selectedText() == "BCD" and canvas._undo.count() == int(existing)
+    QTest.keyClick(canvas, Qt.Key_End)
+    for key, value in [("font_size", 24), ("text_bold", True), ("text_italic", True), ("text_underline", True),
+                       ("text_outline", True), ("outline_color", BLUE), ("text_background", True),
+                       ("background_color", GREEN), ("text_alignment", "right")]:
+        canvas.update_style(key, value)
+        assert getattr(item.style, key) == value and colors(item) == expected, key
+
+
+@pytest.mark.parametrize("target", [RED, GREEN])
+@pytest.mark.parametrize("committed", [False, True])
+def test_explicit_whole_box_color_replaces_mixed_text(window, target, committed):
+    canvas = window._canvas
+    item = start_text(window)
+    item.setHtml("<b>A</b>BCD<i>E</i>")
+    drag(window, item)
+    canvas.update_style("color", BLUE)
+    QTest.keyClick(canvas, Qt.Key_End)
+    if committed:
+        canvas.finish_editing()
+    canvas.update_style("color", target)
+    assert colors(item) == [target] * 5
+    cursor = item.textCursor()
+    cursor.setPosition(1)
+    assert cursor.charFormat().font().bold()
+    cursor.setPosition(5)
+    assert cursor.charFormat().fontItalic()
+    if committed:
+        canvas.update_style("color", target)
+        assert canvas._undo.count() == 2
+        canvas.undo()
+        assert colors(item) == [RED, BLUE, BLUE, BLUE, RED] and item.style.color == RED
+        canvas.redo()
+        assert colors(item) == [target] * 5 and item.style.color == target
