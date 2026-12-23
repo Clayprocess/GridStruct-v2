@@ -329,9 +329,19 @@ def _include_header(rect, data, body, tokens, horizontal, sides):
         rect.setLeft(max(0, narrow - 2))
 
 
+def _side_label(rect, tokens, unit):
+    # 横排正文旁的侧向标签也可能有框线；空表不靠文字方向判断。
+    boxes = [t.box for t in tokens if rect.left() <= t.box.center_x <= rect.right()
+             and rect.top() <= t.box.center_y <= rect.bottom()]
+    return bool(boxes) and all(b.height > max(1.5 * b.width, 1.8 * unit) for b in boxes)
+
+
 def _auto_regions(pixels, tokens, *, fallback=True):
     masks = grid.rule_masks(pixels)
     ruled = document_regions(pixels, tokens, masks)
+    if ruled and tokens and not any(t.pdf_text for t in tokens):
+        unit = median(t.box.height for t in tokens)
+        ruled = [rect for rect in ruled if not _side_label(rect, tokens, unit)]
     if ruled:
         _refine_ruled_regions(ruled, tokens, masks)
         areas, source = [(rect, None) for rect in ruled], "ruled"

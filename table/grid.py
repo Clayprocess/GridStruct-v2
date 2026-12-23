@@ -13,7 +13,7 @@ from statistics import median
 import numpy as np
 
 from .model import CellMerge, GridSpec, Rect, MIN_CELL_SIZE
-from .review import compact_edge
+from .review import compact_edge, record_notes
 
 # 表格线检测：核长按原图比例，始终在原分辨率上做，不缩放。
 MIN_RULE_KERNEL = 12
@@ -677,10 +677,10 @@ def _complete_axis(lines, edges, count):
     return full == count + 1
 
 
-def _has_priority(candidate, rules):
+def _has_priority(candidate, rules, *, records=False):
     return candidate.score >= MIN_AUTOMATIC_SCORE and (
         candidate.strategy in (RULES, PDF_COLUMNS)
-        or (candidate.strategy == BORDERLESS and not _strong(rules.horizontal_lines, rules.image_width))
+        or (candidate.strategy == BORDERLESS and (records or not _strong(rules.horizontal_lines, rules.image_width)))
     )
 
 
@@ -735,8 +735,12 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     if rules is None:
         rules = detect_rules(image, masks)
     candidates = []
+    notes = {}
     if projected is not None:
-        candidates.append(score(projected, BORDERLESS, tokens, rules, alignment=1., topology=1.))
+        # 跨列附注不参与列缝投影，也不应作为列线切字的反证。
+        notes = record_notes(projected)
+        main = [t for t in tokens if t.box not in notes]
+        candidates.append(score(projected, BORDERLESS, main, rules, alignment=1., topology=1.))
     pdf = any(t.pdf_text for t in tokens)
     scan = region_source == "ruled" and bool(tokens) and not pdf
     # 闭合判断仍看最长连续段；避让和落格时断口两侧各自有效，多个断口也不能丢掉短段。
@@ -770,7 +774,8 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     # 完整框线或纯空白对齐列优先；存在明显横线（如三线表）时按分数与结构模型择优。
     ranked, seen = [], set()
     def rank(item):
-        return _has_priority(item, rules), item.score, rules.strong and item.strategy == STRUCTURE
+        # 分笔横线并非三线表的边框；结构模型常把每条附注当作单独的一行。
+        return _has_priority(item, rules, records=bool(notes)), item.score, rules.strong and item.strategy == STRUCTURE
 
     for candidate in sorted(candidates, key=rank, reverse=True):
         if candidate.grid not in seen:

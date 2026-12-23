@@ -6,7 +6,7 @@ v1 只允许同形网格重跑，这里网格随拖线实时变化，所以按�
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from statistics import median
 from math import isfinite
 from unicodedata import east_asian_width
@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .continuation import assess, stack
 from .validation import ReviewChecks
-from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, Rect, TableCell, TableDocument
+from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, GridSpec, Rect, TableCell, TableDocument
 
 
 def visual_rows(tokens):
@@ -218,20 +218,40 @@ def split_at_columns(token, grid):
                  for positions, box, glyphs in parts)
 
 
+@dataclass(frozen=True, slots=True)
+class RecordGrid(GridSpec):
+    """分笔时确认的附行原框及挂靠横坐标。拖线后按新网格落格，不重猜普通折行。"""
+    notes: tuple[tuple[Rect, float], ...] = ()
+
+
+def record_notes(grid):
+    if not isinstance(grid, RecordGrid):
+        return {}
+    return {box: grid.anchor(*grid.cell_at(x, box.center_y)) for box, x in grid.notes}
+
+
 def build_document(tokens, grid):
     """文字按中心点落格，落进合并区域的归锚点格；跨列线的文字框先沿线切开。"""
     buckets = [[[] for _ in range(grid.column_count)] for _ in range(grid.row_count)]
-    for token in (part for token in tokens for part in split_at_columns(token, grid)):
-        row, column = grid.anchor(*grid.cell_at(token.box.center_x, token.box.center_y))
-        buckets[row][column].append(token)
+    notes = record_notes(grid)
+    for token in tokens:
+        if token.box in notes:
+            row, column = notes[token.box]
+            buckets[row][column].append(token)
+            continue
+        for part in split_at_columns(token, grid):
+            row, column = grid.anchor(*grid.cell_at(part.box.center_x, part.box.center_y))
+            buckets[row][column].append(part)
     cells = []
     for row_tokens in buckets:
         row = []
         for cell_tokens in row_tokens:
             lines = visual_rows(tuple(cell_tokens))
-            text = join_lines(" ".join(token.text.strip() for token in line) for line in lines)
+            attached = any(t.box in notes for t in cell_tokens)
+            texts = (" ".join(token.text.strip() for token in line) for line in lines)
+            text = "\n".join(texts) if attached else join_lines(texts)
             cell = TableCell(text, text, tuple(token for line in lines for token in line))
-            row.append(replace(cell, status=PENDING) if cell.needs_review else cell)
+            row.append(replace(cell, status=PENDING) if attached or cell.needs_review else cell)
         cells.append(tuple(row))
     return TableDocument(grid, tuple(cells))
 

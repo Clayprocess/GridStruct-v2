@@ -1,15 +1,16 @@
 """无框线扫描表。先隔开表块，再用贯通的列间留白找出记录起点。"""
 
 from bisect import bisect_right
-from itertools import pairwise
+from dataclasses import dataclass
+from itertools import pairwise, zip_longest
 import re
 from statistics import median
 
 import numpy as np
 from PySide6.QtCore import QRect
 
-from .model import GridSpec
-from .review import visual_rows
+from .model import GridSpec, Rect
+from .review import RecordGrid, visual_rows
 
 
 def _center(row):
@@ -222,6 +223,140 @@ def _table(rows, ink, unit):
         return rect, compact
 
 
+@dataclass(frozen=True, slots=True)
+class _Record:
+    start: int
+    end: int
+    fields: list
+
+
+def _fields(row, ink, unit):
+    # 同一基线的多个窄格常粘成一个 OCR 框。只取字身，避开上下附行和分隔线。
+    y = round(_center(row))
+    pad = round(.4 * unit)
+    left, right = row[0].box.left, max(t.box.right for t in row)
+    xs = np.flatnonzero(ink[max(0, y-pad):y+pad, left:right].any(axis=0))
+    if not xs.size:
+        return _column_bands([row], unit)
+    runs = np.split(xs, np.flatnonzero(np.diff(xs) > .45 * unit) + 1)
+    return [(left + int(run[0]), left + int(run[-1]) + 1) for run in runs]
+
+
+def _aligned_fields(run, fields, unit):
+    # 页眉印记可能在首行右边多出几框。缺失的末格只在首行与后续行都能印证时补回。
+    first, previous = run[0].fields, run[-1].fields
+    if len(fields) > len(first):
+        return False
+    restored = len(fields) == len(previous) + 1 == len(first)
+    if len(run) > 1 and len(fields) != len(previous) and not restored:
+        return False
+    # 靠左、居中、靠右三种对齐均可，但不能只靠长框覆盖多列来证明对齐。
+    return all(min(abs(a - c), abs(b - d), abs(a + b - c - d) / 2) <= .8 * unit
+               for (a, b), (c, d) in zip(first, fields))
+
+
+def _record_runs(rows, separators, ink, unit):
+    if not separators.any():
+        return
+    centers = [round(_center(row)) for row in rows]
+    # 通栏附注的笔画也可能连成横线，只认位于相邻字身之间的分隔。
+    pad = round(.55 * unit)
+    ruled = [False] + [separators[a+pad:b-pad].any() for a, b in pairwise(centers)]
+    run = []
+    for i, row in enumerate(rows):
+        if len(row) < 2 or (run and i <= run[-1].end):
+            continue
+        fields = _fields(row, ink, unit)
+        if len(fields) < 3:
+            continue
+        end = i
+        for j in range(i + 1, len(rows)):
+            if ruled[j] or centers[j] - centers[j-1] > 1.9 * unit or rows[j][0].box.height > 1.5 * unit:
+                break
+            if len(rows[j]) > 2 or (len(rows[j]) == 2 and rows[j][0].box.width < 5 * unit):
+                break
+            end = j
+        if run and not (run[-1].end + 1 == i and ruled[i] and centers[i] - centers[i-1] <= 3.5 * unit
+                        and _aligned_fields(run, fields, unit)):
+            yield run
+            run = []
+        run.append(_Record(i, end, fields))
+    if run:
+        yield run
+
+
+def _bridges_gutter(token, cuts, unit):
+    # 框虽跨列，逐字位置却在列界留出明显空白时，是相邻格的折行粘在一起。
+    return any(token.box.left + unit < x < token.box.right - .3 * unit
+               and not any(a <= x <= b and b - a >= .45 * unit
+                           for (_, _, a), (_, b, _) in pairwise(token.chars))
+               for x in cuts)
+
+
+def _note_anchors(record, rows, cuts, rect):
+    # 一笔可以完全没有附行；只把同起点的跨列长行及其续行挂到邻近短标记。
+    main = rows[record.start]
+    tails = [[t for t in row if t.box.left <= rect.right()]
+             for row in rows[record.start+1:record.end+1]]
+    tails = [line for line in tails if line]
+    if not tails:
+        return
+    unit = median(t.box.height for t in main)
+    left = tails[0][0].box.left
+    if any(len(line) >= len(main) or abs(line[0].box.left - left) > unit for line in tails):
+        return
+    if not any(_bridges_gutter(line[0], cuts, unit) for line in tails):
+        return
+    right = max(line[0].box.right for line in tails)
+    marker = next((t for t in main if left - unit <= t.box.left < right + 2 * unit
+                   and t.box.width <= 2 * unit), None)
+    x = (marker.box.center_x if marker else left) - rect.x()
+    for line in tails:
+        for token in line:
+            box = token.box
+            yield Rect(box.left - rect.x(), box.top - rect.y(), box.right - rect.x(), box.bottom - rect.y()), x
+
+
+def _record_table(run, rows, separators, unit):
+    if len(run) < 2:
+        return
+    first, last = run[0].start, run[-1].end
+    if len(run) == 2:
+        # 只有表头和一笔时还需笔末横线；孤立表头线不能把普通表的首笔截走。
+        y = _center(rows[last])
+        stop = y + 2 * unit
+        if last + 1 < len(rows):
+            stop = min(stop, _center(rows[last+1]) - .55 * unit)
+        if not separators[round(y + .55 * unit):round(stop)].any():
+            return
+    # 仅靠段内字间留白可能把同一段问答拆成多列，至少有一条主行须有独立文字框佐证。
+    if not any(len(rows[r.start]) >= 3 for r in run):
+        return
+    bands = []
+    for column in zip_longest(*(r.fields for r in run)):
+        spans = [span for span in column if span is not None]
+        if len(spans) >= 2:
+            bands.append((min(a for a, _ in spans), max(b for _, b in spans)))
+    # 各笔的公共列缝也要足够宽，不能把彼此错开的词间距当成稳定列界。
+    if any(c - b < .45 * unit for (_, b), (c, _) in pairwise(bands)):
+        return
+    cuts = [(b + c) // 2 for (_, b), (c, _) in pairwise(bands)]
+    # 首行右侧超出重复列范围的独立印记不入表。附注可能比整条主行还宽，仍保留原框。
+    body = [t for row in rows[first:last+1] for t in row if t.box.left < bands[-1][1] + unit]
+    left, right = min(t.box.left for t in body), max(t.box.right for t in body)
+    # 编号、短标签加一段正文也能逐行左对齐。独立字段起点应分布到版面的右半边。
+    if bands[-1][0] - bands[0][0] < .5 * (right - left):
+        return
+    top, bottom = min(t.box.top for t in body), max(t.box.bottom for t in body)
+    ys = [round((_center(rows[a.end]) + _center(rows[b.start])) / 2) for a, b in pairwise(run)]
+    rect = QRect(left, top, right-left, bottom-top)
+    notes = tuple(note for record in run for note in _note_anchors(record, rows, cuts, rect))
+    if len(run) == 2 and not notes:
+        return
+    return rect, RecordGrid((0, *(y-top for y in ys), rect.height()),
+                            (0, *(x-left for x in cuts), rect.width()), notes=notes).compact()
+
+
 def scan_tables(pixels, tokens):
     import cv2
     if len(tokens) < 6 or any(t.pdf_text for t in tokens):
@@ -237,7 +372,23 @@ def scan_tables(pixels, tokens):
     # 清零表内横线后再做列投影，防止三线表横线把相邻列粘成 1 列。
     clean_ink = ink.copy()
     clean_ink[bars > 0] = 0
-    return [table for band in _bands(rows, bars, unit) if (table := _table(band, clean_ink, unit))]
+
+    def ordinary(section):
+        if section:
+            for band in _bands(section, bars, unit):
+                if table := _table(band, clean_ink, unit):
+                    yield table
+
+    tables = []
+    start = 0
+    separators = bars.any(axis=1)
+    for run in _record_runs(rows, separators, clean_ink, unit):
+        if table := _record_table(run, rows, separators, unit):
+            tables.extend(ordinary(rows[start:run[0].start]))
+            tables.append(table)
+            start = run[-1].end + 1
+    tables.extend(ordinary(rows[start:]))
+    return tables
 
 
 def _line_boxes(pixels, left, top, right, bottom, unit):
