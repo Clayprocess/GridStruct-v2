@@ -252,6 +252,23 @@ def test_card(qapp, panel, tmp_path, mode):
     assert not editor._tables and not editor.viewportMargins().right()
 
 
+def test_resize_then_close_keeps_shared_screen(qapp):
+    from capture import ScreenManager
+    from shiboken6 import isValid
+
+    screens = ScreenManager.instance().screens
+    bar = FloatPanel()
+    bar.show()
+    try:
+        present(bar, prepare(*sheet(3)), qapp)
+        bar.resize_ocr(QPoint(-30, 0), (1, 0), bar.geometry(), bar._ocr_feedback.size())
+    finally:
+        bar.close()
+        bar.deleteLater()
+        flush(qapp)
+    assert screens and all(isValid(screen) for screen in screens)
+
+
 def test_very_wide_table(qapp, panel):
     editor = present(panel, prepare(*sheet(18)), qapp)
     bar = editor.horizontalScrollBar()

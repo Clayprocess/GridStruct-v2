@@ -14,7 +14,9 @@ _WORD = QRegularExpression(HOVER_PATTERN)
 
 class WordPopup(QWidget):
     def __init__(self, editor, *, hit_test=None):
-        super().__init__(editor, Qt.Tool | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        # 贴图查词不能激活词典自身，否则展示浮卡时会触发原贴图失焦。
+        kind = Qt.ToolTip if hit_test is not None else Qt.Tool
+        super().__init__(editor, kind | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
         self.setObjectName("OCRWordPopup")
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -105,8 +107,10 @@ class WordPopup(QWidget):
             return False
         if kind == QEvent.InputMethod:
             self._composing = bool(event.preeditString())
-        elif kind == QEvent.FocusOut:
+        elif kind in (QEvent.FocusOut, QEvent.WindowDeactivate):
             self._composing = False
+            if self.windowType() == Qt.ToolTip:
+                self.dismiss()
         if kind in (QEvent.Hide, QEvent.Move, QEvent.Resize, QEvent.Wheel, QEvent.MouseButtonPress,
                     QEvent.KeyPress, QEvent.InputMethod, QEvent.ContextMenu):
             self.dismiss()

@@ -798,7 +798,9 @@ class FloatPanel(QWidget):
 
     def resize_ocr(self, delta, edges, bounds, size):
         x, y = edges
-        geo = self.screen().availableGeometry()
+        # QWidget.screen() 让浮卡关闭时连带销毁截图、录屏缓存的 QScreen 包装对象。
+        screen = QGuiApplication.screenAt(bounds.center()) or QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
         dx = delta.x() * x
         dy = delta.y() * y
         dx = min(dx, bounds.left() - geo.left() if x < 0 else geo.right() - bounds.right())

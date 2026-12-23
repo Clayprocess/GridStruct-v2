@@ -222,7 +222,7 @@ class AnnotationWindow(QWidget):
         smart_missed = False
         # 每次松手对应一步历史，识别是否命中缓存不影响撤销粒度。
         for selection in self._pending_redactions:
-            boxes = matching_boxes(rows, selection, dpr, tables)
+            boxes = matching_boxes(rows, selection, dpr, tables, margin=2)
             if boxes:
                 count += apply_redactions(self._canvas, boxes)
             elif selection is None:

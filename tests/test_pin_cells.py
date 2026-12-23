@@ -181,6 +181,59 @@ def test_plain_drag_promotes_cross_cell_only(make_pin, qapp, start):
     assert pin._content.cells is None and pin._summary is None
 
 
+@pytest.mark.parametrize("move_outside", [False, True])
+def test_plain_drag_past_bottom_keeps_table_copy(make_pin, qapp, move_outside):
+    from dataclasses import replace
+
+    image, records = sheet()
+    records[3] = replace(records[3], text="0012345678901234567")
+    records[6] = replace(records[6], text="=1+2")
+    pin = make_pin(image, records)
+    view = pin._content.viewport()
+    QTest.mousePress(view, Qt.LeftButton, pos=QPoint(31, 100))
+    QTest.mouseMove(view, QPoint(130, 150))
+    QTest.mouseMove(view, QPoint(130, 183))
+    assert pin._content.cells.selected == {(1, 0), (2, 0)}
+    outside = QPoint(130, 184)
+    if move_outside:
+        QTest.mouseMove(view, outside)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=outside)
+    assert copy(pin, qapp).splitlines() == ["0012345678901234567", "'=1+2"]
+    data = qapp.clipboard().mimeData()
+    assert data.hasHtml() and r"mso-number-format:'\@'" in data.html()
+    assert "0012345678901234567" in data.html()
+
+
+@pytest.mark.parametrize("switch_pin", [False, True])
+def test_pin_focus_loss_cancels_lookup_and_hides_card(make_pin, qapp, switch_pin):
+    from dataclasses import replace
+    from PySide6.QtGui import QFocusEvent
+
+    image, records = sheet()
+    records[4] = replace(records[4], text="250 bps")
+    if switch_pin:
+        other = make_pin(*sheet())
+        other.move(390, 300)
+    pin = make_pin(image, records)
+    popup = pin._content.word_popup
+    for visible in (False, True):
+        pin.activateWindow()
+        qapp.processEvents()
+        QTest.mouseMove(pin.windowHandle(), QPoint(8, 8))
+        QTest.mouseMove(pin.windowHandle(), pin._content.viewport().mapTo(pin, QPoint(175, 100)))
+        assert popup._wait.isActive()
+        if visible:
+            QTest.qWait(430)
+            assert popup.isVisible()
+        if switch_pin:
+            other.activateWindow()
+            qapp.processEvents()
+            assert other.isActiveWindow()
+        else:
+            qapp.sendEvent(pin._content, QFocusEvent(QEvent.FocusOut))
+        assert not popup._wait.isActive() and not popup.isVisible()
+
+
 def test_hover_conversion_and_table_hint(make_pin, qapp):
     from dataclasses import replace
     from capture import ScreenManager
@@ -197,6 +250,8 @@ def test_hover_conversion_and_table_hint(make_pin, qapp):
     assert "跨格拖选" in pin._content.toolTip()
     QTest.qWait(430)
     assert popup.isVisible() and "2.50%" in popup.meaning.text()
+    QTest.mouseClick(popup.meaning, Qt.LeftButton)
+    assert qapp.clipboard().text() == "2.50%"
     QTest.mousePress(pin._content.viewport(), Qt.LeftButton, pos=point)
     assert not popup.isVisible()
     QTest.mouseRelease(pin._content.viewport(), Qt.LeftButton, pos=point)
@@ -431,6 +486,7 @@ def test_double_click_and_output_keys(make_pin, qapp, tmp_path, monkeypatch):
     assert QImage(str(path)) == image
     QTest.mouseDClick(view, Qt.LeftButton, pos=QPoint(8, 8))
     assert pin._closed
+    QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(8, 8))
 
 
 def test_toggle_visible_pins(qapp, monkeypatch, tmp_path):

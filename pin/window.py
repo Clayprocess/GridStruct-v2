@@ -742,8 +742,8 @@ class _PinImageView(QGraphicsView):
     def _cross_cells(self, event):
         cells = self._plain_drag
         point = self._pixel(event)
-        if hit_table(self.tables, point) is not cells.block:
-            self.clear_cells()
+        # 已跨格后交给 grid.cell_at 夹到原表边缘，避免松手滑出时退回纯文本。
+        if self.cells is None and hit_table(self.tables, point) is not cells.block:
             return
         changed = cells.drag(point)
         if len(cells.selected) == 1:
