@@ -40,6 +40,7 @@ class FakeAccessible(snap._Accessibility):
         self._walks = {}
         self._names = {}
         self._woken = set()
+        self._child_retry = {}
         self._uia = FakeUiaTree({})  # 默认 UIA 什么也取不到
         self.browser_hwnds = set(browsers)
         self.uia_hwnds = set(uia)
@@ -66,6 +67,11 @@ class FakeAccessible(snap._Accessibility):
             def SendMessageTimeoutW(*_args):
                 return 1
 
+            @staticmethod
+            def GetWindowRect(hwnd, out):
+                out._obj.right, out._obj.bottom = WINDOW.width(), WINDOW.height()
+                return 1
+
         class OleAcc:
             @staticmethod
             def AccessibleObjectFromWindow(_hwnd, _id, _iid, out):
@@ -79,7 +85,7 @@ class FakeAccessible(snap._Accessibility):
     def _is_browser(self, hwnd):
         return hwnd in self.browser_hwnds
 
-    def _render_widgets(self, hwnd):
+    def _render_widgets(self, hwnd, point=None):
         return self.widgets.get(hwnd, [])
 
     def _process(self, hwnd):
@@ -130,6 +136,9 @@ class FakeAccessible(snap._Accessibility):
             args[0]._obj.value = None if parent is None else 1000 + parent
             if parent is not None:
                 self.acquired.append(1000 + parent)
+            return 0
+        if index == 13:  # get_accRole
+            args[1]._obj.vt, args[1]._obj.value.lVal = 3, 43
             return 0
         if index == 10:  # get_accName
             self.name_calls += 1
@@ -272,9 +281,11 @@ def check_hit_path():
     provider.close()
     assert sorted(provider.released) == sorted(provider.acquired), (provider.released, provider.acquired)
     provider = FakeAccessible(page(), browsers={1})
-    calls = provider.calls
     assert provider.hit_path(1, 220, 155) == [BODY, TABLE, ROW, CELL, TEXT]
-    assert provider.calls == calls + 12, "浏览器每次命中查两遍"
+    # 首次粗命中仍须细化（上方 cold=1）；已命中细目标时不再每点双查。
+    calls = provider.calls
+    assert provider.hit_path(1, 221, 155) == [BODY, TABLE, ROW, CELL, TEXT]
+    assert provider.calls == calls + 6, "稳定的细目标只需逐层查一次"
     provider.close()
     assert sorted(provider.released) == sorted(provider.acquired), (provider.released, provider.acquired)
     # 预热：建好窗口对象；浏览器再取一次客户区名字唤醒无障碍树。
@@ -413,8 +424,8 @@ def check_detector():
         provider.hit_path = lambda *a: (time.sleep(0.35), original_hit(*a))[1]
         detector.detect(QPoint(115, 18))
         settle(app, detector)
-        assert key in detector._slow, "超过 300ms 的窗口应降级"
-        assert results[-1] == WINDOW, "降级时应立即退回窗口框，不沿用旧控件"
+        assert key in detector._slow, "超过 300ms 的窗口应限制新请求频率"
+        assert results[-1] == CLOSE, "慢但准确的命中不能撤回整窗"
         calls = provider.calls
         detector._hits.clear()
         detector.detect(QPoint(400, 300))
@@ -424,9 +435,16 @@ def check_detector():
         detector._cells[key], detector._shown_key = (QRect(100, 100, 72, 19), QRect(172, 100, 72, 19)), key
         assert detector.cells_at(QPoint(180, 110)) == detector._cells[key]
         assert detector.cells_at(QPoint(400, 300)) == (), "不在单元格上不给网格"
-        detector._on_result((detector._token, key, 180, 110, [BODY], 0, ()))
+        # 异点空包不是覆盖证据；只有当前查询命中的覆盖控件才应清掉旧网格。
+        stale = snap._Request(detector._token, key, (180, 110), detector._sequence)
+        detector._on_result(snap._Result(stale, [], 350))
+        assert detector.cells_at(QPoint(180, 110)) == detector._cells[key]
+        detector._slow.clear()
+        provider.hit_path = original_hit
+        detector.detect(QPoint(180, 110))
+        settle(app, detector)
         assert detector.cells_at(QPoint(180, 110)) == (), "命中覆盖单元格的其他控件后丢弃旧网格"
-        print("PASS: detector keeps the old box while waiting, skips repeat queries, steps to parents, demotes slow windows")
+        print("PASS: detector keeps valid slow hits, limits repeat queries and rejects stale empty results")
     finally:
         detector.shutdown()
         snap._IS_WIN, snap._try_init_msaa, snap._win32_api, snap._snapshot_windows = original
@@ -603,6 +621,9 @@ class FakeUiaTree(snap._UiaTree):
     def __init__(self, tree, types=None):
         self.tree, self.fetched, self.closed, self.big_fetch = tree, [], False, False
         self._children, self._empty_at, self._types = {}, {}, dict(types or {})
+        self._offscreen = set()
+        self._cell_groups = {}
+        self._wide = {}
 
     def _root(self, _hwnd):
         return SimpleNamespace(value="window")

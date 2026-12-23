@@ -102,7 +102,8 @@ def test_no_grid(qapp, page):
 @pytest.fixture
 def overlay(qapp, monkeypatch):
     monkeypatch.setattr(snap, "_IS_WIN", False)
-    monkeypatch.setattr(snap.RegionDetector, "_request", Mock())
+    worker = Mock()
+    worker.abandon_if_hung.return_value = None
 
     def create(image, dpr):
         image.setDevicePixelRatio(dpr)
@@ -110,6 +111,7 @@ def overlay(qapp, monkeypatch):
         frame = ScreenFrame(qapp.primaryScreen(), bounds, QPixmap.fromImage(image), QPoint())
         c = ScreenShotWindow(DesktopCapture([frame]))
         monkeypatch.setattr(c._manager, "_records", {frame.screen: (bounds, image.rect(), dpr)})
+        c._snap._worker = worker
         c._snap._only_window = False
         c._snap._windows = [(1, image.rect())]
         c._snap._window_api = Mock()
@@ -244,12 +246,12 @@ def test_hover_cache_and_native_priority(overlay, monkeypatch, with_grid):
     scan.assert_called_once()
     point = cells[-1].center()
     native = cells[-1].adjusted(2, 1, -1, -1)
-    sd._on_result((sd._token, sd._shown_key, point.x(), point.y(), [native], 0, (native,)))
+    sd._on_result(snap._Result(sd._active, [native], cells=(native,)))
     assert sd.cells_at(point) == (native,) and c._snap_rect == native
     sd.step_level(1)
     c.mouse_press(event(point))
     c.mouse_release(event(point))
-    assert c._sel == image.rect() and c.selection_pixels is None
+    assert c._sel == image.rect() and c.selection_pixels == image.rect() and not c._grid
 
 
 def test_grid_sampling_aligned_with_crossings(qapp):
@@ -392,7 +394,7 @@ def test_grid_worker_cancellation(overlay, monkeypatch, interrupt):
         elif interrupt == "close":
             c.close()
         else:
-            sd._on_result((sd._token, sd._shown_key, point.x(), point.y(), cells, 0, tuple(cells)))
+            sd._on_result(snap._Result(sd._active, cells, cells=tuple(cells)))
             assert c._snap_rect == cells[0]
         assert cancelled()
         before = QRect(c._snap_rect)

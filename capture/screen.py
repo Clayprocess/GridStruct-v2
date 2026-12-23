@@ -8,6 +8,7 @@ from PySide6.QtCore import (QAbstractNativeEventFilter, QMutex, QMutexLocker,
                             QObject, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Signal)
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import isValid
 from styles import tokens as T
 
 
@@ -91,6 +92,13 @@ def _clamp_point(point, rect):
                   max(rect.top(), min(point.y(), rect.bottom())))
 
 
+def _live_records(manager):
+    # PySide 可能在窗口销毁时释放共享 QScreen 包装，此时没有 screenRemoved 信号。
+    if not all(map(isValid, manager._records)):
+        manager.refresh()
+    return manager._records
+
+
 def _nearest_screen(records, point):
     # 混合 DPI 下 Qt 保留物理原点，显示器之间可能有逻辑空隙。
     for screen, (logical, _, _) in records.items():
@@ -133,6 +141,16 @@ class ScreenManager(QObject):
         if cls._instance is None:
             cls._instance = cls(QApplication.instance())
         return cls._instance
+
+    @property
+    def screens(self):
+        if not all(map(isValid, self._screens)):
+            self.refresh()
+        return self._screens
+
+    @screens.setter
+    def screens(self, screens):
+        self._screens = screens
 
     def _watch(self, screen):
         screen.geometryChanged.connect(self.refresh)
@@ -225,10 +243,10 @@ class ScreenManager(QObject):
         raise RuntimeError("屏幕分辨率或缩放正在切换，请稍候重试截图。")
 
     def screen_at(self, point):
-        return _nearest_screen(self._records, point)
+        return _nearest_screen(_live_records(self), point)
 
     def physical_screen_at(self, point):
-        return next((screen for screen, (logical, physical, dpr) in self._records.items()
+        return next((screen for screen, (logical, physical, dpr) in _live_records(self).items()
                      if physical.contains(point)), None)
 
     def logical_to_physical(self, point, screen):
@@ -276,30 +294,36 @@ class ScreenManager(QObject):
                                         round((offset.y() + rect.height()) / dpr))
         return QRect(start, QSize(end.x() - start.x(), end.y() - start.y()))
 
+    def event_sample(self, position):
+        # 先按浮点事件所在屏换算原生点；先取整会丢掉分数缩放下的相邻像素。
+        screen = self.screen_at(QPoint(math.floor(position.x()), math.floor(position.y())))
+        pixel = self.logical_to_physical(position, screen)
+        return _clamp_point(position.toPoint(), self._records[screen][0]), pixel, screen
+
+    def _native_sample(self, pixel, screen):
+        pos = _clamp_point(self.physical_to_logical(pixel, screen), self._records[screen][0])
+        return pos, pixel, screen
+
     def step_cursor(self, pos, delta):
         """Windows 以原生像素瞄准，避免 150% 下按一步跳过像素。"""
         from PySide6.QtGui import QCursor
 
         if QApplication.platformName() == "windows":
-            from ctypes import wintypes
-            point = wintypes.POINT()
-            user = ctypes.windll.user32
-            if user.GetCursorPos(ctypes.byref(point)):
-                pixel = QPoint(point.x, point.y) + delta
-                screen = self.physical_screen_at(pixel)
-                if screen and user.SetCursorPos(pixel.x(), pixel.y()):
-                    return self.physical_to_logical(pixel, screen), pixel
-            return pos, None
+            sample = self.cursor_sample()
+            pixel = sample[1] + delta
+            screen = self.physical_screen_at(pixel)
+            if screen and ctypes.windll.user32.SetCursorPos(pixel.x(), pixel.y()):
+                return self._native_sample(pixel, screen)
+            return sample
         target = pos + delta
         screen = self.screen_at(target)
         if screen and self._records[screen][0].contains(target):
             QCursor.setPos(target)
-            return target, None
-        return pos, None
+            return self.event_sample(QPointF(target))
+        return self.event_sample(QPointF(pos))
 
-    def cursor_position(self):
-        from PySide6.QtGui import QCursor
-        if sys.platform == "win32":
+    def cursor_sample(self):
+        if QApplication.platformName() == "windows" and sys.platform == "win32":
             from ctypes import wintypes
             point = wintypes.POINT()
             if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
@@ -307,10 +331,12 @@ class ScreenManager(QObject):
             physical = QPoint(point.x, point.y)
             screen = self.physical_screen_at(physical)
             if screen:
-                return _clamp_point(self.physical_to_logical(physical, screen), self._records[screen][0])
-        position = QCursor.pos()
-        screen = self.screen_at(position)
-        return _clamp_point(position, self._records[screen][0]) if screen else position
+                return self._native_sample(physical, screen)
+        from PySide6.QtGui import QCursor
+        return self.event_sample(QPointF(QCursor.pos()))
+
+    def cursor_position(self):
+        return self.cursor_sample()[0]
 
     @staticmethod
     def image_point_to_physical(point, pixmap):

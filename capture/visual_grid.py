@@ -1,8 +1,70 @@
 """从冻结画面找共享边线的单元格。坐标和 UIA 一样包含右、下线的首像素。"""
 
 import numpy as np
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QPoint, QRect
 from PySide6.QtGui import QImage
+
+
+class CellGrid:
+    """同一组冻结边界只拆一次；悬停、按下、拖选共用物理坐标。"""
+
+    def __init__(self, cells):
+        self.cells = cells
+        self.left, self.top, self.right, self.bottom = np.array(
+            [cell.getCoords() for cell in cells], dtype=np.int64).T.copy()
+        self._last = None
+
+    def indices(self, x, y):
+        return np.flatnonzero((self.left <= x) & (self.right >= x) & (self.top <= y) & (self.bottom >= y))
+
+    def at(self, pos):
+        if self._last is not None and self._last.contains(pos):
+            return self._last
+        hits = self.indices(pos.x(), pos.y())
+        self._last = self.cells[hits[0]] if hits.size else None
+        return self._last
+
+    def nearest(self, pos):
+        hit = self.at(pos)
+        if hit is not None:
+            return hit
+        # 冻结的画面不能滚动，拖出表格时就近选最外面的格。
+        x, y = pos.x(), pos.y()
+        dx = np.maximum(0, np.maximum(self.left - x, x - self.right))
+        dy = np.maximum(0, np.maximum(self.top - y, y - self.bottom))
+        return self.cells[int(np.argmin(dx * dx + dy * dy))]
+
+    def span(self, first, last):
+        rect = first.united(last)
+        while True:
+            # 只算真正压住的合并格，相邻单元格可能共用一像素表格线。
+            l, t, r, b = rect.getCoords()
+            touched = ((self.left <= r - 2) & (self.right >= l + 2)
+                       & (self.top <= b - 2) & (self.bottom >= t + 2))
+            partial = touched & ((self.left < l) | (self.right > r) | (self.top < t) | (self.bottom > b))
+            if not partial.any():
+                return rect
+            for i in np.flatnonzero(partial):
+                rect = rect.united(self.cells[i])
+
+    def snap_edges(self, sel, handle):
+        """只将手柄拉动的边吸到最近的单元格边界。"""
+        def nearest(value, edges, low, high):
+            if low.min() <= value <= high.max():
+                return int(edges[np.abs(edges - value).argmin()])
+            return value
+
+        left, top, right, bottom = sel.getCoords()
+        if handle in (0, 6, 7):
+            left = nearest(left, self.left, self.left, self.right)
+        if handle in (2, 3, 4):
+            right = nearest(right, self.right, self.left, self.right)
+        if handle in (0, 1, 2):
+            top = nearest(top, self.top, self.top, self.bottom)
+        if handle in (4, 5, 6):
+            bottom = nearest(bottom, self.bottom, self.top, self.bottom)
+        rect = QRect(QPoint(left, top), QPoint(right, bottom)).normalized()
+        return self.span(rect, rect) if min(rect.width(), rect.height()) >= 4 else sel
 
 
 def _image(frame):
@@ -101,6 +163,13 @@ def visual_grids(image, origin, window, cancelled=lambda: False):
     if image.depth() != 32:
         image = image.convertToFormat(QImage.Format_RGB32)
     pixels = _pixels(image)[local.top() : local.bottom() + 1, local.left() : local.right() + 1]
+    grids = _connected_grids(pixels, region, cancelled)
+    if not grids and not cancelled() and np.median(pixels[::16, ::16]) < 128:
+        return _connected_grids(255 - pixels, region, cancelled)
+    return grids
+
+
+def _connected_grids(pixels, region, cancelled):
     xs = _lines(pixels, 7)
     if cancelled() or len(xs) < 4 or len(xs) > region.width() // 12 + 1:
         return ()
@@ -150,7 +219,7 @@ def visual_grids(image, origin, window, cancelled=lambda: False):
     return tuple(grids)
 
 
-def _outer_edge(pixels, edge, direction):
+def _outer_edge(pixels, edge, direction, dark):
     # 从预计线位往外最多两像素，只有大半条边都比外侧底色深才扩，避免吃进邻格文字。
     limit = pixels.shape[1] - 1
     outside = edge + direction * 3
@@ -162,7 +231,8 @@ def _outer_edge(pixels, edge, direction):
         x = edge + direction * distance
         if not 0 <= x <= limit:
             break
-        ink = pixels[:, x].astype(np.int16) + 6 <= pixels[:, outside]
+        contrast = pixels[:, x].astype(np.int16) - pixels[:, outside]
+        ink = contrast >= 6 if dark else contrast <= -6
         if np.count_nonzero(ink) * 2 <= len(pixels):
             break
         result = x
@@ -177,8 +247,16 @@ def cell_pixels(frame, rect):
     pixels = _pixels(image)
     rows = pixels[area.top() : area.bottom() + 1]
     cols = pixels.T[area.left() : area.right() + 1]
-    area.setLeft(_outer_edge(rows, area.left(), -1))
-    area.setRight(_outer_edge(rows, area.right(), 1))
-    area.setTop(_outer_edge(cols, area.top(), -1))
-    area.setBottom(_outer_edge(cols, area.bottom(), 1))
+    # 邻格文字可能占满一列；按本格底色判极性，仅反相边缘局部。
+    dark = np.median(rows[::4, area.left() : area.right() + 1 : 4]) < 128
+    # 跨屏的内部拼缝不是单元格边线。
+    local = rect.translated(-origin)
+    if area.left() == local.left():
+        area.setLeft(_outer_edge(rows, area.left(), -1, dark))
+    if area.right() == local.right():
+        area.setRight(_outer_edge(rows, area.right(), 1, dark))
+    if area.top() == local.top():
+        area.setTop(_outer_edge(cols, area.top(), -1, dark))
+    if area.bottom() == local.bottom():
+        area.setBottom(_outer_edge(cols, area.bottom(), 1, dark))
     return area.translated(origin)
