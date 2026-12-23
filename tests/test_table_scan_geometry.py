@@ -172,8 +172,7 @@ def test_keep_partial_total_row(start):
     assert analysis.unassigned_sources(tokens, (table,)) == ((), ())
 
 
-@pytest.mark.parametrize("breaks", [(), (80,), (80, 160)])
-def test_solid_divider_in_narrow_glyph_gap(breaks):
+def _divided_rows(breaks):
     pixels = np.full((211, 301, 3), 255, np.uint8)
     pixels[5:206:40, 5:296] = 0
     pixels[5:206, 5:296:145] = 0
@@ -181,6 +180,13 @@ def test_solid_divider_in_narrow_glyph_gap(breaks):
         pixels[y, 150] = 255
     chars = tuple((str(i), x, x + 8) for i, x in enumerate(range(80, 141, 10), 1)) + (("8", 152, 158),)
     words = [Token("12345678", .99, Rect(75, y, 158, y + 20), chars) for y in range(15, 206, 40)]
+    return pixels, words
+
+
+@pytest.mark.parametrize("breaks", [(), (80,), (80, 160)])
+def test_solid_divider_in_narrow_glyph_gap(breaks):
+    pixels, words = _divided_rows(breaks)
+    chars = words[0].chars
     spec = grid.suggest(pixels, words, region_source="ruled").selected.grid
     assert spec.vertical_lines == (0, 150, 301)
     assert build_document(words, spec).rows == (("1234567", "8"),) * 5
@@ -198,6 +204,18 @@ def test_solid_divider_in_narrow_glyph_gap(breaks):
     # 同一缝隙若只有模型轴，不能据此把词尾移到下一格。
     inferred = GridSpec(spec.horizontal_lines, spec.vertical_lines, region_source="ruled")
     assert build_document(words, inferred).rows == (("12345678", ""),) * 5
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_one_interrupted_word_does_not_move_other_rows(compact):
+    pixels, words = _divided_rows((70, 160))
+    if compact:
+        words[1] = _word("1234.56", 75, 55, 83)
+    proposal = GridSpec((0, 45, 85, 125, 165, 211), (0, 150, 301))
+    spec = grid.suggest(pixels, words, proposal, region_source="ruled").selected.grid
+    assert spec.vertical_lines == (0, 150, 301)
+    split = ("1234567", "8")
+    assert build_document(words, spec).rows == (split, (words[1].text, ""), split, split, split)
 
 
 @pytest.mark.parametrize("bottom", [False, True])

@@ -477,8 +477,8 @@ def _avoid_words(spec, rules, tokens, vertical_rules):
     boxes = [t.box for t in tokens]
     axis = None
     for i, cut in enumerate(vertical[1:-1], 1):
-        if any(abs(line.position - cut) <= 2 and line.span >= .5 * rules.image_height
-               for line in rules.vertical_lines):
+        # 整列是否固定看各段总覆盖。某行断口处的词尾由落格时单独保护。
+        if any(abs(line.position - cut) <= 2 for line in vertical_rules):
             continue
         crossing = [t for t in tokens if compact_edge(t, cut, vertical_rules)]
         if not crossing:
