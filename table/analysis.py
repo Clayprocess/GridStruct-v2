@@ -86,6 +86,25 @@ def _line_count(mask, axis, extent):
     return int(np.count_nonzero(full[1:] & ~full[:-1]) + full[0]) if full.size else 0
 
 
+def _trim_extensions(across, down, xs, ys, gap):
+    """裁掉越过闭合横边的孤立竖线。外侧还有半宽横线或并行列框时保留原范围。"""
+    height, width = across.shape
+    coverage = np.count_nonzero(across, axis=1) / width
+    borders = np.flatnonzero(coverage >= .85)
+    if not borders.size or borders[-1] - borders[0] < .5 * height:
+        return
+    sides = (down[:, xs[0]:xs[0] + 2 * gap + 1], down[:, xs[-1] - 2 * gap:xs[-1] + 1])
+    for edge, direction in ((0, 1), (-1, -1)):
+        y = borders[edge]
+        if abs(y - ys[edge]) <= gap:
+            continue
+        outside = slice(y - direction * gap, None, -direction)
+        if (all(side[y-gap:y+gap+1].any() for side in sides)
+                and not all(side[outside].any() for side in sides)
+                and not np.any(coverage[outside] >= TABLE_LINE_COVERAGE)):
+            ys[edge] = y
+
+
 def table_regions(pixels, masks=None):
     """整页里由表格线围成的表格区域，按阅读顺序；一张都没有返回空，由调用方退回整块内容。
 
@@ -99,18 +118,27 @@ def table_regions(pixels, masks=None):
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2 * gap + 1, 2 * gap + 1))
     lines = cv2.bitwise_or(horizontal, vertical)
     joined = cv2.dilate(lines, kernel)
-    count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    count, labels, stats, _centroids = cv2.connectedComponentsWithStats(joined, connectivity=8)
     regions = []
-    for left, top, w, h, _area in stats[1:count]:
+    for index, (left, top, w, h, _area) in enumerate(stats[1:count], 1):
         if w < max(MIN_TABLE_SIDE, width * MIN_TABLE_WIDTH_RATIO) or h < max(MIN_TABLE_SIDE, height * MIN_TABLE_HEIGHT_RATIO):
             continue
-        rows = _line_count(horizontal[top:top + h, left:left + w], 1, w)
-        columns = _line_count(vertical[top:top + h, left:left + w], 0, h)
+        area = np.s_[top:top + h, left:left + w]
+        component = labels[area] == index
+        across = horizontal[area] * component
+        down = vertical[area] * component
+        rows = _line_count(across, 1, w)
+        columns = _line_count(down, 0, h)
+        if rows >= 2 and columns < 2:
+            # 长扫描线虽连续，轻微倾斜后单个像素列的覆盖可能不足一半。
+            columns = sum(length >= h * TABLE_LINE_COVERAGE and thickness <= gap + length * .01
+                          for _, _, thickness, length, _ in cv2.connectedComponentsWithStats(down)[2][1:])
         if rows < 2 or columns < 2 or rows + columns < MIN_TABLE_LINES:
             continue
         # 按膨胀前的线条定边，再留 2 像素让外框线完整落在裁出的图里（贴着图边的表也不切线）。
-        block = lines[top:top + h, left:left + w]
+        block = across | down
         ys, xs = np.flatnonzero(block.any(axis=1)), np.flatnonzero(block.any(axis=0))
+        _trim_extensions(across, down, xs, ys, gap)
         x0, y0 = max(0, left + xs[0] - 2), max(0, top + ys[0] - 2)
         x1, y1 = min(width, left + xs[-1] + 3), min(height, top + ys[-1] + 3)
         regions.append(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)))
@@ -150,7 +178,20 @@ def document_regions(pixels, tokens, masks=None):
                     or np.count_nonzero(vertical, axis=0).max() < .8 * local.height()):
                 continue
             regions.append(rect)
-    return reading_order(regions)
+    # 内外两套框都选中同一批原文时保留能覆盖全部来源的外框。手框不经过这里。
+    kept = []
+    for rect in sorted(regions, key=lambda r: r.width() * r.height(), reverse=True):
+        if not any(_duplicates(rect, other, tokens) for other in kept):
+            kept.append(rect)
+    return reading_order(kept)
+
+
+def _duplicates(rect, other, tokens):
+    overlap = rect.intersected(other)
+    if overlap.width() * overlap.height() < .9 * rect.width() * rect.height():
+        return False
+    sources = {t.source for t in _inside(tokens, rect) if t.source is not None}
+    return bool(sources) and sources <= {t.source for t in _inside(tokens, other)}
 
 
 def _shift(token, dx, dy):
