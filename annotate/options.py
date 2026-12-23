@@ -200,6 +200,7 @@ class ToolOptions(QWidget):
         self._icons = []
         self._tool_id = ""
         canvas.optionsChanged.connect(self.sync_tool)
+        canvas.textColorChanged.connect(self._sync_color)
         self.setVisible(False)
         subscribe_theme(self._refresh_icons, initial=False)
 
@@ -397,11 +398,12 @@ class ToolOptions(QWidget):
             group.addButton(button)
             buttons[color] = button
 
-        def refresh(value):
-            # 自定义色不在预设里时，预设都不选中，只看左侧当前色。
+        def refresh(_):
+            value, mixed = self._canvas.foreground()
+            current.setIcon(_swatch_icon(value, current=True))
             group.setExclusive(False)
             for color, button in buttons.items():
-                button.setChecked(color == value.name())
+                button.setChecked(not mixed and color == value.name())
             group.setExclusive(True)
 
         self._bind(key, row, refresh)
@@ -422,8 +424,9 @@ class ToolOptions(QWidget):
         button.setIconSize(_SWATCH_BOX)
         button.clicked.connect(lambda: self._choose_color(key))
         (row.layout() if row is not None else self._layout).addWidget(button)
-        self._icons.append((button, lambda: _swatch_icon(getattr(self._canvas.style, key), current=True)))
-        self._bind(key, button, lambda value: button.setIcon(_swatch_icon(value, current=True)))
+        self._icons.append((button, lambda: _swatch_icon(self._color(key), current=True)))
+        if row is None:
+            self._bind(key, button, lambda value: button.setIcon(_swatch_icon(value, current=True)))
         return button
 
     def _fill(self):
@@ -695,21 +698,38 @@ class ToolOptions(QWidget):
 
         self._bind(key, menu, refresh)
 
+    def _color(self, key):
+        return self._canvas.foreground()[0] if key == "color" else getattr(self._canvas.style, key)
+
+    def _sync_color(self):
+        for key, _, refresh in self._bindings:
+            if key == "color":
+                refresh(self._canvas.style.color)
+
     def _pick_preset(self, key, name):
         # 透明度是 Ctrl+滚轮单独调的，换预设色时保留它。
         color = QColor(name)
-        color.setAlpha(getattr(self._canvas.style, key).alpha())
+        color.setAlpha(self._color(key).alpha())
         self._canvas.update_style(key, color)
 
     def _choose_color(self, key):
+        item = self._canvas.editing_text
+        if item is not None:
+            cursor = item.textCursor()
         # 静态 getColor 不置顶：Windows 上它会落在置顶的截图窗口后面，模态又锁住截图，看起来像打不开。
-        dialog = QColorDialog(getattr(self._canvas.style, key), self._canvas.window())
+        dialog = QColorDialog(self._canvas.window())
         dialog.setWindowTitle("选择颜色")
+        # 未开启透明度时设置初值，Qt 会把 alpha 重置成不透明。
         dialog.setOption(QColorDialog.ShowAlphaChannel)
+        dialog.setCurrentColor(self._color(key))
         dialog.setWindowFlag(Qt.WindowStaysOnTopHint)
         accepted = dialog.exec() == QColorDialog.Accepted
         color = dialog.currentColor()
         dialog.deleteLater()
+        if item is not self._canvas.editing_text:
+            return
+        if item is not None:
+            item.setTextCursor(cursor)
         if accepted:
             self._canvas.update_style(key, color)
 

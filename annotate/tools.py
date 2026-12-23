@@ -109,6 +109,7 @@ class TextTool(MarkTool):
         scene.clearSelection()
         self._scene = scene
         self._item = TextMarkItem(self._style)
+        self._item.selectionChanged.connect(scene.parent().textColorChanged)
         self._item.setPos(pos)
         scene.addItem(self._item)
         self._item.setFocus()
@@ -117,6 +118,8 @@ class TextTool(MarkTool):
         self.finish(undo)
         self._scene, self._item = scene, item
         self._before = item.toHtml()
+        # 上次提交已经归画布撤销栈，不能再从文档内越过会话边界。
+        item.document().clearUndoRedoStacks()
         item.setTextInteractionFlags(Qt.TextEditorInteraction)
         item.setFocus()
 
@@ -126,13 +129,17 @@ class TextTool(MarkTool):
     def on_release(self, pos, undo):
         pass
 
-    def restyle(self):
+    def restyle(self, key):
         # 新建文字还没进撤销栈，样式直接写进图元，随 AddMarkCommand 一起撤销。
         if self._item is not None and self._before is None:
-            self._item.set_style(self._style)
+            self._item.set_style(self._style, key)
 
     def finish(self, undo):
         if self._item is not None:
+            # 仅清图元选择不会清掉 Qt 绘入成图的字符选区高亮。
+            cursor = self._item.textCursor()
+            cursor.clearSelection()
+            self._item.setTextCursor(cursor)
             self._item.clearFocus()
             self._item.setTextInteractionFlags(Qt.NoTextInteraction)
             if self._before is not None:

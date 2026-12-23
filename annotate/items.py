@@ -7,7 +7,7 @@ from PySide6.QtGui import (
     QBrush, QFont, QColor, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QTextCharFormat,
     QTextBlockFormat, QTextCursor,
 )
-from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QPointF
+from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QPointF, Signal
 
 from styles import tokens as T
 
@@ -693,6 +693,7 @@ def _text_font(style):
 
 
 class TextMarkItem(QGraphicsTextItem):
+    selectionChanged = Signal()
     tool_id = "text"
     style_keys = ("color", "font_size", "font_family", "text_bold", "text_italic", "text_underline",
                   "text_alignment", "text_background", "background_color", "text_outline", "outline_color")
@@ -724,17 +725,74 @@ class TextMarkItem(QGraphicsTextItem):
         self.setFlags(self.flags() | QGraphicsTextItem.ItemIsSelectable | QGraphicsTextItem.ItemIsMovable)
         self.document().contentsChanged.connect(self._resize_text)
 
-    def set_style(self, style):
+    def setTextCursor(self, cursor):
+        super().setTextCursor(cursor)
+        self.selectionChanged.emit()
+
+    def sceneEvent(self, event):
+        # Qt 内部键鼠操作不经过 Python 的 setTextCursor，也不公开字符选区变化信号。
+        cursor = self.textCursor()
+        before = (cursor.selectionStart(), cursor.selectionEnd()) if cursor.hasSelection() else None
+        handled = super().sceneEvent(event)
+        cursor = self.textCursor()
+        after = (cursor.selectionStart(), cursor.selectionEnd()) if cursor.hasSelection() else None
+        if before != after:
+            self.selectionChanged.emit()
+        return handled
+
+    def _foregrounds(self, cursor):
+        # 按 Qt 片段位置比较，不拆分代理对；段落分隔符本身不决定颜色。
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        block = self.document().findBlock(start)
+        while block.isValid() and block.position() < end:
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                if fragment.position() >= end:
+                    break
+                if fragment.position() + fragment.length() > start:
+                    brush = fragment.charFormat().foreground()
+                    yield self.defaultTextColor() if brush.style() == Qt.NoBrush else brush.color()
+                it += 1
+            block = block.next()
+
+    def foreground(self, cursor):
+        if not cursor.hasSelection():
+            return self.style.color, False
+        colors = self._foregrounds(cursor)
+        first = next(colors, self.style.color)
+        return first, any(color != first for color in colors)
+
+    def color_selection(self, color):
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            return False
+        if self.foreground(cursor) != (color, False):
+            fmt = QTextCharFormat()
+            fmt.setForeground(color)
+            cursor.mergeCharFormat(fmt)
+            self.setTextCursor(cursor)
+        return True
+
+    def has_other_colors(self):
+        cursor = self.textCursor()
+        cursor.select(QTextCursor.Document)
+        return any(color != self.style.color for color in self._foregrounds(cursor))
+
+    def set_style(self, style, key):
         self.prepareGeometryChange()
         self.style = copy(style)
-        font = _text_font(style)
-        self.setFont(font)
-        self.setDefaultTextColor(style.color)
         cursor = self.textCursor()
         cursor.select(QTextCursor.Document)
         fmt = QTextCharFormat()
+        if key == "color":
+            self.setDefaultTextColor(style.color)
+            fmt.setForeground(style.color)
+            cursor.mergeCharFormat(fmt)
+            return
+        font = _text_font(style)
+        self.setFont(font)
         fmt.setFont(font)
-        fmt.setForeground(style.color)
         fmt.setTextOutline(QPen(style.outline_color, 1) if style.text_outline else QPen(Qt.NoPen))
         cursor.mergeCharFormat(fmt)
         alignment = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}[style.text_alignment]

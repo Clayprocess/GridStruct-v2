@@ -9,17 +9,24 @@ from .items import ArrowMarkItem, TextMarkItem
 
 
 class StyleMarksCommand(QUndoCommand):
-    def __init__(self, changes):
+    def __init__(self, changes, key):
         super().__init__("修改标注属性")
+        self._key = key
         self._before = {item: copy(item.style) for item in changes}
         self._after = changes
         self._text_before = {item: item.toHtml() for item in changes if isinstance(item, TextMarkItem)}
         self._curve_before = {item: item.control_point for item in changes if isinstance(item, ArrowMarkItem)}
         self._curve_after = None
 
+    def _apply(self, changes):
+        for item, style in changes.items():
+            if isinstance(item, TextMarkItem):
+                item.set_style(style, self._key)
+            else:
+                item.set_style(style)
+
     def redo(self):
-        for item, style in self._after.items():
-            item.set_style(style)
+        self._apply(self._after)
         if self._curve_after is None:
             self._curve_after = {item: item.control_point for item in self._curve_before}
         else:
@@ -27,8 +34,7 @@ class StyleMarksCommand(QUndoCommand):
                 item.set_control_point(point)
 
     def undo(self):
-        for item, style in self._before.items():
-            item.set_style(style)
+        self._apply(self._before)
         # 属性编辑可以统一字体；撤销仍应保留此前逐字编辑产生的富文本。
         for item, html in self._text_before.items():
             item.setHtml(html)
