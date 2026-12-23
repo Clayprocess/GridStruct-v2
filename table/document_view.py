@@ -2,7 +2,7 @@
 
 from math import ceil
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QScrollArea,
@@ -15,6 +15,7 @@ from ui import AppButton, StatusLabel, show_toast, subscribe_theme
 from .document import has_header, page_text, with_blocks
 from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import link_color, markdown_button
+from .result_view import total_mismatches
 
 
 def word_button(row, before, scope, *others):
@@ -148,6 +149,11 @@ class BlockView(QScrollArea):
         view.viewport().installEventFilter(self)
         self.views.append(view)
         layout.addWidget(view)
+        if isinstance(view, _Table) and not readonly:
+            view.warning = AppButton("")
+            view.warning.hide()
+            view.warning.clicked.connect(lambda: self.activated.emit(index))
+            layout.addWidget(view.warning, 0, Qt.AlignRight)
 
     def _follow(self, view):
         if view.hasFocus():
@@ -272,6 +278,14 @@ class DocumentPane(QWidget):
         self.status.setText(" · ".join(notes))
         self.status.setMinimumWidth(2 * T.SPACE_3 if notes else 0)
 
+    def show_totals(self, reviews):
+        for block, view in zip(self.layout_page.reading_order(), self.body.views):
+            if isinstance(block, TableBlock):
+                items = total_mismatches(reviews[block.region_id].findings)
+                view.warning.setText(f"合计不符 {len(items)}" if items else "")
+                view.warning.setToolTip("\n".join(item.message for item in items))
+                view.warning.setVisible(bool(items))
+
     def next_pending(self):
         pending = self.low | {s.item_id for s in self.layout_page.pending_sources}
         targets = [i for i, b in enumerate(self.layout_page.reading_order())
@@ -316,7 +330,13 @@ class DocumentPane(QWidget):
 
     def copy_page(self, markdown=False):
         if not self.window().space.composing:
-            QApplication.clipboard().setText(page_text(self.layout_page, markdown=markdown, clipboard=True))
+            from .document_reference import _block_html
+
+            data = QMimeData()
+            data.setText(page_text(self.layout_page, markdown=markdown, clipboard=True))
+            if not markdown and any(isinstance(b, TableBlock) for b in self.layout_page.reading_order()):
+                data.setHtml("".join(_block_html(block) for block in self.layout_page.blocks))
+            QApplication.clipboard().setMimeData(data)
             show_toast("已复制当前页")
 
     def cancel_selection(self):

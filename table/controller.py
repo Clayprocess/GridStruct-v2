@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from ocr import OCREngine
 from ui import show_message, show_toast
-from .analysis import analyze
+from .analysis import AnalysisResume, analyze
 from .dialog import TableDialog
 from .pages import FILE_SUFFIXES, OPEN_FILTER, FilePage, ImagePage, collect_pages
 from .pdf_text import read_pdf_text
@@ -224,7 +224,10 @@ class _Service(QObject):
         if request.cancelled:
             return
         # 结构失败也保留首次识别的真实结果，重试和模式切换都不必再跑 OCR。
-        request.dialog.apply_text_results(results, request.page, request.image)
+        if request.dialog.apply_text_results(results, request.page, request.image) is False:
+            # 补识期间已开始改字，新框不再属于编辑器的证据。只用原框重排，不重跑 OCR。
+            request.cancelled = True
+            _submit_page(request.dialog, request.page, foreground=True)
 
     @Slot(object)
     def _yielded(self, request):
@@ -280,7 +283,7 @@ _documents = set()  # 空窗口和已完成识别的窗口也要持有到关闭�
 _active = {}  # 窗口 -> 正在分析或最近提交的请求；关窗时作废
 
 
-def _submit_page(dialog, index, *, foreground: bool):
+def _submit_page(dialog, index, *, foreground: bool, recover_capture=False):
     global _service
     page = dialog.pages[index]
     try:
@@ -298,6 +301,9 @@ def _submit_page(dialog, index, *, foreground: bool):
         image, page.results, dialog, index, tokens=tokens, regions=regions,
         state=state, foreground=foreground, skip_fallback=skip_fallback,
     )
+    if recover_capture and dialog.can_replace_capture():
+        # 快捷识别只做到整页取框；从分析器的窄格补识断点接力，沿用取消和让路机制。
+        request.resume = AnalysisResume(results=tuple(page.results), recover_pending=True)
     if isinstance(page, FilePage) and page.results is None and tokens is None:
         request.pdf_source = page.pdf_source()
     _active[dialog] = request
@@ -334,6 +340,9 @@ def _connect_workbench(dialog, *, pending_ocr=None):
     if pending_ocr is not None and dialog.pages[0].correction:
         pending_ocr[1].cancelled.set()
         pending_ocr = None
+    # 只接力首次交来的截图证据，不能在结构失败重试、改框或换图后再次替换来源。
+    capture_state = (dialog.session.states[0] if len(dialog.pages) == 1 and isinstance(dialog.pages[0], ImagePage)
+                     and dialog.pages[0].results else None)
     relay = pending_ocr
     relay_state = dialog.session.states[0] if relay is not None and dialog.session.states else None
     if relay is not None and (relay_state is None or relay[1].cancelled.is_set()):
@@ -382,7 +391,7 @@ def _connect_workbench(dialog, *, pending_ocr=None):
         dialog.apply_text_results(results, 0, dialog.pages[0].render())
         if not state.analyzed and not state.queued:
             state.queued = True
-            _submit_page(dialog, 0, foreground=True)
+            _submit_page(dialog, 0, foreground=True, recover_capture=True)
 
     if relay is not None:
         relay_state.queued = True
@@ -398,6 +407,7 @@ def _connect_workbench(dialog, *, pending_ocr=None):
             _service.cancel_dialog(dialog)
 
     def submit():
+        nonlocal capture_state
         if relay is not None and (not dialog.session.states or dialog.session.states[0] is not relay_state):
             cancel_relay()
         if isinstance(_service, _Service):
@@ -435,7 +445,9 @@ def _connect_workbench(dialog, *, pending_ocr=None):
             if state.regions is None:
                 taken = dialog.take_next_page()
                 if taken is not None:
-                    _submit_page(dialog, taken, foreground=True)
+                    recover = capture_state is state
+                    capture_state = None
+                    _submit_page(dialog, taken, foreground=True, recover_capture=recover)
                     return
             state.queued = True
             _submit_page(dialog, index, foreground=True)
@@ -453,8 +465,8 @@ def _connect_workbench(dialog, *, pending_ocr=None):
     dialog.filesRequested.connect(lambda paths: _open_files(dialog, paths))
 
 
-def _open(pages, *, text_document=None, pending_ocr=None):
-    dialog = TableDialog(pages, text_document=text_document)
+def _open(pages, *, text_document=None, pending_ocr=None, initial_mode="text"):
+    dialog = TableDialog(pages, text_document=text_document, initial_mode=initial_mode)
     _connect_workbench(dialog, pending_ocr=pending_ocr)
     _documents.add(dialog)
     dialog.destroyed.connect(lambda: _documents.remove(dialog))
@@ -478,7 +490,7 @@ def open_text_workbench(document, pixmap=None, parent=None):
     return dialog
 
 
-def open_table(image, results=None, *, text_document=None, pending_ocr=None):
+def open_table(image, results=None, *, text_document=None, pending_ocr=None, initial_mode="text"):
     """image 为 QImage/QPixmap；results 为同图已有的 OCR 结果，可省一次识别。
 
     text_document 复用同图已有的全文草稿；结构分析始终使用 results 的原始证据。
@@ -488,7 +500,8 @@ def open_table(image, results=None, *, text_document=None, pending_ocr=None):
     image = image.toImage() if isinstance(image, QPixmap) else image
     if results is None and text_document is not None:
         results = text_document.raw_results
-    return _open([ImagePage(image.copy(), results)], text_document=text_document, pending_ocr=pending_ocr)
+    return _open([ImagePage(image.copy(), results)], text_document=text_document,
+                 pending_ocr=pending_ocr, initial_mode=initial_mode)
 
 
 def open_document(parent=None, paths=None):

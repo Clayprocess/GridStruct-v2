@@ -698,7 +698,7 @@ def main():
                         menu_action(window, "表格识别")
                         image, raw = table.call_args.args
                         assert pixels(image.toImage()) == expected_image and raw is None
-                        assert not table.call_args.kwargs and window._rotation == 90
+                        assert table.call_args.kwargs == {"initial_mode": "table"} and window._rotation == 90
                     plan = Plan()
                     engine.plans.append(plan)
                     if document:
@@ -732,6 +732,7 @@ def main():
                     with patch("table.open_table") as table:
                         menu_action(restored, "表格识别")
                         assert table.call_args.kwargs["text_document"] is restored._document
+                        assert table.call_args.kwargs["initial_mode"] == "table"
                         assert table.call_args.args[1] == restored._document.raw_results
                     check_alignment(restored)
                     restored._allow_close = True

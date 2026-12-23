@@ -1,14 +1,17 @@
 """工作台全文快照和对照高亮。两边的原生选区、光标与撤销历史各自保留。"""
 
+from dataclasses import replace
 import re
 
 from PySide6.QtCore import QEvent, QItemSelectionRange, QObject, QRect, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QBrush, QColor, QPen, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QSpacerItem, QStyle, QTextEdit
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QPen, QTextCursor, QTextFormat
+from PySide6.QtWidgets import QApplication, QFrame, QHeaderView, QMenu, QSpacerItem, QStyle, QTextEdit
 
 from styles import tokens as T
-from ui import AppButton, StreamCellDelegate, TranslationPreview, TranslationTask, subscribe_theme, translation_installed
+from ui import AppButton, StreamCellDelegate, TranslationPreview, TranslationTask, menu_icon, subscribe_theme, translation_installed
 from .document import escape_text
+from .excel import output_type
+from .export import selection_document
 
 
 def markdown_button(slot):
@@ -271,9 +274,11 @@ class TextReference(WorkbenchReference):
 
 
 class TableReference(WorkbenchReference):
-    def __init__(self, owner, *, cells, extent, spans, show_address, cache=None):
+    def __init__(self, owner, *, document, types, cells, spans, show_address, cache=None):
         from translation import TranslationError, detect_direction, skip_reason
         # 入口只判定原格一次。拆段后即使是数字或单个英文词，仍按整格方向翻译。
+        self.document = document
+        self.types = types
         self.show_address = show_address
         self.cache = cache
         self._key = None
@@ -289,7 +294,46 @@ class TableReference(WorkbenchReference):
                 except TranslationError as exc:
                     reason = str(exc)
             self.directions.append((translatable, direction, reason))
+        extent = document.grid.row_count, document.grid.column_count
         super().__init__(owner, cells=cells, extent=extent, spans=spans)
+        self.output.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.output.customContextMenuRequested.connect(self._selection_menu)
+
+    def _selected_anchors(self):
+        # 列头选区可能只穿过合并格的覆盖部分，那里没有 QTableWidgetItem。
+        selected = {self.document.grid.anchor(r, c) for area in self.output.selectedRanges()
+                    for r in range(area.topRow(), area.bottomRow() + 1)
+                    for c in range(area.leftColumn(), area.rightColumn() + 1)}
+        return selected if any(self.output.item(*pos).text().strip() for pos in selected) else set()
+
+    def _selection_menu(self, point):
+        menu = QMenu(self.output)
+        action = menu.addAction(menu_icon("copy"), "复制选中译文", self._copy_focused)
+        action.setShortcut(QKeySequence.Copy)
+        action.setEnabled(bool(self._selected_anchors()))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.output.viewport().mapToGlobal(point))
+
+    def _copy_focused(self):
+        if selected := self._selected_anchors():
+            self._copy_table(selected)
+
+    def _copy(self):
+        self._copy_table(None)
+
+    def _copy_table(self, selected):
+        from .workbench import copy_capture_table
+
+        # 译后列名可能不再能判定编号，按原文整列和单格覆盖锁定导出类型。
+        cells = [list(row) for row in self.document.cells]
+        for item in self.output.entries:
+            r, c = item.row(), item.column()
+            cell = cells[r][c]
+            cells[r][c] = replace(cell, text=item.text(), export_type=output_type(cell, self.types[c]))
+        document = replace(self.document, cells=tuple(map(tuple, cells)))
+        if selected is not None:
+            document = selection_document(document, selected, flatten=False, types=self.types)
+        copy_capture_table(document, trim=selected is not None and document.grid.row_count == document.grid.column_count == 1)
 
     def _translate(self):
         import translation

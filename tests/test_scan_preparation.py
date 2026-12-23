@@ -90,6 +90,7 @@ def test_stamp_tools_protect_edits_and_cancel(qapp, light_theme, mode, monkeypat
         bar = dialog.space.image_tools
         stamp = bar.stamp
         assert stamp.isChecked() and "还原" in stamp.toolTip()
+        assert dialog._source_name.text() == "截图 · 已去章"
         assert stamp.grab().toImage().pixelColor(4, 16) == QColor(T.GEMINI[mode]["hover"])
         initial = controller._active[dialog]
         assert initial.image == dialog._canvas._pixmap.toImage() != image
@@ -100,12 +101,14 @@ def test_stamp_tools_protect_edits_and_cancel(qapp, light_theme, mode, monkeypat
             assert stamp.isChecked() and not initial.cancelled
         stamp.click()
         assert not stamp.isChecked() and initial.cancelled
+        assert dialog._source_name.text() == "截图"
         original = controller._active[dialog]
         assert original.image == image
         controller._Service._recognized(None, initial, ["过期"])
         assert dialog.pages[0].results is None
         stamp.click()
         assert original.cancelled and controller._active[dialog].image == initial.image
+        assert dialog._source_name.text() == "截图 · 已去章"
     finally:
         dialog.close()
         flush(qapp)

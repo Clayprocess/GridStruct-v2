@@ -45,6 +45,18 @@ def drag(table, rows, count, *, cancel=False):
     QTest.mouseRelease(target, Qt.LeftButton, pos=dest)
 
 
+def test_near_corner_highlight(desk):
+    table = desk._table
+    dividers = table.row_divider, table.column_divider
+    QTest.mouseMove(table.viewport(), QPoint(80, 60))
+    idle = [d.grab().toImage() for d in dividers]
+    QTest.mouseMove(table.viewport(), QPoint(6, 6))
+    assert all(d.grab().toImage() != before for d, before in zip(dividers, idle))
+    QTest.mouseMove(table.viewport(), QPoint(80, 60))
+    assert [d.grab().toImage() for d in dividers] == idle
+    assert table.frozen == (0, 0)
+
+
 def test_drag_adjust_cancel(desk):
     table = desk._table
     drag(table, True, 1)

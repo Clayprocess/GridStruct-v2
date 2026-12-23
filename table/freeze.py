@@ -49,6 +49,9 @@ class Divider(QWidget):
         self.setCursor(Qt.SizeVerCursor if rows else Qt.SizeHorCursor)
         self.setToolTip("拖动冻结行，拖回顶部取消" if rows else "拖动冻结列，拖回左侧取消")
         self.preview = None
+        self.near_corner = False
+        table.setAttribute(Qt.WA_Hover)
+        table.installEventFilter(self)
         self.hide()
 
     def limit(self):
@@ -82,10 +85,23 @@ class Divider(QWidget):
         self.raise_()
         self.update()
 
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.HoverMove, QEvent.HoverLeave):
+            corner = self.table.viewport().pos()
+            near = (event.type() == QEvent.HoverMove and event.position().x() < corner.x() + T.SPACE_3
+                    and event.position().y() < corner.y() + T.SPACE_3)
+            if near != self.near_corner:
+                self.near_corner = near
+                self.update()
+        return False
+
     def paintEvent(self, event):
         colors = T.THEMES[QApplication.instance().property("theme_mode") or "light"]
         active = self.underMouse() or self.preview is not None
-        color = QColor(colors["table_green" if active else "table_header_edge"])
+        near = self.near_corner and not self.table.frozen[0 if self.rows else 1]
+        color = QColor(colors["table_green" if active or near else "table_header_edge"])
+        if near and not active:
+            color.setAlphaF(.65)
         thickness = 4 if active else 2
         offset = 4 - thickness // 2
         painter = QPainter(self)

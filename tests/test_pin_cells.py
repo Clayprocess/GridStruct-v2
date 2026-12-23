@@ -43,6 +43,32 @@ def copy(pin, app):
     return app.clipboard().text().removesuffix("\r\n")
 
 
+def test_table_menu_opens_in_table_mode_before_submission(make_pin, monkeypatch):
+    from table import controller
+
+    pin = make_pin(*sheet())
+    service = Mock()
+    monkeypatch.setattr(controller, "_service", service)
+    menu = pin._build_menu()
+    next(action for action in menu.actions() if action.text() == "表格识别").trigger()
+    request, = service.requested.emit.call_args.args
+    dialog = request.dialog
+    try:
+        assert dialog.mode == "table" and not request.skip_fallback
+        assert dialog.entry_document is pin._document and request.results == pin._document.raw_results
+        assert not dialog._text_panes
+    finally:
+        dialog.close()
+    service.requested.emit.reset_mock()
+    next(action for action in menu.actions() if action.text() == "打开识别工作台").trigger()
+    ordinary, = service.requested.emit.call_args.args
+    try:
+        assert ordinary.dialog.mode == "text" and ordinary.skip_fallback
+        assert ordinary.dialog.entry_document is pin._document
+    finally:
+        ordinary.dialog.close()
+
+
 def test_background_table_and_shift_select(make_pin, qapp):
     import table
     from threading import get_ident
