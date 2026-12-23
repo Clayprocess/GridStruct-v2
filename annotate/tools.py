@@ -133,6 +133,10 @@ class TextTool(MarkTool):
 
     def finish(self, undo):
         if self._item is not None:
+            # 仅清图元选择不会清掉 Qt 绘入成图的字符选区高亮。
+            cursor = self._item.textCursor()
+            cursor.clearSelection()
+            self._item.setTextCursor(cursor)
             self._item.clearFocus()
             self._item.setTextInteractionFlags(Qt.NoTextInteraction)
             if self._before is not None:

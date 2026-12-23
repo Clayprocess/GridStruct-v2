@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QImage, QPixmap, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton
 
@@ -118,3 +118,48 @@ def test_custom_color_recovers_selection(window, accept):
     assert colors(item) == [RED] + [value if accept else RED] * 3 + [RED]
     assert item.hasFocus() and (item.textCursor().anchor(), item.textCursor().position()) == (4, 1)
     assert window._canvas.style.color == RED and not window._canvas._undo.count()
+
+
+def reopen(canvas, item):
+    view = canvas.viewport()
+    center = canvas.mapFromScene(item.sceneBoundingRect().center())
+    QTest.mouseDClick(view, Qt.LeftButton, pos=center)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=center)
+    QTest.keyClick(canvas, Qt.Key_Home)
+    assert item.isSelected() and item.hasFocus()
+
+
+@pytest.mark.parametrize("action", ["copy", "save", "switch", "enter", "reopen"])
+def test_export_matches_unselected_pixels(window, qapp, tmp_path, action):
+    canvas = window._canvas
+    item = start_text(window)
+    if action == "reopen":
+        canvas.finish_editing()
+        reopen(canvas, item)
+    drag(window, item)
+    if action in ("save", "switch", "enter"):
+        canvas.update_style("color", BLUE)
+    QTest.keyClick(canvas, Qt.Key_C, Qt.ControlModifier)
+    assert qapp.clipboard().text() == "BCD"
+    window.finished.connect(qapp.clipboard().setPixmap)
+    if action == "save":
+        path = str(tmp_path / "color.png")
+        with patch("export.image.QFileDialog.getSaveFileName", return_value=(path, "PNG (*.png)")):
+            window.trigger_action("save")
+        actual = QImage(path)
+    elif action == "switch":
+        window.select_tool("rect")
+        actual = canvas.render_to_pixmap().toImage()
+    else:
+        if action == "enter":
+            QTest.keyClick(canvas, Qt.Key_Return, Qt.ControlModifier)
+        else:
+            window.trigger_action("copy")
+        actual = qapp.clipboard().image()
+    cursor = item.textCursor()
+    selected = cursor.hasSelection()
+    cursor.clearSelection()
+    item.setTextCursor(cursor)
+    expected = canvas.render_to_pixmap().toImage()
+    assert actual.convertToFormat(QImage.Format_ARGB32) == expected.convertToFormat(QImage.Format_ARGB32)
+    assert not selected and canvas._undo.count() == 1
