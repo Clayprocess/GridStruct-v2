@@ -12,9 +12,32 @@ from math import isfinite
 from unicodedata import east_asian_width
 from uuid import uuid4
 
+import numpy as np
+
 from .continuation import assess, stack
 from .validation import ReviewChecks
 from .model import CONFIRMED, CORRECTED, PENDING, CellCorrection, CellMerge, GridSpec, Rect, TableCell, TableDocument
+
+
+def slash_slope(ink, *, min_slope=.57):
+    """只返回单条连续右上斜笔画的高宽比；拟合方向不受短衬线撑宽外框影响。"""
+    import cv2
+
+    h, w = ink.shape
+    if h < 9 or w < 6 or not .4 * w <= h <= 3 * w:
+        return None
+    length = np.hypot(w, h)
+    thickness = cv2.countNonZero(ink) / length
+    if thickness > .16 * length:
+        return None
+    points = cv2.findNonZero(ink).reshape(-1, 2)
+    vx, vy, x, y = cv2.fitLine(points, cv2.DIST_L2, 0, .01, .01).ravel()
+    if not min_slope * vx <= -vy <= 2.75 * vx:
+        return None
+    # 均方差会掩盖数字顶端的短钩或勾选的短边，逐点限制到拟合线的垂距。
+    distance = (points[:, 0] - x) * vy - (points[:, 1] - y) * vx
+    if np.max(np.abs(distance)) <= thickness * .5 + .85 and cv2.connectedComponents(ink)[0] == 2:
+        return -vy / vx
 
 
 def visual_rows(tokens):
@@ -679,7 +702,7 @@ class TableReview:
         for item in items:
             if item.is_total:
                 cell = replace(cell, confirmed_total=item.evidence)
-        if cell.status == PENDING:
+        if any(item.pending and not item.is_total for item in items):
             cell = self._confirm_ocr(cell)
         self._commit_cells({(row, column): cell})
         return True

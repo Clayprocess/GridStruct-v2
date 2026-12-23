@@ -26,6 +26,7 @@ def stamp_regions(image):
         # 跨过扫描断点，拒绝细长文字行、页边色带、实心底纹和占满画面的图案。
         joined = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         contours, _ = cv2.findContours(joined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        candidates = []
         for contour in contours:
             x, y, width, height = cv2.boundingRect(contour)
             if min(width, height) < 22 or max(width, height) > min(w, h) * .65:
@@ -53,12 +54,30 @@ def stamp_regions(image):
             if dense_block:
                 if not .92 <= width / height <= 1.08 or count < .5 * area:
                     continue
-                ink_values = strength[region][mask[region] != 0]
+                ys, xs = np.nonzero(mask[region])
+                ink_values = strength[region][ys, xs]
                 if np.ptp(np.percentile(ink_values, (25, 75))) < 32:
                     continue
-            # 大号红字也可能形成闭环，左右还有同排墨迹时拒绝把单个字母或数字当章。
-            band = mask[y:y + height, max(0, x - 2 * height):x + width + 2 * height]
-            if cv2.countNonZero(band) > (1.8 if dense_block else 1.15) * count:
+                # 渐变表头也有整体色差。扣除线性底色后仍须有墨色变化，才允许方章互相豁免。
+                plane = np.column_stack((xs, ys, np.ones(count)))
+                trend = np.linalg.lstsq(plane, ink_values, rcond=None)[0]
+                if np.ptp(np.percentile(ink_values - plane @ trend, (25, 75))) < 32:
+                    continue
+            candidates.append((x, y, width, height, count, dense_block))
+
+        # 同排另一枚独立方章不算背景。只排除同时通过墨色变化校验的方章，
+        # 圆环仍互为干扰，避免把一串大号红色数字当作相邻圆章。
+        background = mask.copy()
+        for x, y, width, height, _, dense_block in candidates:
+            if dense_block:
+                background[y:y + height, x:x + width] = 0
+        for x, y, width, height, count, dense_block in candidates:
+            band = np.s_[y:y + height, max(0, x - 2 * height):x + width + 2 * height]
+            if dense_block:
+                interference = cv2.countNonZero(background[band])
+            else:
+                interference = cv2.countNonZero(mask[band]) - count
+            if interference > (.8 if dense_block else .15) * count:
                 continue
             rect = QRect(int((x - 2) * scale_x), int((y - 2) * scale_y),
                          round((width + 4) * scale_x), round((height + 4) * scale_y))

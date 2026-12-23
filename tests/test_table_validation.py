@@ -44,6 +44,72 @@ def exported(document, path, ref, color):
         return value, "".join(comment.itertext())
 
 
+def test_long_identifier_outliers_keep_text_and_follow_review_changes():
+    rows = (("标签", "序列"), ("甲", "001122334455"), ("乙", "001122334456"),
+            ("丙", "001122334457"), ("丁", "0011甲2233445"), ("戊", "00112233"),
+            ("己", "0011223344589"), ("庚", "0011!2233445"))
+    review = review_for(rows)
+    assert review.document.rows == rows
+    assert review.findings == review.document.findings
+    assert review.pending_cells() == [(4, 1), (5, 1), (7, 1)]
+    assert all(item.kind == Kind.COLUMN_PATTERN and item.severity == Severity.WARNING
+               for items in review.findings.values() for item in items)
+    assert review.confirm(4, 1) and not review.confirm(4, 1)
+    assert review.document.rows == rows
+    assert review.findings[4, 1][0].status == Status.CONFIRMED
+    review.edit(5, 1, "001122334459")
+    assert review.pending_cells() == [(7, 1)]
+    review.edit_many([(r, 1, "不适用") for r in (1, 2, 3)], manual=True)
+    assert not review.pending_cells()
+    review.undo()
+    assert review.pending_cells() == [(7, 1)]
+    assert review.findings == review.document.findings
+
+
+@pytest.mark.parametrize("label,short", [
+    ("金额", "-7"), ("数量", "7"), ("Price", "7"), ("X", "-7"), ("X", "7.25"), ("X", "(7)"),
+])
+def test_numeric_columns_are_not_long_identifier_outliers(label, short):
+    rows = (("项目", label),) + (("甲", "1234567890"),) * 51 + (("乙", short),) * 49
+    review = review_for(rows)
+    assert review.pending_cells() == []
+    assert not review.document.findings
+    assert review.document.rows == rows
+
+
+@pytest.mark.parametrize("header", [(), (("编号",),)])
+def test_decimal_noise_does_not_silence_other_identifier_outliers(header):
+    rows = header + tuple((str(123456789010 + i),) for i in range(6))
+    rows += (("12345678",), ("123甲45678901",), ("123456.789012",))
+    review = review_for(rows)
+    assert review.pending_cells() == [(r, 0) for r in range(len(rows) - 3, len(rows))]
+    assert review.findings == review.document.findings
+    assert review.document.rows == rows
+
+
+def test_repeated_decimals_suggest_amounts_only_without_identifier_header():
+    rows = (("123456789012",),) * 6 + (("123456.789012",), ("123456.789013",))
+    assert not review_for(rows).pending_cells()
+    assert review_for((("编号",),) + rows).pending_cells() == [(7, 0), (8, 0)]
+
+
+def test_numeric_header_edit_updates_identifier_review_scope():
+    rows = (("项目", "编号"),) + (("甲", "1234567890"),) * 4 + (("乙", "3"),)
+    review = review_for(rows)
+    assert review.pending_cells() == [(5, 1)]
+    review.edit(0, 1, "金额")
+    assert not review.pending_cells() and not review.document.findings
+    review.undo()
+    assert review.pending_cells() == [(5, 1)]
+
+
+def test_long_identifier_inference_requires_a_dominant_pattern():
+    for values in (("0000000000", "0000000000", "123甲"),
+                   ("0000000000", "0000000000000", "0000000000000000", "123甲"),
+                   ("123", "456", "789", "12甲")):
+        assert not review_for(tuple((value,) for value in values)).findings
+
+
 def test_confirm_original_total(tmp_path):
     review = review_for()
     original = review.document
