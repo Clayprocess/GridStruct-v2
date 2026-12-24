@@ -6,7 +6,8 @@ from base64 import b64encode
 ICONS = """download arrow-up-right rotate-ccw pin copy lock circle-check x check
 square pencil checkerboard arrow-right circle-number scan-text save-as chevron-down
 blur mosaic-pixel mosaic-solid record longshot table languages folder-open settings
-minus plus export scan eraser""".split()
+minus plus export scan eraser memory-release table-cells-merge table-rows-split
+table-columns-split type description square-dashed""".split()
 
 
 def icon_styles(directory):
@@ -37,7 +38,7 @@ CASH = (
 
 def toolbar():
     return f'''<div class="tools bar lift"><i class="grip"></i>
-{icons('square pencil arrow-right checkerboard chevron-down circle-number')}
+{icons('square pencil arrow-right checkerboard chevron-down type circle-number eraser')}
 <b></b>{icons('longshot record scan-text table pin save-as x copy')}</div>'''
 
 
@@ -55,8 +56,8 @@ def redact():
 <div class="surround">付款申请单<span>2026 / 12 / 31</span></div>
 <div class="report-title">办公用品采购</div>
 <div class="field">收款人<span>青禾文具商行</span></div>
-<div class="field">收款账号<span class="private">0012 8490 1283 9481 02</span></div>
-<div class="field">付款金额<span class="private">¥ 1,856.00</span></div>
+<div class="field">收款账号<span class="private">0012 8490 1283 9481 02<i></i></span></div>
+<div class="field">付款金额<span class="private">¥ 1,856.00<i></i></span></div>
 <div class="spot"><b>1</b>付款方式　　银行转账</div></div>
 {toolbar()}<div class="choices bar lift">{icons('checkerboard')} 智能脱敏 <b></b>
 {icons('blur mosaic-pixel')}<span>{icons('mosaic-solid')}纯色遮盖</span></div></div>'''
@@ -76,7 +77,8 @@ def pin():
 <div class="report-title">现金及现金等价物{icons('pin')}</div>{grid((*CASH[:4], ('同比增长', '14.65%', '8.20%')), 'cash')}
 <div class="stats partial bar lift">计数 2　·　求和 1,004,650.00　·　均值 502,325.00</div>
 <div class="stats complete bar lift"><span>计数 3</span> · <span class="sum">求和 1,284,650.00</span> · <span>均值 428,216.67</span>
-<div class="copied">{icons('check')} 已复制</div></div><div class="mixed lift">计数 4</div></div>'''
+<div class="copied">{icons('check')} 已复制</div></div><div class="mixed lift">计数 4</div></div>
+<div class="thumbnail lift">{icons('pin')} Shift + 双击　展开原图</div>'''
 
 
 SOURCE = 'EBITDA increased by 12.8% compared with the prior year.'
@@ -139,7 +141,7 @@ def desk(join=False):
         pages = []
         for n, page in enumerate((ITEMS[:4], ITEMS[4:]), 1):
             rows = [('Item', 'Qty', 'Price', 'Total'), *((en, qty, price, f'{qty * price:.2f}') for _, en, qty, price in page)]
-            pages.append(f'<div class="page">第 {n} 页{grid(rows, "cash")}</div>')
+            pages.append(f'<div class="page">第 {n} 页　 单位 / 币种：元 / CNY{grid(rows, "cash")}</div>')
         source = ''.join(pages) + '<div class="conflict lift">列冲突时分表，不按位置硬拼</div>'
     else:
         status = '<span class="review">待核对 1 处</span><span class="verified">本表已核平</span>'
@@ -161,22 +163,62 @@ def desk(join=False):
 {ledger('translated', join)}<div class="bar bottom"><span><em>{icons('copy')}复制译表</em></span></div></div>{next_page}</div>'''
 
 
-def workbook(notes=False):
-    raw = (('调整金额', '(1,234.50)'), ('收款账号', '001284901283948102'), ('附言', '=CMD(...)'), ('原件合计', '1,580.00'))
-    labels = ('数值', '文本', '文本', '合计不符')
-    rows = [('', 'A', 'B')]
-    for n, (label, value) in enumerate(raw, 1):
-        if n == 1:
-            value = '-1234.50'
-        rows.append((n, f'<span>{value}</span>', labels[n - 1]))
-    note = '第 2 页 · 合计不符。原件 1,580.00，明细合计 1,856.00。已确认原件。' if notes else '已确认，仍保留合计不符批注。'
+def adjust():
+    return f'''<div class="draft report"><div class="surround">合并现金流量表<span>单位：元</span></div>
+<div class="region">{grid(CASH, 'cash')}<div class="marquee">{'<i></i>' * 4}</div>
+<i class="horizontal"></i><i class="vertical"><span>+1 px</span></i><div class="merge">项目　本期余额</div></div>
+<div class="bar lift rulers">{icons('square-dashed')} R <b></b> {icons('table-rows-split')} H
+{icons('table-columns-split')} V {icons('eraser')} D <b></b> {icons('table-cells-merge')} M / U</div></div>'''
+
+
+def freeze():
+    rows = [('', 'A', 'B', 'C'), ('1', '项目', '本期金额', '上期金额')]
+    for i, (item, now, then) in enumerate((('设备', 23800, 30000), ('材料', 8540, 9600), ('运输', 810, 960)), 2):
+        rows.append((i, item, *(f'¥{amount:,}<span class="decimal">.00</span>' for amount in (now, then))))
+    return f'''<div class="frozen lift"><div class="bar">{icons('table')} 采购明细 <span><em>统一金额</em>{icons('chevron-down')}</span></div>
+<div class="region">{grid(rows, 'exported')}<i class="freeze-x"></i><i class="freeze-y"></i></div>
+<div class="bar pages">第 1 / 3 页 <span>第 2 页失败　<em>重试此页</em></span></div>
+<div class="preview bar lift">统一金额　¥23,800.00 <span><em class="blue">应用</em></span></div>
+<div class="partial-export lift"><div>导出已完成部分（2 页）</div>跳过失败的第 2 页？<em>确认</em></div>
+<div class="saved bar lift">{icons('circle-check')} 部分（已完成2页，共3页）.xlsx</div></div>'''
+
+
+def workbook(mode):
+    example = {
+        'negative': ('调整金额', '(1,234.50)', '-1234.50', '数值', '直接求和', '=SUM(B2)　−1,234.50'),
+        'account': ('收款账号', '001284901283948102', '001284901283948102', '文本', '逐位保留', '18 位　·　前导零保留'),
+        'notes': ('附言', '=CMD(...)', '=CMD(...)', '文本', '不执行', '已确认原件，仍保留差额批注'),
+    }
+    label, raw, value, kind, title, hint = example[mode]
+    rows = [('', 'A', 'B', 'C'), ('1', '字段', '内容', '类型'), ('2', label, f'<span>{value}</span>', kind)]
+    if mode == 'notes':
+        rows.append(('3', '原件合计', '1,580.00', '合计不符'))
     return f'''<div class="comparison"><div class="report lift"><div class="surround">原始凭证<span>第 2 页</span></div>
-{grid(raw, 'raw')}</div><div class="book lift"><div class="bar">{icons('table')} 付款明细.xlsx<span>{icons('lock')} 保护文本</span></div>
-{grid(rows, 'exported')}<div class="bar formula">{icons('circle-check')} =SUM(A1) <span>−1,234.50</span></div>
-<div class="comment lift">{note}</div></div></div>'''
+<div class="field">{label}<span>{raw}</span></div></div>
+<div class="book lift"><div class="bar">{icons('table')} 付款明细.xlsx<span>{icons('lock' if kind == '文本' else 'circle-check')} {title}</span></div>
+{grid(rows, 'exported')}<div class="bar formula">{icons('circle-check')} {hint}</div>
+<div class="comment lift">第 2 页 · 原件 1,580.00，明细合计 1,856.00</div></div></div>'''
 
 
-# 每段字幕标出起始毫秒。减少动态效果时停在有代表性的帧，仍可手动播放。
+def memory():
+    return f'''<div class="local"><div class="boundary"><div class="chip">{icons('lock')}</div></div>
+<div class="endpoints bar">{icons('description scan-text languages')}</div>
+<div class="meter lift"><div class="bar">Hy-MT3 <span>127.0.0.1</span></div>
+<div class="usage"><i></i></div><div class="bar">{icons('memory-release')}
+<div class="status"><span class="idle">模型驻留内存</span><span class="release">已释放模型内存</span></div>
+<span class="elapsed">空闲 300 s</span></div></div></div>'''
+
+
+def update():
+    layers = ''.join(f'<div class="layer bar lift">{icons(icon)}<div>{name}<small>{title}</small></div>'
+                     f'<span>{state}</span></div>' for icon, name, title, state in (
+                         ('table', 'app', '程序与界面', '<i class="progress"></i><i class="icon check"></i>'),
+                         ('scan-text', 'models', '识别模型', '未变动'), ('settings', 'runtime', '共享运行库', '未变动')))
+    return f'''<div class="package">{layers}<div class="safe bar">{icons('lock')} user-data　/　离线翻译包</div>
+<div class="verified bar lift">{icons('circle-check')} app 层 ZIP　 SHA-256 已核验</div></div>'''
+
+
+# 字幕与静帧位置以一个周期的万分比表示。减少动态效果时停在静帧，仍可手动播放。
 STAGES = {
     'capture': (
         ('crop', '精准框选与微调', capture, 7200, (
@@ -186,17 +228,19 @@ STAGES = {
             (0, '聚光灯框亮重点，添加序号'), (2900, '展开第 4 组，选择智能脱敏'),
             (5300, '纯色遮盖敏感内容，分享前逐处检查'))),
         ('roll', '长截图与录屏', longshot, 8100, (
-            (0, 'L　向下滚动续拼，固定栏只留一次'), (3500, 'Alt+4　另选区域，倒计时 3 秒'),
+            (0, 'L　向下滚动续拼，固定栏只留一次'), (2950, 'Alt+4　另选区域，倒计时 3 秒'),
             (6700, 'Enter　停止录制，保存无声 MP4 或 GIF'))),
     ),
-    'desktop': (
-        ('pin', '贴图拖选求和', pin, 4700, (
+    'pin': (
+        ('pin', '贴图拖选求和', pin, 4370, (
             (0, 'Shift　拖选同一张表的多格金额'), (3900, '点击求和，复制到剪贴板'),
-            (7100, '若混选金额与百分数，只显示计数'))),
-        ('ocr', '快捷 OCR 与词典', translate, 3900, (
+            (6500, '混选金额与百分数，只显示计数'), (8100, 'Shift + 双击　折为缩略图'))),
+    ),
+    'words': (
+        ('ocr', '快捷识别', translate, 3900, (
             (0, 'O　打开快捷识别卡，波浪线提示低置信字'), (2750, '悬停 350 毫秒，查本地词典'),
             (5300, '点击翻译，就地查看参考译文'))),
-        ('selection', '系统划词翻译', lambda: translate(True), 7600, (
+        ('selection', '划词翻译', lambda: translate(True), 7600, (
             (0, '在其他应用里选中文字'), (2400, '按 Alt+T，或点击已开启的翻译圆标'),
             (4900, '中英离线互译，复制前核对数字'))),
     ),
@@ -204,35 +248,71 @@ STAGES = {
         ('scan', '去红蓝章与纠偏', scan, 3700, (
             (0, '扫描页　检测倾斜和局部红蓝印章'), (2400, 'Ctrl+Alt+D　估角纠偏'),
             (4600, '局部去章，保留红字负数与彩色表头'))),
-        ('review', 'F8 / Ctrl+Enter 核对闭环', desk, 2900, (
+        ('review', 'F8 / Ctrl+Enter 逐格核对', desk, 2900, (
             (0, 'F8　定位本表下一处待核格'), (2100, '对照左侧原图，将 9G.00 改为 96.00'),
             (4750, 'Ctrl+Enter　提交并核平本表'), (7150, '本表核完，继续核对下一页'))),
-        ('join', '跨页续表与对照译表', lambda: desk(True), 7300, (
+        ('join', '跨页续表与对照译表', lambda: desk(True), 8780, (
             (0, '按列对齐，去掉重复表头'), (3200, '如有新增列或匹配冲突，保留分表'),
             (5100, 'Ctrl+3　展开只读对照译表'))),
     ),
+    'grid': (
+        ('grid', '调整网格', adjust, 5340, (
+            (0, 'R　框选表格'), (1800, 'H / V　加横线或竖线，D 删线'),
+            (3880, 'Ctrl + 方向键选线，再按方向键微调 1 px'), (6370, 'M 合并，U 拆分，按已有文字重新分格'))),
+    ),
+    'freeze': (
+        ('freeze', '冻结与部分导出', freeze, 4280, (
+            (0, '拖动分界柄，冻结首行、首列'), (3280, '统一金额，预览后再应用'),
+            (5740, '失败页单独重试，其他页不受影响'), (7390, '确认跳过失败页，导出已完成部分'))),
+    ),
     'excel': (
-        ('export', '数值与文本', workbook, 7400, (
-            (0, '会计括号转为负数，可直接求和'), (2200, '长账号写为文本，前导零逐位保留'),
-            (4350, '疑似公式仅存文字，不执行'), (6550, '原件合计不符，保留红底和批注'))),
-        ('notes', '溯源批注', lambda: workbook(True), 7200, (
-            (0, '选择附带溯源批注的工作簿'), (3000, '查看来源页码，回到原件核对'),
-            (6150, '确认原件，不代表差额消失'))),
+        ('negative', '括号金额，按负数求和', lambda: workbook('negative'), 5260, (
+            (0, '识别会计括号'), (2450, '写入真正的负数'), (4750, '在 Excel 中直接求和'))),
+        ('account', '长账号，一位也不丢', lambda: workbook('account'), 5360, (
+            (0, '18 位账号，开头有两个零'), (2450, '写为文本，避免精度损失'), (4750, '前导零与尾号都保留'))),
+        ('notes', '公式不执行，差额有记录', lambda: workbook('notes'), 7600, (
+            (0, '检查疑似公式文本'), (2450, '仅写入文字，不作为公式运行'), (5350, '确认原件，不代表差额消失'))),
+    ),
+    'memory': (
+        ('memory', '本机推理', memory, 8370, (
+            (0, '文档、OCR 和译文只在本机处理'), (2900, '两入口共用本地翻译服务'), (5850, '空闲 300 秒，释放模型内存'))),
+    ),
+    'update': (
+        ('update', '分层增量更新', update, 6800, (
+            (0, '按内容摘要比较三层'), (2120, '本次只有 app 变化，下载这一层的 ZIP'), (5440, '校验大小与 SHA-256，保留本机数据'))),
     ),
 }
 
 
-def stage(chapter):
+STEPS = {
+    'crop': '按 <kbd>Alt+1</kbd> 冻结桌面，沿表格拖选。<kbd>WASD</kbd> 移动，<kbd>Shift+WASD</kbd> 内收对应边。双击边框去白边，双击框内复制。',
+    'redact': '按 <kbd>1</kbd> 到 <kbd>7</kbd> 选标注工具。在第 4 组下拉菜单里点「智能脱敏」，用纯色遮盖敏感内容，分享前逐处检查。',
+    'roll': '按 <kbd>L</kbd> 开始长截图，可改为自动滚动。录屏用 <kbd>Alt+4</kbd> 另选区域，倒计时后开始，保存为无声 MP4 或 GIF。',
+    'negative': '可明确解析的会计括号和负号都按负数写入。千分位、小数位和百分比保留显示格式，金额可以直接求和。',
+    'account': '未明确为数值时，12 位起按文本保护。明确数值列可写入安全的 12–15 位整数；超过 15 位或有前导零，仍按文本保存。',
+    'notes': '疑似公式只写文字。确认过但仍不平的合计继续保留红底和批注；选择溯源版，还能看到来源页码和改前、改后文字。',
+}
+
+
+def stage(chapter, heading='', intro=''):
     buttons, scenes = [], []
     for i, (name, title, render, poster, cues) in enumerate(STAGES[chapter]):
-        buttons.append(f'<button aria-pressed="{str(i == 0).lower()}">{title}</button>')
-        captions = ''.join(f'<span data-at="{ms}">{caption}</span>' for ms, caption in cues)
+        button = f'<button aria-pressed="{str(i == 0).lower()}" aria-controls="scene-{name}">{title}</button>'
+        if heading:
+            button = f'<div class="step">{button}<div><p>{STEPS[name]}</p></div></div>'
+        buttons.append(button)
+        captions = ''.join(f'<span data-at="{at}">{caption}</span>' for at, caption in cues)
         description = '。'.join(caption for _, caption in cues)
-        scenes.append(f'''<div class="sequence" data-mode="{name}" data-poster="{poster}"
+        scenes.append(f'''<div class="sequence" id="scene-{name}" data-mode="{name}" data-poster="{poster}"
 role="img" aria-label="{description}"{' hidden' if i else ''}>
 <div class="art">{render()}<i class="pointer">{'<span class="drag-key">Shift</span>' if name == 'pin' else ''}</i></div>
 <div class="captions">{captions}</div></div>''')
-    return f'''<div class="stage" role="group" aria-label="操作演示">
-<div class="modes">{''.join(buttons)}</div><div class="cinema">{''.join(scenes)}
-<div class="playback"><button class="transport" aria-label="暂停"></button>
+    modes = f'<div class="modes">{"".join(buttons)}</div>' if len(buttons) > 1 else ''
+    label = heading or '、'.join(scene[1] for scene in STAGES[chapter])
+    if heading:
+        modes = f'<div class="steps"><h2>{heading}</h2><p>{intro}</p>{modes}</div>'
+    return f'''<div class="stage" data-stage="{chapter}" role="group" aria-label="{label}演示">
+{modes}<div class="cinema"><div class="depth" aria-hidden="true"></div>{''.join(scenes)}
+<div class="playback"><button class="transport" aria-label="暂停">
+<svg class="ring" aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" pathLength="100"/></svg></button>
 <button class="restart" aria-label="重播">{icons('rotate-ccw')}</button></div></div></div>'''

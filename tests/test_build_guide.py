@@ -108,20 +108,36 @@ def test_version_download_and_help(page):
 
 
 def test_offline_demos(page):
-    assert page.find('.//canvas[@class="waves"]') is not None
-    stages = [(section.get('id'), stage) for section in page.findall('.//article/section')
-              for stage in section.findall('div[@class="stage"]')]
-    assert [key for key, _ in stages] == ['capture', 'desktop', 'workbench', 'excel']
-    for (_, stage), count in zip(stages, (3, 3, 3, 2)):
-        modes = stage.findall('./div[@class="modes"]/button')
+    assert page.find('.//canvas[@class="waves"]') is None
+    tiles = page.findall('.//*[@class="aperture"]/*[@class="matrix"]/i')
+    assert [tile.get('style') for tile in tiles] == [
+        f'--x:{x};--y:{y};--depth:{x+y}' for y, count in enumerate((4, 4, 3, 2)) for x in range(count)
+    ]
+    # 最后一组为并排的隐私与更新，两侧各有独立时钟。
+    expected = {
+        'capture': ('crop', 'redact', 'roll'), 'pin': ('pin',), 'words': ('ocr', 'selection'),
+        'workbench': ('scan', 'review', 'join'), 'grid': ('grid',), 'freeze': ('freeze',),
+        'excel': ('negative', 'account', 'notes'), 'memory': ('memory',), 'update': ('update',),
+    }
+    stages = page.findall('.//article//div[@class="stage"]')
+    assert [stage.get('data-stage') for stage in stages] == list(expected)
+    for stage, names in zip(stages, expected.values()):
+        modes = stage.findall('.//div[@class="modes"]//button')
         scenes = stage.findall('.//div[@data-mode]')
-        assert len(modes) == len(scenes) == count
-        assert [button.get('aria-pressed') for button in modes] == ['true'] + ['false'] * (count - 1)
+        assert tuple(scene.get('data-mode') for scene in scenes) == names
+        assert [button.get('aria-controls') for button in modes] == (
+            [scene.get('id') for scene in scenes] if len(names) > 1 else []
+        )
+        for i, button in enumerate(modes):
+            assert button.get('aria-pressed') == ('true' if i == 0 else 'false')
         assert [scene for scene in scenes if 'hidden' not in scene.attrib] == scenes[:1]
-        assert all(scene.get('aria-label') for scene in scenes)
+        assert all(scene.get('aria-label') and 0 < int(scene.get('data-poster')) < 10000 for scene in scenes)
+        assert stage.find('.//*[@class="depth"]') is not None
         controls = stage.findall('.//div[@class="playback"]/button')
         assert [button.get('aria-label') for button in controls] == ['暂停', '重播']
+        assert controls[0].find('svg[@class="ring"]/circle').get('pathlength') == '100'
     css = text(page.find('head/style'))
+    assert all(token in css for token in ('feTurbulence', 'filter: blur(', 'stroke-dashoffset', 'prefers-reduced-motion'))
     assert '@import' not in css
     assert not re.search(r'''(?:^|[\s:])url\((?!["']?data:)''', css)
 
@@ -156,6 +172,26 @@ def test_portable_url_rejects_invalid_base_url(bad_url):
         portable_url("0.4.0", bad_url)
 
 
+def test_scoped_actions(page):
+    from tools.guide.shortcuts import SHORTCUTS
+
+    nodes = page.findall('.//*[@data-scope]')
+    assert len({(node.get('data-scope'), node.attrib['data-action']) for node in nodes}) == len(nodes) == 145
+    assert list(actions(page, 'settings')) == ['general', 'capture', 'save', 'ocr', 'keys', 'translation', 'about']
+    assert all(node.tag == 'details' for node in actions(page, 'settings').values())
+    keys = page.find('.//*[@class="sheet keys"]')
+    for scope, (title, rows) in SHORTCUTS.items():
+        assert bindings(keys, scope) == {action: (title, key or '未设置', label) for action, key, label in rows}
+    assert {key: row[1] for key, row in bindings(keys, 'pin').items()} == {
+        'move': '方向键 / Alt+拖动', 'top': 'T', 'lock': 'L', 'rotate': '1 / 2', 'zoom': 'Ctrl++ / Ctrl+= / Ctrl+-',
+        'reset': 'Ctrl+0', 'opacity': 'Ctrl+滚轮', 'thumbnail': 'Shift+双击 / Shift+滚轮', 'annotate': 'Space',
+        'cells': 'Shift+拖选 / Ctrl+单击', 'all': 'Ctrl+A', 'copy': 'Ctrl+C', 'save': 'Ctrl+S', 'close': 'Esc',
+    }
+    assert {key: row[1] for key, row in bindings(keys, 'selection').items()} == {
+        'copy': 'Ctrl+C', 'close': 'Esc', 'search': 'Ctrl+F', 'cancel': 'Esc',
+    }
+
+
 def test_tray_and_global_defaults(page):
     from tray.hotkey import HOTKEY_DEFAULTS
     from tray.tray import _MENU_GROUPS
@@ -186,8 +222,17 @@ def test_capture_groups_and_one_shot_action(page):
     assert capture["mosaic"][1:] == ("4", "手动马赛克、同类打码")
     assert "智能脱敏" not in text(page.find('.//*[@class="sheet keys"]'))
     assert "一次性动作，不记忆、不参与数字循环" in text(groups["mosaic"])
-    for key, name, _ in [UNDO_ACTION, *ACTIONS, *_END_BUTTONS]:
+    toolbar = [UNDO_ACTION, *ACTIONS, *_END_BUTTONS]
+    for key, name, _ in toolbar:
         assert capture[key][1:] == (_SHORTCUTS[key], name)
+    other = set(capture) - set(groups) - {key for key, *_ in toolbar}
+    assert {key: capture[key][1] for key in other} == {
+        'reuse': 'R', 'history': ', / .', 'screen': 'Ctrl+A', 'move': 'WASD / 方向键',
+        'shrink': 'Shift+WASD / Shift+方向键', 'expand': 'Alt+WASD / Ctrl+方向键',
+        'square': 'Shift+拖动', 'free': 'Alt+拖动', 'color': 'Shift / C', 'redo': 'Ctrl+Y / Ctrl+Shift+Z',
+        'all': 'Ctrl+A', 'delete': 'Delete / Backspace', 'next': 'F8', 'typing': 'Ctrl+Enter', 'pause': 'Space',
+        'finish': 'Enter / Esc', 'preview': 'Ctrl+C / Ctrl+S / Esc',
+    }
 
 
 def test_workbench_actions(page, qapp):
