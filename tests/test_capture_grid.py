@@ -5,12 +5,13 @@ from pathlib import Path
 import sys
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt, QThreadPool, QCoreApplication
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPixmap
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, snap
-from capture.visual_grid import visual_grids
+from capture.visual_grid import local_grids, visual_grids
 from styles import tokens as T
 from tools.check_capture_overlay import event
 
@@ -97,6 +98,7 @@ def test_no_grid(qapp, page):
                         p.drawText(x + 8, y + 20 + i * 20, "Weekly summary 12345")
     frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
     assert not visual_grids(frame.pixmap.toImage(), frame.physical_origin, image.rect())
+    assert not local_grids(image, QPoint(), image.rect())
 
 
 @pytest.fixture
@@ -223,6 +225,7 @@ def test_ordinary_windows_do_not_snap(qapp, kind):
             p.setPen(LIGHT)
     frame = ScreenFrame(qapp.primaryScreen(), image.rect(), QPixmap.fromImage(image), QPoint())
     assert visual_grids(frame.pixmap.toImage(), frame.physical_origin, image.rect()) == ()
+    assert not local_grids(image, QPoint(), image.rect())
 
 
 @pytest.mark.parametrize("with_grid", [False, True])
@@ -252,6 +255,190 @@ def test_hover_cache_and_native_priority(overlay, monkeypatch, with_grid):
     c.mouse_press(event(point))
     c.mouse_release(event(point))
     assert c._sel == image.rect() and c.selection_pixels == image.rect() and not c._grid
+
+
+def pdf_table(rows=6, cols=8, *, height=54, width=72, broken=False, merged=False):
+    image = QImage(cols * width + 66, rows * height + 81, QImage.Format_RGB32)
+    image.fill(WHITE)
+    cells = []
+    with QPainter(image) as p:
+        p.setPen(DARK)
+        for r in range(rows):
+            for c in range(cols):
+                if merged and (r, c) == (1, 2):
+                    continue
+                x, y = 30 + c * width, 30 + r * height
+                w = width * (2 if merged and (r, c) == (1, 1) else 1)
+                cells.append(QRect(x + 1, y + 1, w, height))
+                p.drawRect(x, y, w, height)
+                if broken:
+                    for a in (x, x + w):
+                        p.fillRect(a, y + height // 2, 1, 3, WHITE)
+                    for b in (y, y + height):
+                        p.fillRect(x + width // 2, b, 3, 1, WHITE)
+                p.drawText(x + 6, y + height // 2, str(100 * r + c))
+    return image, cells
+
+
+def test_two_complete_rows_need_shared_edges(qapp):
+    image, cells = pdf_table(2, 11, height=94, width=58)
+    (grid,) = visual_grids(image, QPoint(), image.rect())
+    assert set(grid) == set(cells)
+    assert not visual_grids(image, QPoint(), image.rect().adjusted(0, 0, 0, -60))
+    with QPainter(image) as p:
+        p.fillRect(30, 218, 58, 1, WHITE)
+    assert not visual_grids(image, QPoint(), image.rect())
+    for rows, h in [(1, 94), (2, 16)]:
+        image, _ = pdf_table(rows, 11, height=h)
+        assert not visual_grids(image, QPoint(), image.rect())
+        assert not local_grids(image, QPoint(), image.rect())
+
+
+@pytest.mark.parametrize("effect", ["noise", "gaps", "merged", "dark", "skew", "tilted", "blur"])
+def test_scanned_pdf_cells(qapp, effect):
+    import cv2
+
+    image, cells = pdf_table(broken=effect in ("gaps", "merged", "dark"), merged=effect == "merged")
+    rgba = np.frombuffer(image.bits(), np.uint8).reshape(image.height(), image.width(), 4)
+    if effect == "noise":
+        noise = np.random.default_rng(123).normal(0, 10, rgba.shape[:2])
+        rgba[:, :, :3] = (rgba[:, :, :3] + noise[:, :, None]).clip(0, 255)
+    elif effect == "dark":
+        image.invertPixels()
+    elif effect == "blur":
+        rgba[:] = cv2.GaussianBlur(rgba, (3, 3), .8)
+    elif effect in ("skew", "tilted"):
+        matrix = cv2.getRotationMatrix2D(image.rect().center().toTuple(), .25 if effect == "skew" else 1, 1)
+        rgba[:] = cv2.warpAffine(rgba, matrix, image.size().toTuple(), borderMode=cv2.BORDER_REPLICATE)
+    if effect == "tilted":
+        assert not local_grids(image, QPoint(), image.rect())
+        return
+    origin = QPoint(-920, 49)
+    (grid,) = local_grids(image, origin, image.rect().translated(origin))
+    assert len(grid) == len(cells)
+    for cell in cells:
+        target = cell.translated(origin)
+        actual = next(r for r in grid if r.contains(target.center()))
+        assert max(abs(a - b) for a, b in zip(actual.getCoords(), target.getCoords())) <= 2
+
+
+def test_local_grid_repeated_stroke_beside_border(qapp):
+    image, cells = pdf_table(broken=True)
+    with QPainter(image) as p:
+        for y in range(30, 354, 54):
+            p.fillRect(109, y + 8, 1, 32, DARK)
+    (grid,) = local_grids(image, QPoint(), image.rect())
+    assert set(grid) == set(cells)
+
+
+def test_partial_roi_and_missing_divider(qapp):
+    image, cells = pdf_table(broken=True)
+    with QPainter(image) as p:
+        p.fillRect(102, 50, 1, 18, WHITE)
+    (grid,) = local_grids(image, QPoint(), image.rect().adjusted(0, 0, -60, -70))
+    assert set(grid) == {r for r in cells[2:] if r.right() < 580 and r.bottom() < 330}
+
+
+def test_local_grid_same_window_and_control_priority(overlay, monkeypatch):
+    image, cells = pdf_table(broken=True)
+    page = QImage(1600, 600, QImage.Format_RGB32)
+    page.fill(WHITE)
+    with QPainter(page) as p:
+        p.drawImage(0, 0, image)
+        p.drawImage(800, 0, sheet(1, LIGHT, 1)[0])
+    c = overlay(page, 1)
+    d = c._snap
+    scan = Mock(wraps=local_grids)
+    monkeypatch.setattr(snap, "local_grids", scan)
+    d.detect(QPoint(865, 130))
+    finish_grid()
+    assert d.source == "visual" and not scan.called
+    pos = cells[1].center()
+    d.detect(pos)
+    stale = d._active
+    assert stale.check_role
+    finish_grid()
+    button = cells[1].adjusted(6, 6, -6, -6)
+    assert not d.cells_at(pos)
+    d._on_result(snap._Result(stale, [button], control=button))
+    assert d.pixels == button and not d.cells_at(pos)
+    pos = cells[2].center()
+    d.detect(pos)
+    d._on_result(snap._Result(d._active, [page.rect()]))
+    d._on_result(snap._Result(stale, [button], control=button))
+    assert d.pixels == cells[2] and d.cells_at(pos)
+    scan.assert_called_once()
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert c.selection_pixels == cells[2].adjusted(-1, -1, 0, 0)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+@pytest.mark.parametrize("control_first", [False, True])
+def test_two_row_action_never_commits_visual(overlay, broken, control_first):
+    image, cells = pdf_table(2, 8, broken=broken)
+    c = overlay(image, 1)
+    d = c._snap
+    button = cells[0].adjusted(6, 6, -6, -6)
+    pos = button.center()
+    d.detect(pos)
+    request = d._active
+    if not control_first:
+        finish_grid()
+        finish_grid()
+    c.mouse_press(event(pos))
+    c.mouse_release(event(pos))
+    assert c._click_timer.isActive() and not c._sel
+    d._on_result(snap._Result(request, [button], control=button))
+    finish_grid()
+    assert c.selection_pixels == button and not c._grid
+
+
+def test_delayed_local_grid_preserves_selected_parent(overlay):
+    image, cells = pdf_table(broken=True)
+    c = overlay(image, 1)
+    d = c._snap
+    pos = cells[0].center()
+    text = cells[0].adjusted(3, 9, -3, -9)
+    row = cells[0].united(cells[7])
+    d.detect(pos)
+    d._on_result(snap._Result(d._active, [row, text]))
+    d.step_level(1)
+    assert d.pixels == row
+    finish_grid()
+    finish_grid()
+    assert d.pixels == row and not d.cells_at(pos)
+    d.step_level(-1)
+    assert d.pixels == cells[0] and d.cells_at(pos)
+
+
+def test_local_scan_cancelled_on_tile_change(overlay, monkeypatch):
+    from threading import Event
+
+    started, release = Event(), Event()
+
+    def delayed(image, origin, window, cancelled):
+        started.set()
+        release.wait(3)
+        return ((QRect(0, 0, 200, 200),),)
+
+    image, cells = pdf_table(broken=True)
+    c = overlay(image, 1)
+    d = c._snap
+    key = (1, image.rect().getRect()), c.capture.frames[0].screen
+    d._grids[key] = ()
+    monkeypatch.setattr(snap, "local_grids", delayed)
+    try:
+        d.detect(cells[0].center())
+        assert started.wait(2)
+        old, cancel = d._grid_request
+        d.detect(cells[-1].center())
+        assert cancel.is_set()
+        d._on_grid(cancel, ((cells[-1],),))
+        assert old not in d._grids and d.pixels == image.rect()
+    finally:
+        release.set()
+        finish_grid()
 
 
 def test_grid_sampling_aligned_with_crossings(qapp):
@@ -297,6 +484,7 @@ def test_repeated_notes_do_not_close_horizontal_rules(overlay):
     assert not c._snap.cells_at(point)
     assert c._snap_rect == image.rect()
     assert not visual_grids(image, QPoint(), image.rect())
+    assert not local_grids(image, QPoint(), image.rect())
 
 
 def test_repeated_digits_do_not_split_cells(overlay):

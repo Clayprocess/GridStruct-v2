@@ -635,6 +635,92 @@ def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
     assert c.selection_pixels == final
 
 
+def wheel(c, delta):
+    c.wheel(SimpleNamespace(angleDelta=lambda: QPoint(0, delta)))
+
+
+def test_wheel_ticks_and_interruptible_motion(detector):
+    from tools.check_snap_hit import CELL, ROW, TABLE, TEXT
+
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    pos = TEXT.center()
+    d.detect(pos)
+    reply(d, [TABLE, ROW, CELL, TEXT])
+    c._show_snap(TEXT, pixels=TEXT)
+    for delta in (15, 30, 0, 60):
+        wheel(c, delta)
+        assert d.pixels == TEXT
+    wheel(c, 15)
+    assert d.pixels == CELL and c._snap_from == TEXT
+    assert c._snap_shown not in (TEXT, CELL)
+    c._snap_anim.setCurrentTime(15)
+    halfway = QRect(c._snap_shown)
+    assert halfway != TEXT and halfway != CELL
+    wheel(c, -120)
+    assert c._snap_from == halfway and d.pixels == TEXT
+    wheel(c, 240)
+    assert d.pixels == ROW
+    wheel(c, 120)
+    assert d.pixels == TABLE
+    wheel(c, -240)
+    assert d.pixels == CELL
+    wheel(c, -120)
+    assert d.pixels == TEXT
+    c.mouse_press(event(pos))
+    assert c._snap_shown == TEXT
+    c.mouse_release(event(pos))
+    assert c.selection_pixels == TEXT and not c._click_timer.isActive()
+
+
+def test_large_jump_emphasizes_target_without_travel(detector):
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    assert c._shown_pixels == CLOSE and 0 < c._snap_emphasis <= 1
+    first = render(c._windows[0], 1)
+    c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+    assert c._shown_pixels == CLOSE and c._snap_emphasis == 0
+    assert render(c._windows[0], 1) != first
+
+
+def test_parent_path_reused_on_return_not_overwritten_by_late_packets(detector):
+    from tools.check_snap_hit import CELL, ROW, TABLE, TEXT
+
+    c, d = detector
+    pos = TEXT.center()
+    d.detect(pos)
+    first = d._active
+    reply(d, [TEXT])
+    reply(d, [TABLE, ROW, CELL, TEXT], parents=True)
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    d.detect(pos)
+    assert d._chain == [TEXT, CELL, ROW, TABLE, WINDOW]
+    wheel(c, 120)
+    reply(d, [TEXT])
+    assert d.pixels == CELL
+    reply(d, [WINDOW, TEXT], first, parents=True)
+    assert d._chain == [TEXT, CELL, ROW, TABLE, WINDOW] and d.pixels == CELL
+
+
+def test_mixed_scale_slide_in_physical_pixels(desktop):
+    box = QRect(3800, 450, 95, 100)
+    c = desktop((LEFT, RIGHT), box)
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    inner = box.adjusted(17, 13, -18, -17)
+    logical = c._manager.physical_rect_to_logical
+    c._show_snap(logical(inner), pixels=inner)
+    c._show_snap(logical(box), animate=True, pixels=box)
+    c._snap_anim.setCurrentTime(15)
+    assert box.contains(c._shown_pixels) and c._shown_pixels.contains(inner)
+    assert c._shown_pixels not in (inner, box)
+    c.mouse_press(event(QPoint(3860, 500)))
+    c.mouse_release(event(QPoint(3860, 500)))
+    assert c.selection_pixels == box
+
+
 def test_dark_grid(qapp):
     from capture.visual_grid import cell_pixels, visual_grids
     from tests.test_capture_grid import sheet, DARK
