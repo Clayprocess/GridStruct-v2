@@ -23,8 +23,9 @@ from styles import tokens as T
 from ui import floating_window_type, show_message, subscribe_theme, tinted_icon
 from .screen import ScreenManager, capture_virtual_desktop
 from .longshot_matching import (
-    AMBIGUOUS, Motion, context_agrees, context_matches, find_overlap, find_viewport_end as _find_viewport_end,
-    history_agrees, overlap_candidate, quiet_frame, restore_overlays, shift_candidate,
+    AMBIGUOUS, Motion, context_agrees, context_matches, context_repeats, find_overlap,
+    find_viewport_end as _find_viewport_end, history_agrees, overlap_candidate, quiet_frame, restore_overlays,
+    shift_candidate,
 )
 
 _IS_WIN = sys.platform == "win32"
@@ -625,6 +626,13 @@ class _Match:
                                   self._inner.x(), self._inner.width(), delta, motion)
         return context_agrees(previous, self._candidate, self._inner.y(), self._inner.height(), delta, motion)
 
+    def _repeats(self, period, motion, *, nominated):
+        if self._horizontal:
+            return context_repeats(self._candidate.transformed(QTransform().rotate(90)),
+                                   self._inner.x(), self._inner.width(), period, motion, nominated=nominated)
+        return context_repeats(self._candidate, self._inner.y(), self._inner.height(), period, motion,
+                               nominated=nominated)
+
     def _compatible(self, position, motion):
         """只要另一条路径仍与全部已知交集相容，就不能靠它离开提名范围来解除歧义。"""
         if position < 0 or not self._agrees(self._reference, position - self._stitcher.viewport_start, motion):
@@ -699,8 +707,9 @@ class _Match:
             # 远处的副本可能只与上一帧交叠一行，不足以提名，仍按新帧首尾的周期核对。
             position = start + m.delta
             period = position - witness.position
-            if (0 < period < m.overlap + m.delta and position in via
-                    and self._agrees(self._candidate, period, m) and self._compatible(position + period, m)):
+            if (0 < period < m.overlap + m.delta
+                    and self._repeats(period, m, nominated=position in via)
+                    and self._compatible(position + period, m)):
                 if not pending:
                     self._ambiguity = _Ambiguity(self._candidate, (position, position + period), m)
                 return None

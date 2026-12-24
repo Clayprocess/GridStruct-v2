@@ -1,5 +1,6 @@
 """只用合成原生像素检查参考带，避免依赖系统屏幕和字体。"""
 
+import cv2
 import numpy as np
 import pytest
 from PySide6.QtGui import QImage, QPixmap
@@ -248,7 +249,8 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
             rows[list(noise), 40, 0] ^= 1
         return oriented(rows)
 
-    region = QRect(216, 0, 216, 64) if horizontal else QRect(0, 216, 64, 216)
+    width = page.shape[1]
+    region = QRect(216, 0, 216, width) if horizontal else QRect(0, 216, width, 216)
     initial = sample(0)
     shot = DesktopCapture([ScreenFrame(app.primaryScreen(), initial.rect(), initial, QPoint())])
     delivered = []
@@ -314,6 +316,47 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
     finally:
         flow.cancel()
         flow.deleteLater()
+
+
+def sparse_table():
+    page = np.full((1000, 1516), 255, np.uint8)
+    page[::54] = 239
+    page[:, ::180] = 239
+    rng = np.random.default_rng(918)
+    for y in range(31, len(page), 54):
+        for x in range(30, 1440, 180):
+            cv2.putText(page, str(rng.integers(100, 9900)), (x, y), cv2.FONT_HERSHEY_SIMPLEX, .46, 60, 1, cv2.LINE_AA)
+    return cv2.cvtColor(page, cv2.COLOR_GRAY2RGB)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_sparse_table_keeps_every_row_during_smooth_scroll(qapp, horizontal):
+    # 换向后重新滚动，最后两步合起来恰好是一行，格线重合但各行数字不同。
+    replay(qapp, sparse_table(), [((3, 8, 16, 30, 55, 75, 87, 99, 100), 100, 316, False),
+                                  ((75, 25, 0), 0, 216, False), ((100,), 100, 316, False),
+                                  ((110, 154), 154, 370, False)], horizontal=horizontal)
+
+
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("strokes", [(), (450,), (410,), (350, 370, 390, 410)])
+@pytest.mark.parametrize("noise", [(), (220,)])
+def test_sparse_table_repeated_body_stops_before_gap(qapp, horizontal, strokes, noise):
+    page = sparse_table()
+    if strokes:
+        page[330:480] = 255
+        if len(strokes) == 1:
+            y, = strokes
+            page[y:y + 2, 8:32] = texture(2)[:, 8:32]
+            page[y + 10:y + 15] = 240
+        else:
+            # 多处相同笔画没有底纹，连同留白也只有三种行，不能靠行键提名。
+            for y in strokes:
+                page[y:y + 2, 80:144] = texture(2)
+    page[492:804] = np.tile(page[330:492], (2, 1, 1))[:312]
+    # 露出的 312 行在 162 与 324 两处完全相同，不能把跳滚误接成又前进 81 行。
+    assert np.array_equal(page[330:642], page[492:804])
+    replay(qapp, page, [((81,), 81, 297, False), ((324,), 81, 297, True)],
+           top=168, bottom=168, horizontal=horizontal, noise=noise)
 
 
 @pytest.mark.parametrize("jump", [431, 432, 433, 600])
