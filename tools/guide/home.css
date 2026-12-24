@@ -1,52 +1,20 @@
 :root {
-  --width: min(88%, 1160px); --header: 64px; --space: clamp(104px, 8.4vw, 128px);
-  --fs-sm: 12.5px; --ease: cubic-bezier(.22,.72,.19,1); --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --wide: min(90vw, 1460px); --space: clamp(96px, 8vw, 152px);
   --bg: color-mix(in srgb, var(--midnight), var(--paper) var(--daylight, 0%));
   --contrast: clamp(0%, 140% - abs(var(--daylight, 0%) - 44%) * 4, 100%);
   --ink: color-mix(in srgb, var(--bright), var(--white) var(--contrast));
   --text: color-mix(in srgb, var(--silver), var(--white) var(--contrast));
-  --line: var(--rule); --active: var(--glint);
-  font: 400 14px/1.72 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; scroll-padding-top: var(--header);
-  background: var(--bg); color: var(--text);
+  --line: var(--rule); --active: var(--glint); --mark: var(--mark-dark);
 }
 .day {
   --ink: color-mix(in srgb, var(--carbon), var(--black) var(--contrast));
   --text: color-mix(in srgb, var(--graphite), var(--black) var(--contrast));
-  --line: var(--divider); --active: var(--accent);
+  --line: var(--divider); --active: var(--accent); --mark: var(--mark-light);
 }
-* { box-sizing: border-box }
-[hidden] { display: none !important }
-body, h1, h2, h3, p, ol, ul { margin: 0 }
-a, button, input { font: inherit; color: var(--ink); background: none; text-decoration: none; border: 0; padding: 0 }
-a, button, summary { cursor: pointer; transition: color .22s var(--ease), opacity .22s var(--ease) }
-a:hover, button:hover, summary:hover { color: var(--active) }
-:focus-visible { outline: 2px solid var(--active); outline-offset: 3px }
-h1, h2, h3, strong, th, summary { color: var(--ink); font-weight: 500 }
-h1, h2, h3 { letter-spacing: -.025em; text-wrap: balance; line-height: 1.32 }
-h1 { font-size: clamp(53px, 5.6vw, 86px); line-height: 1.05; font-weight: 450; letter-spacing: -.046em }
-h2 { font-size: clamp(26px, 2.5vw, 36px); font-weight: 450 }
-h3 { font-size: 15px; line-height: 1.55 }
-small { display: block; font-size: var(--fs-sm); color: var(--text); font-weight: 400; letter-spacing: 0 }
-p, li { text-wrap: pretty }
-code, kbd { font: var(--fs-sm)/1.6 var(--mono); color: var(--ink); overflow-wrap: anywhere }
-kbd { display: inline-block; font-size: 11.5px; padding: 0 5px; background: color-mix(in srgb,var(--white) 7%,transparent); border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 1px var(--line) }
-.day kbd { background: var(--white) }
-.icon { display: inline-block; flex: none; width: 1.32em; height: 1.32em; background: currentColor; mask: center / contain no-repeat; vertical-align: middle }
-.directory, article, footer > div { width: var(--width); margin-inline: auto }
-header, header a, #chapters, .directory a, .primary, .command, footer > div { display: flex; align-items: center }
-header {
-  position: sticky; top: 0; z-index: 10; padding-inline: calc((100% - var(--width))/2); white-space: nowrap;
-  height: var(--header); font-size: var(--fs-sm); gap: 24px; background: var(--bg); border-bottom: 1px solid transparent;
-}
-header.scrolled { background: color-mix(in srgb,var(--bg) 90%,transparent); backdrop-filter: blur(18px); border-color: var(--line) }
-header a { gap: 7px; min-height: 38px }
-.brand { font-size: 16px; margin-right: auto; font-weight: 500; letter-spacing: -.025em }
-#chapters { position: absolute; left: 50%; translate: -50% 0; gap: clamp(18px,2vw,32px) }
-#chapters a { color: var(--text) }
-#chapters a:hover, #chapters [aria-current] { color: var(--ink) }
-#chapters [aria-current] { text-decoration: underline; text-underline-offset: 9px; text-decoration-thickness: 1px }
-.menu { display: none }
+h1 { font-size: var(--fs-display) }
+p { max-width: 58ch }
+:root:not(.day) kbd { background: color-mix(in srgb,var(--white) 7%,transparent) }
+.directory, article, .closing > div { width: var(--wide); margin-inline: auto }
 
 /* 一张共用的胶片，叠在光学层之上、交互控件之下。 */
 .hero::after, .cinema::after {
@@ -55,40 +23,31 @@ header a { gap: 7px; min-height: 38px }
 }
 .hero {
   position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-rows: 1fr auto; align-items: center;
-  min-height: calc(100svh - var(--header)); --ink: var(--bright); --text: var(--silver); --line: var(--rule);
+  min-height: calc(100svh - var(--header)); --ink: var(--bright); --text: var(--platinum); --line: var(--rule);
+  --button: var(--bright); --label: var(--obsidian); --active: var(--glint); --capsule: color-mix(in srgb,var(--white) 4%,transparent);
   background: linear-gradient(var(--midnight), var(--obsidian) 20%, var(--eclipse) 70%, var(--midnight));
 }
 .hero::after { z-index: -1 }
 .intro { text-align: center; width: 100%; padding: 12px 0 52px }
 .wordmark { display: inline-block; position: relative }
 .version { position: absolute; top: 15%; left: calc(100% + 14px); font-size: 13px; color: var(--platinum) }
-.intro > p { color: var(--platinum); margin: 20px auto 30px; line-height: 1.8 }
-.intro > p span { display: block }
-#download {
-  width: fit-content; max-width: 90%; margin: auto; display: flex; align-items: center; gap: 18px;
-  padding: 4px 18px 4px 4px; border-radius: 999px; border: 1px solid var(--rule); font-size: var(--fs-sm);
-  background: color-mix(in srgb,var(--white) 4%,transparent); scroll-margin-top: 90px;
-}
-.primary { justify-content: center; gap: 8px; background: var(--bright); border-radius: 999px; color: var(--obsidian); padding: 12px 18px 12px 22px; font-weight: 500; font-size: 13px }
-.primary:hover { color: var(--accent); background: var(--white) }
-.resume summary, .policy { font-weight: 400; color: var(--platinum); gap: 8px; padding-block: 8px }
-.resume summary:hover, .policy:hover { color: var(--white) }
-.resume[open] .icon { rotate: 180deg }
-#download:has([open]) { flex-direction: column; gap: 6px; padding: 16px 24px; border-radius: 24px; max-width: min(90%,620px) }
-.resume[open] summary { justify-content: center }
-.command { gap: 15px; margin: 10px 0; border-block: 1px solid var(--rule); padding: 14px 0; text-align: left }
-.command button { flex: none; color: var(--glint) }
-.policy { display: inline-block; margin-top: 10px; font-size: var(--fs-sm); color: var(--silver) }
+.intro > p { color: var(--platinum); margin: 20px auto 30px; font-size: var(--fs-lead); line-height: 1.68; text-wrap: balance }
+.hero #download { max-width: min(90%,620px) }
+.hero .primary:hover { color: var(--accent); background: var(--white) }
+.hero .policy { color: var(--silver) }
+.hero .policy:hover { color: var(--white) }
 .directory { display: grid; grid-template-columns: repeat(3,1fr); gap: 5%; padding-bottom: 12px; border-top: 1px solid var(--rule) }
-.directory a { min-height: 72px; font-weight: 500 }
+.directory a { display: flex; align-items: center; min-height: 72px; font-weight: 500; font-size: var(--fs-note) }
 .directory span { font-size: var(--fs-sm); font-weight: 400; color: var(--silver) }
-.directory span::before { content: '　/　'; opacity: .65 }
+.directory span::before { content: '　·　' }
 .directory a::after { content: '↓'; margin-left: auto; font-size: 16px; transition: transform .32s var(--ease) }
 .directory a:hover::after { transform: translateY(4px) }
+.directory a:last-child::after { content: '→' }
+.directory a:last-child:hover::after { transform: translateX(4px) }
 
 /* 一格为一个坐标单位。虚焦、渐变与颗粒保持静止，只让合成层移动和淡入淡出。 */
 .aperture {
-  --unit: min(9.8svh, 8.4vw, 104px); --haze: color-mix(in srgb,var(--indigo) 26%,transparent);
+  --unit: min(9.4svh, 8.4vw, 124px); --haze: color-mix(in srgb,var(--indigo) 26%,transparent);
   position: relative; height: calc(var(--unit) * 3.9); perspective: calc(var(--unit) * 9); pointer-events: none;
 }
 .aperture::before, .aperture::after {
@@ -104,13 +63,12 @@ header a { gap: 7px; min-height: 38px }
   filter: blur(18px); animation-direction: alternate-reverse;
 }
 .matrix {
-  position: absolute; top: 45%; left: 50%; width: 4em; height: 4em; font-size: calc(var(--unit) * 1.15);
+  position: absolute; top: 45%; left: 50%; width: calc(var(--unit) * 4.9); aspect-ratio: 1;
   transform: translate(-36%,-54%) rotateX(51deg) rotateZ(-24deg); transform-style: preserve-3d;
 }
 .matrix i {
   --delay: calc(-4.95s + var(--x) * .9s + var(--y) * 1.33s);
-  position: absolute; left: calc((var(--x) + .5) * 1em); top: calc((var(--y) + .5) * 1em);
-  width: calc((52 - var(--depth) * 5) / 60 * 1em); aspect-ratio: 1; translate: -50% -50%; border-radius: 30%;
+  position: absolute; aspect-ratio: 1;
   background: linear-gradient(132deg,var(--glint),var(--indigo) 138%); box-shadow: inset 0 0 0 1px var(--rule);
   animation: aperture 7s ease-in-out var(--delay) infinite;
 }
@@ -123,96 +81,63 @@ header a { gap: 7px; min-height: 38px }
 .away::before, .away::after, .away .matrix i, .away .matrix i::after { animation-play-state: paused }
 @keyframes ambient { from { transform: translateX(-8%); opacity: .55 } to { transform: translateX(8%); opacity: 1 } }
 @keyframes aperture {
-  0%,100% { opacity: .48; transform: scale(.89) }
-  44% { opacity: 1; transform: scale(1.05) }
-  72% { opacity: .72; transform: scale(.98) }
+  0%,100% { opacity: .48 }
+  44% { opacity: 1 }
+  72% { opacity: .72 }
 }
 @keyframes glint { 0%,14%,76%,100% { opacity: 0 } 45% { opacity: .94 } }
 
-/* 步进与双舞台都在同一列宽内对齐。不为说明文字额外套卡片。 */
+/* 分栏比例按扣除间距后的可用宽度计算，只有演示左右换位，阅读顺序不变。 */
 article { overflow-wrap: anywhere }
 article section { padding-top: var(--space) }
-#desktop { padding-bottom: calc(var(--space)*.62) }
-#workbench { padding-top: calc(var(--space)*.62) }
-article section > h2 { margin-bottom: 34px }
-.pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 28px }
-.feature h3 { margin: 21px 0 7px }
-.feature > p { max-width: 36em }
-.heading { text-align: center; text-wrap: balance; margin: 0 auto 35px }
-.heading p { margin-top: 14px }
-#adjust { margin-top: var(--space) }
+#desktop { padding-bottom: calc(var(--space) * .6) }
+#workbench { padding-top: calc(var(--space) * .6) }
+.heading, .pair { display: grid; grid-template-columns: 1.28fr 1fr; gap: 36px; align-items: start }
+.heading { margin-bottom: 42px; align-items: center }
+.heading p, .steps > p { font-size: var(--fs-lead) }
+#adjust { margin-top: calc(var(--space) * .75); grid-template-columns: 1fr 1.28fr }
+#settings { padding-top: calc(var(--space) * .4) }
+#settings :is(.heading,.pair) { grid-template-columns: 1.16fr 1fr }
+@media (min-width:1001px) {
+  #desktop .feature:last-child { margin-top: 72px }
+  #adjust .feature:first-child { margin-top: 64px }
+  #settings .feature:last-child { margin-top: 44px }
+}
+.feature { min-width: 0 }
+.feature > h3 { margin: 24px 0 10px }
+.feature > p { font-size: var(--fs-note) }
 .stage { position: relative; overflow-wrap: normal; color: var(--text) }
-.stage:has(.steps) { display: grid; grid-template-columns: 40% 60%; align-items: center }
-[data-stage=excel]:has(.steps) { grid-template-columns: 60% 40% }
-.steps { padding-right: 16% }
-#excel .steps { grid-column: 2; grid-row: 1; padding: 0 0 0 16% }
+.stage:has(.steps) { display: grid; grid-template-columns: 33fr 67fr; gap: clamp(40px, 4.5vw, 76px); align-items: center }
+[data-stage=excel]:has(.steps) { grid-template-columns: 65fr 35fr }
+#excel .steps { grid-column: 2; grid-row: 1 }
 .steps h2 { margin-bottom: 14px }
 .steps .modes { margin-top: 36px }
 .step { border-top: 1px solid var(--line) }
-.step button { position: relative; width: 100%; padding: 17px 0 17px 23px; text-align: left; font-size: 15px; font-weight: 500; color: var(--text) }
+.step button { position: relative; width: 100%; padding: 17px 0 17px 23px; text-align: left; font-size: var(--fs-mid); font-weight: 500; letter-spacing: -.025em; line-height: 1.2; color: var(--text) }
 .step button:hover, .step button[aria-pressed=true] { color: var(--ink) }
 .step button::before { content: ''; position: absolute; top: 50%; left: 2px; width: 7px; height: 7px; border-radius: 50%; translate: 0 -50%; scale: 0; background: var(--active); transition: scale .4s var(--ease) }
 .step button[aria-pressed=true]::before { scale: 1 }
 .step > div { display: grid; grid-template-rows: 1fr; padding: 0 0 22px 23px; transition: grid-template-rows .48s var(--ease), padding .48s var(--ease), opacity .42s }
 .step p { overflow: hidden }
 .js .step button[aria-pressed=false] + div { grid-template-rows: 0fr; padding-block: 0; opacity: 0 }
-.stage > .modes { display: flex; justify-content: center; align-items: stretch; gap: 32px; margin-bottom: 20px; font-size: 13px }
-.stage > .modes button, .filters button { color: var(--text); padding-block: 7px }
-.stage > .modes button:hover, .filters button:hover { color: var(--active) }
-.stage > .modes button[aria-pressed=true], .filters [aria-pressed=true] { color: var(--ink); font-weight: 500; box-shadow: 0 1.5px var(--ink) }
+.stage > .modes { display: flex; justify-content: center; align-items: stretch; gap: 32px; margin-bottom: 20px; font-size: var(--fs-note) }
+.stage > .modes button { color: var(--text); padding-block: 7px }
+.stage > .modes button:hover { color: var(--active) }
+.stage > .modes button[aria-pressed=true] { color: var(--ink); font-weight: 500; box-shadow: inset 0 -1px var(--ink) }
 [data-stage=words] > .modes { --text: var(--platinum); --ink: var(--white); position: absolute; top: 8px; inset-inline: 0; z-index: 2; gap: 22px; font-size: var(--fs-sm) }
 
-/* 操作细节和速查保留在文档流里，关闭脚本也能展开、搜索和复制。 */
-summary { display: flex; justify-content: space-between; align-items: center; gap: 16px; list-style: none }
-summary::-webkit-details-marker { display: none }
-.fold { border-top: 1px solid var(--line) }
-.fold summary { padding-block: 16px }
-.fold summary::after { content: '+'; font: 400 18px/1 sans-serif; transition: transform .35s var(--ease) }
-.fold[open] > summary::after { transform: rotate(45deg) }
-.fold > :last-child:not(summary) { margin-bottom: 22px }
-.more { margin-top: 24px }
-.more > summary, #shortcuts summary { justify-content: flex-start; color: var(--text); font-size: var(--fs-sm); font-weight: 400 }
-.more > summary:hover, #shortcuts summary:hover { color: var(--ink) }
-.more[open] > summary { color: var(--ink) }
-.notes { max-width: 56em; margin: 16px auto 0 }
-.notes h3:not(:first-child), .index h3 { margin: 28px 0 10px }
-.notes h3 + *, .index h3 + *, .notes .sheet, li + li, article :is(p,ul,ol,.sheet) + :is(p,ul,ol,.sheet) { margin-top: 12px }
-article p a { color: var(--active) }
-ul { list-style: none; padding: 0 }
-ol { padding-left: 1.4em }
-.statement { padding: 24px 0 var(--space); margin-bottom: 0 }
-.index { border-top: 1px solid var(--line); padding-top: 32px; display: grid; grid-template-columns: 31% minmax(0,1fr) }
-.index + .index, #privacy, #shortcuts { padding-top: 36px; margin-top: 56px }
-#privacy { padding-top: 0 }
-.index h2, #shortcuts h2 { font-size: 25px }
-.index > div { max-width: 55em }
-.index .fold:first-of-type, .notes .fold { margin-top: 26px }
-.index .sheet { margin-top: 24px }
-#shortcuts { border-top: 1px solid var(--line); padding-bottom: var(--space) }
-#shortcuts h2 { margin-bottom: 15px }
-#shortcuts .fold { border: 0 }
-#shortcuts summary { padding-block: 10px }
-table { border-spacing: 0; table-layout: fixed; width: 100%; text-align: left }
-.sheet { font-size: var(--fs-sm) }
-.sheet th, .sheet td { padding: 15px 18px 15px 0; border-top: 1px solid var(--line); vertical-align: top }
-.sheet th { width: 29% }
-.sheet td:last-child { padding-right: 0 }
-mark { color: inherit }
-.excel { color: var(--excel); background: var(--excel-bg) }
-.warning { color: var(--warning); background: var(--warning-bg) }
-.error { color: var(--error); background: var(--error-bg) }
-.filters { display: none }
-.js .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 24px; margin: 16px 0; font-size: var(--fs-sm) }
-.filters input { margin-left: auto; border-bottom: 1px solid var(--line); padding: 7px 0; min-width: 0 }
-.filters input::placeholder { color: var(--text) }
-.keys { max-height: 373px; overflow: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line) }
-.keys th { width: 21%; color: var(--text) }
-.keys td:nth-child(2) { width: 36% }
-.keys td, .keys th { padding-block: 12px; vertical-align: middle }
-#empty { padding: 24px 0 }
-footer { background: var(--midnight); --ink: var(--bright); --active: var(--glint); color: var(--silver); font-size: var(--fs-sm) }
-footer > div { min-height: 118px; gap: 28px }
-footer span { margin-right: auto; color: var(--bright); font-size: 15px }
+.more { display: block; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text) }
+.more:hover { color: var(--active) }
+.statement { max-width: none; padding-block: 76px; text-align: center; font-size: var(--fs-section); line-height: 1.55; letter-spacing: -.025em; font-weight: 500; color: var(--ink) }
+.statement span { display: inline-block }
+
+.closing { margin-top: var(--space); border-top: 1px solid var(--line); padding-block: clamp(64px,6vw,108px) }
+.closing > div > p { margin-top: 18px; max-width: 66ch; text-wrap: balance; font-size: var(--fs-lead) }
+.facts { display: grid; grid-template-columns: repeat(4,1fr); margin-block: 52px; border-block: 1px solid var(--line) }
+.facts div { padding: 32px clamp(24px,2.5vw,48px) 32px 0 }
+.facts div + div { border-left: 1px solid var(--line); padding-left: clamp(24px,2.5vw,48px) }
+.facts p { margin-top: 12px; font-size: var(--fs-note) }
+.actions { display: flex; align-items: center; gap: 32px; font-size: var(--fs-note) }
 
 /* 以舞台而非视口为容器，嵌在分栏内的合成样张也保持清晰字号。 */
 .cinema {
@@ -241,10 +166,10 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 #desktop [data-stage=words] .cinema { --base: var(--lens); --mist: var(--eclipse) }
 [data-stage=grid] .cinema, [data-stage=update] .cinema { --mist: var(--lavender) }
 [data-stage=freeze] .cinema, [data-stage=memory] .cinema { --mist: var(--celadon) }
-.sequence { height: clamp(420px,78cqw,480px); user-select: none; pointer-events: none }
-.steps + .cinema .sequence { height: clamp(490px,74cqw,540px) }
-[data-stage=workbench] .sequence { height: clamp(510px,50cqw,580px) }
-.art { position: absolute; inset: 0 0 54px; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; font: 14px/1.5 Arial,'PingFang SC','Microsoft YaHei',sans-serif; font-variant-numeric: tabular-nums; filter: blur(0) }
+.sequence { height: clamp(460px,34vw,528px); user-select: none; pointer-events: none }
+.steps + .cinema .sequence { height: clamp(490px,67cqw,600px) }
+[data-stage=workbench] .sequence { height: clamp(510px,46cqw,672px) }
+.art { position: absolute; inset: 0 0 54px; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; font-size: 14px; line-height: 1.5; font-variant-numeric: tabular-nums; filter: blur(0) }
 .art > * { grid-area: 1/1 }
 .pointer { opacity: 0; position: absolute; top: -1px; left: -1px; width: 20px; height: 26px; transform-origin: 1px 1px; filter: drop-shadow(0 1px 1px var(--dim)); z-index: 4 }
 .pointer::before, .pointer::after { content: ''; position: absolute; inset: 0; background: var(--white); clip-path: polygon(0 0,100% 61%,56% 65%,32% 100%) }
@@ -295,7 +220,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 [data-mode=crop] .tools, .decoded { position: absolute; right: 9cqw }
 [data-mode=crop] .tools { left: 9cqw; bottom: 94px }
 .decoded { top: 106px; font-size: 12px; padding: 8px 13px; border-radius: 9px }
-.redaction { width: min(82%,520px); position: relative }
+.redaction { width: min(82%,640px); position: relative }
 .redaction .report { overflow: hidden; border-radius: 6px }
 .field { padding-block: .45em; border-bottom: 1px solid var(--edge) }
 .private { position: relative }
@@ -305,7 +230,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .redaction .tools { margin-top: 10px }
 .choices { width: fit-content; margin: 6px auto 0; padding: 6px 12px; gap: 12px; font-size: 13px }
 .choices span { padding: 4px 9px; background: var(--window); border-radius: 7px }
-.roll { width: min(80%,540px); position: relative; overflow: hidden }
+.roll { width: min(80%,640px); font-size: clamp(12px,2cqw,17px); position: relative; overflow: hidden }
 .roll .bar { padding: 0 22px; height: 52px; font-weight: 500 }
 .roll .bar span { color: var(--stone) }
 .scroll-area { height: 16.8em; overflow: hidden; margin-inline: 16px }
@@ -315,7 +240,8 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .recording { position: absolute; color: var(--error) }
 
 /* 贴图、识别浮卡与系统划词 */
-.pinned { width: 80%; border-radius: 6px; margin-bottom: 16px; padding: 20px 26px }
+.pinned { width: 80%; border-radius: 6px; margin-bottom: 38px; padding: 20px 26px }
+.pinned td { padding-block: .52em }
 .pinned .pin { color: var(--stone); width: 18px }
 .pinned .cash tr:last-child td { border-top: 1px solid var(--grid); font-weight: 400 }
 .drag-key { position: absolute; left: 24px; top: 18px; background: var(--white); padding-inline: 6px; border-radius: 4px; font: 11px/1.75 var(--mono); box-shadow: var(--lift) }
@@ -335,12 +261,12 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .ocr .bar { font-size: 12px; padding-bottom: 10px }
 .ocr small { margin: 0 0 7px; font-size: 11.5px }
 .ocr strong { background: var(--ice) }
-.definition { position: absolute; z-index: 1; left: 12px; top: 121px; padding: 12px 20px }
+.definition { position: absolute; z-index: 1; left: 12px; margin-top: 6px; padding: 10px 20px }
 .definition small { margin: 4px 0 0 }
 .translation { margin-top: 10px; border-top: 1px solid var(--edge); padding-top: 10px }
 
 /* 扫描页与三栏工作台 */
-.scan-sheet { width: min(76%,590px); border-radius: 3px; margin-top: -22px }
+.scan-sheet { width: min(76%,760px); font-size: clamp(13px,1.4cqw,20px); border-radius: 3px; margin-top: -22px }
 .scan-sheet td:first-child { width: 37% }
 .scan-sheet .surround { padding-bottom: 18px; font-size: 1.12em; border: 0 }
 .scan-sheet .cash tr:first-child { background: var(--ice) }
@@ -349,7 +275,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .seal small { color: inherit; font-size: .91em }
 .seal.red { top: 47%; left: 14%; width: 6.5em; transform: rotate(14deg) }
 .clean { position: absolute; bottom: 1%; padding: 10px 18px; font-size: 13px }
-.workbench { position: absolute; inset: 7% 4% 3%; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); grid-template-rows: auto 1fr; gap: .6em; padding: .65em; font-size: clamp(10px,1.16cqw,12.5px); background: var(--window) }
+.workbench { position: absolute; inset: 7% 4% 3%; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); grid-template-rows: auto 1fr; gap: .6em; padding: .65em; font-size: clamp(10px,1.08cqw,15px); background: var(--window) }
 .titlebar { grid-column: 1/-1; padding: 0 .5em; height: 3em; gap: 1em }
 .titlebar em { background: var(--white); padding: .4em 1em }
 .pane { min-height: 0; display: grid; grid-template-rows: auto minmax(0,1fr) auto; overflow: hidden; border-radius: 10px; border: 1px solid var(--edge); background: var(--white) }
@@ -368,7 +294,8 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .ledger td:nth-child(3) { width: 14% }
 .ledger td:nth-child(4) { width: 21% }
 .ledger mark { position: absolute; inset: 2px; display: flex; align-items: center; justify-content: end; padding-right: .3em }
-.original { position: absolute; width: 180%; left: -105%; top: 50%; translate: 0 -50%; font-size: 1.8em; transform-origin: 86% center; margin: 0 }
+.original { position: relative; top: 5%; width: 92%; height: 90%; margin: auto; background: var(--white); box-shadow: var(--lift) }
+.original td { height: auto }
 .original td:first-child { width: 32% }
 .original td:nth-child(2) { width: 15%; text-align: right }
 .original td:nth-child(3) { width: 25% }
@@ -376,9 +303,9 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 [data-mode=review] .results tr:nth-child(6) td:last-child, .original tr:nth-child(5) td:last-child { background: var(--excel-bg) }
 .next-page, .conflict { position: absolute; inset: 50% auto auto 50%; translate: -50% -50%; width: min(90%,420px); padding: 18px; font-size: 13px }
 .next-page .bar { margin-bottom: 12px }
-.page { margin: .6em; background: var(--white); padding: .6em; box-shadow: var(--lift) }
+.page { margin: .6em; background: var(--white); padding: .6em; box-shadow: var(--lift); font-size: .85em }
 .page table { margin-top: .5em }
-.page td { padding: .18em .36em; height: 1.8em }
+.page td { padding: 0 .36em; height: 1.74em }
 .page td:first-child { width: 31% }
 .conflict { text-align: center; color: var(--warning); font-size: 1em; padding: 1em }
 
@@ -411,7 +338,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .partial-export em { color: var(--copy); font-style: normal; margin-left: 18px }
 
 /* Excel 的原始凭证与结果分层对照，保留账号的完整宽度。 */
-.comparison { width: min(78%,504px); display: grid; justify-items: center; font-size: clamp(13px,2.3cqw,16px) }
+.comparison { width: min(78%,610px); display: grid; justify-items: center; font-size: clamp(13px,2cqw,18px) }
 .comparison .report { width: 91%; padding: 1.4em 1.8em 2.3em; font-size: inherit; border-radius: 4px }
 .comparison .field { padding-block: .9em; border: 0 }
 .comparison .field span { font-size: 1.3em }
@@ -427,6 +354,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 [data-mode=notes] .exported tr:last-child td:last-child::after { content: ''; position: absolute; right: 0; top: 0; border: 5px solid transparent; border-top-color: var(--error); border-right-color: var(--error) }
 .comment { display: none; position: absolute; top: calc(100% + 6px); right: 0; padding: 12px 16px; font-size: 12px; color: var(--text); border-radius: 8px }
 [data-mode=notes] .comment { display: block }
+[data-mode=notes] .comparison { padding-bottom: 52px }
 
 /* 本地回环与三层更新。光圈从锁的边缘折射，进度只画在变化层上。 */
 .local, .package { width: min(65%,350px); position: relative }
@@ -435,7 +363,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .chip { width: 58%; border-radius: 31%; background: linear-gradient(142deg,var(--white),var(--ice)); box-shadow: inset 0 0 0 2px var(--white), 0 .3em 1.4em var(--halo) }
 .chip .lock { width: 44%; height: 44%; color: var(--lens) }
 .endpoints { position: absolute; top: 16%; width: 100%; justify-content: space-between }
-.endpoints::before, .endpoints::after { content: ''; position: absolute; left: 13%; width: 16%; height: 1px; background: linear-gradient(90deg,var(--silver),var(--white)); transform-origin: right }
+.endpoints::before, .endpoints::after { content: ''; position: absolute; left: 13%; width: 16%; height: 1px; background: linear-gradient(90deg,var(--silver),var(--white)) }
 .endpoints::after { left: auto; right: 13%; scale: -1 1 }
 .endpoints i, .layer > i { width: 42px; height: 42px; padding: 10px; background: var(--stone); mask-size: 58%; border-radius: 12px }
 .endpoints i:nth-child(2) { translate: 0 -4.5em }
@@ -452,64 +380,61 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 .safe { justify-content: center; margin-top: 24px; font-size: var(--fs-sm); color: var(--graphite) }
 
 @media (max-width:1000px) {
-  .menu:not([hidden]) { display: block }
-  .menu[aria-expanded=false] + #chapters { display: none }
-  #chapters { top: 100%; background: var(--bg); width: 100%; padding: 12px 6% 22px; display: grid; grid-template-columns: repeat(4,1fr); gap: 10px }
-  .steps { padding-right: 10% }
-  #excel .steps { padding-left: 10% }
+  .facts { grid-template-columns: 1fr 1fr }
+  .facts div:nth-child(odd) { border-left: 0; padding-left: 0 }
+  .facts div:nth-child(n+3) { border-top: 1px solid var(--line) }
+  .stage:has(.steps) { gap: 26px; grid-template-columns: 2fr 3fr }
+  [data-stage=excel]:has(.steps) { grid-template-columns: 3fr 2fr }
+  .heading, .pair { gap: 24px }
   .steps .modes { margin-top: 20px }
   .directory { gap: 3% }
-  .directory span::before { content: ' / ' }
+  .directory span::before { content: ' · ' }
 }
 @media (max-width:800px) {
-  :root { --header: 54px; --space: 76px }
+  :root { --space: 76px }
   .directory { padding-bottom: 10px; gap: 8px }
+  .sequence { height: clamp(416px,80cqw,500px) }
+  [data-stage=words] .sequence { min-height: 460px }
   .directory a { display: block; padding-top: 14px; font-size: var(--fs-sm) }
   .directory span { display: block; font-size: 11.5px; margin-top: 4px; text-wrap: balance }
   .directory a::after, .directory span::before { display: none }
-  .index, .stage:has(.steps), .pair { grid-template-columns: minmax(0,1fr); gap: 24px }
-  .pair { row-gap: 50px }
-  .steps, #excel .steps { padding: 0; grid-column: 1 }
+  .stage:has(.steps), [data-stage=excel]:has(.steps), .heading, .pair, #adjust, #settings :is(.heading,.pair) { grid-template-columns: minmax(0,1fr); gap: 24px }
+  .heading { gap: 12px; margin-bottom: 28px }
+  .pair, #adjust, #settings .pair { row-gap: 50px }
+  #excel .steps { grid-column: 1 }
+  .statement { padding-block: 54px }
   .steps h2 { margin-bottom: 9px }
   .step button { padding-block: 12px }
   .step > div { padding-bottom: 15px }
   .stage > .modes { gap: 14px; line-height: 1.6 }
   .stage > .modes button { text-wrap: balance }
-  .sheet:not(.keys) tr { display: block; padding-block: 14px; border-top: 1px solid var(--line) }
-  .sheet:not(.keys) tr > * { display: block; width: 100%; padding: 0; border: 0 }
-  .sheet:not(.keys) th { margin-bottom: 6px }
-  .js .filters { column-gap: 14px; row-gap: 8px; margin-top: 24px }
-  .filters input { flex-basis: 100%; font-size: 14px }
-  .keys tr:not([hidden]) { display: grid; grid-template-columns: 1fr 44%; gap: 4px 10px; padding: 12px 0; border-top: 1px solid var(--line) }
-  .keys tr > *, .keys td:nth-child(2) { border: 0; width: auto; padding: 0 }
-  .keys th, .keys td:last-child { grid-column: 2; text-align: right }
-  .keys td:nth-child(2) { grid-area: 1/1/3/2; align-self: center }
 }
-@media (max-width:660px) {
+@media (max-width:640px) {
+  .closing { padding-block: 44px }
+  .facts { grid-template-columns: 1fr; margin-block: 24px }
+  .facts div, .facts div + div { padding: 14px 0; border-left: 0 }
+  .facts div + div { border-top: 1px solid var(--line) }
+  .facts p { margin-top: 6px }
+  .actions { flex-direction: column; gap: 18px }
   .intro { padding: 15px 0 34px }
   .aperture { --unit: min(15.8vw,8.6svh) }
   .version { font-size: 11.5px; left: calc(100% + 7px) }
-  .intro > p { font-size: 13px; max-width: 91%; text-wrap: balance; margin: 16px auto 24px }
-  #download { flex-direction: column; padding: 0; gap: 6px; background: none; border: none }
-  .policy { margin-top: 0 }
-  .command { display: grid }
-  .command button { text-align: left }
-  .brand { font-size: 14px }
+  .intro > p { max-width: 89%; margin: 16px auto 24px }
   .directory { grid-template-columns: 1fr 1fr 1.18fr }
   .directory a { min-height: 64px }
-  .directory span { font-size: 10.5px }
+  .directory span { font-size: var(--fs-sm) }
   .heading { margin-bottom: 22px }
-  .index { gap: 16px }
-  footer > div { gap: 12px; flex-wrap: wrap }
-  footer span { font-size: var(--fs-sm) }
 }
 @container (max-width:830px) {
   [data-stage=workbench] .sequence { height: 560px }
   .workbench { grid-template-columns: 1fr 1fr; grid-template-rows: auto 12em 1fr; font-size: 11px; inset: 2.5% 2.5% 0 }
   .pdf { grid-column: 1/-1 }
   .pdf .bar { display: none }
+  .original { width: 90% }
+  .original tr:not(:first-child,:nth-child(4),:nth-child(5),:nth-child(6)) { display: none }
+  .pane .bar em { padding: .28em .64em }
   [data-mode=join] .viewport { display: flex }
-  .page { flex: 1; font-size: .93em; padding: .4em; margin: .35em }
+  .page { flex: 1; min-width: 0; font-size: .86em; padding: .35em; margin: .3em }
   .pane .bar { height: 3em }
 }
 @container (max-width:600px) {
@@ -526,7 +451,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
   .decoded { top: 102px; padding: 6px 9px; font-size: 11px }
   .tools { font-size: 12px; padding: 0 8px; height: 38px }
   .choices { font-size: 11px; gap: 8px }
-  .pinned { width: 80%; padding: 20px 5cqw }
+  .pinned { width: 80%; padding: 20px 5cqw; margin-bottom: 26px }
   .stats { font-size: clamp(9px,3cqw,12px); gap: 4px; padding: 7px 9px }
   .sum { padding: 3px 4px }
   .translation-demo { width: 82% }
@@ -536,7 +461,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
   .ocr { padding: 12px; font-size: 13px }
   .ocr .bar { padding-bottom: 7px; font-size: 11px }
   .ocr small { margin-bottom: 4px }
-  .definition { top: 104px }
+  .definition { padding: 8px 14px }
   .scan-sheet { width: 85% }
   .seal { font-size: .82em }
   .clean { bottom: 6% }
@@ -546,8 +471,8 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
   .titlebar { gap: 6px; height: 2.5em }
   .titlebar span { display: none }
   .ledger:not(.original) td { font-size: 10px; line-height: 1.25 }
-  [data-mode=join] .page { font-size: 10px; margin: .25em }
-  .page td { padding: 0 .14em }
+  [data-mode=join] .page { font-size: 9.5px; margin: .25em }
+  .page td { padding: 0 .14em; height: 1.65em }
   .page td:nth-child(2) { width: 16% }
   .draft { padding: 50px 7% 76px }
   .comparison { width: 86% }
@@ -572,6 +497,7 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
 }
 @container (max-width:320px) {
   .tools { font-size: 10px }
+  .draft td { font-size: 11px }
   .ocr .bar { font-size: 9px }
   .ocr { width: 98% }
   .book .exported td { font-size: 10px }
@@ -579,8 +505,5 @@ footer span { margin-right: auto; color: var(--bright); font-size: 15px }
   .meter { padding-inline: 10px }
   .meter .bar:last-child { font-size: 11px }
 }
-html:not(.js) :is(.cinema,.stage > .modes,#copy-resume) { display: none }
+html:not(.js) :is(.cinema,.stage > .modes) { display: none }
 html:not(.js) .stage:has(.steps) { display: block }
-@media (prefers-reduced-motion:reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important }
-}
