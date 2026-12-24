@@ -148,7 +148,10 @@ def check_restart(installed, runner, *, stop=False):
                 }
             }
         } else {
-            $main = @(Find-Exact $env:SMOKE_MAIN)
+            # 划词服务由托盘用同一 EXE 加 --multiprocessing-fork 启动，只有托盘本身不带参数。
+            $processes = @(Find-Exact $env:SMOKE_MAIN)
+            $main = @($processes | Where-Object { $_.CommandLine.Trim('"') -eq $env:SMOKE_MAIN })
+            Write-Host "同路径进程数 $($processes.Count)，无参数托盘进程 PID $($main.Id)"
             if ($main.Count -ne 1 -or $main[0].WaitForExit(5000)) { exit 1 }
         }
         exit 0
