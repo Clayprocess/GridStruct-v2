@@ -448,6 +448,25 @@ def test_portable_rechecks_other_install_until_removed(app, monkeypatch, broken_
     assert app.walk.call_count == 2
 
 
+def test_portable_rechecks_builtin_icon_from_other_install(app, monkeypatch):
+    old = app.root.with_name("旧目录")
+    old.mkdir()
+    icon = old / "gridstruct-light.ico"
+    icon.touch()
+    write = _mock_shortcut(monkeypatch, app.root / "GridStruct-V2.exe", icon)
+    app.start(app.root)
+    write.assert_not_called()
+    assert not app.marker.exists()
+
+    icon.unlink()
+    old.rmdir()
+    app.start(app.root)
+    write.assert_called_once_with(str(app.link), None, str(app.root / "gridstruct-dark.ico"))
+    assert app.marker.is_file()
+    app.start(app.root)
+    assert app.walk.call_count == 2
+
+
 @pytest.mark.parametrize("failure", ["read", "write", "walk", "init"])
 def test_portable_retries_incomplete_scan(app, monkeypatch, failure):
     target = app.root / "GridStruct-V2.exe"

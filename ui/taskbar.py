@@ -193,16 +193,19 @@ def _repair_shortcut(path, executable, icon) -> _RepairResult:
     local_target = replacement is not None or target.parent == directory
     # 空图标由 Shell 从目标提取；自定义资源可能使用非零索引。
     source = Path(os.path.expandvars(icon_path))
+    builtin_icon = source.name.lower() in ("gridstruct-light.ico", "gridstruct-dark.ico")
     repair_icon = bool(icon_path) and not source.is_file()
     if source == Path(icon) and local_target:
         repair_icon = index != 0
-    elif replacement and source.name.lower() in ("gridstruct-light.ico", "gridstruct-dark.ico"):
+    elif replacement and builtin_icon:
         old_assets = target.parent / os.path.relpath(Path(icon).parent, directory)
         repair_icon = repair_icon or source.parent == old_assets
+    local_icon = repair_icon or not builtin_icon or source.parent == Path(icon).parent
+    clean = local_target and local_icon
     if not replacement and not repair_icon:
-        return _RepairResult(0, local_target)
+        return _RepairResult(0, clean)
     _write_shortcut(path, replacement, icon if repair_icon else None)
-    return _RepairResult(1, local_target)
+    return _RepairResult(1, clean)
 
 
 def _repair_shortcuts(root, executable, icon) -> _RepairResult:
