@@ -26,13 +26,13 @@ function navigation() {
     const edge = workbench.getBoundingClientRect().top / innerHeight;
     const t = reduced.matches ? Number(edge < .53) : Math.max(0, Math.min(1, (.74 - edge) / .42));
     const light = t * t * (3 - 2 * t);
-    const index = chapters.findLastIndex(section => section.getBoundingClientRect().top < innerHeight * .33);
+    const index = chapters.findLastIndex((section, i) => section.getBoundingClientRect().top < innerHeight * .33
+      && getComputedStyle(links[i]).display !== 'none');
     if (last !== light) {
       root.style.setProperty('--daylight', `${light * 100}%`);
       root.classList.toggle('day', light >= .44);
       last = light;
     }
-    header.classList.toggle('scrolled', scrollY > 12);
     if (index === current) return;
     links[current]?.removeAttribute('aria-current');
     links[index]?.setAttribute('aria-current', 'location');
@@ -236,7 +236,7 @@ function workbenchDemo({mode, real, point, track, lift, cursor, stream}) {
     cursor([[210, point('.results', .2, .25)], [1350, cell], [1560, cell, .8], [2100, cell],
       [2580, point('.results mark', .15, .92)], [3970, point('.results mark', .15, .92)], [4580, point('.sheet-pane .circle-check')]]);
     const focus = 1510 + real(180);
-    track('.original', 'transform', [[1510, 'translate(10%,12%) scale(.8)', out], [focus, 'none']]);
+    track('.original', 'transform', [[1510, 'translate(3%,4%) scale(.9)', out], [focus, 'none']]);
     track('.original', 'filter', [[1510, 'blur(1.2px)'], [focus, 'none']]);
     track('.original tr:nth-child(5) td:last-child,.results tr:nth-child(6) td:last-child', 'boxShadow',
       [[1510, 'none'], [focus, 'inset 0 0 0 2px var(--excel)']]);

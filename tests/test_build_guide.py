@@ -92,6 +92,8 @@ def test_version_download_and_help(page):
     assert page.find('.//meta[@name="color-scheme"]').get("content") == "light"
     assert "prefers-color-scheme" not in text(page.find("head/style"))
     assert len(page.findall(".//svg//rect")) == 13
+    mark = parse((ROOT / 'assets/app/gridstruct.svg').read_text(encoding='utf-8'))
+    assert [cell.attrib for cell in page.findall('.//header//rect')] == [cell.attrib for cell in mark.iter('rect')]
     assert not any(page.findall(f".//{tag}[@src]") for tag in ("script", "img", "iframe"))
     assert not page.findall(".//link")
     assert all("open" not in node.attrib for node in page.iter("details"))
@@ -180,6 +182,7 @@ def test_scoped_actions(page):
     assert list(actions(page, 'settings')) == ['general', 'capture', 'save', 'ocr', 'keys', 'translation', 'about']
     assert all(node.tag == 'details' for node in actions(page, 'settings').values())
     keys = page.find('.//*[@class="sheet keys"]')
+    assert len(keys.findall('.//tr')) == 91
     for scope, (title, rows) in SHORTCUTS.items():
         assert bindings(keys, scope) == {action: (title, key or '未设置', label) for action, key, label in rows}
     assert {key: row[1] for key, row in bindings(keys, 'pin').items()} == {
@@ -243,6 +246,9 @@ def test_workbench_actions(page, qapp):
 
     rows = bindings(page, "workbench")
     assert list(actions(page, "finding")) == [kind.name for kind in Kind]
+    # 动作锚点用于逐版核对，用户看到的只能是中文提示。
+    article = text(page.find('.//article'))
+    assert all(kind.name not in article for kind in Kind)
     for key, label, _, binding in TOOLS:
         assert rows[key][1:] == (binding, label.split("（")[0])
 
