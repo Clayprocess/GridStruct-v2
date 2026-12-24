@@ -89,7 +89,8 @@ def test_version_download_and_help(page):
     assert_download(page, _VERSION, BASE_URL)
     policy = "https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"
     assert page.find(f'.//a[@href="{policy}"]') is not None
-    assert page.find('.//meta[@name="color-scheme"]').get("content") == "light dark"
+    assert page.find('.//meta[@name="color-scheme"]').get("content") == "light"
+    assert "prefers-color-scheme" not in text(page.find("head/style"))
     assert len(page.findall(".//svg//rect")) == 13
     assert not any(page.findall(f".//{tag}[@src]") for tag in ("script", "img", "iframe"))
     assert not page.findall(".//link")
@@ -104,6 +105,25 @@ def test_version_download_and_help(page):
     help_urls = [node.elts[1].value for node in ast.walk(tree) if isinstance(node, ast.Tuple)
                  and len(node.elts) == 2 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "help"]
     assert help_urls == [f"{BASE_URL}/guide.html"]
+
+
+def test_offline_demos(page):
+    assert page.find('.//canvas[@class="waves"]') is not None
+    stages = [(section.get('id'), stage) for section in page.findall('.//article/section')
+              for stage in section.findall('div[@class="stage"]')]
+    assert [key for key, _ in stages] == ['capture', 'desktop', 'workbench', 'excel']
+    for (_, stage), count in zip(stages, (3, 3, 3, 2)):
+        modes = stage.findall('./div[@class="modes"]/button')
+        scenes = stage.findall('.//div[@data-mode]')
+        assert len(modes) == len(scenes) == count
+        assert [button.get('aria-pressed') for button in modes] == ['true'] + ['false'] * (count - 1)
+        assert [scene for scene in scenes if 'hidden' not in scene.attrib] == scenes[:1]
+        assert all(scene.get('aria-label') for scene in scenes)
+        controls = stage.findall('.//div[@class="playback"]/button')
+        assert [button.get('aria-label') for button in controls] == ['暂停', '重播']
+    css = text(page.find('head/style'))
+    assert '@import' not in css
+    assert not re.search(r'''(?:^|[\s:])url\((?!["']?data:)''', css)
 
 
 def test_build_guide_cli_with_explicit_version_and_base_url(tmp_path):
@@ -209,10 +229,17 @@ def test_workbench_actions(page, qapp):
         "deskew", "undo", "redo", "confirm", "export", "copy_button", "cancel", "next", "regions",
     }
     assert {rows[action][1] for action in registered} == shortcuts
-    assert set(rows) - registered == {
-        "merge", "split", "zoom", "line", "extend", "tab", "edit", "copy", "paste", "clear", "fill",
+    # 不只核对快捷键集合：交换两个动作或漏掉备用键也必须失败。
+    assert {action: row[1] for action, row in rows.items()} == {
+        **{key: binding for key, _, _, binding in TOOLS},
+        "open": "Ctrl+O", "mode": "Ctrl+Tab", "source": "Ctrl+1", "result": "Ctrl+2", "reference": "Ctrl+3",
+        "previous_page": "Alt+←", "next_page": "Alt+→", "left": "Ctrl+Alt+←", "right": "Ctrl+Alt+→",
+        "deskew": "Ctrl+Alt+D", "zoom": "Ctrl++ / Ctrl+= / Ctrl+-", "reset": "Ctrl+0", "regions": "R",
+        "merge": "M", "split": "U", "line": "Ctrl+方向键", "extend": "Shift+方向键", "tab": "Tab / Shift+Tab",
+        "edit": "Enter / Alt+Enter", "copy": "Ctrl+C", "paste": "Ctrl+V", "clear": "Delete / Backspace",
+        "fill": "Ctrl+D", "undo": "Ctrl+Z", "redo": "Ctrl+Y", "next": "F8", "confirm": "Ctrl+Enter",
+        "copy_button": "Ctrl+Shift+C", "export": "Ctrl+S", "cancel": "Esc",
     }
-    assert rows["next"][1] == "F8" and rows["confirm"][1] == "Ctrl+Enter"
     chapter = text(page.find('.//*[@id="workbench"]'))
     for wrong in ("Ctrl+\\", "Ctrl+Shift+T", "Ctrl+PageUp", "Ctrl+PageDown", "Ctrl+Shift+Z"):
         assert wrong not in chapter and all(wrong not in text(row) for row in actions(page, "workbench").values())
