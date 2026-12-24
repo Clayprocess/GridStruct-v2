@@ -3,6 +3,7 @@
 import ctypes
 from ctypes import wintypes
 import os
+from pathlib import Path
 from subprocess import list2cmdline
 import sys
 from uuid import UUID
@@ -10,6 +11,7 @@ from uuid import UUID
 from .icons import APP_DIR
 
 APP_ID = "Clayprocess.GridStructV2"
+_ENTRIES = {name.lower(): name for name in ("GridStruct-V2.exe", "GridStruct-Doc.exe")}
 _APPUSER_FMTID = UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le
 _PROPERTY_STORE_IID = UUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99").bytes_le
 _SHELL_LINK_CLSID = UUID("00021401-0000-0000-C000-000000000046").bytes_le
@@ -134,7 +136,7 @@ def _read_shortcut(path):
             aumid = value.text if value.vt == 31 else None
         finally:
             ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
-        return aumid, target.value, icon.value
+        return aumid, target.value, icon.value, index.value
     finally:
         if store:
             _com_call(store, 2, wintypes.ULONG)
@@ -144,15 +146,18 @@ def _read_shortcut(path):
 
 def _write_shortcut(path, executable, icon):
     link, persist = _open_shortcut(os.path.abspath(path))
+
+    def update(index, *arguments):
+        hr = _com_call(link, index, ctypes.c_long, *arguments)
+        if hr != 0:
+            raise OSError(f"无法更新快捷方式：{hr:#x}")
+
     try:
-        for index, arguments in (
-            (20, ((ctypes.c_wchar_p, executable),)),
-            (9, ((ctypes.c_wchar_p, os.path.dirname(executable)),)),
-            (17, ((ctypes.c_wchar_p, icon), (ctypes.c_int, 0))),
-        ):
-            hr = _com_call(link, index, ctypes.c_long, *arguments)
-            if hr != 0:
-                raise OSError(f"无法更新快捷方式：{hr:#x}")
+        if executable:
+            update(20, (ctypes.c_wchar_p, executable))
+            update(9, (ctypes.c_wchar_p, os.path.dirname(executable)))
+        if icon:
+            update(17, (ctypes.c_wchar_p, icon), (ctypes.c_int, 0))
         hr = _com_call(persist, 6, ctypes.c_long,
                        (ctypes.c_void_p, ctypes.c_wchar_p(os.path.abspath(path))), (wintypes.BOOL, 1))
         if hr != 0:
@@ -162,18 +167,31 @@ def _write_shortcut(path, executable, icon):
         _com_call(link, 2, wintypes.ULONG)
 
 
-def _same_path(first, second):
-    return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
-
-
 def _repair_shortcut(path, executable, icon):
-    aumid, target, icon_path = _read_shortcut(path)
-    if aumid != APP_ID:
+    aumid, target_path, icon_path, index = _read_shortcut(path)
+    # 两个入口共用 AUMID，启动的进程不一定是用户固定的入口。
+    target = Path(os.path.expandvars(target_path))
+    entry = _ENTRIES.get(target.name.lower())
+    if aumid != APP_ID or not entry:
         return False
-    if (_same_path(target, executable) and _same_path(icon_path, icon)
-            and os.path.isfile(target) and os.path.isfile(icon_path)):
+    directory = Path(executable).parent
+    replacement = None
+    if not target.exists():
+        replacement = str(directory / entry)
+        if not os.path.isfile(replacement):
+            return False
+
+    # 空图标由 Shell 从目标提取；自定义资源可能使用非零索引。
+    source = Path(os.path.expandvars(icon_path))
+    repair_icon = bool(icon_path) and not source.is_file()
+    if source == Path(icon) and (replacement or target.parent == directory):
+        repair_icon = index != 0
+    elif replacement and source.name.lower() in ("gridstruct-light.ico", "gridstruct-dark.ico"):
+        old_assets = target.parent / os.path.relpath(Path(icon).parent, directory)
+        repair_icon = repair_icon or source.parent == old_assets
+    if not replacement and not repair_icon:
         return False
-    _write_shortcut(path, executable, icon)
+    _write_shortcut(path, replacement, icon if repair_icon else None)
     return True
 
 
@@ -206,7 +224,7 @@ def _repair_pinned_shortcuts():
     appdata = os.environ.get("APPDATA")
     if not appdata:
         return 0
-    executable = os.path.abspath(sys.executable)
+    executable = Path(sys.executable).resolve()
     icon = os.path.join(APP_DIR, f"gridstruct-{taskbar_mode('light')}.ico")
     if not os.path.isfile(executable) or not os.path.isfile(icon):
         return 0

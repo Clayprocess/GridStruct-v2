@@ -18,7 +18,7 @@ from styles import tokens as T
 from tools import build_app_icon, build_portable
 from tray import create_tray
 from ui import APP_ICON_SIZES, app_icon, taskbar
-from ui.icons import APP_ICON_DENSE_SIZE, _AppIconEngine, app_icon_cells, app_icon_image
+from ui.icons import _AppIconEngine, app_icon_cells, app_icon_image
 
 
 def _contrast(first, second):
@@ -126,7 +126,7 @@ def test_logical_grid_at_all_scales(qapp, logical, compact):
         pm = icon.pixmap(QSize(logical, logical), scale)
         assert pm.devicePixelRatio() == scale
         assert pm.size() == QSize(pixels, pixels)
-        expected = app_icon_image(pixels, dense=logical >= APP_ICON_DENSE_SIZE and not compact)
+        expected = app_icon_image(pixels, dense=logical >= 64 and not compact)
         image = pm.toImage()
         image.setDevicePixelRatio(1)
         assert image == expected
@@ -159,7 +159,7 @@ def _check_mark(image, color, *, dense=None):
     assert image.pixelColor(size // 2, 0).alpha() == 0
     assert image.pixelColor(0, 0).alpha() == 0
     if dense is None:
-        dense = size >= APP_ICON_DENSE_SIZE
+        dense = size >= 64
     n = 4 if dense else 3
     for i in range(n):
         for j in range(n):
@@ -344,6 +344,71 @@ def test_set_taskbar_app_id_repairs_pinned_shortcuts(monkeypatch):
     assert calls == [("aumid", taskbar.APP_ID), ("repair", None)]
 
 
+def _mock_shortcut(monkeypatch, target, icon, index=0):
+    read = Mock(return_value=(taskbar.APP_ID, str(target), str(icon), index))
+
+    def save(path, new_target, new_icon):
+        read.return_value = (taskbar.APP_ID, new_target or str(target), new_icon or str(icon),
+                             0 if new_icon else index)
+
+    write = Mock(side_effect=save)
+    monkeypatch.setattr(taskbar, "_read_shortcut", read)
+    monkeypatch.setattr(taskbar, "_write_shortcut", write)
+    return write
+
+
+@pytest.mark.parametrize("running,pinned,icon,index", [
+    ("GridStruct-Doc.exe", "GridStruct-V2.exe", "gridstruct-dark.ico", 0),
+    ("GridStruct-V2.exe", "GridStruct-Doc.exe", "gridstruct-dark.ico", 0),
+    ("GridStruct-V2.exe", "GridStruct-V2.exe", "custom.dll", 3),
+    ("GridStruct-V2.exe", "other/GridStruct-V2.exe", "other/gridstruct-dark.ico", 0),
+])
+def test_valid_pinned_shortcut_is_untouched(tmp_path, monkeypatch, running, pinned, icon, index):
+    for name in (running, pinned, icon, "gridstruct-dark.ico"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    write = _mock_shortcut(monkeypatch, tmp_path / pinned, tmp_path / icon, index)
+    assert not taskbar._repair_shortcut("pinned.lnk", str(tmp_path / running),
+                                        str(tmp_path / "gridstruct-dark.ico"))
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["GridStruct-V2.exe", "custom.exe"])
+def test_missing_or_unknown_entry_is_skipped(tmp_path, monkeypatch, name):
+    running = tmp_path / "GridStruct-Doc.exe"
+    icon = tmp_path / "gridstruct-dark.ico"
+    for path in (running, icon, tmp_path / "custom.exe"):
+        path.touch()
+    write = _mock_shortcut(monkeypatch, tmp_path / "old" / name, tmp_path / "missing.ico")
+    assert not taskbar._repair_shortcut("pinned.lnk", str(running), str(icon))
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize("target,original_icon,index,new_target,change_icon", [
+    ("old/GRIDSTRUCT-v2.EXE", "missing.ico", 0, "GridStruct-V2.exe", True),
+    ("old/GridStruct-Doc.exe", "old/gridstruct-light.ico", 0, "GridStruct-Doc.exe", True),
+    ("old/GridStruct-V2.exe", "custom.dll", 3, "GridStruct-V2.exe", False),
+    ("GridStruct-V2.exe", "missing.ico", 0, None, True),
+    ("GridStruct-V2.exe", "gridstruct-dark.ico", 2, None, True),
+])
+def test_repair_writes_only_broken_fields(tmp_path, monkeypatch, target, original_icon, index,
+                                          new_target, change_icon):
+    v2 = tmp_path / "GridStruct-V2.exe"
+    doc = tmp_path / "GridStruct-Doc.exe"
+    running = v2 if new_target == doc.name else doc
+    icon = tmp_path / "gridstruct-dark.ico"
+    (tmp_path / "old").mkdir()
+    for path in (v2, doc, icon, tmp_path / "custom.dll",
+                 tmp_path / "old/gridstruct-light.ico"):
+        path.touch()
+    write = _mock_shortcut(monkeypatch, tmp_path / target, tmp_path / original_icon, index)
+    assert taskbar._repair_shortcut("pinned.lnk", str(running), str(icon))
+    assert not taskbar._repair_shortcut("pinned.lnk", str(running), str(icon))
+    write.assert_called_once_with("pinned.lnk", str(tmp_path / new_target) if new_target else None,
+                                  str(icon) if change_icon else None)
+
+
 def _create_shortcut(path, target, icon, aumid):
     from ctypes import wintypes
 
@@ -356,6 +421,8 @@ def _create_shortcut(path, target, icon, aumid):
     persist = store = None
     try:
         assert taskbar._com_call(link, 20, ctypes.c_long, (ctypes.c_wchar_p, str(target))) == 0
+        assert taskbar._com_call(link, 9, ctypes.c_long, (ctypes.c_wchar_p, str(path.parent))) == 0
+        assert taskbar._com_call(link, 11, ctypes.c_long, (ctypes.c_wchar_p, '--open "a b.pdf"')) == 0
         assert taskbar._com_call(link, 17, ctypes.c_long, (ctypes.c_wchar_p, str(icon)), (ctypes.c_int, 0)) == 0
         persist = taskbar._query_interface(link, taskbar._PERSIST_FILE_IID)
         store = taskbar._query_interface(link, taskbar._PROPERTY_STORE_IID)
@@ -374,6 +441,21 @@ def _create_shortcut(path, target, icon, aumid):
         taskbar._com_call(link, 2, wintypes.ULONG)
 
 
+def _check_shortcut_launch(path, directory):
+    from ctypes import wintypes
+
+    link, persist = taskbar._open_shortcut(str(path))
+    try:
+        for method, expected in ((8, str(directory)), (10, '--open "a b.pdf"')):
+            text = ctypes.create_unicode_buffer(1024)
+            assert taskbar._com_call(link, method, ctypes.c_long, (ctypes.c_wchar_p, text),
+                                     (ctypes.c_int, len(text))) == 0
+            assert text.value == expected
+    finally:
+        taskbar._com_call(persist, 2, wintypes.ULONG)
+        taskbar._com_call(link, 2, wintypes.ULONG)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows ShellLink COM")
 def test_repair_stale_pinned_shortcuts(tmp_path):
     old_exe = tmp_path / "old" / "GridStruct-V2.exe"
@@ -382,22 +464,33 @@ def test_repair_stale_pinned_shortcuts(tmp_path):
     new_icon = tmp_path / "new" / "gridstruct-dark.ico"
     new_exe.parent.mkdir(parents=True, exist_ok=True)
     new_exe.write_bytes(b"MZ")
+    doc = new_exe.with_name("GridStruct-Doc.exe")
+    doc.write_bytes(b"MZ")
     new_icon.write_bytes(b"ico")
     pinned = tmp_path / "User Pinned"
     stale = pinned / "ImplicitAppShortcuts" / "437e0b17955f66bc" / "GridStruct-V2.lnk"
     stale.parent.mkdir(parents=True)
-    current = pinned / "TaskBar" / "GridStruct-V2.lnk"
+    current = pinned / "TaskBar" / "GridStruct-Doc.lnk"
     current.parent.mkdir()
+    icon_only = current.with_name("GridStruct-V2.lnk")
     other = stale.with_name("Other.lnk")
     ole32 = ctypes.windll.ole32
     assert ole32.CoInitialize(None) in (0, 1)
     try:
         _create_shortcut(stale, old_exe, old_icon, taskbar.APP_ID)
         _create_shortcut(other, old_exe, old_icon, "Other.App")
-        _create_shortcut(current, new_exe, new_icon, taskbar.APP_ID)
-        assert taskbar._repair_shortcuts(str(pinned), str(new_exe), str(new_icon)) == 1
-        assert taskbar._read_shortcut(str(stale)) == (taskbar.APP_ID, str(new_exe), str(new_icon))
-        assert taskbar._read_shortcut(str(other)) == ("Other.App", str(old_exe), str(old_icon))
-        assert taskbar._read_shortcut(str(current)) == (taskbar.APP_ID, str(new_exe), str(new_icon))
+        _create_shortcut(current, doc, new_icon, taskbar.APP_ID)
+        _create_shortcut(icon_only, new_exe, old_icon, taskbar.APP_ID)
+        assert taskbar._repair_shortcuts(str(pinned), str(doc), str(new_icon)) == 2
+        assert taskbar._read_shortcut(str(other)) == ("Other.App", str(old_exe), str(old_icon), 0)
+        assert taskbar._read_shortcut(str(current)) == (taskbar.APP_ID, str(doc), str(new_icon), 0)
+        for shortcut in (stale, icon_only):
+            assert taskbar._read_shortcut(str(shortcut)) == (taskbar.APP_ID, str(new_exe), str(new_icon), 0)
+        _check_shortcut_launch(stale, new_exe.parent)
+        _check_shortcut_launch(icon_only, icon_only.parent)
+        _check_shortcut_launch(current, current.parent)
+
+        for running in (doc, new_exe):
+            assert taskbar._repair_shortcuts(str(pinned), str(running), str(new_icon)) == 0
     finally:
         ole32.CoUninitialize()
