@@ -452,7 +452,8 @@ def test_guide(site, tmp_path):
     assert "<details " in html and "<details open" not in html
     assert all(word in html for word in ("截图与贴图", "二维码", "离线解码", "主动点击", "HTTP(S)", "系统默认浏览器"))
     assert all(word in html for word in ("卸载", "关闭开机自启", "系统托盘", "删除便携程序目录", "user-data", "不上传"))
-    assert all(word in html for word in ("light dark", "Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档"))
+    assert '<meta name="color-scheme" content="light">' in html
+    assert all(word in html for word in ("Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档"))
     puts = {name: req for _, method, name, req in requests if method == "PUT"}
     assert puts["guide.html"].get_header("Content-type") == "text/html; charset=utf-8"
     assert puts["guide.html"].get_header("Cache-control") == puts[MANIFEST].get_header("Cache-control")
