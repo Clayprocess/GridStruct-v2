@@ -2,6 +2,20 @@
 # 原始值为 HSL（如 --primary: 240 5.9% 10%），此处已换算为十六进制。
 # 任何 UI 代码需要颜色/圆角/间距，必须从这里取，不许手写十六进制。
 
+# 独立使用指南沿用 clayclay.cc 的纸面配色，不改变应用主题。
+GUIDE_LIGHT = {
+    "paper": "#faf9f7", "white": "#ffffff", "fog": "#f3f2ef", "ice": "#e4ebf1", "halo": "#ccd8e4",
+    "carbon": "#14161a", "graphite": "#4b4e57", "stone": "#696d78", "divider": "#e3e3e5", "accent": "#4e5ec6",
+    "excel": "#107c41", "excel-bg": "#107c411a", "warning": "#b45309", "warning-bg": "#fef3c7",
+    "error": "#b91c1c", "error-bg": "#fee2e2",
+}
+GUIDE_DARK = {
+    "paper": "#101115", "white": "#17191f", "fog": "#1f222b", "ice": "#19222d", "halo": "#2a3748",
+    "carbon": "#f5f5f7", "graphite": "#c9cdd5", "stone": "#8f95a3", "divider": "#272a33", "accent": "#7c8cf8",
+    "excel": "#4ade80", "excel-bg": "rgba(16,124,65,.22)", "warning": "#fbbf24", "warning-bg": "rgba(180,83,9,.24)",
+    "error": "#f87171", "error-bg": "rgba(185,28,28,.24)",
+}
+
 # 实色配对验收目标：普通文字至少 4.5∶1，关键图形和焦点描边至少 3∶1。
 LIGHT = {
     # 底色与文字

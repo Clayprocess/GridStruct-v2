@@ -1,6 +1,7 @@
 """从 Windows 便携目录发布 stable 更新，最后从公开域名验证新清单。
 
 --translation-only 只上传翻译包并原子替换清单的 translation 字段，供独立工作流在升级 PACKAGE_ID 时使用。
+--guide-only 按公开稳定版本核验整包和本地指南，仅发布并回读 guide.html。
 """
 
 import argparse
@@ -23,10 +24,11 @@ from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools.build_guide import BASE_URL, render_guide
 from tools.build_release_manifest import build_release
 from update import MAX_MANIFEST, describe, open_update_url, parse_manifest, parse_previous_manifest, version_key
 
-BASE_URL = "https://downloads.clayclay.cc/stable"
+GUIDE = "guide.html"
 IMMUTABLE = "public, max-age=31536000, immutable"
 PORTABLE_ALIAS_CACHE = "public, max-age=300"
 REVALIDATE = "no-cache, max-age=60"
@@ -38,7 +40,7 @@ PART_SIZE = 16 * 1024 * 1024
 PART_ATTEMPTS = 3
 PREFIX = "stable/"
 ORPHAN_UPLOAD_HOURS = 24
-PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, "guide.html"))
+PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, GUIDE))
 # 仅匹配本程序产出的内容寻址层包与版本化便携整包，绝不触碰任何未知或自定义对象。
 VERSIONED_OBJECT = re.compile(
     r"(?:(?:app|models|runtime|translation)-[0-9a-f]{64}|GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}-portable)\.zip"
@@ -306,9 +308,41 @@ class R2:
             print(f"已发布 stable/{name}")
 
 
+def public_manifest(url=f"{BASE_URL}/{MANIFEST}"):
+    with open_update_url(url, headers={"Cache-Control": "no-cache"}) as response:
+        return parse_manifest(response.read(MAX_MANIFEST + 1), url)
+
+
+def _upload_guide(r2, base, raw):
+    r2.upload_page(GUIDE, raw, "text/html")
+    with open_update_url(f"{base}/{GUIDE}", headers={"Cache-Control": "no-cache"}) as response:
+        if (response.headers.get("Content-Type") != "text/html; charset=utf-8"
+                or response.headers.get("Cache-Control") != REVALIDATE):
+            raise ValueError("公开指南响应头不符，请检查 Content-Type 和 Cache-Control")
+        # Windows 构建机和公开站点的换行可以不同，其余字节（含末尾空白）必须完全一致。
+        body = response.read(len(raw) + raw.count(b"\n") + 1)
+        if body.replace(b"\r\n", b"\n") != raw.replace(b"\r\n", b"\n"):
+            raise ValueError("公开指南正文与本次发布不符，请检查缓存和发布域名")
+    print("公开指南响应头和正文验证通过")
+
+
+def publish_guide(guide, version=None, base_url=BASE_URL):
+    base = base_url.rstrip("/")
+    stable = public_manifest(f"{base}/{MANIFEST}")["version"]
+    if version is not None and version != stable:
+        raise ValueError(f"指定版本 {version} 与线上稳定版本 {stable} 不符")
+    raw = guide.read_bytes()
+    # 不仅检查命令行版本，也防止误选其他构建留下的 dist/guide.html。
+    if raw.replace(b"\r\n", b"\n") != render_guide(stable, base).encode():
+        raise ValueError(f"请按线上稳定版本 {stable} 和下载源 {base} 重新生成指南")
+    # open_update_url 仅接受 HTTP 200，重定向也保留 HEAD，不下载整包。
+    with open_update_url(f"{base}/{portable_name(stable)}", head=True):
+        print(f"已确认 v{stable} 便携整包可下载")
+    _upload_guide(R2(), base, raw)
+
+
 def verify_public(url, expected):
-    with open_update_url(url) as response:
-        data = parse_manifest(response.read(MAX_MANIFEST + 1), url)
+    data = public_manifest(url)
     if data != expected:
         raise ValueError("公开清单与本次发布不符，请检查缓存和发布域名")
     entries = list(data["layers"].values())
@@ -435,7 +469,7 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
             r2.upload_zip(portable_zip, versioned_portable, portable_entry, force)
             r2.upload_zip(portable_zip, PORTABLE, portable_entry)
         if guide:
-            r2.upload_page("guide.html", guide.read_bytes(), "text/html")
+            _upload_guide(r2, base, guide.read_bytes())
         r2.upload_page(MANIFEST, raw, "application/json", **condition)
     verify_public(url, data)
     if portable_entry:
@@ -487,29 +521,39 @@ def main(argv=None):
     parser.add_argument("--translation-zip", type=Path)
     parser.add_argument("--portable-zip", type=Path)
     parser.add_argument("--guide", type=Path)
-    parser.add_argument("--translation-only", action="store_true",
-                        help="只发布 --translation-zip 并更新线上清单的 translation 字段")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--translation-only", action="store_true",
+                      help="只发布 --translation-zip 并更新线上清单的 translation 字段")
+    mode.add_argument("--guide-only", action="store_true", help="核对线上稳定版本并只发布 --guide")
     parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包或版本化便携整包")
-    parser.add_argument("--orphan-upload-hours", type=float, default=ORPHAN_UPLOAD_HOURS,
+    parser.add_argument("--orphan-upload-hours", type=float,
                         help="中止超过该小时数的未完成分片上传（默认 24 小时）")
     args = parser.parse_args(argv)
-    if args.orphan_upload_hours <= 0:
+    if args.orphan_upload_hours is not None and args.orphan_upload_hours <= 0:
         parser.error("--orphan-upload-hours 必须大于 0")
     release = (args.bundle, args.version, args.notes or args.notes_file, args.portable_zip, args.guide)
-    if args.translation_only:
+    if args.guide_only:
+        if (not args.guide or args.bundle or args.notes is not None or args.notes_file or args.portable_zip
+                or args.translation_zip or args.force_upload or args.orphan_upload_hours is not None):
+            parser.error("--guide-only 需要 --guide，仅可另传 --version 和 --base-url")
+    elif args.translation_only:
         if not args.translation_zip or any(release):
             parser.error("--translation-only 只接受 --translation-zip、--base-url、--force-upload 和 --orphan-upload-hours")
     elif not all(release[:3]):
         parser.error("完整发布需要 bundle、--version 和 --notes/--notes-file")
     elif args.force_upload and not args.portable_zip:
         parser.error("--force-upload 只能与 --translation-only 或 --portable-zip 一起使用")
+    orphan_hours = args.orphan_upload_hours or ORPHAN_UPLOAD_HOURS
     try:
+        if args.guide_only:
+            publish_guide(args.guide, args.version, args.base_url)
+            return
         if args.translation_only:
-            publish_translation(args.translation_zip, args.base_url, args.force_upload, args.orphan_upload_hours)
+            publish_translation(args.translation_zip, args.base_url, args.force_upload, orphan_hours)
             return
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
         publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide,
-                args.orphan_upload_hours, args.force_upload)
+                orphan_hours, args.force_upload)
     except (KeyError, OSError, HTTPException, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 

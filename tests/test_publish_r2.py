@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 import pytest
 
 from tests.test_update_manifest import APP, DLL, DOCUMENT, MODELS, UPDATER, write
+from tools.build_guide import build_guide
 from tools.publish_r2 import cleanup_stale, main, publish, verify_public
 from update import content_hash, parse_manifest
 
@@ -74,6 +75,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test-secret")
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
     objects = {}
+    metadata = {}
     requests = []
     faults = {}
     uploads = {}
@@ -192,6 +194,7 @@ def site(tmp_path, monkeypatch):
         if method == "PUT":
             assert api and int(req.get_header("Content-length")) == len(body)
             objects[name] = body
+            metadata[name] = {key: req.get_header(key) for key in ("Content-type", "Cache-control")}
             return response(200)
         if method == "DELETE":
             if name not in objects:
@@ -202,7 +205,7 @@ def site(tmp_path, monkeypatch):
             return response(404)
         content = objects[name]
         return response(200, content if method == "GET" else b"",
-                        **{"Content-Length": str(len(content)), "ETag": '"previous"'})
+                        **{"Content-Length": str(len(content)), "ETag": '"previous"', **metadata.get(name, {})})
 
     monkeypatch.setattr(HTTPSHandler, "https_open", serve)
     args = [str(bundle), "--version", "2.1", "--notes", "说明", "--base-url", BASE]
@@ -438,8 +441,6 @@ def test_public_failure_exits(site, fault):
 
 
 def test_guide(site, tmp_path):
-    from tools.build_guide import build_guide
-
     args, objects, requests, _, _ = site
     guide = tmp_path / "guide.html"
     build_guide(guide, version="2.1")
@@ -456,6 +457,101 @@ def test_guide(site, tmp_path):
     assert puts["guide.html"].get_header("Content-type") == "text/html; charset=utf-8"
     assert puts["guide.html"].get_header("Cache-control") == puts[MANIFEST].get_header("Cache-control")
     assert puts["guide.html"].get_header("Cache-control") == "no-cache, max-age=60"
+    ops = _ops(requests)
+    index = ops.index(("r2", "PUT", "guide.html"))
+    assert ops[index + 1:index + 3] == [("public", "GET", "guide.html"), ("r2", "PUT", MANIFEST)]
+
+
+@pytest.fixture
+def guide_only(site, tmp_path):
+    args, objects, requests, _, _ = site
+    main(args)
+    objects["GridStruct-V2-v2.1-portable.zip"] = b"stable"
+    objects["GridStruct-V2-v1.0-portable.zip"] = b"old"
+    requests.clear()
+    guide = tmp_path / "guide.html"
+    build_guide(guide, "2.1", BASE)
+    return ["--guide-only", "--base-url", BASE, "--guide", str(guide)]
+
+
+@pytest.mark.parametrize("version", [[], ["--version", "2.1"]])
+def test_guide_only_publishes_exactly_one_page(site, guide_only, version):
+    _, objects, requests, _, _ = site
+    before = objects.copy()
+    main([*guide_only, *version])
+    assert objects == {**before, "guide.html": Path(guide_only[-1]).read_bytes()}
+    assert [r[:3] for r in requests] == [
+        ("public", "GET", MANIFEST), ("public", "HEAD", "GridStruct-V2-v2.1-portable.zip"),
+        ("r2", "PUT", "guide.html"), ("public", "GET", "guide.html"),
+    ]
+    put = requests[2][3]
+    assert put.get_header("Content-type") == "text/html; charset=utf-8"
+    assert put.get_header("Cache-control") == "no-cache, max-age=60"
+
+
+@pytest.mark.parametrize("fault", ["version", "stale_page", "manifest", "zip_missing", "zip_partial"])
+def test_guide_only_preflight_never_writes(site, guide_only, fault):
+    _, objects, requests, faults, _ = site
+    before = objects.copy()
+    if fault == "version":
+        guide_only.extend(["--version", "2.1.0"])
+    elif fault == "stale_page":
+        build_guide(Path(guide_only[-1]), "2.0", BASE)
+    elif fault == "manifest":
+        faults["public", "GET", MANIFEST] = response(200, b'{"version": "2.1"}')
+    else:
+        faults["public", "HEAD", "GridStruct-V2-v2.1-portable.zip"] = response(404 if fault == "zip_missing" else 206)
+    with pytest.raises(SystemExit) as error:
+        main(guide_only)
+    assert error.value.code == 1
+    assert objects == before
+    assert all(r[0] == "public" for r in requests)
+
+
+@pytest.mark.parametrize("fault", ["content", "type", "cache", "status", "newline"])
+def test_guide_readback(site, guide_only, fault):
+    _, objects, requests, faults, _ = site
+    raw = Path(guide_only[-1]).read_bytes()
+    headers = {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, max-age=60"}
+    if fault == "type":
+        headers["Content-Type"] = "text/html"
+    elif fault == "cache":
+        headers["Cache-Control"] = "public, max-age=300"
+    body = raw[:-1] if fault == "content" else raw.replace(b"\n", b"\r\n")
+    faults["public", "GET", "guide.html"] = response(206 if fault == "status" else 200, body, **headers)
+    before = objects.copy()
+    if fault == "newline":
+        main(guide_only)
+    else:
+        with pytest.raises(SystemExit) as error:
+            main(guide_only)
+        assert error.value.code == 1
+    assert objects == {**before, "guide.html": raw}
+    assert [r[:3] for r in requests if r[0] == "r2"] == [("r2", "PUT", "guide.html")]
+
+
+def test_full_publish_stops_before_manifest_on_stale_guide(site, guide_only):
+    args, objects, requests, faults, _ = site
+    faults["public", "GET", "guide.html"] = response(200, b"old", **{
+        "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, max-age=60",
+    })
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--guide", guide_only[-1]])
+    assert error.value.code == 1
+    assert [r[:3] for r in requests if r[1] in ("PUT", "DELETE")] == [("r2", "PUT", "guide.html")]
+
+
+@pytest.mark.parametrize("extra", [
+    [], ["bundle"], ["--translation-only"], ["--translation-zip", "pack.zip"], ["--portable-zip", "full.zip"],
+    ["--notes", ""], ["--notes-file", "notes.md"], ["--force-upload"], ["--orphan-upload-hours", "24"],
+])
+def test_guide_only_rejects_conflicting_options(site, extra):
+    _, _, requests, _, _ = site
+    options = ["--guide", "guide.html", *extra] if extra else []
+    with pytest.raises(SystemExit) as error:
+        main(["--guide-only", *options])
+    assert error.value.code == 2
+    assert not requests
 
 
 @pytest.fixture

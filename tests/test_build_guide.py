@@ -1,54 +1,235 @@
-"""验证 guide.html 生成的版本化下载直链、断点续传折叠块与政策链接。"""
+"""从生成的 DOM 核对版本下载、分场景键位和发布资产；不访问线上服务。"""
 
+import ast
+from html.parser import HTMLParser
 import re
+import subprocess
+import sys
+from xml.etree.ElementTree import TreeBuilder
 
 import pytest
 
-from tools.build_guide import BASE_URL, build_guide, default_version, main, portable_url
+from tools.build_guide import BASE_URL, ROOT, build_guide, default_version, portable_url
+from tools.publish_r2 import portable_name
 
 
-def test_build_guide_default_version_and_sections(tmp_path):
-    output = tmp_path / "guide.html"
+class GuideParser(HTMLParser):
+    """只处理指南产物用到的 HTML 子集，保留标签层级、属性和可见文字。"""
+
+    def __init__(self):
+        super().__init__()
+        self.tree = TreeBuilder()
+
+    def handle_starttag(self, tag, attrs):
+        self.tree.start(tag, dict(attrs))
+        if tag in ("meta", "input"):
+            self.tree.end(tag)
+
+    def handle_endtag(self, tag):
+        self.tree.end(tag)
+
+    def handle_data(self, data):
+        self.tree.data(data)
+
+
+def parse(html):
+    parser = GuideParser()
+    parser.feed(html)
+    parser.close()
+    return parser.tree.close()
+
+
+def text(node):
+    return ''.join(node.itertext()).strip()
+
+
+def actions(page, scope):
+    nodes = page.findall(f'.//*[@data-scope="{scope}"]')
+    result = {node.attrib["data-action"]: node for node in nodes}
+    assert len(result) == len(nodes), f"{scope} 存在重名动作"
+    return result
+
+
+def bindings(page, scope):
+    return {action: tuple(map(text, row)) for action, row in actions(page, scope).items()}
+
+
+@pytest.fixture(scope="module")
+def page(tmp_path_factory):
+    output = tmp_path_factory.mktemp("guide") / "guide.html"
     build_guide(output)
     html = output.read_text(encoding="utf-8")
-    version = default_version()
-    expected_url = f"{BASE_URL}/GridStruct-V2-v{version}-portable.zip"
-    expected_cmd = f"curl.exe -C - -L -O {expected_url}"
-
-    assert f'href="{expected_url}"' in html
-    assert f"v{version}" in html
-    assert expected_cmd in html
-    assert "<details " in html
-    assert not re.search(r"<details\b[^>]*\bopen\b", html, re.I)
-    assert "中断后重跑同一句即可接着下，不会重头下载" in html
-    assert "已复制" in html
     assert "innerHTML" not in html
-    assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
-    assert all(word in html for word in ("light dark", "Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档", "卸载"))
+    assert "已复制" in html and "1800" in html
+    assert all(word in html for word in ("Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档", "卸载"))
+    return parse(html)
+
+
+def assert_download(page, version, base):
+    expected = f"{base}/{portable_name(version)}"
+    links = [a for a in page.iter("a") if "download" in a.attrib or ".zip" in a.attrib["href"]]
+    assert [a.attrib["href"] for a in links] == [expected]
+    assert text(links[0]) == f"下载 Windows 便携包（v{version}）"
+    assert page.find('.//header//a[@href="#download"]').text == "下载"
+    box = page.find('.//*[@id="download"]')
+    assert links[0] in box.iter("a")
+    details = box.find("details")
+    assert "open" not in details.attrib
+    assert text(details.find("summary")) == "公司网络下载中断？使用断点续传命令"
+    assert details.find('.//code[@id="resume-cmd"]').text == f"curl.exe -C - -L -O {expected}"
+    assert details.find('.//button[@id="copy-resume"]').text == "复制命令"
+    assert "中断后重跑同一句即可接着下，不会重头下载" in text(details)
+
+
+def test_version_download_and_help(page):
+    from settings.dialog import _VERSION
+
+    assert default_version() == _VERSION == text(page.find('.//*[@class="version"]')).removeprefix("v")
+    assert (ROOT / f"docs/releases/v{_VERSION}.md").is_file()
+    assert_download(page, _VERSION, BASE_URL)
+    policy = "https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"
+    assert page.find(f'.//a[@href="{policy}"]') is not None
+    assert page.find('.//meta[@name="color-scheme"]').get("content") == "light dark"
+    assert len(page.findall(".//svg//rect")) == 13
+    assert not any(page.findall(f".//{tag}[@src]") for tag in ("script", "img", "iframe"))
+    assert not page.findall(".//link")
+    assert all("open" not in node.attrib for node in page.iter("details"))
+    ids = [node.attrib["id"] for node in page.findall('.//*[@id]')] + [page.attrib["id"]]
+    assert len(ids) == len(set(ids))
+    assert all(a.get("href")[1:] in ids for a in page.iter("a") if a.get("href").startswith("#"))
+    chapters = [section.get("id") for section in page.findall(".//article/section")]
+    assert len(chapters) == 8
+    assert [a.get("href") for a in page.findall('.//*[@id="chapters"]/a')] == [f"#{key}" for key in chapters]
+    tree = ast.parse((ROOT / "settings/dialog.py").read_text(encoding="utf-8"))
+    help_urls = [node.elts[1].value for node in ast.walk(tree) if isinstance(node, ast.Tuple)
+                 and len(node.elts) == 2 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "help"]
+    assert help_urls == [f"{BASE_URL}/guide.html"]
 
 
 def test_build_guide_cli_with_explicit_version_and_base_url(tmp_path):
     output = tmp_path / "guide.html"
-    main([str(output), "--version", "1.2.3", "--base-url", "https://updates.example.org/stable/"])
+    base = "https://updates.example.org/stable"
+    # 正式发布的 R2 作业只安装 Python，不能依赖开发机的 Qt 或当前工作目录。
+    subprocess.run([sys.executable, "-I", "-S", ROOT / "tools/build_guide.py", output,
+                    "--version", "1.2.3", "--base-url", f"{base}/"], cwd=tmp_path, check=True)
     html = output.read_text(encoding="utf-8")
-    expected_url = "https://updates.example.org/stable/GridStruct-V2-v1.2.3-portable.zip"
-    assert f'href="{expected_url}"' in html
-    assert f"curl.exe -C - -L -O {expected_url}" in html
+    assert_download(parse(html), "1.2.3", base)
     assert "GridStruct-V2-portable.zip" not in html
 
 
-@pytest.mark.parametrize("bad_version", ["", "v0.4.0", "0.4.0-rc1", "0.4.0;whoami", "1.2.3.4"])
+@pytest.mark.parametrize("bad_version", ["", "v0.4.0", "0.4.0-rc1", "0.4.0;whoami", "1.2.3.4", "０.５.２", "1\n"])
 def test_portable_url_rejects_invalid_version(bad_version):
     with pytest.raises(ValueError, match="无效版本号"):
         portable_url(bad_version)
 
 
 @pytest.mark.parametrize("bad_url", [
-    "http://downloads.clayclay.cc/stable",
-    "https://downloads.clayclay.cc/stable?a=1",
-    'https://downloads.clayclay.cc/stable" onclick="x',
-    "https://downloads.clayclay.cc/stable;calc",
+    "http://downloads.clayclay.cc/stable", "https://downloads.clayclay.cc/stable?a=1",
+    'https://downloads.clayclay.cc/stable" onclick="x', "https://downloads.clayclay.cc/stable;calc",
+    "https://example.org:443/stable", "https://user@example.org", "https://example.org/stable#",
+    "https://example.org/?", "https://example.org/$env:PATH", "https://example.org/{a,b}",
+    "https://example.org/../secret", "https://example.org/a\nb", "https://example.org/|calc",
+    "https://-invalid.example.org", "https://invalid-.example.org", None,
 ])
 def test_portable_url_rejects_invalid_base_url(bad_url):
     with pytest.raises(ValueError, match="无效下载地址前缀"):
         portable_url("0.4.0", bad_url)
+
+
+def test_tray_and_global_defaults(page):
+    from tray.hotkey import HOTKEY_DEFAULTS
+    from tray.tray import _MENU_GROUPS
+
+    menu = [item for group in _MENU_GROUPS for item in group]
+    assert [(key, text(node)) for key, node in actions(page, "tray").items()] == menu
+    assert bindings(page, "global") == {
+        key: ("全局", value or "未设置", dict(menu)[key]) for key, value in HOTKEY_DEFAULTS.items()
+    }
+    assert "Alt+3" not in text(page)
+    assert len(page.findall('.//*[@class="filters"]/button')) == 6
+
+
+def test_capture_groups_and_one_shot_action(page):
+    from annotate.toolbar import ACTIONS, TOOL_GROUPS, UNDO_ACTION, _END_BUTTONS, _GROUP_OF, _SHORTCUTS
+
+    capture = bindings(page, "capture")
+    groups = actions(page, "tool-group")
+    assert list(groups) == [group for group, _ in TOOL_GROUPS]
+    assert list(actions(page, "tool")) == [key for _, items in TOOL_GROUPS for key, _, _ in items]
+    for n, (group, items) in enumerate(TOOL_GROUPS, 1):
+        assert groups[group].find("th/kbd").text == str(n)
+        assert {key: text(node) for key, node in actions(groups[group], "tool").items()} == {
+            key: name for key, name, _ in items
+        }
+        cycle = '、'.join(name for key, name, _ in items if key in _GROUP_OF)
+        assert capture[group] == ("截图与录制", str(n), cycle)
+    assert capture["mosaic"][1:] == ("4", "手动马赛克、同类打码")
+    assert "智能脱敏" not in text(page.find('.//*[@class="sheet keys"]'))
+    assert "一次性动作，不记忆、不参与数字循环" in text(groups["mosaic"])
+    for key, name, _ in [UNDO_ACTION, *ACTIONS, *_END_BUTTONS]:
+        assert capture[key][1:] == (_SHORTCUTS[key], name)
+
+
+def test_workbench_actions(page, qapp):
+    from PySide6.QtGui import QShortcut
+    from table.dialog import TOOLS
+    from table.validation import Kind
+    from tools.check_recognition_workbench import close, ready_dialog
+
+    rows = bindings(page, "workbench")
+    assert list(actions(page, "finding")) == [kind.name for kind in Kind]
+    for key, label, _, binding in TOOLS:
+        assert rows[key][1:] == (binding, label.split("（")[0])
+
+    # 用两页合成表打开实际工作台，既核对注册集合，也按按钮对照键位，防止两个动作对调。
+    dialog = ready_dialog(qapp, pages=2)
+    try:
+        def key(shortcut):
+            return shortcut.key().toString().replace("Left", "←").replace("Right", "→").replace("Return", "Enter")
+
+        shortcuts = {key(s) for s in dialog.findChildren(QShortcut)}
+        for action in ("left", "right", "deskew"):
+            button = getattr(dialog.space.image_tools, action)
+            assert key(button.findChild(QShortcut)) == rows[action][1]
+        buttons = {
+            "mode": dialog._mode_bar.button("table"), "previous_page": dialog._previous_page,
+            "next_page": dialog._next_page, "regions": dialog._regions_button,
+            "merge": dialog._merge, "split": dialog._split, "undo": dialog._undo_button,
+            "redo": dialog._redo_button, "confirm": dialog._confirm_button, "next": dialog._next,
+            "export": dialog._export, "copy_button": dialog._copy_button,
+        }
+        buttons.update({name: dialog.space.switches.button(name) for name in dialog.space.panes})
+        for action, button in buttons.items():
+            assert f"({rows[action][1]})" in button.toolTip()
+    finally:
+        close(qapp, dialog)
+    # M/U、编辑和缩放等由事件分发，不属于 QShortcut 注册表。
+    registered = {key for key, *_ in TOOLS} | {
+        "open", "source", "result", "reference", "previous_page", "next_page", "mode", "reset", "left", "right",
+        "deskew", "undo", "redo", "confirm", "export", "copy_button", "cancel", "next", "regions",
+    }
+    assert {rows[action][1] for action in registered} == shortcuts
+    assert set(rows) - registered == {
+        "merge", "split", "zoom", "line", "extend", "tab", "edit", "copy", "paste", "clear", "fill",
+    }
+    assert rows["next"][1] == "F8" and rows["confirm"][1] == "Ctrl+Enter"
+    chapter = text(page.find('.//*[@id="workbench"]'))
+    for wrong in ("Ctrl+\\", "Ctrl+Shift+T", "Ctrl+PageUp", "Ctrl+PageDown", "Ctrl+Shift+Z"):
+        assert wrong not in chapter and all(wrong not in text(row) for row in actions(page, "workbench").values())
+
+
+def test_update_sources_and_distribution(page, monkeypatch):
+    from update import EXES, LAYERS, manifest_url
+
+    monkeypatch.delenv("GRIDSTRUCT_UPDATE_URL", raising=False)
+    sources = actions(page, "update")
+    assert text(sources["default"].find("td")) == manifest_url() == f"{BASE_URL}/manifest.json"
+    assert text(sources["cleared"].find("td")) == manifest_url(cleared=True)
+    assert tuple(text(row.find("th")) for row in actions(page, "layer").values()) == LAYERS
+    assert tuple(text(row.find("th")) for row in actions(page, "entry").values()) == EXES
+    updates = text(page.find('.//*[@id="settings"]'))
+    assert "GitHub Release 仅含便携整包，不含增量清单或三层 ZIP" in updates
+    assert "不能保证从 GitHub 增量更新，也不会自动改下整包" in updates
+    assert "translation-pack-v2" in updates
+    assert re.search(r"≥12 位整数保留为文本.*12–15 位整数仍可.*超过 15 个数字字符", text(page.find('.//*[@id="excel"]')), re.S)
+    assert page.find('.//*[@id="privacy"]//a[.="Clay Bai"]').get("href") == "https://clayclay.cc/"
