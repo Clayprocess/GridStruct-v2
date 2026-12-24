@@ -1,61 +1,20 @@
 :root {
-  --nav-width: min(92vw, 1560px); --wide: min(90vw, 1460px); --measure: min(84vw, 1180px);
-  --header: 54px; --header-width: var(--nav-width); --space: clamp(96px, 8vw, 152px);
-  --fs-body: 14px; --fs-sm: 12.5px; --fs-note: 13.5px; --fs-lead: 14.5px; --fs-reading: 15px; --fs-mid: 15.5px;
-  --fs-section: clamp(26px, 2vw, 29px); --fs-display: clamp(50px, 4.8vw, 68px);
-  --ease: cubic-bezier(.22,.72,.19,1); --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --wide: min(90vw, 1460px); --space: clamp(96px, 8vw, 152px);
   --bg: color-mix(in srgb, var(--midnight), var(--paper) var(--daylight, 0%));
   --contrast: clamp(0%, 140% - abs(var(--daylight, 0%) - 44%) * 4, 100%);
   --ink: color-mix(in srgb, var(--bright), var(--white) var(--contrast));
   --text: color-mix(in srgb, var(--silver), var(--white) var(--contrast));
-  --line: var(--rule); --active: var(--glint);
-  font: 400 var(--fs-body)/1.7 Geist, 'PingFang SC', 'MiSans', 'Noto Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  font-feature-settings: 'tnum', 'cv05', 'ss01'; -webkit-font-smoothing: antialiased; scroll-padding-top: var(--header);
-  background: var(--bg); color: var(--text);
+  --line: var(--rule); --active: var(--glint); --mark: var(--mark-dark);
 }
 .day {
   --ink: color-mix(in srgb, var(--carbon), var(--black) var(--contrast));
   --text: color-mix(in srgb, var(--graphite), var(--black) var(--contrast));
-  --line: var(--divider); --active: var(--accent);
+  --line: var(--divider); --active: var(--accent); --mark: var(--mark-light);
 }
-* { box-sizing: border-box }
-[hidden] { display: none !important }
-body, h1, h2, h3, p, ol, ul { margin: 0 }
-a, button, input { font: inherit; color: var(--ink); background: none; text-decoration: none; border: 0; padding: 0 }
-a, button, summary { cursor: pointer; transition: color .22s var(--ease), opacity .22s var(--ease) }
-a:hover, button:hover, summary:hover { color: var(--active) }
-:focus-visible { outline: 2px solid var(--active); outline-offset: 3px }
-h1, h2, h3, strong, th, summary { color: var(--ink); font-weight: 500 }
-h1, h2, h3 { letter-spacing: -.025em; text-wrap: balance; line-height: 1.2 }
 h1 { font-size: var(--fs-display) }
-h2 { font-size: var(--fs-section) }
-h3 { font-size: var(--fs-mid) }
-small { display: block; font-size: var(--fs-sm); color: var(--text); font-weight: 400; letter-spacing: 0 }
-p, li { max-width: 58ch; text-wrap: pretty }
-code, kbd { font: var(--fs-sm)/1.6 var(--mono); color: var(--ink); overflow-wrap: anywhere }
-kbd { display: inline-block; font-size: 11.5px; padding: 0 5px; background: color-mix(in srgb,var(--white) 7%,transparent); border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 1px var(--line) }
-.day kbd { background: var(--white) }
-.icon { display: inline-block; flex: none; width: 1.32em; height: 1.32em; background: currentColor; mask: center / contain no-repeat; vertical-align: middle }
-.directory, article { width: var(--wide); margin-inline: auto }
-footer > div { width: var(--nav-width); margin-inline: auto }
-header, header a, #chapters, .directory a, .primary, .command, footer > div { display: flex; align-items: center }
-header {
-  position: sticky; top: 0; z-index: 10; padding-inline: calc((100% - var(--header-width))/2); white-space: nowrap;
-  height: var(--header); font-size: var(--fs-sm); font-weight: 450; gap: 24px; background: var(--bg); border-bottom: 1px solid var(--line);
-}
-header a { gap: .44em; min-height: 36px; line-height: 1.45 }
-header .icon { width: 1.13em; height: 1.13em }
-.brand { font-size: var(--fs-body); margin-right: auto; font-weight: 500; letter-spacing: -.025em }
-.brand svg { display: block; width: 19px; height: 19px; color: var(--mark-dark) }
-.day .brand svg { color: var(--mark-light) }
-#chapters { position: absolute; left: 50%; translate: -50% 0; gap: 32px }
-@media (min-width:1001px) {
-  #chapters :is([href="#desktop"],[href="#start"],[href="#privacy"]) { display: none }
-}
-#chapters a { color: var(--text) }
-#chapters a:hover, #chapters [aria-current] { color: var(--ink) }
-#chapters [aria-current] { text-decoration: underline; text-underline-offset: 9px; text-decoration-thickness: 1px }
-.menu { display: none }
+p { max-width: 58ch }
+:root:not(.day) kbd { background: color-mix(in srgb,var(--white) 7%,transparent) }
+.directory, article, .closing > div { width: var(--wide); margin-inline: auto }
 
 /* 一张共用的胶片，叠在光学层之上、交互控件之下。 */
 .hero::after, .cinema::after {
@@ -64,7 +23,8 @@ header .icon { width: 1.13em; height: 1.13em }
 }
 .hero {
   position: relative; isolation: isolate; overflow: hidden; display: grid; grid-template-rows: 1fr auto; align-items: center;
-  min-height: calc(100svh - var(--header)); --ink: var(--bright); --text: var(--silver); --line: var(--rule);
+  min-height: calc(100svh - var(--header)); --ink: var(--bright); --text: var(--platinum); --line: var(--rule);
+  --button: var(--bright); --label: var(--obsidian); --active: var(--glint); --capsule: color-mix(in srgb,var(--white) 4%,transparent);
   background: linear-gradient(var(--midnight), var(--obsidian) 20%, var(--eclipse) 70%, var(--midnight));
 }
 .hero::after { z-index: -1 }
@@ -72,27 +32,18 @@ header .icon { width: 1.13em; height: 1.13em }
 .wordmark { display: inline-block; position: relative }
 .version { position: absolute; top: 15%; left: calc(100% + 14px); font-size: 13px; color: var(--platinum) }
 .intro > p { color: var(--platinum); margin: 20px auto 30px; font-size: var(--fs-lead); line-height: 1.68; text-wrap: balance }
-#download {
-  width: fit-content; max-width: 90%; margin: auto; display: flex; align-items: center; gap: 18px;
-  padding: 4px 18px 4px 4px; border-radius: 999px; border: 1px solid var(--rule); font-size: var(--fs-sm);
-  background: color-mix(in srgb,var(--white) 4%,transparent); scroll-margin-top: 90px;
-}
-.primary { justify-content: center; gap: 8px; background: var(--bright); border-radius: 999px; color: var(--obsidian); padding: 12px 18px 12px 22px; font-weight: 500; font-size: var(--fs-sm) }
-.primary:hover { color: var(--accent); background: var(--white) }
-.resume summary, .policy { font-weight: 400; color: var(--platinum); gap: 8px; padding-block: 8px }
-.resume summary:hover, .policy:hover { color: var(--white) }
-.resume[open] .icon { rotate: 180deg }
-#download:has([open]) { flex-direction: column; gap: 6px; padding: 16px 24px; border-radius: 24px; max-width: min(90%,620px) }
-.resume[open] summary { justify-content: center }
-.command { gap: 15px; margin: 10px 0; border-block: 1px solid var(--rule); padding: 14px 0; text-align: left }
-.command button { flex: none; color: var(--glint) }
-.policy { display: inline-block; margin-top: 10px; font-size: var(--fs-sm); color: var(--silver) }
+.hero #download { max-width: min(90%,620px) }
+.hero .primary:hover { color: var(--accent); background: var(--white) }
+.hero .policy { color: var(--silver) }
+.hero .policy:hover { color: var(--white) }
 .directory { display: grid; grid-template-columns: repeat(3,1fr); gap: 5%; padding-bottom: 12px; border-top: 1px solid var(--rule) }
-.directory a { min-height: 72px; font-weight: 500; font-size: var(--fs-note) }
+.directory a { display: flex; align-items: center; min-height: 72px; font-weight: 500; font-size: var(--fs-note) }
 .directory span { font-size: var(--fs-sm); font-weight: 400; color: var(--silver) }
-.directory span::before { content: '　/　'; opacity: .65 }
+.directory span::before { content: '　·　' }
 .directory a::after { content: '↓'; margin-left: auto; font-size: 16px; transition: transform .32s var(--ease) }
 .directory a:hover::after { transform: translateY(4px) }
+.directory a:last-child::after { content: '→' }
+.directory a:last-child:hover::after { transform: translateX(4px) }
 
 /* 一格为一个坐标单位。虚焦、渐变与颗粒保持静止，只让合成层移动和淡入淡出。 */
 .aperture {
@@ -170,70 +121,23 @@ article section { padding-top: var(--space) }
 .step p { overflow: hidden }
 .js .step button[aria-pressed=false] + div { grid-template-rows: 0fr; padding-block: 0; opacity: 0 }
 .stage > .modes { display: flex; justify-content: center; align-items: stretch; gap: 32px; margin-bottom: 20px; font-size: var(--fs-note) }
-.stage > .modes button, .filters button { color: var(--text); padding-block: 7px }
-.stage > .modes button:hover, .filters button:hover { color: var(--active) }
-.stage > .modes button[aria-pressed=true], .filters [aria-pressed=true] { color: var(--ink); font-weight: 500; box-shadow: inset 0 -1px var(--ink) }
+.stage > .modes button { color: var(--text); padding-block: 7px }
+.stage > .modes button:hover { color: var(--active) }
+.stage > .modes button[aria-pressed=true] { color: var(--ink); font-weight: 500; box-shadow: inset 0 -1px var(--ink) }
 [data-stage=words] > .modes { --text: var(--platinum); --ink: var(--white); position: absolute; top: 8px; inset-inline: 0; z-index: 2; gap: 22px; font-size: var(--fs-sm) }
 
-/* 操作细节和速查保留在文档流里，关闭脚本也能展开、搜索和复制。 */
-summary { display: flex; justify-content: space-between; align-items: center; gap: 16px; list-style: none }
-summary::-webkit-details-marker { display: none }
-.fold { border-top: 1px solid var(--line) }
-.fold summary { padding-block: 16px }
-.fold summary::after { content: '+'; flex: none; width: 1em; margin-right: 6px; text-align: center; font: 400 18px/1 sans-serif; transition: transform .35s var(--ease) }
-.fold[open] > summary::after { transform: rotate(45deg) }
-.fold > :last-child:not(summary) { margin-bottom: 22px }
-.more { margin-top: 24px }
-.more > summary, #shortcuts summary { justify-content: flex-start; color: var(--text); font-size: var(--fs-sm); font-weight: 400 }
-.more > summary:hover, #shortcuts summary:hover { color: var(--ink) }
-.more[open] > summary { color: var(--ink) }
-.notes { max-width: var(--measure); margin: 16px auto 0; font-size: var(--fs-reading) }
-.notes small { margin-top: 9px }
-@media (min-width:1001px) {
-  section > .more .notes { display: grid; grid-template-columns: 1fr 2fr; column-gap: 6%; align-items: start }
-  section > .more .notes > :not(h3) { grid-column: 2 }
-  section > .more .notes > h3 { grid-column: 1 }
-  section > .more .notes > h3 + * { margin-top: 28px }
-}
-.notes h3:not(:first-child), .index h3 { margin: 28px 0 10px }
-.notes h3 + *, .index h3 + *, .notes .sheet, li + li, article :is(p,ul,ol,.sheet) + :is(p,ul,ol,.sheet) { margin-top: 12px }
-article p a { color: var(--active) }
-ul { list-style: none; padding: 0 }
-ol { padding-left: 1.4em }
+.more { display: block; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text) }
+.more:hover { color: var(--active) }
 .statement { max-width: none; padding-block: 76px; text-align: center; font-size: var(--fs-section); line-height: 1.55; letter-spacing: -.025em; font-weight: 500; color: var(--ink) }
 .statement span { display: inline-block }
-.index { border-top: 1px solid var(--line); padding-top: 40px; display: grid; grid-template-columns: 28fr minmax(0,72fr); gap: 36px; align-items: start }
-#privacy, #shortcuts { padding-top: 72px }
-.aside p { margin-top: 15px; font-size: var(--fs-note); max-width: 22em }
-@media (min-width:1001px) {
-  .aside { position: sticky; top: 96px }
-}
-.index .fold:first-of-type, .notes .fold { margin-top: 26px }
-.index .sheet { margin-top: 24px }
-#shortcuts { padding-bottom: calc(var(--space) * .7) }
-#shortcuts .fold { border: 0 }
-#shortcuts summary { padding-block: 10px }
-table { border-spacing: 0; table-layout: fixed; width: 100%; text-align: left }
-.sheet { font-size: var(--fs-sm) }
-.sheet th, .sheet td { padding: 15px 18px 15px 0; border-top: 1px solid var(--line); vertical-align: top }
-.sheet th { width: 29% }
-.sheet td:last-child { padding-right: 0 }
-mark { color: inherit }
-.excel { color: var(--excel); background: var(--excel-bg) }
-.warning { color: var(--warning); background: var(--warning-bg) }
-.error { color: var(--error); background: var(--error-bg) }
-.filters { display: none }
-.js .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 24px; margin: 16px 0; font-size: var(--fs-sm) }
-.filters input { margin-left: auto; border-bottom: 1px solid var(--line); padding: 7px 0; min-width: 0 }
-.filters input::placeholder { color: var(--text) }
-.keys { max-height: min(64svh,760px); overflow: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line) }
-.keys th { width: 21%; color: var(--text) }
-.keys td:nth-child(2) { width: 36% }
-.keys td, .keys th { padding-block: 12px; vertical-align: middle }
-#empty { padding: 24px 0 }
-footer { background: var(--midnight); --ink: var(--bright); --active: var(--glint); color: var(--silver); font-size: var(--fs-sm) }
-footer > div { min-height: 118px; gap: 28px }
-footer span { margin-right: auto; color: var(--bright) }
+
+.closing { margin-top: var(--space); border-top: 1px solid var(--line); padding-block: clamp(64px,6vw,108px) }
+.closing > div > p { margin-top: 18px; max-width: 66ch; text-wrap: balance; font-size: var(--fs-lead) }
+.facts { display: grid; grid-template-columns: repeat(4,1fr); margin-block: 52px; border-block: 1px solid var(--line) }
+.facts div { padding: 32px clamp(24px,2.5vw,48px) 32px 0 }
+.facts div + div { border-left: 1px solid var(--line); padding-left: clamp(24px,2.5vw,48px) }
+.facts p { margin-top: 12px; font-size: var(--fs-note) }
+.actions { display: flex; align-items: center; gap: 32px; font-size: var(--fs-note) }
 
 /* 以舞台而非视口为容器，嵌在分栏内的合成样张也保持清晰字号。 */
 .cinema {
@@ -475,38 +379,28 @@ footer span { margin-right: auto; color: var(--bright) }
 .package .verified { position: absolute; top: -18px; right: -4%; padding: 9px 15px; font-size: 12px }
 .safe { justify-content: center; margin-top: 24px; font-size: var(--fs-sm); color: var(--graphite) }
 
-/* 沿用个人站的两段增长节奏，从 1440px 的宽幅边距起算，1680px 后放缓。 */
-@media (min-width:1441px) {
-  :root {
-    --growth: min(100vw - 1440px, 240px); --extra: clamp(0px, 100vw - 1680px, 800px);
-    --header-width: min(var(--nav-width), calc(1324.8px + var(--growth) * .7 + var(--extra) * .14));
-  }
-}
 @media (max-width:1000px) {
-  .menu:not([hidden]) { display: block }
-  .menu[aria-expanded=false] + #chapters { display: none }
-  #chapters { top: 100%; background: var(--bg); width: 100%; padding: 12px 6% 22px; display: grid; grid-template-columns: repeat(4,1fr); gap: 10px }
+  .facts { grid-template-columns: 1fr 1fr }
+  .facts div:nth-child(odd) { border-left: 0; padding-left: 0 }
+  .facts div:nth-child(n+3) { border-top: 1px solid var(--line) }
   .stage:has(.steps) { gap: 26px; grid-template-columns: 2fr 3fr }
   [data-stage=excel]:has(.steps) { grid-template-columns: 3fr 2fr }
   .heading, .pair { gap: 24px }
   .steps .modes { margin-top: 20px }
   .directory { gap: 3% }
-  .directory span::before { content: ' / ' }
+  .directory span::before { content: ' · ' }
 }
 @media (max-width:800px) {
-  :root { --header: 52px; --space: 76px }
-  header { gap: 16px }
+  :root { --space: 76px }
   .directory { padding-bottom: 10px; gap: 8px }
   .sequence { height: clamp(416px,80cqw,500px) }
   [data-stage=words] .sequence { min-height: 460px }
   .directory a { display: block; padding-top: 14px; font-size: var(--fs-sm) }
   .directory span { display: block; font-size: 11.5px; margin-top: 4px; text-wrap: balance }
   .directory a::after, .directory span::before { display: none }
-  .index, .stage:has(.steps), [data-stage=excel]:has(.steps), .heading, .pair, #adjust, #settings :is(.heading,.pair) { grid-template-columns: minmax(0,1fr); gap: 24px }
+  .stage:has(.steps), [data-stage=excel]:has(.steps), .heading, .pair, #adjust, #settings :is(.heading,.pair) { grid-template-columns: minmax(0,1fr); gap: 24px }
   .heading { gap: 12px; margin-bottom: 28px }
   .pair, #adjust, #settings .pair { row-gap: 50px }
-  .aside p { max-width: 58ch }
-  .notes { max-width: 100% }
   #excel .steps { grid-column: 1 }
   .statement { padding-block: 54px }
   .steps h2 { margin-bottom: 9px }
@@ -514,36 +408,22 @@ footer span { margin-right: auto; color: var(--bright) }
   .step > div { padding-bottom: 15px }
   .stage > .modes { gap: 14px; line-height: 1.6 }
   .stage > .modes button { text-wrap: balance }
-  .sheet:not(.keys) tr { display: block; padding-block: 14px; border-top: 1px solid var(--line) }
-  .sheet:not(.keys) tr > * { display: block; width: 100%; padding: 0; border: 0 }
-  .sheet:not(.keys) th { margin-bottom: 6px }
-  .js .filters { column-gap: 14px; row-gap: 8px; margin-top: 24px }
-  .filters input { flex-basis: 100%; font-size: 14px }
-  .keys tr:not([hidden]) { display: grid; grid-template-columns: 1fr 44%; gap: 4px 10px; padding: 12px 0; border-top: 1px solid var(--line) }
-  .keys tr > *, .keys td:nth-child(2) { border: 0; width: auto; padding: 0 }
-  .keys th, .keys td:last-child { grid-column: 2; text-align: right }
-  .keys td:nth-child(2) { grid-area: 1/1/3/2; align-self: center }
 }
 @media (max-width:640px) {
-  :root {
-    --fs-body: 13px; --fs-lead: 13.5px; --fs-reading: 14px; --fs-sm: 11.5px; --fs-note: 13px; --fs-mid: 14px;
-    --fs-display: clamp(38px, 10.25vw, 44px); --fs-section: 22px;
-  }
+  .closing { padding-block: 44px }
+  .facts { grid-template-columns: 1fr; margin-block: 24px }
+  .facts div, .facts div + div { padding: 14px 0; border-left: 0 }
+  .facts div + div { border-top: 1px solid var(--line) }
+  .facts p { margin-top: 6px }
+  .actions { flex-direction: column; gap: 18px }
   .intro { padding: 15px 0 34px }
   .aperture { --unit: min(15.8vw,8.6svh) }
   .version { font-size: 11.5px; left: calc(100% + 7px) }
   .intro > p { max-width: 89%; margin: 16px auto 24px }
-  #download { flex-direction: column; padding: 0; gap: 6px; background: none; border: none }
-  .policy { margin-top: 0 }
-  .command { display: grid }
-  .command button { text-align: left }
   .directory { grid-template-columns: 1fr 1fr 1.18fr }
   .directory a { min-height: 64px }
   .directory span { font-size: var(--fs-sm) }
   .heading { margin-bottom: 22px }
-  .index { gap: 16px }
-  footer > div { gap: 12px; flex-wrap: wrap }
-  footer span { font-size: var(--fs-sm) }
 }
 @container (max-width:830px) {
   [data-stage=workbench] .sequence { height: 560px }
@@ -625,8 +505,5 @@ footer span { margin-right: auto; color: var(--bright) }
   .meter { padding-inline: 10px }
   .meter .bar:last-child { font-size: 11px }
 }
-html:not(.js) :is(.cinema,.stage > .modes,#copy-resume) { display: none }
+html:not(.js) :is(.cinema,.stage > .modes) { display: none }
 html:not(.js) .stage:has(.steps) { display: block }
-@media (prefers-reduced-motion:reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important }
-}

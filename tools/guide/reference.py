@@ -1,4 +1,4 @@
-"""演示旁的操作细节和页尾速查。每条动作标记只出现在一个位置，供版本回归比对。"""
+"""使用说明正文和快捷键速查。每条动作标记只出现在一个位置，供版本回归比对。"""
 
 from html import escape
 
@@ -24,19 +24,19 @@ def start():
     menu = ' ｜ '.join(' → '.join(tagged('tray', action, label) for action, label in group) for group in TRAY)
     return f'''<p>请把 ZIP <strong>完整解压到可写目录</strong>。托盘版和文档版共用 <code>_internal</code> 和用户数据，不能只拷走一个 EXE。</p>
 {entries}
-<details class="fold"><summary>右键点托盘图标，能做什么？</summary><p>{menu}</p>
-<p>已经注册的快捷键就写在菜单项旁边。隐藏贴图后，原来的菜单项会变成「显示全部贴图」。想截长图，请先截图，划好选区再按 L。</p></details>
-<details class="fold"><summary>换电脑或升级前，该备份哪些文件？</summary>
+<h3>右键点托盘图标，能做什么？</h3><p>{menu}</p>
+<p>已经注册的快捷键就写在菜单项旁边。隐藏贴图后，原来的菜单项会变成「显示全部贴图」。想截长图，请先截图，划好选区再按 L。</p>
+<h3>换电脑或升级前，该备份哪些文件？</h3>
 <p>从「设置 → 关于」打开数据目录，退出程序，再备份整个 <code>user-data/</code>。另存的图片、录屏和导出文件可能在别处，记得单独备份。</p>
 <p>个人设置在 <code>settings.ini</code>。首次启动找不到这个文件时，程序会读取旧版设置，保留能用的快捷键，也尊重你主动清空的选项。遇到缺失或损坏的键位，只补上未被占用的默认组合。</p>
 <p>最近文件只记 5 条不重复的路径，随时可以清空。<code>pins/</code> 里有贴图 PNG 和 <code>session.json</code>，上次会话损坏时还可能留下备份。数据目录还存放翻译包和按需生成的 <code>logs/</code>、<code>update.log</code> 等文件。这里可能有原图、文字和文件路径，不要整包发给别人。</p>
-<p>v0.3.3–v0.5.1 可以在程序内更新到 v0.5.2。v0.3.2 或更早版本请下载整包。若旧入口还叫 <code>GridStruct-V2 识别文档.exe</code>，先关闭开机自启并退出旧版，把新包解压到<strong>新目录</strong>。按需移入备份的 <code>user-data</code>，再重建快捷方式、重新设置自启。</p></details>
-<details class="fold"><summary>更新中断，主程序打不开怎么办？</summary>
-<p>先退出托盘版和文档版。在原便携程序目录打开 PowerShell，运行 <code>.\\GridStruct-Updater.exe --recover .</code>。末尾的点代表当前目录，恢复时不需要联网。</p></details>
-<details class="fold"><summary>换了目录，任务栏上固定的图标还能用吗？</summary>
+<p>v0.3.3–v0.5.1 可以在程序内更新到 v0.5.2。v0.3.2 或更早版本请下载整包。若旧入口还叫 <code>GridStruct-V2 识别文档.exe</code>，先关闭开机自启并退出旧版，把新包解压到<strong>新目录</strong>。按需移入备份的 <code>user-data</code>，再重建快捷方式、重新设置自启。</p>
+<h3>更新中断，主程序打不开怎么办？</h3>
+<p>先退出托盘版和文档版。在原便携程序目录打开 PowerShell，运行 <code>.\\GridStruct-Updater.exe --recover .</code>。末尾的点代表当前目录，恢复时不需要联网。</p>
+<h3>换了目录，任务栏上固定的图标还能用吗？</h3>
 <p>Windows 便携版的两个入口共用应用标识。首次启动、换目录或换用户后，程序会检查当前用户固定在任务栏上的同标识快捷方式。上次修复没完成或标记读不出来，下次还会再查。</p>
 <p>原路径失效时，程序会按原来的 EXE 名修正目标，文档入口不会改指向托盘版。旧路径还能用就不强行迁移，只在需要时修复图标。</p>
-<p>检查成功后，程序会把安装路径和 APPDATA 路径记在 <code>user-data/taskbar-shortcuts</code>。以后启动仍会读这个标记，匹配就跳过扫描和修复。如果图标依然空白，可以取消固定，再从新目录重新固定。</p></details>'''
+<p>检查成功后，程序会把安装路径和 APPDATA 路径记在 <code>user-data/taskbar-shortcuts</code>。以后启动仍会读这个标记，匹配就跳过扫描和修复。如果图标依然空白，可以取消固定，再从新目录重新固定。</p>'''
 
 
 def capture():
@@ -98,12 +98,12 @@ def pin():
 <p>贴出图片后默认会在后台识字。有现成的版式就直接用，否则至少要识别出两条结果才会继续找表。格内拖动可以跨行选字，拖过格界就改为选格。按住 Shift 拖出矩形或从起始格扩选，按住 Ctrl 单击可增减同一张表里的格子，换表后重新选。</p>
 <p>按 Ctrl+C 时，有选格就先复制选格，其次是选中文字，最后才是图片。复制选格会去掉折行，保留不连续选区之间的空位，合并格取左上角的值。右键选「清洗为 Excel 数字并复制」只改复制结果，不动图片。</p>
 <p>贴图和工作台都按选格统计。程序会结合整列和单格的导出类型，排除文本、编号、过长或有歧义的数字，空白格不算在排除数里。至少选中两个可计算的数，才显示计数、求和和均值。普通数字和百分数混在一起时只计数。点「求和」就能复制合计。</p>
-<details class="fold"><summary>右键点在不同位置，菜单为什么不一样？</summary>
+<h3>右键点在不同位置，菜单为什么不一样？</h3>
 <p>右键点图片空白处，可以复制、保存、折叠、标注、旋转和缩放。识别中可取消，没结果时选「文字识别」，有结果后可「打开识别工作台」或确认后重新识别。<strong>「表格识别」会直接进表格档。</strong>缩略图要先展开，才有完整菜单。</p>
 <p>右键点识别文字，可以复制选中文字或这一行，也可以进工作台或识表。文字贴图则能复制全部文字、复制选中文字，或开始和结束编辑。</p>
 <p>图片贴出来就会单独扫二维码，不用先识字。浮标跟着码的位置走，折叠或穿透时收起。网址左击打开、右击复制，普通内容点击复制。右键菜单也可以复制码内容或打开有效网址。</p>
 <p>常规菜单下方可以调置顶、锁定、鼠标穿透和不透明度（每档 10 个百分点），也能关闭贴图。至少有两张可见且未最小化的贴图时，「全部贴图」里才有整齐排列和隐藏选项。</p>
-<p>排列时，每张图归到占用面积最多的屏幕，按原位置排成网格，尽量不放大。托盘或自定义快捷键也能隐藏和显示贴图。隐藏之后新开的图，不跟着上一批一起切换。</p></details>'''
+<p>排列时，每张图归到占用面积最多的屏幕，按原位置排成网格，尽量不放大。托盘或自定义快捷键也能隐藏和显示贴图。隐藏之后新开的图，不跟着上一批一起切换。</p>'''
 
 
 def recognition():
@@ -124,9 +124,11 @@ def recognition():
 <p>「设置 → 离线翻译」里有两个默认关闭的开关：</p>
 <ul><li><strong>选中文字后显示翻译图标。</strong>拖选、双击或三击后，程序会核实选区和松手位置，显示一个不抢焦点的 28×28 圆标。点它才打开卡片。权限或焦点不合适时，图标可能不出现。</li>
 <li><strong>兼容更多应用的取词模式。</strong>优先用 Windows 辅助功能接口（UIA）直接取词。直接读取失败且检查通过后，按快捷键或点圆标可能会临时复制选中文字，再尝试恢复剪贴板。只探测、不点击不会复制，从托盘菜单取词也不会临时复制。系统历史可能保留记录。剪贴板有新内容时会避免覆盖，恢复失败会询问。</li></ul>
-<details class="fold"><summary>哪些窗口不取词？哪些只是不做临时复制？</summary>
-<p>程序不读密码框或权限更高的窗口，也跳过 Teams、Zoom 的相关进程 <code>ms-teams teams zoom cpthost zwebview2agent zcefagent</code> 和 <code>gridstruct*</code>，并非所有 WebView2 窗口都不能取词。</p>
-<p>以下终端、开发工具和密码管理器禁用临时复制，仍有可能通过 UIA 直接取词：</p>
+<h3>哪些窗口不取词？哪些只是不做临时复制？</h3>
+<p>程序不读密码框或权限更高的窗口，也跳过 Teams、Zoom 的相关进程和 GridStruct 自身，并非所有 WebView2 窗口都不能取词。部分终端、开发工具和密码管理器禁用临时复制，仍有可能通过 UIA 直接取词。</p>
+<details class="processes"><summary>查看划词排除的进程名</summary>
+<p>不取词：<code>ms-teams teams zoom cpthost zwebview2agent zcefagent gridstruct*</code></p>
+<p>不做临时复制：</p>
 <p><code>windowsterminal windowsterminalpreview openconsole cmd powershell powershell_ise pwsh conhost mintty wezterm wezterm-gui alacritty kitty wt hyper tabby conemu conemu64 code cursor pycharm pycharm64 idea idea64 devenv sublime_text rider64 webstorm64 1password bitwarden keepass keepassxc</code></p>
 <p>进程名为空，或以 <code>code - </code>、<code>cursor - </code>、<code>1password</code> 开头时，也不会临时复制。</p></details>'''
 
@@ -224,8 +226,7 @@ def settings():
         ("translation", "离线翻译", "选中文字后显示翻译图标、兼容取词、启动后自动准备离线翻译，三项默认都关，需要托盘版。这里也能看翻译包状态、存放位置和许可，下载或导入本地 ZIP，取消、继续或清除未完成的下载，释放内存或卸载翻译包。"),
         ("about", "关于", "点版本号可复制。这里能检查更新，展开高级更新设置更换更新源或恢复默认，也能查看使用说明、打开数据目录或反馈问题。页脚有作者网站、GitHub 项目、开源许可和第三方许可。"),
     )
-    rows = ''.join(f'<details class="fold" data-scope="settings" data-action="{key}">'
-                   f'<summary>{title}</summary><p>{detail}</p></details>' for key, title, detail in groups)
+    rows = sheet('settings', groups)
     return f'''<p>从托盘或工作台的齿轮打开设置，按 <kbd>Ctrl+F</kbd> 搜索，Esc 关闭。涉及系统的部分选项请从托盘打开。下面列的是初始值，不会覆盖你原来的设置。</p>
 <p>每项改完就保存，不用再找「保存」按钮。目录和更新源地址在结束编辑或关窗时提交。保存失败只撤回这一次更改，原快捷键或自启状态没能恢复时会提醒你。</p>{rows}'''
 
@@ -239,8 +240,8 @@ def offline():
 <p>同一次 Windows 登录中，托盘版和文档版如果使用同一目录和同一版本的翻译包，就共用一个后台服务。推理在本机 CPU 上完成，<code>127.0.0.1</code> 指向这台电脑，不是云端地址。</p>
 <p>默认第一次用时才加载模型，也可打开「启动后自动准备离线翻译」。空闲 5 分钟自动释放内存，最后一个使用者断开后，后台服务也会退出。</p>
 <p>手动释放内存会打断正在进行的翻译，模型文件还在，下次能接着用。要腾出磁盘空间，请卸载翻译包。这也会中断翻译，但不会删除你另外保存的 ZIP。</p>
-<details class="fold"><summary>怎样核对离线包和许可？</summary>
-<p>请认准 <code>hy-mt3-1.8b-i1-q3_k_m-llama-b12927-win-x64-v2.zip</code>。包内有 i1-Q3_K_M GGUF 模型、llama.cpp b12927 的 llama-server.exe 和配套运行库。安装后，可以在 <code>user-data/translation/</code> 下按包名找到对应目录。第三方模型和运行库请按随包许可使用，不适用本项目的 MIT 许可。</p></details>'''
+<h3>怎样核对离线包和许可？</h3>
+<p>请认准 <code>hy-mt3-1.8b-i1-q3_k_m-llama-b12927-win-x64-v2.zip</code>。包内有 i1-Q3_K_M GGUF 模型、llama.cpp b12927 的 llama-server.exe 和配套运行库。安装后，可以在 <code>user-data/translation/</code> 下按包名找到对应目录。第三方模型和运行库请按随包许可使用，不适用本项目的 MIT 许可。</p>'''
 
 
 def update(base_url, project):
@@ -275,8 +276,8 @@ def shortcuts():
             rows.append(f'<tr data-scope="{scope}" data-action="{action}"><th scope="row">{title}</th>'
                         f'<td>{keys}</td><td>{escape(label)}</td></tr>')
     return f'''<p>下表列出默认键位。「识别文档」和「隐藏全部贴图」默认未设置。长截图没有全局快捷键，请先选区，再按 L。</p>
-<details class="fold"><summary>怎样修改全局快捷键？</summary><p>从托盘打开「设置 → 快捷键」，点输入框，按下新组合即可注册。一次只录一组。字母或数字要配 Ctrl、Alt 或 Win，还可加 Shift。也支持 F1–F24 和 PrintScreen。</p>
-<p>按 Esc 取消录入。除了截图，其他全局键都能清除，也可以恢复默认。键位重复或已被占用时会提示，注册失败会尝试恢复原来的组合。</p></details>
+<h3>怎样修改全局快捷键？</h3><p>从托盘打开「设置 → 快捷键」，点输入框，按下新组合即可注册。一次只录一组。字母或数字要配 Ctrl、Alt 或 Win，还可加 Shift。也支持 F1–F24 和 PrintScreen。</p>
+<p>按 Esc 取消录入。除了截图，其他全局键都能清除，也可以恢复默认。键位重复或已被占用时会提示，注册失败会尝试恢复原来的组合。</p>
 <div class="filters" role="group" aria-label="筛选快捷键">{''.join(buttons)}
 <input type="search" aria-label="搜索按键或动作" placeholder="搜索按键或动作"></div>
 <div class="sheet keys"><table aria-label="默认快捷键"><tbody>{''.join(rows)}</tbody></table></div>
@@ -285,19 +286,19 @@ def shortcuts():
 
 def privacy():
     return '''<p>截图、文档、识别结果、校对内容和译文都在本机处理，程序不上传。截图与贴图里的二维码也在本机离线解码，只有主动点击有效的 HTTP(S) 网址，才会交给系统默认浏览器打开。</p>
-<details class="fold"><summary>哪些操作会联网？程序有代码签名吗？</summary>
+<h3>哪些操作会联网？</h3>
 <p>主动检查或下载更新、下载翻译包、打开使用说明、作者网站、项目、许可或二维码链接，以及用 Teams 反馈时，会访问外部服务。对方可能收到 IP 和访问路径。</p>
 <p>留在本机的贴图、诊断记录、剪贴板历史和导出文件也要妥善保管。向别人发送前，请再检查一遍遮挡范围、数字和译文。</p>
 <h3>代码签名</h3>
-<p>项目计划接入 SignPath Foundation，当前版本尚未由该服务签名。计划只为可信的公开 GitHub Actions 从源码构建的三个自有 EXE 签名，不包括第三方 DLL、可选翻译引擎和其他外部程序。SHA-256 校验能帮助核对文件，不等于签名认证。</p></details>
-<details class="fold"><summary>反馈问题时，模板会带上哪些信息？</summary>
+<p>项目计划接入 SignPath Foundation，当前版本尚未由该服务签名。计划只为可信的公开 GitHub Actions 从源码构建的三个自有 EXE 签名，不包括第三方 DLL、可选翻译引擎和其他外部程序。SHA-256 校验能帮助核对文件，不等于签名认证。</p>
+<h3>反馈问题时，模板会带上哪些信息？</h3>
 <p>「设置 → 关于」里的 <a href="https://clayclay.cc/">Clay Bai</a> 打开的是作者网站。要联系开发者，请找「反馈问题」。配置了有效收件人时，点它会把收件人和预填消息交给 <code>teams.microsoftonline.cn</code> 启动页，同时复制模板。必要时可按 Ctrl+V 粘贴，核对后再自行发送。</p>
 <p>消息太长时会先缩短问题类型示例，仍然太长或无法打开时，只复制模板并提示。没有收件人时，按钮显示「复制反馈模板」。</p>
 <p>请补充问题类型、复现步骤、实际结果和期望结果。只有请求反馈时，程序才读取以下四行摘要。模板不附用户名、主机名、IP、路径、进程或文档正文。</p>
 <ol><li>程序版本、便携版或源码、应用和任务栏主题、离线翻译安装状态。</li>
 <li>Windows 版本和系统内部版本号。</li><li>过滤后的 CPU 型号、逻辑线程数和物理内存总量。</li>
 <li>屏幕总数、主副屏、分辨率和缩放比例，最多列出三块屏幕。</li></ol>
-<p>读不到的信息会标为「未知」，或只显示通用的 CPU 名称。</p></details>
+<p>读不到的信息会标为「未知」，或只显示通用的 CPU 名称。</p>
 <h3>四步彻底卸载</h3>
 <ol><li>从托盘打开「设置 → 常规」，关闭开机自启，移除当前用户的 PixShot 启动项。</li>
 <li>保存工作，关掉独立文档窗口，再右键点系统托盘图标，选择「退出」。</li>

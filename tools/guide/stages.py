@@ -1,23 +1,4 @@
-"""指南中的合成样张。纸面、识别结果和对照译表共用同一份明细。"""
-
-from base64 import b64encode
-
-
-ICONS = """download arrow-up-right rotate-ccw pin copy lock circle-check x check
-square pencil checkerboard arrow-right circle-number scan-text save-as chevron-down
-blur mosaic-pixel mosaic-solid record longshot table languages folder-open settings
-minus plus export scan eraser memory-release table-cells-merge table-rows-split
-table-columns-split type description square-dashed""".split()
-
-
-def icon_styles(directory):
-    # 与桌面共用图标。按文本读取以消除不同签出平台的换行差异。
-    rules = []
-    for name in ICONS:
-        svg = (directory / f"{name}.svg").read_text(encoding="utf-8")
-        data = b64encode(svg.encode()).decode()
-        rules.append(f'.icon.{name} {{ mask-image: url(data:image/svg+xml;base64,{data}) }}')
-    return '\n'.join(rules)
+"""官网中的合成样张。纸面、识别结果和对照译表共用同一份明细。"""
 
 
 def icons(names):
