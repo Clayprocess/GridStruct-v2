@@ -563,7 +563,14 @@ class ScreenShotWindow(QObject):
         square = bool(modifiers & Qt.ShiftModifier)
         free = bool(modifiers & Qt.AltModifier)
         if self._drag_mode == "cells" and not free:
-            self._select_cells(self._grid.span(self._cell_anchor, self._grid.nearest(self._pointer_pixel)))
+            last = self._grid.nearest(self._pointer_pixel)
+            if last is None:
+                # 无法证实同表时从首格自由延伸。保留原生终点，分数缩放取整可能漏掉最后一像素。
+                self._cell_rect = QRect()
+                anchor = self._cell_anchor.adjusted(-1, -1, 0, 0)
+                self._select_pixels(anchor.united(QRect(self._pointer_pixel, self._pointer_pixel)))
+            else:
+                self._select_cells(self._grid.span(self._cell_anchor, last))
         elif self._drag_mode in ("create", "cells"):
             self.selection_pixels = None
             if square:
@@ -619,7 +626,7 @@ class ScreenShotWindow(QObject):
             self._move(sample, event.modifiers())
         previous, dirty = (self._sel, self.selection_pixels), self._hover_region()
         if not stationary and (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier) or self._drag_mode == "move"
-                               or self.selection_pixels is None):
+                               or self.selection_pixels is None or (self._drag_mode == "cells" and not self._cell_rect)):
             self._grid = None  # 自由选区和移位后的选区，之后拉边角也不再对齐单元格
         created = self._drag_mode in ("create", "cells")
         self._drag_mode = None

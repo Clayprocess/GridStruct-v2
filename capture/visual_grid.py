@@ -9,6 +9,9 @@ class CellGrid:
     """同一组冻结边界只拆一次；悬停、按下、拖选共用物理坐标。"""
 
     def __init__(self, cells):
+        self._set_cells(cells)
+
+    def _set_cells(self, cells):
         self.cells = cells
         self.left, self.top, self.right, self.bottom = np.array(
             [cell.getCoords() for cell in cells], dtype=np.int64).T.copy()

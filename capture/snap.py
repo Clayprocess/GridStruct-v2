@@ -211,6 +211,43 @@ def _local_region(window, point):
     return tile.adjusted(-288, -256, 288, 256).intersected(window)
 
 
+class _LocalGrid(CellGrid):
+    """局部扫描的边界不是表格的边界；按下后沿拖动方向逐块验证共用格。"""
+
+    def __init__(self, cells, target, frame, grids):
+        super().__init__(cells)
+        self._target = target
+        self._frame = frame
+        self._grids = grids
+        self._window = QRect(*target[0][1])
+        self._bounds = self._window.intersected(QRect(frame.physical_origin, frame.pixmap.size()))
+
+    def nearest(self, pos):
+        if not self._bounds.contains(pos):
+            return None
+        while (cell := self.at(pos)) is None:
+            if not self._extend(super().nearest(pos), pos):
+                return None
+        return cell
+
+    def _extend(self, edge, pos):
+        # 松手可能直接跳过几块。步长小于块的外扩量，让新块能复核旧边缘。
+        delta = pos - edge.center()
+        point = edge.center() + QPoint(max(-192, min(192, delta.x())), max(-128, min(128, delta.y())))
+        region = _local_region(self._window, point)
+        tile = (*self._target, region.getRect())
+        if tile not in self._grids:
+            self._grids[tile] = local_grids(self._frame.pixmap.toImage(), self._frame.physical_origin, region)
+        # 原边缘格及至少一格邻格都须完整重合，不能跨过空白把相邻表接进来。
+        group = next((g for g in self._grids[tile] if edge in g), ())
+        known = set(self.cells)
+        extra = tuple(r for r in group if r not in known)
+        if not extra or len(group) - len(extra) < 2:
+            return False
+        self._set_cells(self.cells + extra)
+        return True
+
+
 def _scan_grid(channel, cancel, image, origin, window, scan):
     # 只读取冻结的 QImage，屏幕、QPixmap 和吸附状态留在界面线程。
     grids = scan(image, origin, window, cancel.is_set)
@@ -305,7 +342,7 @@ class RegionDetector(QObject):
 
     def _find_cell(self, target, point, *, local):
         for cells in self._grids[target]:
-            grid = self._index(cells)
+            grid = self._index(cells, target[:2] if local else None)
             cell = grid.at(point)
             if cell is None:
                 continue
@@ -590,9 +627,13 @@ class RegionDetector(QObject):
         control = self._control.get(key)
         return control is not None and control.contains(point)
 
-    def _index(self, cells):
+    def _index(self, cells, local_target=None):
         if id(cells) not in self._indexes:
-            self._indexes[id(cells)] = CellGrid(cells)
+            if local_target is None:
+                grid = CellGrid(cells)
+            else:
+                grid = _LocalGrid(cells, local_target, self._frames[local_target[1]], self._grids)
+            self._indexes[id(cells)] = grid
         return self._indexes[id(cells)]
 
     def grid_at(self, point):

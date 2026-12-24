@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt, QThreadPool, QCoreApplication
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QThreadPool, QCoreApplication
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QPixmap
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, snap
@@ -278,6 +278,96 @@ def pdf_table(rows=6, cols=8, *, height=54, width=72, broken=False, merged=False
                         p.fillRect(x + width // 2, b, 3, 1, WHITE)
                 p.drawText(x + 6, y + height // 2, str(100 * r + c))
     return image, cells
+
+
+def press_scanned(c, first):
+    pos = c._manager.physical_rect_to_logical(first).center()
+    d = c._snap
+    d.detect(pos)
+    d._on_result(snap._Result(d._active, [c.capture.frames[0].pixmap.rect()]))
+    finish_grid()
+    finish_grid()
+    assert d.pixels == first and d.source == "visual"
+    c.mouse_press(event(pos))
+    assert c._cell_anchor == first
+
+
+@pytest.mark.parametrize("dpr", [1, 1.5])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("rows, cols", [(3, 3), (6, 8), (12, 16)])
+def test_scanned_drag_actual_crop(overlay, rows, cols, reverse, dpr):
+    image, cells = pdf_table(rows, cols, broken=True)
+    c = overlay(image, dpr)
+    first, last = (cells[-1], cells[0]) if reverse else (cells[0], cells[-1])
+    press_scanned(c, first)
+    end = c._manager.physical_rect_to_logical(last).center()
+    # 两次事件之间可跨过多个块，不能依赖中途收到 mouseMove。
+    c.mouse_release(event(end))
+    expected = first.united(last).adjusted(-1, -1, 0, 0)
+    assert c.capture.crop(c._sel, c.selection_pixels).toImage() == image.copy(expected), c.selection_pixels
+    assert c.selection_pixels == expected and c.selection_pixels.contains(c._pointer_pixel)
+
+
+@pytest.mark.parametrize("same_row", [True, False])
+def test_scanned_drag_across_disconnected_tables_does_not_clamp(overlay, same_row):
+    image, cells = pdf_table(broken=True)
+    page = QImage(1500, 480, QImage.Format_RGB32)
+    page.fill(WHITE)
+    with QPainter(page) as painter:
+        painter.drawImage(0, 0, image)
+        painter.drawImage(800, 0, image)
+    c = overlay(page, 1.5)
+    press_scanned(c, cells[0])
+    other = (cells[1] if same_row else cells[-1]).translated(800, 0)
+    end = c._manager.physical_rect_to_logical(other).center() if same_row else QPointF(818.45, 220.45)
+    c.mouse_release(event(end))
+    bounds = c.capture.pixel_bounds(c._sel, c.selection_pixels)
+    assert not c._grid and bounds.contains(c._pointer_pixel) and bounds.contains(c._drag_pixel)
+    assert c.capture.crop(c._sel, c.selection_pixels).toImage() == page.copy(bounds)
+
+
+def test_scanned_drag_reuses_tiles_after_reversal(overlay, monkeypatch):
+    image, cells = pdf_table(12, 16, broken=True, merged=True)
+    c = overlay(image, 1)
+    scan = Mock(wraps=local_grids)
+    monkeypatch.setattr(snap, "local_grids", scan)
+    press_scanned(c, cells[0])
+    assert scan.call_count == 1
+    for cell in (cells[4], cells[90], cells[-1]):
+        c.mouse_move(event(cell.center()))
+        assert c.selection_pixels == cells[0].united(cell).adjusted(-1, -1, 0, 0)
+    count = scan.call_count
+    assert count > 1
+    assert all(call.args[2].width() <= 832 and call.args[2].height() <= 640 for call in scan.call_args_list)
+    c.mouse_move(event(cells[1].center(), Qt.AltModifier))
+    assert c.selection_pixels is None
+    c.mouse_move(event(cells[-1].center()))
+    merged = next(cell for cell in cells if cell.width() == 144)
+    c.mouse_release(event(merged.center()))
+    expected = cells[0].united(merged).adjusted(-1, -1, 0, 0)
+    assert c.capture.crop(c._sel, c.selection_pixels).toImage() == image.copy(expected)
+    assert scan.call_count == count
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_scanned_drag_respects_native_or_control(overlay, monkeypatch, native):
+    image, cells = pdf_table(12, 16, broken=True)
+    c = overlay(image, 1)
+    d = c._snap
+    first, last = cells[0].adjusted(3, 3, -3, -3), cells[-1].adjusted(3, 3, -3, -3)
+    start, end = first.center(), last.center()
+    d.detect(start)
+    finish_grid()
+    finish_grid()
+    scan = Mock(wraps=local_grids)
+    monkeypatch.setattr(snap, "local_grids", scan)
+    result = {"cells": (first, last)} if native else {"control": first}
+    d._on_result(snap._Result(d._active, [first], **result))
+    c.mouse_press(event(start))
+    c.mouse_release(event(end))
+    expected = first.united(last).adjusted(-1, -1, 0, 0) if native else QRect(start, end)
+    assert c.capture.crop(c._sel, c.selection_pixels).toImage() == image.copy(expected)
+    scan.assert_not_called()
 
 
 def test_two_complete_rows_need_shared_edges(qapp):
