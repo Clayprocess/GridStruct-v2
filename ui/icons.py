@@ -128,7 +128,8 @@ def workbench_icon(name: str, mode: str) -> QIcon:
 
 APP_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "app"))
 APP_ICON_SIZES = (16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 96, 128, 256)
-APP_ICON_DENSE_SIZE = 40
+# Windows 11 任务栏按钮取 ICO 的 40px 帧缩小绘制，40/48/56 必须保留八点阵。
+APP_ICON_DENSE_SIZE = 64
 
 
 def app_icon_cells(pixels: int, dense: bool):
