@@ -23,8 +23,8 @@ _RESIZE_CURSORS = (Qt.SizeFDiagCursor, Qt.SizeVerCursor, Qt.SizeBDiagCursor, Qt.
 _MIN_SIZE = 4
 _WASD = {Qt.Key_W: (0, -1), Qt.Key_A: (-1, 0), Qt.Key_S: (0, 1), Qt.Key_D: (1, 0)}
 _ARROWS = {Qt.Key_Up: (0, -1), Qt.Key_Left: (-1, 0), Qt.Key_Down: (0, 1), Qt.Key_Right: (1, 0)}
-# 滚轮切层级的防抖间隔（同 PixPin 50ms）。
-_WHEEL_GAP_S = 0.05
+# Qt 的 angleDelta 单位是 1/8 度，一档 15 度。
+_WHEEL_TICK = 120
 _DIM = QColor(*T.CAPTURE_MASK)
 
 
@@ -63,6 +63,7 @@ class ScreenShotWindow(QObject):
         self._snap_shown = QRect()
         self._snap_pixels = self._shown_pixels = None
         self._snap_from = QRect()
+        self._snap_emphasis = 0.0
         self._snap_at = 0.0
         self._snap_anim = tween(self, T.MOTION_SNAP)
         self._snap_anim.setStartValue(0.0)
@@ -70,7 +71,7 @@ class ScreenShotWindow(QObject):
         self._snap_anim.valueChanged.connect(self._snap_step)
         self._drag_mode = None
         self._drag_start = QPoint()
-        self._wheel_at = 0.0  # 上一个滚轮事件的时刻，用于层级切换防抖
+        self._wheel_delta = 0
         self._pending_snap = None  # 空框表示已按下，正在等待该点的控件。
         self._pending_pixels = None
         self._click_timer = QTimer(self, singleShot=True, interval=40, timerType=Qt.PreciseTimer)
@@ -316,31 +317,41 @@ class ScreenShotWindow(QObject):
     def _show_snap(self, rect, animate=False, pixels=None):
         """同 PixPin 的选框切换动画：换元素时旧框滑到新框；出现、消失和按下时直接到位。"""
         now = time.monotonic()
-        # 快扫、微调和跨大容器时不要从中间帧重启动画。
-        old, new = self._snap_pixels or self._snap_rect, pixels or rect
+        old, new = self._shown_pixels or self._snap_shown, pixels or rect
         distance = max(abs(a - b) for a, b in zip(old.getCoords(), new.getCoords()))
-        isolated = (now - self._snap_at) * 1000 >= T.MOTION_SNAP
+        # 快扫相邻格不追尾；同点切层则从当前画面转向，不能用时间防抖吞掉反向操作。
+        sweep = (now - self._snap_at) * 1000 < T.MOTION_SNAP and not (self._snap_pixels or self._snap_rect).intersects(new)
         self._snap_at = now if animate and rect else 0.0
         self._snap_rect = QRect(rect)
         self._snap_pixels = pixels
         self._snap_anim.stop()
-        if (animate and isolated and self._snap_anim.duration() and 2 < distance <= 160
-                and len(self._windows) == 1 and self._snap_shown and rect and self._snap_shown != rect):
-            self._snap_from = QRect(self._snap_shown)
+        self._snap_emphasis = 0.0
+        if animate and not sweep and self._snap_anim.duration() and old and new and distance > 2:
+            # 大跨度只强调目标外沿，不让整个页面横穿屏幕。
+            self._snap_from = QRect(old) if distance <= 160 else QRect()
             self._snap_anim.start()
+            # Qt 的第一拍可能晚于下一次刷新，先推进 2 ms 让本轮重绘已有反馈。
+            self._snap_anim.setCurrentTime(2)
         else:
-            self._move_snap(rect)
+            self._move_snap(rect, pixels)
 
     def _snap_step(self, t):
-        a, b = self._snap_from, self._snap_rect
-        self._move_snap(QRect(round(a.x() + (b.x() - a.x()) * t), round(a.y() + (b.y() - a.y()) * t),
-                              round(a.width() + (b.width() - a.width()) * t),
-                              round(a.height() + (b.height() - a.height()) * t)))
+        if not self._snap_from:
+            self._snap_emphasis = 1.0 - t
+            self._move_snap(self._snap_rect, self._snap_pixels)
+            return
+        # 在原生坐标插值，不能跨混合 DPI 屏幕直接插值逻辑外接框。
+        target = self._snap_pixels or self._snap_rect
+        rect = QRect(*(round(a + (b - a) * t) for a, b in zip(self._snap_from.getRect(), target.getRect())))
+        if self._snap_pixels is not None:
+            self._move_snap(self._manager.physical_rect_to_logical(rect), rect)
+        else:
+            self._move_snap(rect, None)
 
-    def _move_snap(self, rect):
+    def _move_snap(self, rect, pixels):
         # 吸附框内不压暗，框内外交换的区域都要重画。
         old, self._snap_shown = self._snap_shown, QRect(rect)
-        previous, self._shown_pixels = self._shown_pixels, self._snap_pixels if rect == self._snap_rect else None
+        previous, self._shown_pixels = self._shown_pixels, pixels
         self.update(self._changed_region(old, previous, rect, self._shown_pixels))
 
     def _project(self, rect, pixels, frame):
@@ -414,6 +425,7 @@ class ScreenShotWindow(QObject):
     def _clear_press(self):
         self._discard_move()
         self._click_timer.stop()
+        self._wheel_delta = 0
         self._pending_snap = self._pending_pixels = None
 
     def _expire_click(self):
@@ -551,7 +563,14 @@ class ScreenShotWindow(QObject):
         square = bool(modifiers & Qt.ShiftModifier)
         free = bool(modifiers & Qt.AltModifier)
         if self._drag_mode == "cells" and not free:
-            self._select_cells(self._grid.span(self._cell_anchor, self._grid.nearest(self._pointer_pixel)))
+            last = self._grid.nearest(self._pointer_pixel)
+            if last is None:
+                # 无法证实同表时从首格自由延伸。保留原生终点，分数缩放取整可能漏掉最后一像素。
+                self._cell_rect = QRect()
+                anchor = self._cell_anchor.adjusted(-1, -1, 0, 0)
+                self._select_pixels(anchor.united(QRect(self._pointer_pixel, self._pointer_pixel)))
+            else:
+                self._select_cells(self._grid.span(self._cell_anchor, last))
         elif self._drag_mode in ("create", "cells"):
             self.selection_pixels = None
             if square:
@@ -607,7 +626,7 @@ class ScreenShotWindow(QObject):
             self._move(sample, event.modifiers())
         previous, dirty = (self._sel, self.selection_pixels), self._hover_region()
         if not stationary and (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier) or self._drag_mode == "move"
-                               or self.selection_pixels is None):
+                               or self.selection_pixels is None or (self._drag_mode == "cells" and not self._cell_rect)):
             self._grid = None  # 自由选区和移位后的选区，之后拉边角也不再对齐单元格
         created = self._drag_mode in ("create", "cells")
         self._drag_mode = None
@@ -853,15 +872,17 @@ class ScreenShotWindow(QObject):
         show_toast(f"已复制 {text}")
 
     def wheel(self, event):
-        # 同 PixPin：未框选时滚轮在吸附到的元素和它的父/子元素之间切换。
-        # 触控板、无级滚轮滑一下会连发很多事件：距上一个滚轮事件不到 50ms 的不再切层，一次滑动只切一层。
-        now = time.monotonic()
-        quiet, self._wheel_at = now - self._wheel_at >= _WHEEL_GAP_S, now
         delta = event.angleDelta().y()
-        if quiet and delta and self._sel.isNull() and self._drag_mode is None and self._pending_snap is None:
-            self._flush_move()
-            self._snap_at = now
-            self._snap.step_level(1 if delta > 0 else -1)
+        if not delta or self._sel or self._drag_mode is not None or self._pending_snap is not None:
+            return
+        self._flush_move()
+        if delta * self._wheel_delta < 0:
+            self._wheel_delta = 0
+        self._wheel_delta += delta
+        steps = int(self._wheel_delta / _WHEEL_TICK)
+        if steps:
+            self._wheel_delta -= steps * _WHEEL_TICK
+            self._snap.step_level(steps)
 
     def _handles(self, frame=None):
         """8 手柄：返回 [(index, QRect)]，index 0..7 从左上顺时针。"""
@@ -1015,7 +1036,7 @@ class _ScreenOverlay(QWidget):
                 # 保留不同阶段的线宽，描边始终在内容外侧。
                 preview = c._sel.isNull() or c._drag_mode == "create"
                 if preview:
-                    width = round(T.CAPTURE_PREVIEW_LINE_WIDTH * scale)
+                    width = round(T.CAPTURE_PREVIEW_LINE_WIDTH * scale * (1 + c._snap_emphasis))
                     for part in QRegion(lit.adjusted(-width, -width, width, width)) - QRegion(lit):
                         painter.fillRect(part, QColor(T.IMAGE_EDGE_COLOR))
                 else:

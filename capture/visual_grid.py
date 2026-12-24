@@ -9,9 +9,13 @@ class CellGrid:
     """同一组冻结边界只拆一次；悬停、按下、拖选共用物理坐标。"""
 
     def __init__(self, cells):
+        self._set_cells(cells)
+
+    def _set_cells(self, cells):
         self.cells = cells
         self.left, self.top, self.right, self.bottom = np.array(
             [cell.getCoords() for cell in cells], dtype=np.int64).T.copy()
+        self.paired = np.unique(self.top).size == 2
         self._last = None
 
     def indices(self, x, y):
@@ -143,8 +147,9 @@ def _tiles(horizontal, vertical, xs, ys, cancelled):
                     and all(vertical[right][r:bottom])
                 ):
                     continue
-                if any(any(row[c:right]) for row in horizontal[r + 1 : bottom]) or any(
-                    any(col[r:bottom]) for col in vertical[c + 1 : right]
+                # 扫描线残缺（None）和确实没有分隔线（False）不同，前者不能合并。
+                if any(edge is not False for row in horizontal[r + 1 : bottom] for edge in row[c:right]) or any(
+                    edge is not False for col in vertical[c + 1 : right] for edge in col[r:bottom]
                 ):
                     continue
             cell = QRect(xs[c] + 1, ys[r] + 1, xs[right] - xs[c], ys[bottom] - ys[r])
@@ -156,6 +161,15 @@ def _tiles(horizontal, vertical, xs, ys, cancelled):
 
 def visual_grids(image, origin, window, cancelled=lambda: False):
     """只保留共享边线的二维连通表格。相互隔开的网页卡片不能连成表。"""
+    return _scan(image, origin, window, cancelled, _exact_grids)
+
+
+def local_grids(image, origin, window, cancelled=lambda: False):
+    """仅在指针附近复核扫描表格，保留原来的四边、合并及连通性约束。"""
+    return _scan(image, origin, window, cancelled, _scanned_grids)
+
+
+def _scan(image, origin, window, cancelled, detect):
     region = QRect(origin, image.size()).intersected(window)
     if region.width() < 36 or region.height() < 27 or cancelled():
         return ()
@@ -163,6 +177,10 @@ def visual_grids(image, origin, window, cancelled=lambda: False):
     if image.depth() != 32:
         image = image.convertToFormat(QImage.Format_RGB32)
     pixels = _pixels(image)[local.top() : local.bottom() + 1, local.left() : local.right() + 1]
+    return detect(pixels, region, cancelled)
+
+
+def _exact_grids(pixels, region, cancelled):
     grids = _connected_grids(pixels, region, cancelled)
     if not grids and not cancelled() and np.median(pixels[::16, ::16]) < 128:
         return _connected_grids(255 - pixels, region, cancelled)
@@ -174,7 +192,7 @@ def _connected_grids(pixels, region, cancelled):
     if cancelled() or len(xs) < 4 or len(xs) > region.width() // 12 + 1:
         return ()
     ys = _lines(pixels.T, 13)
-    if cancelled() or len(ys) < 4 or len(ys) > region.height() // 9 + 1:
+    if cancelled() or len(ys) < 3 or len(ys) > region.height() // 9 + 1:
         return ()
     vertical = _edges(pixels, xs, ys)
     horizontal = _edges(pixels.T, ys, xs)
@@ -190,9 +208,64 @@ def _connected_grids(pixels, region, cancelled):
     joints = pixels[y, x].astype(np.int16) + 6 <= background
     horizontal &= joints[:, 1:] & joints[:, :-1]
     vertical &= (joints[1:] & joints[:-1]).T
+    return _components(horizontal.tolist(), vertical.tolist(), xs, ys, region, cancelled)
+
+
+def _scan_lines(mask, minimum, spacing):
+    import cv2
+
+    # 去掉短笔画后按投影聚簇；轻微倾斜的长线会落在相邻两三列。
+    strokes = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((13, 1), np.uint8))
+    projection = cv2.reduce(strokes, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+    active = projection >= max(13, projection.max() // 6)
+    starts, ends = np.flatnonzero(np.diff(np.r_[False, active, False])).reshape(-1, 2).T
+    lines = (starts + ends - 1) // 2
+    support = np.cumsum(np.r_[0, projection])
+    lines = lines[(support[ends] - support[starts] >= minimum) & (ends - starts <= 5)]
+    # 重复文字的竖笔可能很粗，不能把同一行里的多个墨点当作多行支持。
+    bands = cv2.dilate(strokes, np.ones((1, 3), np.uint8))
+    lengths = bands[:, lines].sum(axis=0)
+    if len(lines) < 3:
+        return lines, bands
+    keep = lengths * 2 >= np.partition(lengths, -3)[-3]
+    # 不足一格宽的贴边笔画只在明显短于邻线时剔除，等强双线不强行拼格。
+    near = np.diff(lines) < spacing
+    keep[1:] &= ~near | (lengths[1:] * 3 >= lengths[:-1] * 2)
+    keep[:-1] &= ~near | (lengths[:-1] * 3 >= lengths[1:] * 2)
+    return lines[keep], bands
+
+
+def _scan_edges(strokes, lines, cross):
+    bands = strokes[cross[0] : cross[-1] + 1, lines].T
+    indices = cross - cross[0]
+    coverage = np.add.reduceat(bands[:, :-1], indices[:-1], axis=1) / np.diff(cross)
+    # 两端必须接到交点，不能把相邻卡片的留白当扫描断线补齐。
+    starts = np.maximum(bands[:, indices[:-1]], bands[:, indices[:-1] + 1])
+    ends = np.maximum(bands[:, indices[1:]], bands[:, indices[1:] - 1])
+    solid = (coverage >= .88) & (ends != 0) & (starts != 0)
+    edges = solid.astype(object)
+    edges[~solid & (coverage > .12)] = None
+    return edges.tolist()
+
+
+def _scanned_grids(pixels, region, cancelled):
+    background = np.median(pixels[::12, ::12])
+    mask = pixels < background - 36 if background >= 128 else pixels > background + 36
+    if not mask.any():
+        return ()
+    xs, vertical = _scan_lines(mask.view(np.uint8), min(96, max(40, region.height() // 5)), 12)
+    if cancelled() or not 4 <= len(xs) <= region.width() // 12 + 1:
+        return ()
+    ys, horizontal = _scan_lines(mask.T.view(np.uint8), min(150, max(60, region.width() // 5)), 9)
+    if cancelled() or not 3 <= len(ys) <= region.height() // 9 + 1:
+        return ()
+    return _components(_scan_edges(horizontal, ys, xs), _scan_edges(vertical, xs, ys), xs, ys, region, cancelled)
+
+
+def _components(horizontal, vertical, xs, ys, region, cancelled):
     tiles = _tiles(
-        horizontal.tolist(),
-        vertical.tolist(),
+        horizontal,
+        vertical,
         (xs + region.x()).tolist(),
         (ys + region.y()).tolist(),
         cancelled,
@@ -210,13 +283,20 @@ def _connected_grids(pixels, region, cancelled):
                 continue
             cells[cell.topLeft()] = cell
             pending.extend(((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)))
-        if (
-            len(cells) >= 6
-            and len({p.x() for p in cells}) >= 3
-            and len({p.y() for p in cells}) >= 3
-        ):
+        if len(cells) < 6 or len({p.x() for p in cells}) < 3:
+            continue
+        rows = {p.y() for p in cells}
+        if len(rows) >= 3 or len(rows) == 2 and _paired_rows(cells.values()):
             grids.append(tuple(cells.values()))
     return tuple(grids)
+
+
+def _paired_rows(cells):
+    # 两行特例须上下完全共边、列一一对齐，排除窄标签条和残缺的半行。
+    first = min(cell.top() for cell in cells)
+    upper = {(r.left(), r.right(), r.bottom() + 1) for r in cells if r.top() == first}
+    lower = {(r.left(), r.right(), r.top()) for r in cells if r.top() != first}
+    return upper == lower and all(r.width() >= 24 and r.height() >= 24 for r in cells)
 
 
 def _outer_edge(pixels, edge, direction, dark):

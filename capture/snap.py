@@ -24,7 +24,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, QRect, QPoint, Slot, Qt, QThreadPool
 
 from .teams import TeamsProbe
-from .visual_grid import CellGrid, visual_grids
+from .visual_grid import CellGrid, local_grids, visual_grids
 
 _IS_WIN = sys.platform == "win32"
 
@@ -205,9 +205,52 @@ class _Worker:
                     _abandoned -= 1
 
 
-def _scan_grid(channel, cancel, image, origin, window):
+def _local_region(window, point):
+    # 相邻块重叠，指针在分块边缘时也能看见整格及共享边的邻格。
+    tile = QRect(point.x() // 256 * 256, point.y() // 128 * 128, 256, 128)
+    return tile.adjusted(-288, -256, 288, 256).intersected(window)
+
+
+class _LocalGrid(CellGrid):
+    """局部扫描的边界不是表格的边界；按下后沿拖动方向逐块验证共用格。"""
+
+    def __init__(self, cells, target, frame, grids):
+        super().__init__(cells)
+        self._target = target
+        self._frame = frame
+        self._grids = grids
+        self._window = QRect(*target[0][1])
+        self._bounds = self._window.intersected(QRect(frame.physical_origin, frame.pixmap.size()))
+
+    def nearest(self, pos):
+        if not self._bounds.contains(pos):
+            return None
+        while (cell := self.at(pos)) is None:
+            if not self._extend(super().nearest(pos), pos):
+                return None
+        return cell
+
+    def _extend(self, edge, pos):
+        # 松手可能直接跳过几块。步长小于块的外扩量，让新块能复核旧边缘。
+        delta = pos - edge.center()
+        point = edge.center() + QPoint(max(-192, min(192, delta.x())), max(-128, min(128, delta.y())))
+        region = _local_region(self._window, point)
+        tile = (*self._target, region.getRect())
+        if tile not in self._grids:
+            self._grids[tile] = local_grids(self._frame.pixmap.toImage(), self._frame.physical_origin, region)
+        # 原边缘格及至少一格邻格都须完整重合，不能跨过空白把相邻表接进来。
+        group = next((g for g in self._grids[tile] if edge in g), ())
+        known = set(self.cells)
+        extra = tuple(r for r in group if r not in known)
+        if not extra or len(group) - len(extra) < 2:
+            return False
+        self._set_cells(self.cells + extra)
+        return True
+
+
+def _scan_grid(channel, cancel, image, origin, window, scan):
     # 只读取冻结的 QImage，屏幕、QPixmap 和吸附状态留在界面线程。
-    grids = visual_grids(image, origin, window, cancel.is_set)
+    grids = scan(image, origin, window, cancel.is_set)
     if not cancel.is_set():
         channel.gridReady.emit(cancel, grids)
 
@@ -222,6 +265,7 @@ class RegionDetector(QObject):
         self._only_window = only_window
         # key=(hwnd, 窗口矩形) -> (最内层矩形, 由外到内的路径, 查询时刻)
         self._hits = {}
+        self._paths = {}  # 同一冻结图内，只复用同窗同原生点已确认的父链。
         # key -> Excel 当前屏幕上同一表格区的所有单元格（物理像素），供按格拖选。
         self._cells = {}
         self._frames = {frame.screen: frame for frame in frames}
@@ -250,6 +294,7 @@ class RegionDetector(QObject):
         # 滚轮选中的层级：0 是鼠标下最小的元素，越大越接近整个窗口。
         self._chain = []
         self._level = 0
+        self._level_point = None
         self._channel = _result_channel()
         self._channel.done.connect(self._on_result)
         self._channel.gridReady.connect(self._on_grid)
@@ -269,15 +314,45 @@ class RegionDetector(QObject):
             self._grid_request[1].set()
             self._grid_request = None
 
-    def _request_grid(self, key, screen, window):
-        if self._grid_request is not None:
+    def _request_grid(self, target, window, scan):
+        if self._grid_request is not None and self._grid_request[0] == target:
             return
-        frame = self._frames[screen]
+        self._cancel_grid()
+        frame = self._frames[target[1]]
         image, origin = frame.pixmap.toImage(), QPoint(frame.physical_origin)
         cancel = Event()
-        self._grid_request = (key, screen), cancel
+        self._grid_request = target, cancel
         channel = self._channel
-        QThreadPool.globalInstance().start(lambda: _scan_grid(channel, cancel, image, origin, window))
+        QThreadPool.globalInstance().start(lambda: _scan_grid(channel, cancel, image, origin, window, scan))
+
+    def _visual_at(self, key, screen, window, point):
+        target = key, screen
+        if target not in self._grids:
+            self._request_grid(target, window, visual_grids)
+            return
+        if self._find_cell(target, point, local=False):
+            return
+        # 同窗别处有精确格，不代表本点所在的扫描页已经命中。
+        region = _local_region(window, point)
+        tile = key, screen, region.getRect()
+        if tile not in self._grids:
+            self._request_grid(tile, region, local_grids)
+        else:
+            self._find_cell(tile, point, local=True)
+
+    def _find_cell(self, target, point, *, local):
+        for cells in self._grids[target]:
+            grid = self._index(cells, target[:2] if local else None)
+            cell = grid.at(point)
+            if cell is None:
+                continue
+            self._visual_cells = cells
+            # 贴边按钮和表格可以像素完全相同；新增候选须等同点控件查询返回。
+            hits = self._hits.get(target[0])
+            if not (local or grid.paired) or (hits and hits[3] == self._point):
+                self._cell = cell
+            return True
+        return False
 
     @Slot(object, object)
     def _on_grid(self, cancel, grids):
@@ -319,7 +394,17 @@ class RegionDetector(QObject):
         if self._active and (self._active.key != key or self._active.point != self._point):
             self._active = None
         x, y = self._point
-        if self._grid_request and (self._grid_request[0] != (key, screen) or self._cells.get(key)):
+        previous = self._hits.get(key)
+        if (previous and previous[3] != self._point and (key, self._point) in self._paths
+                and not self._over_control(key, point)):
+            # 回到旧点先给出已验证的路径，但不延迟新一轮点查询。
+            inner, path, control = self._paths[key, self._point]
+            self._hits[key] = inner, path, 0, self._point
+            if control is not None:
+                self._control[key] = control
+            else:
+                self._control.pop(key, None)
+        if self._grid_request and (self._grid_request[0][:2] != (key, screen) or self._cells.get(key)):
             self._cancel_grid()
         if not self._only_window and not self._over_control(key, point):
             native = self._cells.get(key)
@@ -328,14 +413,7 @@ class RegionDetector(QObject):
                 if self._cell is not None:
                     self._cell = self._cell.intersected(window_rect)
             elif screen in self._frames:
-                # 桌面已冻结，每个窗口在每块屏幕上只解析一次，包括没有表格的结果。
-                if (key, screen) not in self._grids:
-                    self._request_grid(key, screen, window_rect)
-                for cells in self._grids.get((key, screen), ()):
-                    self._cell = self._index(cells).at(point)
-                    if self._cell is not None:
-                        self._visual_cells = cells
-                        break
+                self._visual_at(key, screen, window_rect, point)
         if self._only_window:
             self._show(key, x, y)
             return
@@ -343,7 +421,8 @@ class RegionDetector(QObject):
             return
         hits = self._hits.get(key)
         covered = hits is not None and hits[0].contains(x, y)
-        if covered or self._cell is not None or previous_cell is not None or self._shown_key != key:
+        waiting = self._visual_cells and self._cell is None
+        if self._shown_key != key or (not waiting and (covered or self._cell is not None or previous_cell is not None)):
             self._show(key, x, y)
             # 同步信号可能刚好完成等待中的单击，不能再为它启动轮询。
             if self._shown_key is None:
@@ -396,7 +475,8 @@ class RegionDetector(QObject):
         level = 0
         if self._level and key == self._shown_key and self._chain and self._chain[0].contains(x, y):
             selected = self._chain[self._level]
-            if selected in chain and all(abs(a - b) <= 2 for a, b in zip(chain[0].getCoords(), self._chain[0].getCoords())):
+            same_leaf = all(abs(a - b) <= 2 for a, b in zip(chain[0].getCoords(), self._chain[0].getCoords()))
+            if selected in chain and (same_leaf or self._level_point == self._point):
                 level = chain.index(selected)
         self._chain = chain
         self._level = level
@@ -436,7 +516,7 @@ class RegionDetector(QObject):
         if self._active and not self._accepted and self._active.key == key and self._active.point == (x, y):
             return
         self._sequence += 1
-        check_role = self._cell is not None or self._grid_request is not None or key in self._control
+        check_role = bool(self._visual_cells or self._cell or self._grid_request or key in self._control)
         self._active = _Request(self._token, key, (x, y), self._sequence, check_role)
         self._accepted = False
         self._worker.submit(self._active)
@@ -454,7 +534,9 @@ class RegionDetector(QObject):
             inner, path, stamp, point = self._hits[key]
             if inner not in result.rects:
                 return
-            self._hits[key] = inner, path + [r for r in result.rects if r.contains(inner) and r not in path], stamp, point
+            path = path + [r for r in result.rects if r.contains(inner) and r not in path]
+            self._hits[key] = inner, path, stamp, point
+            self._paths[key, point] = inner, path, self._control.get(key)
             self._active = None
             self._show(key, x, y)
             return
@@ -479,7 +561,13 @@ class RegionDetector(QObject):
         else:
             self._empty_count.pop(key, None)
         inner = rects[-1] if rects else window
+        if previous and previous[0] == inner and previous[3] == request.point:
+            rects.extend(r for r in previous[1] if r.contains(inner) and r not in rects)
         self._hits[key] = (inner, rects, now, request.point)
+        if any(r != inner and r != window and r.contains(inner) for r in rects):
+            self._paths[key, request.point] = inner, rects, self._control.get(key)
+        else:
+            self._paths.pop((key, request.point), None)
         self._refresh_hover()
 
     def pause(self):
@@ -539,16 +627,20 @@ class RegionDetector(QObject):
         control = self._control.get(key)
         return control is not None and control.contains(point)
 
-    def _index(self, cells):
+    def _index(self, cells, local_target=None):
         if id(cells) not in self._indexes:
-            self._indexes[id(cells)] = CellGrid(cells)
+            if local_target is None:
+                grid = CellGrid(cells)
+            else:
+                grid = _LocalGrid(cells, local_target, self._frames[local_target[1]], self._grids)
+            self._indexes[id(cells)] = grid
         return self._indexes[id(cells)]
 
     def grid_at(self, point):
         """按下和悬停共用同一套命中优先级。"""
         if self._level or self._over_control(self._shown_key, point):
             return None
-        cells = self._cells.get(self._shown_key) or self._visual_cells
+        cells = self._cells.get(self._shown_key) or (self._visual_cells if self._cell is not None else ())
         if cells:
             grid = self._index(cells)
             if grid.at(point) is not None:
@@ -563,6 +655,7 @@ class RegionDetector(QObject):
         """delta>0 选更外层的父元素，<0 回到更内层的子元素。"""
         if not self._chain or not self._chain[0].contains(*self._point):
             return
+        self._level_point = self._point
         self._level = max(0, min(len(self._chain) - 1, self._level + delta))
         self._publish(self._shown_key)
 

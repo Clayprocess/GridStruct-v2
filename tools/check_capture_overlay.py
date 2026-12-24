@@ -277,7 +277,7 @@ def check_handles(output=None):
 
 
 def check_wheel():
-    """一次触控板滑动（事件间隔不到 50ms）只切一层；停顿后再滚才切下一层；横向滚动不切。"""
+    """精密滚轮合满一档才切层，连续整档、反向和合并事件都不丢。"""
     c = controller([QRect(0, 0, 600, 400)], [1])
     clock = [100.0]
 
@@ -287,19 +287,18 @@ def check_wheel():
 
     try:
         with patch("capture.overlay.time.monotonic", lambda: clock[0]):
-            for _ in range(8):
+            for _ in range(7):
                 wheel(15, 0.012)
-            assert c._snap.steps == [1], c._snap.steps
-            wheel(120, 0.2)
-            wheel(-120, 0.2)
-            wheel(0, 0.2)
-            assert c._snap.steps == [1, 1, -1], c._snap.steps
+                assert not c._snap.steps
+            for delta in (15, 120, -120, 0, 240, 90, -120):
+                wheel(delta, 0.008)
+            assert c._snap.steps == [1, 1, -1, 2, -1], c._snap.steps
             c._sel = QRect(10, 10, 100, 100)
             wheel(120, 0.2)
-            assert c._snap.steps == [1, 1, -1], "已有选区时滚轮不切层级"
+            assert len(c._snap.steps) == 5, "已有选区时滚轮不切层级"
     finally:
         c.close()
-    print("PASS: wheel steps one snap level per gesture, ignores horizontal scroll and active selections")
+    print("PASS: wheel accumulates fine deltas, preserves fast ticks and reversals, ignores horizontal scroll and active selections")
 
 
 def check_cells(dpr):
