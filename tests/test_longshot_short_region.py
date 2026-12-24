@@ -337,18 +337,26 @@ def test_sparse_table_keeps_every_row_during_smooth_scroll(qapp, horizontal):
                                   ((110, 154), 154, 370, False)], horizontal=horizontal)
 
 
-@pytest.mark.parametrize("clipped", [False, True])
-def test_sparse_table_repeated_body_stops_before_gap(qapp, clipped):
+@pytest.mark.parametrize("horizontal", [False, True])
+@pytest.mark.parametrize("strokes", [(), (450,), (410,), (350, 370, 390, 410)])
+@pytest.mark.parametrize("noise", [(), (220,)])
+def test_sparse_table_repeated_body_stops_before_gap(qapp, horizontal, strokes, noise):
     page = sparse_table()
-    if clipped:
-        # 参考带的重复部分只露出两行笔画和一条底纹，直接比较首尾帧会把它当成固定区。
+    if strokes:
         page[330:480] = 255
-        page[450:452, 8:32] = texture(2)[:, 8:32]
-        page[460:465] = 240
+        if len(strokes) == 1:
+            y, = strokes
+            page[y:y + 2, 8:32] = texture(2)[:, 8:32]
+            page[y + 10:y + 15] = 240
+        else:
+            # 多处相同笔画没有底纹，连同留白也只有三种行，不能靠行键提名。
+            for y in strokes:
+                page[y:y + 2, 80:144] = texture(2)
     page[492:804] = np.tile(page[330:492], (2, 1, 1))[:312]
     # 露出的 312 行在 162 与 324 两处完全相同，不能把跳滚误接成又前进 81 行。
     assert np.array_equal(page[330:642], page[492:804])
-    replay(qapp, page, [((81,), 81, 297, False), ((324,), 81, 297, True)], top=168, bottom=168)
+    replay(qapp, page, [((81,), 81, 297, False), ((324,), 81, 297, True)],
+           top=168, bottom=168, horizontal=horizontal, noise=noise)
 
 
 @pytest.mark.parametrize("jump", [431, 432, 433, 600])

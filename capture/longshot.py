@@ -626,12 +626,12 @@ class _Match:
                                   self._inner.x(), self._inner.width(), delta, motion)
         return context_agrees(previous, self._candidate, self._inner.y(), self._inner.height(), delta, motion)
 
-    def _repeats(self, period, motion, *, exact_only):
+    def _repeats(self, period, motion, *, nominated):
         if self._horizontal:
             return context_repeats(self._candidate.transformed(QTransform().rotate(90)),
-                                   self._inner.x(), self._inner.width(), period, motion, exact_only=exact_only)
+                                   self._inner.x(), self._inner.width(), period, motion, nominated=nominated)
         return context_repeats(self._candidate, self._inner.y(), self._inner.height(), period, motion,
-                               exact_only=exact_only)
+                               nominated=nominated)
 
     def _compatible(self, position, motion):
         """只要另一条路径仍与全部已知交集相容，就不能靠它离开提名范围来解除歧义。"""
@@ -708,7 +708,7 @@ class _Match:
             position = start + m.delta
             period = position - witness.position
             if (0 < period < m.overlap + m.delta
-                    and self._repeats(period, m, exact_only=position not in via)
+                    and self._repeats(period, m, nominated=position in via)
                     and self._compatible(position + period, m)):
                 if not pending:
                     self._ambiguity = _Ambiguity(self._candidate, (position, position + period), m)

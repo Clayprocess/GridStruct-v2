@@ -150,21 +150,22 @@ def context_agrees(previous, new, start, rows, delta, motion):
     return _consistent(a[src], b[dst], previous, new)
 
 
-def context_repeats(sample, start, rows, period, motion, *, exact_only):
+def context_repeats(sample, start, rows, period, motion, *, nominated):
     """周期副本必须有重复的正文，不能只靠大片留白通过局部容差。"""
     lo, hi = motion.bounds
     src, dst = _visible_rows(lo, hi - period, period, start, start + rows, motion.header, motion.footer)
     image, pixels = _pixels(sample)
     a, b = pixels[src], pixels[dst]
-    # 旧参考可能把刚好重合的副本当成固定区；没有它的提名时只信逐像素重复的细节。
-    if np.array_equal(a, b):
-        return _has_position_detail(a, _row_keys(a))
-    if exact_only:
+    # 旧参考可能把副本当成固定区。即使未提名，逐像素相符且两侧都有定位细节就足以停拼。
+    aligned = _agree(a, b)
+    if aligned and _has_position_detail(a, _row_keys(a)) and _has_position_detail(b, _row_keys(b)):
+        return True
+    if not aligned and not nominated:
         return False
     # 先沿滚动方向差分，再对比横向边缘，让贯穿整列的竖线和纯横线都不计票。
     gray = _interior(_gray_rows(pixels))
     x, y = np.diff(gray[src], axis=0), np.diff(gray[dst], axis=0)
-    return _shared_detail(x, y, minimum=.5) and _consistent(a, b, sample, sample)
+    return _shared_detail(x, y, minimum=.5) and (aligned or _consistent(a, b, sample, sample))
 
 
 def _edge_copies(a, b, motion):
