@@ -1,0 +1,44 @@
+name: 单独发布使用指南
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gridstruct-r2-stable
+  cancel-in-progress: false
+
+jobs:
+  guide:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: 校验指南与 R2 发布合同
+        run: python -m pytest tests/test_build_guide.py tests/test_publish_r2.py
+      - name: 按线上稳定版本生成指南
+        run: |
+          $version = python -c "from tools.publish_r2 import public_manifest; print(public_manifest()['version'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          python tools/build_guide.py dist/guide.html --version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: 复核线上版本和便携包，仅发布并回读 stable/guide.html
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: python tools/publish_r2.py --guide-only --guide dist/guide.html --version $env:VERSION
