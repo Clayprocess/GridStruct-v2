@@ -2,11 +2,13 @@
 # 原始值为 HSL（如 --primary: 240 5.9% 10%），此处已换算为十六进制。
 # 任何 UI 代码需要颜色/圆角/间距，必须从这里取，不许手写十六进制。
 
-# 独立使用指南沿用 clayclay.cc 的纸面配色，不改变应用主题。
+# 独立指南的午夜光场、暖瓷纸面与演示样张，不改变应用主题。
 GUIDE_MERCURY = {
     "paper": "#faf9f7", "white": "#ffffff", "fog": "#f3f2ef", "ice": "#e4ebf1", "halo": "#ccd8e4",
     "carbon": "#14161a", "graphite": "#4b4e57", "stone": "#696d78", "divider": "#e3e3e5", "accent": "#4e5ec6",
-    "charcoal": "#0c0c0c", "bright": "#fafafa", "silver": "#dedede", "rule": "#303030", "black": "#000000",
+    "midnight": "#13151d", "bright": "#f5f6f8", "silver": "#a1a7b5", "rule": "rgba(255,255,255,.12)",
+    "obsidian": "#11131a", "eclipse": "#14151e", "indigo": "#5865d6", "platinum": "#cbd5e1", "black": "#000000",
+    "lens": "#242b43", "glint": "#aab9ff", "smoke": "#393f52", "celadon": "#c4dad8", "lavender": "#c6cce1",
     "window": "#f1f2f5", "edge": "#dcdfe6", "grid": "#c9cdd5", "copy": "#2868e5", "shade": "#1e2432",
     "excel": "#107c41", "excel-bg": "#e7f0eb", "warning": "#b45309", "warning-bg": "#fef3c7",
     "error": "#b91c1c", "error-bg": "#fee2e2",
