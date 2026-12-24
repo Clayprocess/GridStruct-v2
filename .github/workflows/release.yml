@@ -1,6 +1,6 @@
 # 在 Windows 上构建便携 ZIP 并发布 Release；打包相关改动的 PR 只构建不发布。
 # 发布入口二选一：推送 v* 标签，或在 Actions 页手动运行（按 _VERSION 新建标签）。
-# checks 与 build 并行起跑；publish-release 和 r2 必须等 checks 全部作业与 build（含冻结 EXE 自检）都成功，
+# checks 与 build 并行起跑；publish-release 和 r2 必须等 checks、build 和真实上一版升级演练都成功，
 # 任一失败、取消或跳过都不会创建 Release 或写入 R2。
 name: release
 
@@ -26,6 +26,7 @@ on:
       - tools/build_portable.py
       - tools/build_release_manifest.py
       - tools/check_update_flow.py
+      - tools/check_release_upgrade.py
       - update/**
       - tools/publish_r2.py
       - tests/test_publish_r2.py
@@ -48,12 +49,29 @@ jobs:
     outputs:
       publish: ${{ steps.version.outputs.publish }}
       version: ${{ steps.version.outputs.version }}
+      upgrade: ${{ steps.paths.outputs.upgrade }}
     env:
       # 构建脚本和 PyInstaller 输出中文，Windows 控制台默认代码页会报编码错误。
       PYTHONUTF8: "1"
       PUBLISH: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      # PR 检出的是合并提交，第一父提交为目标分支，不用额外申请读取 PR 的权限。
+      - name: 判断 PR 是否影响升级链路
+        if: github.event_name == 'pull_request'
+        id: paths
+        run: |
+          $paths = @(
+            'update/', 'tools/build_portable.py', 'tools/build_release_manifest.py',
+            'tools/check_update_flow.py', 'tools/check_release_upgrade.py',
+            'gridstruct-v2.spec', '.github/workflows/release.yml'
+          )
+          $changed = git diff --name-only --no-renames HEAD^1 HEAD -- @paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($changed) { "upgrade=true" >> $env:GITHUB_OUTPUT }
 
       - uses: actions/setup-python@v6
         with:
@@ -136,9 +154,34 @@ jobs:
           name: GridStruct-V2-portable
           path: dist/GridStruct-V2-*-portable.zip
 
+  upgrade-smoke:
+    needs: build
+    if: github.event_name != 'pull_request' || needs.build.outputs.upgrade == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v6
+        with:
+          name: GridStruct-V2-portable
+          path: dist
+      - name: 真实上一版增量升级、重启与用户数据校验
+        env:
+          PYTHONUTF8: "1"
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: python tools/check_release_upgrade.py (Get-Item dist/GridStruct-V2-*-portable.zip).FullName $env:VERSION
+
   # 不写 always() 等状态函数，needs 中任一作业未成功即跳过；发布的是 build 上传的同一份 ZIP。
   publish-release:
-    needs: [checks, build]
+    needs: [checks, build, upgrade-smoke]
     if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
     runs-on: windows-latest
     permissions:
@@ -159,7 +202,7 @@ jobs:
 
   # 复用已发布的同一份 ZIP。R2 失败可单独重跑，不重复创建 GitHub Release。
   r2:
-    needs: [checks, build, publish-release]
+    needs: [checks, build, upgrade-smoke, publish-release]
     if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
     runs-on: windows-latest
     permissions:
