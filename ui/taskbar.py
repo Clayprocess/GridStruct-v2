@@ -10,6 +10,11 @@ from uuid import UUID
 from .icons import APP_DIR
 
 APP_ID = "Clayprocess.GridStructV2"
+_APPUSER_FMTID = UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le
+_PROPERTY_STORE_IID = UUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99").bytes_le
+_SHELL_LINK_CLSID = UUID("00021401-0000-0000-C000-000000000046").bytes_le
+_SHELL_LINK_W_IID = UUID("000214F9-0000-0000-C000-000000000046").bytes_le
+_PERSIST_FILE_IID = UUID("0000010B-0000-0000-C000-000000000046").bytes_le
 
 
 def set_taskbar_app_id() -> None:
@@ -19,6 +24,11 @@ def set_taskbar_app_id() -> None:
             ctypes.oledll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         except OSError as error:
             print(f"[GridStruct-V2] Windows 任务栏分组设置失败：{error}", file=sys.stderr)
+        if getattr(sys, "frozen", False):
+            try:
+                _repair_pinned_shortcuts()
+            except OSError as error:
+                print(f"[GridStruct-V2] Windows 固定快捷方式修复失败：{error}", file=sys.stderr)
 
 
 def taskbar_mode(fallback: str) -> str:
@@ -43,10 +53,8 @@ class _StringVariant(ctypes.Structure):
 
 def _group_properties(hwnd, mode, clear):
     # 缩略图取 HWND 图标，分组按钮另读窗口属性。先写重启信息，最后写 AppUserModelID。
-    iid = UUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99").bytes_le  # IPropertyStore
-    fmtid = UUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3").bytes_le
     store = ctypes.c_void_p()
-    ctypes.oledll.shell32.SHGetPropertyStoreForWindow(hwnd, iid, ctypes.byref(store))
+    ctypes.oledll.shell32.SHGetPropertyStoreForWindow(hwnd, _PROPERTY_STORE_IID, ctypes.byref(store))
     methods = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
     release = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(methods[2])
     set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(methods[6])
@@ -56,11 +64,154 @@ def _group_properties(hwnd, mode, clear):
         if not getattr(sys, "frozen", False):
             command.append(os.path.abspath(sys.argv[0]))
         for pid, text in ((2, list2cmdline(command)), (3, icon), (4, "GridStruct-V2"), (5, APP_ID)):
-            key = fmtid + pid.to_bytes(4, "little")
+            key = _APPUSER_FMTID + pid.to_bytes(4, "little")
             value = _StringVariant() if clear else _StringVariant(vt=31, text=text)  # VT_EMPTY / VT_LPWSTR
             set_value(store, key, ctypes.byref(value))
     finally:
         release(store)
+
+
+def _com_call(pointer, index, restype, *arguments):
+    methods = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    function = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *[kind for kind, _ in arguments])(methods[index])
+    return function(pointer, *[value for _, value in arguments])
+
+
+def _query_interface(pointer, iid):
+    result = ctypes.c_void_p()
+    hr = _com_call(pointer, 0, ctypes.c_long, (ctypes.c_void_p, iid),
+                   (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(result)))
+    if hr != 0:
+        raise OSError(f"COM 接口查询失败：{hr:#x}")
+    return result
+
+
+def _open_shortcut(path):
+    ole32 = ctypes.oledll.ole32
+    ole32.CoCreateInstance.argtypes = (
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+    ole32.CoCreateInstance.restype = ctypes.c_long
+    link = ctypes.c_void_p()
+    ole32.CoCreateInstance(_SHELL_LINK_CLSID, None, 1, _SHELL_LINK_W_IID, ctypes.byref(link))
+    persist = None
+    try:
+        persist = _query_interface(link, _PERSIST_FILE_IID)
+        hr = _com_call(persist, 5, ctypes.c_long, (ctypes.c_void_p, ctypes.c_wchar_p(path)),
+                       (wintypes.DWORD, 0))
+        if hr != 0:
+            raise OSError(f"无法读取快捷方式：{hr:#x}")
+        return link, persist
+    except OSError:
+        if persist:
+            _com_call(persist, 2, wintypes.ULONG)
+        _com_call(link, 2, wintypes.ULONG)
+        raise
+
+
+def _read_shortcut(path):
+    link, persist = _open_shortcut(os.path.abspath(path))
+    store = None
+    try:
+        target = ctypes.create_unicode_buffer(32768)
+        hr = _com_call(link, 3, ctypes.c_long, (ctypes.c_wchar_p, target), (ctypes.c_int, len(target)),
+                       (ctypes.c_void_p, None), (wintypes.DWORD, 0))
+        if hr != 0:
+            raise OSError(f"无法读取快捷方式目标：{hr:#x}")
+        icon = ctypes.create_unicode_buffer(32768)
+        index = ctypes.c_int()
+        hr = _com_call(link, 16, ctypes.c_long, (ctypes.c_wchar_p, icon), (ctypes.c_int, len(icon)),
+                       (ctypes.POINTER(ctypes.c_int), ctypes.byref(index)))
+        if hr != 0:
+            raise OSError(f"无法读取快捷方式图标：{hr:#x}")
+        store = _query_interface(link, _PROPERTY_STORE_IID)
+        value = _StringVariant()
+        key = _APPUSER_FMTID + (5).to_bytes(4, "little")
+        hr = _com_call(store, 5, ctypes.c_long, (ctypes.c_void_p, key),
+                       (ctypes.c_void_p, ctypes.byref(value)))
+        if hr != 0:
+            raise OSError(f"无法读取快捷方式应用标识：{hr:#x}")
+        try:
+            aumid = value.text if value.vt == 31 else None
+        finally:
+            ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
+        return aumid, target.value, icon.value
+    finally:
+        if store:
+            _com_call(store, 2, wintypes.ULONG)
+        _com_call(persist, 2, wintypes.ULONG)
+        _com_call(link, 2, wintypes.ULONG)
+
+
+def _write_shortcut(path, executable, icon):
+    link, persist = _open_shortcut(os.path.abspath(path))
+    try:
+        for index, arguments in (
+            (20, ((ctypes.c_wchar_p, executable),)),
+            (9, ((ctypes.c_wchar_p, os.path.dirname(executable)),)),
+            (17, ((ctypes.c_wchar_p, icon), (ctypes.c_int, 0))),
+        ):
+            hr = _com_call(link, index, ctypes.c_long, *arguments)
+            if hr != 0:
+                raise OSError(f"无法更新快捷方式：{hr:#x}")
+        hr = _com_call(persist, 6, ctypes.c_long,
+                       (ctypes.c_void_p, ctypes.c_wchar_p(os.path.abspath(path))), (wintypes.BOOL, 1))
+        if hr != 0:
+            raise OSError(f"无法保存快捷方式：{hr:#x}")
+    finally:
+        _com_call(persist, 2, wintypes.ULONG)
+        _com_call(link, 2, wintypes.ULONG)
+
+
+def _same_path(first, second):
+    return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
+
+
+def _repair_shortcut(path, executable, icon):
+    aumid, target, icon_path = _read_shortcut(path)
+    if aumid != APP_ID:
+        return False
+    if (_same_path(target, executable) and _same_path(icon_path, icon)
+            and os.path.isfile(target) and os.path.isfile(icon_path)):
+        return False
+    _write_shortcut(path, executable, icon)
+    return True
+
+
+def _repair_shortcuts(root, executable, icon):
+    if not os.path.isdir(root):
+        return 0
+    ole32 = ctypes.windll.ole32
+    ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+    ole32.CoInitialize.restype = ctypes.c_long
+    if ole32.CoInitialize(None) not in (0, 1):
+        return 0
+    repaired = 0
+    try:
+        for folder, _, files in os.walk(root):
+            for name in files:
+                if not name.lower().endswith(".lnk"):
+                    continue
+                try:
+                    repaired += _repair_shortcut(os.path.join(folder, name), executable, icon)
+                except OSError:
+                    # 旧快捷方式损坏或被 Shell 占用时跳过，不影响其余条目和启动。
+                    continue
+    finally:
+        ole32.CoUninitialize()
+    return repaired
+
+
+def _repair_pinned_shortcuts():
+    # 任务栏按 AUMID 复用 ImplicitAppShortcuts；旧副本路径失效时按钮会退化成白纸。
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return 0
+    executable = os.path.abspath(sys.executable)
+    icon = os.path.join(APP_DIR, f"gridstruct-{taskbar_mode('light')}.ico")
+    if not os.path.isfile(executable) or not os.path.isfile(icon):
+        return 0
+    pinned = os.path.join(appdata, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned")
+    return _repair_shortcuts(pinned, executable, icon)
 
 
 def _ensure_icons(hwnd):
