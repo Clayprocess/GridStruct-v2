@@ -1,8 +1,8 @@
 """原图卡共用底栏，文字与表格预览共用 WorkbenchSplit 的缩放状态。"""
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QShortcut
-from PySide6.QtWidgets import QHBoxLayout, QSlider, QWidget
+from PySide6.QtCore import QRectF, QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QSlider, QWidget
 
 from styles import tokens as T
 from ui import AppButton, AppDropdown
@@ -19,6 +19,28 @@ class _ImageAction(AppButton):
         size = super().sizeHint()
         size.setWidth(T.WORKBENCH_PILL_HEIGHT - T.SPACE_2)
         return size
+
+    def paintEvent(self, event):
+        # 圆面和焦点环按宽度居中，点击热区仍占满底栏高度。
+        side = self.width()
+        face = QRectF(0, (self.height() - side) / 2, side, side)
+        colors = T.GEMINI[QApplication.instance().property("theme_mode") or "light"]
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            if not self.isEnabled():
+                painter.setOpacity(.48)
+            fill = QColor(colors["hover"])
+            if not (self.isDown() or self.isChecked()):
+                fill.setAlphaF(self._hover.currentValue())
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(fill)
+            painter.drawEllipse(face)
+            if self.hasFocus() and self.window().testAttribute(Qt.WA_KeyboardFocusChange):
+                painter.setPen(QPen(QColor(colors["workbenchFocus"]), T.HAIRLINE))
+                painter.setBrush(Qt.NoBrush)
+                inset = T.HAIRLINE / 2
+                painter.drawEllipse(face.adjusted(inset, inset, -inset, -inset))
+            self._draw_label(painter, colors["text"])
 
 
 class _ZoomLevel(AppDropdown):
