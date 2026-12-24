@@ -1,6 +1,7 @@
 """便携包图标资源与 Windows 任务栏回归。"""
 
 import ctypes
+import os
 import struct
 import sys
 from math import ceil
@@ -333,15 +334,15 @@ def test_taskbar_properties_live_with_native_handle(qapp, monkeypatch):
     assert sync.call_args_list == [call(hwnd, mode=updates.icon_mode), call(hwnd, clear=True)]
 
 
-def test_set_taskbar_app_id_repairs_pinned_shortcuts(monkeypatch):
+@pytest.mark.parametrize("frozen", [True, False])
+def test_set_taskbar_app_id_only_repairs_portable_shortcuts(monkeypatch, frozen):
     calls = []
     shell = SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=lambda value: calls.append(("aumid", value)))
     monkeypatch.setattr(taskbar.ctypes, "oledll", SimpleNamespace(shell32=shell), raising=False)
-    monkeypatch.setattr(taskbar.sys, "platform", "win32")
-    monkeypatch.setattr(taskbar.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(taskbar, "sys", SimpleNamespace(platform="win32", frozen=frozen))
     monkeypatch.setattr(taskbar, "_repair_pinned_shortcuts", lambda: calls.append(("repair", None)))
     taskbar.set_taskbar_app_id()
-    assert calls == [("aumid", taskbar.APP_ID), ("repair", None)]
+    assert calls == [("aumid", taskbar.APP_ID)] + ([("repair", None)] if frozen else [])
 
 
 def _mock_shortcut(monkeypatch, target, icon, index=0):
@@ -357,6 +358,136 @@ def _mock_shortcut(monkeypatch, target, icon, index=0):
     return write
 
 
+@pytest.fixture(name="app")
+def portable_app(tmp_path, monkeypatch):
+    tmp_path = tmp_path.resolve()
+    root = tmp_path / "便携版"
+    root.mkdir()
+    for name in ("GridStruct-V2.exe", "GridStruct-Doc.exe", "gridstruct-dark.ico"):
+        (root / name).touch()
+    profile = tmp_path / "AppData"
+    pinned = profile / "Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar"
+    pinned.mkdir(parents=True)
+    link = pinned / "GridStruct.lnk"
+    link.touch()
+    monkeypatch.setenv("APPDATA", str(profile))
+    monkeypatch.setattr(taskbar, "sys", SimpleNamespace(platform="win32", frozen=True, stderr=sys.stderr))
+    ole = Mock()
+    ole.CoInitialize.return_value = 0
+    shell = Mock()
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(ole32=ole), raising=False)
+    monkeypatch.setattr(ctypes, "oledll", SimpleNamespace(shell32=shell, ole32=ole), raising=False)
+    mode = Mock(return_value="dark")
+    monkeypatch.setattr(taskbar, "taskbar_mode", mode)
+    walk = Mock(wraps=os.walk)
+    monkeypatch.setattr(os, "walk", walk)
+
+    def start(directory, entry="GridStruct-Doc.exe"):
+        taskbar.sys.executable = str(directory / entry)
+        monkeypatch.setattr(taskbar, "APP_DIR", str(directory))
+        taskbar.set_taskbar_app_id()
+
+    return SimpleNamespace(root=root, profile=profile, link=link, start=start, ole=ole, shell=shell,
+                           mode=mode, walk=walk, marker=root / "user-data/taskbar-shortcuts")
+
+
+def test_portable_repair_once_per_directory(app, monkeypatch):
+    target = app.root / "GridStruct-V2.exe"
+    write = _mock_shortcut(monkeypatch, app.root / "old" / target.name, "")
+    app.start(app.root)
+    write.assert_called_once_with(str(app.link), str(target), None)
+    previous = app.marker.read_bytes()
+    app.walk.reset_mock()
+    app.ole.reset_mock()
+    app.mode.reset_mock()
+    app.start(app.root, target.name)
+    assert app.shell.SetCurrentProcessExplicitAppUserModelID.call_count == 2
+    app.walk.assert_not_called()
+    assert not app.ole.mock_calls
+    app.mode.assert_not_called()
+
+    moved = app.root.rename(app.root.with_name("新目录"))
+    app.start(moved)
+    write.assert_called_with(str(app.link), str(moved / target.name), None)
+    assert (moved / app.marker.relative_to(app.root)).read_bytes() != previous
+    app.start(moved)
+    assert app.walk.call_count == app.ole.CoInitialize.call_count == 1
+
+
+def test_portable_marker_is_per_windows_profile(app, monkeypatch):
+    _mock_shortcut(monkeypatch, app.root / "GridStruct-Doc.exe", "")
+    app.start(app.root)
+    previous = app.marker.read_bytes()
+    other = app.profile.rename(app.profile.with_name("另一用户"))
+    monkeypatch.setenv("APPDATA", str(other))
+    app.start(app.root)
+    assert app.walk.call_count == 2
+    assert app.marker.read_bytes() != previous
+
+
+@pytest.mark.parametrize("broken_icon", [False, True])
+def test_portable_rechecks_other_install_until_removed(app, monkeypatch, broken_icon):
+    old = app.root.with_name("旧目录")
+    old.mkdir()
+    target = old / "GridStruct-V2.exe"
+    target.touch()
+    write = _mock_shortcut(monkeypatch, target, old / "missing.ico" if broken_icon else "")
+    app.start(app.root)
+    if broken_icon:
+        write.assert_called_once_with(str(app.link), None, str(app.root / "gridstruct-dark.ico"))
+    else:
+        write.assert_not_called()
+    assert not app.marker.exists()
+
+    target.unlink()
+    old.rmdir()
+    app.start(app.root)
+    write.assert_called_with(str(app.link), str(app.root / target.name), None)
+    assert app.marker.is_file()
+    app.start(app.root)
+    assert app.walk.call_count == 2
+
+
+def test_portable_rechecks_builtin_icon_from_other_install(app, monkeypatch):
+    old = app.root.with_name("旧目录")
+    old.mkdir()
+    icon = old / "gridstruct-light.ico"
+    icon.touch()
+    write = _mock_shortcut(monkeypatch, app.root / "GridStruct-V2.exe", icon)
+    app.start(app.root)
+    write.assert_not_called()
+    assert not app.marker.exists()
+
+    icon.unlink()
+    old.rmdir()
+    app.start(app.root)
+    write.assert_called_once_with(str(app.link), None, str(app.root / "gridstruct-dark.ico"))
+    assert app.marker.is_file()
+    app.start(app.root)
+    assert app.walk.call_count == 2
+
+
+@pytest.mark.parametrize("failure", ["read", "write", "walk", "init"])
+def test_portable_retries_incomplete_scan(app, monkeypatch, failure):
+    target = app.root / "GridStruct-V2.exe"
+    write = _mock_shortcut(monkeypatch, app.root / "old" / target.name, "")
+    with monkeypatch.context() as patch:
+        if failure == "init":
+            patch.setattr(app.ole.CoInitialize, "return_value", -1)
+        elif failure == "walk":
+            patch.setattr(os, "scandir", Mock(side_effect=PermissionError))
+        else:
+            patch.setattr(taskbar, f"_{failure}_shortcut", Mock(side_effect=PermissionError))
+        app.start(app.root)
+    assert not app.marker.exists()
+    assert app.ole.CoUninitialize.call_count == (failure != "init")
+    app.start(app.root)
+    write.assert_called_once_with(str(app.link), str(target), None)
+    assert app.marker.is_file()
+    app.start(app.root)
+    assert app.ole.CoInitialize.call_count == 2
+
+
 @pytest.mark.parametrize("running,pinned,icon,index", [
     ("GridStruct-Doc.exe", "GridStruct-V2.exe", "gridstruct-dark.ico", 0),
     ("GridStruct-V2.exe", "GridStruct-Doc.exe", "gridstruct-dark.ico", 0),
@@ -369,8 +500,10 @@ def test_valid_pinned_shortcut_is_untouched(tmp_path, monkeypatch, running, pinn
         path.parent.mkdir(exist_ok=True)
         path.touch()
     write = _mock_shortcut(monkeypatch, tmp_path / pinned, tmp_path / icon, index)
-    assert not taskbar._repair_shortcut("pinned.lnk", str(tmp_path / running),
-                                        str(tmp_path / "gridstruct-dark.ico"))
+    result = taskbar._repair_shortcut("pinned.lnk", str(tmp_path / running),
+                                      str(tmp_path / "gridstruct-dark.ico"))
+    assert result.repaired == 0
+    assert result.clean == (Path(pinned).parent == Path("."))
     write.assert_not_called()
 
 
@@ -381,7 +514,7 @@ def test_missing_or_unknown_entry_is_skipped(tmp_path, monkeypatch, name):
     for path in (running, icon, tmp_path / "custom.exe"):
         path.touch()
     write = _mock_shortcut(monkeypatch, tmp_path / "old" / name, tmp_path / "missing.ico")
-    assert not taskbar._repair_shortcut("pinned.lnk", str(running), str(icon))
+    assert taskbar._repair_shortcut("pinned.lnk", str(running), str(icon)) == (0, False)
     write.assert_not_called()
 
 
@@ -403,8 +536,8 @@ def test_repair_writes_only_broken_fields(tmp_path, monkeypatch, target, origina
                  tmp_path / "old/gridstruct-light.ico"):
         path.touch()
     write = _mock_shortcut(monkeypatch, tmp_path / target, tmp_path / original_icon, index)
-    assert taskbar._repair_shortcut("pinned.lnk", str(running), str(icon))
-    assert not taskbar._repair_shortcut("pinned.lnk", str(running), str(icon))
+    assert taskbar._repair_shortcut("pinned.lnk", str(running), str(icon)) == (1, True)
+    assert taskbar._repair_shortcut("pinned.lnk", str(running), str(icon)) == (0, True)
     write.assert_called_once_with("pinned.lnk", str(tmp_path / new_target) if new_target else None,
                                   str(icon) if change_icon else None)
 
@@ -481,7 +614,7 @@ def test_repair_stale_pinned_shortcuts(tmp_path):
         _create_shortcut(other, old_exe, old_icon, "Other.App")
         _create_shortcut(current, doc, new_icon, taskbar.APP_ID)
         _create_shortcut(icon_only, new_exe, old_icon, taskbar.APP_ID)
-        assert taskbar._repair_shortcuts(str(pinned), str(doc), str(new_icon)) == 2
+        assert taskbar._repair_shortcuts(str(pinned), str(doc), str(new_icon)) == (2, True)
         assert taskbar._read_shortcut(str(other)) == ("Other.App", str(old_exe), str(old_icon), 0)
         assert taskbar._read_shortcut(str(current)) == (taskbar.APP_ID, str(doc), str(new_icon), 0)
         for shortcut in (stale, icon_only):
@@ -491,6 +624,6 @@ def test_repair_stale_pinned_shortcuts(tmp_path):
         _check_shortcut_launch(current, current.parent)
 
         for running in (doc, new_exe):
-            assert taskbar._repair_shortcuts(str(pinned), str(running), str(new_icon)) == 0
+            assert taskbar._repair_shortcuts(str(pinned), str(running), str(new_icon)) == (0, True)
     finally:
         ole32.CoUninitialize()

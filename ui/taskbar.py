@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from subprocess import list2cmdline
 import sys
+from typing import NamedTuple
 from uuid import UUID
 
 from .icons import APP_DIR
@@ -167,56 +168,77 @@ def _write_shortcut(path, executable, icon):
         _com_call(link, 2, wintypes.ULONG)
 
 
-def _repair_shortcut(path, executable, icon):
+class _RepairResult(NamedTuple):
+    repaired: int
+    clean: bool
+
+
+def _repair_shortcut(path, executable, icon) -> _RepairResult:
     aumid, target_path, icon_path, index = _read_shortcut(path)
+    if aumid != APP_ID:
+        return _RepairResult(0, True)
     # 两个入口共用 AUMID，启动的进程不一定是用户固定的入口。
+    directory = Path(executable).parent
     target = Path(os.path.expandvars(target_path))
     entry = _ENTRIES.get(target.name.lower())
-    if aumid != APP_ID or not entry:
-        return False
-    directory = Path(executable).parent
+    if not entry:
+        return _RepairResult(0, target.parent == directory)
     replacement = None
     if not target.exists():
         replacement = str(directory / entry)
         if not os.path.isfile(replacement):
-            return False
+            return _RepairResult(0, False)
 
+    # 另一份安装仍有效时只修图标，等旧目录移除后再迁移目标。
+    local_target = replacement is not None or target.parent == directory
     # 空图标由 Shell 从目标提取；自定义资源可能使用非零索引。
     source = Path(os.path.expandvars(icon_path))
+    builtin_icon = source.name.lower() in ("gridstruct-light.ico", "gridstruct-dark.ico")
     repair_icon = bool(icon_path) and not source.is_file()
-    if source == Path(icon) and (replacement or target.parent == directory):
+    if source == Path(icon) and local_target:
         repair_icon = index != 0
-    elif replacement and source.name.lower() in ("gridstruct-light.ico", "gridstruct-dark.ico"):
+    elif replacement and builtin_icon:
         old_assets = target.parent / os.path.relpath(Path(icon).parent, directory)
         repair_icon = repair_icon or source.parent == old_assets
+    local_icon = repair_icon or not builtin_icon or source.parent == Path(icon).parent
+    clean = local_target and local_icon
     if not replacement and not repair_icon:
-        return False
+        return _RepairResult(0, clean)
     _write_shortcut(path, replacement, icon if repair_icon else None)
-    return True
+    return _RepairResult(1, clean)
 
 
-def _repair_shortcuts(root, executable, icon):
+def _repair_shortcuts(root, executable, icon) -> _RepairResult:
     if not os.path.isdir(root):
-        return 0
+        return _RepairResult(0, False)
     ole32 = ctypes.windll.ole32
     ole32.CoInitialize.argtypes = [ctypes.c_void_p]
     ole32.CoInitialize.restype = ctypes.c_long
     if ole32.CoInitialize(None) not in (0, 1):
-        return 0
+        return _RepairResult(0, False)
     repaired = 0
+    clean = True
+
+    def incomplete(_error):
+        nonlocal clean
+        clean = False
+
     try:
-        for folder, _, files in os.walk(root):
+        for folder, _, files in os.walk(root, onerror=incomplete):
             for name in files:
                 if not name.lower().endswith(".lnk"):
                     continue
                 try:
-                    repaired += _repair_shortcut(os.path.join(folder, name), executable, icon)
+                    result = _repair_shortcut(os.path.join(folder, name), executable, icon)
                 except OSError:
-                    # 旧快捷方式损坏或被 Shell 占用时跳过，不影响其余条目和启动。
+                    # Shell 可能暂时占用文件，继续修其余条目，下次启动再试。
+                    clean = False
                     continue
+                repaired += result.repaired
+                clean = clean and result.clean
     finally:
         ole32.CoUninitialize()
-    return repaired
+    return _RepairResult(repaired, clean)
 
 
 def _repair_pinned_shortcuts():
@@ -225,11 +247,27 @@ def _repair_pinned_shortcuts():
     if not appdata:
         return 0
     executable = Path(sys.executable).resolve()
+    # 两个入口共享便携目录，但不同 Windows 用户的固定项互不相干。
+    marker = executable.parent / "user-data" / "taskbar-shortcuts"
+    key = f"{os.path.normcase(executable.parent)}\n{os.path.normcase(appdata)}\n".encode()
+    try:
+        if marker.read_bytes() == key:
+            return 0
+        # 迁移中断再搬回原目录时，也不能继续使用旧标记。
+        marker.unlink()
+    except OSError:
+        # 首次运行或标记不可读都要继续修复。
+        pass
+
     icon = os.path.join(APP_DIR, f"gridstruct-{taskbar_mode('light')}.ico")
     if not os.path.isfile(executable) or not os.path.isfile(icon):
         return 0
     pinned = os.path.join(appdata, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned")
-    return _repair_shortcuts(pinned, executable, icon)
+    result = _repair_shortcuts(pinned, executable, icon)
+    if result.clean:
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_bytes(key)
+    return result.repaired
 
 
 def _ensure_icons(hwnd):
