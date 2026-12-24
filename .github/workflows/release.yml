@@ -26,6 +26,8 @@ on:
       - tools/build_portable.py
       - tools/build_release_manifest.py
       - tools/check_update_flow.py
+      - tools/check_defender_release.ps1
+      - tools/check_release_upgrade.py
       - update/**
       - tools/publish_r2.py
       - tests/test_publish_r2.py
@@ -136,9 +138,34 @@ jobs:
           name: GridStruct-V2-portable
           path: dist/GridStruct-V2-*-portable.zip
 
+  # 独立一次性 runner 复用实际发布 ZIP；仅在这里启用 Defender，避免影响常规构建。
+  defender-gate:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v6
+        with:
+          name: GridStruct-V2-portable
+          path: dist
+      - name: Defender 扫描与真实上一版增量升级
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $zip = @(Get-ChildItem dist/GridStruct-V2-*-portable.zip)
+          if ($zip.Count -ne 1) { throw "候选便携 ZIP 不唯一" }
+          .\tools\check_defender_release.ps1 -Zip $zip[0].FullName -Version $env:VERSION -Repository $env:GITHUB_REPOSITORY
+
   # 不写 always() 等状态函数，needs 中任一作业未成功即跳过；发布的是 build 上传的同一份 ZIP。
   publish-release:
-    needs: [checks, build]
+    needs: [checks, build, defender-gate]
     if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
     runs-on: windows-latest
     permissions:
@@ -159,7 +186,7 @@ jobs:
 
   # 复用已发布的同一份 ZIP。R2 失败可单独重跑，不重复创建 GitHub Release。
   r2:
-    needs: [checks, build, publish-release]
+    needs: [checks, build, defender-gate, publish-release]
     if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
     runs-on: windows-latest
     permissions:
