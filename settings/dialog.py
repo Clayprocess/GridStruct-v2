@@ -26,7 +26,7 @@ from .feedback import feedback_template
 from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
 from .update_errors import INVALID_ADDRESS, report_update_error
 
-_VERSION = "0.5.1"
+_VERSION = "0.5.2"
 _FEEDBACK_FILE = Path(__file__).resolve().parents[1] / "assets/app/feedback.txt"
 # 保留旧版内部标识，避免升级后自启项失联或重复。
 _AUTOSTART_VALUE = "PixShot"
