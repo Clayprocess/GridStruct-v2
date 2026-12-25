@@ -2,12 +2,13 @@
 
 import argparse
 from pathlib import Path
+from shutil import copyfile
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.build_guide import add_options, render_manual
-from tools.guide.common import BASE_URL, Edition
+from tools.guide.common import BASE_URL, ROOT, Edition
 from tools.guide.home import render_home
 
 
@@ -18,6 +19,8 @@ def build_site(output, version=None, base_url=BASE_URL, home_href='./index.html'
     output.mkdir(parents=True, exist_ok=True)
     (output / 'index.html').write_text(home, encoding='utf-8', newline='\n')
     (output / 'guide.html').write_text(manual, encoding='utf-8', newline='\n')
+    # 仅为会自动探测站点根目录的浏览器兜底，离线手册不引用额外文件。
+    copyfile(ROOT / 'assets/app/gridstruct.ico', output / 'favicon.ico')
 
 
 def main(argv=None):

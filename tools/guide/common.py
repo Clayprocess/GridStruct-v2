@@ -5,9 +5,12 @@ from html import escape
 from pathlib import Path
 import re
 from runpy import run_path
+from urllib.parse import quote
 
 ASSETS = Path(__file__).resolve().parent
 ROOT = ASSETS.parents[1]
+# styles 包入口会导入 Qt，单独读取纯数据文件以便在发布机上无依赖构建。
+TOKENS = run_path(str(ROOT / 'styles/tokens.py'))
 PROJECT = 'https://github.com/Clayprocess/GridStruct-v2'
 POLICY = f'{PROJECT}/blob/master/docs/CODE_SIGNING_POLICY.md'
 BASE_URL = 'https://downloads.clayclay.cc/stable'
@@ -43,9 +46,7 @@ def page_href(value):
 
 
 def stylesheet(page, body, geometry):
-    # styles 包入口会导入 Qt，单独读取纯数据文件以便在发布机上无依赖构建。
-    tokens = run_path(str(ROOT / 'styles/tokens.py'))
-    palette = {**tokens['GUIDE_MERCURY'], **{f'mark-{k}': v for k, v in tokens['APP_ICON_MARK'].items()}}
+    palette = {**TOKENS['GUIDE_MERCURY'], **{f'mark-{k}': v for k, v in TOKENS['APP_ICON_MARK'].items()}}
     colors = ' '.join(f'--{name}: {value};' for name, value in palette.items())
     rules = [f':root {{ {colors} }}', geometry]
     # 从本页实际使用的图标取并集，手册不携带演示工具条等资源。
@@ -62,6 +63,8 @@ class Edition:
         self.version = default_version() if version is None else version
         self.url = escape(portable_url(self.version, base_url))
         self.mark = (ROOT / 'assets/app/gridstruct.svg').read_text(encoding='utf-8').strip()
+        # 标签栏不一定跟随网页配色，沿用 Windows EXE 的深浅通用色。
+        self.favicon = quote(self.mark.replace('currentColor', TOKENS['APP_EXE_ICON_COLOR']))
 
     def primary(self):
         return (f'<a href="{self.url}" class="primary" download><i class="icon download"></i>'
@@ -97,6 +100,7 @@ class Edition:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <title>{brand} · v{self.version}</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,{self.favicon}">
 <style>{stylesheet(page, body, geometry)}</style>
 </head>
 <body id="top">
