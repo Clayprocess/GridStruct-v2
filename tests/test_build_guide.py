@@ -5,7 +5,8 @@ from html.parser import HTMLParser
 import re
 import subprocess
 import sys
-from xml.etree.ElementTree import TreeBuilder
+from urllib.parse import unquote
+from xml.etree.ElementTree import TreeBuilder, fromstring
 
 import pytest
 
@@ -23,7 +24,7 @@ class GuideParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.tree.start(tag, dict(attrs))
-        if tag in ("meta", "input", "br"):
+        if tag in ("meta", "input", "br", "link"):
             self.tree.end(tag)
 
     def handle_endtag(self, tag):
@@ -128,11 +129,43 @@ def assert_shell(page):
     mark = parse((ROOT / 'assets/app/gridstruct.svg').read_text(encoding='utf-8'))
     assert [cell.attrib for cell in page.findall('.//header//rect')] == [cell.attrib for cell in mark.iter('rect')]
     assert not any(page.findall(f".//{tag}[@src]") for tag in ("script", "img", "iframe"))
-    assert not page.findall(".//link")
+    assert page.findall('.//link') == page.findall('head/link[@rel="icon"]')
+    assert all(link.get('href').startswith('data:image/svg+xml,') for link in page.iter('link'))
     assert all("open" not in node.attrib for node in page.iter("details"))
     ids = [node.attrib['id'] for node in page.iter() if 'id' in node.attrib]
     assert len(ids) == len(set(ids))
     assert all(a.get("href")[1:] in ids for a in page.iter("a") if a.get("href").startswith("#"))
+
+
+def test_official_favicon(page, site):
+    from styles import tokens as T
+
+    source = (ROOT / 'assets/app/gridstruct.svg').read_text(encoding='utf-8').strip()
+    cells = fromstring(source).findall('.//{*}rect')
+    assert len(cells) == 13
+    for document in (page, *site):
+        link, = document.findall('head/link[@rel="icon"]')
+        assert link.get('type') == 'image/svg+xml'
+        media, data = link.get('href').split(',', 1)
+        assert media == 'data:image/svg+xml'
+        svg = unquote(data)
+        icon = fromstring(svg)
+        assert icon.find('{*}g').get('fill') == T.APP_EXE_ICON_COLOR
+        assert svg == source.replace('currentColor', T.APP_EXE_ICON_COLOR)
+        assert [r.attrib for r in icon.findall('.//{*}rect')] == [r.attrib for r in cells]
+        assert not icon.findall('.//{*}image') and not re.search(r'href=|url\(|@import', svg)
+
+    # 浏览器标签栏背景独立于网页主题，按非文本图形的 3:1 下限校验。
+    def luminance(rgb):
+        def linear(c):
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        return sum(w * linear(c / 255) for w, c in zip((0.2126, 0.7152, 0.0722), rgb))
+
+    mark = luminance(bytes.fromhex(T.APP_EXE_ICON_COLOR.removeprefix('#')))
+    for background in ((222, 225, 230), (255, 255, 255), (32, 33, 36), (30, 30, 30)):
+        low, high = sorted((mark, luminance(background)))
+        assert (high + 0.05) / (low + 0.05) >= 3
 
 
 def test_readable_manual(page):
@@ -223,6 +256,8 @@ def test_isolated_site_cli(tmp_path):
     single = tmp_path / 'guide.html'
     subprocess.run([sys.executable, '-I', '-S', ROOT / 'tools/build_guide.py', single, *options], cwd=tmp_path, check=True)
     assert (output / 'guide.html').read_bytes() == single.read_bytes()
+    assert (output / 'favicon.ico').read_bytes() == (ROOT / 'assets/app/gridstruct.ico').read_bytes()
+    assert not (tmp_path / 'favicon.ico').exists()
     home = parse((output / 'index.html').read_text(encoding='utf-8'))
     guide = parse(single.read_text(encoding='utf-8'))
     assert_download(home, '1.2.3', base, count=2)
