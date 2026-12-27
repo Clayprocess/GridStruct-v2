@@ -8,14 +8,17 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent, QPixmap, QTextCursor, QTextDocument, QTextTable
 from PySide6.QtTest import QTest
+from shiboken6 import isValid
 
 from annotate import AnnotationWindow
+from capture import ScreenManager
 from ocr import OCRDocument, OCRResult
 from styles import tokens as T
 from table import PageLayout, TableBlock
 from table.capture import CaptureLayout
 from table.model import GridSpec, Rect, TableCell, TableDocument
 from tools.check_ocr_capture_card import flush
+from ui import TranslationPreview
 
 
 def document(image, rich):
@@ -34,16 +37,20 @@ def document(image, rich):
 def window(qapp, light_theme, tmp_path, monkeypatch):
     monkeypatch.setattr("settings.storage.data_directory", lambda: tmp_path)
     monkeypatch.setattr("ocr.controller._get_service", Mock())
+    screens = ScreenManager.instance().screens
     pixmap = QPixmap(480, 240)
     pixmap.fill(T.PAPER_BACKGROUND)
     with patch("annotate.toolbar.QGuiApplication.screenAt") as screen:
         screen.return_value.availableGeometry.return_value = QRect(-1000, -100, 1000, 480)
+        screen.return_value.refreshRate.return_value = 60
         win = AnnotationWindow(pixmap, QPoint(-840, -80), toolbar_pos=QPoint(-850, 140))
         win.show()
         flush(qapp)
         yield win
         win.close()
         flush(qapp)
+        # 拖动浮条后关闭窗口，录屏仍要用原来的 QScreen 查物理坐标。
+        assert all(map(isValid, screens)) and screens == tuple(qapp.screens())
 
 
 def count_calls(monkeypatch, bar):
@@ -113,6 +120,39 @@ def test_new_result_with_translation(window, qapp, monkeypatch):
     assert window._ocr.adopt_document(document(image, True), image)
     flush(qapp)
     assert counts["set_position_near"] == counts["setGeometry"] == 1
+
+
+def test_translation_drag_limits_and_horizontal_height(window, qapp, monkeypatch):
+    monkeypatch.setattr("translation.is_installed", lambda: False)
+    bar = window._toolbar
+    image = window._render()
+    assert window._ocr.adopt_document(document(image, False), image)
+    bar._translate.click()
+    flush(qapp)
+    card = bar._ocr_feedback
+    preview = card.findChild(TranslationPreview)
+    assert preview.status.isVisible() and "尚未安装" in preview.status.text()
+
+    bounds, size = bar.geometry(), card.size()
+    bar.resize_ocr(QPoint(2000, 2000), (1, 1), bounds, size)
+    flush(qapp)
+    corner = bar.geometry().bottomRight()
+    with patch.object(bar, "set_position_near", wraps=bar.set_position_near) as position:
+        for i in range(100):
+            bar.resize_ocr(QPoint(2000 + i, 2000 + i), (1, 1), bounds, size)
+
+    heights = [bar.height()]
+    for _ in range(6):
+        start = QPoint(card.width() - 2, card.height() // 2)
+        end = start - QPoint(8, 0)
+        width = card.width()
+        QTest.mousePress(card, Qt.LeftButton, pos=start)
+        QTest.mouseMove(card, end)
+        QTest.mouseRelease(card, Qt.LeftButton, pos=end)
+        flush(qapp)
+        assert card.width() == width - 8
+        heights.append(bar.height())
+    assert (corner, position.call_count, heights) == (QPoint(-1, 379), 0, [480] * 7)
 
 
 def test_drag_limits_and_release(window, qapp, monkeypatch):

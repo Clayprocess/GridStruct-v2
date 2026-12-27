@@ -120,6 +120,16 @@ _GAP = T.SPACE_2  # 工具条与选区之间的间距
 _CARD_GAP = T.OVERLAY_GAP
 
 
+def _screen_at(point):
+    # QWidget/QWindow.screen() 会把共享 QScreen 包装归给窗口，关窗后录屏的坐标映射就会失效。
+    return QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+
+
+def _row_height(item, width):
+    # 折行标签的 sizeHint 按建议宽度换行，作为固定区扣除会让每次横向拉伸都丢掉几行高度。
+    return item.heightForWidth(width) if item.hasHeightForWidth() else item.sizeHint().height()
+
+
 class _ToolCaret(QToolButton):
     def paintEvent(self, event):
         option = QStyleOptionToolButton()
@@ -267,7 +277,9 @@ class _OCRCard(QWidget):
     def mousePressEvent(self, event):
         edges = self._edges(event.position().toPoint())
         if event.button() == Qt.LeftButton and any(edges):
-            self.drag = event.globalPosition().toPoint(), edges, self.window().geometry(), self.size()
+            bounds = self.window().geometry()
+            self._frame.setInterval(max(1, round(1000 / _screen_at(bounds.center()).refreshRate())))
+            self.drag = event.globalPosition().toPoint(), edges, bounds, self.size()
         else:
             super().mousePressEvent(event)
 
@@ -275,7 +287,7 @@ class _OCRCard(QWidget):
         if self.drag:
             self._point = event.globalPosition().toPoint()
             if not self._frame.isActive():
-                self._frame.start(max(1, round(1000 / self.window().windowHandle().screen().refreshRate())))
+                self._frame.start()
             return
         x, y = self._edges(event.position().toPoint())
         if x and y:
@@ -835,9 +847,7 @@ class FloatPanel(QWidget):
 
     def resize_ocr(self, delta, edges, bounds, size):
         x, y = edges
-        # QWidget.screen() 让浮卡关闭时连带销毁截图、录屏缓存的 QScreen 包装对象。
-        screen = QGuiApplication.screenAt(bounds.center()) or QGuiApplication.primaryScreen()
-        geo = screen.availableGeometry()
+        geo = _screen_at(bounds.center()).availableGeometry()
         dx = delta.x() * x
         dy = delta.y() * y
         dx = min(dx, bounds.left() - geo.left() if x < 0 else geo.right() - bounds.right())
@@ -902,7 +912,7 @@ class FloatPanel(QWidget):
         if fitted == self._ocr_fitted:
             # 编辑不重算正文行数，但改完最后一处待核对文字时，提示行的空间要收回。
             card = self._ocr_feedback
-            if card.isVisible() and card.height() != card.sizeHint().height():
+            if card.isVisible() and card.height() != _row_height(card, card.width()):
                 self.set_position_near(self._near)
             return
         self._ocr_fitted = fitted
@@ -1141,10 +1151,10 @@ class FloatPanel(QWidget):
         card.layout().setSpacing(gap)
         narrow = card.width() < T.OCR_CARD_WIDTH
         self._ocr_header.setDirection(QHBoxLayout.TopToBottom if narrow else QHBoxLayout.LeftToRight)
-        fixed = pad + gap + self._ocr_header.sizeHint().height() + gap
+        width = card.width() - 2 * inset
         notes = not self._ocr_pending.isHidden()
-        if notes:
-            fixed += self._ocr_notes.sizeHint().height() + gap
+        notes_height = _row_height(self._ocr_notes, width) + gap if notes else 0
+        fixed = pad + gap + _row_height(self._ocr_header, width) + gap + notes_height
         panel = next((p for p in card.findChildren(TranslationPreview) if p.isVisible()), None)
         minimum = 0
         if panel:
@@ -1152,8 +1162,8 @@ class FloatPanel(QWidget):
             panel.layout().setSpacing(gap)
             panel.title.setVisible(not narrow)
             # 切到原文时译文说明也会隐藏。按内容算双正文所需高度，不能沿用上一帧显隐状态。
-            details = sum(label.sizeHint().height() + gap for label in (panel.status, panel.error) if label.text())
-            fixed += 3 * gap + panel.layout().itemAt(0).sizeHint().height() + details
+            details = sum(_row_height(label, width) + gap for label in (panel.status, panel.error) if label.text())
+            fixed += 3 * gap + _row_height(panel.layout().itemAt(0), width) + details
             minimum = self._translation_minimum(panel)
         self._measure_editor()
         self._card_minimum = fixed + self._ocr_minimum + minimum
@@ -1170,7 +1180,7 @@ class FloatPanel(QWidget):
             panel.set_body_visible(not source)
         if single:
             # 两个编辑器都保留，矮屏只展示一个正文，避免切换时丢选区。
-            fixed -= gap + (self._ocr_notes.sizeHint().height() + gap if notes else 0)
+            fixed -= gap + notes_height
             if source:
                 fixed -= details
             self._card_minimum = fixed + (self._ocr_minimum if source else minimum)
@@ -1186,8 +1196,7 @@ class FloatPanel(QWidget):
             bounds, edges, geo = resize_anchor
         else:
             anchor = self._manual if self._manual is not None else rect.center()
-            screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
-            geo = screen.availableGeometry()
+            geo = _screen_at(anchor).availableGeometry()
         pad, gap = self._fit_rows(geo)
         margins = self._root_layout.contentsMargins()
         bar = self._button_row.size()
