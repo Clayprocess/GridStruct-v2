@@ -6,7 +6,7 @@
 """
 
 from PySide6.QtCore import QSignalBlocker, Signal, Slot
-from PySide6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLayout
 from PySide6.QtWidgets import QTextEdit
 from styles import tokens as T
 from ui import ask_confirmation
@@ -62,6 +62,7 @@ class OCRTextEdit(QTextEdit):
         self.setAcceptRichText(False)
         self._mode = mode
         self._document = None
+        self._height_key = None
         self.spans = []
         # 两边互相定位时，别让对方的回应再反过来挪自己。
         self._syncing = False
@@ -130,13 +131,38 @@ class OCRTextEdit(QTextEdit):
         self.ensureCursorVisible()
         self.setFocus()
 
-    def content_height(self, width):
-        """排好版后整篇的高度（含边距），卡片按它决定编辑框高几行。"""
-        document = self.document().clone(self)
-        document.setTextWidth(width)
-        height = document.size().height()
-        document.deleteLater()
-        return height
+    def content_height(self, width, limit):
+        """只缓存当前视口，拖宽时不积攒历次尺寸。"""
+        key = (self.document().revision(), self._document.layout, self.font().key(), self.logicalDpiY(),
+               self.devicePixelRatioF(), width, limit)
+        if self._height_key != key:
+            self._height = self._measure_body(width, limit)
+            self._height_key = key
+        return self._height
+
+    def _measure_body(self, width, limit):
+        # 单行排版可能把整页并成一段。先截取足够铺满卡片的前缀，再按实际折行逐行计高。
+        doc = self.document()
+        height = 2 * doc.documentMargin()
+        line_height = self.fontMetrics().lineSpacing() * 1.4
+        available = max(1, width - height)
+        block = doc.begin()
+        while block.isValid():
+            cursor = QTextCursor(block)
+            length = min(block.length() - 1, int(available * (limit / line_height + 1)))
+            cursor.setPosition(block.position() + length, QTextCursor.KeepAnchor)
+            layout = QTextLayout(cursor.selectedText(), self.font(), self.viewport())
+            layout.setTextOption(doc.defaultTextOption())
+            layout.beginLayout()
+            while height < limit and (line := layout.createLine()).isValid():
+                line.setLineWidth(available)
+                height += line_height
+            layout.endLayout()
+            if height >= limit or length < block.length() - 1:
+                return limit
+            height += block.blockFormat().bottomMargin()
+            block = block.next()
+        return min(height, limit)
 
     # ---- 文档与编辑框同步 ----
 

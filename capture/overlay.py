@@ -1,5 +1,6 @@
 # 每屏保留原生截图，控制器共享全局逻辑选区，避免混合 DPI 跨窗重采样。
 import ctypes
+from ctypes.wintypes import MSG
 import time
 from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QPlainTextEdit, QTextEdit
 from PySide6.QtGui import QPainter, QPen, QColor, QCursor, QRegion, QKeyEvent
@@ -71,6 +72,7 @@ class ScreenShotWindow(QObject):
         self._snap_anim.valueChanged.connect(self._snap_step)
         self._drag_mode = None
         self._drag_start = QPoint()
+        self._replacement = QRect()
         self._wheel_delta = 0
         self._pending_snap = None  # 空框表示已按下，正在等待该点的控件。
         self._pending_pixels = None
@@ -109,7 +111,25 @@ class ScreenShotWindow(QObject):
 
     def dragging(self):
         """正在拖出、移动或调整选区（按下后选区已经变化）。同 PixPin，这时不显示工具条。"""
+        if self._drag_mode == "replace":
+            return bool(self._replacement)
         return self._drag_mode is not None and (self._sel != self._sel_start or self.selection_pixels != self._pixels_start)
+
+    def _display_selection(self):
+        # 重框预览不改已提交的选区，快捷键、裁剪、撤销始终读取同一份数据。
+        return (self._replacement, None) if self._replacement else (self._sel, self.selection_pixels)
+
+    def freeze_background(self):
+        # 每屏各有一个原生遮罩，串成所有者链，让跨屏画布始终高于全部遮罩。
+        owner = None
+        for window in self._windows:
+            window.setFocusPolicy(Qt.NoFocus)
+            window.setAttribute(Qt.WA_ShowWithoutActivating)
+            handle = window.windowHandle()
+            handle.setFlag(Qt.WindowDoesNotAcceptFocus)
+            handle.setTransientParent(owner)
+            owner = handle
+        return owner
 
     def _build_windows(self):
         self._screen_region = QRegion()
@@ -216,6 +236,7 @@ class ScreenShotWindow(QObject):
         self._grid = None
         self.selection_pixels = None
         self._clear_press()
+        self._replacement = QRect()
         self._snap_pixels = self._shown_pixels = None
         self._snap_anim.stop()
         self.selectionChanged.emit(QRect())
@@ -273,6 +294,8 @@ class ScreenShotWindow(QObject):
     def eventFilter(self, watched, event):
         if (not self._frozen and not self._closed and isinstance(watched, QWidget)
                 and watched.window() in self._windows + self._keyboard_windows):
+            if watched in self._windows and event.type() in (QEvent.UngrabMouse, QEvent.WindowDeactivate):
+                self._cancel_replacement()
             if event.type() == QEvent.KeyPress:
                 editors = (QLineEdit, QTextEdit, QPlainTextEdit)
                 if isinstance(watched, editors) or isinstance(watched.window().focusWidget(), editors):
@@ -376,7 +399,7 @@ class ScreenShotWindow(QObject):
         return QRegion(rect.adjusted(-margin, -margin, margin, margin)) - QRegion(rect.adjusted(margin, margin, -margin, -margin))
 
     def _selection_region(self, previous):
-        return self._changed_region(*previous, self._sel, self.selection_pixels)
+        return self._changed_region(*previous, *self._display_selection())
 
     def _hover_region(self):
         region = QRegion()
@@ -458,9 +481,22 @@ class ScreenShotWindow(QObject):
     def _contains_selection(self, pos, pixel):
         return self.selection_pixels.contains(pixel) if self.selection_pixels is not None else self._sel.contains(pos)
 
+    def _cancel_replacement(self):
+        if self._drag_mode != "replace":
+            return
+        self._discard_move()
+        self._drag_mode = None
+        if self._replacement:
+            previous, dirty = self._display_selection(), self._hover_region()
+            self._replacement = QRect()
+            self._update_hover(self._pointer_pos)
+            self.update(dirty | self._selection_region(previous) | self._hover_region())
+            self.selectionChanged.emit(QRect(self._sel))
+
     def mouse_press(self, event):
         if self._frozen or self._refreshing or event.button() != Qt.LeftButton:
             return
+        self._cancel_replacement()
         if self._click_timer.isActive():
             self._snap.pause()
         self._clear_press()
@@ -484,7 +520,9 @@ class ScreenShotWindow(QObject):
         elif self._contains_selection(pos, point):
             self._drag_mode = "move"
             self._set_cursor(Qt.SizeAllCursor)
-        elif not self._sel and (rect := self._snap.press(*sample)) is not None:
+        elif self._sel:
+            self._drag_mode = "replace"
+        elif (rect := self._snap.press(*sample)) is not None:
             self._drag_mode = None
             if rect:
                 self._lock_snap(rect, self._snap.pixels)
@@ -492,7 +530,7 @@ class ScreenShotWindow(QObject):
                 self._pending_snap = QRect()
                 self._grid = None
                 self._show_snap(QRect())
-        elif not self._sel and self._snap_pixels is None and self._snap_rect.contains(pos):
+        elif self._snap_pixels is None and self._snap_rect.contains(pos):
             self._lock_snap(self._snap_rect, None)
         else:
             self._drag_mode = "create"
@@ -541,7 +579,7 @@ class ScreenShotWindow(QObject):
         self._move(self._move_sample(event.globalPosition()), event.modifiers())
 
     def _move(self, sample, modifiers):
-        previous, dirty = (self._sel, self.selection_pixels), self._hover_region()
+        previous, dirty = self._display_selection(), self._hover_region()
         self._pointer_pos, self._pointer_pixel, self._pointer_screen = sample
         pos = self._pointer_pos
         self._pick_pixel()
@@ -571,8 +609,13 @@ class ScreenShotWindow(QObject):
                 self._select_pixels(anchor.united(QRect(self._pointer_pixel, self._pointer_pixel)))
             else:
                 self._select_cells(self._grid.span(self._cell_anchor, last))
-        elif self._drag_mode in ("create", "cells"):
-            self.selection_pixels = None
+        elif self._drag_mode in ("create", "cells", "replace"):
+            if self._drag_mode == "replace" and (pos - self._drag_start).manhattanLength() < QApplication.startDragDistance():
+                if self._replacement:
+                    self._replacement = QRect()
+                    self.selectionChanged.emit(QRect(self._sel))
+                self.update(dirty | self._selection_region(previous) | self._hover_region())
+                return
             if square:
                 # 同 PixPin：按住 Shift 锁定 1:1，以按下点为锚点。边长先按锚点到屏幕边缘的
                 # 距离收住，否则末尾的 intersected 会把正方形裁成长方形。
@@ -580,7 +623,14 @@ class ScreenShotWindow(QObject):
                 room_y = self._vg.bottom() - self._drag_start.y() if dy >= 0 else self._drag_start.y() - self._vg.top()
                 side = min(max(abs(dx), abs(dy)), room_x, room_y)
                 pos = self._drag_start + QPoint(side if dx >= 0 else -side, side if dy >= 0 else -side)
-            self._sel = QRect(self._drag_start, pos).normalized()
+            rect = QRect(self._drag_start, pos).normalized()
+            if self._drag_mode == "replace":
+                self._replacement = rect.intersected(self._vg)
+                self.update(dirty | self._selection_region(previous) | self._hover_region())
+                self.selectionChanged.emit(QRect(self._replacement))
+                return
+            self.selection_pixels = None
+            self._sel = rect
         elif self._drag_mode == "move":
             self._sel = self._sel_start.translated(dx, dy)
             self._clamp_position(self._sel, self._vg)
@@ -620,10 +670,20 @@ class ScreenShotWindow(QObject):
                 self._click_timer.start()
             return
         # Qt 双击前先送一次完整的按下和松开。原地点击不能重算网格边线或解除吸附。
-        stationary = (self._drag_mode not in (None, "create", "cells") and self._sel == self._sel_start
+        stationary = (self._drag_mode not in (None, "create", "cells", "replace") and self._sel == self._sel_start
                       and sample[1] == self._drag_pixel)
         if not stationary:
             self._move(sample, event.modifiers())
+        if self._drag_mode == "replace":
+            rect = self._replacement
+            if rect.width() < _MIN_SIZE or rect.height() < _MIN_SIZE:
+                self._cancel_replacement()
+                return
+            self._drag_mode = None
+            self._replacement = QRect()
+            self._before_trim = None
+            self._set_selection(rect)
+            return
         previous, dirty = (self._sel, self.selection_pixels), self._hover_region()
         if not stationary and (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier) or self._drag_mode == "move"
                                or self.selection_pixels is None or (self._drag_mode == "cells" and not self._cell_rect)):
@@ -659,7 +719,8 @@ class ScreenShotWindow(QObject):
             self._accept_selection()
 
     def can_undo_trim(self):
-        return self._before_trim is not None and self._drag_mode is None
+        return self._before_trim is not None and (self._drag_mode is None or
+                                                  self._drag_mode == "replace" and not self._replacement)
 
     def undo_trim(self):
         if self.can_undo_trim():
@@ -676,6 +737,7 @@ class ScreenShotWindow(QObject):
     def confirm(self):
         if self._ended or self._closed or self._refreshing or self._sel.isEmpty():
             return False
+        self._cancel_replacement()
         self._ended = True
         self._frozen = self._keep_open
         self._stop_input()
@@ -690,7 +752,7 @@ class ScreenShotWindow(QObject):
 
     def key_press(self, event, window):
         if self._frozen:
-            # 标注时选区外遮罩仍能获得焦点，Esc 必须交给标注窗口走退出确认。
+            # 交接前已入队的 Esc 也必须走标注窗口的退出确认。
             if event.key() == Qt.Key_Escape:
                 self.actionRequested.emit("escape")
             return
@@ -698,6 +760,7 @@ class ScreenShotWindow(QObject):
             return
         key, modifiers = event.key(), event.modifiers()
         if key != Qt.Key_Escape:
+            self._cancel_replacement()
             self._flush_move()
         if key == Qt.Key_Escape:
             # 框选阶段还没有标注，退出不会丢东西，不打断。
@@ -828,7 +891,8 @@ class ScreenShotWindow(QObject):
 
     def size_tip(self):
         """尺寸提示的全局矩形和文字。"""
-        size = self._shot.pixel_size(self._sel, self.selection_pixels)
+        rect, pixels = self._display_selection()
+        size = self._shot.pixel_size(rect, pixels)
         text = f"{size.width()} × {size.height()} px"
         if self.browsing_history:
             text += f" · 历史 {self._index + 1}/{len(self._history)} · 按 . 前进"
@@ -837,11 +901,11 @@ class ScreenShotWindow(QObject):
         fm = self._windows[0].fontMetrics()
         width, height = fm.horizontalAdvance(text) + 16, fm.height() + 10
         # 同 PixPin：尺寸固定在选区左上角上方，才点得到；上方放不下就放进选区内侧。
-        area = next((w.frame.geometry for w in self._windows if w.frame.geometry.contains(self._sel.topLeft())), self._vg)
-        top = self._sel.top() - height - 6
+        area = next((w.frame.geometry for w in self._windows if w.frame.geometry.contains(rect.topLeft())), self._vg)
+        top = rect.top() - height - 6
         if top < area.top():
-            top = self._sel.top() + 6
-        left = min(self._sel.left(), area.right() - width + 1)
+            top = rect.top() + 6
+        left = min(rect.left(), area.right() - width + 1)
         return QRect(left, top, width, height), text
 
     def _edit_size(self):
@@ -999,6 +1063,11 @@ class _ScreenOverlay(QWidget):
             hint += " · 未框选时 R 复用上次选区"
         self.loupe = PipettePopup(frame.pixmap, hint=hint, origin=frame.physical_origin)
 
+    def nativeEvent(self, kind, message):
+        if self.controller._frozen and kind == b"windows_generic_MSG" and MSG.from_address(int(message)).message == 0x21:
+            return True, 4  # WM_MOUSEACTIVATE → MA_NOACTIVATEANDEAT，不提层，也不把点击交给桌面。
+        return super().nativeEvent(kind, message)
+
     def hover_region(self):
         c = self.controller
         region = QRegion()
@@ -1007,7 +1076,7 @@ class _ScreenOverlay(QWidget):
         if not c._guides:
             return region
         geo = self.frame.geometry
-        center = c._sel.center() if not c._sel.isNull() else c._pointer_pos
+        center = c._display_selection()[0].center() if c._sel else c._pointer_pos
         x, y = center.x(), center.y()
         return region | (QRegion(QRect(x - 1, geo.top(), 3, geo.height())) | QRegion(QRect(geo.left(), y - 1, geo.width(), 3))).intersected(QRegion(geo))
 
@@ -1017,7 +1086,7 @@ class _ScreenOverlay(QWidget):
         with QPainter(self) as painter:
             painter.drawPixmap(0, 0, self.frame.pixmap)
             # 同 V1/PixPin：选区和悬停吸附到的元素都不压暗。
-            pixels = c.selection_pixels if c._sel else c._shown_pixels
+            selection, pixels = c._display_selection() if c._sel else (c._snap_shown, c._shown_pixels)
             painter.save()
             if pixels is not None:
                 # 直接在本屏原生像素空间挖洞，整数逻辑外接框只用于布局。
@@ -1028,13 +1097,13 @@ class _ScreenOverlay(QWidget):
             else:
                 scale = 1
                 bounds = self.rect()
-                lit = (c._sel if c._sel else c._snap_shown).translated(-offset)
+                lit = selection.translated(-offset)
             painter.setClipRegion(QRegion(bounds) - QRegion(lit))
             painter.fillRect(bounds, _DIM)
             painter.setClipping(False)
             if not lit.isNull():
                 # 保留不同阶段的线宽，描边始终在内容外侧。
-                preview = c._sel.isNull() or c._drag_mode == "create"
+                preview = c._sel.isNull() or c._drag_mode == "create" or bool(c._replacement)
                 if preview:
                     width = round(T.CAPTURE_PREVIEW_LINE_WIDTH * scale * (1 + c._snap_emphasis))
                     for part in QRegion(lit.adjusted(-width, -width, width, width)) - QRegion(lit):
@@ -1073,7 +1142,7 @@ class _ScreenOverlay(QWidget):
                     painter.setPen(QColor(T.DARK["foreground"]))
                     painter.drawText(tip, Qt.AlignCenter, text)
             if c._guides and not c._frozen:
-                center = (c._sel.center() if not c._sel.isNull() else c._pointer_pos) - offset
+                center = (selection.center() if c._sel else c._pointer_pos) - offset
                 painter.setPen(QPen(QColor(*T.CAPTURE_GUIDE), 1, Qt.DashLine))
                 painter.drawLine(center.x(), 0, center.x(), self.height())
                 painter.drawLine(0, center.y(), self.width(), center.y())

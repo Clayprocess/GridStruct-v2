@@ -177,8 +177,8 @@ class OCRTextEdit(TextEditor):
         super().resizeEvent(event)
         self._fit_summary()
 
-    def content_height(self, width):
-        height = super().content_height(width)
+    def content_height(self, width, limit):
+        height = super().content_height(width - self._gutter, limit)
         # 卡片按三行正文定最小高度。状态栏另计，避免刚好两行的金额被挤出视口。
         minimum = self.fontMetrics().lineSpacing() * 1.4 * T.OCR_SOURCE_LINES + 2 * self.document().documentMargin()
         return max(height, minimum) + self._footer_height(width) + T.SPACE_2 + T.HAIRLINE

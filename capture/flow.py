@@ -297,6 +297,7 @@ class ScreenshotFlow(QObject):
                                      capture_region=rect, toolbar_pos=toolbar_pos, toolbar=panel,
                                      longshot=not self._win.browsing_history,
                                      record=bool(getattr(self._app, "record_flow", None)))
+        self._ann.stack_above(self._win.freeze_background())
         self._ann.recordRequested.connect(self._record_region)
         self._ann.finished.connect(self._on_finished)
         self._ann.cancelled.connect(self._cleanup)

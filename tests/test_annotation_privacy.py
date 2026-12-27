@@ -435,6 +435,45 @@ def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
             canvas.deleteLater()
 
 
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_smart_primary_feedback(qapp, tmp_path, mode):
+    from PySide6.QtCore import QPoint
+    from annotate import AnnotationWindow
+    from settings import get_settings
+
+    source = QPixmap(480, 300)
+    source.fill(T.PAPER_BACKGROUND)
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service") as service:
+        service.return_value.active = None
+        window = AnnotationWindow(source, QPoint(), mode)
+        bar = window._toolbar
+        button = bar._buttons["mosaic"]
+        try:
+            window.select_tool("same")
+            window.select_tool("smart")
+            assert window._privacy.running and button.isChecked() and bar.selected_tool() == "smart"
+            assert "识别中" in button.accessibleName() and bar._smart_progress.isVisible()
+            assert bar._icon_names["mosaic"] == "eye-off"
+            window.trigger_action("undo")
+            assert not bar._smart_progress.isVisible() and "识别中" not in button.accessibleName()
+            window.select_tool("smart")
+            window._privacy._finished(window._privacy._request, [OCRResult(QRect(2, 3, 70, 20), "Test", 1)], "")
+            assert button.isChecked() and "脱敏复核" in button.toolTip() and not bar._smart_progress.isVisible()
+            assert bar._variant["mosaic"] == get_settings().value("annotation/mosaic_tool") == "same"
+            assert bar._icon_names["mosaic"] == "eye-off"
+            button.click()
+            assert bar.selected_tool() == window._canvas.tool_id == "same"
+            assert bar._icon_names["mosaic"] == "select-all" and "复核" not in button.toolTip()
+            window.select_tool("smart")
+            window.select_tool("rect")
+            assert not button.isChecked() and bar._icon_names["mosaic"] == "select-all"
+            for expected in ("mosaic", "same", "mosaic"):
+                QTest.keyClick(window._canvas, Qt.Key_4)
+                assert window._canvas.tool_id == expected
+        finally:
+            window.close()
+
+
 def test_legacy_smart_preference(qapp, tmp_path):
     with patch("settings.storage.data_directory", return_value=tmp_path):
         from settings import get_settings
