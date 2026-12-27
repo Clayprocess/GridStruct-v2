@@ -510,7 +510,7 @@ def test_document_translation(qapp, panel, tmp_path, mode):
     assert isinstance(doc.preview.blocks[0], ColumnGroup)
     assert editor.isReadOnly()
     translations = {"Blue tiles": "蓝色砖", "Green tiles": "绿色砖", "Item name": "名称",
-                    "Unit count": "数量", "Due date": "到期日",
+                    "Unit count": "数量", "Due date": "到期日", "Cost": "成本",
                     "Wood blocks": "木块", "Paper bags": "纸袋", "Closing notes": "附注"}
 
     def translate(text, *args, on_delta, **kwargs):
@@ -535,7 +535,7 @@ def test_document_translation(qapp, panel, tmp_path, mode):
     assert left.toPlainText() == "蓝色砖" and right.toPlainText() == "绿色砖"
     assert left.x() < right.x() and left.y() == right.y()
     assert isinstance(grid, QTableWidget) and grid.item(1, 0).text() == "木块"
-    assert grid.item(0, 3).text() == "Cost"
+    assert grid.item(0, 3).text() == "成本"
     assert grid.item(1, 2).text() == "2031-03-15" and notes.toPlainText() == "附注"
     assert ref.output.viewport().graphicsEffect() is None
     assert QRect(0, 0, 1200, 820).contains(panel.geometry())

@@ -21,10 +21,12 @@ _CN_DATE = re.compile(r"[〇零一二三四五六七八九]{4}年[一二三四�
 _CN_AMOUNT = re.compile(
     r"(?:人民币(?:[(（]大写[)）])?)?[零壹贰叁肆伍陆柒捌玖拾佰仟万亿]+[元圆角分整][零壹贰叁肆伍陆柒捌玖角分整正]*"
 )
+_CODE = re.compile(r"[A-Z0-9]+(?:[-_/.][A-Z0-9]+)*")
+_JOINED_CODE = re.compile(r"[A-Z]{1,3}(?:[-_/][A-Z]{1,3})+")
 
 
 def skip_reason(text):
-    """表格没有类型标签，沿用试用版保守策略，单个英文词也跳过。"""
+    """表格保留原值和整格强码，不以大小写、词数或局部连接符推断编号。"""
     value = unicodedata.normalize("NFKC", text).strip()
     if not value:
         return "空白"
@@ -36,16 +38,24 @@ def skip_reason(text):
     ):
         return "金额或公式"
     if any(c.isdigit() for c in value):
+        if _PERIOD_RANGE.fullmatch(compact) or re.fullmatch(_DATE, value):
+            return "日期"
+        if _AMOUNT.fullmatch(compact):
+            return "金额或数字"
+        if _CODE.fullmatch(value):
+            return "疑似编号"
+        # 表格可能把标签与数值识别到同一格，不能让模型改写其中的数字。
         return "含数字"
+    if _JOINED_CODE.fullmatch(value):
+        return "疑似编号"
     if identifier := _IDENTIFIER.search(value):
         # 表头本身不含编号；无数字的编码也要保护，如「编号：ABC」。
-        suffix = value[identifier.end():]
+        suffix = value[identifier.end():].strip()
         if not suffix.strip(" .:#"):
             return None
-        if re.fullmatch(r"\s*[.:#]\s*[A-Za-z]+|\s*[A-Z]+", suffix):
+        if _CODE.fullmatch(suffix) or re.fullmatch(r"[.:#]\s*[A-Za-z]+(?:[-_/.][A-Za-z]+)*", suffix):
             return "疑似编号"
-    if (re.search(r"[A-Za-z]+[-_/][A-Za-z]+", value)
-            or re.fullmatch(r"[A-Za-z]+[.!]?", value) or value.isascii() and value.isupper()):
+    if re.fullmatch(r"[A-Za-z]|[A-Z]{2,3}", value):
         return "疑似编号"
     return "" if any(c.isalpha() for c in value) else "非文字"
 
@@ -71,7 +81,6 @@ _AMOUNT = re.compile(
 )
 _PERIOD = r"\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?|第?[1-4]季度)?|\d{4}Q[1-4]|Q[1-4]\d{4}"
 _PERIOD_RANGE = re.compile(rf"(?:{_PERIOD})(?:[-–—~至](?:{_PERIOD}))?")
-_CODE = re.compile(r"[A-Z0-9]+(?:[-_/.][A-Z0-9]+)*")
 
 
 def is_value_block(text):
@@ -87,7 +96,7 @@ def is_value_block(text):
     # 编号保留空格和大小写差异，避免把 Year 2、3-year 和普通大写标题当成代码。
     if any(c.isdigit() for c in value):
         return bool(_CODE.fullmatch(value) or re.fullmatch(r"[A-Za-z]{1,3}[-_/]?\d+(?:[-/.]\d+)*", value))
-    return bool(re.fullmatch(r"[A-Z]{1,3}(?:[-_/][A-Z]{1,3})+", value))
+    return bool(_JOINED_CODE.fullmatch(value))
 
 
 _ID_PREFIX = re.compile(rf"(?:{_IDENTIFIER.pattern}|(?:编号|编码|单号)为|\b(?:number|reference)\b)[\s.:#]*$", re.I)
