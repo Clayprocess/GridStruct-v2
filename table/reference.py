@@ -553,14 +553,25 @@ class ComparisonLink(QObject):
 
     def _clear(self):
         self.refresh.stop()
-        if self.panel.cells:
-            for view, gap in self.gaps.items():
+        self.active = self.pending = None
+        for view in (self.source, self.output):
+            view.viewport().removeEventFilter(self)
+            if self.panel.cells:
                 view.verticalScrollBar().rangeChanged.disconnect(self.space.schedule)
                 view.verticalScrollBar().valueChanged.disconnect(self._scrolled)
-                view.parentWidget().layout().removeItem(gap)
+                view.currentCellChanged.disconnect(self._changed)
+                view.itemSelectionChanged.disconnect(self._changed)
+                view.parentWidget().layout().removeItem(self.gaps[view])
+            else:
+                view.verticalScrollBar().valueChanged.disconnect(self._updated)
+                view.cursorPositionChanged.disconnect(self._changed)
+                view.selectionChanged.disconnect(self._changed)
+        if self.panel.cells:
+            self.output.cellChanged.disconnect(self._translated)
             self.source.itemDelegate().linked = ()
             self.source.viewport().update()
         else:
+            self.panel.changed.disconnect(self._updated)
             _mark(self.source)
             for edge in self.edges.values():
                 edge.hide()

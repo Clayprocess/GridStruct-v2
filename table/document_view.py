@@ -2,7 +2,7 @@
 
 from math import ceil
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QScrollArea,
@@ -41,9 +41,13 @@ class _Paragraph(QTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(T.SPACE_1)
-        self.document().documentLayout().documentSizeChanged.connect(
-            lambda size: self.setFixedHeight(ceil(size.height())))
+        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
         self.setPlainText(block.text)
+
+    def _fit_height(self, size):
+        height = ceil(size.height())
+        if self.minimumHeight() != height:
+            self.setFixedHeight(height)
 
     def wheelEvent(self, event):
         event.ignore()
@@ -52,6 +56,9 @@ class _Paragraph(QTextEdit):
 class _Table(QTableWidget):
     def __init__(self, document, readonly):
         super().__init__()
+        self._refit = QTimer(self, singleShot=True)
+        self._refit.timeout.connect(self.fit)
+        self.horizontalScrollBar().rangeChanged.connect(self._schedule_fit)
         self.setObjectName("DocumentGrid")
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionMode(QTableWidget.NoSelection)
@@ -82,22 +89,60 @@ class _Table(QTableWidget):
                     font.setBold(True)
                     item.setFont(font)
                 self.setItem(r, c, item)
+        self._measured = None
         self.fit()
 
-    def fit(self, row=None):
-        if row is None:
+    def clear_text(self):
+        for row in range(self.rowCount()):
+            for column in range(self.columnCount()):
+                self.item(row, column).setText("")
+        self._measured = None
+        self._schedule_fit()
+
+    def fit(self):
+        # Stretch 受最小列宽约束，视口变宽并不一定改变换行位置。
+        widths = tuple(self.columnWidth(c) for c in range(self.columnCount()))
+        key = widths, self.font(), self.logicalDpiY(), self.devicePixelRatioF()
+        if self._measured != key:
+            self._measured = key
             self.resizeRowsToContents()
-        else:
-            self.resizeRowToContents(row)
+        self._fit_height()
+
+    def fit_row(self, row):
+        self.resizeRowToContents(row)
+        self._fit_height()
+
+    def _fit_height(self):
         bar = self.horizontalScrollBar()
-        # Qt 只画单元格右边和下边，样式表补的上边框也要计入高度。
+        # 横滚条的占位变化只改外框高度，不重新量行。
         height = self.contentsMargins().top() + self.verticalHeader().length()
-        self.setFixedHeight(height + (bar.sizeHint().height() if bar.maximum() else 0))
+        if bar.maximum():
+            height += bar.sizeHint().height()
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
+
+    def _schedule_fit(self):
+        if self.isVisible():
+            self._refit.start(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._schedule_fit()
+
+    def hideEvent(self, event):
+        self._refit.stop()
+        super().hideEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if event.oldSize().width() != self.width():
-            self.fit()
+        # QAbstractScrollArea 转发的是视口事件，不能和含边框的外表宽比较。
+        if event.oldSize().width() != event.size().width():
+            self._schedule_fit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange, QEvent.DevicePixelRatioChange):
+            self._schedule_fit()
 
     def wheelEvent(self, event):
         if event.angleDelta().x():
@@ -172,9 +217,7 @@ class BlockView(QScrollArea):
             if isinstance(view, QTextEdit):
                 view.clear()
             else:
-                for row in range(view.rowCount()):
-                    for column in range(view.columnCount()):
-                        view.item(row, column).setText("")
+                view.clear_text()
 
     def _highlight(self, index, active):
         view = self.views[index]

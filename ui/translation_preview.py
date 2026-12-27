@@ -396,7 +396,6 @@ class TranslationPreview(QFrame):
     def __init__(self, owner, *, text="", cells=(), extent=None, spans=(), compact=False, output=None):
         self.dismiss(owner)
         super().__init__(owner)
-        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setObjectName("TranslationPreview")
         self.setAccessibleName("参考译文")
         QShortcut(QKeySequence("Escape"), self, self.close)
@@ -533,18 +532,30 @@ class TranslationPreview(QFrame):
         elif not self.spatial and self.copy.isEnabled():
             self._copy()
 
-    def hideEvent(self, event):
-        # 分栏折叠、浮条暂隐都会向子控件发送 Hide，但并没有关闭译文。
-        if not self.isHidden():
-            return super().hideEvent(event)
+    def closeEvent(self, event):
+        # 折叠分栏或暂隐浮条也会收到 Hide；只有明确关闭才丢弃本代任务。
+        if self._session is None:
+            return
+        self._session.packageChanged.disconnect(self._package_changed)
+        self._session = None
+        self.direction.blockSignals(True)
+        # 信号槽与排队的下一格都以任务对象本身为代次，先失效再通知后台。
+        task, self.task = self.task, None
+        if task:
+            task.cancel.set()
+        self._stream.blockSignals(True)
+        self._stream.reset(keep=False)
+        self.hide()
         if self._settings_dialog is not None:
             for child in self._settings_dialog.findChildren(QDialog):
                 if child.isVisible():
                     child.reject()
             self._settings_dialog.reject()
-        self._cancel()
-        super().hideEvent(event)
         self.dismissed.emit()
+        self._dispose()
+
+    def _dispose(self):
+        self.deleteLater()
 
     @Slot(str)
     def _theme(self, mode):

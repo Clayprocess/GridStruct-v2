@@ -97,7 +97,7 @@ class _DocumentTranslation(WorkbenchReference):
                 view.setPlainText(text)
         elif view.item(*cell).text() != text:
             view.item(*cell).setText(text)
-            view.fit(cell[0])
+            view.fit_row(cell[0])
 
     def _show_text(self, text):
         i, cell = self.address
@@ -138,6 +138,8 @@ class _DocumentTranslation(WorkbenchReference):
 
 
 class DocumentReference(_DocumentTranslation):
+    _RELEASE_BATCH = 32
+
     def __init__(self, pane, cache):
         self.pane = pane
         self.debounce = QTimer(pane, singleShot=True, interval=450)
@@ -147,9 +149,25 @@ class DocumentReference(_DocumentTranslation):
         self._sync_word()
         self.debounce.setParent(self)
         self.debounce.timeout.connect(self._start)
-        self.dismissed.connect(self.debounce.stop)
+        self.dismissed.connect(self._unlink)
         self.output.activated.connect(pane.locate)
         pane.changed.connect(self._edited)
+
+    def _unlink(self):
+        self.debounce.stop()
+        self.pane.changed.disconnect(self._edited)
+        self.output.activated.disconnect(self.pane.locate)
+
+    def _dispose(self):
+        # 每段都是独立的 QTextEdit。大页按批归还控件，避免一次 DeferredDelete
+        # 独占事件循环；面板已移出栈，剩余子控件不再参与排版。
+        views = self.output.views
+        if len(views) <= self._RELEASE_BATCH:
+            return super()._dispose()
+        self.output.widget().layout().setEnabled(False)
+        for _ in range(self._RELEASE_BATCH):
+            views.pop().deleteLater()
+        QTimer.singleShot(1, self, self._dispose)
 
     def _sync_word(self):
         self.word.setVisible(not self.markdown.isHidden())
