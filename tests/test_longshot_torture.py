@@ -153,6 +153,8 @@ def test_known_motion(scene):
                 expected = frame(page, pos, height=h+step)
                 expected[:72], expected[step+488:] = a[:72], b[488:]
                 assert np.array_equal(pixels(canvas.materialize()), expected)
+            if scene in ('light', 'dense', 'sparse', 'sparse_dense'):
+                assert (result.header, result.footer) == (0, 0)
             if alpha:
                 assert result.verdict == V.TOLERANT
             if scene in ('small', 'large', 'wide', 'rollback'):
@@ -252,6 +254,33 @@ def test_one_sided_clear_is_a_conflict(area, alpha):
 
 
 @pytest.mark.parametrize('alpha', [0, .25])
+@pytest.mark.parametrize('scene', ['white', 'foreign', 'same_layout'])
+def test_short_conflict_inside_rewritten_tail(alpha, scene):
+    h = 599
+    page = document(278, 995).copy()
+    other = document(279, 995).copy()
+    if scene == 'same_layout':
+        # 同坐标、同字体的数字被换成另一组，不能仅靠笔画相关性放行。
+        for doc, value in ((page, '31285.13'), (other, '89470.66')):
+            doc[h-48:h] = 249
+            for x in range(20, 950, 130):
+                text(doc, value, x, h-4)
+    old = frame(page, 0, height=h, alpha=alpha)
+    for lost in (20, 31, 43):
+        step = h - h//2 - lost
+        new = frame(page, step, height=h, alpha=alpha)
+        assert classify_and_match(old, new).delta == step
+        replacement = frame(other, step, height=h, alpha=alpha)
+        new[h//2:] = 255 if scene == 'white' else replacement[h//2:]
+        result = classify_and_match(old, new)
+        assert result.verdict == V.CONFLICT and not result.delta, (lost, result)
+        canvas = StripCanvas()
+        canvas.seed(old)
+        assert canvas.apply_match(new, result) is None
+        assert np.array_equal(pixels(canvas.materialize()), old)
+
+
+@pytest.mark.parametrize('alpha', [0, .25])
 @pytest.mark.parametrize('clear', [True, False])
 def test_half_screen_conflict_cannot_trim_history(alpha, clear):
     page = document(821, 1024)
@@ -304,6 +333,33 @@ def test_light_bars_survive_reverse_trim(bg, line, horizontal):
         assert stats.trimmed == (y < pos)
         assert np.array_equal(pixels(canvas.materialize()), screen(view(0, h+y)))
         prev, pos = curr, y
+
+
+@pytest.mark.parametrize('width', [965, 1536])
+def test_short_unruled_labels_survive_reverse_trim(width):
+    top, footer, h = 53, 61, 661
+    page = document(236, width).copy()
+    page[page == 249] = 255
+    # 正文边上的窄标尺使第一行和末行都能观察到位移，不给栏本身加分隔线。
+    page[:, 0:12] = (np.arange(len(page)) % 127 + 80)[:, None]
+
+    def view(pos, size=h):
+        gray = page[pos:pos+size].copy()
+        gray[:top] = gray[-footer:] = 255
+        text(gray, 'ID', width-72, 34)
+        text(gray, 'OK', 27, size-24)
+        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA)
+
+    canvas = StripCanvas()
+    old = view(0)
+    canvas.seed(old)
+    for pos in (201, 99, 82):
+        new = view(pos)
+        match = classify_and_match(old, new)
+        assert (match.delta, match.header, match.footer) == (pos-canvas.viewport_start, top, footer)
+        canvas.apply_match(new, match, reverse_trim=True)
+        assert np.array_equal(pixels(canvas.materialize()), view(0, h+pos))
+        old = new
 
 
 def test_shared_whitespace_is_not_a_bar():

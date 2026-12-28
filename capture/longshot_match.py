@@ -99,6 +99,29 @@ def _exact(a, b, ka, kb):
             return MatchResult(MatchVerdict.EXACT, d, confidence=1.)
 
 
+def _rewrite_conflict(old, error, cut):
+    # 整段相关性会掩盖末尾的局部清空；从接缝起每行滑动一次，至少复核末窗。
+    window = 20
+    if len(old) < window:
+        return False
+    start = min(cut, len(old)-window)
+    edges = np.linspace(0, old.shape[1], 11, dtype=int)
+
+    def bands(values):
+        prefix = cv2.integral(values)[:, edges]
+        return np.diff(prefix[window:] - prefix[:-window], axis=1)
+
+    # 25% 水印的相位差不会超过 64；同版式换页也可能保留相似的笔画方向，
+    # 因此比较原生像素残差，而不是再以整段相关性代替内容核验。
+    strokes = cv2.morphologyEx(old[start:], cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    ink = bands((strokes > 64).astype(np.uint8))
+    changed = bands((error[start:] > 64).astype(np.uint8))
+    active = ink >= 8
+    lost = (active & (changed >= np.maximum(8, .1*ink))).sum(1)
+    # 要求多列同时受损，排除仅遮住少数列的悬浮按钮和轮播。
+    return ((lost >= 4) & (lost >= .8*active.sum(1))).any()
+
+
 def _seam(a, b, delta, top, end):
     # 在交叠尾部挑一条无笔画、两侧一致的缝；限制改写长度，不反复搬动整个视口。
     hi = end - max(0, delta)
@@ -114,7 +137,10 @@ def _seam(a, b, delta, top, end):
     # 局部强残差通常来自按钮，不能因其占整行比例小而把按钮切成两半。
     blocked = error.max(1) > 64
     cost = ink + error.mean(1) + 64 * blocked + .25 * blocked.cumsum()
-    return lo + 3 + int(np.argmin(np.convolve(cost, np.ones(7), 'valid')))
+    cut = 3 + int(np.argmin(np.convolve(cost, np.ones(7), 'valid')))
+    if blocked.any() and _rewrite_conflict(x, error, cut):
+        return None
+    return lo + cut
 
 
 def _gradient(gray):
@@ -344,11 +370,21 @@ def _fixed_rows(fixed, other, shifted):
     still = np.logical_and.accumulate(np.all(fixed == other, axis=(1, 2)))
     diff = cv2.absdiff(fixed, shifted)
     changed = cv2.inRange(diff, (0,)*4, (0, 0, 0, 255)) == 0
+    boundary = int(np.flatnonzero(still & (changed.mean(1) > .6)).max(initial=-1))+1
+    extent = int(still.sum())
+    if boundary == extent:
+        return boundary
+    # 正文中的宽色块也会造成整行错色，边界必须在静止侧可见。
+    if boundary and np.any(fixed[boundary-1] != fixed[boundary], axis=1).mean() > .6:
+        return boundary
+    # 短标签不随窗口变宽。须连续多行在静止笔画两侧看到平移冲突，
+    # 而不是另一帧的按钮移入留白；没有分隔线时连同标签内侧的空白一起保留。
+    gray = cv2.cvtColor(fixed, cv2.COLOR_BGRA2GRAY)
     strong = cv2.inRange(diff, (0,)*4, (64, 64, 64, 255)) == 0
-    # 窄残差必须来自固定栏自己的文字，不能是另一帧移入留白的悬浮图标。
-    ink = np.ptp(cv2.cvtColor(fixed, cv2.COLOR_BGRA2GRAY), axis=1) > 64
-    conflict = (changed.mean(1) > .6) | (ink & (strong.mean(1) > .02))
-    return int(np.flatnonzero(still & conflict).max(initial=-1))+1
+    edges = cv2.absdiff(gray[:, 1:], gray[:, :-1]) > 64
+    strokes = edges & (strong[:, 1:] | strong[:, :-1])
+    label = still & (strokes.sum(1) >= 2)
+    return extent if (label[:-2] & label[1:-1] & label[2:]).any() else 0
 
 
 def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
@@ -387,6 +423,8 @@ def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
         if last < end:
             end -= _fixed_rows(x[last:end][::-1], y[last:end][::-1], y[last-d:end-d][::-1])
     seam = _seam(a, b, match.delta, top, end) if match.delta else 0
+    if seam is None:
+        return MatchResult(MatchVerdict.CONFLICT)
     return replace(match, header=top, footer=h-end, body_bounds=(top, end), seam_row=seam)
 
 
@@ -408,6 +446,8 @@ def match_with_context(prev_ctx_bgra: np.ndarray, curr_ctx_bgra: np.ndarray,
     if np.array_equal(a[inner_start:end], b[inner_start:end]) and (top >= inner_start or last <= end):
         return []
     seam = _seam(a[inner_start:end], b[inner_start:end], d, header, inner_rows-footer)
+    if seam is None:
+        return []
     return [replace(match, header=header, footer=footer, seam_row=seam)]
 
 
