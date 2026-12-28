@@ -19,7 +19,7 @@ def test_utf8_bom_gb18030_and_header_aliases(tmp_path):
 
 
 def test_default_columns_and_comments(tmp_path):
-    write(tmp_path / "terms.txt", "# comment\nA  B\t甲乙\n\nC,D\n")
+    write(tmp_path / "terms.tsv", "# comment\nA  B\t甲乙\n\nC,D\n")
     glossary = Glossary(tmp_path, enabled=True)
     assert glossary.lookup("a b") == "甲乙"
     assert glossary.lookup("c") is None

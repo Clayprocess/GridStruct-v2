@@ -220,7 +220,7 @@ def _setting_list(settings, key: str) -> list[str]:
 def _read_file(path: Path) -> tuple[dict[str, str], str]:
     try:
         text = _decode(path)
-        first_line = text.splitlines()[0] if text.splitlines() else ""
+        first_line = next((line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")), "")
         delimiter = "\t" if path.suffix.lower() == ".tsv" or "\t" in first_line else ","
         rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
     except (OSError, UnicodeError, csv.Error, IndexError) as exc:
