@@ -98,11 +98,21 @@ _ACCEPT = (V.EXACT, V.TOLERANT)
 _STILL = (V.STATIC, V.IN_PLACE_DYNAMIC)
 
 
+def _opaque_copy(pixels):
+    """Worker 线程复制帧所有权并用连续 uint32 写入不透明 alpha。"""
+    if pixels.shape[-1] != 4:
+        return pixels.copy(order='C')
+    result = pixels.copy(order='C')
+    words = result.view(np.uint32).reshape(-1)
+    words |= np.uint32(0xFF000000)
+    return result
+
+
 class ScrollSequence:
     """单个方向的可交付前缀。参考带只提供绝对位置证据，不是像素来源。"""
     def __init__(self, seed, *, horizontal=False, dpr=1., start=0, span=None):
         self.horizontal = horizontal
-        self.anchor = self.rows(seed)
+        self.anchor = self.rows(_opaque_copy(seed))
         self.start, self.span = start, span or len(self.anchor)
         self.canvas = StripCanvas(horizontal=horizontal, dpr=dpr)
         self.stats = self.canvas.seed(self.rows(self.inner))
@@ -206,7 +216,7 @@ class ScrollSequence:
                            body_bounds=motion.body_bounds)
 
     def advance(self, frame: Frame):
-        sample = self.rows(frame.pixels)
+        sample = self.rows(_opaque_copy(frame.pixels))
         inner = sample[self.start:self.start+self.span]
         context = self.span != len(sample)
         if context:
@@ -704,7 +714,12 @@ class LongShotEngine(QObject):
                 return
             if self._automatic and (self._worker.busy or self._worker.queue):
                 return
-            frame = self._grabber.grab_bgra()
+            # Win32 DIB 只借出可复用视图；非 DIB 后端维持既有 grab_bgra 契约。
+            frame = (self._grabber.grab_bgra(normalize=False) if self._grabber.dib
+                     else self._grabber.grab_bgra())
+            # DIB 缓冲会被下一次 BitBlt 复用，GUI 只做一次连续所有权复制。
+            if not frame.flags.owndata or not frame.flags.c_contiguous:
+                frame = frame.copy(order='C')
             if gen != self._generation:
                 return
             self._verify()

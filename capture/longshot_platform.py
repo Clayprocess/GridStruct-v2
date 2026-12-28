@@ -31,6 +31,13 @@ def pixmap_bgra(pm):
     return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4).copy()
 
 
+def _opaque_copy(pixels):
+    result = pixels.copy(order='C')
+    words = result.view(np.uint32).reshape(-1)
+    words |= np.uint32(0xFF000000)
+    return result
+
+
 class _DIB:
     def __init__(self, area):
         self.area = area
@@ -68,8 +75,8 @@ class _DIB:
         x, y, w, h = self.area.getRect()
         if not self.gdi.BitBlt(self.dc, 0, 0, w, h, self.desktop, x, y, 0x00CC0020) or not self.gdi.GdiFlush():
             raise ctypes.WinError(ctypes.get_last_error())
-        # GDI 的高字节未定义；按不透明 RGB32 交付，不能让真实正文变透明。
-        return np.bitwise_or(self.pixels.view(np.uint32), np.uint32(255 << 24)).view(np.uint8)
+        # 只返回可复用 DIB 视图；帧所有权复制和 alpha 归一化在 Worker 完成，避免 GUI 扫完整帧。
+        return self.pixels
 
     def close(self):
         if self.previous:
@@ -102,7 +109,7 @@ class RegionGrabber:
                 or self.screen.devicePixelRatio() != self.dpr or self.dib.virtual_bounds() != self.dib.bounds)):
             raise LayoutChangedError('屏幕已变，请完成或重截')
 
-    def grab_bgra(self):
+    def grab_bgra(self, *, normalize=True):
         self._check()
         if self.dib:
             pixels = self.dib.grab()
@@ -112,7 +119,7 @@ class RegionGrabber:
                 raise RuntimeError('无法读取选区')
             pixels = pixmap_bgra(pm)
         self._check()
-        return pixels
+        return _opaque_copy(pixels) if normalize and self.dib else pixels
 
     def close(self):
         if self.dib:
