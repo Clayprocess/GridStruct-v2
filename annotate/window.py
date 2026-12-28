@@ -1,5 +1,8 @@
 """截图画布与浮动工具配置，输出与识别通过模块公开接口调用。"""
 
+import ctypes
+import sys
+
 from PySide6.QtWidgets import (
     QPlainTextEdit, QTextEdit,
     QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QAbstractButton, QToolButton,
@@ -54,6 +57,7 @@ class AnnotationWindow(QWidget):
                  scrollable: bool = False, capture_region: QRect | None = None,
                  toolbar_pos: QPoint | None = None, toolbar: FloatPanel | None = None,
                  target_screen=None,
+                 display_dpr: float | None = None,
                  longshot: bool = True, record: bool = False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self._mode = theme_mode
@@ -72,6 +76,9 @@ class AnnotationWindow(QWidget):
         self.winId()
         if target_screen is not None and callable(getattr(target_screen, "geometry", None)):
             self.windowHandle().setScreen(target_screen)
+        if display_dpr is not None:
+            # DesktopCapture.crop 的跨屏合成图以原生像素拼接，按 owner 屏 DPR 恢复逻辑尺寸。
+            pixmap.setDevicePixelRatio(display_dpr)
         self._canvas = AnnotationCanvas(pixmap)
         if scrollable:
             self._canvas.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -149,6 +156,14 @@ class AnnotationWindow(QWidget):
         if not self._toolbar.isVisible():
             self._toolbar.show()
         self._toolbar.raise_()
+        if sys.platform == "win32":
+            # 激活画布会把同属 TOPMOST 带的独立工具条压到后面，必须在 Win32 层重排。
+            user32 = ctypes.windll.user32
+            flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            hwnd_toolbar = int(self._toolbar.winId())
+            hwnd_annotation = int(self.winId())
+            user32.SetWindowPos(hwnd_annotation, -1, 0, 0, 0, 0, flags)
+            user32.SetWindowPos(hwnd_toolbar, -1, 0, 0, 0, 0, flags)
 
     def _screen_changed(self, screen):
         self._target_screen = screen
@@ -166,7 +181,8 @@ class AnnotationWindow(QWidget):
 
     def event(self, event):
         result = super().event(event)
-        if event.type() in (QEvent.ScreenChangeInternal, QEvent.DevicePixelRatioChange):
+        if event.type() in (QEvent.ScreenChangeInternal, QEvent.DevicePixelRatioChange,
+                            QEvent.WindowActivate):
             QTimer.singleShot(0, self._sync_screen_geometry)
         return result
 

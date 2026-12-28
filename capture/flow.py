@@ -295,18 +295,21 @@ class ScreenshotFlow(QObject):
         position = rect.topLeft()
         mode = self._app.property("theme_mode") or self._mode
         # 选区可能跨屏，按交集最大的原生屏幕锁定窗口 owner，避免 Qt 继承另一屏的 DPI。
-        target_screen = max(
+        target_frame = max(
             self._win.capture.frames,
             key=lambda frame: frame.geometry.intersected(rect).width()
             * frame.geometry.intersected(rect).height(),
             default=None,
         )
-        target_screen = target_screen.screen if target_screen is not None else None
+        target_screen = target_frame.screen if target_frame is not None else None
+        display_dpr = (target_screen.devicePixelRatio()
+                       if crosses_screens and target_screen is not None else None)
         self._win.freeze_background()
         # 跨屏导出保留各屏原生像素，单个标注视口不能再假定统一的屏幕 DPR。
         self._ann = AnnotationWindow(cropped, position, mode, scrollable=crosses_screens,
                                      capture_region=rect, toolbar_pos=toolbar_pos, toolbar=panel,
                                      target_screen=target_screen,
+                                     display_dpr=display_dpr,
                                      longshot=not self._win.browsing_history,
                                      record=bool(getattr(self._app, "record_flow", None)))
         self._ann.recordRequested.connect(self._record_region)
@@ -316,8 +319,8 @@ class ScreenshotFlow(QObject):
         self._phase = Phase.ANNOTATING
         self._ann.show()
         self._ann.raise_()
-        self._ann.ensure_toolbar_visible()
         self._ann.activateWindow()
+        self._ann.ensure_toolbar_visible()
 
     def _record_region(self, region):
         pixels = self._win.selection_pixels

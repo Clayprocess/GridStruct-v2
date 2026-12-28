@@ -1,7 +1,7 @@
 """双屏异缩放下截图交接的窗口归属与标注几何回归。"""
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QObject, QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtTest import QTest
 
@@ -15,6 +15,20 @@ CASES = [
     ((2560, 1440, 1.0), (1920, 1200, 1.25)),
     ((1920, 1080, 1.5), (2560, 1440, 1.25)),
 ]
+
+
+class _NoopOCRService(QObject):
+    finished = Signal(object, object, str)
+    stage = Signal(object, str)
+
+    active = None
+
+
+@pytest.fixture(autouse=True)
+def mock_ocr_service(monkeypatch):
+    # 这些几何用例不启动识别，禁止 OCRController 创建常驻 QThread 造成解释器退出崩溃。
+    service = _NoopOCRService()
+    monkeypatch.setattr("ocr.controller._get_service", lambda: service)
 
 
 def _pixmap(size, dpr):
@@ -79,6 +93,26 @@ def test_annotation_toolbar_and_arrow_keep_full_scene(qapp, first, second, scree
         window.select_tool("rect")
         qapp.processEvents()
         assert window.isVisible() and window._toolbar.isVisible()
+    finally:
+        window.close()
+        qapp.processEvents()
+
+
+def test_cross_screen_composite_dpr_is_normalized_to_owner(qapp):
+    # 两屏原生像素拼接后 DPR=1，交给 125% owner 前必须恢复到 owner 的逻辑尺寸。
+    screen = qapp.primaryScreen()
+    left = ScreenFrame(screen, QRect(0, 0, 500, 600), _pixmap((500, 600), 1.0), QPoint())
+    right = ScreenFrame(object(), QRect(500, 0, 500, 600), _pixmap((500, 600), 1.25), QPoint(500, 0))
+    capture = DesktopCapture([left, right])
+    composite = capture.crop(QRect(0, 0, 1000, 600))
+    assert composite.devicePixelRatio() == 1.0
+    window = AnnotationWindow(composite, QPoint(), scrollable=True,
+                              capture_region=QRect(0, 0, 1000, 600), target_screen=screen,
+                              display_dpr=1.25)
+    try:
+        assert window._canvas.sceneRect() == QRectF(0, 0, 900, 600)
+        assert window._canvas.scene_background().devicePixelRatio() == 1.25
+        assert window._canvas.scene_background().deviceIndependentSize().toSize() == QSize(900, 600)
     finally:
         window.close()
         qapp.processEvents()

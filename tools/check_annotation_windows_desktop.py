@@ -19,7 +19,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -28,6 +28,12 @@ from annotate import AnnotationWindow, FloatPanel
 from annotate.items import ArrowMarkItem
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow
 from styles import tokens as T
+
+
+class _NoopOCRService(QObject):
+    finished = Signal(object, object, str)
+    stage = Signal(object, str)
+    active = None
 
 
 def _pump(app):
@@ -97,6 +103,9 @@ def _win32_probe(annotation, toolbar):
 
 def main():
     app = QApplication.instance() or QApplication([])
+    # 冒烟只覆盖窗口交接，避免为了构造 OCRController 启动常驻 ONNX QThread。
+    from ocr import controller as ocr_controller
+    ocr_controller._get_service = lambda: _NoopOCRService()
     screen = app.primaryScreen()
     logical, pixmap = _image(screen)
     region = QRect(logical.left() + 30, logical.top() + 30, 720, 420)
