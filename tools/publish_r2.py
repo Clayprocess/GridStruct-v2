@@ -39,11 +39,12 @@ MULTIPART_THRESHOLD = 64 * 1024 * 1024
 PART_SIZE = 16 * 1024 * 1024
 PART_ATTEMPTS = 3
 PREFIX = "stable/"
+CHANNELS = frozenset(("stable", "beta"))
 ORPHAN_UPLOAD_HOURS = 24
 PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, GUIDE))
 # 仅匹配本程序产出的内容寻址层包与版本化便携整包，绝不触碰任何未知或自定义对象。
 VERSIONED_OBJECT = re.compile(
-    r"(?:(?:app|models|runtime|translation)-[0-9a-f]{64}|GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}-portable)\.zip"
+    r"(?:(?:app|models|runtime|translation)-[0-9a-f]{64}|GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}(?:-(?:beta|rc)\.[0-9]+)?-portable)\.zip"
 )
 TRANSLATION_OBJECT = re.compile(r"translation-[0-9a-f]{64}\.zip")
 EMPTY_SHA256 = sha256(b"").hexdigest()
@@ -106,6 +107,16 @@ def portable_name(version):
     return f"GridStruct-V2-v{version}-portable.zip"
 
 
+def channel_base(base_url, channel):
+    if channel not in CHANNELS:
+        raise ValueError("channel 只能是 stable 或 beta")
+    base = base_url.rstrip("/")
+    path = urlsplit(base).path.rstrip("/")
+    if path.rsplit("/", 1)[-1] in CHANNELS:
+        return base[:-(len(path.rsplit("/", 1)[-1]))] + channel
+    return base if channel == "stable" else f"{base}/{channel}"
+
+
 def check_object(headers, size, where):
     if headers.get("Content-Length") != str(size):
         raise ValueError(f"{where} 大小不符")
@@ -114,12 +125,16 @@ def check_object(headers, size, where):
 
 
 class R2:
-    def __init__(self):
+    def __init__(self, channel="stable"):
+        if channel not in CHANNELS:
+            raise ValueError("channel 只能是 stable 或 beta")
         account = os.environ["R2_ACCOUNT_ID"]
         self.bucket = os.environ["R2_BUCKET"]
         if not re.fullmatch("[a-fA-F0-9]{32}", account) or not re.fullmatch("[a-z0-9-]+", self.bucket):
             raise ValueError("请检查 R2_ACCOUNT_ID 和 R2_BUCKET")
         self.host = f"{account}.r2.cloudflarestorage.com"
+        self.channel = channel
+        self.prefix = f"{channel}/"
         self.access_key = os.environ["R2_ACCESS_KEY_ID"]
         self.secret = os.environ["R2_SECRET_ACCESS_KEY"]
         self.opener = build_opener(NoRedirect())
@@ -148,9 +163,10 @@ class R2:
         return response
 
     def request(self, method, name, data=None, digest=EMPTY_SHA256, headers=None, query=""):
-        return self._send(method, f"/{self.bucket}/{PREFIX}{name}", data, digest, headers, query, label=name)
+        return self._send(method, f"/{self.bucket}/{self.prefix}{name}", data, digest, headers, query, label=name)
 
-    def list_objects(self, prefix=PREFIX):
+    def list_objects(self, prefix=None):
+        prefix = self.prefix if prefix is None else prefix
         keys = []
         token = None
         seen = set()
@@ -179,7 +195,8 @@ class R2:
         with self.request("DELETE", name):
             print(f"已清理旧对象 {PREFIX}{name}")
 
-    def list_multipart_uploads(self, prefix=PREFIX):
+    def list_multipart_uploads(self, prefix=None):
+        prefix = self.prefix if prefix is None else prefix
         uploads = []
         markers = None
         seen = set()
@@ -305,7 +322,7 @@ class R2:
             **condition,
         }
         with self.request("PUT", name, raw, sha256(raw).hexdigest(), headers):
-            print(f"已发布 stable/{name}")
+            print(f"已发布 {self.prefix}{name}")
 
 
 def public_manifest(url=f"{BASE_URL}/{MANIFEST}"):
@@ -326,8 +343,8 @@ def _upload_guide(r2, base, raw):
     print("公开指南响应头和正文验证通过")
 
 
-def publish_guide(guide, version=None, base_url=BASE_URL):
-    base = base_url.rstrip("/")
+def publish_guide(guide, version=None, base_url=BASE_URL, channel="stable"):
+    base = channel_base(base_url, channel)
     stable = public_manifest(f"{base}/{MANIFEST}")["version"]
     if version is not None and version != stable:
         raise ValueError(f"指定版本 {version} 与线上稳定版本 {stable} 不符")
@@ -338,7 +355,7 @@ def publish_guide(guide, version=None, base_url=BASE_URL):
     # open_update_url 仅接受 HTTP 200，重定向也保留 HEAD，不下载整包。
     with open_update_url(f"{base}/{portable_name(stable)}", head=True):
         print(f"已确认 v{stable} 便携整包可下载")
-    _upload_guide(R2(), base, raw)
+    _upload_guide(R2(channel), base, raw)
 
 
 def verify_public(url, expected):
@@ -392,9 +409,10 @@ def _same_release(current, previous, translation_only):
     return bool(curr_ver and prev_ver and version_key(curr_ver) == version_key(prev_ver))
 
 
-def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
+def cleanup_stale(r2, current, previous=None, *, prefix=None, base_url=None,
                   orphan_hours=ORPHAN_UPLOAD_HOURS, translation_only=False, now=None):
     """清单写入并验证后执行 best-effort 清理：保留当前版、上一版、固定名与全部未知对象。"""
+    prefix = getattr(r2, "prefix", PREFIX) if prefix is None else prefix
     keep = PROTECTED_OBJECTS | _manifest_objects(current, base_url) | _manifest_objects(previous, base_url)
     allowed = TRANSLATION_OBJECT if translation_only else VERSIONED_OBJECT
     deleted = []
@@ -436,10 +454,10 @@ def cleanup_stale(r2, current, previous=None, *, prefix=PREFIX, base_url=None,
 
 
 def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None, guide=None,
-            orphan_hours=ORPHAN_UPLOAD_HOURS, force=False):
-    base = base_url.rstrip("/")
+            orphan_hours=ORPHAN_UPLOAD_HOURS, force=False, channel="stable"):
+    base = channel_base(base_url, channel)
     url = f"{base}/{MANIFEST}"
-    r2 = R2()
+    r2 = R2(channel)
     portable_entry = None
     versioned_portable = portable_name(version) if portable_zip else None
     with TemporaryDirectory() as tmp:
@@ -447,14 +465,19 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
         data = build_release(bundle, output, version, notes, base, translation_zip)
         previous, condition = r2.current(url)
         if previous and version_key(previous["version"]) > version_key(version):
-            raise ValueError("禁止回退 stable 版本")
+            raise ValueError(f"禁止回退 {channel} 版本")
         if translation_zip:
             # 即使新旧翻译包本地同名，也不能让旧清单读到新内容。
             translation = data["translation"]
             name = f"translation-{translation['sha256']}.zip"
             translation["url"] = f"{base}/{name}"
-        elif previous and "translation" in previous:
-            data["translation"] = previous["translation"]
+        else:
+            inherited = previous
+            if channel == "beta" and (not inherited or "translation" not in inherited):
+                stable_base = channel_base(base, "stable")
+                inherited, _ = R2("stable").current(f"{stable_base}/{MANIFEST}")
+            if inherited and "translation" in inherited:
+                data["translation"] = inherited["translation"]
         raw = json.dumps(data, ensure_ascii=False, indent=2).encode()
         parse_manifest(raw, url)
 
@@ -467,7 +490,8 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
             with portable_zip.open("rb") as source:
                 portable_entry = describe(source)
             r2.upload_zip(portable_zip, versioned_portable, portable_entry, force)
-            r2.upload_zip(portable_zip, PORTABLE, portable_entry)
+            if channel == "stable":
+                r2.upload_zip(portable_zip, PORTABLE, portable_entry)
         if guide:
             _upload_guide(r2, base, guide.read_bytes())
         r2.upload_page(MANIFEST, raw, "application/json", **condition)
@@ -476,14 +500,15 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
         portable_url = f"{base}/{versioned_portable}"
         with open_update_url(portable_url, head=True) as response:
             check_object(response.headers, portable_entry["size"], f"公开地址 {portable_url}")
-    cleanup_stale(r2, data, previous, base_url=base, orphan_hours=orphan_hours)
+    cleanup_stale(r2, data, previous, prefix=r2.prefix, base_url=base, orphan_hours=orphan_hours)
 
 
-def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_hours=ORPHAN_UPLOAD_HOURS):
+def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_hours=ORPHAN_UPLOAD_HOURS,
+                        channel="stable"):
     """只上传翻译包并替换清单的 translation 字段，App 三层及其他字段原样保留。"""
-    base = base_url.rstrip("/")
+    base = channel_base(base_url, channel)
     url = f"{base}/{MANIFEST}"
-    r2 = R2()
+    r2 = R2(channel)
     previous, condition = r2.current(url)
     if previous is None:
         raise ValueError("R2 尚无 stable 清单，请先完成一次 App 发版再单独发布翻译包")
@@ -506,7 +531,8 @@ def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_
     verify_public(url, data)
     with open_update_url(translation["url"], head=True) as response:
         check_object(response.headers, translation["size"], f"公开地址 {translation['url']}")
-    cleanup_stale(r2, data, previous, base_url=base, orphan_hours=orphan_hours, translation_only=True)
+    cleanup_stale(r2, data, previous, prefix=r2.prefix, base_url=base, orphan_hours=orphan_hours,
+                  translation_only=True)
     print(f"翻译包已发布：{translation['url']}")
 
 
@@ -518,6 +544,7 @@ def main(argv=None):
     notes.add_argument("--notes")
     notes.add_argument("--notes-file", type=Path)
     parser.add_argument("--base-url", default=BASE_URL)
+    parser.add_argument("--channel", choices=sorted(CHANNELS), default="stable")
     parser.add_argument("--translation-zip", type=Path)
     parser.add_argument("--portable-zip", type=Path)
     parser.add_argument("--guide", type=Path)
@@ -546,14 +573,14 @@ def main(argv=None):
     orphan_hours = args.orphan_upload_hours or ORPHAN_UPLOAD_HOURS
     try:
         if args.guide_only:
-            publish_guide(args.guide, args.version, args.base_url)
+            publish_guide(args.guide, args.version, args.base_url, args.channel)
             return
         if args.translation_only:
-            publish_translation(args.translation_zip, args.base_url, args.force_upload, orphan_hours)
+            publish_translation(args.translation_zip, args.base_url, args.force_upload, orphan_hours, args.channel)
             return
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
         publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide,
-                orphan_hours, args.force_upload)
+                orphan_hours, args.force_upload, args.channel)
     except (KeyError, OSError, HTTPException, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 

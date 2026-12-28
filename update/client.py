@@ -21,7 +21,7 @@ from zipfile import ZipFile
 
 from .manifest import (
     GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, checked_path, content_hash,
-    describe, layer_for, origin, parse_manifest, version_key,
+    describe, layer_for, normalize_source, origin, parse_manifest, version_key,
 )
 
 from .transaction import RECEIPT, locked_install
@@ -101,7 +101,7 @@ class _Redirect(HTTPRedirectHandler):
         if host == "github.com" and self.hosts == GITHUB_HOSTS:
             base, _, asset = newurl.rpartition("/")
             if asset != self.asset or not re.fullmatch(
-                re.escape(GITHUB_RELEASES) + r"/download/v[0-9]+(?:\.[0-9]+){0,2}", base
+                re.escape(GITHUB_RELEASES) + r"/download/v[0-9]+(?:\.[0-9]+){0,2}(?:-(?:beta|rc)\.[0-9]+)?", base
             ):
                 raise ValueError("拒绝非本仓库的发行文件重定向")
         if host not in self.hosts:
@@ -358,7 +358,10 @@ def check_update(root, url=None, *, current_version, progress=None, cancelled=No
     cancelled = cancelled or Event()
     root = Path(root).absolute()
     _check_update_storage(root)
-    url = url or manifest_url(cleared=url == "")
+    try:
+        url = normalize_source(url or manifest_url(cleared=url == ""))
+    except ValueError as error:
+        raise InvalidUpdateAddress("更新地址格式不正确") from error
     if progress:
         progress("checking", 0)
     with locked_install(root):

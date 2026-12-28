@@ -49,6 +49,9 @@ jobs:
     outputs:
       publish: ${{ steps.version.outputs.publish }}
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      channel: ${{ steps.version.outputs.channel }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
       upgrade: ${{ steps.paths.outputs.upgrade }}
     env:
       # 构建脚本和 PyInstaller 输出中文，Windows 控制台默认代码页会报编码错误。
@@ -111,13 +114,27 @@ jobs:
       - name: 确定版本标签
         id: version
         run: |
-          $version = (Select-String -Path settings/dialog.py -Pattern '_VERSION = "(.+)"').Matches[0].Groups[1].Value
-          $tag = if ($env:PUBLISH -eq "true") { "v$version" } else { "pr-${{ github.event.pull_request.number }}" }
-          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne $tag) { throw "标签 ${{ github.ref_name }} 与 settings/dialog.py 的 _VERSION=$version 不一致" }
+          $source = (Select-String -Path settings/dialog.py -Pattern '_VERSION = "(.+)"').Matches[0].Groups[1].Value
+          $version = $source
+          $channel = "stable"
+          $prerelease = "false"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?$') { throw "标签格式无效：$tag" }
+            $version = $tag.Substring(1)
+            if ($version.Split('-')[0] -ne $source) { throw "标签 $tag 与 settings/dialog.py 的基础版本=$source 不一致" }
+            if ($version.Contains('-')) { $channel = "beta"; $prerelease = "true" }
+          } else {
+            $tag = if ($env:PUBLISH -eq "true") { "v$version" } else { "pr-${{ github.event.pull_request.number }}" }
+          }
           if ($env:PUBLISH -eq "true" -and -not (Test-Path "docs/releases/$tag.md")) { throw "缺少发布说明 docs/releases/$tag.md" }
           "TAG=$tag" >> $env:GITHUB_ENV
           "VERSION=$version" >> $env:GITHUB_ENV
+          "CHANNEL=$channel" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
           "publish=$env:PUBLISH" >> $env:GITHUB_OUTPUT
 
       # build_portable 在压缩前依次运行两个冻结入口的 --smoke-check-imports（各限 30 秒）。
@@ -187,7 +204,7 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: v${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
@@ -198,7 +215,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         # 手动运行时标签尚不存在，gh 会在当前提交上创建。
-        run: gh release create $env:TAG "dist/GridStruct-V2-$env:TAG-portable.zip" --target "${{ github.sha }}" --title "GridStruct V2 $env:TAG" --notes-file "docs/releases/$env:TAG.md"
+        run: |
+          $flags = @("--target", "${{ github.sha }}", "--title", "GridStruct V2 $env:TAG", "--notes-file", "docs/releases/$env:TAG.md")
+          if ("${{ needs.build.outputs.prerelease }}" -eq "true") { $flags += "--prerelease" }
+          gh release create $env:TAG "dist/GridStruct-V2-$env:TAG-portable.zip" @flags
 
   # 复用已发布的同一份 ZIP。R2 失败可单独重跑，不重复创建 GitHub Release。
   r2:
@@ -207,10 +227,12 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
-    concurrency: gridstruct-r2-stable
+    concurrency: gridstruct-r2-${{ needs.build.outputs.channel }}
     env:
       PYTHONUTF8: "1"
       VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+      CHANNEL: ${{ needs.build.outputs.channel }}
       R2_ENABLED: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' && vars.R2_ACCOUNT_ID != '' && vars.R2_BUCKET != '' }}
     steps:
       - name: 跳过未配置的 R2
@@ -239,7 +261,7 @@ jobs:
           $zip = "dist/GridStruct-V2-v$env:VERSION-portable.zip"
           python -m zipfile -e $zip dist/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/build_guide.py dist/guide.html --version $env:VERSION
+          python tools/build_guide.py dist/guide.html --version $env:VERSION --base-url "https://downloads.clayclay.cc/$env:CHANNEL"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # manifest 写入并公开校验后，自动清理过旧层包与版本化整包（保留当前+上一版）并中止超时 24h 的孤儿分片上传。
-          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/v$env:VERSION.md" --portable-zip $zip --guide dist/guide.html --orphan-upload-hours 24
+          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/$env:TAG.md" --portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL --base-url "https://downloads.clayclay.cc/$env:CHANNEL" --orphan-upload-hours 24

@@ -27,6 +27,49 @@ def request_url(url):
     return url.full_url if hasattr(url, "full_url") else url
 
 
+def test_prerelease_version_order_and_rejection():
+    from update import version_key
+
+    versions = ["0.5.3", "0.5.4-beta.1", "0.5.4-rc.1", "0.5.4-rc.2", "0.5.4"]
+    assert versions == sorted(versions, key=version_key)
+    for invalid in ("0.5.4-alpha.1", "0.5.4-rc", "0.5-beta.1", "0.5.4-rc.1.0"):
+        with pytest.raises(ValueError):
+            version_key(invalid)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("https://downloads.clayclay.cc", "https://downloads.clayclay.cc/stable/manifest.json"),
+        ("https://downloads.clayclay.cc/", "https://downloads.clayclay.cc/stable/manifest.json"),
+        ("https://downloads.clayclay.cc/beta", "https://downloads.clayclay.cc/beta/manifest.json"),
+        ("https://downloads.clayclay.cc/beta/", "https://downloads.clayclay.cc/beta/manifest.json"),
+        ("https://downloads.clayclay.cc/stable", "https://downloads.clayclay.cc/stable/manifest.json"),
+    ],
+)
+def test_normalize_update_source(source, expected):
+    from update import normalize_source
+
+    assert normalize_source(source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://downloads.clayclay.cc/foo",
+        "https://downloads.clayclay.cc/beta/extra",
+        "https://downloads.clayclay.cc/beta?channel=1",
+        "https://downloads.clayclay.cc/beta#fragment",
+        "http://downloads.clayclay.cc/beta",
+    ],
+)
+def test_reject_invalid_update_source(source):
+    from update import normalize_source
+
+    with pytest.raises(ValueError):
+        normalize_source(source)
+
+
 def write(root, name, content):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)

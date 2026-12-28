@@ -31,6 +31,29 @@ def origin(url):
     return target.hostname
 
 
+def normalize_source(url):
+    """将设置里的更新源地址规范化为指定通道的清单地址。"""
+    if not isinstance(url, str) or not url.isascii() or re.search(r"[\x00-\x20\\#\x7f]", url):
+        raise ValueError("更新地址无效")
+    target = urlsplit(url)
+    host = origin(url)
+    if target.query or target.fragment:
+        raise ValueError("更新地址不允许查询参数或片段")
+    path = target.path.rstrip("/")
+    if path in ("", "/"):
+        channel = "stable"
+    elif path in ("/stable", "/beta"):
+        channel = path[1:]
+    elif re.fullmatch(r"/(?:stable|beta)/manifest\.json", target.path):
+        return url
+    elif target.path.endswith("/manifest.json"):
+        # 兼容旧版已经保存的完整清单地址，新增设置值仍只接受通道地址。
+        return url
+    else:
+        raise ValueError("更新地址路径只能是 /stable 或 /beta")
+    return f"https://{host}/{channel}/manifest.json"
+
+
 def validate_path(path):
     # Windows 的尾部点、设备名、短文件名和数据流都可能绕过普通路径比较。
     for part in path.split("/"):
@@ -123,10 +146,15 @@ def _validate_archive(entry, host, version):
 
 
 def version_key(version):
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+    if not isinstance(version, str):
         raise ValueError("版本号应为数字点分格式")
-    numbers = tuple(map(int, version.split(".")))
-    return numbers + (0,) * (3 - len(numbers))
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+){0,2})(?:-(beta|rc)\.([0-9]+))?", version)
+    if not match or (match.group(2) and match.group(1).count(".") != 2):
+        raise ValueError("版本号应为数字点分格式")
+    numbers = tuple(map(int, match.group(1).split(".")))
+    stage = {None: 2, "beta": 0, "rc": 1}[match.group(2)]
+    revision = int(match.group(3) or 0)
+    return numbers + (0,) * (3 - len(numbers)) + (stage, revision)
 
 
 def parse_manifest(raw, url):
