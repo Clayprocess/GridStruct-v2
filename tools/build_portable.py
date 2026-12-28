@@ -334,6 +334,8 @@ def verify_archive(archive, bundle, resource_hashes):
         if relative == DICTIONARY:
             expected[f"_internal/{relative}"] = digest
             expected[DICTIONARY_LICENSE] = sha256(ROOT / DICTIONARY_LICENSE)
+        if relative == GLOSSARY:
+            expected[f"_internal/{relative}"] = digest
         if relative.startswith(("qml/", "assets/icons/")):
             expected[f"_internal/{relative}"] = digest
 
