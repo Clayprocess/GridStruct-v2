@@ -1,0 +1,244 @@
+"""原生条带画布。外部帧保持屏幕方向，横向时匹配坐标为转置后的行、列。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from .longshot_match import MatchResult, MatchVerdict, OverlayPatch, history_gray, row_keys
+
+MAX_STITCH_LENGTH = 29000
+
+
+@dataclass
+class _Strip:
+    start: int
+    screen_y: int
+    pixels: np.ndarray
+    keys: np.ndarray
+    gray: np.ndarray
+
+    @property
+    def end(self):
+        return self.start + len(self.pixels)
+
+
+@dataclass(frozen=True)
+class CommitStats:
+    total_length: int
+    width: int
+    viewport_start: int
+    viewport_end: int
+    header: int
+    footer: int
+    delta_applied: int
+    trimmed: bool
+    at_limit: bool
+
+
+class HistoryIndex:
+    """仅在重定位时拼接窄索引；原始像素按命中范围逐条带比对。使用期间画布不写入。"""
+
+    def __init__(self, strips, viewport_start):
+        self._strips = strips
+        self.viewport_start = viewport_start
+        self.keys = np.vstack([s.keys for s in strips])
+        self.gray = np.vstack([s.gray for s in strips])
+        self.screen_rows = np.concatenate([np.arange(s.screen_y, s.screen_y+len(s.pixels)) for s in strips])
+
+    def agrees(self, start, rows):
+        for s in self._strips:
+            lo, hi = max(s.start, start), min(s.end, start+len(rows))
+            if lo < hi and not np.array_equal(s.pixels[lo-s.start:hi-s.start], rows[lo-start:hi-start]):
+                return False
+        return True
+
+
+class StripCanvas:
+    def __init__(self, *, horizontal: bool = False, dpr: float = 1.0):
+        self._horizontal = horizontal
+        self._dpr = dpr
+        self._strips: list[_Strip] = []
+        self._preview = None
+        self._dirty = 0
+        self._start = 0
+        self._preserve = False
+
+    @property
+    def length(self):
+        return self._strips[-1].end + len(self._footer_rows)
+
+    @property
+    def viewport_start(self):
+        return self._start
+
+    @property
+    def viewport_end(self):
+        return min(self._start+self._height, self.length)
+
+    @property
+    def preserve_tail(self):
+        return self._preserve
+
+    @property
+    def at_limit(self):
+        return self.length >= MAX_STITCH_LENGTH
+
+    def _rows(self, frame):
+        return frame.swapaxes(0, 1) if self._horizontal else frame
+
+    def _stats(self, delta, trimmed=False):
+        return CommitStats(self.length, self._width, self._start, self.viewport_end,
+                           self._header, len(self._footer_rows), delta, trimmed, self.at_limit)
+
+    def seed(self, frame_bgra: np.ndarray) -> CommitStats:
+        frame = self._rows(frame_bgra)[:MAX_STITCH_LENGTH]
+        self._height, self._width = frame.shape[:2]
+        self._header = self._start = self._dirty = 0
+        self._preserve = False
+        self._preview = None
+        self._footer_rows = frame[:0].copy()
+        self._strips.clear()
+        self._append(0, 0, frame)
+        return self._stats(0)
+
+    def _append(self, start, screen_y, rows):
+        pixels = rows.copy(order='C')
+        self._strips.append(_Strip(start, screen_y, pixels, row_keys(pixels), history_gray(pixels)))
+
+    def _trim(self, end):
+        while self._strips[-1].start >= end:
+            self._strips.pop()
+        tail = self._strips[-1]
+        n = end-tail.start
+        # 小步滚动时每次仅留下几行。切片视图会让整段重叠区一直占着内存。
+        if n < len(tail.pixels):
+            tail.pixels.resize((n, self._width, 4))
+            tail.gray.resize((n, tail.gray.shape[1]))
+            tail.keys.resize((n, 2))
+        self._dirty = min(self._dirty, end)
+
+    def _patch(self, frame, patch):
+        start = self._start + patch.y_dst
+        if start < self.length-2*self._height or patch.y_dst < self._header:
+            return
+        col = slice(patch.x, patch.x+patch.w)
+        for strip in reversed(self._strips):
+            if strip.end <= start:
+                break
+            lo, hi = max(strip.start, start), min(strip.end, start+patch.h)
+            if lo >= hi:
+                continue
+            part = slice(lo-strip.start, hi-strip.start)
+            rows = strip.pixels[part]
+            mask = patch.mask[lo-start:hi-start]
+            rows[:, col][mask] = frame[lo-self._start:hi-self._start, col][mask]
+            strip.keys[part], strip.gray[part] = row_keys(rows), history_gray(rows)
+            self._dirty = min(self._dirty, lo)
+
+    def apply_match(self, frame_bgra: np.ndarray, match: MatchResult, *,
+                    reverse_trim: bool = False, relocate_only: bool = False,
+                    patches: Sequence[OverlayPatch] = ()) -> CommitStats | None:
+        if match.verdict not in (MatchVerdict.EXACT, MatchVerdict.TOLERANT):
+            return None
+        frame = self._rows(frame_bgra)
+        start = self._start + match.delta
+        end = start + self._height
+        old = self.length
+        if (start < 0 or frame.shape != (self._height, self._width, 4)
+                or (not match.delta and not relocate_only) or (relocate_only and end > old)):
+            return None
+        if end <= old:
+            self._start = start
+            trim = reverse_trim and not (self._preserve or relocate_only) and end < old
+            if trim:
+                self._trim(end-match.footer)
+                self._footer_rows = frame[self._height-match.footer:].copy()
+            else:
+                self._preserve |= end < old or relocate_only
+            return self._stats(match.delta, trim)
+        footer = match.footer
+        cut = min(old-footer, self._strips[-1].end)-start
+        if self.at_limit or cut < match.header:
+            return None
+        # 重定位后，即使新帧覆盖旧尾部，也不能重写已保留的历史。
+        seam = cut if self._preserve else match.seam_row or cut
+        if not match.header <= seam <= cut:
+            return None
+        self._start, self._header = start, match.header
+        self._trim(start+seam)
+        if not self._preserve:
+            for patch in patches:
+                self._patch(frame, patch)
+        stop = min(end, MAX_STITCH_LENGTH)-footer-start
+        self._append(start+seam, seam, frame[seam:stop])
+        self._footer_rows = frame[self._height-footer:].copy()
+        self._preserve = False
+        return self._stats(match.delta)
+
+    def history_index(self) -> HistoryIndex:
+        return HistoryIndex(self._strips, self._start)
+
+    def _tail(self, tail):
+        if tail is None:
+            return self._footer_rows[:0]
+        return self._rows(tail)[:MAX_STITCH_LENGTH-self.length]
+
+    def materialize(self, *, tail_bgra: np.ndarray | None = None):
+        from PySide6.QtGui import QImage
+
+        tail = self._tail(tail_bgra)
+        h, w = self.length + len(tail), self._width
+        if self._horizontal:
+            h, w = w, h
+        image = QImage(w, h, QImage.Format_ARGB32)
+        image.setDevicePixelRatio(self._dpr)
+        out = self._rows(np.frombuffer(image.bits(), np.uint8).reshape(h, w, 4))
+        for strip in self._strips:
+            out[strip.start:strip.end] = strip.pixels
+        out[self._strips[-1].end:self.length] = self._footer_rows
+        out[self.length:] = tail
+        return image
+
+    def render_preview(self, target_w: int, target_h: int, preview_dpr: float, *,
+                       tail_bgra: np.ndarray | None = None):
+        from PySide6.QtGui import QImage
+
+        w, h = round(target_w*preview_dpr), round(target_h*preview_dpr)
+        if self._horizontal:
+            h, w = w, h
+        width = min(w, self._width)
+        scale = width/self._width
+
+        def pos(row):
+            return max(1, round(row*scale)) if row else 0
+
+        if self._preview is None or self._preview.shape[1] != width:
+            self._preview = np.empty((pos(MAX_STITCH_LENGTH)+1, width, 4), np.uint8)
+            self._dirty = 0
+
+        def update(start, rows):
+            top, bottom = pos(start), pos(start+len(rows))
+            if top < bottom:
+                cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
+
+        for strip in reversed(self._strips):
+            if strip.end <= self._dirty:
+                break
+            update(strip.start, strip.pixels)
+        self._dirty = self._strips[-1].end
+        update(self._dirty, self._footer_rows)
+        tail = self._tail(tail_bgra)
+        update(self.length, tail)
+        length = self.length+len(tail)
+        ratio = min(scale, h/length)
+        pixels = cv2.resize(self._preview[:pos(length)],
+                            (max(1, round(ratio*self._width)), max(1, round(ratio*length))),
+                            interpolation=cv2.INTER_AREA)
+        pixels = np.ascontiguousarray(self._rows(pixels))
+        image = QImage(pixels.data, pixels.shape[1], len(pixels), pixels.strides[0], QImage.Format_ARGB32)
+        image.setDevicePixelRatio(preview_dpr)
+        return image
