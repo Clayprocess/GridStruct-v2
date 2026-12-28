@@ -868,7 +868,7 @@ def check_interrupted_start():
 
 
 def render():
-    from longshot_matching_smoke import make_page
+    from longshot_smoke import make_page
 
     for mode in ("light", "dark"):
         apply_theme(app, mode)

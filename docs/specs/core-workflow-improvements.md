@@ -43,7 +43,7 @@
 & .venv\Scripts\python.exe .scratch\longshot-debug-20261011\reproduce.py
 ```
 
-该脚本使用离屏合成页面，直接调用现有 ImageStitcher，不抓取用户桌面。视口为 1200×900 物理像素。
+该脚本使用离屏合成页面，直接调用现有 `ScrollSequence`，不抓取用户桌面。视口为 1200×900 物理像素。
 
 | 场景 | 当前结果 | 判断 |
 |---|---|---|
