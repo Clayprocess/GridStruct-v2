@@ -46,7 +46,7 @@ CPU：Intel Core i5-13600KF。1200×900 物理像素视口，同页每次前进 
 ```powershell
 & .venv\Scripts\python.exe -X utf8 tools\check_capture_region.py
 & .venv\Scripts\python.exe -X utf8 tools\check_longshot.py
-& .venv\Scripts\python.exe -X utf8 tools\longshot_matching_smoke.py --baseline .scratch\longshot-debug-20261011\baseline_longshot.py --output .scratch\longshot-debug-20261011\matching-results.json
+& .venv\Scripts\python.exe -X utf8 tools\longshot_smoke.py --output .scratch\longshot-debug-20261011\matching-results.json
 ```
 
 ## 真实 Windows 验收

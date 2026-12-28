@@ -33,7 +33,7 @@
 | `capture/longshot_match.py` | 零 Qt 的纯匹配算法 | 只依赖标准库、`numpy`、`cv2` |
 | `capture/longshot_canvas.py` | O(1) 条带画布、历史索引和预览 | 可调用 `longshot_match`；算法依赖仍限于标准库、`numpy`、`cv2`；`QImage` 仅在 `render_preview` / `materialize` 边界导入 |
 | `capture/longshot_platform.py` | Win32 复用 DIBSection 抓屏、静默留白光标停泊、注轮 | 平台边界和屏幕坐标换算，不承载拼接状态 |
-| `capture/longshot_engine.py` | 4 状态单状态机、采样调度和拼接提交 | `LongShotEngine._state` 是长截图唯一状态归属入口；不得依赖 `ui`、`styles` 或 `PySide6.QtWidgets` |
+| `capture/longshot_engine.py` | 5 状态单状态机（`IDLE`、`CAPTURING`、`PAUSED`、`TAIL_DRAG`、`FINISHING`）、采样调度和拼接提交 | `LongShotEngine._state` 是长截图唯一状态归属入口；不得依赖 `ui`、`styles` 或 `PySide6.QtWidgets` |
 | `capture/longshot_ui.py` | 纯视图渲染器 | 不得依赖 `numpy`、`cv2`、`ctypes`、`longshot_match` 或 `longshot_canvas` |
 | `capture/longshot.py` | 框选、浮窗生命周期和交付的薄门面 | 通过公开接口接入引擎与平台 |
 
