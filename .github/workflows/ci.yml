@@ -237,3 +237,19 @@ jobs:
         run: python tools/check_recognition_workbench.py
       - name: 标注退出与会话清理
         run: python tools/check_annotation_end.py
+
+  windows-annotation-desktop:
+    name: Windows 真实桌面截图交接冒烟
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: 标注窗口 HWND、DPI 与 Z 序
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -X utf8 tools/check_annotation_windows_desktop.py

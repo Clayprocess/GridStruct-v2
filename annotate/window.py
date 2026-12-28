@@ -1,5 +1,8 @@
 """截图画布与浮动工具配置，输出与识别通过模块公开接口调用。"""
 
+import ctypes
+import sys
+
 from PySide6.QtWidgets import (
     QPlainTextEdit, QTextEdit,
     QWidget, QVBoxLayout, QApplication, QGraphicsTextItem, QDialog, QLineEdit, QAbstractSpinBox, QComboBox, QAbstractButton, QToolButton,
@@ -53,10 +56,13 @@ class AnnotationWindow(QWidget):
     def __init__(self, pixmap: QPixmap, pos: QPoint, theme_mode: str = "light", *,
                  scrollable: bool = False, capture_region: QRect | None = None,
                  toolbar_pos: QPoint | None = None, toolbar: FloatPanel | None = None,
+                 target_screen=None,
+                 display_dpr: float | None = None,
                  longshot: bool = True, record: bool = False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | floating_window_type())
         self._mode = theme_mode
         self._capture_position = QPoint(pos)
+        self._target_screen = target_screen
         # 长图和跨屏原生拼图的像素尺寸不代表原桌面采集视口，必须保留确认时的逻辑矩形。
         self._capture_region = QRect(capture_region) if capture_region is not None else QRect(pos, pixmap.deviceIndependentSize().toSize())
         self._fade = animation(self, b"windowOpacity", T.MOTION_FAST)
@@ -66,6 +72,13 @@ class AnnotationWindow(QWidget):
         self._text_layer = None
         self._ocr_selected_text = ""
         self.setAttribute(Qt.WA_DeleteOnClose)
+        # 必须在首个 show 前锁定选区所属屏幕，Windows PerMonitorV2 才会用正确 DPR 建立 HWND。
+        self.winId()
+        if target_screen is not None and callable(getattr(target_screen, "geometry", None)):
+            self.windowHandle().setScreen(target_screen)
+        if display_dpr is not None:
+            # DesktopCapture.crop 的跨屏合成图以原生像素拼接，按 owner 屏 DPR 恢复逻辑尺寸。
+            pixmap.setDevicePixelRatio(display_dpr)
         self._canvas = AnnotationCanvas(pixmap)
         if scrollable:
             self._canvas.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -124,15 +137,58 @@ class AnnotationWindow(QWidget):
         self._toolbar.show()
         QApplication.instance().installEventFilter(self)
         _open_windows.append(self)
+        self.windowHandle().screenChanged.connect(self._screen_changed)
         if scrollable:
             # 等窗口布局完成后再定位，避免 QGraphicsView 首次显示时自动居中。
             QTimer.singleShot(0, self, self._scroll_to_start)
 
     def stack_above(self, background):
-        # 只绑定原生所有者；重设 QWidget 父级会把复用的工具条隐藏一次。
+        # 旧调用方仍可使用此入口，但窗口之间不建立跨屏 owner 关系。
         self.winId()
-        self.windowHandle().setTransientParent(background)
-        self._toolbar.windowHandle().setTransientParent(self.windowHandle())
+        self.raise_()
+        self.ensure_toolbar_visible()
+
+    def ensure_toolbar_visible(self):
+        """交接前后都显式恢复复用工具条，避免原生窗口链改变可见性。"""
+        if self._toolbar is None:
+            return
+        self._toolbar.winId()
+        if not self._toolbar.isVisible():
+            self._toolbar.show()
+        self._toolbar.raise_()
+        if sys.platform == "win32":
+            # 激活画布会把同属 TOPMOST 带的独立工具条压到后面，必须在 Win32 层重排。
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            user32.SetWindowPos.restype = wintypes.BOOL
+            flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            hwnd_toolbar = int(self._toolbar.winId())
+            hwnd_annotation = int(self.winId())
+            user32.SetWindowPos(wintypes.HWND(hwnd_annotation), wintypes.HWND(-1), 0, 0, 0, 0, flags)
+            user32.SetWindowPos(wintypes.HWND(hwnd_toolbar), wintypes.HWND(-1), 0, 0, 0, 0, flags)
+
+    def _screen_changed(self, screen):
+        self._target_screen = screen
+        QTimer.singleShot(0, self._sync_screen_geometry)
+
+    def _sync_screen_geometry(self):
+        if self._ended or not self.isVisible():
+            return
+        if self._scrollable:
+            self._position_toolbar()
+        else:
+            self.resize(self._canvas.sceneRect().size().toSize() + QSize(2 * _FRAME, 2 * _FRAME))
+            self.move(self._capture_position - QPoint(_FRAME, _FRAME))
+        self.ensure_toolbar_visible()
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() in (QEvent.ScreenChangeInternal, QEvent.DevicePixelRatioChange,
+                            QEvent.WindowActivate):
+            QTimer.singleShot(0, self._sync_screen_geometry)
+        return result
 
     def _tool_changed(self, tool_id):
         self._privacy.cancel()
@@ -144,6 +200,7 @@ class AnnotationWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.ensure_toolbar_visible()
         self._fade.stop()
         self.setWindowOpacity(0)
         self._fade.setStartValue(0.0)

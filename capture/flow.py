@@ -253,8 +253,10 @@ class ScreenshotFlow(QObject):
 
     def _on_longshot_result(self, pixmap):
         mode = self._app.property("theme_mode") or self._mode
-        self._ann = AnnotationWindow(pixmap, self._longshot.region.topLeft(), mode, scrollable=True,
-                                     capture_region=self._longshot.region)
+        region = self._longshot.region
+        target_screen = ScreenManager.instance().screen_at(region.center())
+        self._ann = AnnotationWindow(pixmap, region.topLeft(), mode, scrollable=True,
+                                     capture_region=region, target_screen=target_screen)
         self._ann.finished.connect(self._on_finished)
         self._ann.cancelled.connect(self._cleanup)
         self._ann.longshotRequested.connect(self.start_longshot)
@@ -292,12 +294,24 @@ class ScreenshotFlow(QObject):
         # 标注窗口放在选区原位置
         position = rect.topLeft()
         mode = self._app.property("theme_mode") or self._mode
+        # 选区可能跨屏，按交集最大的原生屏幕锁定窗口 owner，避免 Qt 继承另一屏的 DPI。
+        target_frame = max(
+            self._win.capture.frames,
+            key=lambda frame: frame.geometry.intersected(rect).width()
+            * frame.geometry.intersected(rect).height(),
+            default=None,
+        )
+        target_screen = target_frame.screen if target_frame is not None else None
+        display_dpr = (target_screen.devicePixelRatio()
+                       if crosses_screens and target_screen is not None else None)
+        self._win.freeze_background()
         # 跨屏导出保留各屏原生像素，单个标注视口不能再假定统一的屏幕 DPR。
         self._ann = AnnotationWindow(cropped, position, mode, scrollable=crosses_screens,
                                      capture_region=rect, toolbar_pos=toolbar_pos, toolbar=panel,
+                                     target_screen=target_screen,
+                                     display_dpr=display_dpr,
                                      longshot=not self._win.browsing_history,
                                      record=bool(getattr(self._app, "record_flow", None)))
-        self._ann.stack_above(self._win.freeze_background())
         self._ann.recordRequested.connect(self._record_region)
         self._ann.finished.connect(self._on_finished)
         self._ann.cancelled.connect(self._cleanup)
@@ -306,6 +320,7 @@ class ScreenshotFlow(QObject):
         self._ann.show()
         self._ann.raise_()
         self._ann.activateWindow()
+        self._ann.ensure_toolbar_visible()
 
     def _record_region(self, region):
         pixels = self._win.selection_pixels
