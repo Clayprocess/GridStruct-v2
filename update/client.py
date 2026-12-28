@@ -16,6 +16,7 @@ import stat
 import tempfile
 from threading import Event
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
@@ -70,6 +71,21 @@ class DownloadIncomplete(ValueError):
 def manifest_url(*, cleared=False):
     default = MANIFEST_URL if cleared else DEFAULT_MANIFEST_URL
     return os.environ.get("GRIDSTRUCT_UPDATE_URL", default)
+
+
+def _normalize_update_source(url):
+    if url == MANIFEST_URL:
+        return url
+    try:
+        return normalize_source(url)
+    except ValueError:
+        # 旧版已保存的测试/企业清单地址继续可读，设置窗口的新通道地址仍严格走 normalize_source。
+        target = urlsplit(url) if isinstance(url, str) else None
+        if (target and target.scheme == "https" and not target.query and not target.fragment
+                and target.path in ("/manifest.json", "/releases/manifest.json")):
+            origin(url)
+            return url
+        raise
 
 
 def _check_cancelled(events):
@@ -359,7 +375,7 @@ def check_update(root, url=None, *, current_version, progress=None, cancelled=No
     root = Path(root).absolute()
     _check_update_storage(root)
     try:
-        url = normalize_source(url or manifest_url(cleared=url == ""))
+        url = _normalize_update_source(url or manifest_url(cleared=url == ""))
     except ValueError as error:
         raise InvalidUpdateAddress("更新地址格式不正确") from error
     if progress:

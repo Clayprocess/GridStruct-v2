@@ -57,6 +57,7 @@ def test_normalize_update_source(source, expected):
     "source",
     [
         "https://downloads.clayclay.cc/foo",
+        "https://downloads.clayclay.cc/foo/manifest.json",
         "https://downloads.clayclay.cc/beta/extra",
         "https://downloads.clayclay.cc/beta?channel=1",
         "https://downloads.clayclay.cc/beta#fragment",

@@ -696,7 +696,7 @@ class SettingsDialog(BaseDialog):
 
     def _valid_source(self, url):
         try:
-            update.normalize_source(url)
+            update.origin(url)
         except ValueError:
             self._root.setProperty("sourceError", INVALID_ADDRESS)
             return False

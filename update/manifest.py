@@ -44,10 +44,7 @@ def normalize_source(url):
         channel = "stable"
     elif path in ("/stable", "/beta"):
         channel = path[1:]
-    elif re.fullmatch(r"/(?:stable|beta)/manifest\.json", target.path):
-        return url
-    elif target.path.endswith("/manifest.json"):
-        # 兼容旧版已经保存的完整清单地址，新增设置值仍只接受通道地址。
+    elif target.path in ("/stable/manifest.json", "/beta/manifest.json"):
         return url
     else:
         raise ValueError("更新地址路径只能是 /stable 或 /beta")
