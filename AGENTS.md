@@ -24,6 +24,21 @@
   8. 导出保留合计与校验异常记录。
 - 仓库只收合成样本，真实图片、PDF、答案放在仓库外，用 `tools/benchmark_tables.py --dataset-dir` 离线评测。
 
+## 长截图模块映射与架构门禁
+
+长截图由以下模块组成，跨模块默认通过 `capture/__init__.py` 的公开接口调用。
+
+| 模块 | 职责 | 边界 |
+| --- | --- | --- |
+| `capture/longshot_match.py` | 零 Qt 的纯匹配算法 | 只依赖标准库、`numpy`、`cv2` |
+| `capture/longshot_canvas.py` | O(1) 条带画布、历史索引和预览 | 可调用 `longshot_match`；算法依赖仍限于标准库、`numpy`、`cv2`；`QImage` 仅在 `render_preview` / `materialize` 边界导入 |
+| `capture/longshot_platform.py` | Win32 复用 DIBSection 抓屏、静默留白光标停泊、注轮 | 平台边界和屏幕坐标换算，不承载拼接状态 |
+| `capture/longshot_engine.py` | 4 状态单状态机、采样调度和拼接提交 | `LongShotEngine._state` 是长截图唯一状态归属入口；不得依赖 `ui`、`styles` 或 `PySide6.QtWidgets` |
+| `capture/longshot_ui.py` | 纯视图渲染器 | 不得依赖 `numpy`、`cv2`、`ctypes`、`longshot_match` 或 `longshot_canvas` |
+| `capture/longshot.py` | 框选、浮窗生命周期和交付的薄门面 | 通过公开接口接入引擎与平台 |
+
+`tools/check_architecture.py` 对上述门禁的实际规则只有三组：`longshot_engine.py` 禁止 `ui` / `styles` / `PySide6.QtWidgets`；`longshot_ui.py` 禁止 `numpy` / `cv2` / `ctypes` / `longshot_match` / `longshot_canvas`；`longshot_match.py` 只能依赖标准库、`numpy`、`cv2`，而 `longshot_canvas.py` 在此基础上允许依赖 `longshot_match`。平台模块和薄门面当前不在该脚本的专门禁依赖集合中。
+
 ## Qt Quick (QML)
 
 - QML 统一放在根目录 `qml/`，通用控件放在 `qml/components/`。任何路径片段不得含 `translation`（便携包禁带离线包）。

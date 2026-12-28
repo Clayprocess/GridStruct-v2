@@ -203,6 +203,8 @@ jobs:
         run: python tools/check_ocr_capture_card.py
       - name: 截图原文拉伸、查词与淡入
         run: python tools/check_ocr_interactions.py
+      - name: 长截图跨平台与 Win32 边界
+        run: python -X utf8 tools/check_longshot_windows.py
 
   offscreen-pin-settings-workbench:
     name: Python 3.12 离屏回归（贴图、设置与工作台）

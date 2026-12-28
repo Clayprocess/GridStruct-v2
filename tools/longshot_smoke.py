@@ -1,8 +1,6 @@
-"""离屏合成内容：比较旧版与新版匹配，不采集用户桌面。"""
+"""离屏合成内容：验证长截图匹配与拼接，不采集用户桌面。"""
 
 import argparse
-import ast
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,8 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import numpy as np
-from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QTransform, QImage, QFontDatabase
-from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QTransform, QFontDatabase
 from PySide6.QtWidgets import QApplication
 from capture.longshot_match import classify_and_match, MatchVerdict
 from capture.longshot_platform import pixmap_bgra
@@ -85,7 +82,6 @@ def measure_feed(stitcher_type, page):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--baseline", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     _app = QApplication.instance() or QApplication([])
@@ -171,21 +167,9 @@ def main():
     cases.append({"case": "relocate_repeated_refused", "actual": find_viewport_end(repeated, repeated.copy(0, 0, 1200, 450)), "expected": 0})
     frames = [(frame(i * 7), frame(i * 7 + 137), 763) for i in range(100)]
     report = {"cases": cases, "new_warm": measure(find_overlap, frames)}
-    if args.baseline:
-        module = ast.parse(args.baseline.read_text(encoding="utf-8"))
-        module.body = [node for node in module.body if isinstance(node, ast.FunctionDef)
-                       and node.name in {"find_overlap", "_to_gray_small", "_gray_array", "_overlap_score"}]
-        namespace = {"QPixmap": QPixmap, "QImage": QImage, "Qt": Qt}
-        exec(compile(module, str(args.baseline), "exec"), namespace)
-        report["old_warm"] = measure(namespace["find_overlap"], frames)
     del frames
     feed_page = make_page(15000)
     report["new_feed_warm"] = measure_feed(Replay, feed_page)
-    if args.baseline:
-        baseline_spec = importlib.util.spec_from_file_location("capture._longshot_baseline", args.baseline)
-        baseline_module = importlib.util.module_from_spec(baseline_spec)
-        baseline_spec.loader.exec_module(baseline_module)
-        report["old_feed_warm"] = measure_feed(baseline_module.ImageStitcher, feed_page)
     cold = subprocess.run([sys.executable, "-c",
                            "from time import perf_counter; t=perf_counter(); import capture.longshot; print((perf_counter()-t)*1000)"],
                           cwd=ROOT, capture_output=True, text=True, check=True)
