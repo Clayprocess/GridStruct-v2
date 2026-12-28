@@ -26,6 +26,7 @@ from .feedback import feedback_template
 from .storage import (
     data_directory, stored_hotkeys, get_settings, translation_warmup_enabled,
     translation_glossary_enabled, translation_glossary_disabled_files,
+    translation_glossary_builtin_finance_enabled,
 )
 from .update_errors import INVALID_ADDRESS, report_update_error
 
@@ -329,18 +330,17 @@ class SettingsDialog(BaseDialog):
                 self._bind_toggle(self._selection_clipboard, "selection/clipboard")
         self._glossary_enabled = self._item("glossaryEnabled")
         self._glossary_enabled.setChecked(translation_glossary_enabled(self._s))
-        glossary_saved = self._glossary_enabled.isChecked()
+        glossary_saved = [self._glossary_enabled.isChecked()]
 
         def glossary_changed():
-            nonlocal glossary_saved
             value = self._glossary_enabled.isChecked()
-            if value == glossary_saved:
+            if value == glossary_saved[0]:
                 return
             if self._save({"translation/glossary_enabled": value}):
-                glossary_saved = value
+                glossary_saved[0] = value
                 self._refresh_glossary()
             else:
-                self._glossary_enabled.setChecked(glossary_saved)
+                self._glossary_enabled.setChecked(glossary_saved[0])
 
         self._glossary_enabled.checkedChanged.connect(glossary_changed)
         self._root.glossaryImportRequested.connect(lambda: self._defer_modal(self._choose_glossary))
@@ -348,6 +348,9 @@ class SettingsDialog(BaseDialog):
         self._root.glossaryReloadRequested.connect(self._refresh_glossary)
         self._root.glossaryFileToggled.connect(self._toggle_glossary_file)
         self._root.glossaryFileDeleteRequested.connect(lambda name: self._defer_modal(partial(self._delete_glossary, name)))
+        self._glossary_builtin = self._item("glossaryBuiltinFinance")
+        self._glossary_builtin.setChecked(translation_glossary_builtin_finance_enabled(self._s))
+        self._glossary_builtin.checkedChanged.connect(self._toggle_glossary_builtin)
         self._refresh_glossary()
         self._download = self._item("download")
         self._import_zip = self._item("importZip")
@@ -547,12 +550,15 @@ class SettingsDialog(BaseDialog):
         self._download.forceActiveFocus()
 
     def _refresh_glossary(self):
-        from translation.glossary import load_glossary
+        from translation import load_glossary
 
         glossary = load_glossary(settings=self._s)
         self._glossary = glossary
         self._root.setProperty("glossaryEnabled", glossary.enabled)
         self._glossary_enabled.setChecked(glossary.enabled)
+        self._root.setProperty("glossaryBuiltinFinanceEnabled", glossary.builtin_finance and glossary.enabled)
+        self._glossary_builtin.setChecked(glossary.builtin_finance)
+        self._root.setProperty("glossaryBuiltinFinanceEntries", glossary.builtin_entries or 543)
         self._root.setProperty("glossaryTotal", glossary.total_entries)
         self._root.setProperty("glossaryEnabledFiles", sum(item.enabled for item in glossary.files))
         self._root.setProperty("glossaryFiles", [
@@ -565,7 +571,7 @@ class SettingsDialog(BaseDialog):
         if not path:
             return
         source = Path(path)
-        from translation.glossary import load_glossary
+        from translation import load_glossary
 
         glossary = load_glossary(settings=self._s)
         target = glossary.directory / source.name
@@ -585,7 +591,7 @@ class SettingsDialog(BaseDialog):
         self._refresh_glossary()
 
     def _open_glossary(self):
-        from translation.glossary import open_glossary_dir
+        from translation import open_glossary_dir
 
         directory = open_glossary_dir(settings=self._s)
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
@@ -600,8 +606,18 @@ class SettingsDialog(BaseDialog):
         self._save({"translation/glossary_disabled_files": sorted(disabled)})
         self._refresh_glossary()
 
+    def _toggle_glossary_builtin(self, enabled=None):
+        enabled = self._glossary_builtin.isChecked() if enabled is None else bool(enabled)
+        values = {"translation/glossary_builtin_finance": enabled}
+        if enabled and not self._glossary_enabled.isChecked():
+            values["translation/glossary_enabled"] = True
+        if self._save(values):
+            if enabled:
+                self._glossary_enabled.setChecked(True)
+        self._refresh_glossary()
+
     def _delete_glossary(self, name):
-        from translation.glossary import load_glossary
+        from translation import load_glossary
 
         glossary = load_glossary(settings=self._s)
         target = glossary.directory / Path(name).name

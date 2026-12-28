@@ -10,18 +10,22 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import unicodedata
 from typing import Iterable
 
 
 _ALLOWED_SUFFIXES = {".tsv", ".csv", ".txt"}
 _SOURCE_ALIASES = {"英文术语", "英文", "原文", "术语", "source", "src", "en", "english", "term"}
 _TARGET_ALIASES = {"中文译法", "中文", "译文", "译法", "target", "tgt", "zh", "cn", "chinese", "translation"}
-_FULLWIDTH = str.maketrans({"：": ":", "（": "(", "）": ")", "／": "/"})
+_PUNCTUATION = str.maketrans({
+    "，": ",", "。": ".", "？": "?", "！": "!", "、": ",", "：": ":",
+    "；": ";", "（": "(", "）": ")", "【": "[", "】": "]", "／": "/",
+})
 _VALUE_RE = re.compile(
-    r"^[\s]*(?:\(\s*)?[+\-−]?[+$€£¥￥]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*%?\s*(?:USD|CNY|RMB|EUR|GBP|JPY)?\s*\)?[\s]*$",
+    r"^[\s]*(?:\(\s*)?[+\-]?[+$€£¥]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:[\s,]+\d{3})*(?:\.\d+)?\s*(?:%|USD|CNY|RMB|EUR|GBP|JPY|元|美元|欧元|英镑)?\s*\)?[\s]*$",
     re.IGNORECASE,
 )
-_DATE_RE = re.compile(r"^[\s]*\d{2,4}([./-]\d{1,2}){1,2}[\s]*$")
+_DATE_RE = re.compile(r"^[\s]*(?:\d{4}年\d{1,2}月\d{1,2}日|\d{2,4}([./-]\d{1,2}){1,2})[\s]*$")
 _FORMULA_RE = re.compile(r"^\s*=")
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
@@ -30,7 +34,7 @@ def normalize_glossary_key(text: str) -> str:
     """将术语键规范化，保持大小写和全角标点差异不影响整格匹配。"""
     if not isinstance(text, str):
         raise TypeError("术语键必须是字符串")
-    text = text.strip().translate(_FULLWIDTH)
+    text = unicodedata.normalize("NFKC", text).strip().translate(_PUNCTUATION)
     return re.sub(r"\s+", " ", text).casefold()
 
 
@@ -69,9 +73,10 @@ class Glossary:
     """可重载的本地术语表集合。实例不持有 Qt 或界面状态。"""
 
     def __init__(self, directory: str | Path | None = None, *, enabled: bool = False,
-                 disabled_files: Iterable[str] = ()):
+                 disabled_files: Iterable[str] = (), builtin_finance: bool = False):
         self.directory = Path(directory) if directory is not None else glossary_directory()
         self.enabled = bool(enabled)
+        self.builtin_finance = bool(builtin_finance)
         self.disabled_files = {str(name) for name in disabled_files}
         self.entries: dict[str, str] = {}
         self.files: tuple[GlossaryFile, ...] = ()
@@ -87,21 +92,29 @@ class Glossary:
             except (ImportError, OSError):
                 settings = None
         enabled = _setting_bool(settings, "translation/glossary_enabled", False)
+        builtin_finance = _setting_bool(settings, "translation/glossary_builtin_finance", False)
         disabled = _setting_list(settings, "translation/glossary_disabled_files")
-        return cls(directory, enabled=enabled, disabled_files=disabled)
+        return cls(directory, enabled=enabled, disabled_files=disabled, builtin_finance=builtin_finance)
 
-    def reload(self, *, enabled: bool | None = None, disabled_files: Iterable[str] | None = None) -> "Glossary":
+    def reload(self, *, enabled: bool | None = None, disabled_files: Iterable[str] | None = None,
+               builtin_finance: bool | None = None) -> "Glossary":
         if enabled is not None:
             self.enabled = bool(enabled)
         if disabled_files is not None:
             self.disabled_files = {str(name) for name in disabled_files}
+        if builtin_finance is not None:
+            self.builtin_finance = bool(builtin_finance)
         entries: dict[str, str] = {}
         summaries: list[GlossaryFile] = []
-        if not self.directory.exists():
+        if not self.directory.is_dir():
+            if self.enabled and self.builtin_finance:
+                entries.update(_builtin_entries())
             self.entries = entries
             self.files = ()
-            self.fingerprint = ""
+            self._update_fingerprint()
             return self
+        if self.enabled and self.builtin_finance:
+            entries.update(_builtin_entries())
         for path in sorted((p for p in self.directory.iterdir() if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES),
                            key=lambda item: (item.name.casefold(), item.name)):
             file_entries, error = _read_file(path)
@@ -111,16 +124,23 @@ class Glossary:
             summaries.append(GlossaryFile(path.name, len(file_entries), file_enabled, error))
         self.entries = entries
         self.files = tuple(summaries)
-        if self.enabled and entries:
-            canonical = "\n".join(f"{key}\t{entries[key]}" for key in sorted(entries))
+        self._update_fingerprint()
+        return self
+
+    def _update_fingerprint(self):
+        if self.enabled and self.entries:
+            canonical = "\n".join(f"{key}\t{self.entries[key]}" for key in sorted(self.entries))
             self.fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
         else:
             self.fingerprint = ""
-        return self
 
     @property
     def total_entries(self) -> int:
         return len(self.entries) if self.enabled else 0
+
+    @property
+    def builtin_entries(self) -> int:
+        return len(_builtin_entries()) if self.enabled and self.builtin_finance else 0
 
     def lookup(self, text: str, direction: tuple[str, str] | None = None) -> str | None:
         """只在英译中方向返回整格译文，未命中返回 None。"""
@@ -145,6 +165,8 @@ class Glossary:
     def summary(self) -> dict:
         return {
             "enabled": self.enabled,
+            "builtin_finance": self.builtin_finance,
+            "builtin_entries": self.builtin_entries,
             "fingerprint": self.fingerprint,
             "total_entries": self.total_entries,
             "files": tuple({"name": item.name, "entries": item.entries, "enabled": item.enabled, "error": item.error}
@@ -157,6 +179,10 @@ class Glossary:
             raise ValueError("术语表仅支持 .tsv、.csv 或 .txt 文件")
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self.directory / source.name
+        if source.resolve() == target.resolve():
+            self.disabled_files.discard(target.name)
+            self.reload(enabled=True)
+            return target
         shutil.copyfile(source, target)
         self.disabled_files.discard(target.name)
         self.reload(enabled=True)
@@ -180,13 +206,26 @@ class Glossary:
 
 
 def glossary_directory() -> Path:
-    """沿用 settings.storage.data_directory 的 user-data 解析，延迟导入避免 Qt 依赖。"""
+    """沿用 settings 公开接口的 user-data 解析，延迟导入避免 Qt 依赖。"""
     try:
-        from settings.storage import data_directory
-        return data_directory(create=True) / "translation" / "glossary"
+        from settings import data_directory
+        return data_directory() / "translation" / "glossary"
     except (ImportError, OSError):
         root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
         return root / "user-data" / "translation" / "glossary"
+
+
+def _builtin_path() -> Path:
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+    return root / "assets" / "app" / "translation" / "builtin_finance_glossary.tsv"
+
+
+def _builtin_entries() -> dict[str, str]:
+    path = _builtin_path()
+    if not path.is_file():
+        return {}
+    entries, _ = _read_file(path)
+    return entries
 
 
 def load_glossary(settings=None, directory: str | Path | None = None) -> Glossary:

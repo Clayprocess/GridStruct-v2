@@ -24,12 +24,15 @@ Rectangle {
     property var glossaryFiles: []
     property int glossaryTotal: 0
     property int glossaryEnabledFiles: 0
+    property bool glossaryBuiltinFinanceEnabled: false
+    property int glossaryBuiltinFinanceEntries: 543
     property bool glossaryEnabled: false
     signal glossaryImportRequested()
     signal glossaryOpenRequested()
     signal glossaryReloadRequested()
     signal glossaryFileToggled(string name, bool enabled)
     signal glossaryFileDeleteRequested(string name)
+    signal glossaryBuiltinToggled(bool enabled)
     property var updateInfo: ({})
     readonly property string trayHint: "请从桌面右下角托盘图标打开「设置」修改。"
     readonly property var pages: [
@@ -645,6 +648,12 @@ Rectangle {
                         Toggle { objectName: "glossaryEnabled"; label: "启用表格术语表" }
                     }
                     GeminiRow {
+                        title: "内置财会与银行常用术语"
+                        keywords: "内置术语 财会术语 银行术语 finance accounting banking"
+                        hint: "543 条，随版本更新，默认关闭；本地导入词表优先级更高。"
+                        Toggle { objectName: "glossaryBuiltinFinance"; label: "启用内置财会与银行常用术语" }
+                    }
+                    GeminiRow {
                         title: "管理表格术语表"
                         keywords: "导入 打开目录 重新加载 TSV CSV TXT"
                         GeminiPillButton {
@@ -659,7 +668,11 @@ Rectangle {
                     GeminiRow {
                         objectName: "glossarySummary"
                         visible: root.glossaryEnabled && root.glossaryTotal > 0
-                        title: "已启用 " + root.glossaryEnabledFiles + " 份词表，共 " + root.glossaryTotal + " 条"
+                        title: root.glossaryBuiltinFinanceEnabled
+                            ? (root.glossaryEnabledFiles > 0
+                                ? "已启用内置 + " + root.glossaryEnabledFiles + " 份本地词表，共 " + root.glossaryTotal + " 条"
+                                : "已启用内置词表（" + root.glossaryBuiltinFinanceEntries + " 条）")
+                            : "已启用 " + root.glossaryEnabledFiles + " 份词表，共 " + root.glossaryTotal + " 条"
                         hint: "命中表格单元格时直接使用词表译文。"
                     }
                     GeminiRow {

@@ -33,6 +33,12 @@ def test_normalization_and_trailing_colon(tmp_path):
     assert glossary.lookup("Total：") == "合计："
 
 
+def test_nfkc_fullwidth_ascii_and_chinese_punctuation(tmp_path):
+    write(tmp_path / "terms.tsv", "source\ttarget\nA,B\t甲乙\n")
+    glossary = Glossary(tmp_path, enabled=True)
+    assert glossary.lookup("Ａ，Ｂ") == "甲乙"
+
+
 def test_exact_cell_only_and_direction_safety(tmp_path):
     write(tmp_path / "terms.tsv", "Source\tTarget\nBalance\t余额\nFX\t外汇\nL/C\t信用证\n")
     glossary = Glossary(tmp_path, enabled=True)
@@ -43,10 +49,22 @@ def test_exact_cell_only_and_direction_safety(tmp_path):
     assert glossary.lookup("L/C") == "信用证"
 
 
-@pytest.mark.parametrize("value", ["2024", "1,200.00", "(1,200)", "2024/01/01", "=SUM(A1:A2)"])
+@pytest.mark.parametrize("value", ["2024", "1 200", "1,200元", "(1,200)", "2024/01/01",
+                                    "2024年1月1日", "１２３", "=SUM(A1:A5)"])
 def test_values_and_formulas_are_protected(tmp_path, value):
     write(tmp_path / "terms.tsv", f"Source\tTarget\n{value}\t错误\n")
     assert Glossary(tmp_path, enabled=True).lookup(value) is None
+
+
+def test_builtin_finance_is_opt_in_and_local_terms_override(tmp_path):
+    write(tmp_path / "local.tsv", "source\ttarget\nbank confirmation\t本地银行确认\n")
+    disabled = Glossary(tmp_path, enabled=True, builtin_finance=False)
+    assert disabled.lookup("bank confirmation") == "本地银行确认"
+    enabled = Glossary(tmp_path, enabled=True, builtin_finance=True)
+    assert enabled.lookup("bank confirmation") == "本地银行确认"
+    assert enabled.builtin_entries == 543
+    assert enabled.total_entries == 543
+    assert enabled.fingerprint
 
 
 def test_file_order_and_later_rows_override(tmp_path):
@@ -83,6 +101,18 @@ def test_import_overwrites_and_delete_cleans_disabled(tmp_path):
     glossary.delete_glossary_file("new.csv")
     assert not target.exists()
     assert "new.csv" not in glossary.disabled_files
+
+
+def test_import_same_file_and_file_as_directory_are_safe(tmp_path):
+    glossary_dir = tmp_path / "glossary"
+    glossary_dir.mkdir()
+    source = glossary_dir / "same.tsv"
+    write(source, "source\ttarget\nTerm\t译文\n")
+    glossary = Glossary(glossary_dir, enabled=True)
+    assert glossary.import_glossary_file(source) == source
+    occupied = tmp_path / "occupied"
+    occupied.write_text("file")
+    assert Glossary(occupied, enabled=True).entries == {}
 
 
 def test_bad_file_is_reported_and_skipped(tmp_path):

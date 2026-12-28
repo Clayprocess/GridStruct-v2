@@ -25,6 +25,7 @@ datas = [
     (str(root / "assets" / "icons"), "assets/icons"),
     # 词库归入现有 app 更新层，只带压缩成品。
     (str(root / "assets" / "app" / "dictionary" / "core.zdict"), "assets/app/dictionary"),
+    (str(root / "assets" / "app" / "translation" / "builtin_finance_glossary.tsv"), "assets/app/translation"),
     (str(root / "assets" / "models"), "assets/models"),
 ]
 datas += [(str(path), "assets/app") for path in (root / "assets/app").iterdir() if path.is_file()]

@@ -37,7 +37,7 @@ class _DocumentTranslation(WorkbenchReference):
 
     def _translate(self):
         import translation
-        from translation.glossary import load_glossary
+        from translation import load_glossary
 
         package_id = translation.PACKAGE_ID
         self._glossary = load_glossary()

@@ -107,7 +107,7 @@ class WorkbenchReference(TranslationPreview):
             return
         if not translation_installed()[0]:
             # 表格术语表命中格可以脱离模型直出，剩余格仍在下一步保持原有未安装提示。
-            from translation.glossary import load_glossary
+            from translation import load_glossary
             glossary = load_glossary()
             if (not self.cells and not getattr(self, "_allow_glossary_without_package", False)) or not glossary.enabled:
                 super()._start()
@@ -344,7 +344,7 @@ class TableReference(WorkbenchReference):
 
     def _translate(self):
         import translation
-        from translation.glossary import load_glossary
+        from translation import load_glossary
 
         for item in self.output.entries:
             item.setText("")
