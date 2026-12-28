@@ -123,6 +123,7 @@ class ScreenManager(QObject):
         self.screens = ()
         self._records = {}
         self._signature = ()
+        self._layout_epoch = 0
         app.screenAdded.connect(self._screen_added)
         app.screenRemoved.connect(self._screen_removed)
         for screen in app.screens():
@@ -141,6 +142,10 @@ class ScreenManager(QObject):
         if cls._instance is None:
             cls._instance = cls(QApplication.instance())
         return cls._instance
+
+    @property
+    def layout_epoch(self) -> int:
+        return self._layout_epoch
 
     @property
     def screens(self):
@@ -189,7 +194,10 @@ class ScreenManager(QObject):
                                                                round(geometry.height() * dpr)))
                 records[screen] = (geometry, physical, dpr)
                 signature.append((screen.name(), geometry.getRect(), physical.getRect(), dpr))
-            changed = tuple(signature) != self._signature
+            signature.sort()
+            changed = tuple(signature) != self._signature or records.keys() != self._records.keys()
+            if changed:
+                self._layout_epoch += 1
             self.screens, self._records = screens, records
             self._signature = tuple(signature)
         if changed:

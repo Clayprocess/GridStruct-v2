@@ -12,6 +12,14 @@ def write(root, path, source):
 
 
 @pytest.mark.parametrize("path, statement, target", [
+    ("capture/longshot_engine.py", "from PySide6 import QtWidgets as w", "PySide6.QtWidgets"),
+    ("capture/longshot_engine.py", "from ui import show_message", "ui"),
+    ("capture/longshot_engine.py", "import styles.tokens", "styles.tokens"),
+    ("capture/longshot_ui.py", "import numpy as np", "numpy"),
+    ("capture/longshot_ui.py", "from cv2 import resize", "cv2"),
+    ("capture/longshot_ui.py", "from ctypes import windll", "ctypes"),
+    ("capture/longshot_ui.py", "from .longshot_match import MatchVerdict", "capture.longshot_match"),
+    ("capture/longshot_ui.py", "from . import longshot_canvas", "capture"),
     ("table/model.py", "import os, PySide6.QtWidgets as w", "PySide6.QtWidgets"),
     ("table/grid.py", "from PySide6 import QtWidgets as w", "PySide6.QtWidgets"),
     ("table/analysis.py", "from . import dialog as d", "table.dialog"),

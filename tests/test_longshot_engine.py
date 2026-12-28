@@ -1,0 +1,371 @@
+"""离屏打断：屏幕与注入都是合成输入，线程与 Qt 事件交付走生产路径。"""
+
+import gc
+from threading import Event, get_ident
+
+import cv2
+from time import perf_counter, sleep
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QPixmap
+
+from capture import longshot_engine as engine, longshot_platform as platform
+from capture.longshot_engine import BridgeFrameQueue, EngineState, TrackStatus
+from tests.longshot_support import Desktop, automatic, drain, observe, running, wait, pixels
+
+
+@pytest.mark.parametrize('action', ['pause', 'cancel', 'set_mode', 'on_layout_changed'])
+@pytest.mark.parametrize('blocked', ['classify_and_match', 'apply_match', 'render_preview'])
+def test_stale_worker_never_commits(qapp, monkeypatch, action, blocked):
+    page = np.random.default_rng(42).integers(0, 256, (1300, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    with running(page[:600]) as (e, send, output):
+        ui = get_ident()
+        started, release = Event(), Event()
+        owner = engine if blocked == 'classify_and_match' else engine.StripCanvas
+        original = getattr(owner, blocked)
+
+        def slow(*args, **kwargs):
+            assert get_ident() != ui
+            started.set()
+            assert release.wait(3)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, blocked, slow)
+        e.submit_frame(page[70:670])
+        assert started.wait(2)
+        for y in range(80, 400, 20):
+            e.submit_frame(page[y:y+600])
+        start = perf_counter()
+        if action == 'set_mode':
+            e.set_mode(True)
+        else:
+            getattr(e, action)()
+        elapsed = 1000*(perf_counter()-start)
+        release.set()
+        print(f'{action} during {blocked}: {elapsed:.3f} ms')
+        assert elapsed < 20
+        if action == 'cancel':
+            assert not output and e.snapshot.state == EngineState.IDLE
+        else:
+            e.finish()
+            e.finish()
+            wait(lambda: output)
+            assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:600])
+
+
+def test_mailbox_dies_only_on_gui_thread_after_slow_cancel(qapp, monkeypatch):
+    page = np.random.default_rng(41).integers(0, 256, (1200, 320, 4), np.uint8)
+    with running(page[:600]) as (e, _, _):
+        entered, release = Event(), Event()
+        original = engine.ScrollSequence.advance
+
+        def blocked(sequence, frame):
+            entered.set()
+            assert release.wait(3)
+            return original(sequence, frame)
+
+        monkeypatch.setattr(engine.ScrollSequence, 'advance', blocked)
+        destroyed_on = []
+        mailbox = e._mailbox
+        mailbox.destroyed.connect(lambda: destroyed_on.append(get_ident()), Qt.DirectConnection)
+        ui = get_ident()
+        del mailbox
+        e.submit_frame(page[40:640])
+        assert entered.wait(2)
+        worker = e._worker
+        e.cancel()
+        release.set()
+        worker.join(3)
+        assert not worker.is_alive()
+        del worker
+        gc.collect()
+        assert not destroyed_on
+        e.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.processEvents()
+        gc.collect()
+        assert destroyed_on == [ui]
+
+
+def test_stopped_timer_callback_cannot_submit_a_frame(qapp):
+    page = np.zeros((600, 320, 4), np.uint8)
+    with running(page) as (e, _, _):
+        e._timer.stop()
+        with patch.object(e, 'capture_tick') as capture:
+            e._on_timer()
+            capture.assert_not_called()
+
+
+def test_detached_static_match_never_relocks():
+    seed = np.zeros((600, 320, 4), np.uint8)
+    sequence = engine.ScrollSequence(seed)
+    sequence.track = TrackStatus.DETACHED_AMBIGUOUS
+    sequence.commit(seed, engine.MatchResult(engine.V.STATIC), reverse=False, detached=True)
+    assert sequence.track == TrackStatus.DETACHED_AMBIGUOUS
+
+
+def test_detached_ambiguous_survives_slow_timer_dispatch(qapp):
+    page = np.random.default_rng(301).integers(0, 256, (1800, 300, 4), np.uint8)
+    with running(page[:600]) as (e, _, _):
+        automatic(e)
+        observe(e, page[:600])
+        e.receipt(-120)
+        sample = page[1000:1600].copy()
+        sample[:, :150] = page[200:800, :150]
+        observe(e, sample, 3)
+        sleep(.03)
+        qapp.processEvents()
+        drain(e)
+        assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+        assert e.snapshot.status_text == '内容重复/跳帧，请手动微滚对齐'
+
+
+def test_detached_ambiguous_static_frames_never_relock(qapp):
+    row = np.full((60, 320, 4), 255, np.uint8)
+    cv2.line(row, (0, 0), (319, 0), (120, 120, 120, 255))
+    cv2.putText(row, 'Order 1200  500.00', (18, 35), cv2.FONT_HERSHEY_SIMPLEX, .7,
+                (30, 30, 30, 255), 1)
+    page = np.tile(row, (30, 1, 1))
+    with running(page[:600]) as (e, _, _):
+        automatic(e)
+        observe(e, page[:600])
+        e.receipt(-120)
+        for offset in (77, 47, 17):
+            frame = page[offset:offset + 600]
+            for _ in range(5):
+                observe(e, frame)
+                assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+                assert not e.snapshot.automatic and not e._step
+
+
+def test_empty_capture_and_uninitialized_controls_close_cleanly(qapp):
+    from capture.screen import DesktopCapture
+
+    e = engine.LongShotEngine(Desktop(QRect(0, 0, 800, 600)))
+    errors = []
+    e.errorOccurred.connect(lambda *message: errors.append(message))
+    e.start_session(DesktopCapture([]), QRect(1050, 200, 300, 300), QRect(1050, 200, 300, 300),
+                    QRect, lambda _: 0, lambda: 0)
+    assert errors and e.snapshot.state == EngineState.IDLE
+    e.pause()
+    e.finish()
+    e.cancel()
+
+
+def test_no_overlap_never_becomes_positive_context_delta():
+    from unittest.mock import patch
+    motion = engine.MatchResult(engine.V.NO_OVERLAP, 200, body_bounds=(0, 500))
+    with patch('tests.longshot_support.context_matches', return_value=[motion]), \
+            patch('tests.longshot_support.raw_overlap', return_value=16):
+        from tests.longshot_support import context_delta
+        assert context_delta(QPixmap(40, 40), QPixmap(40, 40), 10, 20) == 0
+
+
+def test_queue_preserves_bridges():
+    queue = BridgeFrameQueue()
+    for n in (0, 30, 60, 60, 90, 120, 150, 180, 210):
+        queue.push(engine.Frame(np.full((24, 32, 4), n, np.uint8)))
+    assert [int(queue.pop().pixels[0, 0, 0]) for _ in range(8)] == list(range(0, 211, 30))
+
+
+def test_gutter_respects_window(qapp):
+    page = np.random.default_rng(833).integers(0, 256, (640, 800, 4), np.uint8)
+    page[:, 16:100] = page[:, -27:] = 255
+    region = QRect(0, 0, 800, 640)
+    with patch.object(platform, '_scroll_window', return_value=(None, 7)) as lookup:
+        point = platform.find_quiet_cursor_point(page, region, QRect(), 3)
+        assert 16 < point.x() < 100 and 80 <= point.y() < 576
+        lookup.side_effect = lambda probe: (None, 7)
+        platform.find_quiet_cursor_point(page, region, QRect(), 3)
+        def child_lookup(probe):
+            platform._window_state.leaf = 20 if probe.pixel.x() > 300 else 10
+            return None, 7
+
+        with patch.object(platform, '_scroll_window', side_effect=child_lookup):
+            safe = platform.find_quiet_cursor_point(page, region, QRect(), 3)
+        assert 300 < safe.x() <= region.center().x()
+        assert platform.find_quiet_cursor_point(page, region, region, 3) is None
+        assert not QRect(QPoint(0, 0), QPoint(300, 640)).contains(safe)
+
+
+def test_detached_manual_relocks(qapp):
+    page = np.random.default_rng(71).integers(0, 256, (2200, 300, 4), np.uint8)
+    with running(page[:600]) as (e, send, output):
+        e.submit_frame(page[120:720])
+        wait(lambda: e.snapshot.viewport_range[0] == 120)
+        e.submit_frame(page[1200:1800])
+        wait(lambda: e.snapshot.track == TrackStatus.DETACHED_GAP)
+        assert e.snapshot.state == EngineState.CAPTURING and not e.snapshot.automatic
+        assert e.snapshot.status_text == '内容重复/跳帧，请手动微滚对齐'
+        e.submit_frame(page[10:610])
+        wait(lambda: e.snapshot.track == TrackStatus.LOCKED)
+        assert e.snapshot.viewport_range == (10, 610) and e.snapshot.size_px == (300, 720)
+
+
+def test_hover_settle_lazy_load_and_half_step_retest(qapp):
+    page = np.random.default_rng(188).integers(0, 256, (1400, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    with running(page[:600]) as (e, send, output):
+        automatic(e)
+        hover = page[:600].copy()
+        hover[75:125, 25:260] = 255
+        observe(e, hover)
+        assert send.call_count == 1 and send.call_args.args[1] == 1
+        e.receipt(-120)
+        observe(e, page[340:940])
+        e._step.last_move -= .11
+        for i in (1, 2):
+            hovering = page[340:940].copy()
+            hovering[90:120, 35:35+i*50] = 255
+            observe(e, hovering)
+            assert send.call_count == i
+        assert send.call_args.args[1] == .5
+        e.receipt(-60)
+        loading = page[340:940].copy()
+        loading[500:530, 130:160] = 255
+        e._step.received -= .38
+        observe(e, loading)
+        assert e._step.grace == .75 and send.call_count == 2 and e.snapshot.automatic
+        e._step.received -= .40
+        observe(e, loading)
+        assert send.call_count == 3 and send.call_args.args[1] == 1
+        assert e.snapshot.state == EngineState.CAPTURING
+        e.receipt(-120)
+        e._step.received -= .36
+        observe(e, page[340:940])
+        assert e.snapshot.state == EngineState.PAUSED and '到底' in e.snapshot.status_text
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:940])
+
+
+def test_conflict_and_unacknowledged_gap_do_not_inject(qapp):
+    page = np.random.default_rng(301).integers(0, 256, (1800, 300, 4), np.uint8)
+    for acknowledged in (False, True):
+        with running(page[:600]) as (e, send, _):
+            automatic(e)
+            observe(e, page[:600])
+            sample = page[1000:1600].copy()
+            if acknowledged:
+                e.receipt(-120)
+                sample[:, :150] = page[200:800, :150]
+            observe(e, sample, 3)
+            assert send.call_count == 1
+            if acknowledged:
+                assert not e.snapshot.automatic and e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+            else:
+                e._step.sent -= 1.1
+                e.capture_tick()
+                assert not e.snapshot.automatic and e.snapshot.track == TrackStatus.DETACHED_GAP
+
+
+def test_finish_once_and_cancel_during_merge(qapp, monkeypatch):
+    page = np.zeros((600, 300, 4), np.uint8)
+    entered, release, completed = Event(), Event(), Event()
+    merge = engine.StripCanvas.materialize
+    calls = []
+
+    def slow(canvas, **kwargs):
+        calls.append(get_ident())
+        entered.set()
+        assert release.wait(3)
+        result = merge(canvas, **kwargs)
+        completed.set()
+        return result
+
+    monkeypatch.setattr(engine.StripCanvas, 'materialize', slow)
+    with running(page) as (e, send, output):
+        e.finish()
+        e.finish()
+        assert entered.wait(2) and e.snapshot.state == EngineState.FINISHING
+        e.cancel()
+        release.set()
+        assert completed.wait(2)
+        qapp.processEvents()
+        assert not output and len(calls) == 1 and calls[0] != get_ident()
+
+
+def test_late_receipt_direction_and_permission_failure(qapp):
+    page = np.zeros((600, 300, 4), np.uint8)
+    with running(page) as (e, send, _):
+        automatic(e)
+        observe(e, page)
+        old = send.call_args.args[2]
+        e.pause()
+        automatic(e)
+        observe(e, page)
+        tag = send.call_args.args[2]
+        assert tag != old
+        e.receipt(-120, old)
+        assert not e._step.received
+        e.receipt(120, tag)
+        assert send.call_args.args[1] == -1
+        e.receipt(-120, send.call_args.args[2])
+        assert e._step.received
+        e.pause()
+        automatic(e)
+        send.side_effect = OSError('UIPI')
+        observe(e, page)
+        assert not e.snapshot.automatic and e.snapshot.state == EngineState.CAPTURING
+        assert not e._step and e._timer.isActive()
+
+
+def test_layout_epoch_and_fallback_reject_mid_grab_change(qapp, monkeypatch):
+    from capture import ScreenManager
+    from tests.longshot_support import Desktop, as_pixmap
+
+    manager = ScreenManager.instance()
+    epoch = manager.layout_epoch
+    manager.refresh()
+    assert manager.layout_epoch == epoch
+    screen = qapp.primaryScreen()
+    physical = manager._records[screen][1].translated(1, 0)
+    with monkeypatch.context() as patcher:
+        patcher.setattr('capture.screen._monitor_rectangles', lambda: {screen.name(): physical})
+        manager.refresh()
+        manager.refresh()
+        assert manager.layout_epoch == epoch+1
+    manager.refresh()
+    assert manager.layout_epoch == epoch+2
+    rect = QRect(0, 0, 90, 90)
+    desktop = Desktop(rect)
+    grabber = platform.RegionGrabber(desktop, rect)
+
+    def changed(*args):
+        desktop.layout_epoch += 1
+        return as_pixmap(np.zeros((90, 90, 4), np.uint8))
+
+    desktop.capture_region = changed
+    with pytest.raises(platform.LayoutChangedError):
+        grabber.grab_bgra()
+    with pytest.raises(platform.LayoutChangedError):
+        grabber.grab_bgra()
+    assert desktop.layout_epoch == 1
+
+
+def test_ui_dispatch_latency(qapp):
+    page = np.random.default_rng(190).integers(0, 256, (1200, 1920, 4), np.uint8)
+    samples = []
+    with running(page[:1080]) as (e, _, _):
+        # 只模拟系统提供的 DIB 内存，不计真实 BitBlt 和 HWND 探测；包含帧所有权复制。
+        dib = object.__new__(platform._DIB)
+        dib.area, dib.dc, dib.desktop = e.region, 1, 2
+        dib.gdi = SimpleNamespace(BitBlt=lambda *args: True, GdiFlush=lambda: True)
+        with patch.object(e._grabber, 'grab_bgra', dib.grab):
+            for y in range(1, 81):
+                dib.pixels = page[y:y+1080]
+                start = perf_counter()
+                e.capture_tick()
+                samples.append(1000*(perf_counter()-start))
+                drain(e)
+        assert e.snapshot.size_px == (1920, 1160)
+        assert not np.shares_memory(e._worker.sequence.anchor, page)
+        assert np.all(e._worker.sequence.anchor[:, :, 3] == 255)
+    median, p95 = np.percentile(samples, (50, 95))
+    print(f'1080p UI tick incl. DIB copy n={len(samples)} p50={median:.3f} p95={p95:.3f} ms')
+    assert p95 < 2

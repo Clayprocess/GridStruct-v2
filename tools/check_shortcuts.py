@@ -14,7 +14,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QSpinBox, QTextEdit, QToolTip
 
 from capture import DesktopCapture, ScreenFrame, ScreenShotWindow, ScreenshotFlow
-from capture.longshot import LongShotBar
+from capture.longshot_ui import LongShotBar
+from capture.longshot_engine import EngineSnapshot, EngineState
 from ocr import OCRDocument
 from styles import apply_theme
 from table import TableDialog
@@ -192,7 +193,8 @@ def check_capture(app):
     QTest.keyClick(bar.mode, Qt.Key_Return)
     assert not actions
     for index, title in enumerate(("开始", "暂停", "继续")):
-        bar.set_running(index == 1, started=index > 0)
+        bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING if index == 1 else EngineState.PAUSED,
+                                          can_finish=index > 0))
         assert bar._toggle.toolTip() == f"{title} (Space)"
         QTest.keyClick(bar._finish_button if index else bar.mode, Qt.Key_Space)
     QTest.keyClick(bar._toggle, Qt.Key_Return)

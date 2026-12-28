@@ -16,8 +16,11 @@ from PySide6.QtTest import QTest
 import numpy as np
 
 from capture import DesktopCapture, LongShotFlow, ScreenFrame, ScreenManager
-import capture.longshot as longshot
-from capture.longshot import _check_scroll_target, _focus_scroll_target, _send_scroll
+import capture.longshot_engine as engine
+import capture.longshot_platform as native
+from capture.longshot_engine import EngineState, TrackStatus
+from capture.longshot_ui import LongShotBar
+from capture.longshot_platform import focus_scroll_target, verify_scroll_target, send_scroll_step
 from styles import apply_theme, tokens as T
 
 
@@ -276,7 +279,7 @@ def main():
         page.activateWindow()
         position_cursor(page)
         settled()
-        _focus_scroll_target(0, int(page.winId()))
+        focus_scroll_target(0, int(page.winId()))
         assert manager.screen_at(page.region.topLeft()) == manager.screen_at(page.region.bottomRight()), "选区需要完整位于主屏"
         return page
 
@@ -284,14 +287,14 @@ def main():
         # 发出系统输入前，确认光标下与前台均为本进程创建的目标窗口。
         position_cursor(page)
         controls = int(flow._bar.winId()) if controls_foreground else 0
-        _check_scroll_target(int(page.winId()), flow._mask_hwnd() if flow else 0, controls)
+        verify_scroll_target(int(page.winId()), flow._mask_hwnd(manager.cursor_position()) if flow else 0, controls)
         page.next_offset = destination
         count = len(page.wheels)
         if half:
             delta = (60 if page.horizontal else -60) * multiplier
             ctypes.windll.user32.mouse_event(0x1000 if page.horizontal else 0x0800, 0, 0, delta, 0)
         else:
-            _send_scroll(page.horizontal, multiplier)
+            send_scroll_step(page.horizontal, multiplier, 0)
         wait(lambda: len(page.wheels) > count, "真实滚轮未到达合成窗口")
 
     def activate(window):
@@ -319,17 +322,17 @@ def main():
                         else QRect(origin.x(), origin.y() + pad, page.pixel_width, 216))
             area = manager.physical_rect_to_logical(physical, app.primaryScreen())
         flow.start_region(DesktopCapture([frame]), area, physical)
-        assert flow._hook and flow._hook.isRunning(), "真实 WheelHook 未启动"
+        assert flow.engine._hook and flow.engine._hook.isRunning(), "真实 WheelHook 未启动"
         flow._acceptance_wheels = []
         flow._receipts = []
-        flow._hook.injectedWheel.connect(flow._receipts.append)
-        (flow._hook.horizontalWheel if page.horizontal else flow._hook.wheel).connect(flow._acceptance_wheels.append)
+        flow.engine._hook.injectedWheel.connect(flow._receipts.append)
+        (flow.engine._hook.horizontalWheel if page.horizontal else flow.engine._hook.wheel).connect(flow._acceptance_wheels.append)
         settled()
-        assert flow._running and not flow._bar.mode.isChecked()
+        assert running(flow) and not flow._bar.mode.isChecked()
         if page.horizontal:
             flow._bar.direction.click()
         assert not flow._bar.geometry().intersects(area), "控制条与合成选区相交"
-        original_grab = flow._grab
+        original_grab = flow.engine._grabber.grab_bgra
 
         def timed_grab():
             begin = time.perf_counter()
@@ -337,7 +340,7 @@ def main():
             measurements["capture_ms"].append((time.perf_counter() - begin) * 1000)
             return result
 
-        flow._grab = timed_grab
+        flow.engine._grabber.grab_bgra = timed_grab
         if controls_foreground:
             activate(flow._bar)
         if automatic:
@@ -345,30 +348,49 @@ def main():
         if not automatic and not controls_foreground:
             page.activateWindow()
             position_cursor(page)
-        settled()
+        if not automatic:
+            settled()
         return flow, delivered
 
+    def running(flow):
+        return flow.engine.snapshot.state == EngineState.CAPTURING
+
+    def detached(flow):
+        return flow.engine.snapshot.track != TrackStatus.LOCKED
+
+    def length(flow):
+        state = flow.engine.snapshot
+        return state.size_px[0 if state.horizontal else 1]
+
+    def current_image(flow):
+        worker = flow.engine._worker
+        wait(lambda: worker.sequence is not None and worker.sequence.canvas.length == length(flow)
+             and worker.sequence.canvas.viewport_start == flow.engine.snapshot.viewport_range[0], '后台确认超时')
+        return worker.sequence.canvas.materialize()
+
     def check_result(page, flow, end):
-        assert flow._stitcher.height == end, (flow._stitcher.height, end, flow._bar._status.text())
-        assert equal_pixels(flow._stitcher.result.toImage(), page.expected(end)), "结果出现漏行、重复或像素变化"
+        assert length(flow) == end, (length(flow), end, flow._bar._status.text())
+        assert equal_pixels(current_image(flow), page.expected(end)), "结果出现漏行、重复或像素变化"
 
     def cleanup(flow):
-        hook = flow._hook
+        hook = flow.engine._hook
         windows = [flow._bar, *flow._masks]
         flow.cancel()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
-        assert not hook.isRunning() and hook._hook is None, "残留原生滚轮钩子"
-        assert all(not timer.isActive() for timer in (flow._sample_timer, flow._auto_timer, flow._ack_timer)), "残留定时器"
+        wait(lambda: not hook.isRunning(), '滚轮钩子线程未退出')
+        assert hook._hook is None, "残留原生滚轮钩子"
+        assert not flow.engine._timer.isActive() and flow.engine._step is None, "残留定时器"
         assert flow._bar is None and not flow._masks and not flow.is_active
         import shiboken6
         assert all(not shiboken6.isValid(window) for window in windows), "残留采集窗口"
 
-    original_context = longshot.context_matches
-    original_overlap = longshot.find_overlap
-    original_viewport = longshot._find_viewport_end
-    original_feed = longshot.ImageStitcher.feed
-    original_preview = longshot.LongShotBar.set_preview
+    original_context = engine.match_with_context
+    original_overlap = engine.classify_and_match
+    original_viewport = engine.locate_in_history
+    original_feed = engine.ScrollSequence.advance
+    original_preview = LongShotBar.set_preview_image
     matching_total = [0.0]
+    sampled = [None]
 
     def timed_match(function, bucket):
         def wrapped(*args, **kwargs):
@@ -384,6 +406,7 @@ def main():
         matching_before = matching_total[0]
         begin = time.perf_counter()
         result = original_feed(stitcher, *args, **kwargs)
+        sampled[0] = args[0].pixels
         elapsed = (time.perf_counter() - begin) * 1000
         measurements["feed_ms"].append(elapsed)
         # 扣除本次 feed 内的匹配后仍包含转换、复制、拼接及状态维护，不能称为纯复制。
@@ -400,30 +423,33 @@ def main():
         # 先记录调用。不能让验收脚本的目标保护掩盖产品误发。
         attempts.append(page.offset)
         assert not block_send
-        _check_scroll_target(int(page.winId()), flow._mask_hwnd())
+        verify_scroll_target(int(page.winId()), flow._mask_hwnd(manager.cursor_position()))
         assert page.isVisible() and horizontal == page.horizontal
-        injections.append((page.offset, flow._stitcher.viewport_start, multiplier))
-        _send_scroll(horizontal, multiplier, tag)
+        injections.append((page.offset, flow.engine.snapshot.viewport_range[0], multiplier))
+        send_scroll_step(horizontal, multiplier, tag)
 
     def confirm(viewport, height, recovering):
-        s = flow._stitcher
-
         def observed():
-            if (s.viewport_start, s.height, flow._recovering) != (viewport, height, recovering):
+            if (flow.engine.snapshot.viewport_range[0], length(flow), detached(flow)) != (viewport, height, recovering):
                 return False
-            # 连续两次否决状态相同，必须等到第二张画面也经过定位。
-            return not recovering or (flow._attempted_frame is not None
-                                      and equal_pixels(flow._attempted_frame.toImage(), page.page))
+            if not recovering:
+                return True
+            # 连续两次否决状态相同，确认定位器确实消费过第二张完整参考带。
+            data = sampled[0]
+            if data is None:
+                return False
+            actual = QImage(data.data, data.shape[1], len(data), data.strides[0], QImage.Format_RGB32)
+            return equal_pixels(actual, page.page)
 
-        wait(observed, lambda: (page.case, page.offset, s.viewport_start, s.height, flow._bar._status.text()))
+        wait(observed, lambda: (page.case, page.offset, flow.engine.snapshot))
         measurements["paint_to_confirm_ms"].append((time.perf_counter() - page.last_paint) * 1000)
         check_result(page, flow, height)
         states.append((page.offset, viewport, height, recovering))
 
     def finish_short(cancel=False):
-        hook = flow._hook
+        hook = flow.engine._hook
         count = len(page.wheels)
-        expected = page.expected(flow._stitcher.height)
+        expected = page.expected(length(flow))
         begin = time.perf_counter()
         if cancel:
             QTest.keyClick(flow._bar, Qt.Key_Escape)
@@ -434,9 +460,10 @@ def main():
         settled()
         assert len(delivered) == (0 if cancel else 1)
         assert not delivered or equal_pixels(delivered[0].toImage(), expected)
-        assert not hook.isRunning() and hook._hook is None and not flow._masks
-        assert flow._ambiguity is None and not flow._bands and flow._reference is flow._witness is flow._candidate is flow._attempted_frame is None
-        assert not any(t.isActive() for t in (flow._sample_timer, flow._auto_timer, flow._ack_timer))
+        wait(lambda: not hook.isRunning(), '滚轮钩子线程未退出')
+        assert hook._hook is None and not flow._masks
+        assert flow.engine._worker is None and not flow.engine._seeds and flow.engine._grabber is None
+        assert not flow.engine._timer.isActive() and flow.engine._step is None
         assert len(page.wheels) == count
         measurements["cases"].append({"name": page.case, "horizontal": page.horizontal,
                                       "bars": [page.top, page.bottom], "steps": states, "finish_ms": elapsed,
@@ -448,12 +475,12 @@ def main():
 
     injections, attempts = [], []
     block_send = False
-    longshot._send_scroll = guarded_auto
-    longshot.context_matches = timed_match(original_context, "context_ms")
-    longshot.find_overlap = timed_match(original_overlap, "overlap_match_ms")
-    longshot._find_viewport_end = timed_match(original_viewport, "viewport_match_ms")
-    longshot.ImageStitcher.feed = timed_feed
-    longshot.LongShotBar.set_preview = timed_preview
+    native.send_scroll_step = guarded_auto
+    engine.match_with_context = timed_match(original_context, "context_ms")
+    engine.classify_and_match = timed_match(original_overlap, "overlap_match_ms")
+    engine.locate_in_history = timed_match(original_viewport, "viewport_match_ms")
+    engine.ScrollSequence.advance = timed_feed
+    LongShotBar.set_preview_image = timed_preview
     try:
         for horizontal in (False, True):
             page = new_page(horizontal)
@@ -466,15 +493,15 @@ def main():
             for position in positions:
                 begin = time.perf_counter()
                 send(page, position, multiplier, flow)
-                wait(lambda: flow._stitcher.height == page.span + position,
-                     lambda: f"48px 快滚未接上：{flow._bar._status.text()} offset={page.offset} height={flow._stitcher.height} wheel={page.wheels} hook={flow._acceptance_wheels} reverse={flow._reverse} running={flow._running}")
+                wait(lambda: length(flow) == page.span + position,
+                     lambda: f"48px 快滚未接上：{flow._bar._status.text()} offset={page.offset} height={length(flow)} wheel={page.wheels} hook={flow._acceptance_wheels} reverse={flow.engine._reverse} running={running(flow)}")
                 measurements["confirm_ms"].append((time.perf_counter() - begin) * 1000)
                 check_result(page, flow, page.span + position)
             history_end = page.span + positions[-1]
             send(page, history_end + 200, multiplier, flow)
-            wait(lambda: flow._recovering, "无重叠未进入恢复状态")
+            wait(lambda: detached(flow), "无重叠未进入恢复状态")
             check_result(page, flow, history_end)
-            assert "已保留" in flow._bar._status.text()
+            assert "已保留" in flow._bar._status.toolTip()
             assert not any(widget.isModal() for widget in app.topLevelWidgets()), "恢复弹出阻塞窗口"
             if horizontal:
                 send(page, positions[0], -multiplier, flow)
@@ -482,32 +509,33 @@ def main():
                 # 模拟拖动滚动条：可见画面改变，但不产生任何滚轮信号。
                 wheel_count = len(page.wheels)
                 page.set_offset(positions[0])
-            wait(lambda: not flow._recovering, "回滚没有自动定位")
+            wait(lambda: not detached(flow), "回滚没有自动定位")
             if not horizontal:
                 assert len(page.wheels) == wheel_count, "无滚轮恢复场景意外产生滚轮事件"
             check_result(page, flow, history_end)
             send(page, positions[-1], multiplier, flow)
-            wait(lambda: flow._stitcher.viewport_start == positions[-1], "经过已有内容未更新视口")
+            wait(lambda: flow.engine.snapshot.viewport_range[0] == positions[-1], "经过已有内容未更新视口")
             check_result(page, flow, history_end)
             send(page, positions[-1] + 137, multiplier, flow)
-            wait(lambda: flow._stitcher.height == history_end + 137, "恢复后新增内容未接上")
+            wait(lambda: length(flow) == history_end + 137, "恢复后新增内容未接上")
             check_result(page, flow, history_end + 137)
             send(page, positions[-1], -multiplier, flow)
-            wait(lambda: flow._stitcher.height == history_end, "正常反向滚动没有保留原裁尾语义")
+            wait(lambda: length(flow) == history_end, "正常反向滚动没有保留原裁尾语义")
             check_result(page, flow, history_end)
             send(page, positions[-1] + 137, multiplier, flow)
-            wait(lambda: flow._stitcher.height == history_end + 137, "正常反向裁尾后未能重新追加")
+            wait(lambda: length(flow) == history_end + 137, "正常反向裁尾后未能重新追加")
             check_result(page, flow, history_end + 137)
             # 第二次失配直接完成，交付必须只含已确认图像。
             send(page, history_end + 400, multiplier, flow)
-            wait(lambda: flow._recovering, "停止场景未进入恢复状态")
-            hook = flow._hook
+            wait(lambda: detached(flow), "停止场景未进入恢复状态")
+            hook = flow.engine._hook
             begin = time.perf_counter()
-            flow._finish()
+            flow.engine.finish()
             wait(lambda: bool(delivered), "恢复期间停止未交付结果")
             assert equal_pixels(delivered[0].toImage(), page.expected(history_end + 137))
-            assert not hook.isRunning() and hook._hook is None
-            assert all(not timer.isActive() for timer in (flow._sample_timer, flow._auto_timer, flow._ack_timer))
+            wait(lambda: not hook.isRunning(), '滚轮钩子线程未退出')
+            assert hook._hook is None
+            assert not flow.engine._timer.isActive() and flow.engine._step is None
             measurements["cases"].append({"name": "horizontal" if horizontal else "vertical",
                                           "physical_viewport": [page.pixel_width, page.pixel_height],
                                           "finish_ms": (time.perf_counter() - begin) * 1000,
@@ -523,11 +551,11 @@ def main():
         for position, smooth in ((173, 0), (389, 0), (713, 12)):
             page.smooth_steps = smooth
             send(page, position, multiplier, flow)
-            wait(lambda: flow._stitcher.height == 216 + position,
-                 lambda: f"短框未跟上：{flow._bar._status.text()} offset={page.offset} height={flow._stitcher.height}")
+            wait(lambda: length(flow) == 216 + position,
+                 lambda: f"短框未跟上：{flow._bar._status.text()} offset={page.offset} height={length(flow)}")
             expected = page.page.copy(0, top, page.pixel_width, 216 + position)
-            assert equal_pixels(flow._stitcher.result.toImage(), expected), "短框有漏行、重复或框外内容"
-        flow._finish()
+            assert equal_pixels(current_image(flow), expected), "短框有漏行、重复或框外内容"
+        flow.engine.finish()
         wait(lambda: bool(delivered), "短框完成后没有交付")
         assert equal_pixels(delivered[0].toImage(), expected)
         measurements["cases"].append({"name": "short_viewport", "height_px": 216,
@@ -608,24 +636,24 @@ def main():
                 page.reset("sample-focus", 60, 216)
                 settled()
                 flow, delivered = start(page, automatic=automatic, short=True)
-                grab = flow._grab
+                grab = flow.engine._grabber.grab_bgra
                 switched = []
 
                 def switch_during_sample():
                     # 只在真实滚轮改变合成页后切前台，不能由发轮前的检查替代。
-                    if page.offset == 96 and flow._sample_timer.isActive():
+                    if page.offset == 96 and flow.engine._timer.isActive():
                         activate(other)
                         switched.append(page.offset)
                     return grab()
 
-                flow._grab = switch_during_sample
+                flow.engine._grabber.grab_bgra = switch_during_sample
                 if automatic:
                     page.next_offset = 96
                 else:
                     send(page, 96, multiplier, flow)
-                wait(lambda: not flow._running, "滚后采样切窗未暂停")
+                wait(lambda: not running(flow), "滚后采样切窗未暂停")
                 assert switched == [96] and "窗口已变化" in flow._bar._status.text()
-                assert flow._samples == 0 and len(page.wheels) == 1
+                assert flow.engine.snapshot.viewport_range[0] == 0 and not flow.engine._worker.queue and len(page.wheels) == 1
                 assert len(attempts) == len(injections) == len(flow._receipts) == (1 + int(multiplier < 0) if automatic else 0)
                 confirm(0, 216, False)
                 finish_short()
@@ -650,11 +678,11 @@ def main():
                 if not automatic:
                     send(page, 600, multiplier, flow)
                 confirm(0, 216, True)
-                old = flow._reference
+                old = flow.engine._worker.sequence.anchor
                 block_send = True
                 cover.show()
                 activate(cover)
-                wait(lambda: not flow._running, "切到遮挡窗口后未暂停")
+                wait(lambda: not running(flow), "切到遮挡窗口后未暂停")
                 assert "窗口已变化" in flow._bar._status.text()
                 page.set_offset(96)
                 toggle = flow._bar._toggle
@@ -665,20 +693,20 @@ def main():
                     activate(flow._bar)
                     position_cursor(page)
                     settled()
-                    _check_scroll_target(int(visible.winId()), flow._mask_hwnd(), int(flow._bar.winId()))
-                    actual = manager.capture_region(flow._region, flow.region_pixels)
+                    verify_scroll_target(int(visible.winId()), flow._mask_hwnd(manager.cursor_position()), int(flow._bar.winId()))
+                    actual = manager.capture_region(flow.region, flow.region_pixels)
                     assert equal_pixels(actual.toImage(), visible.image(visible.data[312:528]))
                     QCursor.setPos(toggle.mapToGlobal(toggle.rect().center()))
                     activate(flow._bar)
                     QTest.mouseClick(toggle, Qt.LeftButton)
                     if visible is cover:
-                        wait(lambda: not flow._running, "控制条前台时误收遮挡窗口")
+                        wait(lambda: not running(flow), "控制条前台时误收遮挡窗口")
                         assert "窗口已变化" in flow._bar._status.text()
-                        assert flow._recovering and flow._reference is old and flow._candidate is None
+                        assert detached(flow) and flow.engine._worker.sequence.anchor is old and not flow.engine._worker.queue
                         check_result(page, flow, 216)
                     else:
                         confirm(96, 312, False)
-                        assert flow._running == (not automatic)
+                        assert running(flow) and not flow.engine.snapshot.automatic
                 assert not cover.wheels and len(page.wheels) == 1
                 assert len(attempts) == len(injections) == len(flow._receipts) == (1 + int(multiplier < 0) if automatic else 0)
                 finish_short()
@@ -694,8 +722,8 @@ def main():
                 page.reset("before-send-" + interruption)
                 settled()
                 flow, delivered = start(page, automatic=True, short=True)
-                wait(flow._auto_timer.isActive, "自动滚动未就绪")
-                grab = flow._grab
+                wait(flow.engine._timer.isActive, "自动滚动未就绪")
+                grab = flow.engine._grabber.grab_bgra
                 interrupted = []
 
                 def interrupt_grab():
@@ -709,8 +737,8 @@ def main():
                     interrupted.append(interruption)
                     return sample
 
-                flow._grab = interrupt_grab
-                wait(lambda: not flow._running, "采后变化未暂停")
+                flow.engine._grabber.grab_bgra = interrupt_grab
+                wait(lambda: not running(flow), "采后变化未暂停")
                 assert interrupted == [interruption] and not attempts and not injections
                 assert not page.wheels and not flow._receipts
                 confirm(0, 216, False)
@@ -726,7 +754,7 @@ def main():
             wait(lambda: len(page.wheels) == 1, "自动滚轮未到达动画窗口")
             page.blink = True
             page.set_offset(0)
-            wait(lambda: not flow._running, "仅框外动画没有按到底暂停")
+            wait(lambda: not running(flow), "仅框外动画没有按到底暂停")
             confirm(0, 216, False)
             assert len(page.wheels) == 1 and len(flow._receipts) == len(injections) == 1 + int(multiplier < 0)
             finish_short()
@@ -751,7 +779,7 @@ def main():
                 elif start_at:
                     send(page, start_at, multiplier, flow)
                     confirm(start_at, 216 + start_at, False)
-                wait(lambda: not flow._sample_timer.isActive(), "切自动前手动采样未完成")
+                wait(lambda: not flow.engine._worker.queue, "切自动前手动采样未完成")
                 page.next_offset = first
                 flow._bar.mode.click()
                 confirm(start_at, 216 + start_at, True)
@@ -766,6 +794,8 @@ def main():
                     page.next_offset = 272
                     page.set_offset(72)
                     confirm(72, 288, False)
+                    assert not flow.engine.snapshot.automatic
+                    flow._bar.mode.click()
                     confirm(72, 288, True)
                     assert len(injections) == count + 1 and injections[-1][:2] == (72, 72)
                 finish_short()
@@ -809,10 +839,10 @@ def main():
                     position_cursor(page)
                 confirm(0, 224, False)
                 assert len(page.wheels) == 2 and len(injections) == sent
+                assert running(flow) and not flow.engine.snapshot.automatic
+                position_cursor(page)
+                flow._bar.mode.click()
                 if destination == 216:
-                    wait(lambda: not flow._running, "光标离开选区后仍在自动滚动")
-                    position_cursor(page)
-                    flow._bar._toggle.click()
                     confirm(216, 432, False)
                 else:
                     confirm(0, 224, True)
@@ -827,10 +857,10 @@ def main():
         page.limit = 2 * page.step + 39
         page.smooth_steps = 4
         flow, delivered = start(page, automatic=True)
-        wait(lambda: not flow._running, "自动滚动未在短尾处暂停", timeout=12)
+        wait(lambda: not running(flow), "自动滚动未在短尾处暂停", timeout=12)
         assert page.offset == page.limit, (page.offset, page.limit, flow._bar._status.text())
         check_result(page, flow, page.span + page.limit)
-        assert not flow._recovering, "自动平滑短尾被误判失配"
+        assert not detached(flow), "自动平滑短尾被误判失配"
         cleanup(flow)
         measurements["cases"].append({"name": "automatic_smooth_short_tail",
                                       "tail_px": 39, "passed": "stable capture, exact pixels, bottom pause, cleanup"})
@@ -841,15 +871,16 @@ def main():
         multiplier = 1 if page.wheels[-1] == -120 else -1
         page.step = page.span + 200
         flow, delivered = start(page, automatic=True)
-        wait(lambda: flow._recovering, "自动越过整屏后没有进入恢复状态")
-        assert not flow._auto_timer.isActive() and not flow._auto_pending
+        wait(lambda: detached(flow) and not flow.engine.snapshot.automatic, "自动越过整屏后没有切至手动采集")
+        assert not flow.engine.snapshot.automatic and flow.engine._step is None
         check_result(page, flow, page.span)
         page.step = 137
         page.limit = 2 * page.step + 39
         send(page, 0, -multiplier, flow)
-        wait(lambda: not flow._recovering, "自动模式回滚后未定位")
-        assert flow._running and flow._auto_timer.isActive(), "目标与光标不变时没有恢复自动滚动"
-        wait(lambda: not flow._running, "恢复自动滚动后没有到底暂停", timeout=10)
+        wait(lambda: not detached(flow), "自动模式回滚后未定位")
+        assert running(flow) and not flow.engine.snapshot.automatic, '重新对齐不得擅自注轮'
+        flow._bar.mode.click()
+        wait(lambda: not running(flow), "恢复自动滚动后没有到底暂停", timeout=10)
         assert page.offset == page.limit
         check_result(page, flow, page.span + page.limit)
         cleanup(flow)
@@ -862,7 +893,7 @@ def main():
         multiplier = 1 if page.wheels[-1] == -120 else -1
         flow, delivered = start(page)
         send(page, page.span + 200, multiplier, flow)
-        wait(lambda: flow._recovering, "取消场景未进入恢复状态")
+        wait(lambda: detached(flow), "取消场景未进入恢复状态")
         cleanup(flow)
         assert not delivered
         measurements["cases"].append({"name": "cancel_recovery", "passed": "no result or surviving hook/timer/window"})
@@ -877,7 +908,7 @@ def main():
             flow, delivered = start(page, controls_foreground=True)
             for position in (137, 274):
                 send(page, position, multiplier, flow, controls_foreground=True)
-                wait(lambda: flow._stitcher.height == page.span + position,
+                wait(lambda: length(flow) == page.span + position,
                      lambda: f"控制条前台时手动滚动未采集：{flow._bar._status.text()}")
                 check_result(page, flow, page.span + position)
                 assert ctypes.windll.user32.GetForegroundWindow() == int(flow._bar.winId()), "案例意外重新激活了目标窗口"
@@ -894,19 +925,19 @@ def main():
         multiplier = 1 if page.wheels[-1] == -120 else -1
         flow, delivered = start(page)
         # 延长单个样本等待，为真实 wheel 与下一次采样之间插入确定的窗口切换。
-        flow._sample_timer.setInterval(250)
+        flow.engine._timer.setInterval(250)
         send(page, 137, multiplier, flow)
-        wait(lambda: flow._sample_timer.isActive(), "滚轮没有排队采样")
-        assert flow._samples == 0, "尚未插入窗口切换，采样已提前执行"
+        wait(lambda: flow.engine._timer.isActive(), "滚轮没有排队采样")
+        assert flow.engine.snapshot.viewport_range[0] == 0 and not flow.engine._worker.queue, "尚未插入窗口切换，采样已提前执行"
         other = QWidget(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         active.append(other)
         other.setWindowTitle("GridStruct synthetic focus switch")
         other.setGeometry(page.geometry().right() + 40, page.geometry().bottom() - 100, 180, 80)
         other.show()
         activate(other)
-        wait(lambda: not flow._running, "wheel 后采样前切换前台没有暂停")
+        wait(lambda: not running(flow), "wheel 后采样前切换前台没有暂停")
         check_result(page, flow, page.span)
-        assert flow._samples == 0 and not flow._recovering, "窗口变化后不应捕获或进入普通失配恢复"
+        assert flow.engine.snapshot.viewport_range[0] == 0 and not flow.engine._worker.queue and not detached(flow), "窗口变化后不应捕获或进入普通失配恢复"
         assert "窗口已变化" in flow._bar._status.text()
         cleanup(flow)
         measurements["cases"].append({"name": "focus_switch_before_sample",
@@ -914,12 +945,12 @@ def main():
         other.close()
         page.close()
     finally:
-        longshot._send_scroll = _send_scroll
-        longshot.context_matches = original_context
-        longshot.find_overlap = original_overlap
-        longshot._find_viewport_end = original_viewport
-        longshot.ImageStitcher.feed = original_feed
-        longshot.LongShotBar.set_preview = original_preview
+        native.send_scroll_step = send_scroll_step
+        engine.match_with_context = original_context
+        engine.classify_and_match = original_overlap
+        engine.locate_in_history = original_viewport
+        engine.ScrollSequence.advance = original_feed
+        LongShotBar.set_preview_image = original_preview
         heartbeat.stop()
         for item in reversed(active):
             if isinstance(item, LongShotFlow):

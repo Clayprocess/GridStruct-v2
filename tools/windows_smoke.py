@@ -102,7 +102,8 @@ from PySide6.QtTest import QTest
 from capture.wheelhook import WheelHook
 from tray import GlobalHotkey
 from tray.hotkey import WM_HOTKEY
-from capture.longshot import LongShotBar
+from capture.longshot_ui import LongShotBar
+from capture.longshot_platform import exclude_window_from_capture
 from styles import tokens as T
 from styles import apply_theme
 
@@ -152,7 +153,7 @@ try:
     def pixel_color():
         return bar_pixels().pixelColor(8, 8).name()
     wait_until(lambda: pixel_color() == T.LIGHT["background"])
-    assert bar.exclude_from_capture(), "Windows 拒绝排除控制条"
+    assert exclude_window_from_capture(int(bar.winId())), "Windows 拒绝排除控制条"
     wait_until(lambda: pixel_color() == T.ANNOTATION_COLORS[0])
     print("PASS: Qt desktop capture excludes control bar and preserves synthetic background")
 finally:

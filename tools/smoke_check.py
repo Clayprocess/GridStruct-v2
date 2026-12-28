@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
 from annotate import AnnotationCanvas
 from annotate.items import SerialMarkItem, TextMarkItem
-from capture.longshot import ImageStitcher
+from tests.longshot_support import Replay, running, drain, wait
 from ocr import OCREngine, add_text_layer
 from pin import PinWindow
 from settings import SettingsDialog, get_settings
@@ -303,7 +303,7 @@ def longshot_pixels():
         first, second = source.copy(0, 0, 200, 400), source.copy(0, 200, 200, 400)
         first.setDevicePixelRatio(dpr)
         second.setDevicePixelRatio(dpr)
-        stitch = ImageStitcher()
+        stitch = Replay()
         assert stitch.feed(first)
         assert stitch.feed(second)
         assert stitch.height == 600, f"DPR={dpr}: stitched height {stitch.height}, expected 600"
@@ -484,59 +484,43 @@ def empty_shapes():
 
 
 def scroll_sampling():
-    from capture import LongShotFlow
-    from capture.longshot import LongShotBar
     from PySide6.QtCore import QObject, Signal
-    flow = LongShotFlow(app, lambda pm: None)
-    flow._bar = LongShotBar()
-    flow._bar.move(1000, 1000)
-    flow._screen_region = QRect(0, 0, 400, 400)
-    before, after = sample(200, 200), sample(200, 200)
-    after.fill(QColor(T.LIGHT["foreground"]))
-    flow._last_frame = before
-    flow._toggle_capture()
-    def append_frame(frame):
-        flow._last_frame = frame
-        return True
-    with patch.object(flow, "_grab", side_effect=[before, after, after]) as grab, \
-         patch.object(flow, "_append_frame", side_effect=append_frame) as append, \
-         patch.object(flow._manager, "cursor_position", return_value=QPoint(100, 100)):
-        flow._on_wheel(-120)
-        timer_id = flow._sample_timer.timerId()
-        for _ in range(10):
-            flow._on_wheel(-120)
-            assert flow._sample_timer.timerId() == timer_id, "continuous wheel postponed capture"
-        assert grab.call_count == 0, "capture ran inside wheel handler"
-        flow._sample_frame()
-        assert append.call_count == 0, "unchanged frame appended"
-        flow._sample_frame()
-        assert append.call_count == 1, "intermediate changed frame lost"
-        flow._sample_frame()
-        assert append.call_count == 1, "duplicate frame appended"
-    class Source(QObject):
-        wheel = Signal(int)
-    source = Source()
-    source.wheel.connect(flow._on_wheel, Qt.QueuedConnection)
-    source.wheel.emit(-120)
-    flow._cleanup()
-    flush()
-    assert not flow._sample_timer.isActive(), "stale wheel restarted finished session"
-    flow.deleteLater()
-    result = []
-    flow = LongShotFlow(app, result.append)
-    flow._bar = LongShotBar()
-    white = QPixmap(200, 200)
-    white.fill(QColor(T.LIGHT["background"]))
-    flow._last_frame = white
-    flow._stitcher.feed(white)
-    flow._toggle_capture()
-    with patch.object(flow, "_grab", return_value=white):
-        flow._finish()
-        assert not result, "finish delivered before returning to the event loop"
+    from capture.longshot_platform import pixmap_bgra
+    from capture.longshot_engine import EngineState
+
+    page = np.random.default_rng(91).integers(0, 256, (240, 200, 4), dtype=np.uint8)
+    page[:, :, 3] = 255
+    with running(page[:200]) as (e, _, output):
+        e._timer.start(1000)
+        with patch.object(e._grabber, 'grab_bgra', side_effect=[page[:200], page[40:], page[40:]]) as grab:
+            e._wheel(-120)
+            timer_id = e._timer.timerId()
+            for _ in range(10):
+                e._wheel(-120)
+                assert e._timer.timerId() == timer_id, 'continuous wheel postponed capture'
+            assert grab.call_count == 0, 'capture ran inside wheel handler'
+            e._timer.stop()
+            for expected in (200, 240, 240):
+                e.capture_tick()
+                drain(e)
+                assert e.snapshot.size_px == (200, expected)
+
+        class Source(QObject):
+            wheel = Signal(int)
+        source = Source()
+        source.wheel.connect(e._wheel, Qt.QueuedConnection)
+        source.wheel.emit(-120)
+        e.cancel()
         flush()
-    assert result[0].height() == 200, "finish appended unchanged blank frame"
-    assert not flow._stitcher.feed(white), "blank repeated frame appended"
-    flow.deleteLater()
+        assert not e._timer.isActive() and e.snapshot.state == EngineState.IDLE and not output
+    white = QPixmap(200, 200)
+    white.fill(QColor(T.LIGHT['background']))
+    with running(pixmap_bgra(white)) as (e, _, output):
+        e.submit_frame(pixmap_bgra(white))
+        e.finish()
+        assert not output, 'finish delivered before returning to the event loop'
+        wait(lambda: output)
+        assert output[0] == white.toImage(), 'finish appended unchanged blank frame'
 
 
 def screenshot_lifecycle():
@@ -752,31 +736,27 @@ def longshot_lifecycle():
     flow = LongShotFlow(app, result.append)
     source = sample(800, 600)
     shot = DesktopCapture([ScreenFrame(app.primaryScreen(), QRect(-800, 0, 800, 600), source, QPoint(-800, 0))])
-    with patch("capture.longshot.capture_virtual_desktop", return_value=shot), \
-         patch("capture.wheelhook.WheelHook.start", return_value=True), \
-         patch.object(flow, "_grab", side_effect=AssertionError("first frame captured overlay")):
+    with patch('capture.longshot.capture_virtual_desktop', return_value=shot), \
+            patch('capture.longshot_platform.RegionGrabber.grab_bgra', side_effect=AssertionError('captured overlay')):
         flow.start()
         overlay = flow._win
         flow.start()
-        assert flow._win is overlay, "duplicate longshot session"
+        assert flow._win is overlay, 'duplicate longshot session'
         flow._win._sel = QRect(-780, 30, 300, 200)
         QTest.keyClick(flow._win._windows[0], Qt.Key_Return)
-        assert flow._last_frame.toImage() == source.copy(20, 30, 300, 200).toImage()
-        flow._toggle_capture()
-        flow._sample_timer.start()
+        e = flow.engine
+        e.pause()
         flow._bar.close()
         flush()
-        assert flow._bar is None and flow._hook is None and not flow._sample_timer.isActive()
+        assert flow._bar is None and e._hook is None and not e._timer.isActive()
         flow.start()
+        e.finish()
+        assert not result, 'unstarted longshot delivered a result'
         flow._win._sel = QRect(-780, 30, 300, 200)
         QTest.keyClick(flow._win._windows[0], Qt.Key_Return)
-        assert not flow._bar._finish_button.isEnabled()
-        flow._finish()
-        assert not result, "unstarted longshot delivered a result"
-        flow._toggle_capture()
-        flow._finish()
-        flush()
-        assert len(result) == 1 and result[0].size() == source.copy(20, 30, 300, 200).size()
+        e.finish()
+        wait(lambda: result)
+        assert len(result) == 1 and result[0].toImage() == source.copy(20, 30, 300, 200).toImage()
     flow.deleteLater()
 
 

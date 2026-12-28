@@ -66,6 +66,11 @@ def imports(path, source, modules):
 
 def forbidden(path, target, symbol):
     package, stem = path.parts[0], path.stem
+    dependency = f"{target}.{symbol}".split(".")
+    if path.as_posix() == "capture/longshot_engine.py":
+        return dependency[0] in {"ui", "styles"} or dependency[:2] == ["PySide6", "QtWidgets"]
+    if path.as_posix() == "capture/longshot_ui.py":
+        return bool({"numpy", "cv2", "ctypes", "longshot_match", "longshot_canvas"}.intersection(dependency))
     if path.as_posix() in {"capture/longshot_match.py", "capture/longshot_canvas.py"}:
         if stem == "longshot_canvas" and target == "capture.longshot_match":
             return False

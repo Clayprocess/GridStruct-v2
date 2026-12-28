@@ -757,7 +757,7 @@ def _snapshot_windows(ignored_hwnd):
     return windows
 
 
-def _window_at(user32, x, y, ignored_hwnd):
+def _window_at(user32, x, y, ignored_hwnd, *, check_response=True):
     import ctypes
     from ctypes import wintypes
     dwm = _dwm_api()
@@ -782,12 +782,12 @@ def _window_at(user32, x, y, ignored_hwnd):
                 return False
             return True
         user32.EnumWindows(visit, 0)
-    if target:
+    if target and check_response:
         result = ctypes.c_size_t()
         # 只发送无副作用的 WM_NULL，提前隔离尚未被系统标记 hung 的窗口。
         if not user32.SendMessageTimeoutW(target, 0, 0, 0, 2, _PROBE_MS, ctypes.byref(result)):
-            return None, covered
-    return target, covered or target != root
+            return None, covered, hwnd
+    return target, covered or target != root, hwnd
 
 
 def _warm_targets(user32, windows):

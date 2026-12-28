@@ -1,18 +1,16 @@
 """以虚拟卷轴的行像素为真值，横纵两条路径必须交付同一段正文。"""
 
-from unittest.mock import Mock
 
 from hypothesis import example, given, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 import numpy as np
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QRect
 from PySide6.QtGui import QImage, QPixmap
 
-from capture.longshot import ImageStitcher, LongShotFlow, MAX_STITCH_LENGTH
-from capture.longshot_matching import (
-    context_matches, find_context_shift, find_overlap, find_viewport_end,
-)
+from capture.longshot import MAX_STITCH_LENGTH
+from capture.longshot_engine import Frame, ScrollSequence, TrackStatus
+from capture.longshot_platform import pixmap_bgra
+from tests.longshot_support import Replay, context_matches, context_delta, raw_overlap, history_end, image_of
 
 
 def texture(height, seed=104):
@@ -45,8 +43,8 @@ class LongShotStitchMachine(RuleBasedStateMachine):
         self.header, self.footer, self.span = header, footer, span
         self.noise = noise
         self.limit = height - span
-        self.vertical = ImageStitcher()
-        self.horizontal = ImageStitcher(horizontal=True)
+        self.vertical = Replay()
+        self.horizontal = Replay(horizontal=True)
         self.y = self.cursor = 0
         self.length = span
         self.preserve = False
@@ -106,7 +104,7 @@ class LongShotStitchMachine(RuleBasedStateMachine):
     def relocate_to_history(self, offset, mode):
         y = min(offset, self.length - self.span)
         frame = pixmap(self.view(y, self.span))
-        assert find_viewport_end(self.vertical.result, frame, header=self.header,
+        assert history_end(self.vertical.result, frame, header=self.header,
                                  footer=self.footer) == y + self.span
         assert self.feed(y, recovery=mode)
 
@@ -131,7 +129,7 @@ class LongShotStitchMachine(RuleBasedStateMachine):
                 rows[[2, -3], 30] ^= 1
             samples.append(pixmap(rows))
         motions = context_matches(*samples, 12, self.span)
-        shift = find_context_shift(*samples, 12, self.span)
+        shift = context_delta(*samples, 12, self.span)
         if step <= 8:
             assert any(m.delta == y - self.cursor for m in motions)
         if len(motions) > 1:
@@ -149,7 +147,7 @@ class LongShotStitchMachine(RuleBasedStateMachine):
         for stitcher in (self.vertical, self.horizontal):
             assert stitcher.height == self.length <= MAX_STITCH_LENGTH
             assert stitcher.viewport_start == self.cursor
-            assert stitcher._viewport_end == self.cursor + self.span
+            assert stitcher.sequence.canvas.viewport_end == self.cursor + self.span
         check_pixels(self.vertical.result, expected)
         check_pixels(self.horizontal.result, np.rot90(expected))
 
@@ -169,9 +167,9 @@ def test_indistinguishable_rows(qapp, period, step, solid):
         tile[:] = tile[0, 0]
     page = np.tile(tile, (240 // period + 1, 1))
     a, b = pixmap(page[:120]), pixmap(page[step:step + 120])
-    assert find_overlap(a, b) == 0
-    assert find_context_shift(a, b, 30, 60) in (0, None)
-    assert find_viewport_end(pixmap(page), b) == 0
+    assert raw_overlap(a, b) == 0
+    assert context_delta(a, b, 30, 60) in (0, None)
+    assert history_end(pixmap(page), b) == 0
 
 
 @given(st.integers(50, 108), st.integers(1, 16), st.integers(0, 2))
@@ -181,13 +179,13 @@ def test_recovery_cannot_append_a_repeated_tail(qapp, period, extra, noise):
     page = texture(864)
     page[432:432 + period + extra] = np.tile(page[432 - period:432], (2, 1))[:period + extra]
     first, current = pixmap(page[216:432]), pixmap(page[432:648])
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     assert stitcher.feed(first) and stitcher.feed(pixmap(page[216 + extra:432 + extra]))
     assert stitcher.relocate(first)
-    assert find_overlap(stitcher.result, current) == period + extra
+    assert raw_overlap(stitcher.result, current) == period + extra
     after = page[216:].copy()
     after[:noise, 40] ^= 1
-    shift = find_context_shift(pixmap(page[:648]), pixmap(after), 216, 216)
+    shift = context_delta(pixmap(page[:648]), pixmap(after), 216, 216)
     assert shift == 216 and stitcher.feed(current, shift=shift)
     assert stitcher.viewport_start == 216
     check_pixels(stitcher.result, page[216:648])
@@ -207,7 +205,7 @@ def test_small_step_with_reverse_competitor(qapp, span, footer, offset):
         rows = np.vstack([band[:12], page[y:y + span - footer], page[-footer:], band[12:]])
         frames.append(pixmap(rows))
     assert {m.delta for m in context_matches(*frames, 12, span)} == {8 - span, 8}
-    assert find_context_shift(*frames, 12, span) in (0, None)
+    assert context_delta(*frames, 12, span) in (0, None)
 
 
 @given(st.integers(2, 30))
@@ -220,7 +218,7 @@ def test_competing_edge_copy(qapp, overlap):
     a, b = pixmap(page[:100]), pixmap(page[10:])
     shifts = {m.delta for m in context_matches(a, b, 1, 98)}
     assert {10, 100 - overlap} <= shifts
-    assert find_context_shift(a, b, 1, 98) in (0, None)
+    assert context_delta(a, b, 1, 98) in (0, None)
 
 
 def test_short_edge_also_vetoes_shift_nomination(qapp):
@@ -230,7 +228,7 @@ def test_short_edge_also_vetoes_shift_nomination(qapp):
     a, b = pixmap(page[:100]), pixmap(page[10:])
     if {m.delta for m in context_matches(a, b, 10, 80)} != {10, 98}:
         pytest.fail("应同时保留原位移和仅露出两行的竞争位移")
-    assert find_context_shift(a, b, 10, 80) in (0, None)
+    assert context_delta(a, b, 10, 80) in (0, None)
 
 
 def replay(qapp, page, horizontal, steps):
@@ -239,31 +237,14 @@ def replay(qapp, page, horizontal, steps):
         rows[:168] = rows[480:] = page[0, 0]
         return pixmap(rows, horizontal)
 
-    flow = LongShotFlow(qapp, lambda _: None)
-    try:
-        flow._horizontal = horizontal
-        flow._inner = QRect(216, 0, 216, 120) if horizontal else QRect(0, 216, 120, 216)
-        flow._reference = sample(0)
-        flow._stitcher = ImageStitcher(horizontal)
-        assert flow._stitcher.feed(flow._reference.copy(flow._inner))
-        flow._bar = Mock()
-        flow._bar.mode.isChecked.return_value = False
-        flow._hook = Mock()
-        flow._last_frame = flow._reference.copy(flow._inner)
-        flow._running = True
-        states = []
-        for y in steps:
-            flow._begin_sampling(False)
-            flow._sample_deadline = -1
-            flow._sample_frame(sample(y))
-            stitcher = flow._stitcher
-            states.append((stitcher.viewport_start, stitcher.height, flow._recovering))
-            expected = page[216:216 + stitcher.height]
-            check_pixels(stitcher.result, np.rot90(expected) if horizontal else expected)
-        return states
-    finally:
-        flow.deleteLater()
-        QCoreApplication.sendPostedEvents(flow, QEvent.DeferredDelete)
+    seq = ScrollSequence(pixmap_bgra(sample(0)), horizontal=horizontal, start=216, span=216)
+    states = []
+    for y in steps:
+        seq.advance(Frame(pixmap_bgra(sample(y)), reverse=False))
+        states.append((seq.stats.viewport_start, seq.canvas.length, seq.track != TrackStatus.LOCKED))
+        expected = page[216:216 + seq.canvas.length]
+        check_pixels(image_of(seq.canvas), np.rot90(expected) if horizontal else expected)
+    return states
 
 
 @given(st.integers(163, 216), st.booleans(), st.booleans())
