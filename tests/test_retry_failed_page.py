@@ -54,7 +54,7 @@ def _eight_page_dialog(mode="table"):
     return dialog
 
 
-def test_failed_page_link_jumps_to_page_and_shows_retry():
+def test_failed_page_link_jumps_to_page_and_shows_retry(qapp):
     dialog = _eight_page_dialog()
     try:
         # 正常页不常驻重试按钮，但有可点击的失败页码入口。
@@ -72,7 +72,7 @@ def test_failed_page_link_jumps_to_page_and_shows_retry():
         dialog.close()
 
 
-def test_export_dialog_failed_page_link_jumps_without_exporting():
+def test_export_dialog_failed_page_link_jumps_without_exporting(qapp):
     dialog = _eight_page_dialog()
     try:
         dialog.show_page(0)
@@ -113,7 +113,7 @@ def test_message_dialog_renders_clickable_failed_page_link(qapp):
         dialog.close()
 
 
-def test_retry_single_page_success_is_lossless_and_updates_scope():
+def test_retry_single_page_success_is_lossless_and_updates_scope(qapp):
     dialog = _eight_page_dialog()
     try:
         # 第 6 页（index 5）与第 8 页（index 7）的人工改字与导出类型覆盖必须完全保留。
@@ -173,7 +173,7 @@ def test_retry_single_page_success_is_lossless_and_updates_scope():
         dialog.close()
 
 
-def test_retry_preserves_manual_off_on_next_page():
+def test_retry_preserves_manual_off_on_next_page(qapp):
     dialog = _eight_page_dialog()
     try:
         dialog.show_page(7)
@@ -190,7 +190,7 @@ def test_retry_preserves_manual_off_on_next_page():
         dialog.close()
 
 
-def test_retry_failure_keeps_latest_reason_and_failed_list():
+def test_retry_failure_keeps_latest_reason_and_failed_list(qapp):
     dialog = _eight_page_dialog()
     try:
         dialog.show_page(6)
@@ -211,7 +211,7 @@ def test_retry_failure_keeps_latest_reason_and_failed_list():
         dialog.close()
 
 
-def test_text_mode_failed_page_retry():
+def test_text_mode_failed_page_retry(qapp):
     dialog = _eight_page_dialog(mode="text")
     try:
         dialog.show_page(6)
@@ -232,7 +232,7 @@ def test_text_mode_failed_page_retry():
         dialog.close()
 
 
-def test_many_failed_pages_compacts_inline_links():
+def test_many_failed_pages_compacts_inline_links(qapp):
     image = QImage(200, 200, QImage.Format_RGB32)
     image.fill(0)
     dialog = TableDialog([ImagePage(image.copy()) for _ in range(8)], initial_mode="table")

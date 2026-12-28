@@ -12,7 +12,7 @@ import tempfile
 
 from .client import StagedUpdate, inspect_install
 from .transaction import RECEIPT, begin, finish, locked_install, recover_locked
-from .manifest import EXES, checked_path, parse_manifest
+from .manifest import EXES, UPDATER, checked_path, parse_manifest
 
 
 def _cleanup_runner(runner, pid):
@@ -36,9 +36,9 @@ def _cleanup_runner(runner, pid):
         logging.exception("无法安排清理更新程序副本")
 
 
-def launch_helper(helper, args):
+def launch_helper(helper, args, *, directory_parent=None):
     # 事务目录在更新器退出前就要删除，运行副本需另放在安装目录旁。
-    directory = Path(tempfile.mkdtemp(prefix=".gridstruct-runner-", dir=helper.parent.parent))
+    directory = Path(tempfile.mkdtemp(prefix=".gridstruct-runner-", dir=directory_parent or helper.parent.parent))
     runner = directory / helper.name
     try:
         shutil.copy(helper, runner)
@@ -53,12 +53,29 @@ def launch_helper(helper, args):
     return worker
 
 
+def _helper_for_stage(stage, helper):
+    # 新版清单可能包含旧版解析器不认识的预发布版本，优先使用已校验的新版更新器。
+    if helper is None or "app" not in stage.layers:
+        return helper
+    manifest = checked_path(stage.directory, "manifest.json")
+    raw = manifest.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != stage.digest:
+        raise ValueError("交接清单已变化")
+    data = parse_manifest(raw, stage.url)
+    staged = checked_path(stage.directory, "files/" + UPDATER)
+    expected = data["layers"]["app"]["files"][UPDATER]["sha256"]
+    if not staged.is_file() or hashlib.sha256(staged.read_bytes()).hexdigest() != expected:
+        raise ValueError("暂存更新器校验失败")
+    return staged
+
+
 def handoff(stage: StagedUpdate, *, helper=None):
     """启动独立应用器，返回后主程序可正常退出。"""
     args = [str(os.getpid()), stage.root, stage.directory, stage.url,
             stage.digest, stage.baseline, stage.current_version, *stage.layers]
     if helper is not None:
-        return launch_helper(helper, args)
+        selected = _helper_for_stage(stage, helper)
+        return launch_helper(selected, args, directory_parent=stage.root.parent)
     if getattr(sys, "frozen", False):
         raise ValueError("便携版更新需要独立应用器")
     return subprocess.Popen(

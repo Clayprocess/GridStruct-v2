@@ -36,10 +36,18 @@ DICTIONARY = "assets/app/dictionary/core.zdict"
 GLOSSARY = "assets/app/glossary/builtin_finance_glossary.tsv"
 DICTIONARY_LICENSE = "licenses/ECDICT.txt"
 RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter", "pypdfium2")
+VERSION_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(?:beta|rc)\.[0-9]+)?$")
+
+
+def version_numbers(version):
+    match = VERSION_PATTERN.fullmatch(version)
+    if not match:
+        raise ValueError(f"版本号格式无效：{version!r}")
+    return (*map(int, match.groups()), 0)
 
 
 def write_version_files(directory, version):
-    numbers = (*map(int, version.split(".")), 0)
+    numbers = version_numbers(version)
     descriptions = ("截图与文字识别", "识别文档", "更新器")
     for filename, description in zip(EXECUTABLES, descriptions, strict=True):
         stem = Path(filename).stem

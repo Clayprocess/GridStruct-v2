@@ -39,6 +39,17 @@ def test_latest_lower_stable_across_pages(monkeypatch, version, expected):
     assert not pages
 
 
+@pytest.mark.parametrize(("version", "expected"), [
+    ("0.5.4-rc.2", "v0.5.4-rc.1"),
+    ("0.5.4", "v0.5.4-rc.2"),
+])
+def test_latest_lower_release_includes_prerelease_chain(monkeypatch, version, expected):
+    entries = [release("v0.5.3"), release("v0.5.4-rc.1", prerelease=True), release("v0.5.4-rc.2", prerelease=True)]
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
+    monkeypatch.setattr(smoke, "github", lambda *args: BytesIO(json.dumps(entries).encode()))
+    assert smoke.previous_release(version, "test")["tag_name"] == expected
+
+
 def test_no_lower_stable(monkeypatch):
     entries = [release("v0.5.2"), release("v0.5.3"), release("v0.5.1", draft=True),
                release("v0.5.0", prerelease=True), release("v0.4.9-beta")]
@@ -93,3 +104,21 @@ def test_build_new_site_and_stage_ranges(tmp_path):
         assert len(chunks) >= 2 and sum(chunks) == plan.size
         assert (stage.directory / "files" / EXES[0]).read_bytes() == payload
         stage.discard()
+
+
+@pytest.mark.parametrize(("previous", "version"), [
+    ("0.5.3", "0.5.4-rc.1"),
+    ("0.5.4-rc.1", "0.5.4-rc.2"),
+    ("0.5.4-rc.1", "0.5.4"),
+])
+def test_prerelease_upgrade_paths_build_and_plan(tmp_path, previous, version):
+    candidate = tmp_path / "candidate"
+    for path in (*EXES, DLL, *MODELS):
+        write(candidate, path, path.encode())
+    installed = copytree(candidate, tmp_path / "installed")
+    write(candidate, EXES[0], version.encode())
+    with smoke.local_site(candidate, version, tmp_path):
+        plan = check_update(installed, smoke.URL, current_version=previous)
+        assert plan and plan.version == version and plan.layers == ("app",)
+        assert smoke.version_key(previous) < smoke.version_key(version)
+        stage_update(plan).discard()

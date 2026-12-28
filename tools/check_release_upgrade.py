@@ -26,6 +26,7 @@ from update import EXES, UPDATER, check_update, describe, handoff, stage_update,
 
 BASE = "https://upgrade.invalid"
 URL = BASE + "/manifest.json"
+RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?$")
 
 
 def github(path, token, accept="application/vnd.github+json"):
@@ -45,7 +46,8 @@ def previous_release(version, token):
             releases = json.load(response)
         for release in releases:
             tag = release["tag_name"]
-            if release["draft"] or release["prerelease"] or not re.fullmatch(r"v[0-9]+(?:\.[0-9]+){2}", tag):
+            if (release["draft"] or not RELEASE_TAG.fullmatch(tag)
+                    or (release["prerelease"] and "-" not in tag)):
                 continue
             key = version_key(tag[1:])
             if key < target and (best is None or key > best[0]):
@@ -53,7 +55,7 @@ def previous_release(version, token):
         if len(releases) < 100:
             break
     if best is None:
-        raise RuntimeError(f"找不到严格低于 {version} 的正式版")
+        raise RuntimeError(f"找不到严格低于 {version} 的可升级版本")
     return best[1]
 
 

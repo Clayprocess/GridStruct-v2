@@ -25,6 +25,17 @@ def test_version_files(tmp_path):
             "filevers": (1, 2, 3, 0), "prodvers": (1, 2, 3, 0)}
 
 
+def test_prerelease_version_files_keep_string_and_numeric_resource(tmp_path):
+    portable.write_version_files(tmp_path, "0.5.4-rc.1")
+    tree = ast.parse((tmp_path / "GridStruct-V2.txt").read_text(encoding="utf-8"), mode="eval")
+    fields = {node.args[0].value: node.args[1].value for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and node.func.id == "StringStruct"}
+    fixed = tree.body.keywords[0].value
+    assert fields["ProductVersion"] == fields["FileVersion"] == "0.5.4-rc.1"
+    assert {kw.arg: ast.literal_eval(kw.value) for kw in fixed.keywords} == {
+        "filevers": (0, 5, 4, 0), "prodvers": (0, 5, 4, 0)}
+
+
 @pytest.mark.parametrize("key", ["ProductName", "FileVersion", "ProductVersion", "OriginalFilename"])
 @pytest.mark.parametrize("name", NAMES)
 def test_verify_versions(tmp_path, name, key):
