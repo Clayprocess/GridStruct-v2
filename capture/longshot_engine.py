@@ -125,6 +125,10 @@ class ScrollSequence:
         prior = self.previous
         direct = match_with_context(self.anchor, sample, start, span)
         if len(direct) == 1 and not direct[0].delta:
+            if self.track != TrackStatus.LOCKED:
+                history = self._history(sample[start:start+span])
+                if history.verdict in _ACCEPT:
+                    return history
             return direct[0]
         if not direct:
             if self.track != TrackStatus.LOCKED and prior:
@@ -210,7 +214,11 @@ class ScrollSequence:
         else:
             motion = classify_and_match(self.inner, inner, header_hint=self.stats.header,
                                         footer_hint=self.stats.footer, expected_delta=frame.expected)
-            if motion.verdict == V.NO_OVERLAP and self.canvas.length > self.span:
+            if self.track != TrackStatus.LOCKED and motion.verdict in _STILL:
+                history = self._history(inner)
+                if history.verdict in _ACCEPT:
+                    motion = history
+            elif motion.verdict == V.NO_OVERLAP and self.canvas.length > self.span:
                 history = self._history(inner)
                 if history.verdict != V.NO_OVERLAP:
                     motion = history
@@ -220,7 +228,8 @@ class ScrollSequence:
         inner = sample[self.start:self.start+self.span]
         context = self.span != len(sample)
         if motion.verdict in _STILL:
-            if motion.verdict == V.STATIC or not detached:
+            # 脱锁后同一歧义帧的静止/悬停只代表未变化，不是历史唯一定位。
+            if not detached:
                 self.track = TrackStatus.LOCKED
             return motion
         if motion.verdict in _ACCEPT:

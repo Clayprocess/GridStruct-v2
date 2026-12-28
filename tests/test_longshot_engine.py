@@ -2,6 +2,8 @@
 
 import gc
 from threading import Event, get_ident
+
+import cv2
 from time import perf_counter
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -88,6 +90,32 @@ def test_mailbox_dies_only_on_gui_thread_after_slow_cancel(qapp, monkeypatch):
         qapp.processEvents()
         gc.collect()
         assert destroyed_on == [ui]
+
+
+def test_detached_static_match_never_relocks():
+    seed = np.zeros((600, 320, 4), np.uint8)
+    sequence = engine.ScrollSequence(seed)
+    sequence.track = TrackStatus.DETACHED_AMBIGUOUS
+    sequence.commit(seed, engine.MatchResult(engine.V.STATIC), reverse=False, detached=True)
+    assert sequence.track == TrackStatus.DETACHED_AMBIGUOUS
+
+
+def test_detached_ambiguous_static_frames_never_relock(qapp):
+    row = np.full((60, 320, 4), 255, np.uint8)
+    cv2.line(row, (0, 0), (319, 0), (120, 120, 120, 255))
+    cv2.putText(row, 'Order 1200  500.00', (18, 35), cv2.FONT_HERSHEY_SIMPLEX, .7,
+                (30, 30, 30, 255), 1)
+    page = np.tile(row, (30, 1, 1))
+    with running(page[:600]) as (e, _, _):
+        automatic(e)
+        observe(e, page[:600])
+        e.receipt(-120)
+        for offset in (77, 47, 17):
+            frame = page[offset:offset + 600]
+            for _ in range(5):
+                observe(e, frame)
+                assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+                assert not e.snapshot.automatic and not e._step
 
 
 def test_empty_capture_and_uninitialized_controls_close_cleanly(qapp):
