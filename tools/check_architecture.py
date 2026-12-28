@@ -2,6 +2,7 @@
 
 import ast
 import os
+import sys
 from importlib.util import resolve_name
 from pathlib import Path
 
@@ -37,7 +38,17 @@ LEGACY = {
 
 def imports(path, source, modules):
     package = ".".join(path.parent.parts)
-    for node in ast.walk(ast.parse(source, filename=str(path))):
+    tree = ast.parse(source, filename=str(path))
+    image_boundaries = set()
+    if path.as_posix() == "capture/longshot_canvas.py":
+        image_boundaries = {
+            statement
+            for fn in ast.walk(tree)
+            if isinstance(fn, ast.FunctionDef) and fn.name in {"render_preview", "materialize"}
+            for statement in fn.body
+            if isinstance(statement, ast.ImportFrom)
+        }
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for name in node.names:
                 yield node.lineno, name.name, ""
@@ -45,6 +56,8 @@ def imports(path, source, modules):
             base = resolve_name("." * node.level + (node.module or ""), package)
             for name in node.names:
                 child = f"{base}.{name.name}"
+                if node in image_boundaries and child == "PySide6.QtGui.QImage":
+                    continue
                 if child in UI_MODULES or child in modules:
                     yield node.lineno, child, ""
                 else:
@@ -53,6 +66,11 @@ def imports(path, source, modules):
 
 def forbidden(path, target, symbol):
     package, stem = path.parts[0], path.stem
+    if path.as_posix() in {"capture/longshot_match.py", "capture/longshot_canvas.py"}:
+        if stem == "longshot_canvas" and target == "capture.longshot_match":
+            return False
+        root = target.partition(".")[0]
+        return root not in sys.stdlib_module_names and root not in {"numpy", "cv2"}
     if package == "ocr" and target.split(".")[0] == "table":
         return True
     # 新增的表格算法默认受检。spatial 虽仍有控件，也不能再引入工作台依赖。

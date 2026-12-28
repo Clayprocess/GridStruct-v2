@@ -1,0 +1,463 @@
+"""长截图定位。输入为沿滚动轴排列的 BGRA 原生行；正位移表示新帧向后读。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from enum import Enum
+from typing import Protocol
+
+import cv2
+import numpy as np
+
+
+class MatchVerdict(Enum):
+    EXACT = 'exact'
+    TOLERANT = 'tolerant'
+    STATIC = 'static'
+    IN_PLACE_DYNAMIC = 'in_place_dynamic'
+    AMBIGUOUS = 'ambiguous'
+    CONFLICT = 'conflict'
+    NO_OVERLAP = 'no_overlap'
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    verdict: MatchVerdict
+    delta: int = 0
+    header: int = 0
+    footer: int = 0
+    seam_row: int = 0
+    confidence: float = 0.0
+    competitors: tuple[int, ...] = ()
+    body_bounds: tuple[int, int] = (0, 0)
+    bottom_dynamic: bool = False
+
+
+@dataclass(frozen=True)
+class OverlayPatch:
+    """坐标相对新视口；mask 只允许写回该帧已露出的原始像素。"""
+
+    y_dst: int
+    x: int
+    h: int
+    w: int
+    mask: np.ndarray
+
+
+class HistoryIndex(Protocol):
+    viewport_start: int
+    keys: np.ndarray
+    gray: np.ndarray
+    screen_rows: np.ndarray
+
+    def agrees(self, start: int, rows: np.ndarray) -> bool: ...
+
+
+def row_keys(frame):
+    """每行两个 64 位抽样指纹，只筛候选；写图前另验原始像素。"""
+    width = min(frame.shape[1], 160)
+    pixels = cv2.resize(frame, (width, len(frame)), interpolation=cv2.INTER_NEAREST)
+    words = pixels.view(np.uint32).reshape(len(frame), width)
+    return np.column_stack((words.sum(1, dtype=np.uint64), words @ np.arange(width, dtype=np.uint64)))
+
+
+def history_gray(frame):
+    small = cv2.resize(frame, (max(1, frame.shape[1] // 6), len(frame)), interpolation=cv2.INTER_LINEAR)
+    return cv2.cvtColor(small, cv2.COLOR_BGRA2GRAY)
+
+
+def _detail(rows, keys):
+    return len(np.unique(keys[:, 0])) >= 4 and np.any(rows[:, 1:] != rows[:, :-1])
+
+
+def _copies(a, b, ka, kb):
+    # 首行和末行同时锚定。只有两行的副本也可以否决，不能单独授权增长。
+    positions = np.flatnonzero((ka[1:, 0] == kb[0, 0]) & (kb[::-1][1:, 0] == ka[-1, 0]))
+    for pos in positions:
+        d = int(pos) + 1
+        if not np.array_equal(ka[d:], kb[:-d]):
+            continue
+        # 表格边线只有两种行且沿列也只有底色和网格，不能否决金额列。
+        count = len(np.unique(ka[d:, 0]))
+        if count < 2 or (count < 4 and len(np.unique(a[d:].reshape(-1, 4).view(np.uint32))) < 4):
+            continue
+        if np.any(a[d:, 1:] != a[d:, :-1]) and np.array_equal(a[d:], b[:-d]):
+            yield d
+
+
+def _exact(a, b, ka, kb):
+    shifts = []
+    for sign, offsets in ((1, _copies(a, b, ka, kb)), (-1, _copies(b, a, kb, ka))):
+        for d in offsets:
+            shifts.append(sign*d)
+            if len(shifts) == 2:
+                return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(shifts))
+    if shifts:
+        d, = shifts
+        lo, hi = max(0, -d), len(a) - max(0, d)
+        if hi - lo >= min(24, max(4, len(a)//4)) and _detail(b[lo:hi], kb[lo:hi]):
+            return MatchResult(MatchVerdict.EXACT, d, confidence=1.)
+
+
+def _seam(a, b, delta, top, end):
+    # 在交叠尾部挑一条无笔画、两侧一致的缝；限制改写长度，不反复搬动整个视口。
+    hi = end - max(0, delta)
+    lo = max(top + max(0, -delta), hi - 128)
+    if hi - lo < 7:
+        return hi
+    y = cv2.cvtColor(b[lo:hi], cv2.COLOR_BGRA2GRAY)
+    x = cv2.cvtColor(a[lo+delta:hi+delta], cv2.COLOR_BGRA2GRAY)
+    # 横贯整行的分隔线几乎没有水平梯度，还要看纵向笔画边缘。
+    ink = cv2.absdiff(y[:, 1:], y[:, :-1]).mean(1)
+    ink[1:] += cv2.absdiff(y[1:], y[:-1]).mean(1)
+    error = cv2.absdiff(x, y)
+    # 局部强残差通常来自按钮，不能因其占整行比例小而把按钮切成两半。
+    blocked = error.max(1) > 64
+    cost = ink + error.mean(1) + 64 * blocked + .25 * blocked.cumsum()
+    return lo + 3 + int(np.argmin(np.convolve(cost, np.ones(7), 'valid')))
+
+
+def _gradient(gray):
+    g = cv2.Sobel(gray, cv2.CV_32F, 1, 1)
+    np.clip(g, -144, 144, out=g)
+    g *= cv2.inRange(g, -23, 23) == 0
+    return g
+
+
+def _moving(a, b):
+    # 固定水印只在特征中抑制；不能对原图做反混色或平滑。
+    x, y = _gradient(a), _gradient(b)
+    moving = cv2.absdiff(x, y) >= 6
+    x *= moving
+    y *= moving
+    return x, y
+
+
+def _spectrum(g, n):
+    # 每列沿 y 作线性相关。OpenCV 的实数 CCS 打包使功率谱和互谱均可先按条带求和。
+    padded = np.zeros((g.shape[1], n), np.float32)
+    padded[:, :len(g)] = g.T
+    fft = cv2.dft(padded, flags=cv2.DFT_ROWS, nonzeroRows=g.shape[1])
+    energy = np.einsum('ijk,ijk->ij', g.reshape(len(g), 10, -1), g.reshape(len(g), 10, -1))
+    prefix = np.vstack((np.zeros(10), energy.cumsum(axis=0, dtype=np.float64)))
+    return fft, prefix
+
+
+def _correlate(left, right, shifts):
+    x, a = left
+    y, b = right
+    products = cv2.mulSpectrums(x, y, cv2.DFT_ROWS, conjB=True)
+    sums = products.reshape(10, -1, x.shape[1]).sum(1)
+    dots = cv2.idft(sums, flags=cv2.DFT_ROWS | cv2.DFT_SCALE)[:, shifts].T
+    h = len(a) - 1
+    i, j = shifts.clip(min=0), (-shifts).clip(min=0)
+    norm = np.sqrt((a[h-j] - a[i]) * (b[h-i] - b[j]))
+    return np.divide(dots, norm, out=np.zeros_like(dots), where=norm > 12000)
+
+
+def _consensus(scores):
+    n = scores.shape[1]
+    rank = 0 if n < 4 else n - 1 - int(.55*n)
+    return np.partition(scores, rank, axis=1)[:, rank]
+
+
+def _cosine(x, y):
+    norm = cv2.norm(x) * cv2.norm(y)
+    return float(np.einsum('ij,ij->', x, y) / norm) if norm else 0.
+
+
+def _aligned(x, y, d):
+    return (x[d:], y[:-d]) if d > 0 else (x[:d], y[-d:]) if d < 0 else (x, y)
+
+
+def _peaks(scores, threshold):
+    maximum = cv2.dilate(scores[:, None], np.ones((5, 1), np.uint8)).ravel()
+    return np.flatnonzero((scores >= threshold) & (scores == maximum))
+
+
+def _native_columns(a, b, strips):
+    edges = np.linspace(0, a.shape[1], 11, dtype=int)
+    cols = [slice(edges[s], edges[s+1]) for s in strips]
+    return _moving(*(cv2.cvtColor(np.hstack([f[:, col] for col in cols]), cv2.COLOR_BGRA2GRAY)
+                     for f in (a, b)))
+
+
+def _decide(a, b, shifts, scores, unique, candidates):
+    # 周期列只能提名。先用非周期条带把可能的金额列找出来，再回到未经横压的字形决胜。
+    useful = (unique >= .25) & (scores[candidates].max(0) >= .52)
+    if not useful.any():
+        return None
+    ranks = scores[candidates][:, useful].mean(1)
+    shortlist = candidates[np.argsort(-ranks)[:4]]
+    x, y = _native_columns(a, b, np.flatnonzero(useful))
+    support = np.array([_cosine(*_aligned(x, y, shifts[k])) for k in shortlist])
+    order = np.argsort(-support)
+    best, second = order[:2]
+    if support[best] < .58 or support[best] - support[second] < .18:
+        return None
+    index = shortlist[best]
+    left, right = _aligned(x, y, shifts[index])
+    if sum(_cosine(u, v) > .45 for u, v in zip(np.array_split(left, 4), np.array_split(right, 4))) < 3:
+        return None
+    return index
+
+
+def _edge_alias(a, b, d, shifts, consensus, auto, expected, sparse):
+    # 假小步 d 与真跳跃 P+d 的长交叠逐像素相同；帧内首尾比远端互相关多出 d 行。
+    h = len(auto)
+    scale = len(a) // h
+    periods = _peaks(auto, .38)
+    periods = periods[(periods >= 8) & (periods <= h-8)]
+    short = _peaks(consensus, .38)
+    short = short[(np.abs(shifts[short]) > h-48) & (np.abs(shifts[short]) <= h-8)]
+    if expected and abs(expected) > .5*len(a) and abs(d)*scale < .2*abs(expected):
+        if auto[int(.6*h):h-7].max(initial=0) >= .20:
+            return True
+    if not len(periods) and not len(short):
+        return False
+    x, y = _moving(*(cv2.cvtColor(f, cv2.COLOR_BGRA2GRAY) for f in (a, b)))
+    for u, v, lags in ((x, x, periods), (y, y, periods), (x, y, shifts[short])):
+        # 粗层的同一峰可能来自奇数或偶数物理行，短边复核不能隔行取样。
+        if scale == 2:
+            lags = (2*lags[:, None] + np.arange(-1, 2)).ravel()
+        for p in lags:
+            left, right = _aligned(u, v, p)
+            points = min(cv2.countNonZero(left), cv2.countNonZero(right))
+            # 同列金额常有共同前缀；没有其他列交叉印证时，不能只凭半个数字判周期。
+            threshold = .72 if sparse else min(.72, .42 + 1.8/np.sqrt(max(1, points)))
+            if points >= 24 and _cosine(left, right) >= threshold:
+                return True
+    return False
+
+
+def _body_check(x, y, delta):
+    # 逐格而非全局能量投票，避免一个对比度很高的轮播盖住其余正文。
+    u, v = _aligned(x, y, delta)
+    n = len(u) // 6
+    shape = (6, n, 10, -1)
+    a, b = u[:6*n].reshape(shape), v[:6*n].reshape(shape)
+    dot = np.einsum('ijkl,ijkl->ik', a, b)
+    norm = np.sqrt(np.einsum('ijkl,ijkl->ik', a, a) * np.einsum('ijkl,ijkl->ik', b, b))
+    active = norm >= 250000
+    valid = active & (dot > .25*norm)
+    if (active & ~valid).sum() > .30*active.sum():
+        return MatchVerdict.CONFLICT
+    if valid.any(1).sum() < 2:
+        return MatchVerdict.NO_OVERLAP
+    return MatchVerdict.TOLERANT
+
+
+def _tolerant(a, b, expected):
+    h, w = a.shape[:2]
+    inset = min(20, w//6)
+    a, b = a[:, inset:w-inset], b[:, inset:w-inset]
+    scale = 2 if h > 1200 or w > 1920 else 1
+    # 大图只取一组原生列供纵向精修；粗层严格两行一组，奇数高度不拉伸。
+    def gray(frame):
+        if scale == 2:
+            frame = cv2.resize(frame, (240, h), interpolation=cv2.INTER_NEAREST)
+        else:
+            frame = cv2.resize(frame, (240, h), interpolation=cv2.INTER_LINEAR)
+        return cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
+
+    old, new = gray(a), gray(b)
+    diff = cv2.absdiff(old, new)
+    changed = diff > 6
+    if not changed.any():
+        return MatchResult(MatchVerdict.STATIC)
+    n = h // scale
+    small = (old, new) if scale == 1 else tuple(cv2.resize(f[:2*n], (240, n), interpolation=cv2.INTER_AREA)
+                                              for f in (old, new))
+    x, y = _moving(*small)
+    # 原地活动必须有未移动的正文作为锚。稀疏正文不能仅凭大面积白底判静止。
+    edge = cv2.absdiff(_gradient(small[0]), 0) > 104
+    anchored = edge & (diff[::scale][:n] <= 12) & (x == 0)
+    dynamic = anchored.sum() > .55*edge.sum() and changed.mean() < .35
+    if dynamic:
+        bottom = changed[3*h//4:].sum() >= .80 * changed.sum()
+        return MatchResult(MatchVerdict.IN_PLACE_DYNAMIC, bottom_dynamic=bool(bottom))
+    size = cv2.getOptimalDFTSize(2*n-1)
+    left, right = _spectrum(x, size), _spectrum(y, size)
+    active = np.minimum(left[1][-1], right[1][-1]) > 80000
+    if not active.any():
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    shifts = np.arange(1-n, n)
+    scores = _correlate(left, right, shifts)
+    consensus = _consensus(scores[:, active])
+    # 一半正文失配时仍需要提名另一半的位移，送到分区矛盾核验，绝不据此直接提交。
+    candidates = _peaks(consensus, .50 if scale == 1 else .33)
+    candidates = candidates[(np.abs(shifts[candidates]) <= n-48) & (shifts[candidates] != 0)]
+    if len(candidates) and active.sum() < 4:
+        candidates = candidates[consensus[candidates] >= consensus[candidates].max()-.18]
+    if not len(candidates):
+        if ((scores[:, active] > .52).mean(1) >= .4).any():
+            return MatchResult(MatchVerdict.CONFLICT)
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    lags = np.arange(n)
+    auto = _correlate(left, left, lags)
+    if len(candidates) > 1:
+        unique = 1 - auto[4:n//2].max(0)
+        k = _decide(a, b, shifts*scale, scores, unique, candidates)
+        if k is None:
+            return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(map(int, shifts[candidates]*scale)))
+    else:
+        k = candidates[0]
+        other = _correlate(right, right, lags)
+        autocorr = np.maximum(_consensus(auto[:, active]), _consensus(other[:, active]))
+        if _edge_alias(a, b, shifts[k], shifts, consensus, autocorr, expected, active.sum() < 4):
+            return MatchResult(MatchVerdict.AMBIGUOUS)
+    d = int(shifts[k])*scale
+    if scale == 2:
+        x, y = _moving(old, new)
+        d = max(range(d-3, d+4), key=lambda step: _cosine(*_aligned(x, y, step)))
+    if not d:
+        return MatchResult(MatchVerdict.IN_PLACE_DYNAMIC)
+    verdict = _body_check(x, y, d)
+    if verdict != MatchVerdict.TOLERANT:
+        return MatchResult(verdict)
+    return MatchResult(verdict, d, confidence=float(consensus[k]))
+
+
+def _fixed_rows(x, y):
+    if len(x) != len(y):
+        return 0
+    diff = cv2.absdiff(x, y)
+    conflict = (diff[:, :, :3] > 64).mean((1, 2)) > .40
+    return int(np.flatnonzero(conflict).max(initial=-1))+1
+
+
+def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
+                       header_hint: int = 0, footer_hint: int = 0,
+                       expected_delta: int | None = None, allow_reverse: bool = True) -> MatchResult:
+    """双向验重后才考虑方向限制；预期步幅仅可否决，不能授权位移。"""
+    if prev_bgra.shape != curr_bgra.shape:
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    h = len(prev_bgra)
+    a, b = prev_bgra, curr_bgra
+    top, end = header_hint, h-footer_hint
+    if end - top < 4:
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    ka, kb = row_keys(a), row_keys(b)
+    moved = np.flatnonzero(np.any(ka[top:end] != kb[top:end], axis=1)) + top
+    if not len(moved) and np.array_equal(a[top:end], b[top:end]):
+        return MatchResult(MatchVerdict.STATIC, header=top, footer=h-end, body_bounds=(top, end))
+    match = _exact(a[top:end], b[top:end], ka[top:end], kb[top:end])
+    first, last = top, end
+    if not match and len(moved):
+        first, last = int(moved[0]), int(moved[-1])+1
+        if (first, last) != (top, end) and last-first >= max(4, (end-top)//3):
+            match = _exact(a[first:last], b[first:last], ka[first:last], kb[first:last])
+    if not match:
+        if end-top < 48:
+            return MatchResult(MatchVerdict.NO_OVERLAP)
+        match = _tolerant(a[top:end], b[top:end], expected_delta)
+    if match.delta < 0 and not allow_reverse:
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    if match.delta and (first, last) != (top, end):
+        # 两页恰好共同的留白不是固定栏。只排除原位静止、平移后又与正文冲突的边缘。
+        x, y = (a, b) if match.delta > 0 else (b, a)
+        d = abs(match.delta)
+        if first > top:
+            top += _fixed_rows(x[top+d:first+d], y[top:first])
+        if last < end:
+            end -= _fixed_rows(x[last:end][::-1], y[last-d:end-d][::-1])
+    seam = _seam(a, b, match.delta, top, end) if match.delta else 0
+    return replace(match, header=top, footer=h-end, body_bounds=(top, end), seam_row=seam)
+
+
+def match_with_context(prev_ctx_bgra: np.ndarray, curr_ctx_bgra: np.ndarray,
+                       inner_start: int, inner_rows: int) -> list[MatchResult]:
+    """框外仅为定位证据。竞争位置全返回但均不可提交；写图行号相对内框。"""
+    a, b = prev_ctx_bgra, curr_ctx_bgra
+    end = inner_start + inner_rows
+    match = classify_and_match(a, b)
+    if match.competitors:
+        return [replace(match, delta=d) for d in match.competitors]
+    if not match.delta:
+        return [match] if match.verdict in (MatchVerdict.STATIC, MatchVerdict.IN_PLACE_DYNAMIC) else []
+    top, last = match.body_bounds
+    header, footer = max(0, top-inner_start), max(0, end-last)
+    d = match.delta
+    if abs(d) > inner_rows-header-footer or last-top-abs(d) < abs(d):
+        return []
+    if np.array_equal(a[inner_start:end], b[inner_start:end]) and (top >= inner_start or last <= end):
+        return []
+    seam = _seam(a[inner_start:end], b[inner_start:end], d, header, inner_rows-footer)
+    return [replace(match, header=header, footer=footer, seam_row=seam)]
+
+
+def locate_in_history(history_index: HistoryIndex, frame_bgra: np.ndarray, *,
+                      header: int = 0, footer: int = 0, allow_tolerant: bool = True) -> MatchResult:
+    """返回相对当前视口的位移。只搜索历史完整覆盖的正文，不授权跨缺口增长。"""
+    index = history_index
+    end = len(frame_bgra)-footer
+    body = frame_bgra[header:end]
+    key = row_keys(body)
+    size = len(body)
+    limit = len(index.keys)-size+1
+    if limit <= header or not _detail(body, key):
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    anchor = int(np.argmax(np.abs(key[:, 0].astype(float) - np.median(key[:, 0]))))
+    candidates = np.flatnonzero(index.keys[anchor:anchor+limit, 0] == key[anchor, 0])
+    hits = []
+    for start in candidates:
+        if start >= header and np.array_equal(index.keys[start:start+size], key) and index.agrees(start, body):
+            hits.append(int(start))
+            if len(hits) == 2:
+                return MatchResult(MatchVerdict.AMBIGUOUS)
+    verdict = MatchVerdict.EXACT
+    if not hits and allow_tolerant:
+        verdict = MatchVerdict.TOLERANT
+        gray = history_gray(frame_bgra)
+        # 每个条带各有自己的屏幕相位，不能把整幅历史当成一个视口去静水印。
+        source, target = _gradient(index.gray), _gradient(gray)
+        source[cv2.absdiff(source, target[index.screen_rows]) < 6] = 0
+        probe = target[header:end]
+        scores = cv2.matchTemplate(source, probe, cv2.TM_CCORR_NORMED).ravel()
+        for start in _peaks(scores, .45):
+            if start < header:
+                continue
+            bands = zip(np.array_split(source[start:start+size], 6), np.array_split(probe, 6))
+            if sum(_cosine(u, v) > .40 for u, v in bands) >= 5:
+                hits.append(int(start))
+        if len(hits) > 1:
+            return MatchResult(MatchVerdict.AMBIGUOUS)
+    if not hits:
+        return MatchResult(MatchVerdict.NO_OVERLAP)
+    return MatchResult(verdict, hits[0]-header-index.viewport_start, header, footer, body_bounds=(header, end))
+
+
+def plan_overlay_patches(prev_bgra: np.ndarray, curr_bgra: np.ndarray, delta: int,
+                         header: int, cut: int) -> list[OverlayPatch]:
+    """已配准的交集里只修补独立静止小块，不把整片水印或栏当成悬浮图标。"""
+    if delta <= 0 or cut <= header:
+        return []
+    a = prev_bgra[header+delta:cut+delta]
+    b = curr_bgra[header:cut]
+    fixed = curr_bgra[header+delta:cut+delta]
+    still = cv2.inRange(cv2.absdiff(a, fixed), (0,)*4, (3,)*4)
+    # 同一正文叠加两种相位的 25% 水印时单通道差值至多 64。先用强残差
+    # 圈出实心遮挡，再填补块内低对比的笔画；不能先闭合散落的水印笔画。
+    diff = cv2.absdiff(a, b)
+    strong = still & ~cv2.inRange(diff, (0,)*4, (64,)*4)
+    if not cv2.countNonZero(strong):
+        return []
+    mask = cv2.morphologyEx(strong, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    patches = []
+    for i, (x, y, w, h, size) in enumerate(stats[1:].tolist(), 1):
+        if min(w, h) < 12 or max(w, h) > min(curr_bgra.shape[:2])//3 or size < .5*w*h:
+            continue
+        if x == 0 or y == 0 or x+w == b.shape[1] or y+h == len(b):
+            continue
+        # 新按钮遮住旧帧留白时也会形成同形残差，只有旧帧本身有轮廓才授权修补。
+        box = np.s_[y-1:y+h+1, x-1:x+w+1]
+        kernel = np.ones((3, 3), np.uint8)
+        border = cv2.morphologyEx((labels[box] == i).astype(np.uint8), cv2.MORPH_GRADIENT, kernel)
+        contrast = cv2.morphologyEx(a[box], cv2.MORPH_GRADIENT, kernel).max(2)
+        if np.count_nonzero(contrast[border != 0] > 64) < .5 * border.sum():
+            continue
+        region = np.s_[y:y+h, x:x+w]
+        selected = (labels[region] == i) & (still[region] != 0) & diff[region].any(2)
+        patches.append(OverlayPatch(header+y, x, h, w, selected))
+    return patches

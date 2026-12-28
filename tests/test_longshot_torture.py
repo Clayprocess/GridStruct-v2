@@ -1,0 +1,384 @@
+"""长截图合成卷轴：计时只包围匹配或提交，生成样本和逐像素验收不计时。"""
+
+from functools import lru_cache
+from time import perf_counter_ns
+
+import cv2
+from hypothesis import given, strategies as st
+import numpy as np
+import pytest
+
+from capture.longshot_canvas import MAX_STITCH_LENGTH, StripCanvas
+from capture.longshot_match import (
+    MatchResult, MatchVerdict as V, classify_and_match, locate_in_history,
+    match_with_context, plan_overlay_patches,
+)
+
+SEEDS = (75, 413, 991)
+STEPS = (81, 122, 153, 187, 212, 247, 271, 305)
+SMALL = (20, 25, 29, 36, 41, 47, 53, 60)
+LARGE = (384, 400, 423, 435, 449, 467, 489, 512)
+ACCEPT = (V.EXACT, V.TOLERANT)
+
+
+@pytest.fixture(scope='module', autouse=True)
+def single_thread():
+    previous = cv2.getNumThreads()
+    cv2.setNumThreads(1)
+    yield
+    cv2.setNumThreads(previous)
+
+
+def text(page, label, x, y, scale=.55):
+    cv2.putText(page, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, 32, 1, cv2.LINE_AA)
+
+
+@lru_cache(12)
+def document(seed, width=960, kind='report'):
+    rng = np.random.default_rng(seed)
+    page = np.full((3200 if width > 1920 else 1800, width), 249, np.uint8)
+    if kind == 'sparse':
+        for y in range(56, len(page), 186):
+            text(page, str(rng.integers(100000, 999999)), 128, y)
+    elif kind in ('ledger', 'periodic'):
+        for y in range(0, len(page), 32):
+            page[y] = 183
+            value = rng.uniform(10, 99999) if kind == 'ledger' else 583.74
+            for col, label in enumerate(('2026-04-01', 'CHECKED', 'USD', 'Transfer',
+                                         f'{value:,.2f}', 'PAID', 'Details')):
+                x = col * width // 7
+                page[y:y+32, x] = 202
+                text(page, label, x + 10, y + 22)
+    else:
+        words = 'Invoice assets monthly credit customer balance interest tax reference total'.split()
+        y = 20
+        while y < len(page):
+            for x in range(24, width - 150, 285):
+                label = f'{rng.choice(words)} {rng.integers(10000, 99999999):,}'
+                text(page, label, x + int(rng.integers(32)), y, rng.choice([.49, .61, .75]))
+                cv2.rectangle(page, (x, y+3), (x+int(rng.integers(25, 235)), y+6), 145, -1)
+            y += int(rng.integers(25, 37))
+    return page
+
+
+@lru_cache(6)
+def watermark(shape, dense, alpha):
+    h, w = shape
+    step_x, step_y = (245, 52) if dense else (298, 112)
+    n = int(np.hypot(h, w)) + 80
+    plane = np.zeros((n, n), np.uint8)
+    for y in range(0, n, step_y):
+        for x in range(0, n, step_x):
+            cv2.putText(plane, 'STAFF ID 47-3952', (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        .77, 255, 2, cv2.LINE_AA)
+        if dense:
+            cv2.line(plane, (0, y+7), (n, y+7), 255, 1, cv2.LINE_AA)
+    matrix = cv2.getRotationMatrix2D((n/2, n/2), 32, 1)
+    matrix[:, 2] += [(w-n)/2, (h-n)/2]
+    mask = cv2.warpAffine(plane, matrix, (w, h))
+    return 255 - cv2.convertScaleAbs(mask, alpha=alpha)
+
+
+def frame(page, pos, *, height=640, alpha=0, dense=True, fixed=False, hover=None):
+    gray = page[pos:pos+height].copy()
+    if fixed:
+        gray[:72] = 104
+        gray[-48:] = 140
+        text(gray, 'Accounts payable', 47, 42)
+        text(gray, 'Export', 600, height-15)
+        cv2.circle(gray, (881, 516), 28, 73, -1)
+    if hover is not None:
+        rng = np.random.default_rng(hover)
+        y = 90 + hover % 4 * 40
+        gray[y:y+26] = cv2.subtract(gray[y:y+26], 29)
+        gray[244:406, -330:] = cv2.resize(rng.integers(0, 256, (28, 51), np.uint8), (330, 162))
+        x = 50 + 260 * (hover % 2)
+        gray[350:420, x:x+235] = 145
+        text(gray, 'Open attachment', x + 20, 385)
+        gray[502:519, x:x+2] = 0
+    if alpha:
+        gray = cv2.multiply(gray, watermark(gray.shape, dense, alpha), scale=1/255)
+    return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA)
+
+
+def timings(label, samples):
+    median, p95 = np.percentile(samples, [50, 95]) / 1e6
+    print(f'{label}: n={len(samples)} p50={median:.3f} p95={p95:.3f} ms')
+
+
+@pytest.mark.parametrize('scene', [
+    'light', 'dense', 'fixed', 'hover', 'ledger', 'sparse', 'small', 'large', 'large_dense',
+    'rollback', 'rollback_dense', 'wide', 'wide_dense', 'combined',
+    'ledger_dense', 'sparse_dense', '4k_dense',
+])
+def test_known_motion(scene):
+    width, h = (3840, 2160) if scene.startswith('4k') else (1400, 900) if scene.startswith('wide') else (960, 640)
+    kind = scene.split('_')[0]
+    steps = SMALL if scene == 'small' else LARGE if kind == 'large' else STEPS
+    samples, errors = [], []
+    for seed, opacity in zip(SEEDS, (.10, .17, .25)):
+        if width == 3840 and seed != SEEDS[-1]:
+            continue
+        page = document(seed, width, kind if kind in ('ledger', 'sparse') else 'report')
+        alpha = opacity if 'dense' in scene or scene in ('light', 'combined') else 0
+        if scene in ('ledger_dense', 'sparse_dense'):
+            alpha = .25
+        options = dict(height=h, alpha=alpha, dense=scene != 'light', fixed=scene == 'fixed')
+        dynamic = scene in ('hover', 'combined')
+        for i, step in enumerate(steps):
+            pos = 23*i
+            a = frame(page, pos, **options, hover=i if dynamic else None)
+            if kind == 'rollback':
+                canvas = StripCanvas()
+                canvas.seed(a)
+                canvas.apply_match(frame(page, pos+320, **options), MatchResult(V.EXACT, 320, seam_row=h-320))
+                index = canvas.history_index()
+                b = frame(page, pos+320-step, **options)
+                step = -step
+                start = perf_counter_ns()
+                result = locate_in_history(index, b)
+            else:
+                b = frame(page, pos+step, **options, hover=i+1 if dynamic else None)
+                start = perf_counter_ns()
+                result = classify_and_match(a, b)
+            samples.append(perf_counter_ns() - start)
+            if result.verdict not in ACCEPT or result.delta != step:
+                errors.append((seed, step, result))
+            if scene == 'fixed':
+                assert (result.header, result.footer) == (72, 48)
+                patches = plan_overlay_patches(a, b, step, result.header, result.seam_row)
+                canvas = StripCanvas()
+                canvas.seed(a)
+                canvas.apply_match(b, result, patches=patches)
+                expected = frame(page, pos, height=h+step)
+                expected[:72], expected[step+488:] = a[:72], b[488:]
+                assert np.array_equal(pixels(canvas.materialize()), expected)
+            if alpha:
+                assert result.verdict == V.TOLERANT
+            if scene in ('small', 'large', 'wide', 'rollback'):
+                assert result.verdict == V.EXACT
+    timings(scene, samples)
+    assert not errors, errors
+
+
+@pytest.mark.parametrize('scene', ['white', 'periodic', 'animation', 'foreign', 'gap', 'periodic_dense', 'swap'])
+def test_no_commit(scene):
+    samples = []
+    for seed in SEEDS:
+        page = document(seed, kind='periodic' if scene.startswith('periodic') else 'report')
+        for i, step in enumerate(STEPS):
+            y = 23*i
+            alpha = .25 if scene in ('periodic_dense', 'swap') else 0
+            a = frame(page, y, alpha=alpha)
+            b = frame(page, y+step, alpha=alpha)
+            if scene == 'white':
+                a.fill(255)
+                b.fill(255)
+            elif scene == 'animation':
+                a, b = frame(page, y, hover=i), frame(page, y, hover=i+1)
+            elif scene == 'foreign':
+                b = frame(document(seed+1), y)
+            elif scene == 'gap':
+                b = frame(page, y+740)
+            elif scene == 'swap':
+                b[:, 480:] = frame(document(seed+1), y, alpha=alpha)[:, 480:]
+            start = perf_counter_ns()
+            result = classify_and_match(a, b)
+            samples.append(perf_counter_ns() - start)
+            assert result.verdict not in ACCEPT and result.delta == 0, (seed, step, result)
+            if scene == 'animation':
+                assert result.verdict == V.IN_PLACE_DYNAMIC and not result.bottom_dynamic
+            if scene == 'swap':
+                assert result.verdict == V.CONFLICT
+    timings(scene, samples)
+
+
+@pytest.mark.parametrize('period', [551, 566, 580, 596, 605, 612, 621, 628])
+def test_near_screen_alias(period):
+    samples = []
+    for seed in (10, 188, 1234):
+        tile = document(seed)[:period]
+        page = np.tile(tile, (3, 1))
+        a = frame(page, 0, alpha=.25)
+        for d in (3, 7, 8, 9, 11, 14, 17, 19):
+            b = frame(page, period+d, alpha=.25)
+            assert np.array_equal(b, frame(page, d, alpha=.25))
+            start = perf_counter_ns()
+            result = classify_and_match(a, b, allow_reverse=False)
+            samples.append(perf_counter_ns() - start)
+            assert result.verdict not in ACCEPT, (seed, period, d, result)
+    timings(f'period {period}', samples)
+
+
+def pixels(image):
+    return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4).copy()
+
+
+def test_bottom_activity_and_reverse():
+    page = document(75)
+    a = frame(page, 0)
+    b = a.copy()
+    b[580:604, 430:530] = 0
+    result = classify_and_match(a, b)
+    assert result.verdict == V.IN_PLACE_DYNAMIC and result.bottom_dynamic and not result.delta
+    for alpha in (0, .25):
+        a, b = (frame(page, y, alpha=alpha) for y in (0, 111))
+        assert classify_and_match(b, a).delta == -111
+        assert classify_and_match(b, a, allow_reverse=False).verdict not in ACCEPT
+
+
+@pytest.mark.parametrize('alpha', [0, .25])
+def test_short_context(alpha):
+    for seed in SEEDS:
+        for i, d in enumerate(SMALL):
+            a, b = (frame(document(seed), 23*i+y, height=360, alpha=alpha) for y in (0, d))
+            match, = match_with_context(a, b, 120, 120)
+            assert match.verdict in ACCEPT and match.delta == d and 0 <= match.seam_row <= 120-d
+            canvas = StripCanvas()
+            canvas.seed(a[120:240])
+            canvas.apply_match(b[120:240], match)
+            expected = np.vstack((a[120:120+d+match.seam_row], b[120+match.seam_row:240]))
+            assert np.array_equal(pixels(canvas.materialize()), expected)
+
+
+def test_edge_and_half_period_cannot_bridge_a_gap():
+    page = np.random.default_rng(55).integers(0, 256, (1100, 120, 4), np.uint8)
+    page[98:100] = page[10:12]
+    candidates = match_with_context(page[:100], page[10:110], 10, 80)
+    assert {c.delta for c in candidates} == {10, 98}
+    assert all(c.verdict == V.AMBIGUOUS for c in candidates)
+    page[492:804] = np.tile(page[330:492], (2, 1, 1))[:312]
+
+    def sample(pos):
+        view = page[pos:pos+648].copy()
+        view[:168] = view[-168:] = page[0, 0]
+        return view
+
+    assert np.array_equal(sample(162), sample(324))
+    assert match_with_context(sample(0), sample(81), 216, 216)[0].delta == 81
+    for start, end in ((0, 324), (0, 162), (81, 162), (81, 324), (162, 324)):
+        assert not any(m.verdict in ACCEPT for m in match_with_context(sample(start), sample(end), 216, 216))
+
+
+@pytest.mark.parametrize('alpha', [0, .25])
+def test_native_button_repairs_only_covered_pixels(alpha):
+    mask = np.zeros((640, 960), np.uint8)
+    cv2.circle(mask, (881, 516), 28, 1, -1)
+    for seed in SEEDS:
+        for i, d in enumerate(STEPS):
+            page = document(seed)
+            a, b = (frame(page, 23*i+y, fixed=True, alpha=alpha) for y in (0, d))
+            match = classify_and_match(a, b)
+            assert match.delta == d and match.seam_row <= 488
+            # 即使接缝选在按钮下方，修补也必须恰好覆盖旧按钮，不能侵入旁边的水印。
+            late = MatchResult(V.TOLERANT, d, 72, 48, 592-d)
+            patch, = plan_overlay_patches(a, b, d, 72, late.seam_row)
+            assert (patch.y_dst+d, patch.x, patch.h, patch.w) == (488, 853, 57, 57)
+            assert np.array_equal(patch.mask, mask[488:545, 853:910])
+            canvas = StripCanvas()
+            canvas.seed(a)
+            canvas.apply_match(b, late, patches=[patch])
+            expected = np.vstack((a[:592], b[592-d:]))
+            expected[:640][mask != 0] = b[:640-d][mask[d:] != 0]
+            assert np.array_equal(pixels(canvas.materialize()), expected)
+
+
+def test_dense_watermark_is_not_a_button():
+    for seed in SEEDS:
+        for i, d in enumerate(STEPS):
+            a, b = (frame(document(seed), 23*i+y, alpha=.25) for y in (0, d))
+            assert not plan_overlay_patches(a, b, d, 0, 640-d)
+
+
+def test_seam_avoids_ink_and_preserves_watermark_phase():
+    doc = document(991).copy()
+    doc[560:580] = 255
+    a, b = (frame(doc, y, alpha=.25) for y in (0, 187))
+    match = classify_and_match(a, b)
+    cut = match.seam_row + match.delta
+    assert match.verdict == V.TOLERANT and not np.any(doc[cut-3:cut+4] < 200)
+    canvas = StripCanvas()
+    canvas.seed(a)
+    canvas.apply_match(b, match)
+    assert np.array_equal(pixels(canvas.materialize()), np.vstack((a[:cut], b[match.seam_row:])))
+
+
+@given(st.booleans(), st.integers(0, 10), st.integers(0, 10),
+       st.lists(st.integers(1, 49), min_size=3, max_size=8))
+def test_strip_history(horizontal, header, footer, steps):
+    page = np.random.default_rng(17).integers(0, 256, (640, 120, 4), np.uint8)
+    span = 96
+
+    def screen(rows):
+        return rows.swapaxes(0, 1) if horizontal else rows
+
+    def view(y, n=span):
+        rows = page[y:y+n].copy()
+        rows[:header] = page[:header]
+        rows[n-footer:] = page[len(page)-footer:]
+        return rows
+
+    canvas = StripCanvas(horizontal=horizontal, dpr=1.5)
+    canvas.seed(screen(view(0)))
+    y = 0
+    for step in steps:
+        a, b = view(y), view(y+step)
+        result = classify_and_match(a, b)
+        assert (result.verdict, result.delta, result.header, result.footer) == (V.EXACT, step, header, footer)
+        stats = canvas.apply_match(screen(b), result)
+        y += step
+        assert stats.viewport_start == y and stats.viewport_end == stats.total_length == span+y
+        b.fill(0)
+        assert np.array_equal(pixels(canvas.materialize()), screen(view(0, span+y)))
+        assert canvas.apply_match(screen(a), MatchResult(V.CONFLICT)) is None
+    for target, relocate in ((y-1, False), (1, True), (0, False)):
+        b = view(target)
+        result = locate_in_history(canvas.history_index(), b, header=header, footer=footer)
+        assert result.verdict == V.EXACT and result.delta == target-canvas.viewport_start
+        stats = canvas.apply_match(screen(b), result, reverse_trim=True, relocate_only=relocate)
+        assert stats.trimmed == (target == y-1) and canvas.preserve_tail == (target != y-1)
+        assert np.array_equal(pixels(canvas.materialize()), screen(view(0, span+y-1)))
+    tail = screen(page[-8:])
+    image = canvas.materialize(tail_bgra=tail)
+    assert image.devicePixelRatio() == 1.5 and canvas.length == span+y-1
+    expected = screen(np.vstack((view(0, span+y-1), page[-8:])))
+    assert np.array_equal(pixels(image), expected)
+    assert np.array_equal(pixels(canvas.render_preview(512, 512, 1, tail_bgra=tail)), expected)
+
+
+def test_relocate_preserves_pixels_until_extension():
+    page = document(75)
+    a, b, back, next_frame = (frame(page, y, alpha=.25) for y in (0, 230, 117, 270))
+    canvas = StripCanvas()
+    canvas.seed(a)
+    preview = pixels(canvas.render_preview(120, 250, 1))
+    canvas.apply_match(b, classify_and_match(a, b))
+    assert np.array_equal(pixels(canvas.render_preview(120, 250, 1))[:32], preview[:32])
+    old = pixels(canvas.materialize())
+    match = locate_in_history(canvas.history_index(), back)
+    assert match.delta == -113 and match.verdict == V.TOLERANT
+    canvas.apply_match(back, match, relocate_only=True)
+    assert canvas.preserve_tail
+    canvas.apply_match(next_frame, classify_and_match(back, next_frame))
+    assert not canvas.preserve_tail
+    assert np.array_equal(pixels(canvas.materialize()), np.vstack((old, next_frame[-40:])))
+
+
+def test_append_at_limit():
+    canvas = StripCanvas()
+    rows = np.random.default_rng(25).integers(0, 256, (900, 1400, 4), np.uint8)
+    canvas.seed(rows)
+    samples = []
+    while not canvas.at_limit:
+        rows = np.roll(rows, -180, axis=0)
+        start = perf_counter_ns()
+        stats = canvas.apply_match(rows, MatchResult(V.EXACT, 180, seam_row=720))
+        samples.append(perf_counter_ns()-start)
+    timings('append 1400×29000', samples)
+    assert np.percentile(samples, 95) < 1_000_000
+    assert stats.total_length == stats.viewport_end == MAX_STITCH_LENGTH == 29000
+    assert canvas.apply_match(rows, MatchResult(V.EXACT, 180)) is None
+    image = canvas.materialize(tail_bgra=rows[:10])
+    assert image.height() == 29000 and image.width() == 1400
+    last = np.frombuffer(image.constBits(), np.uint8).reshape(29000, 1400, 4)[-20:]
+    assert np.array_equal(last, rows[720:740])
