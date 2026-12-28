@@ -460,9 +460,9 @@ def check_pdf_progress(pdf, result):
         panel.task.updated.emit(0, "商品名称", "已翻译", False)
         panel.task.finished.emit("已完成", True)
         flush(app)
-        assert translation.value() == 1 and translation.maximum() == 11
+        assert translation.value() == 1 and translation.maximum() == 12
         panel.task.progress.emit("正在翻译…")
-        assert "B1" not in panel.status.text() and "C1" in panel.status.text()
+        assert "B1" in panel.status.text() and panel.task.texts == ("Qty.",)
         capture(dialog, "progress-table")
         panel.task.finished.emit("模拟失败", False)
         assert translation.isHidden() and "模拟失败" in panel.error.text()
@@ -504,14 +504,15 @@ def check_pdf_progress(pdf, result):
         dialog.resize(1500, 760)
         top_click(dialog.space.switches.button("reference"))
         panel = dialog.space.panel
-        # 首格已在上一轮译完并进入会话缓存，再次打开直接命中，仅需推进其余 10 格。
-        assert panel.output.entries[0].text() == "商品名称" and panel.total == 10
-        for text in ("单价", "行合计", "精装书", "复印纸", "文件夹", "邮袋", "签字笔", "记号笔", "标签卷", "总计"):
+        # 首格已在上一轮译完并进入会话缓存，再次打开直接命中，仅需推进其余 11 格。
+        assert panel.output.entries[0].text() == "商品名称" and panel.total == 11
+        for text in ("数量", "单价", "行合计", "精装书", "复印纸", "文件夹", "邮袋", "签字笔", "记号笔", "标签卷", "总计"):
             task = panel.task
             task.updated.emit(0, text, "已翻译", False)
             task.finished.emit("已完成", True)
             wait(app, lambda: panel.task is not task, "译表未前进")
         assert panel.task is None and translation.isHidden()
+        assert panel.output.entries[1].text() == "数量"
         dialog._table.setRangeSelected(QTableWidgetSelectionRange(1, 1, 3, 1), True)
         assert dialog._summary.total.text() == "求和 96"
         capture(dialog, "table-summary")

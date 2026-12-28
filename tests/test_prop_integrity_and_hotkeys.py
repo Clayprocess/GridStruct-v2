@@ -74,16 +74,40 @@ def test_single_field_mutation(units, cents):
     assert not integrity_warning(f"未支付 {amount}", f"not paid {amount}")
 
 
-@given(st.text(ascii_uppercase, min_size=1, max_size=10), st.text(max_size=20))
+short_code = st.text(ascii_uppercase, min_size=2, max_size=3)
+
+
+@given(short_code, st.text(max_size=20))
 @example("AB", "Balance due")
 def test_financial_cells_are_skipped(code, text):
     for sign in "=+-@":
         assert skip_reason("  " + sign + text)
     for sign in "%‰$￥€":
         assert skip_reason("余额" + sign + text)
-    for cell in (code, "人民币（大写）壹万零贰元整", "二〇二六年十一月三日"):
+    if code in {"ID", "REF", "SKU", "BIC"}:
+        assert skip_reason(code) is None
+    else:
+        assert skip_reason(code)
+    for cell in ("人民币（大写）壹万零贰元整", "二〇二六年十一月三日"):
         assert skip_reason(cell)
     assert not skip_reason("Balance due")
+
+
+@given(short_code, short_code, st.sampled_from("-_/"), st.text(digits, min_size=1, max_size=16))
+def test_codes_must_fill_the_cell(left, right, separator, number):
+    code = left + separator + right
+    assert skip_reason(code)
+    assert skip_reason(left + number + right)
+    assert skip_reason(code + separator + number)
+    assert not skip_reason(code + " EXPORT LINE")
+
+
+@given(st.text(ascii_uppercase, min_size=4, max_size=40))
+def test_long_uppercase_words_are_translatable(word):
+    assert not skip_reason(word)
+    assert not skip_reason(word.title())
+    for separator in (" ", "-", "/", "_"):
+        assert not skip_reason("RATE" + separator + word)
 
 
 def migrate(saved):

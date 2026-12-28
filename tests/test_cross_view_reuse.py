@@ -451,13 +451,12 @@ def test_path4_and_invalidation_6_translation_cache_across_views(env, monkeypatc
     dialog.apply_analysis(tokens, tables, page=1, page_height=image.height())
     flush(qapp)
 
-    # 1) 文档模式首次翻译（2 段 + 3 个可译单元格 = 5 次；单个英文词 Amount 按规则跳过）
+    # 1) 文档模式首次翻译：2 段 + 4 个可译单元格（含单词表头 Amount）。
     dialog.translate()
     panel = dialog.space.panel
     assert isinstance(panel, DocumentReference)
     _wait_ref_done(qapp, panel)
-    first_count = len(calls)
-    assert first_count == 5
+    assert [c[2] for c in calls] == list(mapping)
     assert not hasattr(dialog.text_pane, "cache")
 
     # 2) 关/开译文栏 -> 0 次重复翻译
@@ -485,6 +484,7 @@ def test_path4_and_invalidation_6_translation_cache_across_views(env, monkeypatc
     _wait_ref_done(qapp, table_panel)
     assert calls == []
     assert table_panel.output.entries[0].text() == "项目名称"
+    assert table_panel.output.entries[1].text() == "金额"
 
     # 表格模式关/开译文与翻页回看 -> 0 次重复翻译
     dialog.space.dismiss()
@@ -596,16 +596,17 @@ def test_invalidation_rules_1_to_5(env, monkeypatch):
     flush(qapp)
     dialog.translate()
     _wait_ref_done(qapp, dialog.space.panel)
-    assert len(calls) == 3  # Item name, Blue tiles, Green tiles (Amount 按单词跳过)
+    expected = ["Item name", "Amount", "Blue tiles", "Green tiles"]
+    assert [c[2] for c in calls] == expected
 
     calls.clear()
     with patch("translation.PACKAGE_ID", "pkg-v999"):
         dialog.space.dismiss()
         dialog.translate()
         _wait_ref_done(qapp, dialog.space.panel)
-        assert len(calls) == 3
+        assert [c[2] for c in calls] == expected
 
-    # ④ 人工改单格 -> 仅失效改动格，其余 2 格仍 100% 命中
+    # ④ 人工改单格 -> 仅失效改动格，其余 3 格仍 100% 命中
     calls.clear()
     dialog.space.dismiss()
     dialog._review.edit(1, 0, "Yellow tiles")
@@ -617,7 +618,8 @@ def test_invalidation_rules_1_to_5(env, monkeypatch):
     calls.clear()
     dialog.space.panel.direction.set_current_value(("zh", "en"))
     _wait_ref_done(qapp, dialog.space.panel)
-    assert len(calls) == 3 and all(c[:2] == ("zh", "en") for c in calls)
+    assert [c[2] for c in calls] == ["Item name", "Amount", "Yellow tiles", "Green tiles"]
+    assert all(c[:2] == ("zh", "en") for c in calls)
 
     # ④ 纯文模式手工改单段 -> 仅失效改动段，其余仍命中
     calls.clear()

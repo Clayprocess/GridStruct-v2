@@ -781,9 +781,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.verify.call_count, 0)
         self.assertEqual(tr.detect_direction("你好"), ("zh", "en"))
         self.assertEqual(tr.detect_direction("hello"), ("en", "zh"))
-        for text in ("001", "-$12.50", "5％", "=SUM(A:B)", "INV-007", "A-B", "Balance", ""):
+        for text in ("001", "-$12.50", "5％", "=SUM(A:B)", "INV-007", "A-B", ""):
             self.assertTrue(tr.skip_reason(text), text)
-        self.assertFalse(tr.skip_reason("Accounts receivable"))
+        for text in ("Balance", "Accounts receivable"):
+            self.assertFalse(tr.skip_reason(text), text)
         source = "金额 -$1,234.00，编号 INV-007，2026/01/02"
         good = "Amount -$1,234.00, ID INV-007, 2026/01/02"
         self.assertFalse(tr.integrity_warning(source, good))
