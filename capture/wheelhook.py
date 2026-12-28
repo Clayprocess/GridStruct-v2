@@ -13,6 +13,7 @@ class WheelHook(QThread):
     wheel = Signal(int)
     horizontalWheel = Signal(int)
     injectedWheel = Signal(int)
+    scrollReceipt = Signal(int, object)
 
     def __init__(self):
         super().__init__()
@@ -28,8 +29,9 @@ class WheelHook(QThread):
 
     def expect_scroll(self, delta, horizontal):
         with self._expected_lock:
-            self._expected_scroll = (delta, horizontal)
-        return self._injection_tag
+            self._injection_tag = (self._injection_tag + 1) & 0xffffffff or 1
+            self._expected_scroll = (delta, horizontal, self._injection_tag)
+            return self._injection_tag
 
     def cancel_scroll(self):
         with self._expected_lock:
@@ -99,19 +101,19 @@ class WheelHook(QThread):
                 data = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                 delta = ctypes.c_short(data.mouseData >> 16).value
                 expected_scroll = None
-                if data.flags & 1 and data.dwExtraInfo == self._injection_tag:
+                if data.flags & 1:
                     with self._expected_lock:
-                        expected_scroll = self._expected_scroll
-                        if expected_scroll is not None and wParam == (WM_MOUSEHWHEEL if expected_scroll[1] else WM_MOUSEWHEEL):
-                            self._expected_scroll = None
+                        pending = self._expected_scroll
+                        if pending and data.dwExtraInfo == pending[2] and wParam == (WM_MOUSEHWHEEL if pending[1] else WM_MOUSEWHEEL):
+                            expected_scroll, self._expected_scroll = pending, None
                 if expected_scroll is not None:
-                    expected, horizontal = expected_scroll
-                    if wParam == (WM_MOUSEHWHEEL if horizontal else WM_MOUSEWHEEL):
-                        self.injectedWheel.emit(delta)
-                        # 系统自然滚动可反转 SendInput；只拦本会话方向错误的注入，避免先回滚页面。
-                        if delta != expected:
-                            return 1
-                        return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
+                    expected, _, tag = expected_scroll
+                    self.scrollReceipt.emit(delta, tag)
+                    self.injectedWheel.emit(delta)
+                    # 系统自然滚动可反转 SendInput；只拦本会话方向错误的注入，避免先回滚页面。
+                    if delta != expected:
+                        return 1
+                    return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
                 if wParam == WM_MOUSEWHEEL:
                     self.wheel.emit(delta)
                 else:
@@ -138,9 +140,12 @@ class WheelHook(QThread):
             self._hook = None
             self._cb = None
 
-    def stop(self):
+    def request_stop(self):
         self.cancel_scroll()
         if self.isRunning():
             if not self._user32.PostThreadMessageW(self._native_thread_id, 0x0012, 0, 0):
                 raise OSError("无法停止滚轮监听线程")
-            self.wait()
+
+    def stop(self):
+        self.request_stop()
+        self.wait()

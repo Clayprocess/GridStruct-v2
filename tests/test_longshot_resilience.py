@@ -1,18 +1,18 @@
 """按合成卷轴的绝对行号验证自动与手动采样，不访问桌面或注入真实滚轮。"""
 
 from threading import Event
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QPoint
 from PySide6.QtGui import QImage, QPixmap
 
-from capture import DesktopCapture, ScreenFrame
-from capture.longshot import ImageStitcher, LongShotFlow
-from capture.longshot_matching import context_matches, find_shift
+from capture.longshot_engine import EngineState, ScrollSequence, TrackStatus
+from capture.longshot_platform import pixmap_bgra
+from tests.longshot_support import (Replay, as_pixmap, automatic, context_matches, drain, image_of,
+                                    measured_shift, observe, running)
 
 
 def pixmap(data):
@@ -24,129 +24,124 @@ def texture(seed=81):
     return np.random.default_rng(seed).integers(8, 248, (3200, 320, 3), dtype=np.uint8)
 
 
+def bgra(page, y=0):
+    return pixmap_bgra(pixmap(page[y:y+600]))
+
+
+def begin(e, page):
+    automatic(e)
+    observe(e, bgra(page))
+    e.receipt(-120)
+
+
+def settle(e, page, y):
+    observe(e, bgra(page, y), 2)
+    e._step.last_move -= .11
+    observe(e, bgra(page, y))
+
+
+def expire(e, page, y):
+    e._step.received -= .36
+    observe(e, bgra(page, y))
+
+
+def check(e, page, end):
+    assert image_of(e._worker.sequence.canvas).toImage() == pixmap(page[:end]).toImage()
+
+
 @pytest.fixture
 def scroll(qapp):
     page = texture()
-    first = pixmap(page[:600])
-    region = QRect(0, 0, 320, 600)
-    shot = DesktopCapture([ScreenFrame(qapp.primaryScreen(), region, first, QPoint())])
-    flow = LongShotFlow(qapp, lambda _: None)
-    flow._manager = SimpleNamespace(screens=[], cursor_position=region.center, screen_at=lambda _: qapp.primaryScreen())
-    with patch("capture.wheelhook.WheelHook.start", return_value=True), \
-            patch("capture.longshot._check_scroll_target"), patch("capture.longshot._send_scroll") as send:
-        flow.start_region(shot, region, region)
-        qapp.processEvents()
-        flow._bar.move(900, 0)
-        flow._bar.mode.setChecked(True)
-        flow._scroll_target = 72
-        flow._manager.capture_region = lambda *_: first
-        try:
-            yield flow, page, send
-        finally:
-            flow.cancel()
-            flow.deleteLater()
-            qapp.processEvents()
-
-
-def observe(flow, page, y, count=1):
-    pm = pixmap(page[y:y + 600])
-    flow._manager.capture_region = lambda *_: pm
-    for _ in range(count):
-        flow._sample_frame()
+    with running(bgra(page)) as (e, send, _):
+        yield e, page, send
 
 
 def test_smooth_auto_uses_intermediate_frames_and_waits_for_inertia(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
+    e, page, send = scroll
+    begin(e, page)
     for y in (45, 165, 310, 470, 630, 720):
-        observe(flow, page, y)
-        if y == 165:
-            observe(flow, page, y)
-        flow._auto_tick()
-        assert send.call_count == 1 and flow._sample_timer.isActive()
-    observe(flow, page, 720, 4)
-    assert flow._stitcher.result.toImage() == pixmap(page[:1320]).toImage()
-    assert not flow._sample_timer.isActive() and not flow._recovering
-    flow._auto_tick()
+        observe(e, bgra(page, y), 2 if y == 165 else 1)
+        assert send.call_count == 1 and e.snapshot.automatic
+    check(e, page, 1320)
+    settle(e, page, 720)
+    assert e.snapshot.track == TrackStatus.LOCKED
     assert send.call_args.args[1] == .5
 
 
 def test_missed_overlap_backs_up_then_retries_half_step(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    observe(flow, page, 740, 6)
-    assert send.call_count == 1 and flow._stitcher.height == 600
-    flow._sample_deadline = -1
-    observe(flow, page, 740)
-    assert send.call_args.args[1] == -.5 and flow._auto_pending
-    flow._on_injected_wheel(60)
-    observe(flow, page, 370, 5)
-    assert flow._stitcher.result.toImage() == pixmap(page[:970]).toImage()
-    flow._auto_tick()
+    e, page, send = scroll
+    begin(e, page)
+    observe(e, bgra(page, 740), 6)
+    assert send.call_count == 1 and e.snapshot.size_px[1] == 600
+    expire(e, page, 740)
+    assert send.call_args.args[1] == -.5 and not e._step.received
+    e.receipt(60)
+    observe(e, bgra(page, 370))
+    settle(e, page, 370)
+    check(e, page, 970)
     assert send.call_args.args[1] == .5 and send.call_count == 3
-    flow._on_injected_wheel(-60)
-    observe(flow, page, 740, 5)
-    assert flow._stitcher.result.toImage() == pixmap(page[:1340]).toImage()
-    assert not flow._recovering
+    e.receipt(-60)
+    observe(e, bgra(page, 740), 5)
+    check(e, page, 1340)
+    assert e.snapshot.track == TrackStatus.LOCKED
 
 
-@pytest.mark.parametrize("stop", ["cursor", "target", "dpi", "cancel", "pause"])
+@pytest.mark.parametrize('stop', ['cursor', 'target', 'dpi', 'cancel', 'pause'])
 def test_interruption_cannot_redirect_compensation(scroll, stop):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    observe(flow, page, 740, 6)
-    flow._sample_deadline = -1
-    if stop == "cursor":
-        flow._manager.cursor_position = lambda: QPoint(-1, -1)
-    elif stop == "dpi":
-        flow._screens_changed()
-    elif stop == "pause":
-        flow._toggle_capture()
-    elif stop == "cancel":
-        flow.cancel()
-    with patch("capture.longshot._check_scroll_target", side_effect=OSError if stop == "target" else None):
-        observe(flow, page, 740)
-        flow._auto_tick()
-    assert not flow._running and send.call_count == 1
-    assert flow._stitcher.result.toImage() == pixmap(page[:600]).toImage()
+    e, page, send = scroll
+    begin(e, page)
+    observe(e, bgra(page, 740), 6)
+    canvas = e._worker.sequence.canvas
+    e._step.received -= .36
+    if stop == 'cursor':
+        e.manager.cursor_position = lambda: QPoint(-1, -1)
+    elif stop == 'dpi':
+        e.on_layout_changed()
+    elif stop == 'pause':
+        e.pause()
+    elif stop == 'cancel':
+        e.cancel()
+    with patch('capture.longshot_platform.verify_scroll_target', side_effect=OSError if stop == 'target' else None):
+        if e._worker:
+            observe(e, bgra(page, 740))
+        e.capture_tick()
+    assert e.snapshot.state != EngineState.CAPTURING and send.call_count == 1
+    assert image_of(canvas).toImage() == pixmap(page[:600]).toImage()
 
 
 def test_failed_compensation_is_bounded_and_preserves_the_anchor(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
+    e, page, send = scroll
+    begin(e, page)
     for y in (1600, 1450, 1300):
-        observe(flow, page, y, 6)
-        flow._sample_deadline = -1
-        observe(flow, page, y)
-        if flow._auto_pending:
-            flow._on_injected_wheel(60)
-    assert flow._recovering and not flow._auto_timer.isActive()
+        observe(e, bgra(page, y), 6)
+        expire(e, page, y)
+        e.receipt(60)
+    assert e.snapshot.track == TrackStatus.DETACHED_GAP and not e.snapshot.automatic
+    assert e.snapshot.state == EngineState.CAPTURING and e._timer.isActive()
     assert [c.args[1] for c in send.call_args_list] == [1, -.5, -.5]
-    assert flow._stitcher.result.toImage() == pixmap(page[:600]).toImage()
+    check(e, page, 600)
+    observe(e, bgra(page, 112))
+    assert e.snapshot.track == TrackStatus.LOCKED
+    check(e, page, 712)
 
 
 def test_manual_burst_retains_bridges_and_reverse(scroll, monkeypatch):
-    flow, page, _ = scroll
-    flow._bar.mode.setChecked(False)
+    e, page, _ = scroll
     release = Event()
-    feed = ImageStitcher.feed
+    advance = ScrollSequence.advance
 
-    def delayed(self, *args, **kwargs):
+    def delayed(self, *args):
         assert release.wait(3)
-        return feed(self, *args, **kwargs)
+        return advance(self, *args)
 
-    monkeypatch.setattr(ImageStitcher, "feed", delayed)
+    monkeypatch.setattr(ScrollSequence, 'advance', delayed)
     for y in (90, 350, 600, 830, 780, 1020):
-        flow._on_wheel(60 if y == 780 else -60)
-        flow._sample_frame(pixmap(page[y:y + 600]), background=True)
+        e._wheel(60 if y == 780 else -60)
+        e.submit_frame(bgra(page, y))
     release.set()
-    flow._drain_matches()
-    assert flow._stitcher.result.toImage() == pixmap(page[:1620]).toImage()
-    assert not flow._recovering
+    drain(e)
+    check(e, page, 1620)
+    assert e.snapshot.track == TrackStatus.LOCKED
 
 
 @pytest.mark.parametrize("step", [24, 117, 182])
@@ -154,7 +149,7 @@ def test_manual_burst_retains_bridges_and_reverse(scroll, monkeypatch):
 def test_fixed_bars_button_and_fading_scrollbar_leave_one_overlay(qapp, step, x):
     page = texture()
     button = texture(50)[:40, :40]
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     for i in range(4):
         y = i * step
         view = page[y:y + 600].copy()
@@ -185,25 +180,23 @@ def test_subpixel_text_hover_blink_lazy_loading_and_compression(qapp, drift):
     after[210:311, 25:220] = texture()[:101, :195]
     after = (after + rng.integers(-4, 5, after.shape)).astype(np.uint8)
     a, b = pixmap(before), pixmap(after)
-    assert find_shift(a, b) == (460, 0, 0)
+    assert measured_shift(a, b) == (460, 0, 0)
     assert [m.delta for m in context_matches(a, b, 0, 600)] == [140]
 
 
-def test_sparse_page_moves_even_when_average_change_is_tiny(scroll):
-    flow, _, _ = scroll
+def test_sparse_page_moves_even_when_average_change_is_tiny(qapp):
     page = np.full((840, 320, 3), 244, dtype=np.uint8)
     for i, y in enumerate((52, 186, 345, 456, 584, 720)):
         cv2.putText(page, f"{i * 1997:05d}", (32, y), cv2.FONT_HERSHEY_SIMPLEX, .45, (32, 32, 32), 1)
-    flow._last_frame = pixmap(page[:600])
-    flow._seed(False)
-    flow._begin_sampling(False)
-    observe(flow, page, 110, 6)
-    assert flow._stitcher.result.toImage() == pixmap(page[:710]).toImage()
-    flow._begin_sampling(False)
-    observe(flow, page, 110, 3)
-    flow._sample_deadline = -1
-    observe(flow, page, 110)
-    assert not flow._running and "疑似已到底" in flow._bar._status.text()
+    with running(bgra(page)) as (e, send, _):
+        begin(e, page)
+        observe(e, bgra(page, 110))
+        settle(e, page, 110)
+        check(e, page, 710)
+        e.receipt(-120)
+        observe(e, bgra(page, 110), 3)
+        expire(e, page, 110)
+        assert e.snapshot.state == EngineState.PAUSED and '疑似已到底' in e.snapshot.status_text
 
 
 @pytest.mark.parametrize("period", [1, 8, 32, 91, 220])
@@ -213,7 +206,7 @@ def test_repeated_or_foreign_body_never_grows(qapp, period):
     b[:36], b[-27:] = a[:36], a[-27:]
     b[:, -12:] = a[0, 0]
     b[89:120, 20:99] = a[0, 1]
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     assert stitcher.feed(pixmap(a))
     assert not stitcher.feed(pixmap(b))
     assert not stitcher.feed(pixmap(texture(501)[:600]))
@@ -223,7 +216,7 @@ def test_repeated_or_foreign_body_never_grows(qapp, period):
 @pytest.mark.parametrize("period,step", [(350, 266), (400, 266), (500, 266), (550, 266), (550, 8)])
 def test_forward_match_cannot_hide_reverse_alias(qapp, period, step):
     page = np.tile(texture()[:period], (3, 1, 1))
-    s = ImageStitcher()
+    s = Replay()
     a = pixmap(page[:600])
     assert s.feed(a)
     assert not s.feed(pixmap(page[step:step + 600]))
@@ -233,13 +226,13 @@ def test_forward_match_cannot_hide_reverse_alias(qapp, period, step):
 def test_blank_margin_floating_action_and_static_side_panel(qapp):
     page = texture()
     page[:, 210:] = 240
-    s = ImageStitcher()
+    s = Replay()
     for y in (0, 137, 274):
         view = page[y:y + 600].copy()
         view[:, :84] = page[:600, :84]
         cv2.circle(view, (265, 531), 22, (50, 80, 150), -1)
         if y:
-            assert [m.delta for m in context_matches(s._last_input, pixmap(view), 0, 600)] == [137]
+            assert [m.delta for m in context_matches(as_pixmap(s.sequence.inner), pixmap(view), 0, 600)] == [137]
         assert s.feed(pixmap(view))
         expected = page[:y + 600].copy()
         cv2.circle(expected, (265, 531 + y), 22, (50, 80, 150), -1)
@@ -247,81 +240,65 @@ def test_blank_margin_floating_action_and_static_side_panel(qapp):
 
 
 def test_fading_scrollbar_alone_never_triggers_a_backtrack(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
+    e, page, send = scroll
+    begin(e, page)
     page[:600, -12:] = 150
-    observe(flow, page, 0, 5)
-    flow._sample_deadline = -1
-    observe(flow, page, 0)
-    assert send.call_count == 1 and not flow._recovering and not flow._running
-    assert flow._stitcher.height == 600
+    observe(e, bgra(page), 5)
+    expire(e, page, 0)
+    assert send.call_count == 1 and e.snapshot.state == EngineState.PAUSED
+    assert e.snapshot.size_px[1] == 600 and e.snapshot.track == TrackStatus.LOCKED
 
 
 def test_single_bad_frame_does_not_replace_anchor_or_inject(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    observe(flow, texture(17), 170, 3)
-    observe(flow, page, 181, 5)
-    assert send.call_count == 1 and not flow._recovering
-    assert flow._stitcher.result.toImage() == pixmap(page[:781]).toImage()
+    e, page, send = scroll
+    begin(e, page)
+    observe(e, bgra(texture(17), 170), 3)
+    observe(e, bgra(page, 181), 5)
+    assert send.call_count == 1 and e.snapshot.track == TrackStatus.LOCKED
+    check(e, page, 781)
 
 
 def test_animation_returns_to_intermediate_anchor_without_false_bottom(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    observe(flow, page, 190)
-    observe(flow, texture(18), 190)
-    observe(flow, page, 190, 5)
-    assert flow._running and not flow._sample_timer.isActive() and flow._auto_timer.isActive()
-    assert flow._stitcher.result.toImage() == pixmap(page[:790]).toImage()
-    flow._auto_tick()
+    e, page, send = scroll
+    begin(e, page)
+    observe(e, bgra(page, 190))
+    observe(e, bgra(texture(18), 190))
+    settle(e, page, 190)
+    assert e.snapshot.state == EngineState.CAPTURING and e.snapshot.automatic
+    check(e, page, 790)
     assert send.call_count == 2 and send.call_args.args[1] > 0
 
 
 def test_late_motion_before_compensation_is_rechecked(scroll):
-    flow, page, send = scroll
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    observe(flow, page, 740, 5)
-    flow._sample_deadline = -1
-    flow._manager.capture_region = lambda *_: pixmap(page[273:873])
-    flow._sample_frame(pixmap(page[740:1340]))
-    assert send.call_count == 1 and not flow._recovering
-    assert flow._stitcher.result.toImage() == pixmap(page[:873]).toImage()
+    e, page, send = scroll
+    begin(e, page)
+    observe(e, bgra(page, 740), 5)
+    e._step.received -= .36
+    e.manager.capture_region = lambda *_: pixmap(page[273:873])
+    e.capture_tick()
+    drain(e)
+    assert send.call_count == 1 and e.snapshot.track == TrackStatus.LOCKED
+    check(e, page, 873)
 
 
 def test_auto_worker_keeps_history_when_compensation_overshoots(scroll):
-    flow, page, send = scroll
-
-    def drive(y):
-        flow._manager.capture_region = lambda *_: pixmap(page[y:y + 600])
-        flow._sample_tick()
-        if flow._job:
-            flow._collect_match()
-        for _ in range(4):
-            flow._sample_tick()
-
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    drive(195)
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    drive(916)
-    flow._sample_deadline = -1
-    flow._sample_tick()
+    e, page, send = scroll
+    begin(e, page)
+    observe(e, bgra(page, 195))
+    settle(e, page, 195)
+    e.receipt(-120)
+    observe(e, bgra(page, 916), 5)
+    expire(e, page, 916)
     assert send.call_args.args[1] == -.5
-    flow._on_injected_wheel(60)
-    drive(135)
-    assert flow._stitcher.viewport_start == 135 and flow._stitcher.height == 795
-    flow._auto_tick()
+    e.receipt(60)
+    observe(e, bgra(page, 135))
+    settle(e, page, 135)
+    assert e.snapshot.viewport_range[0] == 135 and e.snapshot.size_px[1] == 795
     assert send.call_args.args[1] == .5
-    flow._on_injected_wheel(-60)
-    drive(314)
-    assert flow._stitcher.result.toImage() == pixmap(page[:914]).toImage()
-    assert not flow._recovering and flow._auto_timer.isActive()
+    e.receipt(-60)
+    observe(e, bgra(page, 314))
+    check(e, page, 914)
+    assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.automatic
 
 
 def test_single_rule_cannot_align_unrelated_text(qapp):
@@ -330,11 +307,11 @@ def test_single_rule_cannot_align_unrelated_text(qapp):
         cv2.line(page, (0, y), (319, y), (0, 0, 0))
         cv2.putText(page, label, (40, baseline), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0))
     a, b = pixmap(page[:600]), pixmap(page[500:])
-    s = ImageStitcher()
+    s = Replay()
     assert s.feed(a)
     assert not s.feed(b)
     assert s.result.toImage() == a.toImage()
-    assert find_shift(a, b) == (0, 0, 0)
+    assert measured_shift(a, b) == (0, 0, 0)
 
 
 def test_footer_counter_does_not_cover_orders(qapp):
@@ -342,7 +319,7 @@ def test_footer_counter_does_not_cover_orders(qapp):
     for i, y in enumerate(range(20, len(page), 30)):
         cv2.putText(page, f"Order {i * 5317:08d}", (15, y),
                     cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 0, 0), 1, cv2.LINE_AA)
-    s = ImageStitcher()
+    s = Replay()
     for i, offset in enumerate((0, 95, 190)):
         view = page[offset:offset + 600].copy()
         view[-36:] = 235
@@ -352,12 +329,11 @@ def test_footer_counter_does_not_cover_orders(qapp):
         expected[-36:] = view[-36:]
         assert s.result.toImage() == pixmap(expected).toImage()
         if i:
-            assert s._footer == 36
+            assert s.sequence.stats.footer == 36
 
 
 @pytest.mark.parametrize("automatic", [False, True], ids=["direct", "auto"])
-def test_full_width_footer_above_sparse_orders(scroll, automatic):
-    flow, _, send = scroll
+def test_full_width_footer_above_sparse_orders(qapp, automatic):
     page = np.full((1000, 320, 3), 255, np.uint8)
     ink = (0, 0, 0)
     for i in range(35):
@@ -367,40 +343,41 @@ def test_full_width_footer_above_sparse_orders(scroll, automatic):
     for y in (587, 682):
         cv2.putText(page, "ORDER 7824", (44, y), cv2.FONT_HERSHEY_SIMPLEX, .5, ink, 1, cv2.LINE_AA)
 
-    stitcher = ImageStitcher()
+    views = []
     for i, offset in enumerate((0, 95, 190)):
         view = page[offset:offset + 600].copy()
         view[-36:] = 235
-        cv2.putText(view, "Footer", (135, 579), cv2.FONT_HERSHEY_SIMPLEX, .5, ink, 1, cv2.LINE_8)
+        cv2.putText(view, 'Footer', (135, 579), cv2.FONT_HERSHEY_SIMPLEX, .5, ink, 1, cv2.LINE_8)
         view[-5:, 100:180] -= 15 * i
-        if not automatic:
-            assert stitcher.feed(pixmap(view))
-        elif not i:
-            flow._last_frame = pixmap(view)
-            flow._seed(False)
-            flow._manager.capture_region = lambda *_: flow._last_frame
-        else:
-            flow._auto_tick()
-            assert flow._auto_pending
-            flow._on_injected_wheel(round(-120 * send.call_args.args[1]))
-            observe(flow, view, 0, 5)
-            assert not flow._recovering and not flow._sample_timer.isActive()
-
+        views.append(view)
     if automatic:
-        assert send.call_count == 2 and all(call.args[1] > 0 for call in send.call_args_list)
-        stitcher = flow._stitcher
+        with running(bgra(views[0])) as (e, send, _):
+            begin(e, views[0])
+            observe(e, bgra(views[1]))
+            settle(e, views[1], 0)
+            assert e.snapshot.track == TrackStatus.LOCKED and not e._step.received
+            e.receipt(round(-120*send.call_args.args[1]))
+            observe(e, bgra(views[2]), 5)
+            assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.automatic
+            assert send.call_count == 2 and all(call.args[1] > 0 for call in send.call_args_list)
+            sequence = e._worker.sequence
+    else:
+        replay = Replay()
+        for view in views:
+            assert replay.feed(pixmap(view))
+        sequence = replay.sequence
     # 两行订单恰好都曾被旧底栏遮住，核对整张成图可同时排除漏字和底栏副本。
     expected = page[:790].copy()
-    expected[-36:] = view[-36:]
-    assert stitcher._footer == 36
-    assert stitcher.result.toImage() == pixmap(expected).toImage()
+    expected[-36:] = views[-1][-36:]
+    assert sequence.stats.footer == 36
+    assert image_of(sequence.canvas).toImage() == pixmap(expected).toImage()
 
 
 @pytest.mark.parametrize("step", [1, 5, 10])
 def test_small_scroll_keeps_one_complete_floating_circle(qapp, step):
     page = texture()
     page[:, 210:] = 255
-    s = ImageStitcher()
+    s = Replay()
     for offset in range(0, 6 * step, step):
         expected = page[:offset + 600].copy()
         cv2.circle(expected, (265, 574 + offset), 22, (50, 80, 150), -1)
@@ -409,26 +386,22 @@ def test_small_scroll_keeps_one_complete_floating_circle(qapp, step):
 
 
 @pytest.mark.parametrize("scrollbar", [False, True])
-def test_repeated_table_stops_without_compensation(scroll, scrollbar):
-    flow, _, send = scroll
+def test_repeated_table_stops_without_compensation(qapp, scrollbar):
     row = np.full((60, 320, 3), 255, np.uint8)
     cv2.line(row, (0, 0), (319, 0), (120, 120, 120))
     cv2.putText(row, "Order 1200  500.00", (18, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (30, 30, 30))
     page = np.tile(row, (12, 1, 1))
-    flow._last_frame = pixmap(page[:600])
-    original = flow._last_frame.toImage()
-    flow._seed(False)
-    flow._manager.capture_region = lambda *_: pixmap(page[:600])
-    flow._auto_tick()
-    flow._on_injected_wheel(-120)
-    if scrollbar:
-        page[:, -10:] = 123  # 破坏精确匹配，验证容差投票也能传递歧义。
-    for offset in (77, 47, 17):
-        observe(flow, page, offset, 5)
-        assert flow._recovering and not flow._auto_pending
-        flow._sample_deadline = -1
-        observe(flow, page, offset)
-    assert [c.args[1] for c in send.call_args_list] == [1]
-    assert flow._recovering and flow._ambiguity and not flow._auto_timer.isActive()
-    assert "内容重复" in flow._bar._status.text()
-    assert flow._stitcher.result.toImage() == original
+    original = pixmap(page[:600]).toImage()
+    with running(bgra(page)) as (e, send, _):
+        begin(e, page)
+        if scrollbar:
+            page[:, -10:] = 123
+        for offset in (77, 47, 17):
+            observe(e, bgra(page, offset), 5)
+            assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS and not e._step
+        assert [c.args[1] for c in send.call_args_list] == [1]
+        assert not e.snapshot.automatic and e._timer.isActive()
+        assert '内容重复' in e.snapshot.status_text
+        assert image_of(e._worker.sequence.canvas).toImage() == original
+        observe(e, pixmap_bgra(QPixmap.fromImage(original)))
+        assert e.snapshot.track == TrackStatus.LOCKED

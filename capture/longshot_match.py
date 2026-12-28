@@ -257,6 +257,9 @@ def _edge_alias(a, b, d, shifts, local, auto, expected, sparse, native):
             points = min(cv2.countNonZero(left), cv2.countNonZero(right))
             # 同列金额常有共同前缀；没有其他列交叉印证时，不能只凭半个数字判周期。
             threshold = .72 if sparse or native else min(.72, .42 + 1.8/np.sqrt(max(1, points)))
+            # 长交叠的行周期要有重复正文，发票的共同前缀不是位置别名。
+            if abs(p) < len(u)//2:
+                threshold = max(threshold, .72)
             if points >= 24 and _cosine(left, right) >= threshold:
                 return True
     return False
@@ -387,6 +390,24 @@ def _fixed_rows(fixed, other, shifted):
     return extent if (label[:-2] & label[1:-1] & label[2:]).any() else 0
 
 
+def _stationary_edge(a, b):
+    # 允许固定栏末端的局部计数器刷新；必须同时有同屏固定和整行边界的证据。
+    diff = cv2.absdiff(a, b)
+    same = cv2.inRange(diff, (0,)*4, (3, 3, 3, 255)).mean(1) / 255
+    n = int(np.flatnonzero(same < .65).min(initial=len(a)))
+    if not n:
+        return 0
+    sparse = n == len(a)
+    if sparse:
+        n = len(a)//3
+    edge = cv2.absdiff(a[:n], a[1:n+1])
+    lines = cv2.inRange(edge, (0,)*4, (3, 3, 3, 255)).mean(1) < .35*255
+    if sparse:
+        # 整幅页面仅有局部笔画变化时，不能把两侧未动的正文裁掉，误判为静止。
+        lines &= (a[:n] == a[:n, :1]).all(2).mean(1) > .8
+    return int(np.flatnonzero(lines & (same[:n] > .98)).max(initial=-1))+1
+
+
 def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
                        header_hint: int = 0, footer_hint: int = 0,
                        expected_delta: int | None = None, allow_reverse: bool = True) -> MatchResult:
@@ -411,7 +432,29 @@ def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
     if not match:
         if end-top < 48:
             return MatchResult(MatchVerdict.NO_OVERLAP)
-        match = _tolerant(a[top:end], b[top:end], expected_delta)
+        # 右缘轨道不应覆盖正文的精确匹配，也不能让静止栏的起止位置漂移。
+        inset = min(16, a.shape[1]//6)
+        x, y = a[:, :a.shape[1]-inset], b[:, :b.shape[1]-inset]
+        # 只沿横向抽样，避免 4K 整帧反转和差分两次，边界仍在原生行上。
+        edges = [cv2.resize(f, (min(192, x.shape[1]), h), interpolation=cv2.INTER_NEAREST) for f in (x, y)]
+        if not header_hint:
+            top = _stationary_edge(*edges)
+        if not footer_hint:
+            end = h-_stationary_edge(*(f[::-1] for f in edges))
+        if end-top < max(48, h//3):
+            top, end = header_hint, h-footer_hint
+        first, last = top, end
+        x, y = x[top:end], y[top:end]
+        if (inset and not np.array_equal(a[:, -1], b[:, -1])
+                and (np.all(a[:, -1] == a[:, -inset//2]) or np.all(b[:, -1] == b[:, -inset//2]))):
+            match = _exact(x, y, row_keys(x), row_keys(y))
+        if not match:
+            match = _tolerant(a[top:end], b[top:end], expected_delta)
+        elif match.competitors and any(len(x)-abs(d) < 48 for d in match.competitors):
+            # 截去轨道后露出的短边可能只剩同一字形的下沿，交给原生边缘复核。
+            verified = _tolerant(a[top:end], b[top:end], expected_delta)
+            if verified.delta in match.competitors:
+                match = verified
     if match.delta < 0 and not allow_reverse:
         return MatchResult(MatchVerdict.NO_OVERLAP)
     if match.delta and (first, last) != (top, end):
@@ -425,7 +468,113 @@ def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
     seam = _seam(a, b, match.delta, top, end) if match.delta else 0
     if seam is None:
         return MatchResult(MatchVerdict.CONFLICT)
+    cut = end-match.delta
+    if match.delta > 0 and match.verdict == MatchVerdict.TOLERANT and seam < cut:
+        # 接缝前若只是短暂悬停或量化噪声则保留旧行；不能把固定按钮留在旧位置。
+        width = a.shape[1]-min(16, a.shape[1]//6)
+        old = a[seam+match.delta:end, :width]
+        diff = cv2.absdiff(old, b[seam:cut, :width])
+        changed = cv2.inRange(diff, (0,)*4, (3, 3, 3, 255)) == 0
+        if changed.mean() < .06 and not changed[-24:].any():
+            fixed = cv2.absdiff(old, b[seam+match.delta:end, :width])
+            if not (changed & (cv2.inRange(fixed, (0,)*4, (3, 3, 3, 255)) != 0)).any():
+                seam = cut
     return replace(match, header=top, footer=h-end, body_bounds=(top, end), seam_row=seam)
+
+
+def _changed_rows(a, b):
+    return (cv2.inRange(cv2.absdiff(a, b), (0,)*4, (3, 3, 3, 255)) == 0).any(1)
+
+
+def _visible(a, b, d, bounds, start, end, header, footer):
+    lo, hi = bounds
+    left, right = lo+max(0, -d), hi-max(0, d)
+    if right <= left:
+        return a[:0], b[:0]
+    if not header and not footer:
+        return a[left+d:right+d], b[left:right]
+    dst = np.arange(left, right)
+    mask = np.ones(len(dst), bool)
+    for rows in (dst, dst+d):
+        mask &= ((rows < start) | (rows >= start+header)) & ((rows < end-footer) | (rows >= end))
+    dst = dst[mask]
+    return a[dst+d], b[dst]
+
+
+def context_consistent(a, b, d, start, rows, motion, *, period=False):
+    """已知位置即使只交叠一行仍可否决；自周期须见真实笔画。"""
+    x, y = _visible(a, b, d, motion.body_bounds, start, start+rows, motion.header, motion.footer)
+    if not len(x):
+        return not period
+    if _changed_rows(x, y).any():
+        return False
+    return not period or _detail(x, row_keys(x)) or (len(x) >= 2 and np.any(np.diff(x, axis=0)[:, 1:] != np.diff(x, axis=0)[:, :-1]))
+
+
+def _context_offsets(a, b, start, end):
+    # 首尾原位相同的行未必是固定栏。以紧贴内框的活动区提名，在假定位上
+    # 向外延展到首个矛盾，再用双向短边副本否决。框内吸顶/底栏会遮住两份正文。
+    moving = _changed_rows(a, b)
+    active = np.flatnonzero(moving)
+    if not len(active):
+        return [MatchResult(MatchVerdict.STATIC, body_bounds=(0, len(a)))]
+    lo, hi = min(start, int(active[0])), max(end, int(active[-1])+1)
+    inner = np.flatnonzero(moving[start:end])
+    if not len(inner) and (lo == start or hi == end):
+        return [MatchResult(MatchVerdict.STATIC, body_bounds=(0, len(a)))]
+    if lo < start and not moving[start-1] and moving[lo:start].mean() < .15:
+        lo = start
+    if hi > end and not moving[end] and moving[end:hi].mean() < .15:
+        hi = end
+    options = [(0, 0)]
+    if len(inner) and (inner[0] or inner[-1] < end-start-1):
+        options.append((int(inner[0]), end-start-1-int(inner[-1])))
+    found = []
+    for header, footer in options:
+        left, right = (start+header, end-footer) if header or footer else (lo, hi)
+        for sign, x, y in ((1, a, b), (-1, b, a)):
+            # 先比对交集头部的几类行，避免对白底列表的每一条空行做全图复核。
+            keys = row_keys(y[left:right])
+            _, indices = np.unique(keys, axis=0, return_index=True)
+            candidates = np.ones(right-left, bool)
+            step = max(1, a.shape[1]//160)
+            for i in np.sort(indices)[:4]:
+                k = left+int(i)
+                errors = np.abs(x[k:right, ::step, :3].astype(np.int16)-y[k, ::step, :3])
+                candidates[:right-k] &= errors.max((1, 2)) <= 3
+            for offset in np.flatnonzero(candidates):
+                if not offset:
+                    continue
+                d = sign*int(offset)
+                old, new = _visible(a, b, d, (lo, hi), start, end, header, footer)
+                if len(old) < 2 or _changed_rows(old, new).any():
+                    continue
+                detail = _detail(old, row_keys(old))
+                if not detail:
+                    columns = old.swapaxes(0, 1)
+                    if d < 0 or not _detail(columns, row_keys(columns)):
+                        continue
+                first, last = lo, hi
+                if lo:
+                    diff = _changed_rows(x[offset:lo+offset], y[:lo])
+                    if _detail(y[:lo], row_keys(y[:lo])):
+                        diff |= moving[offset:lo+offset]
+                    first = int(np.flatnonzero(diff).max(initial=-1))+1
+                if hi < len(a):
+                    diff = _changed_rows(x[hi:], y[hi-offset:len(a)-offset])
+                    if _detail(x[hi:], row_keys(x[hi:])):
+                        diff |= moving[hi-offset:len(a)-offset]
+                    last += int(np.flatnonzero(diff).min(initial=len(a)-hi))
+                valid = detail and abs(d) <= min(end-start-header-footer, (last-first)//2)
+                verdict = MatchVerdict.EXACT if valid else MatchVerdict.NO_OVERLAP
+                found.append(MatchResult(verdict, d, header, footer, end-start-footer-max(d, 0),
+                                         body_bounds=(first, last)))
+        if found:
+            break
+    if len(found) > 1:
+        rivals = tuple(m.delta for m in found)
+        return [replace(m, verdict=MatchVerdict.AMBIGUOUS, competitors=rivals) for m in found]
+    return found
 
 
 def match_with_context(prev_ctx_bgra: np.ndarray, curr_ctx_bgra: np.ndarray,
@@ -433,11 +582,19 @@ def match_with_context(prev_ctx_bgra: np.ndarray, curr_ctx_bgra: np.ndarray,
     """框外仅为定位证据。竞争位置全返回但均不可提交；写图行号相对内框。"""
     a, b = prev_ctx_bgra, curr_ctx_bgra
     end = inner_start + inner_rows
+    exact = _context_offsets(a, b, inner_start, end)
+    if exact:
+        return exact
     match = classify_and_match(a, b)
     if match.competitors:
         return [replace(match, delta=d) for d in match.competitors]
     if not match.delta:
-        return [match] if match.verdict in (MatchVerdict.STATIC, MatchVerdict.IN_PLACE_DYNAMIC) else []
+        if match.verdict == MatchVerdict.IN_PLACE_DYNAMIC and inner_rows < len(a):
+            # 框外两侧都静止时不能以桌面代替框内正文判稳。
+            inner = classify_and_match(a[inner_start:end], b[inner_start:end])
+            if inner.delta:
+                return [replace(inner, body_bounds=(inner_start, end))]
+        return [] if match.verdict == MatchVerdict.NO_OVERLAP else [match]
     top, last = match.body_bounds
     header, footer = max(0, top-inner_start), max(0, end-last)
     d = match.delta
@@ -445,6 +602,11 @@ def match_with_context(prev_ctx_bgra: np.ndarray, curr_ctx_bgra: np.ndarray,
         return []
     if np.array_equal(a[inner_start:end], b[inner_start:end]) and (top >= inner_start or last <= end):
         return []
+    if match.verdict == MatchVerdict.TOLERANT:
+        # 一整行数字被换掉不能被大面积匹配稀释为一个动态小块。
+        x, y = _aligned(a[inner_start+header:end-footer], b[inner_start+header:end-footer], d)
+        if len(x) and (_changed_rows(x, y).sum() == 1):
+            return []
     seam = _seam(a[inner_start:end], b[inner_start:end], d, header, inner_rows-footer)
     if seam is None:
         return []

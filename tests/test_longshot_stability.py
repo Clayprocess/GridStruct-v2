@@ -1,8 +1,6 @@
 """合成短框、原生像素与被打断的采样，不读取真实桌面。"""
 
 from threading import Event, get_ident
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -12,8 +10,11 @@ from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtTest import QTest
 
 from capture import DesktopCapture, ScreenFrame
-from capture.longshot import ImageStitcher, LongShotFlow, MAX_STITCH_LENGTH
-from capture.longshot_matching import context_matches, find_overlap, find_shift
+from capture.longshot import LongShotFlow, MAX_STITCH_LENGTH
+from capture.longshot_engine import ScrollSequence, EngineState, TrackStatus
+from capture.longshot_platform import pixmap_bgra
+from tests.longshot_support import (Replay, Desktop, context_matches, raw_overlap, measured_shift, drain,
+                                    image_of, observe, running, automatic, wait)
 from styles import apply_theme, tokens as T
 
 
@@ -37,11 +38,11 @@ def session(qapp):
     pixels = QRect(0, 180, 240, 216)
     delivered = []
     flow = LongShotFlow(qapp, delivered.append)
-    flow._manager = SimpleNamespace(screens=[], cursor_position=rect.center, screen_at=lambda p: qapp.primaryScreen(),
-                                    capture_region=lambda r, p: shot.copy(p))
-    with patch('capture.wheelhook.WheelHook.start', return_value=True):
-        flow.start_region(desktop, rect, pixels)
-    qapp.processEvents()
+    flow._manager = Desktop(rect)
+    flow._manager.capture_region = lambda r, p: shot.copy(p)
+    flow.start_region(desktop, rect, pixels)
+    flow.engine._timer.stop()
+    drain(flow.engine)
     flow._bar.move(500, 0)
     try:
         yield flow, page, delivered
@@ -51,17 +52,18 @@ def session(qapp):
         qapp.processEvents()
 
 
-def test_first_hover_and_blink_refresh_baseline(session):
+def test_first_hover_and_blink_preserve_baseline(session):
     flow, page, _ = session
-    with patch('capture.longshot.QCursor.setPos'), patch('capture.longshot._focus_scroll_target', return_value=12):
-        flow._bar.mode.click()
-    page[242:255, 30:95] = page[0, 0]
-    flow._sample_frame(pixmap(page[:612], 1.5))
-    page[290:305, 110] = page[1, 1]
-    flow._sample_frame(pixmap(page[:612], 1.5))
-    assert not flow._recovering and flow._auto_timer.isActive() and not flow._has_increment
-    assert flow._stitcher.result.toImage() == pixmap(page[180:396]).toImage()
-    assert flow._reference.toImage() == pixmap(page[:612]).toImage()
+    first = pixmap_bgra(pixmap(page[:612]))
+    with running(first, region=flow.region_pixels) as (e, send, _):
+        automatic(e)
+        page[242:255, 30:95] = page[0, 0]
+        observe(e, pixmap_bgra(pixmap(page[:612])))
+        page[290:305, 110] = page[1, 1]
+        observe(e, pixmap_bgra(pixmap(page[:612])))
+        assert send.call_count == 1 and e.snapshot.automatic and e.snapshot.track == TrackStatus.LOCKED
+        assert not e._increment and np.array_equal(e._worker.sequence.anchor, first)
+        assert np.array_equal(e._worker.sequence.inner, first[180:396])
 
 
 @pytest.mark.parametrize('height', [216, 512, 830])
@@ -77,10 +79,10 @@ def test_consensus_keeps_native_rows_under_noise(qapp, height):
     after[95:112, 140] = page[2, 0]
     after[::3, ::2] += 2
     a, b = pixmap(before), pixmap(after)
-    assert find_overlap(a, b) == 0
-    assert find_shift(a, b) == (height - 16 - shift, 24, 16)
+    assert raw_overlap(a, b) == 0
+    assert measured_shift(a, b) == (height - 16 - shift, 24, 16)
     assert [m.delta for m in context_matches(a, b, 0, height)] == [shift]
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     assert stitcher.feed(a) and stitcher.feed(b)
     expected = np.vstack([before[:-16], after[-16 - shift:]])
     assert stitcher.result.toImage() == pixmap(expected).toImage()
@@ -135,9 +137,9 @@ def test_scrollbar_does_not_hide_unique_content(qapp, layout):
     before[:, -12:] = after[:, -12:] = rule
     before[:90, -12:] = after[12:102, -12:] = thumb
     a, b = pixmap(before, dpr), pixmap(after, dpr)
-    assert find_overlap(a, b) == 0
-    assert find_shift(a, b) == (height - shift, 0, 0)
-    stitcher = ImageStitcher()
+    assert raw_overlap(a, b) == 0
+    assert measured_shift(a, b) == (height - shift, 0, 0)
+    stitcher = Replay()
     assert stitcher.feed(a) and stitcher.feed(b)
     assert stitcher.result.toImage() == pixmap(np.vstack([before, after[-shift:]]), dpr).toImage()
 
@@ -148,80 +150,83 @@ def test_repeated_noisy_rows_are_ambiguous(qapp):
     after[:, -8:] = repeated[0, 0]
     after[42:51, 20:72] += 8
     a, b = pixmap(repeated[:512]), pixmap(after)
-    assert find_shift(a, b) == (0, 0, 0)
-    stitcher = ImageStitcher()
+    assert measured_shift(a, b) == (0, 0, 0)
+    stitcher = Replay()
     assert stitcher.feed(a) and not stitcher.feed(b)
     assert stitcher.result.toImage() == a.toImage()
 
 
 def test_auto_smooth_step_blink_and_unscrollable_target(session):
     flow, page, _ = session
-    flow._bar.mode.setChecked(True)
-    flow._begin_sampling(False)
-    for y in (30, 70, 150, 150, 150, 150):
-        part = page[y:y + 612].copy()
-        part[244:264, 38] = page[0, flow._samples]
-        flow._sample_frame(pixmap(part, 1.5))
-    assert not flow._sample_timer.isActive() and flow._auto_timer.interval() < 650
-    assert flow._stitcher.viewport_start == 150
-    flow._manager.capture_region = lambda *args: pixmap(page[150:762], 1.5)
-    with patch('capture.longshot._check_scroll_target'), patch('capture.longshot._send_scroll') as send:
-        flow._auto_tick()
-    assert send.call_args.args[1] == .5
-    flow._on_injected_wheel(-60)
-    assert flow._sample_timer.isActive() and not flow._auto_pending
-    flow._enter_recovery()
-    assert flow._settled_step == 0
+    with running(pixmap_bgra(pixmap(page[:612])), region=flow.region_pixels) as (e, send, _):
+        automatic(e)
+        observe(e, pixmap_bgra(pixmap(page[:612])))
+        e.receipt(-120)
+        for i, y in enumerate((30, 70, 150, 150, 150, 150)):
+            part = page[y:y + 612].copy()
+            part[244:264, 38] = page[0, i]
+            if i == 4:
+                e._step.last_move -= .11
+            observe(e, pixmap_bgra(pixmap(part)))
+        assert e.snapshot.automatic and e.snapshot.viewport_range[0] == 150
+        assert send.call_args.args[1] == .5 and send.call_count == 2
+        e.receipt(-60)
+        assert e._step.received and not e._step.distance
+        e.pause()
+        assert e._next == 1 and e._step is None
 
 
 def test_first_no_motion_is_not_bottom_or_recovery(session):
-    flow, _, _ = session
-    flow._bar.mode.setChecked(True)
-    flow._begin_sampling(False)
-    flow._sample_frame()
-    flow._sample_deadline = -1
-    flow._sample_frame()
-    assert not flow._running and not flow._recovering
-    assert '当前位置无法滚动' in flow._bar._status.text()
+    flow, page, _ = session
+    first = pixmap_bgra(pixmap(page[:612]))
+    with running(first, region=flow.region_pixels) as (e, send, _):
+        automatic(e)
+        observe(e, first)
+        e.receipt(-120)
+        e._step.received -= .36
+        observe(e, first)
+        assert e.snapshot.state == EngineState.PAUSED and e.snapshot.track == TrackStatus.LOCKED
+        assert '当前位置无法滚动' in e.snapshot.status_text
 
 
 def test_manual_worker_drains_latest_frame_before_finish(session, qapp, monkeypatch):
     flow, page, delivered = session
+    e = flow.engine
     entered, release = Event(), Event()
     ui = get_ident()
-    feed = ImageStitcher.feed
+    advance = ScrollSequence.advance
 
-    def delayed(self, frame, *args, **kwargs):
-        assert isinstance(frame, QImage) and get_ident() != ui
+    def delayed(self, frame):
+        assert isinstance(frame.pixels, np.ndarray) and get_ident() != ui
         entered.set()
         assert release.wait(3)
-        return feed(self, frame, *args, **kwargs)
+        return advance(self, frame)
 
-    monkeypatch.setattr(ImageStitcher, 'feed', delayed)
-    flow._on_wheel(-1)
-    assert flow._sample_timer.isActive()
+    monkeypatch.setattr(ScrollSequence, 'advance', delayed)
+    e._wheel(-1)
     flow._manager.capture_region = lambda r, p: pixmap(page[64:676], 1.5)
-    flow._sample_tick()
+    e.capture_tick()
     assert entered.wait(2)
     flow._manager.capture_region = lambda r, p: pixmap(page[128:740], 1.5)
-    flow._sample_tick()
+    e.capture_tick()
+    e.finish()
+    assert not delivered and e.snapshot.state == EngineState.FINISHING
     release.set()
-    flow._finish()
-    qapp.processEvents()
+    wait(lambda: delivered)
     assert len(delivered) == 1 and delivered[0].toImage() == pixmap(page[180:524]).toImage()
-    assert not flow.is_active and flow._executor is None
+    assert not flow.is_active and e._worker is None
 
 
 def test_small_manual_wheel_without_reference_and_cancel(session, qapp):
-    flow, page, delivered = session
-    flow._reference = None
-    flow._on_wheel(-1)
-    assert flow._sample_timer.isActive()
-    flow._manager.capture_region = lambda r, p: pixmap(page[193:409], 1.5)
-    flow._sample_tick()
-    flow.cancel()
-    qapp.processEvents()
-    assert not delivered and flow._executor is None and not flow._sample_timer.isActive()
+    _, page, _ = session
+    with running(pixmap_bgra(pixmap(page[180:396]))) as (e, _, delivered):
+        e.resume()
+        e._wheel(-1)
+        e.manager.capture_region = lambda r, p: pixmap(page[193:409], 1.5)
+        e.capture_tick()
+        e.cancel()
+        qapp.processEvents()
+        assert not delivered and e._worker is None and not e._timer.isActive()
 
 
 def drag(flow, dy):
@@ -231,6 +236,7 @@ def drag(flow, dy):
     QTest.mousePress(grip, Qt.LeftButton, pos=start)
     QTest.mouseMove(grip, grip.mapFromGlobal(finish))
     QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.mapFromGlobal(finish))
+    drain(flow.engine)
 
 
 @pytest.mark.parametrize('mode', ['light', 'dark'])
@@ -238,7 +244,7 @@ def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     flow, page, delivered = session
     apply_theme(qapp, mode)
     assert flow._handle is None
-    flow._toggle_capture()
+    flow._toggle()
     assert flow._handle.isVisible()
     drag(flow, 40)
     assert flow._bar._size.text() == '240 × 276 px'
@@ -246,81 +252,92 @@ def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     drag(flow, -10)
     assert flow._bar._size.text() == '240 × 261 px'
     flow._bar._toggle.click()
-    assert not flow._running and flow._bar._size.text() == '240 × 216 px'
-    assert flow._stitcher.result.toImage() == pixmap(page[180:396]).toImage()
+    drain(flow.engine)
+    assert flow.engine.snapshot.state == EngineState.PAUSED and flow._bar._size.text() == '240 × 216 px'
+    assert image_of(flow.engine._worker.sequence.canvas).toImage() == pixmap(page[180:396]).toImage()
     drag(flow, 400)
-    flow._finish()
-    qapp.processEvents()
+    flow.engine.finish()
+    wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:720]).toImage()
     assert delivered[0].devicePixelRatio() == 1.5
 
 
 def test_tail_rejects_moved_original_and_preserves_previous_extension(session, qapp):
     flow, page, delivered = session
-    flow._toggle_capture()
+    flow._toggle()
     drag(flow, 20)
     flow._manager.capture_region = lambda r, p: pixmap(page[1:721], 1.5).copy(p)
     drag(flow, 40)
     assert '原框' in flow._bar._status.text()
-    flow._finish()
-    qapp.processEvents()
+    flow.engine.finish()
+    wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:426]).toImage()
 
 
 def test_bottom_and_height_limit(session, qapp):
     flow, page, delivered = session
-    flow._on_wheel(-120)
-    flow._sample_frame(pixmap(page[40:652], 1.5))
-    flow._on_wheel(-120)
-    flow._sample_deadline = -1
-    flow._sample_frame(pixmap(page[40:652], 1.5))
+    e = flow.engine
+    observe(e, pixmap_bgra(pixmap(page[40:652], 1.5)))
+    e.pause('疑似已到底')
     assert '疑似已到底' in flow._bar._status.text() and flow._handle.isVisible()
     flow._manager.capture_region = lambda r, p: pixmap(page[40:760], 1.5).copy(p)
-    flow._stitcher._stitched = pixmap(texture(MAX_STITCH_LENGTH - 5), 1.5).toImage()
-    flow._stitcher._viewport_end = flow._stitcher.height
-    drag(flow, 60)
-    flow._finish()
-    qapp.processEvents()
-    assert delivered[0].height() == MAX_STITCH_LENGTH
-    assert delivered[0].copy(0, MAX_STITCH_LENGTH - 5, 240, 5).toImage() == pixmap(page[436:441]).toImage()
+    # 真实条带推进到距上限 5 行，而非伪造长度状态。
+    long_page = texture(MAX_STITCH_LENGTH + 100)
+    long_page[-321:] = page[220:541]
+    with running(pixmap_bgra(pixmap(long_page[:MAX_STITCH_LENGTH-5+90])),
+                 region=QRect(0, 0, 240, MAX_STITCH_LENGTH-5)) as (engine, _, output):
+        engine.pause()
+        engine.update_tail_drag(60, True)
+        drain(engine)
+        engine.finish()
+        wait(lambda: output)
+        assert output[0].height() == MAX_STITCH_LENGTH
+        assert output[0].copy(0, MAX_STITCH_LENGTH-5, 240, 5) == pixmap(page[436:441]).toImage()
 
 
 @pytest.mark.parametrize('interrupt', ['dpi', 'cancel', 'finish'])
 def test_drag_preview_is_not_committed_if_interrupted(session, qapp, interrupt):
     flow, page, delivered = session
-    flow._toggle_capture()
+    flow._toggle()
     grip = flow._handle
     start = grip.rect().center()
     QTest.mousePress(grip, Qt.LeftButton, pos=start)
     QTest.mouseMove(grip, start + QPoint(0, 20))
+    drain(flow.engine)
     assert flow._bar._size.text() == '240 × 246 px'
-    assert flow._tail is None
+    assert not flow.engine.snapshot.tail_committed and flow.engine.snapshot.state == EngineState.TAIL_DRAG
     if interrupt == 'cancel':
         flow.cancel()
+    elif interrupt == 'dpi':
+        flow._screens_changed()
+        assert flow._handle is None and not flow._bar.mode.isEnabled()
+    else:
+        flow.engine.finish()
+    # 模拟中断后才松开鼠标，既不能提交旧预览，也不能污染后续窗口的按键状态。
+    QTest.mouseRelease(grip, Qt.LeftButton, pos=start + QPoint(0, 20))
+    if interrupt == 'cancel':
         qapp.processEvents()
         assert not delivered and flow._handle is None
         return
-    if interrupt == 'dpi':
-        flow._screens_changed()
-        assert flow._handle is None and not flow._bar.mode.isEnabled()
-    flow._finish()
-    qapp.processEvents()
+    flow.engine.finish()
+    wait(lambda: delivered)
     assert len(delivered) == 1 and delivered[0].toImage() == pixmap(page[180:396]).toImage()
 
 
 def test_no_tail_for_gap_relocated_history_or_dpi_change(session, qapp):
     flow, page, delivered = session
-    flow._on_wheel(-120)
-    flow._sample_frame(pixmap(page[80:692], 1.5))
-    flow._enter_recovery()
-    flow._toggle_capture()
+    e = flow.engine
+    observe(e, pixmap_bgra(pixmap(page[80:692], 1.5)))
+    observe(e, pixmap_bgra(pixmap(page[740:1352], 1.5)))
+    e.pause()
     assert flow._handle is None
-    flow._toggle_capture()
-    flow._sample_frame(pixmap(page[:612], 1.5))
-    assert not flow._recovering and flow._stitcher.viewport_start == 0
-    flow._toggle_capture()
+    e.resume()
+    e._timer.stop()
+    observe(e, pixmap_bgra(pixmap(page[:612], 1.5)))
+    assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.viewport_range[0] == 0
+    e.pause()
     assert flow._handle is None
     flow._screens_changed()
-    flow._finish()
-    qapp.processEvents()
+    e.finish()
+    wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:476]).toImage()

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -20,6 +21,7 @@ class _Strip:
     pixels: np.ndarray
     keys: np.ndarray
     gray: np.ndarray
+    previous: _Strip | None
 
     @property
     def end(self):
@@ -61,15 +63,29 @@ class StripCanvas:
     def __init__(self, *, horizontal: bool = False, dpr: float = 1.0):
         self._horizontal = horizontal
         self._dpr = dpr
-        self._strips: list[_Strip] = []
+        self._last: _Strip | None = None
         self._preview = None
         self._dirty = 0
         self._start = 0
         self._preserve = False
 
+    def branch(self):
+        """后台试拼只共享不再写的前缀；代次变化时丢弃分支即可。"""
+        return copy(self)
+
+    def invalidate_preview(self):
+        # 缩略图是唯一共享的可写缓存；丢弃试拼后再按需刷新。
+        self._dirty = 0
+
+    def _backwards(self):
+        strip = self._last
+        while strip is not None:
+            yield strip
+            strip = strip.previous
+
     @property
     def length(self):
-        return self._strips[-1].end + len(self._footer_rows)
+        return self._last.end + len(self._footer_rows)
 
     @property
     def viewport_start(self):
@@ -101,24 +117,23 @@ class StripCanvas:
         self._preserve = False
         self._preview = None
         self._footer_rows = frame[:0].copy()
-        self._strips.clear()
+        self._last = None
         self._append(0, 0, frame)
         return self._stats(0)
 
     def _append(self, start, screen_y, rows):
         pixels = rows.copy(order='C')
-        self._strips.append(_Strip(start, screen_y, pixels, row_keys(pixels), history_gray(pixels)))
+        self._last = _Strip(start, screen_y, pixels, row_keys(pixels), history_gray(pixels), self._last)
 
     def _trim(self, end):
-        while self._strips[-1].start >= end:
-            self._strips.pop()
-        tail = self._strips[-1]
+        while self._last.start >= end:
+            self._last = self._last.previous
+        tail = self._last
         n = end-tail.start
         # 小步滚动时每次仅留下几行。切片视图会让整段重叠区一直占着内存。
         if n < len(tail.pixels):
-            tail.pixels.resize((n, self._width, 4))
-            tail.gray.resize((n, tail.gray.shape[1]))
-            tail.keys.resize((n, 2))
+            self._last = replace(tail, pixels=tail.pixels[:n].copy(), gray=tail.gray[:n].copy(),
+                                 keys=tail.keys[:n].copy())
         self._dirty = min(self._dirty, end)
 
     def _patch(self, frame, patch):
@@ -126,12 +141,21 @@ class StripCanvas:
         if start < self.length-2*self._height or patch.y_dst < self._header:
             return
         col = slice(patch.x, patch.x+patch.w)
-        for strip in reversed(self._strips):
+        affected = []
+        for strip in self._backwards():
             if strip.end <= start:
                 break
+            affected.append(strip)
+        if not affected:
+            return
+        self._last = affected[-1].previous
+        for strip in reversed(affected):
+            self._last = replace(strip, previous=self._last)
             lo, hi = max(strip.start, start), min(strip.end, start+patch.h)
             if lo >= hi:
                 continue
+            self._last = strip = replace(self._last, pixels=strip.pixels.copy(), keys=strip.keys.copy(),
+                                         gray=strip.gray.copy())
             part = slice(lo-strip.start, hi-strip.start)
             rows = strip.pixels[part]
             mask = patch.mask[lo-start:hi-start]
@@ -161,7 +185,7 @@ class StripCanvas:
                 self._preserve |= end < old or relocate_only
             return self._stats(match.delta, trim)
         footer = match.footer
-        cut = min(old-footer, self._strips[-1].end)-start
+        cut = min(old-footer, self._last.end)-start
         if self.at_limit or cut < match.header:
             return None
         # 重定位后，即使新帧覆盖旧尾部，也不能重写已保留的历史。
@@ -180,7 +204,9 @@ class StripCanvas:
         return self._stats(match.delta)
 
     def history_index(self) -> HistoryIndex:
-        return HistoryIndex(self._strips, self._start)
+        strips = list(self._backwards())
+        strips.reverse()
+        return HistoryIndex(strips, self._start)
 
     def _tail(self, tail):
         if tail is None:
@@ -197,9 +223,9 @@ class StripCanvas:
         image = QImage(w, h, QImage.Format_ARGB32)
         image.setDevicePixelRatio(self._dpr)
         out = self._rows(np.frombuffer(image.bits(), np.uint8).reshape(h, w, 4))
-        for strip in self._strips:
+        for strip in self._backwards():
             out[strip.start:strip.end] = strip.pixels
-        out[self._strips[-1].end:self.length] = self._footer_rows
+        out[self._last.end:self.length] = self._footer_rows
         out[self.length:] = tail
         return image
 
@@ -225,11 +251,11 @@ class StripCanvas:
             if top < bottom:
                 cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
 
-        for strip in reversed(self._strips):
+        for strip in self._backwards():
             if strip.end <= self._dirty:
                 break
             update(strip.start, strip.pixels)
-        self._dirty = self._strips[-1].end
+        self._dirty = self._last.end
         update(self._dirty, self._footer_rows)
         tail = self._tail(tail_bgra)
         update(self.length, tail)

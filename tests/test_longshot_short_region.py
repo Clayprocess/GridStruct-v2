@@ -5,8 +5,10 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QImage, QPixmap
 
-from capture.longshot import ImageStitcher, LongShotFlow
-from capture.longshot_matching import context_matches, find_context_shift, find_overlap
+from capture.longshot_engine import TrackStatus
+from capture.longshot_platform import pixmap_bgra
+from tests.longshot_support import (Replay, context_matches, context_delta, raw_overlap, running, observe,
+                              image_of, wait, as_pixmap, pixels)
 
 
 def pixmap(array):
@@ -25,7 +27,7 @@ def test_one_or_two_sided_band(qapp, top, bottom):
     previous = pixmap(page[:size])
     for shift in (173, 215, 216, 217, 324):
         current = pixmap(page[shift:shift + size])
-        assert find_context_shift(previous, current, top, 216) == (shift if shift <= 216 else 0)
+        assert context_delta(previous, current, top, 216) == (shift if shift <= 216 else 0)
 
 
 def test_stationary_desktop_outside_scroll_area(qapp):
@@ -33,30 +35,30 @@ def test_stationary_desktop_outside_scroll_area(qapp):
     before, after = page[:648].copy(), page[216:].copy()
     after[:100] = before[:100]
     after[-100:] = before[-100:]
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 216
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 216
 
 
 def test_repeated_rows_need_unique_position(qapp):
     page = np.tile(texture(108), (8, 1, 1))
     # 框内恰好只剩一个错误候选，完整参考带却能证明候选不唯一。
-    assert find_overlap(pixmap(page[216:432]), pixmap(page[416:632])) == 124
-    assert find_context_shift(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 0
+    assert raw_overlap(pixmap(page[216:432]), pixmap(page[416:632])) == 124
+    assert context_delta(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 0
     page[:216] = texture(216)
     page[432:] = texture(len(page) - 432)
     # 同一随机种子让两侧额外复制了 16 行，仍有跨框竞争位置。
     a, b = pixmap(page[:648]), pixmap(page[200:848])
     assert {m.delta for m in context_matches(a, b, 216, 216)} == {200, 632}
-    assert find_context_shift(a, b, 216, 216) == 0
+    assert context_delta(a, b, 216, 216) == 0
     # 只打破框外复制，框内的重复行仍需靠上下文定位。
     page[432:] = np.roll(page[432:], 1, axis=1)
-    assert find_context_shift(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 200
+    assert context_delta(pixmap(page[:648]), pixmap(page[200:848]), 216, 216) == 200
 
 
 def test_unrelated_reference_cannot_override_selected_pixels(qapp):
     page = texture(848)
     after = page[200:].copy()
     after[220] = page[100]
-    assert find_context_shift(pixmap(page[:648]), pixmap(after), 216, 216) is None
+    assert context_delta(pixmap(page[:648]), pixmap(after), 216, 216) == 0
 
 
 @pytest.mark.parametrize("top,bottom", [(100, 100), (95, 104), (0, 216), (216, 0)])
@@ -66,7 +68,7 @@ def test_gap_cannot_use_repeated_block_as_a_shorter_shift(qapp, top, bottom):
     before, after = page[:648], page[324:].copy()
     after[:top] = before[:top]
     after[648 - bottom:] = before[648 - bottom:]
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
 
 
 @pytest.mark.parametrize("top,bottom,apparent", [
@@ -84,7 +86,7 @@ def test_clipped_band_can_show_identical_frames_for_a_gap_and_a_short_step(qapp,
     after[:top], after[end:] = before[:top], before[end:]
     assert np.array_equal(before[top:end], other[top:end])
     assert np.array_equal(after[top:end], other[top + apparent:end + apparent])
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
 
 
 @pytest.mark.parametrize("top,bottom,length", [
@@ -96,8 +98,8 @@ def test_clipped_context_cannot_fall_back_to_a_local_repeat(qapp, top, bottom, l
     page[540:540 + length] = page[432 - length:432]
     before, after = page[:648], page[324:].copy()
     after[:top], after[648 - bottom:] = before[:top], before[648 - bottom:]
-    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == length
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+    assert raw_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == length
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
 
 
 @pytest.mark.parametrize("bars,step", [(216, 86), (168, 162), (168, 173), (108, 216), (100, 200)])
@@ -105,7 +107,7 @@ def test_fixed_bars_keep_confirmable_steps(qapp, bars, step):
     page = texture(864)
     before, after = page[:648], page[step:step + 648].copy()
     after[:bars], after[-bars:] = before[:bars], before[-bars:]
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == step
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == step
 
 
 @pytest.mark.parametrize("side", ["upper", "lower"])
@@ -121,8 +123,8 @@ def test_one_sided_alias_is_insufficient_for_a_large_step(qapp, side, opposite):
         top, bottom = opposite, 168
     before, after = page[:648], page[324:].copy()
     after[:top], after[-bottom:] = before[:top], before[-bottom:]
-    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 43
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+    assert raw_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 43
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
 
 
 @pytest.mark.parametrize("lines", [0, 1])
@@ -133,8 +135,8 @@ def test_blank_or_single_rule_needs_enough_surrounding_content(qapp, lines, fixe
     page[400:400 + lines] = page[1]
     before, after = page[:648], page[173:821].copy()
     after[:fixed], after[-fixed:] = before[:fixed], before[-fixed:]
-    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 0
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == expected
+    assert raw_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 0
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == expected
 
 
 @pytest.mark.parametrize("step", [100, 173])
@@ -142,8 +144,8 @@ def test_matching_fixed_patterns_do_not_block_unique_inner_overlap(qapp, step):
     page = texture(1000)
     before, after = page[:648].copy(), page[step:step + 648].copy()
     before[:60] = before[-60:] = after[:60] = after[-60:] = page[900:960]
-    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 216 - step
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == step
+    assert raw_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 216 - step
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == step
 
 
 @pytest.mark.parametrize("fixed_top", [True, False])
@@ -157,16 +159,16 @@ def test_one_moving_side_disambiguates_repeated_content(qapp, fixed_top, animate
     if animated:
         # 固定栏中的时钟变化，不能让另一侧仍在滚动的参考带失效。
         after[fixed][60:68, :10] = page[800:808, :10]
-    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 124
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 200
+    assert raw_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 124
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 200
 
 
 def test_detached_matching_patterns_cannot_veto_inner_overlap(qapp):
     page = texture(1000)
     before, after = page[:648].copy(), page[173:821].copy()
     before[-60:] = after[:60] = page[900:960]
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) is None
-    assert find_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 43
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
+    assert raw_overlap(pixmap(before[216:432]), pixmap(after[216:432])) == 43
 
 
 def test_conflicting_single_sides_refuse_append(qapp):
@@ -175,20 +177,20 @@ def test_conflicting_single_sides_refuse_append(qapp):
     after[:232] = before[200:432]
     after[216:324] = before[540:648]
     # 上侧连同选区可对上 200，下侧连同选区却指向 324，不能按较小位移追加。
-    assert find_context_shift(pixmap(before), pixmap(after), 216, 216) == 0
+    assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
 
 
 def test_gap_after_relocating_inside_history_cannot_use_false_tail(qapp):
     page = texture(972)
     page[540:583] = page[489:532]
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     first = pixmap(page[216:432])
     assert stitcher.feed(first)
     assert stitcher.feed(pixmap(page[316:532]))
     assert stitcher.relocate(first)
     next_frame = pixmap(page[540:756])
-    assert find_overlap(stitcher.result, next_frame) == 43
-    shift = find_context_shift(pixmap(page[:648]), pixmap(page[324:]), 216, 216)
+    assert raw_overlap(stitcher.result, next_frame) == 43
+    shift = context_delta(pixmap(page[:648]), pixmap(page[324:]), 216, 216)
     assert shift == 0
     assert not stitcher.feed(next_frame, shift=shift)
     assert stitcher.result.toImage() == pixmap(page[216:532]).toImage()
@@ -199,12 +201,12 @@ def test_relocated_shift_counts_only_rows_beyond_history(qapp, extra, period):
     page = texture(864)
     page[432:432 + period + extra] = np.tile(page[432 - period:432], (2, 1, 1))[:period + extra]
     first, current = pixmap(page[216:432]), pixmap(page[432:648])
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     assert stitcher.feed(first)
     assert stitcher.feed(pixmap(page[216 + extra:432 + extra]))
     assert stitcher.relocate(first)
-    assert find_overlap(stitcher.result, current) == period + extra
-    shift = find_context_shift(pixmap(page[:648]), pixmap(page[216:]), 216, 216)
+    assert raw_overlap(stitcher.result, current) == period + extra
+    shift = context_delta(pixmap(page[:648]), pixmap(page[216:]), 216, 216)
     assert shift == 216
     assert stitcher.feed(current, shift=shift)
     assert stitcher.viewport_start == 216
@@ -213,7 +215,7 @@ def test_relocated_shift_counts_only_rows_beyond_history(qapp, extra, period):
 
 def test_relocated_shift_must_agree_with_every_already_saved_row(qapp):
     page = texture(864)
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     first = pixmap(page[216:432])
     assert stitcher.feed(first)
     assert stitcher.feed(pixmap(page[296:512]))
@@ -231,10 +233,7 @@ def test_relocated_shift_must_agree_with_every_already_saved_row(qapp):
 
 def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), horizontal=False):
     """按实际采样位置驱动滚轮。每步核对绝对视口、可交付前缀和是否进入恢复。"""
-    from types import SimpleNamespace
-    from unittest.mock import patch
-    from PySide6.QtCore import QPoint, QRect
-    from capture import DesktopCapture, ScreenFrame
+    from PySide6.QtCore import QRect
 
     def oriented(rows):
         return pixmap(np.ascontiguousarray(np.rot90(rows)) if horizontal else rows)
@@ -251,71 +250,43 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
 
     width = page.shape[1]
     region = QRect(216, 0, 216, width) if horizontal else QRect(0, 216, width, 216)
-    initial = sample(0)
-    shot = DesktopCapture([ScreenFrame(app.primaryScreen(), initial.rect(), initial, QPoint())])
-    delivered = []
-    flow = LongShotFlow(app, delivered.append)
-    flow._manager = SimpleNamespace(screens=[], cursor_position=region.center,
-                                    screen_at=lambda p: app.primaryScreen())
-    with patch("capture.wheelhook.WheelHook.start", return_value=True):
-        flow.start_region(shot, region, region)
-    app.processEvents()
-    if horizontal:
-        flow._bar.direction.click()
-    flow._bar.move(1000, 0)
-    previews = []
-    render = flow._bar.set_preview
-
-    def preview(result, frame, axis, position):
-        previews.append((position, result.toImage()))
-        render(result, frame, axis, position)
-
-    flow._bar.set_preview = preview
-    current = 0
-    try:
+    with running(pixmap_bgra(sample(0)), region=region, horizontal=horizontal) as (e, _, output):
+        previews = []
+        e.previewUpdated.connect(previews.append)
+        current = 0
         for positions, viewport, height, recovering in steps:
             previews.clear()
-            reference = flow._reference
-            saved = flow._stitcher.height
+            reference = e._worker.sequence.anchor
+            saved = e._worker.sequence.canvas.length
             delta = 60 if positions[0] < current else -60
             if horizontal:
-                flow._on_horizontal_wheel(-delta)
+                e._horizontal_wheel(-delta)
             else:
-                flow._on_wheel(delta)
+                e._wheel(delta)
             for current in positions:
-                pm = sample(current)
-                flow._manager.capture_region = lambda *args: pm
-                flow._sample_frame()
-            flow._sample_deadline = -1
-            flow._sample_frame()
-            s = flow._stitcher
-            assert (s.viewport_start, s.height, flow._recovering) == (viewport, height, recovering), positions
+                observe(e, pixmap_bgra(sample(current)))
+                s = e._worker.sequence
+                if s.track == TrackStatus.LOCKED and current != positions[-1]:
+                    assert s.stats.viewport_start == current and current in positions
+                    assert image_of(s.canvas).toImage() == oriented(page[216:216+s.canvas.length]).toImage()
+            assert (s.stats.viewport_start, s.canvas.length, s.track != TrackStatus.LOCKED) == (viewport, height, recovering), positions
             expected = page[216:216 + height].copy()
             if recovering:
-                assert flow._reference is reference
-                assert not flow._auto_timer.isActive()
+                assert s.anchor is reference and not e.snapshot.automatic and not previews
+            else:
+                assert previews and not previews[-1].isNull() or (s.anchor is reference and not previews)
+                assert e.snapshot.viewport_range[0] == viewport
             expected[:sticky] = page[:sticky]
             if foot:
                 expected[-foot:] = page[-foot:]
             for row in noise:
                 if current == steps[-1][0][-1] and row >= 216 and viewport + row - 216 >= saved:
                     expected[viewport + row - 216, 40, 0] ^= 1
-            assert s.result.toImage() == oriented(expected).toImage(), positions
-            if recovering:
-                assert not previews
-            else:
-                assert previews[-1] == (viewport, oriented(expected).toImage())
-                for y, image in previews[:-1]:
-                    length = image.width() if horizontal else image.height()
-                    assert y in positions and image == oriented(page[216:216 + length]).toImage()
-        flow._finish()
-        app.processEvents()
-        assert len(delivered) == 1 and delivered[0].toImage() == oriented(expected).toImage()
-        assert flow._reference is flow._candidate is flow._witness is flow._attempted_frame is None
-        assert flow._ambiguity is None and not flow._bands
-    finally:
-        flow.cancel()
-        flow.deleteLater()
+            assert image_of(s.canvas).toImage() == oriented(expected).toImage(), positions
+        e.finish()
+        wait(lambda: output)
+        assert len(output) == 1 and as_pixmap(pixels(output[0])).toImage() == oriented(expected).toImage()
+        assert e._worker is None and not e._seeds
 
 
 def sparse_table():
@@ -566,7 +537,7 @@ def test_short_backward_repeat_cannot_relocate(qapp, horizontal):
     page[2080:2088] = page[720:728]
     steps = [((y,), y, 216 + y, False) for y in (180, 360, 540, 720)]
     replay(qapp, page, steps + [((1440,), 720, 936, True)], horizontal=horizontal)
-    stitcher = ImageStitcher(horizontal)
+    stitcher = Replay(horizontal)
     for y in (0, 180, 360, 540, 720, 1440):
         rows = page[y + 216:y + 432]
         pm = pixmap(np.ascontiguousarray(np.rot90(rows)) if horizontal else rows)

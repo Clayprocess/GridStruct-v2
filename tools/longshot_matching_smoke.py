@@ -17,8 +17,15 @@ import numpy as np
 from PySide6.QtGui import QPixmap, QPainter, QColor, QFont, QTransform, QImage, QFontDatabase
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from capture.longshot_matching import find_overlap, find_shift, find_viewport_end
+from capture.longshot_match import classify_and_match, MatchVerdict
+from capture.longshot_platform import pixmap_bgra
+from tests.longshot_support import Replay, measured_shift as find_shift, history_end as find_viewport_end
 from styles import tokens as T
+
+
+def find_overlap(a, b):
+    match = classify_and_match(pixmap_bgra(a), pixmap_bgra(b))
+    return a.height()-match.delta if match.verdict == MatchVerdict.EXACT else 0
 
 
 def make_page(height=4000):
@@ -83,7 +90,8 @@ def main():
     args = parser.parse_args()
     _app = QApplication.instance() or QApplication([])
     # offscreen 插件不自动枚举 Windows 字体，否则数字会全部变成相同的方框。
-    QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / "arial.ttf"))
+    if "WINDIR" in os.environ:
+        QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / "arial.ttf"))
     page = make_page()
     frame = lambda y: page.copy(0, y, 1200, 900)
     cases = []
@@ -138,8 +146,7 @@ def main():
     cases.append({"case": "shift_repeated_refused", "expected": [0, 0, 0], "actual": list(
         find_shift(tall_repeated.copy(0, 0, 1200, 900), tall_repeated.copy(0, 30, 1200, 900)))})
     cases.append({"case": "shift_blank_refused", "actual": list(find_shift(blank, blank)), "expected": [0, 0, 0]})
-    from capture.longshot import ImageStitcher
-    stitcher = ImageStitcher()
+    stitcher = Replay()
     stitcher.feed(sticky(0))
     for y in range(211, 211 * 12, 211):
         stitcher.feed(sticky(y))
@@ -172,9 +179,8 @@ def main():
         exec(compile(module, str(args.baseline), "exec"), namespace)
         report["old_warm"] = measure(namespace["find_overlap"], frames)
     del frames
-    from capture.longshot import ImageStitcher
     feed_page = make_page(15000)
-    report["new_feed_warm"] = measure_feed(ImageStitcher, feed_page)
+    report["new_feed_warm"] = measure_feed(Replay, feed_page)
     if args.baseline:
         baseline_spec = importlib.util.spec_from_file_location("capture._longshot_baseline", args.baseline)
         baseline_module = importlib.util.module_from_spec(baseline_spec)
@@ -184,7 +190,7 @@ def main():
                            "from time import perf_counter; t=perf_counter(); import capture.longshot; print((perf_counter()-t)*1000)"],
                           cwd=ROOT, capture_output=True, text=True, check=True)
     report["new_cold_module_import_ms"] = round(float(cold.stdout.strip()), 3)
-    report["measurement_scope"] = "Matcher timing excludes module imports. Feed includes matching, full growing image copy and bookkeeping; excludes capture, UI preview and pixel assertion. Cold fresh-process module import includes numpy and Qt dependencies; no old cold-import comparison."
+    report["measurement_scope"] = "Matcher timing excludes module imports. Feed includes matching, strip commit and bookkeeping; excludes capture, UI preview and pixel assertion. Cold fresh-process module import includes numpy and Qt dependencies; no old cold-import comparison."
     report["passed"] = all(case["actual"] == case["expected"] for case in cases) and report["new_warm"]["correct"] == 100
     report["passed"] &= report["new_feed_warm"]["correct_pixels"] == 100 and report["new_feed_warm"]["accepted"] == 100
     content = json.dumps(report, ensure_ascii=False, indent=2)
