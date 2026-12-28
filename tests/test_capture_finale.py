@@ -115,8 +115,8 @@ def test_frozen_overlay_blocks_desktop_without_activation(flow, qapp):
     QTest.keyClick(window, Qt.Key_1)
     ann = flow._ann
     qapp.processEvents()
-    assert ann.windowHandle().transientParent() == window.windowHandle()
-    assert ann._toolbar.windowHandle().transientParent() == ann.windowHandle()
+    assert ann.windowHandle().transientParent() is None
+    assert ann._toolbar.windowHandle().transientParent() is None
     assert window.windowHandle().flags() & Qt.WindowDoesNotAcceptFocus
     assert not window.windowHandle().flags() & Qt.WindowTransparentForInput
     assert window.focusPolicy() == Qt.NoFocus

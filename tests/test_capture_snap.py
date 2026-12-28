@@ -123,7 +123,8 @@ def test_per_screen_mask_and_hits(desktop, monkeypatch):
     c._keep_open = True
     assert c.confirm()
     top = c.freeze_background()
-    assert top == c._windows[1].windowHandle() and top.transientParent() == c._windows[0].windowHandle()
+    assert top == tuple(c._windows)
+    assert all(window.windowHandle().transientParent() is None for window in c._windows)
     assert all(w.windowHandle().flags() & Qt.WindowDoesNotAcceptFocus for w in c._windows)
 
 

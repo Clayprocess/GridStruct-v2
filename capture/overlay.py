@@ -120,16 +120,16 @@ class ScreenShotWindow(QObject):
         return (self._replacement, None) if self._replacement else (self._sel, self.selection_pixels)
 
     def freeze_background(self):
-        # 每屏各有一个原生遮罩，串成所有者链，让跨屏画布始终高于全部遮罩。
-        owner = None
+        # 遮罩只负责冻结输入。跨屏设置 transient parent 会按 owner 屏 DPI 映射后续窗口，
+        # 也会在 owner 尚未显示时把复用的工具条一起隐藏。
         for window in self._windows:
             window.setFocusPolicy(Qt.NoFocus)
             window.setAttribute(Qt.WA_ShowWithoutActivating)
             handle = window.windowHandle()
             handle.setFlag(Qt.WindowDoesNotAcceptFocus)
-            handle.setTransientParent(owner)
-            owner = handle
-        return owner
+            handle.setTransientParent(None)
+            window.lower()
+        return tuple(self._windows)
 
     def _build_windows(self):
         self._screen_region = QRegion()
