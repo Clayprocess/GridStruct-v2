@@ -13,6 +13,8 @@ __all__ = [
     "download_package", "can_resume_download", "download_state", "download_identity", "discard_download",
     "TranslationClient", "TranslationService", "run_host",
     "TranslationResult", "check_result", "detect_direction", "integrity_warning", "is_value_block", "skip_reason",
+    "Glossary", "GlossaryFile", "load_glossary", "normalize_glossary_key",
+    "import_glossary_file", "delete_glossary_file", "open_glossary_dir",
 ]
 
 
@@ -30,4 +32,8 @@ def __getattr__(name):
                 "is_value_block", "skip_reason"}:
         from . import integrity
         return getattr(integrity, name)
+    if name in {"Glossary", "GlossaryFile", "load_glossary", "normalize_glossary_key",
+                "import_glossary_file", "delete_glossary_file", "open_glossary_dir"}:
+        from . import glossary
+        return getattr(glossary, name)
     raise AttributeError(name)

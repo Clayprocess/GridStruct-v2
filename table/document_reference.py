@@ -7,7 +7,7 @@ from PySide6.QtCore import QMimeData, QTimer, Slot
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QMenu
 
-from ui import AppButton, TranslationTask
+from ui import AppButton, TranslationTask, translation_installed
 from .workbench import copy_capture_table
 from .document import page_text, with_blocks
 from .document_view import BlockView, word_button
@@ -32,26 +32,36 @@ class _DocumentTranslation(WorkbenchReference):
     def __init__(self, owner, page, cache, *, compact=False):
         self.page = page
         self.cache = cache
+        self._allow_glossary_without_package = any(address[1] is not None for address, _ in _units(page))
         super().__init__(owner, text=page_text(page), output=BlockView(page, readonly=True), compact=compact)
 
     def _translate(self):
         import translation
+        from translation.glossary import load_glossary
 
         package_id = translation.PACKAGE_ID
+        self._glossary = load_glossary()
         self.results = {}
         queue = []
         self.warnings = 0
         for address, text in _units(self.page):
             skip = translation.is_value_block(text) if address[1] is None else translation.skip_reason(text)
-            if skip:
-                self._store(address, text)
-                continue
             try:
                 direction = self.direction.current_value or translation.detect_direction(text)
             except translation.TranslationError:
+                if skip:
+                    self._store(address, text)
+                    continue
+                direction = None
+            glossary_result = self._glossary.lookup(text, direction) if address[1] is not None else None
+            if glossary_result is not None:
+                self._store(address, glossary_result)
+                continue
+            if skip or direction is None:
                 self._store(address, text)
                 continue
-            cached = None if self._bypass_cache else self.cache.get(package_id, direction, text)
+            fingerprint = self._glossary.fingerprint if address[1] is not None else ""
+            cached = None if self._bypass_cache else self.cache.get(package_id, direction, text, fingerprint)
             if cached is not None:
                 checked = translation.check_result(text, cached)
                 self._store(address, checked.text)
@@ -67,8 +77,14 @@ class _DocumentTranslation(WorkbenchReference):
         from translation import check_result
 
         for self.address, text, self.key in self.remaining:
-            cached = None if self._bypass_cache else self.cache.get(*self.key)
+            fingerprint = self._glossary.fingerprint if self.address[1] is not None else ""
+            cached = None if self._bypass_cache else self.cache.get(*self.key, fingerprint)
             if cached is None:
+                if not translation_installed()[0]:
+                    self.task = None
+                    self.settings.show()
+                    self._state("尚未安装离线翻译包，请前往设置下载或导入本地 ZIP。", error=True)
+                    return
                 self.task = TranslationTask.for_text(text, self.key[1], tuple(_chunks(text)))
                 self.task.streamed.connect(self._delta)
                 self.task.updated.connect(self._update)
@@ -118,7 +134,8 @@ class _DocumentTranslation(WorkbenchReference):
             super()._finished(message, success)
             return
         result, _, hint = self._result
-        self.cache.put(*self.key, result)
+        fingerprint = self._glossary.fingerprint if self.address[1] is not None else ""
+        self.cache.put(*self.key, result, fingerprint)
         self.results[self.address] = result
         self.warnings += int(hint)
         self.completed += 1

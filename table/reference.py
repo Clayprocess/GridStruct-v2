@@ -102,9 +102,16 @@ class WorkbenchReference(TranslationPreview):
             return
         session = self._session
         managing = session.package_action in {"import", "download"} and session.package_success is None
-        if managing or not translation_installed()[0]:
+        if managing:
             super()._start()
             return
+        if not translation_installed()[0]:
+            # 表格术语表命中格可以脱离模型直出，剩余格仍在下一步保持原有未安装提示。
+            from translation.glossary import load_glossary
+            glossary = load_glossary()
+            if (not self.cells and not getattr(self, "_allow_glossary_without_package", False)) or not glossary.enabled:
+                super()._start()
+                return
         self.completed = 0
         self._translate()
 
@@ -337,6 +344,7 @@ class TableReference(WorkbenchReference):
 
     def _translate(self):
         import translation
+        from translation.glossary import load_glossary
 
         for item in self.output.entries:
             item.setText("")
@@ -346,16 +354,28 @@ class TableReference(WorkbenchReference):
         self.hints.clear()
         self.skipped = []
         self.completed = 0
+        self._glossary = load_glossary()
+        self._direct_results = {}
         package_id = translation.PACKAGE_ID
         queue = []
         total = 0
         for index, text in enumerate(self.texts):
             translatable, detected, reason = self.directions[index]
             direction = self.direction.current_value or detected
+            if direction is None:
+                try:
+                    direction = translation.detect_direction(text)
+                except translation.TranslationError:
+                    pass
+            direct = self._glossary.lookup(text, direction)
+            if direct is not None:
+                self._direct_results[index] = direct
+                queue.append((index, text, None, "术语表直出", False))
+                continue
             if not translatable or not direction:
                 queue.append((index, text, None, reason if translatable else "跳过 · " + reason, translatable))
                 continue
-            cached = (self.cache.get(package_id, direction, text)
+            cached = (self.cache.get(package_id, direction, text, self._glossary.fingerprint)
                       if not self._bypass_cache and self.cache is not None else None)
             queue.append((index, text, (package_id, direction, text), "", False))
             if cached is None:
@@ -369,17 +389,25 @@ class TableReference(WorkbenchReference):
 
         for self.index, text, self._key, note, is_skipped in self.remaining:
             if self._key is None:
+                if self.index in self._direct_results:
+                    super()._render_result(self.index, self._direct_results[self.index], note, False)
+                    continue
                 if is_skipped:
                     self.skipped.append(self.cells[self.index][2])
                     note = "跳过 · " + note
                 super()._render_result(self.index, text, note, False)
                 continue
-            cached = (self.cache.get(*self._key)
+            cached = (self.cache.get(*self._key, self._glossary.fingerprint)
                       if not self._bypass_cache and self.cache is not None else None)
             if cached is not None:
                 checked = translation.check_result(text, cached)
                 super()._render_result(self.index, checked.text, checked.warning or "已翻译", bool(checked.warning))
                 continue
+            if not translation_installed()[0]:
+                self.task = None
+                self.settings.show()
+                self._state("尚未安装离线翻译包，请前往设置下载或导入本地 ZIP。", error=True)
+                return
             self._pending_translation = None
             self._submit(text, self._key[1], _chunks(text))
             return
@@ -415,7 +443,7 @@ class TableReference(WorkbenchReference):
             super()._finished(f"{self.cells[self.index][2]} · {message}", success)
             return
         if self.cache is not None and self._key is not None and self._pending_translation is not None:
-            self.cache.put(*self._key, self._pending_translation)
+            self.cache.put(*self._key, self._pending_translation, self._glossary.fingerprint)
         self.completed += 1
         # 共享翻译服务在本轮 finished 的后续槽中释放任务，再接下一格。
         QTimer.singleShot(0, self, lambda: self._drain(self._next_cell) if self.task is task else None)
