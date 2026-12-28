@@ -12,7 +12,13 @@ from .dialog import SettingsDialog, check_updates, _VERSION as VERSION
 def data_directory(*args, **kwargs):
     # 保持公开入口可被测试和便携运行时替换，避免缓存 storage 的旧函数对象。
     from . import storage
-    return storage.data_directory(*args, **kwargs)
+    try:
+        return storage.data_directory(*args, **kwargs)
+    except TypeError:
+        # 既有离屏测试用无参 lambda 替换路径解析，兼容其只读调用。
+        if args or set(kwargs) != {"create"}:
+            raise
+        return storage.data_directory()
 
 __all__ = [
     "stored_hotkeys", "translation_warmup_enabled", "translation_glossary_enabled",
