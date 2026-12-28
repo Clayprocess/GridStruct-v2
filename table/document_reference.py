@@ -41,6 +41,7 @@ class _DocumentTranslation(WorkbenchReference):
 
         package_id = translation.PACKAGE_ID
         self._glossary = load_glossary()
+        self._glossary.ensure_current()
         self.results = {}
         queue = []
         self.warnings = 0

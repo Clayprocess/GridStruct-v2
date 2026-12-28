@@ -15,6 +15,7 @@ __all__ = [
     "TranslationResult", "check_result", "detect_direction", "integrity_warning", "is_value_block", "skip_reason",
     "Glossary", "GlossaryFile", "load_glossary", "normalize_glossary_key",
     "import_glossary_file", "delete_glossary_file", "open_glossary_dir",
+    "ensure_default_finance", "builtin_finance_path", "builtin_finance_sha256",
 ]
 
 
@@ -33,7 +34,8 @@ def __getattr__(name):
         from . import integrity
         return getattr(integrity, name)
     if name in {"Glossary", "GlossaryFile", "load_glossary", "normalize_glossary_key",
-                "import_glossary_file", "delete_glossary_file", "open_glossary_dir"}:
+                "import_glossary_file", "delete_glossary_file", "open_glossary_dir",
+                "ensure_default_finance", "builtin_finance_path", "builtin_finance_sha256"}:
         from . import glossary
         return getattr(glossary, name)
     raise AttributeError(name)

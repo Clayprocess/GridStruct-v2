@@ -81,6 +81,7 @@ class Glossary:
         self.entries: dict[str, str] = {}
         self.files: tuple[GlossaryFile, ...] = ()
         self.fingerprint = ""
+        self._directory_signature: tuple[tuple[str, int, int], ...] | None = None
         self.reload()
 
     @classmethod
@@ -111,6 +112,7 @@ class Glossary:
                 entries.update(_builtin_entries())
             self.entries = entries
             self.files = ()
+            self._directory_signature = _directory_signature(self.directory)
             self._update_fingerprint()
             return self
         if self.enabled and self.builtin_finance:
@@ -124,7 +126,15 @@ class Glossary:
             summaries.append(GlossaryFile(path.name, len(file_entries), file_enabled, error))
         self.entries = entries
         self.files = tuple(summaries)
+        self._directory_signature = _directory_signature(self.directory)
         self._update_fingerprint()
+        return self
+
+    def ensure_current(self) -> "Glossary":
+        """目录文件签名未变化时 O(1) 返回，变化后立即重载。"""
+        signature = _directory_signature(self.directory)
+        if signature != self._directory_signature:
+            self.reload()
         return self
 
     def _update_fingerprint(self):
@@ -206,14 +216,75 @@ class Glossary:
 
 
 def glossary_directory() -> Path:
-    """沿用 settings 公开接口的 user-data 解析，延迟导入避免 Qt 依赖。"""
+    """解析 user-data 下的目录，读取设置时不提前创建 glossary 目录。"""
     try:
         from settings import data_directory
-        return data_directory() / "translation" / "glossary"
+        try:
+            root = data_directory(create=False)
+        except TypeError:  # 兼容旧测试和外部调用的无参 monkeypatch
+            root = data_directory()
+        return root / "translation" / "glossary"
     except (ImportError, OSError):
         root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
         return root / "user-data" / "translation" / "glossary"
 
+
+def _directory_signature(directory: Path) -> tuple[tuple[str, int, int], ...]:
+    if not directory.is_dir():
+        return ()
+    return tuple(sorted(
+        ((path.name, path.stat().st_mtime_ns, path.stat().st_size)
+         for path in directory.iterdir()
+         if path.is_file() and path.suffix.lower() in _ALLOWED_SUFFIXES),
+        key=lambda item: (item[0].casefold(), item[0])))
+
+
+def builtin_finance_path(directory: str | Path | None = None) -> Path:
+    return (Path(directory) if directory is not None else glossary_directory()) / "default-finance.tsv"
+
+
+def builtin_finance_sha256() -> str:
+    return hashlib.sha256(_builtin_path().read_bytes()).hexdigest()
+
+
+def _setting_value(settings, key: str, default):
+    if settings is None:
+        return default
+    return settings.value(key, default) if hasattr(settings, "value") else settings.get(key, default)
+
+
+def _settings_set(settings, key: str, value) -> None:
+    if settings is None:
+        return
+    if hasattr(settings, "setValue"):
+        settings.setValue(key, value)
+        settings.sync()
+    else:
+        settings[key] = value
+
+
+def ensure_default_finance(settings=None, directory: str | Path | None = None, *, force=False) -> Path:
+    """首次使用释放默认词表，升级时仅覆盖程序上次写入且未被改动的文件。"""
+    if settings is None:
+        try:
+            from settings import get_settings
+            settings = get_settings()
+        except (ImportError, OSError):
+            settings = None
+    target = builtin_finance_path(directory)
+    source = _builtin_path()
+    current_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    previous_hash = str(_setting_value(settings, "translation_glossary_default_sha256", "") or "")
+    target_hash = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else ""
+    should_write = force or (not previous_hash and not target.exists())
+    if not should_write and previous_hash and previous_hash != current_hash:
+        should_write = target.is_file() and target_hash == previous_hash
+    if should_write:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    if should_write or (previous_hash and previous_hash == current_hash):
+        _settings_set(settings, "translation_glossary_default_sha256", current_hash)
+    return target
 
 def _builtin_path() -> Path:
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
@@ -241,7 +312,9 @@ def delete_glossary_file(filename: str, settings=None, directory: str | Path | N
 
 
 def open_glossary_dir(settings=None, directory: str | Path | None = None) -> Path:
-    return load_glossary(settings=settings, directory=directory).open_glossary_dir()
+    target = ensure_default_finance(settings=settings, directory=directory)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target.parent
 
 
 def _setting_bool(settings, key: str, default: bool) -> bool:

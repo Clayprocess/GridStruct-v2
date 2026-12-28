@@ -355,6 +355,7 @@ class TableReference(WorkbenchReference):
         self.skipped = []
         self.completed = 0
         self._glossary = load_glossary()
+        self._glossary.ensure_current()
         self._direct_results = {}
         package_id = translation.PACKAGE_ID
         queue = []

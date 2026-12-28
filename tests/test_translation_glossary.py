@@ -120,3 +120,96 @@ def test_bad_file_is_reported_and_skipped(tmp_path):
     glossary = Glossary(tmp_path, enabled=True)
     assert glossary.entries == {}
     assert glossary.files[0].error
+
+class MemorySettings(dict):
+    def value(self, key, default=None, **kwargs):
+        return self.get(key, default)
+
+    def setValue(self, key, value):
+        self[key] = value
+
+    def sync(self):
+        return None
+
+
+def test_default_finance_first_release_records_source_hash(tmp_path, monkeypatch):
+    import hashlib
+    import translation.glossary as module
+
+    source = tmp_path / "builtin.tsv"
+    write(source, "source\ttarget\nTerm\t版本一\n")
+    monkeypatch.setattr(module, "_builtin_path", lambda: source)
+    settings = MemorySettings()
+    target = module.ensure_default_finance(settings, tmp_path / "user-data" / "translation" / "glossary")
+    assert target.read_text() == source.read_text()
+    assert settings["translation_glossary_default_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+def test_read_only_glossary_load_does_not_create_directory(tmp_path, monkeypatch):
+    import settings
+    from translation.glossary import Glossary
+
+    root = tmp_path / "user-data"
+    monkeypatch.setattr(settings, "data_directory", lambda **kwargs: root)
+    glossary = Glossary.from_settings(MemorySettings())
+    assert glossary.directory == root / "translation" / "glossary"
+    assert not glossary.directory.exists()
+
+
+def test_default_finance_upgrade_respects_user_edits_and_restore_keeps_other_files(tmp_path, monkeypatch):
+    import translation.glossary as module
+
+    source = tmp_path / "builtin.tsv"
+    directory = tmp_path / "glossary"
+    write(source, "source\ttarget\nTerm\t版本一\n")
+    monkeypatch.setattr(module, "_builtin_path", lambda: source)
+    settings = MemorySettings()
+    target = module.ensure_default_finance(settings, directory)
+    write(source, "source\ttarget\nTerm\t版本二\n")
+    module.ensure_default_finance(settings, directory)
+    assert "版本二" in target.read_text()
+
+    write(target, "source\ttarget\nTerm\t用户版本\n")
+    write(source, "source\ttarget\nTerm\t版本三\n")
+    module.ensure_default_finance(settings, directory)
+    assert "用户版本" in target.read_text()
+    target.unlink()
+    module.ensure_default_finance(settings, directory)
+    assert not target.exists()
+
+    custom = directory / "custom.csv"
+    write(custom, "source,target\nCustom,自定义\n")
+    module.ensure_default_finance(settings, directory, force=True)
+    assert target.exists() and custom.exists()
+    assert "版本三" in target.read_text()
+
+
+def test_open_directory_releases_default_finance(tmp_path, monkeypatch):
+    import translation.glossary as module
+
+    source = tmp_path / "builtin.tsv"
+    write(source, "source\ttarget\nTerm\t译文\n")
+    monkeypatch.setattr(module, "_builtin_path", lambda: source)
+    settings = MemorySettings()
+    directory = module.open_glossary_dir(settings, tmp_path / "glossary")
+    assert directory.joinpath("default-finance.tsv").read_text() == source.read_text()
+
+
+def test_ensure_current_reloads_external_file_changes_and_new_files(tmp_path):
+    import os
+    import time
+
+    terms = tmp_path / "terms.tsv"
+    write(terms, "source\ttarget\nTerm\t初版\n")
+    glossary = Glossary(tmp_path, enabled=True)
+    fingerprint = glossary.fingerprint
+    time.sleep(0.002)
+    write(terms, "source\ttarget\nTerm\t新版\n")
+    os.utime(terms, None)
+    glossary.ensure_current()
+    assert glossary.lookup("Term") == "新版"
+    assert glossary.fingerprint != fingerprint
+    extra = tmp_path / "extra.csv"
+    write(extra, "source,target\nOther,新增\n")
+    glossary.ensure_current()
+    assert glossary.lookup("Other") == "新增"
