@@ -33,6 +33,7 @@ from update import EXES as EXECUTABLES, UPDATER
 BOOTLOADER = Path("PyInstaller/bootloader/Windows-64bit-intel/runw.exe")
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onnx")
 DICTIONARY = "assets/app/dictionary/core.zdict"
+GLOSSARY = "assets/app/glossary/builtin_finance_glossary.tsv"
 DICTIONARY_LICENSE = "licenses/ECDICT.txt"
 RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter", "pypdfium2")
 
@@ -114,6 +115,9 @@ def check_requirements():
     path = ROOT / DICTIONARY
     if not path.is_file() or not 0 < path.stat().st_size <= 6_000_000:
         raise RuntimeError(f"便携词库缺失、为空或超过 6 MB：{path}")
+    glossary = ROOT / GLOSSARY
+    if not glossary.is_file() or glossary.stat().st_size == 0:
+        raise RuntimeError(f"内置术语表缺失或为空：{glossary}")
     if not (ROOT / DICTIONARY_LICENSE).is_file():
         raise RuntimeError(f"缺少词库许可：{DICTIONARY_LICENSE}")
     for name in ("Material-Symbols.txt", "Apache-2.0.txt"):
@@ -264,6 +268,7 @@ def verify_runtime(bundle):
     resources = list((ROOT / "assets" / "icons").iterdir()) + list((ROOT / "assets" / "app").glob("*.svg"))
     resources += [ROOT / "assets" / "models" / name for name in MODELS]
     resources.append(ROOT / DICTIONARY)
+    resources.append(ROOT / GLOSSARY)
     resources += list((ROOT / "qml").rglob("*.qml"))
     hashes = {}
     for source in resources:
@@ -339,7 +344,8 @@ def verify_archive(archive, bundle, resource_hashes):
             parts = [part.rstrip(" .").casefold() for part in path.split("/")]
             filename = parts[-1]
             if (parts[1:4] == ["_internal", "assets", "icons"]
-                    or parts[1:5] == ["_internal", "assets", "app", "dictionary"]):
+                    or parts[1:5] in (["_internal", "assets", "app", "dictionary"],
+                                      ["_internal", "assets", "app", "glossary"])):
                 relative = path.partition("/")[2]
                 if relative not in expected or relative in seen_assets:
                     raise RuntimeError(f"ZIP 资源重复或超出清单：{name}")

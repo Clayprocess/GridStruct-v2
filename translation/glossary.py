@@ -217,7 +217,7 @@ def glossary_directory() -> Path:
 
 def _builtin_path() -> Path:
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    return root / "assets" / "app" / "translation" / "builtin_finance_glossary.tsv"
+    return root / "assets" / "app" / "glossary" / "builtin_finance_glossary.tsv"
 
 
 def _builtin_entries() -> dict[str, str]:
