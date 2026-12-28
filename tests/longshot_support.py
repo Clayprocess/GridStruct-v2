@@ -50,13 +50,7 @@ def context_delta(a, b, start, span):
     matches = context_matches(a, b, start, span)
     if len(matches) == 1 and matches[0].verdict in ACCEPT:
         return matches[0].delta
-    if len(matches) == 1 and matches[0].verdict == V.NO_OVERLAP:
-        motion = matches[0]
-        lo, hi = motion.body_bounds
-        if lo < start and hi > start+span and 0 < motion.delta < span:
-            # 两侧都有正文时可独立核对框内交叠；引擎仍须复核跨帧位置。
-            if raw_overlap(a.copy(0, start, a.width(), span), b.copy(0, start, b.width(), span)) == span-motion.delta:
-                return motion.delta
+    # NO_OVERLAP 是拒绝证据，辅助函数不得把它改写成可拼接位移。
     return 0
 
 

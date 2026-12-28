@@ -4,7 +4,7 @@ import ctypes
 from ctypes import wintypes as W
 from functools import cache
 import sys
-from threading import current_thread, main_thread
+from threading import current_thread, local, main_thread
 from typing import NamedTuple
 
 import cv2
@@ -25,6 +25,8 @@ class LayoutChangedError(RuntimeError):
 
 
 def pixmap_bgra(pm):
+    if pm.isNull() or pm.width() <= 0 or pm.height() <= 0:
+        raise RuntimeError('无法读取选区')
     image = pm.toImage().convertToFormat(QImage.Format_RGB32)
     return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4).copy()
 
@@ -125,7 +127,7 @@ def find_quiet_cursor_point(first_frame_bgra, region, bar_rect, ignored_hwnd):
     center = region.center()
     if bar_rect.contains(center):
         center = max(QRegion(region) - QRegion(bar_rect), key=lambda r: r.width()*r.height()).center()
-    _, expected = _scroll_window(WindowProbe(ignored_hwnd, center))
+    _, expected, expected_leaf = _scroll_window_with_child(WindowProbe(ignored_hwnd, center))
     h, w = first_frame_bgra.shape[:2]
     if w <= 36:
         return center
@@ -145,10 +147,10 @@ def find_quiet_cursor_point(first_frame_bgra, region, bar_rect, ignored_hwnd):
         if bar_rect.contains(point):
             continue
         try:
-            _, owner = _scroll_window(WindowProbe(ignored_hwnd, point))
+            _, owner, owner_leaf = _scroll_window_with_child(WindowProbe(ignored_hwnd, point))
         except OSError:
             continue
-        if owner == expected:
+        if owner == expected and owner_leaf == expected_leaf:
             return point
     return center
 
@@ -166,6 +168,9 @@ class WindowProbe(NamedTuple):
     pixel: QPoint | None = None
 
 
+_window_state = local()
+
+
 @cache
 def _scroll_api():
     from .snap import _win32_api
@@ -174,7 +179,7 @@ def _scroll_api():
     return user
 
 
-def _scroll_window(probe):
+def _probe_window(probe):
     if not native_windows():
         raise OSError('当前系统不支持自动滚动')
     from .snap import _window_at
@@ -187,10 +192,23 @@ def _scroll_window(probe):
     else:
         x, y = probe.pixel.toTuple()
     # 每次采样都查命中窗口和 IsHungAppWindow，但只在后台停泊时等待 WM_NULL 回应。
-    target, _ = _window_at(user, x, y, probe.ignored_hwnd, check_response=current_thread() is not main_thread())
+    target, _, leaf = _window_at(user, x, y, probe.ignored_hwnd,
+                                 check_response=current_thread() is not main_thread())
     if not target:
         raise OSError('选区内没有可响应的滚动窗口')
+    return user, target, leaf
+
+
+def _scroll_window(probe):
+    user, target, leaf = _probe_window(probe)
+    _window_state.leaf = leaf
     return user, target
+
+
+def _scroll_window_with_child(probe):
+    _window_state.leaf = None
+    user, target = _scroll_window(probe)
+    return user, target, _window_state.leaf or target
 
 
 def focus_scroll_target(ignored_hwnd, expected_hwnd=0):

@@ -5,8 +5,9 @@ from __future__ import annotations
 from copy import copy
 from dataclasses import dataclass
 from enum import Enum
-from threading import Condition, Thread
+from threading import Condition, RLock, Thread
 from time import monotonic
+import weakref
 
 import numpy as np
 from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal, Slot
@@ -261,14 +262,31 @@ class _Result:
 class _Mailbox(QObject):
     ready = Signal(int, str, object)
 
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._lock = RLock()
+        self._generation = 0
+        self._alive = True
+
+    def generation(self, value):
+        with self._lock:
+            self._generation = value
+
+    def publish(self, generation, kind, result):
+        # 信号桥始终属于 GUI 引擎；Worker 只持有弱引用，旧代次在投递前丢弃。
+        with self._lock:
+            if not self._alive or generation != self._generation:
+                return
+            self.ready.emit(generation, kind, result)
+
+
 
 class LongShotWorker(Thread):
     """先在共享只读前缀上试拼；GUI 确认代次后才推进锚点，绝不反向等待。"""
-    def __init__(self, generation, seed, preview_size, receiver):
+    def __init__(self, generation, seed, preview_size, mailbox):
         super().__init__(daemon=True, name='LongShotWorker')
         self.generation = generation
-        self.mail = _Mailbox()
-        self.mail.ready.connect(receiver, Qt.QueuedConnection)
+        self.mail_ref = weakref.ref(mailbox)
         self.condition = Condition()
         self.queue = BridgeFrameQueue()
         self.commands = []
@@ -293,8 +311,10 @@ class LongShotWorker(Thread):
                 self.queue.push(data)
             else:
                 if kind == 'finish':
+                    # 只保留最新采样；已确认 tail/undo 命令必须按 FIFO 保留。
                     del self.queue.items[:-1]
-                if kind in ('drag', 'tail') and self.commands and self.commands[-1][0] == 'drag':
+                    self.commands = [command for command in self.commands if command[0] != 'drag']
+                if kind == 'drag' and self.commands and self.commands[-1][0] == 'drag':
                     self.commands.pop()
                 self.commands.append((kind, data))
             self.condition.notify()
@@ -303,6 +323,11 @@ class LongShotWorker(Thread):
         with self.condition:
             self.accepted = True
             self.condition.notify()
+
+    def _publish(self, generation, kind, result):
+        mailbox = self.mail_ref()
+        if mailbox is not None:
+            mailbox.publish(generation, kind, result)
 
     def run(self):
         while True:
@@ -321,12 +346,12 @@ class LongShotWorker(Thread):
                 sequence, tail, result = self._process(kind, data, seed)
             except Exception as exc:
                 # 后台边界：不能因未捕获异常让完成按钮一直卡在等待状态。
-                self.mail.ready.emit(gen, 'error', str(exc))
+                self._publish(gen, 'error', str(exc))
                 self.busy = False
                 continue
             with self.condition:
                 if gen == self.generation:
-                    self.mail.ready.emit(gen, kind, result)
+                    self._publish(gen, kind, result)
                     self.condition.wait_for(lambda: self.accepted or self.generation != gen)
                 if self.accepted:
                     self.sequence, self.tail, self.active_seed = sequence, tail, seed
@@ -406,6 +431,8 @@ class LongShotEngine(QObject):
         self._timer.timeout.connect(self.capture_tick)
         self._worker = self._hook = self._grabber = None
         self._retiring = set()
+        self._mailbox = _Mailbox(self)
+        self._mailbox.ready.connect(self._receive, Qt.QueuedConnection)
 
     @Slot()
     def _hook_finished(self):
@@ -430,10 +457,15 @@ class LongShotEngine(QObject):
         self._state = EngineState.CAPTURING
         self._seeds = {}
         self.tail_space = 0
-        parts = capture._parts(region, physical_rect)
-        full = capture.crop(region, physical_rect)
+        try:
+            parts = capture._parts(region, physical_rect)
+            full = capture.crop(region, physical_rect)
+            pixels = platform.pixmap_bgra(full)
+        except (OSError, RuntimeError) as exc:
+            self.errorOccurred.emit('无法开始长截图', str(exc))
+            self.cancel()
+            return
         self.dpr = full.devicePixelRatio()
-        pixels = platform.pixmap_bgra(full)
         self._bounds = capture.pixel_bounds(region, physical_rect)
         for axis, span in ((False, full.height()), (True, full.width())):
             area, start, seed = physical_rect, 0, pixels
@@ -451,12 +483,14 @@ class LongShotEngine(QObject):
                     seed = platform.pixmap_bgra(frame.pixmap.copy(band))
             self._seeds[axis] = (seed, dict(horizontal=axis, dpr=self.dpr, start=start, span=span)), area
         self._generation += 1
-        self._worker = LongShotWorker(self._generation, self._seeds[False][0], preview_size, self._receive)
+        self._mailbox.generation(self._generation)
+        self._worker = LongShotWorker(self._generation, self._seeds[False][0], preview_size, self._mailbox)
         self._worker.start()
         self._hook = WheelHook()
         if platform.native_windows():
             if not self._hook.start():
                 self.errorOccurred.emit('无法开始长截图', '无法响应鼠标滚轮，请重新开始长截图。')
+                self.cancel()
                 return
             self._hook.wheel.connect(self._wheel, Qt.QueuedConnection)
             self._hook.horizontalWheel.connect(self._horizontal_wheel, Qt.QueuedConnection)
@@ -466,6 +500,7 @@ class LongShotEngine(QObject):
                 _, self._target = platform._scroll_window(self._probe())
             except OSError as exc:
                 self.errorOccurred.emit('无法确认滚动窗口', str(exc))
+                self.cancel()
                 return
         self._select_axis(False)
 
@@ -520,8 +555,11 @@ class LongShotEngine(QObject):
     def _invalidate(self, stop=False):
         self._timer.stop()
         self._generation += 1
-        self._worker.invalidate(self._generation, stop)
-        self._hook.cancel_scroll()
+        if self._worker is not None:
+            self._worker.invalidate(self._generation, stop)
+        self._mailbox.generation(self._generation)
+        if self._hook is not None:
+            self._hook.cancel_scroll()
         self._step = None
         self._backtracks = self._small = 0
         self._next = 1
@@ -667,7 +705,7 @@ class LongShotEngine(QObject):
                 self.pause(str(exc))
 
     def submit_frame(self, pixels):
-        if self._state == EngineState.CAPTURING:
+        if self._state == EngineState.CAPTURING and self._worker is not None:
             self._worker.post('frame', Frame(pixels, not self._automatic and self._reverse,
                                              self._expected, monotonic()))
 
@@ -767,7 +805,7 @@ class LongShotEngine(QObject):
             self.cancel()
             self.finalized.emit(result, rect, physical)
             return
-        if self._state == EngineState.FINISHING:
+        if self._state == EngineState.FINISHING and kind not in ('tail',):
             return
         if kind == 'park':
             self._park(result)
@@ -839,10 +877,8 @@ class LongShotEngine(QObject):
         self.update_tail_drag(0, True)
 
     def finish(self):
-        if not self.snapshot.can_finish:
+        if not self.snapshot.can_finish or self._worker is None:
             return
-        if self._state == EngineState.TAIL_DRAG:
-            self._invalidate()
         self._timer.stop()
         self._step = None
         self._state = EngineState.FINISHING
@@ -850,11 +886,11 @@ class LongShotEngine(QObject):
         self._worker.post('finish')
 
     def cancel(self):
-        if self._state == EngineState.IDLE:
+        if self._state == EngineState.IDLE and self._worker is None and self._hook is None and self._grabber is None:
             return
         self._invalidate(stop=True)
         self._state = EngineState.IDLE
-        if self._hook.isRunning():
+        if self._hook is not None and self._hook.isRunning():
             # 消息泵收到 WM_QUIT 后异步释放，不能在 GUI 等待钩子线程退出。
             self._retiring.add(self._hook)
             self._hook.request_stop()

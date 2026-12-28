@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtTest import QTest
 
 from capture import DesktopCapture, ScreenFrame
+from capture import longshot_engine as engine
 from capture.longshot import LongShotFlow, MAX_STITCH_LENGTH
 from capture.longshot_engine import ScrollSequence, EngineState, TrackStatus
 from capture.longshot_platform import pixmap_bgra
@@ -227,6 +228,42 @@ def test_small_manual_wheel_without_reference_and_cancel(session, qapp):
         e.cancel()
         qapp.processEvents()
         assert not delivered and e._worker is None and not e._timer.isActive()
+
+
+def _assert_tail_commit_and_undo_are_fifo_before_finish(test_session, qapp, monkeypatch, undo):
+    flow, page, delivered = test_session
+    e = flow.engine
+    original = engine.LongShotWorker._process
+    entered, release = Event(), Event()
+    tail_calls = [0]
+
+    def blocked(worker, kind, data, seed):
+        if kind == 'tail':
+            tail_calls[0] += 1
+            if tail_calls[0] == (2 if undo else 1):
+                entered.set()
+                assert release.wait(3)
+        return original(worker, kind, data, seed)
+
+    monkeypatch.setattr(engine.LongShotWorker, '_process', blocked)
+    e.pause()
+    e.update_tail_drag(24, True)
+    if undo:
+        drain(e)
+        e.undo_tail()
+    assert entered.wait(2)
+    e.finish()
+    release.set()
+    wait(lambda: delivered)
+    expected = page[180:396] if undo else page[180:420]
+    expected_image = QImage(expected.data, expected.shape[1], len(expected), expected.strides[0], QImage.Format_RGB888).convertToFormat(QImage.Format_RGB32)
+    expected_image.setDevicePixelRatio(1.5)
+    assert delivered[0].toImage() == expected_image
+
+
+@pytest.mark.parametrize('undo', [False, True])
+def test_tail_fifo_cases(session, qapp, monkeypatch, undo):
+    _assert_tail_commit_and_undo_are_fifo_before_finish(session, qapp, monkeypatch, undo)
 
 
 def drag(flow, dy):

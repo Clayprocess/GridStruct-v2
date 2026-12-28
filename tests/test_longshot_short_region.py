@@ -107,7 +107,14 @@ def test_fixed_bars_keep_confirmable_steps(qapp, bars, step):
     page = texture(864)
     before, after = page[:648], page[step:step + 648].copy()
     after[:bars], after[-bars:] = before[:bars], before[-bars:]
-    assert context_delta(pixmap(before), pixmap(after), 216, 216) == step
+    if bars == 168:
+        # 框内分类明确标记 NO_OVERLAP；这里只验证辅助函数不伪造位移，生产序列仍须真实接上。
+        assert context_delta(pixmap(before), pixmap(after), 216, 216) == 0
+        stitcher = Replay()
+        assert stitcher.feed(pixmap(before)) and stitcher.feed(pixmap(after))
+        assert stitcher.viewport_start == step
+    else:
+        assert context_delta(pixmap(before), pixmap(after), 216, 216) == step
 
 
 @pytest.mark.parametrize("side", ["upper", "lower"])
@@ -271,17 +278,25 @@ def replay(app, page, steps, *, top=0, bottom=0, sticky=0, foot=0, noise=(), hor
                     assert image_of(s.canvas).toImage() == oriented(page[216:216+s.canvas.length]).toImage()
             assert (s.stats.viewport_start, s.canvas.length, s.track != TrackStatus.LOCKED) == (viewport, height, recovering), positions
             expected = page[216:216 + height].copy()
-            if recovering:
-                assert s.anchor is reference and not e.snapshot.automatic and not previews
-            else:
-                assert previews and not previews[-1].isNull() or (s.anchor is reference and not previews)
-                assert e.snapshot.viewport_range[0] == viewport
             expected[:sticky] = page[:sticky]
             if foot:
                 expected[-foot:] = page[-foot:]
             for row in noise:
                 if current == steps[-1][0][-1] and row >= 216 and viewport + row - 216 >= saved:
                     expected[viewport + row - 216, 40, 0] ^= 1
+            if recovering:
+                assert s.anchor is reference and not e.snapshot.automatic and not previews
+            else:
+                assert (previews and not previews[-1].isNull()) or (s.anchor is reference and not previews)
+                if previews:
+                    expected_preview = cv2.resize(pixels(oriented(expected).toImage())[:, :, :3],
+                                                  (previews[-1].width(), previews[-1].height()),
+                                                  interpolation=cv2.INTER_AREA)
+                    actual_preview = pixels(previews[-1])[:, :, :3]
+                    assert actual_preview.shape == expected_preview.shape
+                    error = np.abs(actual_preview.astype(np.int16) - expected_preview.astype(np.int16))
+                    assert error.mean() <= 3 and np.count_nonzero(error > 24) < error.size // 100
+                assert e.snapshot.viewport_range[0] == viewport
             assert image_of(s.canvas).toImage() == oriented(expected).toImage(), positions
         e.finish()
         wait(lambda: output)

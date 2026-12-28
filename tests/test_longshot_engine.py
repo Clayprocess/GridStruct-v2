@@ -1,5 +1,6 @@
 """离屏打断：屏幕与注入都是合成输入，线程与 Qt 事件交付走生产路径。"""
 
+import gc
 from threading import Event, get_ident
 from time import perf_counter
 from types import SimpleNamespace
@@ -7,11 +8,12 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QPixmap
 
 from capture import longshot_engine as engine, longshot_platform as platform
 from capture.longshot_engine import BridgeFrameQueue, EngineState, TrackStatus
-from tests.longshot_support import automatic, drain, observe, running, wait, pixels
+from tests.longshot_support import Desktop, automatic, drain, observe, running, wait, pixels
 
 
 @pytest.mark.parametrize('action', ['pause', 'cancel', 'set_mode', 'on_layout_changed'])
@@ -54,6 +56,63 @@ def test_stale_worker_never_commits(qapp, monkeypatch, action, blocked):
             assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:600])
 
 
+def test_mailbox_dies_only_on_gui_thread_after_slow_cancel(qapp, monkeypatch):
+    page = np.random.default_rng(41).integers(0, 256, (1200, 320, 4), np.uint8)
+    with running(page[:600]) as (e, _, _):
+        entered, release = Event(), Event()
+        original = engine.ScrollSequence.advance
+
+        def blocked(sequence, frame):
+            entered.set()
+            assert release.wait(3)
+            return original(sequence, frame)
+
+        monkeypatch.setattr(engine.ScrollSequence, 'advance', blocked)
+        destroyed_on = []
+        mailbox = e._mailbox
+        mailbox.destroyed.connect(lambda: destroyed_on.append(get_ident()), Qt.DirectConnection)
+        ui = get_ident()
+        del mailbox
+        e.submit_frame(page[40:640])
+        assert entered.wait(2)
+        worker = e._worker
+        e.cancel()
+        release.set()
+        worker.join(3)
+        assert not worker.is_alive()
+        del worker
+        gc.collect()
+        assert not destroyed_on
+        e.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+        qapp.processEvents()
+        gc.collect()
+        assert destroyed_on == [ui]
+
+
+def test_empty_capture_and_uninitialized_controls_close_cleanly(qapp):
+    from capture.screen import DesktopCapture
+
+    e = engine.LongShotEngine(Desktop(QRect(0, 0, 800, 600)))
+    errors = []
+    e.errorOccurred.connect(lambda *message: errors.append(message))
+    e.start_session(DesktopCapture([]), QRect(1050, 200, 300, 300), QRect(1050, 200, 300, 300),
+                    QRect, lambda _: 0, lambda: 0)
+    assert errors and e.snapshot.state == EngineState.IDLE
+    e.pause()
+    e.finish()
+    e.cancel()
+
+
+def test_no_overlap_never_becomes_positive_context_delta():
+    from unittest.mock import patch
+    motion = engine.MatchResult(engine.V.NO_OVERLAP, 200, body_bounds=(0, 500))
+    with patch('tests.longshot_support.context_matches', return_value=[motion]), \
+            patch('tests.longshot_support.raw_overlap', return_value=16):
+        from tests.longshot_support import context_delta
+        assert context_delta(QPixmap(40, 40), QPixmap(40, 40), 10, 20) == 0
+
+
 def test_queue_preserves_bridges():
     queue = BridgeFrameQueue()
     for n in (0, 30, 60, 60, 90, 120, 150, 180, 210):
@@ -68,8 +127,14 @@ def test_gutter_respects_window(qapp):
     with patch.object(platform, '_scroll_window', return_value=(None, 7)) as lookup:
         point = platform.find_quiet_cursor_point(page, region, QRect(), 3)
         assert 16 < point.x() < 100 and 80 <= point.y() < 576
-        lookup.side_effect = lambda probe: (None, 7 if probe.pixel.x() > 300 else 8)
-        safe = platform.find_quiet_cursor_point(page, region, QRect(), 3)
+        lookup.side_effect = lambda probe: (None, 7)
+        platform.find_quiet_cursor_point(page, region, QRect(), 3)
+        def child_lookup(probe):
+            platform._window_state.leaf = 20 if probe.pixel.x() > 300 else 10
+            return None, 7
+
+        with patch.object(platform, '_scroll_window', side_effect=child_lookup):
+            safe = platform.find_quiet_cursor_point(page, region, QRect(), 3)
         assert 300 < safe.x() <= region.center().x()
         assert platform.find_quiet_cursor_point(page, region, region, 3) is None
         assert not QRect(QPoint(0, 0), QPoint(300, 640)).contains(safe)
