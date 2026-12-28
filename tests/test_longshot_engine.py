@@ -92,6 +92,15 @@ def test_mailbox_dies_only_on_gui_thread_after_slow_cancel(qapp, monkeypatch):
         assert destroyed_on == [ui]
 
 
+def test_stopped_timer_callback_cannot_submit_a_frame(qapp):
+    page = np.zeros((600, 320, 4), np.uint8)
+    with running(page) as (e, _, _):
+        e._timer.stop()
+        with patch.object(e, 'capture_tick') as capture:
+            e._on_timer()
+            capture.assert_not_called()
+
+
 def test_detached_static_match_never_relocks():
     seed = np.zeros((600, 320, 4), np.uint8)
     sequence = engine.ScrollSequence(seed)

@@ -437,11 +437,17 @@ class LongShotEngine(QObject):
         self._state = EngineState.IDLE
         self._generation = 0
         self._timer = QTimer(self, interval=16)
-        self._timer.timeout.connect(self.capture_tick)
+        self._timer.timeout.connect(self._on_timer)
         self._worker = self._hook = self._grabber = None
         self._retiring = set()
         self._mailbox = _Mailbox(self)
         self._mailbox.ready.connect(self._receive, Qt.QueuedConnection)
+
+    @Slot()
+    def _on_timer(self):
+        # stop() 不能撤销已经排入 GUI 事件队列的 timeout；旧回调不得再抓首帧。
+        if self._timer.isActive():
+            self.capture_tick()
 
     @Slot()
     def _hook_finished(self):
