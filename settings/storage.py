@@ -62,3 +62,18 @@ def get_settings() -> QSettings:
 def translation_warmup_enabled(settings):
     # QSettings 的 bool 转换也会把不认识的非空字符串判为真。
     return str(settings.value("translation/warmup", False)).lower() == "true"
+
+
+def translation_glossary_enabled(settings):
+    return str(settings.value("translation/glossary_enabled", False)).lower() == "true"
+
+
+def translation_glossary_disabled_files(settings):
+    value = settings.value("translation/glossary_disabled_files", [], type=list)
+    if isinstance(value, str):
+        return [item for item in value.split(",") if item]
+    return [str(item) for item in (value or [])]
+
+
+def translation_glossary_builtin_finance_enabled(settings):
+    return str(settings.value("translation/glossary_builtin_finance", False)).lower() == "true"

@@ -130,22 +130,25 @@ class TranslationCache:
         if maxsize <= 0:
             raise ValueError("缓存上限必须大于 0")
         self._maxsize = maxsize
-        self._entries: OrderedDict[tuple[str, tuple[str, str], str], str] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, tuple[str, str], str, str], str] = OrderedDict()
 
     @staticmethod
-    def _key(package_id: str, direction: tuple[str, str], text: str) -> tuple[str, tuple[str, str], str]:
+    def _key(package_id: str, direction: tuple[str, str], text: str,
+             glossary_fingerprint: str = "") -> tuple[str, tuple[str, str], str, str]:
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        return (package_id, direction, digest)
+        return (package_id, direction, glossary_fingerprint, digest)
 
-    def get(self, package_id: str, direction: tuple[str, str], text: str) -> str | None:
-        key = self._key(package_id, direction, text)
+    def get(self, package_id: str, direction: tuple[str, str], text: str,
+            glossary_fingerprint: str = "") -> str | None:
+        key = self._key(package_id, direction, text, glossary_fingerprint)
         value = self._entries.get(key)
         if value is not None:
             self._entries.move_to_end(key)
         return value
 
-    def put(self, package_id: str, direction: tuple[str, str], text: str, translated: str) -> None:
-        key = self._key(package_id, direction, text)
+    def put(self, package_id: str, direction: tuple[str, str], text: str, translated: str,
+            glossary_fingerprint: str = "") -> None:
+        key = self._key(package_id, direction, text, glossary_fingerprint)
         self._entries[key] = translated
         self._entries.move_to_end(key)
         while len(self._entries) > self._maxsize:

@@ -23,7 +23,11 @@ from ui import (AppButton, BaseDialog, FramelessChrome, MessageDialog, Translati
 from styles import apply_theme, tokens as T
 from tray import HOTKEY_DEFAULTS, hotkey_text, parse_hotkey
 from .feedback import feedback_template
-from .storage import data_directory, stored_hotkeys, get_settings, translation_warmup_enabled
+from .storage import (
+    data_directory, stored_hotkeys, get_settings, translation_warmup_enabled,
+    translation_glossary_enabled, translation_glossary_disabled_files,
+    translation_glossary_builtin_finance_enabled,
+)
 from .update_errors import INVALID_ADDRESS, report_update_error
 
 _VERSION = "0.5.2"
@@ -324,6 +328,30 @@ class SettingsDialog(BaseDialog):
                 self._bind_toggle(self._autostart, "autostart")
                 self._bind_toggle(self._selection_auto, "selection/auto")
                 self._bind_toggle(self._selection_clipboard, "selection/clipboard")
+        self._glossary_enabled = self._item("glossaryEnabled")
+        self._glossary_enabled.setChecked(translation_glossary_enabled(self._s))
+        glossary_saved = [self._glossary_enabled.isChecked()]
+
+        def glossary_changed():
+            value = self._glossary_enabled.isChecked()
+            if value == glossary_saved[0]:
+                return
+            if self._save({"translation/glossary_enabled": value}):
+                glossary_saved[0] = value
+                self._refresh_glossary()
+            else:
+                self._glossary_enabled.setChecked(glossary_saved[0])
+
+        self._glossary_enabled.checkedChanged.connect(glossary_changed)
+        self._root.glossaryImportRequested.connect(lambda: self._defer_modal(self._choose_glossary))
+        self._root.glossaryOpenRequested.connect(lambda: self._defer_modal(self._open_glossary))
+        self._root.glossaryReloadRequested.connect(self._refresh_glossary)
+        self._root.glossaryFileToggled.connect(self._toggle_glossary_file)
+        self._root.glossaryFileDeleteRequested.connect(lambda name: self._defer_modal(partial(self._delete_glossary, name)))
+        self._glossary_builtin = self._item("glossaryBuiltinFinance")
+        self._glossary_builtin.setChecked(translation_glossary_builtin_finance_enabled(self._s))
+        self._glossary_builtin.checkedChanged.connect(self._toggle_glossary_builtin)
+        self._refresh_glossary()
         self._download = self._item("download")
         self._import_zip = self._item("importZip")
         self._discard = self._item("discard")
@@ -520,6 +548,86 @@ class SettingsDialog(BaseDialog):
     def show_translation(self):
         self._root.navigate(5)
         self._download.forceActiveFocus()
+
+    def _refresh_glossary(self):
+        from translation import load_glossary
+
+        glossary = load_glossary(settings=self._s)
+        self._glossary = glossary
+        self._root.setProperty("glossaryEnabled", glossary.enabled)
+        self._glossary_enabled.setChecked(glossary.enabled)
+        self._root.setProperty("glossaryBuiltinFinanceEnabled", glossary.builtin_finance and glossary.enabled)
+        self._glossary_builtin.setChecked(glossary.builtin_finance)
+        self._root.setProperty("glossaryBuiltinFinanceEntries", glossary.builtin_entries or 543)
+        self._root.setProperty("glossaryTotal", glossary.total_entries)
+        self._root.setProperty("glossaryEnabledFiles", sum(item.enabled for item in glossary.files))
+        self._root.setProperty("glossaryFiles", [
+            {"name": item.name, "entries": item.entries, "enabled": item.enabled, "error": item.error}
+            for item in glossary.files
+        ])
+
+    def _choose_glossary(self):
+        path, _ = QFileDialog.getOpenFileName(self, "导入表格术语表", "", "术语表 (*.tsv *.csv *.txt)")
+        if not path:
+            return
+        source = Path(path)
+        from translation import load_glossary
+
+        glossary = load_glossary(settings=self._s)
+        target = glossary.directory / source.name
+        previous = target.read_bytes() if target.exists() else None
+        try:
+            glossary.import_glossary_file(source)
+        except (OSError, ValueError) as error:
+            show_message(self, "无法导入词表", str(error), blocking=False)
+            return
+        disabled = [name for name in translation_glossary_disabled_files(self._s) if name != target.name]
+        if not self._save({"translation/glossary_enabled": True,
+                           "translation/glossary_disabled_files": disabled}):
+            if previous is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(previous)
+        self._refresh_glossary()
+
+    def _open_glossary(self):
+        from translation import open_glossary_dir
+
+        directory = open_glossary_dir(settings=self._s)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+            show_message(self, "无法打开词表目录", "请检查 user-data 目录和访问权限。", blocking=False)
+
+    def _toggle_glossary_file(self, name, enabled):
+        disabled = set(translation_glossary_disabled_files(self._s))
+        if enabled:
+            disabled.discard(name)
+        else:
+            disabled.add(name)
+        self._save({"translation/glossary_disabled_files": sorted(disabled)})
+        self._refresh_glossary()
+
+    def _toggle_glossary_builtin(self, enabled=None):
+        enabled = self._glossary_builtin.isChecked() if enabled is None else bool(enabled)
+        values = {"translation/glossary_builtin_finance": enabled}
+        if enabled and not self._glossary_enabled.isChecked():
+            values["translation/glossary_enabled"] = True
+        if self._save(values):
+            if enabled:
+                self._glossary_enabled.setChecked(True)
+        self._refresh_glossary()
+
+    def _delete_glossary(self, name):
+        from translation import load_glossary
+
+        glossary = load_glossary(settings=self._s)
+        target = glossary.directory / Path(name).name
+        previous = target.read_bytes() if target.exists() else None
+        glossary.delete_glossary_file(name)
+        disabled = [item for item in translation_glossary_disabled_files(self._s) if item != name]
+        if not self._save({"translation/glossary_disabled_files": disabled}):
+            if previous is not None:
+                target.write_bytes(previous)
+        self._refresh_glossary()
 
     def _toggle_download(self):
         if self._session.package_success is None:

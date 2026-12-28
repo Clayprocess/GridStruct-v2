@@ -21,6 +21,18 @@ Rectangle {
     property string version
     property string hotkeyError
     property var packageInfo: ({})
+    property var glossaryFiles: []
+    property int glossaryTotal: 0
+    property int glossaryEnabledFiles: 0
+    property bool glossaryBuiltinFinanceEnabled: false
+    property int glossaryBuiltinFinanceEntries: 543
+    property bool glossaryEnabled: false
+    signal glossaryImportRequested()
+    signal glossaryOpenRequested()
+    signal glossaryReloadRequested()
+    signal glossaryFileToggled(string name, bool enabled)
+    signal glossaryFileDeleteRequested(string name)
+    signal glossaryBuiltinToggled(bool enabled)
     property var updateInfo: ({})
     readonly property string trayHint: "请从桌面右下角托盘图标打开「设置」修改。"
     readonly property var pages: [
@@ -625,6 +637,87 @@ Rectangle {
                     GeminiRow {
                         title: "存储与许可"
                         hint: "保存在应用数据目录的 translation 文件夹，内附许可。"
+                    }
+                }
+                Section {
+                    category: 5
+                    GeminiRow {
+                        title: "表格术语表"
+                        keywords: "表格 术语 词表 glossary 翻译 单元格 直出 本地"
+                        hint: "仅用于表格单元格整格精确直出，不影响段落翻译；词表保存在本地应用数据目录。"
+                        Toggle { objectName: "glossaryEnabled"; label: "启用表格术语表" }
+                    }
+                    GeminiRow {
+                        title: "内置财会与银行常用术语"
+                        keywords: "内置术语 财会术语 银行术语 finance accounting banking"
+                        hint: "543 条，随版本更新，默认关闭；本地导入词表优先级更高。"
+                        Toggle { objectName: "glossaryBuiltinFinance"; label: "启用内置财会与银行常用术语" }
+                    }
+                    GeminiRow {
+                        title: "管理表格术语表"
+                        keywords: "导入 打开目录 重新加载 TSV CSV TXT"
+                        GeminiPillButton {
+                            objectName: "glossaryImport"
+                            text: "导入词表"
+                            primary: true
+                            onClicked: root.glossaryImportRequested()
+                        }
+                        GeminiPillButton { objectName: "glossaryOpen"; text: "打开目录"; onClicked: root.glossaryOpenRequested() }
+                        GeminiPillButton { objectName: "glossaryReload"; text: "重新加载"; onClicked: root.glossaryReloadRequested() }
+                    }
+                    GeminiRow {
+                        objectName: "glossarySummary"
+                        visible: root.glossaryEnabled && root.glossaryTotal > 0
+                        title: root.glossaryBuiltinFinanceEnabled
+                            ? (root.glossaryEnabledFiles > 0
+                                ? "已启用内置 + " + root.glossaryEnabledFiles + " 份本地词表，共 " + root.glossaryTotal + " 条"
+                                : "已启用内置词表（" + root.glossaryBuiltinFinanceEntries + " 条）")
+                            : "已启用 " + root.glossaryEnabledFiles + " 份词表，共 " + root.glossaryTotal + " 条"
+                        hint: "命中表格单元格时直接使用词表译文。"
+                    }
+                    GeminiRow {
+                        objectName: "glossaryFiles"
+                        visible: root.glossaryFiles.length > 0
+                        title: "已加载词表"
+                        stacked: true
+                        Column {
+                            width: parent.width
+                            spacing: g.tiny
+                            Repeater {
+                                model: root.glossaryFiles
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: parent.width
+                                    height: g.control
+                                    color: g.card
+                                    Row {
+                                        anchors.fill: parent
+                                        spacing: g.small
+                                        GeminiText {
+                                            width: parent.width - toggle.width - remove.width - 2 * g.small
+                                            text: modelData.name + " · " + modelData.entries + " 条"
+                                            elide: Text.ElideMiddle
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                        Toggle {
+                                            id: toggle
+                                            objectName: "glossaryToggle_" + modelData.name
+                                            label: modelData.name + " 启用"
+                                            checked: modelData.enabled
+                                            Accessible.name: modelData.name + " 启用"
+                                            onToggled: root.glossaryFileToggled(modelData.name, checked)
+                                        }
+                                        GeminiPillButton {
+                                            id: remove
+                                            objectName: "glossaryDelete_" + modelData.name
+                                            glyph: "trash"
+                                            text: "删除"
+                                            onClicked: root.glossaryFileDeleteRequested(modelData.name)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 AboutHero {
