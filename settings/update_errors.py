@@ -50,7 +50,7 @@ def _message(error):
         if isinstance(cause, FileNotFoundError) or code in (errno.ENOENT, 2, 3, 362, 396):
             return f"无法读取{role}中的文件（可能尚未从云盘完整下载到本地，错误码 {code}），请确认已全部离线保留后重试。"
         if code in (errno.ENOSPC, 112):
-            return f"磁盘空间不足，无法写入更新文件（错误码 {code}），请清理空间后重试。"
+            return f"磁盘空间不足，无法写入{role}中的更新文件（错误码 {code}），请清理空间后重试。"
         return f"更新文件读写失败（{role}，错误码 {code}），请检查文件夹权限和磁盘状态后重试。"
     return "下载文件不完整或校验未通过，请重新检查更新。"
 

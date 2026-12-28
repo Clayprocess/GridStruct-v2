@@ -3,8 +3,7 @@
 from .crash import install_crash_logger
 from .storage import (
     stored_hotkeys, get_settings, translation_warmup_enabled,
-    translation_glossary_enabled, translation_glossary_disabled_files,
-    translation_glossary_builtin_finance_enabled,
+    translation_glossary_enabled,
 )
 from .dialog import SettingsDialog, check_updates, _VERSION as VERSION
 
@@ -22,7 +21,6 @@ def data_directory(*args, **kwargs):
 
 __all__ = [
     "stored_hotkeys", "translation_warmup_enabled", "translation_glossary_enabled",
-    "translation_glossary_disabled_files", "SettingsDialog",
-    "translation_glossary_builtin_finance_enabled",
+    "SettingsDialog",
     "VERSION", "check_updates", "data_directory", "get_settings", "install_crash_logger",
 ]
