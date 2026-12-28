@@ -16,7 +16,7 @@ from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 
 from update import (
-    DEFAULT_MANIFEST_URL, GITHUB_HOSTS, GITHUB_RELEASES, MAX_MANIFEST, origin, parse_manifest,
+    DEFAULT_MANIFEST_URL, GITHUB_HOSTS, GITHUB_RELEASES, MAX_MANIFEST, normalize_source, origin, parse_manifest,
 )
 
 from . import package, transport
@@ -181,6 +181,14 @@ def _manifest(url, host, cancel, _attempt):
 
 
 def _source(url, cancel):
+    try:
+        url = normalize_source(url)
+    except ValueError:
+        # 兼容旧版保存的固定清单地址，任意其他路径仍在 normalize_source 拒收。
+        target = urlsplit(url) if isinstance(url, str) else None
+        if (not target or target.scheme != "https" or target.query or target.fragment
+                or target.path not in ("/manifest.json", "/releases/manifest.json")):
+            raise
     with _network(cancel):
         host = origin(url)
     # 只对超时和断连重试清单；站点明确返回错误状态时立即换到 GitHub。

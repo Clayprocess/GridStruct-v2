@@ -192,6 +192,12 @@ def test_parallel_chunks_retry_and_install(site):
     assert stages[-1].endswith("（100%）") or any("100%" in s for s in stages)
 
 
+def test_beta_source_normalizes_manifest_path(site):
+    site.calls.clear()
+    source = download._source("https://downloads.example.org/beta", lambda: False)
+    assert source and site.calls[0][1] == "/beta/manifest.json"
+
+
 def test_first_range_retries_without_query(site):
     site.faults["downloads.example.org", 0] = [disconnect, short]
     stages = []
