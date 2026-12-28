@@ -596,10 +596,8 @@ class SettingsDialog(BaseDialog):
             disabled.discard(name)
         else:
             disabled.add(name)
-        if not self._save({"translation/glossary_disabled_files": sorted(disabled)}):
-            self._refresh_glossary()
-        else:
-            self._refresh_glossary()
+        self._save({"translation/glossary_disabled_files": sorted(disabled)})
+        self._refresh_glossary()
 
     def _delete_glossary(self, name):
         from translation.glossary import load_glossary
