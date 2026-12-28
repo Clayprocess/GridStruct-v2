@@ -36,6 +36,7 @@ MANIFEST_TIMEOUT = 12
 CHUNK_SIZE = 512 * 1024
 DOWNLOAD_WORKERS = 4
 CHUNK_TIMEOUT = 20
+_ACTIVE_STAGE_DIRS: set[Path] = set()
 
 
 class UpdateChanged(ValueError):
@@ -44,6 +45,15 @@ class UpdateChanged(ValueError):
 
 class InvalidUpdateAddress(ValueError):
     """请求开始前发现更新地址不合法。"""
+
+
+class UpdateStorageError(OSError):
+    """更新前置目录探针失败，保留脱敏角色和底层 OSError。"""
+
+    def __init__(self, role, error):
+        self.role = role
+        self.original = error
+        super().__init__(f"{role}不可用：{type(error).__name__} errno={getattr(error, 'errno', None)}")
 
 
 class RangeMismatch(ValueError):
@@ -282,10 +292,72 @@ def _plan(root, url, current_version, raw, data, progress):
                       hashlib.sha256(raw).hexdigest(), baseline, content_hash(payload))
 
 
+def _probe_directory(path: Path, role: str) -> None:
+    if not path.exists() or not path.is_dir():
+        raise UpdateStorageError(role, NotADirectoryError(str(path)))
+    probe = None
+    original_times = path.stat().st_atime_ns, path.stat().st_mtime_ns
+    try:
+        fd, name = tempfile.mkstemp(prefix=".gridstruct-write-probe-", dir=path)
+        probe = Path(name)
+        os.close(fd)
+        probe.unlink()
+    except OSError as error:
+        if probe is not None:
+            try:
+                probe.unlink()
+            except OSError:
+                pass
+        raise UpdateStorageError(role, error) from error
+    finally:
+        # 探针不应让安装目录指纹看起来发生变化。
+        try:
+            os.utime(path, ns=original_times)
+        except OSError:
+            pass
+
+
+def _cleanup_orphan_stages(parent: Path) -> None:
+    try:
+        entries = tuple(parent.iterdir())
+    except OSError:
+        logging.exception("无法检查更新暂存目录")
+        return
+    for path in entries:
+        if not path.name.startswith(".gridstruct-update-") or path.name in {".gridstruct-update.pending", ".gridstruct-update.complete"}:
+            continue
+        try:
+            info = path.lstat()
+            if path.is_symlink() or stat.S_ISLNK(info.st_mode):
+                continue
+            if os.name == "nt" and getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            if path.is_dir():
+                if path.absolute() in _ACTIVE_STAGE_DIRS:
+                    continue
+                shutil.rmtree(path)
+            elif path.is_file():
+                path.unlink()
+        except OSError:
+            logging.exception("无法清理孤立更新暂存目录")
+
+
+def _check_update_storage(root: Path) -> None:
+    _probe_directory(root, "安装目录")
+    _probe_directory(root.parent, "上一级暂存目录")
+    data = root / "user-data"
+    # 首次运行可能还没有 user-data，不能为了探针改变安装目录时间戳。
+    if data.exists():
+        _probe_directory(data, "数据目录")
+    if not (root / ".gridstruct-update.pending").exists() and not (root / ".gridstruct-update.complete").exists():
+        _cleanup_orphan_stages(root.parent)
+
+
 def check_update(root, url=None, *, current_version, progress=None, cancelled=None):
     """以当前运行版本为最低版本。向用户展示返回计划的版本、说明、分层及总字节数。"""
     cancelled = cancelled or Event()
     root = Path(root).absolute()
+    _check_update_storage(root)
     url = url or manifest_url(cleared=url == "")
     if progress:
         progress("checking", 0)
@@ -403,6 +475,7 @@ class StagedUpdate:
             raise ValueError("暂存目录无效")
 
     def discard(self):
+        _ACTIVE_STAGE_DIRS.discard(self.directory.absolute())
         shutil.rmtree(self.directory)
 
 
@@ -430,6 +503,7 @@ def _stage(plan, url, progress, cancelled):
         for name in plan.layers:
             _download(data["layers"][name], directory, progress, cancelled)
         (directory / "manifest.json").write_bytes(raw)
+        _ACTIVE_STAGE_DIRS.add(directory.absolute())
         return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
                             plan.baseline, plan.current_version)
     except BaseException:
