@@ -819,7 +819,8 @@ def test_frozen_handoff_and_restart(bundle, site, monkeypatch):
     args = launch.call_args.args[0]
     runner = args[0]
     assert runner.parent.parent == bundle.parent and runner.parent not in (bundle, stage.directory)
-    assert runner.read_bytes() == b"old" and not runner.samefile(bundle / UPDATER)
+    assert runner.read_bytes() == (stage.directory / "files" / UPDATER).read_bytes()
+    assert runner.read_bytes() != (bundle / UPDATER).read_bytes()
     assert launch.call_args.kwargs["cwd"] == runner.parent
     assert launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
     assert args[1:] == [str(os.getpid()), bundle, stage.directory, stage.url, stage.digest,
@@ -829,7 +830,7 @@ def test_frozen_handoff_and_restart(bundle, site, monkeypatch):
     assert launch.call_args.args[0] == [bundle / APP]
     assert launch.call_args.kwargs["cwd"] == bundle
     assert launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
-    assert not stage.directory.exists() and runner.read_bytes() == b"old"
+    assert not stage.directory.exists() and runner.read_bytes() == UPDATER.encode()
     for name in (APP, UPDATER, DLL):
         assert (bundle / name).read_bytes() == name.encode()
 
@@ -845,6 +846,17 @@ def test_handoff_launch_failure_keeps_stage(bundle, site, monkeypatch):
     with pytest.raises(PermissionError, match="locked"):
         handoff(stage, helper=bundle / UPDATER)
     assert snapshot(bundle.parent) == before
+    stage.discard()
+
+
+def test_handoff_rejects_tampered_staged_updater(bundle, site):
+    from update import handoff
+
+    write(bundle, APP, b"old")
+    stage = stage_site(bundle)
+    write(stage.directory / "files", UPDATER, b"tampered")
+    with pytest.raises(ValueError, match="暂存更新器校验失败"):
+        handoff(stage, helper=bundle / UPDATER)
     stage.discard()
 
 
