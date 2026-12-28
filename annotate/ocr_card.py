@@ -61,6 +61,9 @@ class CaptureEditor(OCRTextEdit):
     def __init__(self, mode, parent):
         super().__init__(mode, parent)
         self._tables = []
+        self._button_bounds = []
+        self._visible_buttons = set()
+        self.document().documentLayout().documentSizeChanged.connect(self._index_buttons)
         self.verticalScrollBar().valueChanged.connect(self._place_buttons)
 
     def _clear_tables(self):
@@ -68,6 +71,8 @@ class CaptureEditor(OCRTextEdit):
             button.hide()
             button.deleteLater()
         self._tables.clear()
+        self._button_bounds.clear()
+        self._visible_buttons.clear()
         self._gutter = 0
         self.setReadOnly(False)
 
@@ -75,6 +80,8 @@ class CaptureEditor(OCRTextEdit):
         if document is None:
             self._clear_tables()
         super().set_document(document, restore_layout=document is None or document.preview is None)
+        if document is None:
+            self.document().setLayoutEnabled(True)
 
     def _load_document(self):
         page = self.document_model.preview
@@ -82,6 +89,8 @@ class CaptureEditor(OCRTextEdit):
             self._clear_tables()
         if page is None:
             super()._load_document()
+            self.setLineWrapMode(self.LineWrapMode.WidgetWidth)
+            self.document().setLayoutEnabled(True)
             return
         from table import ColumnGroup
         self.setReadOnly(True)
@@ -91,6 +100,9 @@ class CaptureEditor(OCRTextEdit):
         self._loading = True
         with QSignalBlocker(self):
             self.clear()
+            # 表格先填内容，等工具条确定最终列宽才打开排版，避免旧视口先排一遍整表。
+            self.document().setLayoutEnabled(False)
+            self.setLineWrapMode(self.LineWrapMode.FixedPixelWidth)
             self.document().setUndoRedoEnabled(False)
             self.spans = []
             items = {item.item_id: item for item in self.document_model.results}
@@ -107,7 +119,6 @@ class CaptureEditor(OCRTextEdit):
         if len(self._tables) > 1:
             for i, (_, button, _) in enumerate(self._tables, 1):
                 button.setToolTip(f"复制第 {i} 张表格")
-        self._fit_tables()
         self._paint_marks()
         self.marksChanged.emit()
 
@@ -194,6 +205,7 @@ class CaptureEditor(OCRTextEdit):
                 width = self.fontMetrics().horizontalAdvance(cell.text) + 2 * T.SPACE_3
                 widths[c] = max(widths[c], min(T.OCR_COLUMN_MAX, width // target.columnSpan()))
         button = AppButton("复制表格", self, kind="icon", icon="copy")
+        button.hide()
         button.clicked.connect(lambda: _copy_table(document))
         self._tables.append((table, button, widths))
         # 嵌套在栏内的表结束后仍留在本栏，不能跳到整份文档末尾。
@@ -204,52 +216,77 @@ class CaptureEditor(OCRTextEdit):
         content = max(natural, self._columns_width, T.OCR_TABLE_WIDTH)
         return content + self._gutter + 2 * T.GEMINI_METRICS["rowPadding"] + T.SPACE_3 + T.SCROLL_EXTENT
 
-    def _fit_tables(self):
-        if not self._tables:
+    def content_height(self, width, limit):
+        if self.isReadOnly():
+            self._fit_tables(width - self._gutter)
+        return super().content_height(width, limit)
+
+    def _measure_body(self, width, limit):
+        if not self.isReadOnly():
+            return super()._measure_body(width, limit)
+        # 行高下界已超过上限就不用查询整页高度；小页直接复用已排好的富文档。
+        line = self.fontMetrics().lineSpacing()
+        if (len(self.document_model.preview.blocks) * line >= limit or
+                any(table.rows() * (line + 2 * T.SPACE_2) >= limit for table, _, _ in self._tables)):
+            return limit
+        return min(limit, self.document().size().height())
+
+    def _fit_tables(self, width):
+        if self.document().isLayoutEnabled() and self.lineWrapColumnOrWidth() == width:
             return
         # 缩到最小可读列宽后改为内部滚动，避免多列金额挤成逐字竖排。
-        available = self.viewport().width() - 2 * self.document().documentMargin() - T.SPACE_1
+        available = width - 2 * self.document().documentMargin() - T.SPACE_1
         self._loading = True
         with QSignalBlocker(self):
+            self.document().setLayoutEnabled(False)
             for table, _, widths in self._tables:
                 fmt = table.format()
                 floor = T.OCR_COLUMN_FLOOR
                 extra = [w - floor for w in widths]
-                width = available
+                room = available
                 parent = table.parentFrame()
                 if parent != self.document().rootFrame():
                     column = parent.cellAt(table.firstPosition() - 1).column()
                     share = parent.format().columnWidthConstraints()[column].rawValue()
-                    width = (available - (parent.columns() + 1) * T.SPACE_2) * share / 100
-                scale = max(0, width - len(widths) * floor) / sum(extra)
-                fmt.setColumnWidthConstraints([QTextLength(QTextLength.FixedLength, floor + int(w * scale))
-                                               for w in extra])
-                table.setFormat(fmt)
+                    room = (available - (parent.columns() + 1) * T.SPACE_2) * share / 100
+                scale = max(0, room - len(widths) * floor) / sum(extra)
+                columns = [QTextLength(QTextLength.FixedLength, floor + int(w * scale)) for w in extra]
+                if columns != fmt.columnWidthConstraints():
+                    fmt.setColumnWidthConstraints(columns)
+                    table.setFormat(fmt)
+            # 显隐滚动条会连续改变 viewport 宽度；用已预扣滚动条的宽度，只排一次。
+            self.setLineWrapColumnOrWidth(width)
+            self.document().setLayoutEnabled(True)
         self._loading = False
+
+    def _index_buttons(self):
+        # 几何只随文档重排变化，滚动不问 Qt 各个表格框的位置。
+        layout = self.document().documentLayout()
+        self._button_bounds = [(layout.frameBoundingRect(table), button) for table, button, _ in self._tables]
         self._place_buttons()
 
     def _place_buttons(self):
-        layout = self.document().documentLayout()
+        view = self.viewport().geometry()
+        offset = self.verticalScrollBar().value() + T.SPACE_2
+        visible = set()
         next_top = 0
-        for table, button, _ in self._tables:
-            rect = layout.frameBoundingRect(table)
-            view = self.viewport().geometry()
-            top = round(rect.top()) - self.verticalScrollBar().value() - T.SPACE_2
-            bottom = top + rect.height()
+        for rect, button in self._button_bounds:
+            if rect.bottom() < offset or rect.top() > offset + view.height():
+                continue
             # 同一栏组内的多张表可能从同一行开始，复制按钮按阅读顺序错开。
-            top = max(next_top, top)
-            visible = bottom >= button.height() and top <= view.height() - button.height()
-            button.setVisible(visible)
-            if visible:
+            top = max(next_top, round(rect.top()) - offset)
+            if rect.bottom() - offset >= button.height() and top + button.height() <= view.height():
+                visible.add(button)
                 button.move(view.right() + T.SPACE_1, view.top() + top)
+                button.show()
                 next_top = top + button.height() + T.SPACE_1
+        for button in self._visible_buttons - visible:
+            button.hide()
+        self._visible_buttons = visible
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if event.oldSize().width() != event.size().width():
-            self._fit_tables()
-        else:
-            self._place_buttons()
+        self._place_buttons()
 
     def set_mode(self, mode):
         super().set_mode(mode)

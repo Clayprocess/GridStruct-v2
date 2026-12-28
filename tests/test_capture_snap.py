@@ -100,7 +100,7 @@ def test_deleted_screen_wrapper_refreshes_mapping(qapp, monkeypatch, lookup):
     assert manager.screens[0].geometry() == qapp.primaryScreen().geometry()
 
 
-def test_per_screen_mask_and_hits(desktop):
+def test_per_screen_mask_and_hits(desktop, monkeypatch):
     target = QRect(3800, 600, 100, 150)
     c = desktop((LEFT, RIGHT), target)
     point = QPoint(3860, 650)
@@ -114,8 +114,17 @@ def test_per_screen_mask_and_hits(desktop):
             image = render(window, scale)
             assert image.pixelColor(*outside) != window.frame.pixmap.toImage().pixelColor(*outside)
             assert image.pixelColor(*inside) == QColor(T.LIGHT["background"])
-    c.mouse_press(event(QPoint(3870, 500)))
-    assert c._drag_mode == "create"
+    outside = QPoint(3870, 500)
+    c.mouse_press(event(outside))
+    assert c._drag_mode == "replace" and c.selection_pixels == target
+    monkeypatch.setattr(c._manager, "cursor_sample", lambda: (outside, outside, c._windows[1].frame.screen))
+    c.mouse_release(event(outside))
+    assert c.selection_pixels == target and c._drag_mode is None
+    c._keep_open = True
+    assert c.confirm()
+    top = c.freeze_background()
+    assert top == c._windows[1].windowHandle() and top.transientParent() == c._windows[0].windowHandle()
+    assert all(w.windowHandle().flags() & Qt.WindowDoesNotAcceptFocus for w in c._windows)
 
 
 @pytest.mark.parametrize("reversed_dpi", [False, True])

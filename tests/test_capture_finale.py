@@ -42,6 +42,100 @@ def flow(qapp, monkeypatch, tmp_path):
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
+@pytest.mark.parametrize("end", [QPoint(), QPoint(2, 2), QPoint(90, 2), QEvent.UngrabMouse, QEvent.WindowDeactivate])
+def test_outside_reframe_is_transactional(flow, qapp, end):
+    c = flow._win
+    window = c._windows[0]
+    grid = object()
+    pixels = BOX.adjusted(0, 0, -1, -1)
+    undo = (BOX, BOX, grid, BOX)
+    c._before_trim = undo
+    c._set_selection(BOX, pixels, grid)
+    panel = flow._panel
+    start = QPoint(50, 288)
+    menu = panel._carets[0].menu()
+    menu.popup(start)
+    menu.close()
+    c.mouse_press(event(start))
+    assert c._sel == BOX and c.selection_pixels == pixels and panel.isVisible()
+    if isinstance(end, QPoint):
+        c.mouse_release(event(start + end))
+    else:
+        c.mouse_move(event(start + QPoint(90, 50)))
+        assert c.dragging() and c._sel == BOX and not panel.isVisible()
+        qapp.sendEvent(window, QEvent(end))
+        c.mouse_release(event(start + QPoint(90, 50)))
+    assert not c.dragging() and panel.isVisible() and panel._buttons["undo"].isEnabled()
+    assert c._sel == BOX and c.selection_pixels == pixels and c._grid is grid and c._before_trim is undo
+    QTest.keyClick(window, Qt.Key_1)
+    assert flow._ann._capture_region == BOX
+
+
+@pytest.mark.parametrize("interrupt", ["return", "tool", "escape"])
+def test_reframe_interruption(flow, interrupt):
+    c = flow._win
+    window = c._windows[0]
+    c._before_trim = (BOX, BOX, None, BOX)
+    c._set_selection(BOX, BOX)
+    start, end = QPoint(50, 288), QPoint(250, 345)
+    c.mouse_press(event(start))
+    c.mouse_move(event(end))
+    if interrupt == "return":
+        c.mouse_release(event(start))
+        assert c._sel == c.selection_pixels == BOX and c.can_undo_trim()
+        assert flow._panel.isVisible() and flow._panel._buttons["undo"].isEnabled()
+    elif interrupt == "tool":
+        QTest.keyClick(window, Qt.Key_1)
+        assert flow._ann._capture_region == BOX and flow._ann._toolbar.isVisible()
+    else:
+        QTest.keyClick(window, Qt.Key_Escape)
+        assert flow.idle
+
+
+def test_outside_drag_commits_only_on_release(flow):
+    c = flow._win
+    c._before_trim = (BOX, BOX, None, BOX)
+    c._set_selection(BOX, BOX, object())
+    start, end = QPoint(50, 288), QPoint(250, 345)
+    c.mouse_press(event(start))
+    c.mouse_move(event(end))
+    assert c._sel == BOX and c.selection_pixels == BOX and c._grid and c._before_trim
+    c.mouse_release(event(end))
+    assert c._sel == QRect(start, end) and flow._panel.isVisible()
+    assert c._grid is c._before_trim is c.selection_pixels is None
+
+
+def test_frozen_overlay_blocks_desktop_without_activation(flow, qapp):
+    import ctypes
+    from ctypes.wintypes import MSG
+
+    c = flow._win
+    window = c._windows[0]
+    c._set_selection(BOX)
+    QTest.keyClick(window, Qt.Key_1)
+    ann = flow._ann
+    qapp.processEvents()
+    assert ann.windowHandle().transientParent() == window.windowHandle()
+    assert ann._toolbar.windowHandle().transientParent() == ann.windowHandle()
+    assert window.windowHandle().flags() & Qt.WindowDoesNotAcceptFocus
+    assert not window.windowHandle().flags() & Qt.WindowTransparentForInput
+    assert window.focusPolicy() == Qt.NoFocus
+    message = MSG(message=0x21)
+    assert window.nativeEvent(b"windows_generic_MSG", ctypes.addressof(message)) == (True, 4)
+    active = qapp.activeWindow()
+    assert active in (ann, ann._toolbar)
+    QTest.mouseClick(window, Qt.LeftButton, pos=QPoint(50, 288))
+    assert qapp.activeWindow() is active and ann._toolbar.isVisible()
+    QTest.keyClick(active, Qt.Key_2)
+    assert ann._canvas.tool_id == "pencil"
+    with patch.object(ann, "confirm_discard", return_value=False) as confirm:
+        QTest.keyClick(active, Qt.Key_Escape)
+        confirm.assert_called_once()
+        assert flow._ann is ann
+    QTest.keyClick(active, Qt.Key_Escape)
+    assert flow.idle
+
+
 def test_handles(qapp):
     check_handles()
 

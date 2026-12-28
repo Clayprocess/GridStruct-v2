@@ -601,12 +601,12 @@ def frozen_overlay_escape():
         return flow._ann
 
     def escape_from_overlay():
-        # 点击选区外后焦点会回到冻结遮罩，不能只验证标注窗口自身的 Esc。
+        # 选区外点击由遮罩拦住，Esc 仍交给标注窗口确认；交接前入队的按键也不能丢。
         overlay = flow._win._windows[0]
-        overlay.activateWindow()
-        overlay.setFocus()
+        QTest.mouseClick(overlay, Qt.LeftButton, pos=QPoint(30, 350))
         flush()
-        assert overlay.hasFocus()
+        assert not overlay.hasFocus() and overlay.windowHandle().flags() & Qt.WindowDoesNotAcceptFocus
+        assert app.activeWindow() in (flow._ann, flow._ann._toolbar) and flow._ann._toolbar.isVisible()
         QTest.keyClick(overlay, Qt.Key_Escape)
         flush()
 

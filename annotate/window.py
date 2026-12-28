@@ -105,11 +105,12 @@ class AnnotationWindow(QWidget):
         self._toolbar.toolSelected.connect(self._on_tool)
         self._toolbar.actionTriggered.connect(self._on_action)
         self._canvas.toolChanged.connect(self._tool_changed)
-        self._canvas.optionsChanged.connect(self._position_toolbar)
+        self._canvas.optionsChanged.connect(self._options_changed)
         # 同一后台服务串行执行。打码始终识别原图，不能覆盖复核草稿、自动复制全文或打开文字层。
         self._privacy = OCRController(self)
         self._pending_redactions = []
         self._privacy.cancelled.connect(self._pending_redactions.clear)
+        self._privacy.stateChanged.connect(self._sync_scan)
         self._privacy.recognized.connect(self._redact)
         self._privacy.failed.connect(self._privacy_failed)
         self._canvas.matchRequested.connect(self._request_redaction)
@@ -126,6 +127,12 @@ class AnnotationWindow(QWidget):
         if scrollable:
             # 等窗口布局完成后再定位，避免 QGraphicsView 首次显示时自动居中。
             QTimer.singleShot(0, self, self._scroll_to_start)
+
+    def stack_above(self, background):
+        # 只绑定原生所有者；重设 QWidget 父级会把复用的工具条隐藏一次。
+        self.winId()
+        self.windowHandle().setTransientParent(background)
+        self._toolbar.windowHandle().setTransientParent(self.windowHandle())
 
     def _tool_changed(self, tool_id):
         self._privacy.cancel()
@@ -147,6 +154,13 @@ class AnnotationWindow(QWidget):
         super().paintEvent(event)
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), QColor(T.IMAGE_EDGE_COLOR))
+
+    def _options_changed(self, tool_id):
+        # 清工具、挂文字层和识别状态在同轮依次到达，状态到齐时同步提交；单独收起则帧末提交。
+        if tool_id:
+            self._position_toolbar()
+        else:
+            self._toolbar.schedule_position()
 
     def _position_toolbar(self):
         if self._scrollable:
@@ -188,6 +202,11 @@ class AnnotationWindow(QWidget):
             self._toolbar._collapse_ocr()
             if tool_id == "smart":
                 self._request_redaction(None)
+
+    def _sync_scan(self):
+        if self._canvas.tool_id == "smart":
+            scanning = self._privacy.running
+            self._toolbar.mark_tool("smart" if scanning or self._privacy.document is not None else "", scanning=scanning)
 
     def _privacy_notice(self, text):
         self._options.notice.setText(text)
