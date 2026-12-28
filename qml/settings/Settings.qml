@@ -628,7 +628,7 @@ Rectangle {
                                     required property var modelData
                                     width: parent.width
                                     height: g.control
-                                    color: "transparent"
+                                    color: g.card
                                     Row {
                                         anchors.fill: parent
                                         spacing: g.small
