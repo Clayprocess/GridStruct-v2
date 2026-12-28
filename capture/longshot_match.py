@@ -152,7 +152,12 @@ def _correlate(left, right, shifts):
     h = len(a) - 1
     i, j = shifts.clip(min=0), (-shifts).clip(min=0)
     norm = np.sqrt((a[h-j] - a[i]) * (b[h-i] - b[j]))
-    return np.divide(dots, norm, out=np.zeros_like(dots), where=norm > 12000)
+    scores = np.divide(dots, norm, out=np.zeros_like(dots), where=norm > 12000)
+    # 别名只需否决，不能提名。按这个位移实际交集的条带能量加权，
+    # 不能让正文活跃、首尾却留白的列把唯一一列边缘副本投掉。
+    weights = norm.sum(1)
+    local = np.einsum('ij,ij->i', scores, norm) / np.maximum(weights, 1)
+    return scores, local
 
 
 def _consensus(scores):
@@ -199,23 +204,24 @@ def _decide(a, b, shifts, scores, unique, candidates):
     left, right = _aligned(x, y, shifts[index])
     if sum(_cosine(u, v) > .45 for u, v in zip(np.array_split(left, 4), np.array_split(right, 4))) < 3:
         return None
-    return index
+    return index, (x, y)
 
 
-def _edge_alias(a, b, d, shifts, consensus, auto, expected, sparse):
+def _edge_alias(a, b, d, shifts, local, auto, expected, sparse, native):
     # 假小步 d 与真跳跃 P+d 的长交叠逐像素相同；帧内首尾比远端互相关多出 d 行。
     h = len(auto)
     scale = len(a) // h
     periods = _peaks(auto, .38)
     periods = periods[(periods >= 8) & (periods <= h-8)]
-    short = _peaks(consensus, .38)
+    short = _peaks(local, .38)
     short = short[(np.abs(shifts[short]) > h-48) & (np.abs(shifts[short]) <= h-8)]
     if expected and abs(expected) > .5*len(a) and abs(d)*scale < .2*abs(expected):
         if auto[int(.6*h):h-7].max(initial=0) >= .20:
             return True
     if not len(periods) and not len(short):
         return False
-    x, y = _moving(*(cv2.cvtColor(f, cv2.COLOR_BGRA2GRAY) for f in (a, b)))
+    # 多峰决胜后也要查边缘别名，但不能让已排除的周期列再次否决唯一金额列。
+    x, y = native or _moving(*(cv2.cvtColor(f, cv2.COLOR_BGRA2GRAY) for f in (a, b)))
     for u, v, lags in ((x, x, periods), (y, y, periods), (x, y, shifts[short])):
         # 粗层的同一峰可能来自奇数或偶数物理行，短边复核不能隔行取样。
         if scale == 2:
@@ -224,23 +230,31 @@ def _edge_alias(a, b, d, shifts, consensus, auto, expected, sparse):
             left, right = _aligned(u, v, p)
             points = min(cv2.countNonZero(left), cv2.countNonZero(right))
             # 同列金额常有共同前缀；没有其他列交叉印证时，不能只凭半个数字判周期。
-            threshold = .72 if sparse else min(.72, .42 + 1.8/np.sqrt(max(1, points)))
+            threshold = .72 if sparse or native else min(.72, .42 + 1.8/np.sqrt(max(1, points)))
             if points >= 24 and _cosine(left, right) >= threshold:
                 return True
     return False
 
 
-def _body_check(x, y, delta):
-    # 逐格而非全局能量投票，避免一个对比度很高的轮播盖住其余正文。
-    u, v = _aligned(x, y, delta)
+def _body_check(u, v):
+    # 历史索引宽度不一定是 10 的倍数，沿横轴按真实分界归并，不对梯度重采样。
     n = len(u) // 6
-    shape = (6, n, 10, -1)
-    a, b = u[:6*n].reshape(shape), v[:6*n].reshape(shape)
-    dot = np.einsum('ijkl,ijkl->ik', a, b)
-    norm = np.sqrt(np.einsum('ijkl,ijkl->ik', a, a) * np.einsum('ijkl,ijkl->ik', b, b))
-    active = norm >= 250000
-    valid = active & (dot > .25*norm)
-    if (active & ~valid).sum() > .30*active.sum():
+    if not n:
+        return MatchVerdict.NO_OVERLAP
+    count = min(10, u.shape[1])
+    cols = np.arange(count) * u.shape[1] // count
+    u, v = u[:6*n].reshape(6, n, -1), v[:6*n].reshape(6, n, -1)
+
+    def energy(a, b):
+        return np.add.reduceat(np.einsum('ijk,ijk->ik', a, b), cols, axis=1)
+
+    dot, left, right = energy(u, v), energy(u, u), energy(v, v)
+    # 单侧清空恰好令范数乘积为零；任一侧有正文，该格就必须参与矛盾投票。
+    active = np.maximum(left, right) >= 250000
+    valid = active & (dot > .20*np.sqrt(left*right))
+    # 半屏清空可能只有一段落入交集；横跨多列且整段失去支持仍不可提交。
+    missing_band = (active.sum(1) >= 4) & ~valid.any(1)
+    if missing_band.any() or (active & ~valid).sum() > .30*active.sum():
         return MatchVerdict.CONFLICT
     if valid.any(1).sum() < 2:
         return MatchVerdict.NO_OVERLAP
@@ -282,7 +296,7 @@ def _tolerant(a, b, expected):
     if not active.any():
         return MatchResult(MatchVerdict.NO_OVERLAP)
     shifts = np.arange(1-n, n)
-    scores = _correlate(left, right, shifts)
+    scores, local = _correlate(left, right, shifts)
     consensus = _consensus(scores[:, active])
     # 一半正文失配时仍需要提名另一半的位移，送到分区矛盾核验，绝不据此直接提交。
     candidates = _peaks(consensus, .50 if scale == 1 else .33)
@@ -290,40 +304,51 @@ def _tolerant(a, b, expected):
     if len(candidates) and active.sum() < 4:
         candidates = candidates[consensus[candidates] >= consensus[candidates].max()-.18]
     if not len(candidates):
-        if ((scores[:, active] > .52).mean(1) >= .4).any():
+        if ((scores[:, active] > .40).mean(1) >= .4).any():
             return MatchResult(MatchVerdict.CONFLICT)
         return MatchResult(MatchVerdict.NO_OVERLAP)
     lags = np.arange(n)
-    auto = _correlate(left, left, lags)
+    auto, left_local = _correlate(left, left, lags)
+    native = None
+    k = candidates[0]
     if len(candidates) > 1:
         unique = 1 - auto[4:n//2].max(0)
-        k = _decide(a, b, shifts*scale, scores, unique, candidates)
-        if k is None:
+        decision = _decide(a, b, shifts*scale, scores, unique, candidates)
+        if decision is None:
             return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(map(int, shifts[candidates]*scale)))
-    else:
-        k = candidates[0]
-        other = _correlate(right, right, lags)
-        autocorr = np.maximum(_consensus(auto[:, active]), _consensus(other[:, active]))
-        if _edge_alias(a, b, shifts[k], shifts, consensus, autocorr, expected, active.sum() < 4):
-            return MatchResult(MatchVerdict.AMBIGUOUS)
+        k, native = decision
+    _, right_local = _correlate(right, right, lags)
+    autocorr = np.maximum(left_local, right_local)
+    if _edge_alias(a, b, shifts[k], shifts, local, autocorr, expected, active.sum() < 4, native):
+        return MatchResult(MatchVerdict.AMBIGUOUS)
     d = int(shifts[k])*scale
     if scale == 2:
         x, y = _moving(old, new)
         d = max(range(d-3, d+4), key=lambda step: _cosine(*_aligned(x, y, step)))
     if not d:
         return MatchResult(MatchVerdict.IN_PLACE_DYNAMIC)
-    verdict = _body_check(x, y, d)
+    # 原位不动的上下栏不在可交付的正文内，不能把它们算成单侧清空。
+    rows = np.flatnonzero(changed.any(1))
+    body = slice(rows[0], rows[-1]+1)
+    verdict = _body_check(*_aligned(x[body], y[body], d))
     if verdict != MatchVerdict.TOLERANT:
         return MatchResult(verdict)
     return MatchResult(verdict, d, confidence=float(consensus[k]))
 
 
-def _fixed_rows(x, y):
-    if len(x) != len(y):
+def _fixed_rows(fixed, other, shifted):
+    if len(fixed) != len(shifted):
         return 0
-    diff = cv2.absdiff(x, y)
-    conflict = (diff[:, :, :3] > 64).mean((1, 2)) > .40
-    return int(np.flatnonzero(conflict).max(initial=-1))+1
+    # 仅检查原位静止的连续边缘：对齐后，浅色底或细分隔线会造成整行
+    # 轻微错色，文字则是少量强错色。共同留白及错相的稀疏水印都不算栏。
+    still = np.logical_and.accumulate(np.all(fixed == other, axis=(1, 2)))
+    diff = cv2.absdiff(fixed, shifted)
+    changed = cv2.inRange(diff, (0,)*4, (0, 0, 0, 255)) == 0
+    strong = cv2.inRange(diff, (0,)*4, (64, 64, 64, 255)) == 0
+    # 窄残差必须来自固定栏自己的文字，不能是另一帧移入留白的悬浮图标。
+    ink = np.ptp(cv2.cvtColor(fixed, cv2.COLOR_BGRA2GRAY), axis=1) > 64
+    conflict = (changed.mean(1) > .6) | (ink & (strong.mean(1) > .02))
+    return int(np.flatnonzero(still & conflict).max(initial=-1))+1
 
 
 def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
@@ -358,9 +383,9 @@ def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
         x, y = (a, b) if match.delta > 0 else (b, a)
         d = abs(match.delta)
         if first > top:
-            top += _fixed_rows(x[top+d:first+d], y[top:first])
+            top += _fixed_rows(y[top:first], x[top:first], x[top+d:first+d])
         if last < end:
-            end -= _fixed_rows(x[last:end][::-1], y[last-d:end-d][::-1])
+            end -= _fixed_rows(x[last:end][::-1], y[last:end][::-1], y[last-d:end-d][::-1])
     seam = _seam(a, b, match.delta, top, end) if match.delta else 0
     return replace(match, header=top, footer=h-end, body_bounds=(top, end), seam_row=seam)
 
@@ -414,14 +439,24 @@ def locate_in_history(history_index: HistoryIndex, frame_bgra: np.ndarray, *,
         source[cv2.absdiff(source, target[index.screen_rows]) < 6] = 0
         probe = target[header:end]
         scores = cv2.matchTemplate(source, probe, cv2.TM_CCORR_NORMED).ravel()
-        for start in _peaks(scores, .45):
+        # 半屏被替换时全宽相关可能低于提名线；弱峰只作冲突诊断，不授权裁尾。
+        conflict = False
+        for start in _peaks(scores, np.clip(scores.max(), .20, .45)):
             if start < header:
                 continue
-            bands = zip(np.array_split(source[start:start+size], 6), np.array_split(probe, 6))
+            window = source[start:start+size]
+            check = _body_check(window, probe)
+            if check == MatchVerdict.CONFLICT:
+                conflict = True
+            if check != MatchVerdict.TOLERANT or scores[start] < .45:
+                continue
+            bands = zip(np.array_split(window, 6), np.array_split(probe, 6))
             if sum(_cosine(u, v) > .40 for u, v in bands) >= 5:
                 hits.append(int(start))
         if len(hits) > 1:
             return MatchResult(MatchVerdict.AMBIGUOUS)
+        if not hits and conflict:
+            return MatchResult(MatchVerdict.CONFLICT)
     if not hits:
         return MatchResult(MatchVerdict.NO_OVERLAP)
     return MatchResult(verdict, hits[0]-header-index.viewport_start, header, footer, body_bounds=(header, end))

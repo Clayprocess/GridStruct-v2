@@ -210,8 +210,109 @@ def test_near_screen_alias(period):
     timings(f'period {period}', samples)
 
 
+@pytest.mark.parametrize('x', [8, 411, 822])
+@pytest.mark.parametrize('angle, color', [(19, (96, 96, 96)), (-43, (34, 40, 211)), (57, (224, 83, 36))])
+def test_local_edge_texture_vetoes_large_jump(x, angle, color):
+    h, w = 612, 960
+    y_grid, x_grid = np.ogrid[:h, :w]
+    rad = np.deg2rad(angle)
+    stripe = (y_grid*np.cos(rad) + x_grid*np.sin(rad)) % 37 < 5
+    for overlap, small in ((18, 7), (31, 11), (50, 13)):
+        tile = document(951)[:h-overlap].copy()
+        tile[:72] = 249
+        for y in range(12, 72, 19):
+            text(tile, str(y*9731), x, y, .48)
+        page = np.tile(tile, (3, 1))
+        jump = len(tile)+small
+        a, b = (frame(page, pos, height=h) for pos in (0, jump))
+        assert np.array_equal(b, frame(page, small, height=h))
+        for view in (a, b):
+            view[stripe, :3] = view[stripe, :3]*.75 + np.array(color)*.25
+        result = classify_and_match(a, b, allow_reverse=False)
+        assert result.verdict == V.AMBIGUOUS and result.delta == 0, (jump, result)
+
+
 def pixels(image):
     return np.frombuffer(image.constBits(), np.uint8).reshape(image.height(), image.width(), 4).copy()
+
+
+@pytest.mark.parametrize('area', [np.s_[:, :480], np.s_[:, 480:], np.s_[160:480, :],
+                                  np.s_[:320, :], np.s_[320:, :]])
+@pytest.mark.parametrize('alpha', [0, .25])
+def test_one_sided_clear_is_a_conflict(area, alpha):
+    old, new = (frame(document(875), pos, alpha=alpha) for pos in (0, 168))
+    new[area] = 255
+    for a, b in ((old, new), (new, old)):
+        canvas = StripCanvas()
+        canvas.seed(a)
+        result = classify_and_match(a, b)
+        assert result.verdict == V.CONFLICT and not result.delta
+        assert canvas.apply_match(b, result) is None
+        assert np.array_equal(pixels(canvas.materialize()), a)
+
+
+@pytest.mark.parametrize('alpha', [0, .25])
+@pytest.mark.parametrize('clear', [True, False])
+def test_half_screen_conflict_cannot_trim_history(alpha, clear):
+    page = document(821, 1024)
+    first, last, back = (frame(page, pos, alpha=alpha) for pos in (0, 197, 88))
+    canvas = StripCanvas()
+    canvas.seed(first)
+    canvas.apply_match(last, classify_and_match(first, last))
+    saved = pixels(canvas.materialize())
+    assert locate_in_history(canvas.history_index(), back).delta == -109
+    replacement = frame(document(823, 1024), 26, alpha=alpha)
+    for area in (np.s_[:, :512], np.s_[:, 512:], np.s_[:320, :], np.s_[320:, :]):
+        bad = back.copy()
+        bad[area] = 255 if clear else replacement[area]
+        match = locate_in_history(canvas.history_index(), bad)
+        assert match.verdict == V.CONFLICT and not match.delta, (area, match)
+        assert canvas.apply_match(bad, match, reverse_trim=True) is None
+        assert canvas.apply_match(bad, match, relocate_only=True) is None
+        assert canvas.viewport_start == 197 and np.array_equal(pixels(canvas.materialize()), saved)
+
+
+@pytest.mark.parametrize('bg, line', [(102, False), (237, False), (255, True)])
+@pytest.mark.parametrize('horizontal', [False, True])
+def test_light_bars_survive_reverse_trim(bg, line, horizontal):
+    # 边界在正文自然空白内时，不能把整段空白都计入固定栏。
+    page = document(312, 734).copy()
+    page[page == 249] = 255
+    top, footer, h = 47, 59, 528
+
+    def view(y, size=h):
+        gray = page[y:y+size].copy()
+        gray[:top] = gray[-footer:] = bg
+        text(gray, 'File', 20, 26)
+        text(gray, 'Next', 610, size-21)
+        if line:
+            gray[top-1] = gray[-footer] = 228
+        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA)
+
+    def screen(rows):
+        return rows.swapaxes(0, 1) if horizontal else rows
+
+    canvas = StripCanvas(horizontal=horizontal)
+    prev = view(0)
+    canvas.seed(screen(prev))
+    pos = 0
+    for y in (17, 178, 83, 32):
+        curr = view(y)
+        result = classify_and_match(prev, curr)
+        assert (result.delta, result.header, result.footer) == (y-pos, top, footer)
+        stats = canvas.apply_match(screen(curr), result, reverse_trim=True)
+        assert stats.trimmed == (y < pos)
+        assert np.array_equal(pixels(canvas.materialize()), screen(view(0, h+y)))
+        prev, pos = curr, y
+
+
+def test_shared_whitespace_is_not_a_bar():
+    doc = document(285).copy()
+    doc[:140] = doc[532:790] = 248
+    for alpha in (0, .25):
+        a, b = (frame(doc, y, alpha=alpha) for y in (0, 65))
+        result = classify_and_match(a, b)
+        assert (result.delta, result.header, result.footer) == (65, 0, 0)
 
 
 def test_bottom_activity_and_reverse():
