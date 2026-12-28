@@ -228,13 +228,15 @@ class WorkbenchSplit(QWidget):
             tip = ("收起" if button.isChecked() else "展开") + _LABELS[key]
             if key != "reference" or self.panel:
                 button.setToolTip(f"{tip} (Ctrl+{number})" if present else "当前记录不含原图")
-        empty = all(card.isHidden() for card in self.panes.values())
-        self.empty.setVisible(empty)
-        self.splitter.setVisible(not empty)
-        # Qt 会分轮传递最小尺寸。恢复或关闭一栏后，下一次缩窗必须立即按可见栏数计算。
-        self.splitter.refresh()
-        self.layout().activate()
-        self.host.layout().activate()
+        widths = [card.minimumWidth() for card in self.panes.values() if not card.isHidden()]
+        self.empty.setVisible(not widths)
+        self.splitter.setVisible(bool(widths))
+        # 分隔条的显隐要到下一轮布局才更新。只同步缩窗下限，不在点击栈内强排各栏正文。
+        minimum = sum(widths) + max(0, len(widths) - 1) * self.splitter.handleWidth()
+        if minimum != self.splitter.minimumWidth():
+            self.splitter.setMinimumWidth(minimum)
+            self.updateGeometry()
+            self.host.layout().activate()
         self.schedule()
 
     def toggle(self, key):
@@ -295,10 +297,10 @@ class WorkbenchSplit(QWidget):
         panel.layout().setContentsMargins(0, 0, 0, 0)
         panel.collapse.setToolTip("关闭译文 (Esc)")
         panel.collapse.setAccessibleName("关闭译文")
-        panel.dismissed.connect(self._dismiss)
         if not isinstance(self.host.text_pane, DocumentPane):
             source = self.host._table if panel.cells else self.host.text_pane._text
             self.link = ComparisonLink(self, panel, source)
+        panel.dismissed.connect(self._dismiss)
         self._sync_cards()
         panel.show()
 
@@ -309,16 +311,22 @@ class WorkbenchSplit(QWidget):
         return True
 
     def _dismiss(self):
-        panel = self.panel
-        if self.sender() is panel:
-            # 原面板要等到下一轮事件才销毁。先移出栈，否则立即重开会收到一次 Hide 并取消新任务。
-            self.panes["reference"].stack.removeWidget(panel)
-            for widget in (panel.title, panel.direction, panel.collapse):
-                widget.setParent(panel)
-            self.panel = self.link = None
-            self.host.sync_translation()
-            self.folded.discard("reference")
-            self._sync_cards()
+        panel = self.sender()
+        if panel is not self.panel:
+            return
+        self.panel = self.link = None
+        panel.progressChanged.disconnect(self.host._sync_translation_progress)
+        card = self.panes["reference"]
+        card.stack.removeWidget(panel)
+        card.progress._slide.stop()
+        card.progress.hide()
+        # 卡头拥有这些控件。不能在 × 的 clicked 栈中把发送者搬回面板。
+        for widget in (panel.title, panel.direction, panel.collapse):
+            widget.hide()
+            widget.deleteLater()
+        self.host.sync_translation()
+        self.folded.discard("reference")
+        self._sync_cards()
 
     def schedule(self, *_):
         self._layout.start(0)

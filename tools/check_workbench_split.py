@@ -55,7 +55,8 @@ def geometry(dialog):
     for a, b in combinations(space.cards.values(), 2):
         assert not a.intersects(b)
     for kind in (QComboBox, QPushButton, QToolButton):
-        assert not any(b.isVisible() for b in dialog.findChildren(kind))
+        # 金额选项是工具组专用的小箭头，只有它按规范使用 QToolButton。
+        assert all(b is dialog._amount_caret for b in dialog.findChildren(kind) if b.isVisible())
     controls = [b for kind in (AppButton, AppDropdown) for b in dialog.findChildren(kind) if b.isVisible()]
     assert sum(b.kind == "primary" for b in controls if isinstance(b, AppButton)) <= 1
     for button in controls:
