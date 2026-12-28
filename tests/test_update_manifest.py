@@ -37,6 +37,17 @@ def test_prerelease_version_order_and_rejection():
             version_key(invalid)
 
 
+def test_prerelease_manifest_roundtrip(bundle, tmp_path):
+    from tools.build_release_manifest import build_release
+    from update import parse_manifest
+
+    version = "0.5.4-rc.1"
+    data = build_release(bundle, tmp_path / "release", version, "预发布", BASE)
+    parsed = parse_manifest((tmp_path / "release/manifest.json").read_bytes(), BASE + "/manifest.json")
+    assert parsed["version"] == version
+    assert all(entry["url"].startswith(f"{BASE}/") for entry in data["layers"].values())
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
