@@ -153,6 +153,9 @@ def running(seed, *, region=None, horizontal=False):
             patch('capture.longshot_platform.verify_scroll_target'), patch('capture.longshot_engine.QCursor.setPos'), \
             patch('capture.longshot_platform.send_scroll_step') as send:
         e.start_session(shot, region, region, QRect, lambda _: 0, lambda: 0)
+        # 合成会话只由 observe() 提供帧；定时器仍可保持 active 供状态断言，但不得调用假抓屏器。
+        e._timer.timeout.disconnect(e._on_timer)
+        e._timer.timeout.connect(lambda: None)
         e._timer.stop()
         if horizontal:
             e.set_direction(True)

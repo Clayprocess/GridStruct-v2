@@ -4,7 +4,7 @@ import gc
 from threading import Event, get_ident
 
 import cv2
-from time import perf_counter
+from time import perf_counter, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -107,6 +107,22 @@ def test_detached_static_match_never_relocks():
     sequence.track = TrackStatus.DETACHED_AMBIGUOUS
     sequence.commit(seed, engine.MatchResult(engine.V.STATIC), reverse=False, detached=True)
     assert sequence.track == TrackStatus.DETACHED_AMBIGUOUS
+
+
+def test_detached_ambiguous_survives_slow_timer_dispatch(qapp):
+    page = np.random.default_rng(301).integers(0, 256, (1800, 300, 4), np.uint8)
+    with running(page[:600]) as (e, _, _):
+        automatic(e)
+        observe(e, page[:600])
+        e.receipt(-120)
+        sample = page[1000:1600].copy()
+        sample[:, :150] = page[200:800, :150]
+        observe(e, sample, 3)
+        sleep(.03)
+        qapp.processEvents()
+        drain(e)
+        assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+        assert e.snapshot.status_text == '内容重复/跳帧，请手动微滚对齐'
 
 
 def test_detached_ambiguous_static_frames_never_relock(qapp):
