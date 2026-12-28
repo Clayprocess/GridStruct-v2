@@ -552,6 +552,7 @@ class SettingsDialog(BaseDialog):
         glossary = load_glossary(settings=self._s)
         self._glossary = glossary
         self._root.setProperty("glossaryEnabled", glossary.enabled)
+        self._glossary_enabled.setChecked(glossary.enabled)
         self._root.setProperty("glossaryTotal", glossary.total_entries)
         self._root.setProperty("glossaryEnabledFiles", sum(item.enabled for item in glossary.files))
         self._root.setProperty("glossaryFiles", [

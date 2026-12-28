@@ -590,6 +590,55 @@ Rectangle {
                     id: packageSection
                     category: 5
                     GeminiRow {
+                        objectName: "packageRow"
+                        title: "离线翻译包（中英互译） · " + (root.packageInfo.status || "")
+                        hint: "约 1 GB，安装后可离线使用。仅点击下载时联网。"
+                        keywords: "扩展包 离线包 中英互译扩展包 下载 继续下载 取消 清除 ZIP 导入 安装"
+                        stacked: true
+                        GeminiPillButton {
+                            objectName: "download"
+                            glyph: root.packageInfo.downloading ? "stop" : "download"
+                            text: root.packageInfo.download || "下载翻译包"
+                            enabled: !!root.packageInfo.canDownload
+                        }
+                        GeminiPillButton {
+                            objectName: "importZip"
+                            text: "导入本地 ZIP"
+                            enabled: !root.packageInfo.busy
+                        }
+                        GeminiPillButton {
+                            objectName: "discard"
+                            glyph: "trash"
+                            text: "清除未完成的下载"
+                            visible: !!root.packageInfo.clearable
+                        }
+                    }
+                    GeminiRow {
+                        title: "管理离线翻译包"
+                        hint: "释放内存会中断正在进行的翻译。"
+                        keywords: "卸载 扩展包 离线包"
+                        stacked: true
+                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "释放翻译内存"; enabled: !root.packageInfo.busy }
+                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载翻译包"; enabled: !!root.packageInfo.canUninstall }
+                    }
+                }
+                Section {
+                    id: preparation
+                    category: 5
+                    GeminiRow {
+                        title: "启动后自动准备离线翻译"
+                        keywords: "启动后延迟预热离线翻译"
+                        hint: root.tray ? "默认关闭。提前加载可加快首次翻译，空闲 5 分钟后释放内存。" : root.trayHint
+                        Toggle { objectName: "warmup"; label: "启动后自动准备离线翻译"; enabled: root.tray }
+                    }
+                    GeminiRow {
+                        title: "存储与许可"
+                        hint: "保存在应用数据目录的 translation 文件夹，内附许可。"
+                    }
+                }
+                Section {
+                    category: 5
+                    GeminiRow {
                         title: "表格术语表"
                         keywords: "表格 术语 词表 glossary 翻译 单元格 直出 本地"
                         hint: "仅用于表格单元格整格精确直出，不影响段落翻译；词表保存在本地应用数据目录。"
@@ -598,7 +647,6 @@ Rectangle {
                     GeminiRow {
                         title: "管理表格术语表"
                         keywords: "导入 打开目录 重新加载 TSV CSV TXT"
-                        stacked: true
                         GeminiPillButton {
                             objectName: "glossaryImport"
                             text: "导入词表"
@@ -657,52 +705,6 @@ Rectangle {
                                 }
                             }
                         }
-                    }
-                    GeminiRow {
-                        objectName: "packageRow"
-                        title: "离线翻译包（中英互译） · " + (root.packageInfo.status || "")
-                        hint: "约 1 GB，安装后可离线使用。仅点击下载时联网。"
-                        keywords: "扩展包 离线包 中英互译扩展包 下载 继续下载 取消 清除 ZIP 导入 安装"
-                        stacked: true
-                        GeminiPillButton {
-                            objectName: "download"
-                            glyph: root.packageInfo.downloading ? "stop" : "download"
-                            text: root.packageInfo.download || "下载翻译包"
-                            enabled: !!root.packageInfo.canDownload
-                        }
-                        GeminiPillButton {
-                            objectName: "importZip"
-                            text: "导入本地 ZIP"
-                            enabled: !root.packageInfo.busy
-                        }
-                        GeminiPillButton {
-                            objectName: "discard"
-                            glyph: "trash"
-                            text: "清除未完成的下载"
-                            visible: !!root.packageInfo.clearable
-                        }
-                    }
-                    GeminiRow {
-                        title: "管理离线翻译包"
-                        hint: "释放内存会中断正在进行的翻译。"
-                        keywords: "卸载 扩展包 离线包"
-                        stacked: true
-                        GeminiPillButton { id: release; objectName: "release"; glyph: "memory-release"; text: "释放翻译内存"; enabled: !root.packageInfo.busy }
-                        GeminiPillButton { objectName: "uninstall"; glyph: "trash"; text: "卸载翻译包"; enabled: !!root.packageInfo.canUninstall }
-                    }
-                }
-                Section {
-                    id: preparation
-                    category: 5
-                    GeminiRow {
-                        title: "启动后自动准备离线翻译"
-                        keywords: "启动后延迟预热离线翻译"
-                        hint: root.tray ? "默认关闭。提前加载可加快首次翻译，空闲 5 分钟后释放内存。" : root.trayHint
-                        Toggle { objectName: "warmup"; label: "启动后自动准备离线翻译"; enabled: root.tray }
-                    }
-                    GeminiRow {
-                        title: "存储与许可"
-                        hint: "保存在应用数据目录的 translation 文件夹，内附许可。"
                     }
                 }
                 AboutHero {

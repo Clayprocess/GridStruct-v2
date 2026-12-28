@@ -95,9 +95,13 @@ class Glossary:
             self.enabled = bool(enabled)
         if disabled_files is not None:
             self.disabled_files = {str(name) for name in disabled_files}
-        self.directory.mkdir(parents=True, exist_ok=True)
         entries: dict[str, str] = {}
         summaries: list[GlossaryFile] = []
+        if not self.directory.exists():
+            self.entries = entries
+            self.files = ()
+            self.fingerprint = ""
+            return self
         for path in sorted((p for p in self.directory.iterdir() if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES),
                            key=lambda item: (item.name.casefold(), item.name)):
             file_entries, error = _read_file(path)
