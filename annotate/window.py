@@ -158,12 +158,16 @@ class AnnotationWindow(QWidget):
         self._toolbar.raise_()
         if sys.platform == "win32":
             # 激活画布会把同属 TOPMOST 带的独立工具条压到后面，必须在 Win32 层重排。
-            user32 = ctypes.windll.user32
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, wintypes.UINT]
+            user32.SetWindowPos.restype = wintypes.BOOL
             flags = 0x0001 | 0x0002 | 0x0010  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
             hwnd_toolbar = int(self._toolbar.winId())
             hwnd_annotation = int(self.winId())
-            user32.SetWindowPos(hwnd_annotation, -1, 0, 0, 0, 0, flags)
-            user32.SetWindowPos(hwnd_toolbar, -1, 0, 0, 0, 0, flags)
+            user32.SetWindowPos(wintypes.HWND(hwnd_annotation), wintypes.HWND(-1), 0, 0, 0, 0, flags)
+            user32.SetWindowPos(wintypes.HWND(hwnd_toolbar), wintypes.HWND(-1), 0, 0, 0, 0, flags)
 
     def _screen_changed(self, screen):
         self._target_screen = screen
