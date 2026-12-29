@@ -539,3 +539,125 @@ def test_append_at_limit():
     assert image.height() == 29000 and image.width() == 1400
     last = np.frombuffer(image.constBits(), np.uint8).reshape(29000, 1400, 4)[-20:]
     assert np.array_equal(last, rows[720:740])
+
+
+def test_track_cannot_turn_a_gap_into_a_perfect_small_step():
+    rng = np.random.default_rng(10)
+    tile = np.full((624, 960), 249, np.uint8)
+    for y in range(0, 624, 48):
+        tile[y+3:y+13, ::2] = rng.integers(0, 256, (10, 480), np.uint8)
+    page = np.tile(tile, (3, 1))
+    a, b, c = (frame(page, pos) for pos in (0, 648, 24))
+    for view in (a, b, c):
+        view[:, 0, :3] = np.arange(640, dtype=np.uint8)[:, None]
+    assert np.array_equal(b, c)
+    for reverse in (False, True):
+        result = classify_and_match(a, b, allow_reverse=reverse)
+        assert result.verdict == V.AMBIGUOUS and result.delta == 0
+        gap = classify_and_match(a, b, allow_reverse=reverse, expected_delta=648)
+        assert (gap.verdict, gap.delta) == (V.NO_OVERLAP, 648)
+        assert gap.period == 624 and 648 in gap.unverifiable
+        assert classify_and_match(a, b, expected_delta=24, expected_tolerance=2).verdict == V.AMBIGUOUS
+
+
+_ALIAS_STEPS = (3, 7, 8, 9, 11, 14, 17, 19, 24)
+
+
+@pytest.mark.parametrize('h,w,periods,steps,total', [
+    (640, 960, range(560, 629, 4), _ALIAS_STEPS, 972),
+    (640, 960, range(605, 631), _ALIAS_STEPS+(25, 29, 36), 1872),
+    (2160, 3840, (2050, 2100, 2112, 2120, 2136, 2140, 2144, 2148, 2152),
+     (3, 8, 11, 19, 24, 25), 108),
+], ids=['972', '1872', '4k-108'])
+def test_periodic_jump_matrix(h, w, periods, steps, total):
+    errors, samples = [], []
+    for seed in ((10,) if h == 2160 else (10, 188, 1234)):
+        for p in periods:
+            page = np.tile(document(seed, w)[:p], (3, 1))
+            for alpha in (.10, .25):
+                a = frame(page, 0, height=h, alpha=alpha)
+                for d in steps:
+                    b = frame(page, p+d, height=h, alpha=alpha)
+                    assert np.array_equal(b, frame(page, d, height=h, alpha=alpha))
+                    start = perf_counter_ns()
+                    result = classify_and_match(a, b, allow_reverse=False)
+                    samples.append(perf_counter_ns()-start)
+                    if result.verdict in ACCEPT or result.delta:
+                        errors.append((p, d, alpha, seed, result))
+    timings(f'periodic false joins {len(errors)}/{total}', samples)
+    assert len(samples) == total and not errors, errors[:5]
+
+
+def toolbar_pair(h, w, step):
+    page = document(4242, w).copy()
+    tile = np.random.default_rng(82).integers(0, 256, (4, w), np.uint8)
+    bar = np.tile(tile, (12, 1))
+    for x in range(20, w, 160):
+        text(bar, 'Add', x, 30)
+    page[:48] = page[h-40:h+8] = bar
+    shifted = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (w, h),
+                             flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return frame(page, 0, height=h), frame(shifted, 0, height=h)
+
+
+@pytest.mark.parametrize('h,w', [(520, 640), (2160, 3840)])
+@pytest.mark.parametrize('step', [10, 10.4])
+def test_repeated_toolbar(h, w, step):
+    a, b = toolbar_pair(h, w, step)
+    result = classify_and_match(a, b, allow_reverse=False)
+    assert result.verdict == (V.EXACT if step == 10 else V.TOLERANT)
+    assert result.delta == 10
+    if step != 10:
+        assert result.seam_row == h-10
+
+
+@pytest.mark.parametrize('step', [10, 10.4])
+def test_repeated_edges_without_distinct_body(step):
+    tile = np.random.default_rng(41).integers(0, 256, (4, 640), np.uint8)
+    page = np.tile(tile, (140, 1))
+    b = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (640, 520))
+    result = classify_and_match(frame(page, 0, height=520), frame(b, 0, height=520))
+    assert result.verdict not in ACCEPT and result.delta == 0
+
+
+@pytest.mark.parametrize('h,w', [(520, 640), (2160, 3840)])
+@pytest.mark.parametrize('bad', ['row', 'last', 'amount', 20, 31, 43])
+def test_interpolation_does_not_hide_rewrites(h, w, bad):
+    a, b = toolbar_pair(h, w, 10.4)
+    cut = h-10
+    if bad == 'row':
+        b[cut-64, :, :3] = 0
+    elif bad == 'last':
+        b[cut-1, 140:154, :3] = 255
+    elif bad == 'amount':
+        cv2.putText(b, '89470.66', (120, cut-58), cv2.FONT_HERSHEY_SIMPLEX,
+                    .55, (32, 32, 32, 255), 1, cv2.LINE_AA)
+    else:
+        b[cut-bad:cut, :, :3] = 255
+    result = classify_and_match(a, b)
+    assert result.verdict not in ACCEPT and not result.delta
+
+
+@pytest.mark.parametrize('scene', ['dense', 'periodic', 'toolbar'])
+def test_4k_match_budget(scene):
+    h, w = 2160, 3840
+    samples = []
+    if scene == 'dense':
+        page = document(991, w)
+        pairs = [(frame(page, i*23, height=h, alpha=.25),
+                  frame(page, i*23+step, height=h, alpha=.25), step)
+                 for i, step in enumerate(STEPS)]
+    elif scene == 'periodic':
+        page = np.tile(document(10, w)[:2120], (3, 1))
+        pairs = [(frame(page, 0, height=h, alpha=.25), frame(page, 2144, height=h, alpha=.25), 0)]
+    else:
+        pairs = [(*toolbar_pair(h, w, 10.4), 10)]
+    for a, b, step in pairs:
+        classify_and_match(a, b)
+    for a, b, step in pairs * (80//len(pairs)):
+        start = perf_counter_ns()
+        result = classify_and_match(a, b)
+        samples.append(perf_counter_ns()-start)
+        assert result.delta == step and (result.verdict in ACCEPT) == bool(step)
+    timings(f'4K {scene}', samples)
+    assert np.percentile(samples, 95) < 15_000_000
