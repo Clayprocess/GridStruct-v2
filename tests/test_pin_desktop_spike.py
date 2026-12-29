@@ -52,22 +52,23 @@ class DpiProbe(QWidget):
         assert self.trace == [(hwnd, 144, 144, 0)], detail
 
 
-def test_qwidget_native_event_through_cpp_bridge(qapp):
+def test_decode_zero_length_pyside_message_pointer():
+    from PySide6.QtCore import QByteArray
     from shiboken6 import VoidPtr
 
-    from pin.desktop import MSG, SIZE
+    from pin.desktop import MSG, SIZE, Win32Desktop
 
-    # 经 QWidgetWindow 转回 Python，让 PySide 自己创建回调参数。
-    win = DpiProbe()
-    win.show()
-    hwnd = int(win.winId())
-    win.reset_trace()
+    # MSVC 绑定直接调用 QWindow.nativeEvent 会走基类。真实分派由 HWND 探针验证。
+    # 跨平台只复现 PySide 回调参数：地址有效，但 VoidPtr 的缓冲区长度为零。
     size = SIZE(401, 203)
-    msg = MSG(hwnd, 0x02E4, 144, C.addressof(size))
-    handled, result = win.windowHandle().nativeEvent(KIND, VoidPtr(C.addressof(msg)))
-    win.check_reply(hwnd, result, size)
-    assert handled is True
-    win.close()
+    msg = MSG(HWND, 0x02E4, 144, C.addressof(size))
+    message = VoidPtr(C.addressof(msg), 0)
+    assert len(message) == 0 and int(message) == C.addressof(msg)
+    event = Win32Desktop.decode(QByteArray(KIND), message)
+    assert event.kind == "dpi_scaled_size" and event.hwnd == HWND
+    assert (event.dpi, event.size) == (144, (401, 203))
+    assert event.write_size((519, 319)) == (True, 1)
+    assert (size.cx, size.cy) == (519, 319)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows QPA 和真实 HWND")
@@ -265,6 +266,16 @@ def check_work_edges():
         actual = port.frame(win)
         assert actual == Rect(561 if x else 0, 641 if y else 0, 238, 158), actual
         assert actual.clamp(work) == actual
+    # 超大轴保留左上原点，另一轴仍须独立纠正取整越界。
+    for requested, expected in (
+        (Rect(0, 0, 805, 805), Rect(0, 0, 805, 805)),
+        (Rect(0, 642, 805, 158), Rect(0, 641, 805, 158)),
+        (Rect(562, 0, 238, 805), Rect(561, 0, 238, 805)),
+    ):
+        port.set_frame(win, requested)
+        app.processEvents()
+        actual = port.frame(win)
+        assert actual == expected, (requested, actual)
     # 拖动时允许跨屏，不能把有意超出工作区的框吸回屏内。
     crossing = Rect(700, 700, 200, 200)
     port.set_frame(win, crossing)

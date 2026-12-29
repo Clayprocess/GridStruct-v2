@@ -277,13 +277,13 @@ class QtDesktop:
         point = QPointF(float(x), float(y)).toPoint()
         size = QSizeF(float(w), float(h)).toSize()
         work = monitor.work
-        if rect.clamp(work) == rect:
-            # Qt 独立舍入位置与尺寸。只纠正原本在工作区内的框，跨屏拖动允许越界。
-            actual = _qt_frame(monitor, point, size)
-            if actual.x + actual.w > work.x + work.w:
-                point.setX(point.x() - 1)
-            if actual.y + actual.h > work.y + work.h:
-                point.setY(point.y() - 1)
+        # 超大框贴住左上角时 clamp 也可能原样返回。逐轴只纠正 Qt 舍入造成的越界。
+        clamped = rect.clamp(work)
+        actual = _qt_frame(monitor, point, size)
+        if rect.w <= work.w and rect.x == clamped.x and actual.x + actual.w > work.x + work.w:
+            point.setX(point.x() - 1)
+        if rect.h <= work.h and rect.y == clamped.y and actual.y + actual.h > work.y + work.h:
+            point.setY(point.y() - 1)
         win.setGeometry(*point.toTuple(), *size.toTuple())
 
     def decode(self, kind, message):
