@@ -662,3 +662,19 @@ def test_hold_budget_restarts_across_operations(qapp, action, monkeypatch):
         observe(e, page[14:654])
         assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
         assert e.snapshot.viewport_range == (0, 640)
+
+
+def test_unmeasured_gap_cannot_relock_on_forward_copy():
+    page = np.random.default_rng(212).integers(0, 256, (2040, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page[1400:1960] = page[80:640]
+    seq = engine.ScrollSequence(page[:640])
+    assert seq.advance(engine.Frame(page[800:1440])).verdict == engine.V.NO_OVERLAP
+    assert engine.classify_and_match(page[:640], page[1400:]).delta == 80
+    assert engine.classify_and_match(page[800:1440], page[1400:]).delta == 600
+    assert seq.advance(engine.Frame(page[1400:])).verdict == engine.V.NO_OVERLAP
+    assert seq.track == TrackStatus.DETACHED_GAP
+    assert np.array_equal(pixels(seq.canvas.materialize()), page[:640])
+    assert seq.advance(engine.Frame(page[400:1040])).delta == 400
+    assert seq.track == TrackStatus.LOCKED
+    assert np.array_equal(pixels(seq.canvas.materialize()), page[:1040])

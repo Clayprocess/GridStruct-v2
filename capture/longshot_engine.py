@@ -70,6 +70,8 @@ class Frame:
     expected_tolerance: float | None = None
     manual_notches: float = 0
     probe_px: float = 0
+    operation: tuple[int, bool] = (0, False)
+    backtracking: bool = False
 
 
 class BridgeFrameQueue:
@@ -124,8 +126,9 @@ class ScrollSequence:
         self.canvas = StripCanvas(horizontal=horizontal, dpr=dpr)
         self.stats = self.canvas.seed(self.rows(self.inner))
         self.previous = self.rivals = None
+        self._gap = None
         self.track = TrackStatus.LOCKED
-        self._held = 0
+        self.reset_hold()
 
     def rows(self, frame):
         return frame.swapaxes(0, 1) if self.horizontal else frame
@@ -223,6 +226,11 @@ class ScrollSequence:
         return MatchResult(V.EXACT, motion.delta, motion.header, motion.footer, motion.seam_row,
                            body_bounds=motion.body_bounds)
 
+    def reset_hold(self):
+        self._held = 0
+        self._held_since = self._travel = self._offset = self._projected = 0
+        self._operation = None
+
     def _hold(self, frame, motion):
         # 只有近屏周期的边缘副本可能靠微滚消歧。密集重复行、候选溢出或
         # 框外证据冲突无法估计安全步幅，保持原有的立即脱锁行为。
@@ -230,9 +238,11 @@ class ScrollSequence:
         if motion.period*4 < 3*height:
             return False
         now = frame.timestamp or monotonic()
-        if not self._held:
+        # 自动回执超时切手动时 generation 不变，也要开始新的暂缓窗口。
+        if frame.operation != self._operation:
+            self.reset_hold()
+            self._operation = frame.operation
             self._held_since = now
-            self._travel = self._offset = self._projected = 0
         # 候选相对于未动的锚点，只累计相邻差值，绝不据此写入画布。
         offset = min(motion.competitors, key=abs)
         changed = not self._held or offset != self._offset
@@ -244,6 +254,36 @@ class ScrollSequence:
             self._projected += frame.probe_px
         return self._held < 6 and now-self._held_since < .5 and self._projected <= height-48
 
+    def _recover_gap(self, sample, motion, frame):
+        gap = self._gap
+        if self.canvas.viewport_start+motion.delta+self.span <= self.canvas.length:
+            history = self._history(sample)
+            return history if history.verdict in _ACCEPT else gap.motion
+
+        if gap.motion.unverifiable:
+            # 缺口后 +1 行就可能让 +648 的副本变成看似唯一的 +25。反向回执
+            # 仅允许复核，必须同时看到原缺口帧和新帧在真实回退位置的交集。
+            if not frame.backtracking and frame.manual_notches >= 0:
+                return gap.motion
+            shift = motion.delta-gap.motion.delta
+            if shift >= 0 or not context_consistent(gap.rows, sample, shift, 0, self.span, motion, period=True):
+                return gap.motion
+            # 缺口帧若也能按小步副本解释当前交集，就没有证据证明已回退。
+            for rival in gap.positions:
+                if (rival not in gap.motion.unverifiable
+                        and context_consistent(gap.rows, sample, motion.delta-rival, 0, self.span, motion)):
+                    return gap.motion
+        else:
+            # 普通失配可能只是无关的过渡帧。若两帧仍可配准，则须能解释
+            # 从缺口退回锚点覆盖范围的行程，不能靠继续前滚的副本增长。
+            link = classify_and_match(gap.rows, sample, header_hint=self.stats.header,
+                                      footer_hint=self.stats.footer)
+            body = self.span-self.stats.header-self.stats.footer
+            returned = link.verdict in _ACCEPT and link.delta < 0 and motion.delta-link.delta >= body-48
+            if link.verdict != V.NO_OVERLAP and not returned:
+                return gap.motion
+        return motion
+
     def advance(self, frame: Frame):
         sample = self.rows(_opaque_copy(frame.pixels))
         inner = sample[self.start:self.start+self.span]
@@ -254,7 +294,9 @@ class ScrollSequence:
             motion = classify_and_match(self.inner, inner, header_hint=self.stats.header,
                                         footer_hint=self.stats.footer, expected_delta=frame.expected_delta,
                                         expected_tolerance=frame.expected_tolerance)
-            if self.track != TrackStatus.LOCKED and motion.verdict in _STILL:
+            if self._gap and motion.verdict in _ACCEPT:
+                motion = self._recover_gap(sample, motion, frame)
+            elif self.track != TrackStatus.LOCKED and motion.verdict in _STILL:
                 history = self._history(inner)
                 if history.verdict in _ACCEPT:
                     motion = history
@@ -266,7 +308,7 @@ class ScrollSequence:
         detached = self.track != TrackStatus.LOCKED
         if not detached and motion.verdict == V.AMBIGUOUS and self._hold(frame, motion):
             return motion
-        self._held = 0
+        self.reset_hold()
         return self.commit(sample, motion, frame.reverse, detached)
 
     def commit(self, sample, motion, reverse, detached):
@@ -294,8 +336,12 @@ class ScrollSequence:
                     self.previous = _Observation(self.anchor, (self.stats.viewport_start,), motion)
                 self.stats, self.anchor = stats, sample
                 self.track = TrackStatus.LOCKED
+                self._gap = None
                 return motion
             motion = MatchResult(V.NO_OVERLAP)
+        if (not context and motion.verdict == V.NO_OVERLAP
+                and (not self._gap or (motion.unverifiable and not self._gap.motion.unverifiable))):
+            self._gap = _Observation(sample, motion.competitors, motion)
         self.track = (TrackStatus.DETACHED_GAP if motion.verdict == V.NO_OVERLAP
                       else TrackStatus.DETACHED_AMBIGUOUS)
         return motion
@@ -440,6 +486,7 @@ class LongShotWorker(Thread):
         if kind == 'frame':
             motion = sequence.advance(data)
         elif kind in ('drag', 'tail'):
+            sequence.reset_hold()
             if data is None:
                 shown = None
             elif verify_tail_seam(sequence.inner, data[:sequence.span], footer=sequence.stats.footer,
@@ -471,6 +518,7 @@ class _Step:
     corrected: bool = False
     tag: int = 0
     learn: bool = False
+    backtracking: bool = False
     probe_offset: int | None = None
     expected_delta: float | None = None
     expected_tolerance: float | None = None
@@ -849,7 +897,9 @@ class LongShotEngine(QObject):
             self._wheel_notches = 0
         self._worker.post('frame', Frame(pixels, not self._automatic and self._reverse,
                                          expected_delta=expected, expected_tolerance=tolerance,
-                                         timestamp=monotonic(), manual_notches=manual, probe_px=probe))
+                                         timestamp=monotonic(), manual_notches=manual, probe_px=probe,
+                                         operation=(self._generation, self._automatic),
+                                         backtracking=bool(step and step.backtracking)))
 
     def _send(self, notches, corrected=False, *, probe_offset=None):
         try:
@@ -874,6 +924,7 @@ class LongShotEngine(QObject):
         desired = round((120 if self._horizontal else -120)*step.notches)
         if delta == desired:
             step.received = monotonic()
+            step.backtracking = tag == step.tag and step.notches < 0
             if tag == step.tag and step.notches > 0 and not step.corrected:
                 step.learn = step.probe_offset is None and not self._backtracks
                 if step.learn:

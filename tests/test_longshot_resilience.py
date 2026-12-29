@@ -456,7 +456,7 @@ def test_calibrated_half_notch_recaptures_periodic_gap(qapp):
         assert np.array_equal(pixels(output[0]), page)
 
 
-@pytest.mark.parametrize('mode', ['auto', 'manual', 'resume'])
+@pytest.mark.parametrize('mode', ['auto', 'manual', 'resume', 'wheel'])
 def test_periodic_gap_resample_cannot_drop_a_screen(qapp, mode):
     from capture.longshot_match import MatchVerdict, classify_and_match
     from tests.longshot_support import pixels, wait
@@ -514,9 +514,12 @@ def test_periodic_gap_resample_cannot_drop_a_screen(qapp, mode):
             send.assert_not_called()
             observe(e, tile[649:], 3)
             assert e.snapshot.track == TrackStatus.DETACHED_GAP
-            # 无滚轮事件时，先由历史完整覆盖的唯一视口恢复。
-            observe(e, tile[:640])
-            assert e.snapshot.track == TrackStatus.LOCKED
+            if mode == 'wheel':
+                e._wheel(120)
+            else:
+                # 无滚轮事件时，先由历史完整覆盖的唯一视口恢复。
+                observe(e, tile[:640])
+                assert e.snapshot.track == TrackStatus.LOCKED
         observe(e, tile[22:662])
         assert e.snapshot.viewport_range == (base+22, base+662)
         if auto:
