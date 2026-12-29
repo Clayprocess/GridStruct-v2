@@ -405,3 +405,52 @@ def test_repeated_table_stops_without_compensation(qapp, scrollbar):
         assert image_of(e._worker.sequence.canvas).toImage() == original
         observe(e, pixmap_bgra(QPixmap.fromImage(original)))
         assert e.snapshot.track == TrackStatus.LOCKED
+
+
+def test_calibrated_half_notch_recaptures_periodic_gap(qapp):
+    from tests.longshot_support import pixels, wait
+
+    # 前三步都由多段平滑滚动完成，每档 1296 行，第四步半档瞬跳 648 行。
+    base = 1296 + 648 + 648
+    page = np.random.default_rng(10).integers(0, 256, (base+1288, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    tile = page[base:]
+    tile[624:640] = tile[:16]
+    tile[648:1264] = tile[24:640]
+    tile[1264:1288] = tile[16:40]
+    # 两端相隔 624 行的副本完全一致。只有补采才看得到中间独有的 8 行。
+    assert np.array_equal(tile[24:640], tile[648:1264])
+    with running(page[:640]) as (e, send, output):
+        automatic(e)
+        observe(e, page[:640])
+        y = 0
+        for notch in (1, .5, .5):
+            assert send.call_args.args[1] == notch
+            e.receipt(round(-120*notch), send.call_args.args[2])
+            for _ in range(int(12*notch)):
+                y += 108
+                observe(e, page[y:y+640])
+                assert e.snapshot.viewport_range == (y, y+640)
+            e._step.last_move -= .11
+            observe(e, page[y:y+640], 2)
+        assert send.call_args.args[1] == .5
+        e.receipt(-60, send.call_args.args[2])
+        observe(e, tile[648:])
+        assert e.snapshot.track == TrackStatus.DETACHED_GAP and e.snapshot.automatic
+        assert e.snapshot.viewport_range == (base, base+640)
+        e._step.received -= .36
+        observe(e, tile[648:])
+        assert send.call_args.args[1] == -.5
+        e.receipt(60, send.call_args.args[2])
+        observe(e, tile[22:662])
+        assert e.snapshot.track == TrackStatus.LOCKED
+        e._step.last_move -= .11
+        observe(e, tile[22:662], 2)
+        assert send.call_args.args[1] == .5
+        e.receipt(-60, send.call_args.args[2])
+        for pos in (628, 648):
+            observe(e, tile[pos:pos+640])
+            assert e.snapshot.viewport_range == (base+pos, base+pos+640)
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page)

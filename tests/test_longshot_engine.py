@@ -497,3 +497,47 @@ def test_ui_dispatch_latency(qapp):
     median, p95 = np.percentile(samples, (50, 95))
     print(f'1080p UI tick incl. DIB copy n={len(samples)} p50={median:.3f} p95={p95:.3f} ms')
     assert p95 < 2
+
+
+@pytest.mark.parametrize('auto', [False, True])
+@pytest.mark.parametrize('offset', [6, 14, 22])
+def test_bridge_transient_header_without_leaving_lock(qapp, auto, offset):
+    page = np.random.default_rng(10).integers(0, 256, (960, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page[624:664] = page[:40]
+    rival = engine.classify_and_match(page[:640], page[offset:offset+640])
+    assert (rival.verdict, rival.period) == (engine.V.AMBIGUOUS, 624)
+    with running(page[:640]) as (e, send, output):
+        if auto:
+            automatic(e)
+            observe(e, page[:640])
+            e.receipt(-120, send.call_args.args[2])
+        observe(e, page[offset:offset+640])
+        assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.automatic == auto
+        assert e.snapshot.viewport_range == (0, 640)
+        if auto:
+            assert [call.args[1] for call in send.call_args_list] == [1, .5]
+            e.receipt(-60, send.call_args.args[2])
+        for y in (36, 80, 140):
+            observe(e, page[y:y+640])
+            assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.automatic == auto
+            assert e.snapshot.viewport_range == (y, y+640)
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:780])
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+def test_bridge_budget_keeps_original_anchor(timeout):
+    page = np.random.default_rng(10).integers(0, 256, (624, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page = np.tile(page, (2, 1, 1))
+    seq = engine.ScrollSequence(page[:640])
+    for n in range(2 if timeout else 6):
+        y = (n+1)*10
+        motion = seq.advance(engine.Frame(page[y:y+640], timestamp=1+n*(.51 if timeout else .02)))
+        assert motion.verdict == engine.V.AMBIGUOUS
+        assert np.array_equal(seq.inner, page[:640]) and seq.canvas.length == 640
+        if not n:
+            assert seq.track == TrackStatus.LOCKED
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS
