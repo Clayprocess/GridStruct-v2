@@ -297,8 +297,20 @@ class QtDesktop:
             frame = _qt_frame(m, r.topLeft(), r.size())
             return m.dpr == dpr, m.bounds.overlap(frame), -m.bounds.distance2(frame)
 
-        monitor = max(self.snapshot().monitors, key=rank)
-        return _qt_frame(monitor, r.topLeft(), r.size())
+        desktop = self.snapshot()
+        monitor = max(desktop.monitors, key=rank)
+        frame = _qt_frame(monitor, r.topLeft(), r.size())
+        widget = win.frameGeometry()
+        if r == widget:
+            return frame
+        # screenChanged 排队期间，QWindow 仍用旧屏整数 DIP 表示新物理框。
+        # 仅当新屏上的 QWidget 框经旧屏往返能精确复现读数，才可消除这次量化。
+        target = desktop.owner(frame)
+        if target.dpr != monitor.dpr:
+            candidate = _qt_frame(target, widget.topLeft(), widget.size())
+            if monitor.backing_frame(candidate) == frame:
+                return candidate
+        return frame
 
     def set_frame(self, win, rect: Rect) -> None:
         _set_qt_frame(win, rect, self.snapshot())

@@ -90,16 +90,25 @@ def test_same_placement_reconciles_actual_frame(qapp):
 
 
 def test_mixed_dpi(tmp_path):
+    run_desktop(tmp_path)
+
+
+def test_thumbnail_release_before_screen_change(tmp_path):
+    run_desktop(tmp_path, "early-release")
+
+
+def run_desktop(tmp_path, *args):
     screens = [
         dict(name="left", x=0, y=0, width=1920, height=1200, logicalDpi=96, logicalBaseDpi=96),
         dict(name="right", x=1920, y=0, width=2560, height=1440, logicalDpi=96, logicalBaseDpi=96),
     ]
-    (tmp_path / "screens.json").write_text(json.dumps({"screens": screens}))
+    config = {"screens": screens, "synchronousWindowSystemEvents": False}
+    (tmp_path / "screens.json").write_text(json.dumps(config))
     script = Path(__file__).resolve()
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen:configfile=screens.json",
                QT_SCALE_FACTOR="1", QT_SCREEN_SCALE_FACTORS="1.25;1",
                PYTHONPATH=str(script.parents[1]))
-    subprocess.run([sys.executable, str(script)], env=env, cwd=tmp_path, check=True, timeout=45)
+    subprocess.run([sys.executable, str(script), *args], env=env, cwd=tmp_path, check=True, timeout=45)
 
 
 class DesktopProbe(FakeDesktop):
@@ -144,6 +153,14 @@ def check_desktop():
         pin.move_content_to(QPoint(100, 200))
         pin.show()
         pin._set_qr_text(0, "synthetic", QRect(180, 100, 140, 100))
+        if "early-release" in sys.argv:
+            pin._commit(pin._plan(Anchor(0, 0, 307, 257)))
+            app.processEvents()
+            check_thumbnail_release(app, pin, port, early=True)
+            pin._allow_close = True
+            pin.close()
+            app.sendPostedEvents(None, QEvent.DeferredDelete)
+            return
         for modifiers, grab in ((Qt.NoModifier, 25), (Qt.AltModifier, 25), (Qt.NoModifier, 480)):
             check_drag(app, pin, port, modifiers, grab)
         check_interruption(app, pin, port)
@@ -156,11 +173,12 @@ def check_desktop():
         app.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
-def send_move(app, view, modifiers):
+def send_move(app, view, modifiers, *, process=True):
     # 全局 DIP 故意无效，路径完全由 DesktopPort 提供的原生光标决定。
     app.sendEvent(view, QMouseEvent(QEvent.MouseMove, QPointF(2, 2), QPointF(-1, -1),
                                     Qt.NoButton, Qt.LeftButton, modifiers))
-    app.processEvents()
+    if process:
+        app.processEvents()
 
 
 def check_drag(app, pin, port, modifiers, grab):
@@ -227,22 +245,61 @@ def check_interruption(app, pin, port):
     port.set_cursor((2500, 325))
     send_move(app, viewport, Qt.NoModifier)
     QTest.mouseRelease(viewport, Qt.LeftButton, pos=QPoint(20, 20))
-    assert len(port.writes) == count and port.frame(pin) == Rect(300, 250, 514, 314)
+    assert len(port.writes) == count
+    check_frame(pin, port, Rect(300, 250, 514, 314), "deactivate")
     assert abs(pin._qr_actions.y() - 457 / 1.25 - T.SPACE_1) <= 1
+    check_thumbnail_release(app, pin, port)
+
+
+def check_frame(pin, port, expected, stage):
+    handle = pin.windowHandle()
+    screen = handle.screen()
+    actual = port.frame(pin)
+    detail = (
+        f"{stage}: {actual=} {expected=} plan={pin._placement.frame} negotiated={port.negotiated(pin)} "
+        f"QWindow={handle.geometry()} DPR={handle.devicePixelRatio()} "
+        f"QWidget={pin.geometry()} DPR={pin.devicePixelRatioF()} "
+        f"screen={screen.name()} DPR={screen.devicePixelRatio()} writes={port.writes[-3:]}"
+    )
+    assert actual == expected == pin._placement.frame == port.negotiated(pin), detail
+    return detail
+
+
+def check_thumbnail_release(app, pin, port, *, early=False):
     before = pin.state()
     pin._toggle_thumbnail()
     card = port.frame(pin)
+    assert card.size == (258, 178), card
     port.set_cursor((card.x + 10, card.y + 10))
     QTest.mousePress(pin, Qt.LeftButton, pos=QPoint(8, 8))
     port.set_cursor((2630, 330))
-    send_move(app, pin, Qt.NoModifier)
-    assert port.frame(pin) == Rect(2620, 320, *card.size)
+    # 同一轮派发移动和释放，确保覆盖 Qt 尚未交付 screenChanged 的窗口期。
+    send_move(app, pin, Qt.NoModifier, process=not early)
+    detail = check_frame(pin, port, Rect(2620, 320, *card.size), "drag")
+    handle = pin.windowHandle()
+    if early:
+        assert handle.screen().name() == "left" and handle.devicePixelRatio() == 1.25, detail
+        assert pin.geometry() == QRect(2620, 320, 258, 178) != handle.geometry(), detail
+        # 若 QWidget 的位置与实窗不符，不能拿它覆盖 QWindow。
+        with patch.object(pin, "frameGeometry", return_value=pin.geometry().translated(10, 0)):
+            assert port.frame(pin) == Rect(2620, 320, 258, 178), detail
+    count = len(port.writes)
     QTest.mouseRelease(pin, Qt.LeftButton, pos=QPoint(10, 10))
-    assert port.frame(pin) == Rect(2622, 322, 206, 142)
+    expected = Rect(2622, 322, 206, 142)
+    detail = check_frame(pin, port, expected, "release")
+    assert pin._drag is None and port.writes[count:] == [expected], detail
+    for i in range(2):
+        app.processEvents()
+        detail = check_frame(pin, port, expected, f"settled {i}")
+        assert port.writes[count:] == [expected], detail
+        assert pin.geometry() == handle.geometry() == QRect(2622, 322, 206, 142), detail
+        assert handle.screen().name() == "right" and handle.screen().devicePixelRatio() == 1, detail
+        assert pin.devicePixelRatioF() == handle.devicePixelRatio() == 1, detail
     assert pin.state() == before and pin._qr_actions is None
     pin._toggle_thumbnail()
     app.processEvents()
-    assert pin.state() == before and port.frame(pin) == Rect(300, 250, 514, 314)
+    assert pin.state() == before
+    check_frame(pin, port, Rect(300, 250, 514, 314), "expand")
     assert abs(pin._qr_actions.y() - 457 / 1.25 - T.SPACE_1) <= 1
 
 
