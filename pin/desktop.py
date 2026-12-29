@@ -287,11 +287,15 @@ class QtDesktop:
         return _qt_monitor(screen).from_logical(*pos.toTuple())
 
     def frame(self, win) -> Rect:
-        r = win.frameGeometry()
+        # 换屏时 QWidget 可先收到目标 DIP，QWindow 仍在旧 DPR。矩形与倍率必须同源。
+        handle = win.windowHandle()
+        surface = handle if handle is not None else win
+        r = surface.frameGeometry()
+        dpr = surface.devicePixelRatio()
         # QWidget.screen() 会把 PySide 包装归给贴图，销毁时连带清掉截图缓存。
         def rank(m):
             frame = _qt_frame(m, r.topLeft(), r.size())
-            return m.dpr == win.devicePixelRatioF(), m.bounds.overlap(frame), -m.bounds.distance2(frame)
+            return m.dpr == dpr, m.bounds.overlap(frame), -m.bounds.distance2(frame)
 
         monitor = max(self.snapshot().monitors, key=rank)
         return _qt_frame(monitor, r.topLeft(), r.size())

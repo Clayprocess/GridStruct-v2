@@ -1,5 +1,6 @@
 """用独立的 Qt 平台实例复现 Windows 混合缩放桌面的 384 DIP 屏缝。"""
 
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -8,17 +9,84 @@ import sys
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer, QThreadPool
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from ocr import OCRDocument, OCRResult
 from pin import PinTextWindow, PinWindow
-from pin.desktop import DpiChanged, FakeDesktop, QtDesktop
-from pin.geometry import Anchor, Rect
+from pin.desktop import DpiChanged, FakeDesktop, QtDesktop, desktop_port
+from pin.geometry import Anchor, Desktop, Monitor, Rect, layout
 from tools.check_pin_cells import sheet
 from styles import tokens as T
 from ui import show_toast
+
+
+def two_screens(left_dpr, right_dpr):
+    def screen(key, x, dpr):
+        bounds = Rect(x, 0, 1920, 1080)
+        return Monitor(key, bounds, bounds, Fraction(dpr), (x, 0))
+
+    return FakeDesktop(Desktop((screen("left", 0, left_dpr), screen("right", 1920, right_dpr))))
+
+
+def test_edit_across_dpi_preserves_clamped_height(qapp):
+    port = two_screens(1, 1.5)
+    with patch("pin.window.desktop_port", return_value=port):
+        pin = PinTextWindow("abc")
+    pin.zoom(2.5)
+    pin.move_content_to(QPoint(1480, 200))
+    assert pin._placement.monitor.key == "left"
+    pin._edit_text()
+    # 不同平台默认字体字宽不同，保证同一段文本都能触发 360 DIP 高度上限。
+    font = pin._content.font()
+    font.setLetterSpacing(QFont.AbsoluteSpacing, 10)
+    pin._content.setFont(font)
+    pin._content.selectAll()
+    qapp.clipboard().setText("abcd" * 400)
+    pin._content.paste()
+    qapp.clipboard().clear()
+    target = pin._placement
+    assert target.monitor.key == "right"
+    assert layout(target.layout.spec, target.monitor.dpr).window == (1859, 1407)
+    assert target.frame.size == (1859, 1080)
+    assert port.frame(pin) == target.frame
+    qapp.processEvents()
+    assert port.frame(pin) == target.frame == target.frame.clamp(target.monitor.work)
+    pin.deleteLater()
+
+
+def test_move_across_dpi_preserves_layered_padding(qapp):
+    port = two_screens(1.25, 1)
+    with patch("pin.window.desktop_port", return_value=port):
+        pin = PinWindow(QPixmap(488, 300))
+    assert pin._placement.monitor.key == "left"
+    pin.move_content_to(QPoint(2100, 200))
+    target = pin._placement
+    assert target.monitor.key == "right" and target.frame.w == 503
+    assert target.layout.content.w == 488
+    assert port.frame(pin) == target.frame
+    # 模拟发完 WM_DPICHANGED 后，平台仍把未补边的旧宽度写回。
+    f = target.frame
+    port.set_frame(pin, Rect(f.x, f.y, 502, f.h))
+    qapp.processEvents()
+    assert port.frame(pin) == target.frame
+    pin.deleteLater()
+
+
+def test_same_placement_reconciles_actual_frame(qapp):
+    port = two_screens(1.25, 1)
+    with patch("pin.window.desktop_port", return_value=port):
+        pin = PinWindow(QPixmap(488, 300))
+    target = pin._placement
+    frame = target.frame
+    port.set_frame(pin, Rect(frame.x, frame.y, 502, frame.h))
+    with patch.object(port, "set_frame", wraps=port.set_frame) as submit:
+        pin._commit(target)
+        assert port.frame(pin) == frame
+        pin._commit(target)
+        submit.assert_called_once_with(pin, frame)
+    pin.deleteLater()
 
 
 def test_mixed_dpi(tmp_path):
@@ -42,15 +110,24 @@ class DesktopProbe(FakeDesktop):
         super().__init__(self.qt.snapshot())
         self.writes = []
 
+    def negotiated(self, win):
+        return super().frame(win)
+
+    def frame(self, win):
+        # 窗口回读必须能发现 Qt 首显/换屏时的实际偏差，不能用刚刚写入的请求值作答。
+        return self.qt.frame(win)
+
     def set_frame(self, win, rect):
         self.writes.append(rect)
         super().set_frame(win, rect)
-        assert self.frame(win) == rect
-        self.qt.set_frame(win, rect)
+        negotiated = self.negotiated(win)
+        assert negotiated == rect, (negotiated, rect)
+        self.qt.set_frame(win, negotiated)
 
 
 def check_desktop():
     app = QApplication([])
+    assert app.platformName() == "offscreen" and isinstance(desktop_port(), QtDesktop)
     left, right = app.screens()
     assert left.geometry() == QRect(0, 0, 1536, 960) and left.devicePixelRatio() == 1.25
     assert right.geometry() == QRect(1920, 0, 2560, 1440) and right.devicePixelRatio() == 1
@@ -72,7 +149,7 @@ def check_desktop():
         check_interruption(app, pin, port)
         check_external_dpi(app, pin, port)
         check_close_and_selection(app, pin, right)
-        check_zoom_and_restore(app, pin, source)
+        check_zoom_and_restore(app, pin, source, port)
         check_text(app, port)
         check_cells(app, port)
         app.clipboard().clear()
@@ -103,18 +180,19 @@ def check_drag(app, pin, port, modifiers, grab):
     for path in ([1350, 2200, 100] * 3, range(1625, 1705), range(1705, 1624, -1),
                  [1916 - grab, 1918 - grab] * 4, [2200] * 100):
         for x in path:
-            previous_x = port.frame(pin).x
+            previous_x = port.negotiated(pin).x
             before = len(port.writes)
             port.set_cursor((x + grab, 275))
             send_move(app, viewport, modifiers)
-            assert len(port.writes) == before + (previous_x != x)
+            assert len(port.writes) == before + (previous_x != x), (
+                previous_x, x, port.writes[-3:], port.frame(pin), pin.geometry(), handle.geometry())
             expected = Rect(x, 250, 514, 314)
-            assert port.frame(pin) == expected, (x, port.frame(pin), pin._drag)
+            assert port.negotiated(pin) == expected, (x, port.negotiated(pin), pin._drag)
             assert pin.state()["px"] == start["px"]
             d = 1.25 if x + 257 <= 1920 else 1
             assert pin.geometry() == handle.geometry(), (x, pin.geometry(), handle.geometry())
             assert pin.devicePixelRatioF() == d, (x, pin.geometry(), d)
-            actual = port.qt.frame(pin)
+            actual = port.frame(pin)
             assert actual.size == expected.size and abs(actual.x - x) <= 1.5 and abs(actual.y - 250) <= 1.5
             mapped = view.viewportTransform().mapRect(item.sceneBoundingRect())
             assert (mapped.topLeft() * d - QPointF(107, 57)).manhattanLength() <= 1e-6
@@ -163,6 +241,7 @@ def check_interruption(app, pin, port):
     assert port.frame(pin) == Rect(2622, 322, 206, 142)
     assert pin.state() == before and pin._qr_actions is None
     pin._toggle_thumbnail()
+    app.processEvents()
     assert pin.state() == before and port.frame(pin) == Rect(300, 250, 514, 314)
     assert abs(pin._qr_actions.y() - 457 / 1.25 - T.SPACE_1) <= 1
 
@@ -212,7 +291,7 @@ def check_close_and_selection(app, pin, right):
     assert app.clipboard().text() == "GridStruct" and pin.isVisible()
 
 
-def check_zoom_and_restore(app, pin, source):
+def check_zoom_and_restore(app, pin, source, port):
     view = pin._content
     item, = pin._text_layer.childItems()
     viewport = view.viewport()
@@ -220,8 +299,11 @@ def check_zoom_and_restore(app, pin, source):
     app.sendEvent(viewport, QWheelEvent(grab, viewport.mapToGlobal(grab), QPoint(), QPoint(0, 60),
                                         Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
     QTest.keyClick(view, Qt.Key_2)
+    app.processEvents()
     z = 1.1 ** .5
     assert pin.state()["scale"] == z and pin.state()["rotation"] == 90
+    assert pin.devicePixelRatioF() == 1 and pin.geometry() == pin.windowHandle().geometry()
+    assert port.frame(pin) == pin._placement.frame and port.frame(pin).size == (329, 538)
     center = QPointF(225 * z + 7, 200 * z + 7)
     assert view.itemAt(center.toPoint()) is item
     pin.move_content_to(QPoint(100, 200))
@@ -231,9 +313,27 @@ def check_zoom_and_restore(app, pin, source):
     state = pin.state()
     restored = PinWindow(source)
     restored.restore_state(dict(state, x=2100, y=300))
+    assert restored._port is pin._port is port
+    assert restored._placement == pin._placement, (restored._placement, pin._placement)
     restored.show()
-    assert restored.geometry() == pin.geometry() and restored.state()["dpr"] == 1.25
-    assert restored.state()["px"] == [125, 250] and restored.state()["monitor"] == "left"
+    submitted = len(port.writes)
+    # 原窗已经处理过跨屏事件。新窗也要在 Qt 交付首显几何后比较，再核对下一轮无回写。
+    for _ in range(2):
+        app.processEvents()
+        assert len(port.writes) == submitted, port.writes[-3:]
+        actual = restored.state()
+        assert actual["dpr"] == 1.25, (actual["dpr"], state["dpr"], source.devicePixelRatio())
+        assert actual["px"] == [125, 250] and actual["monitor"] == "left", actual
+        assert restored.geometry() == pin.geometry(), (
+            restored.geometry(), pin.geometry(), restored.windowHandle().geometry(),
+            pin.windowHandle().geometry(), port.frame(restored), port.frame(pin), pin._placement)
+        for window in (pin, restored):
+            handle = window.windowHandle()
+            assert window.geometry() == handle.geometry() == QRect(94, 194, 263, 430), (
+                window.geometry(), handle.geometry(), handle.devicePixelRatio())
+            assert port.frame(window) == window._placement.frame == Rect(118, 243, 329, 538), (
+                port.frame(window), window._placement)
+            assert window.devicePixelRatioF() == handle.devicePixelRatio() == 1.25
     legacy = {k: v for k, v in state.items() if k not in ("px", "monitor")}
     restored.restore_state(dict(legacy, x=1800))
     assert restored.state()["px"] == [1920, 200]
@@ -252,13 +352,15 @@ def check_text(app, port):
         pin.show()
         app.processEvents()
         initial = port.frame(pin)
+        frozen = port.negotiated(pin).size
         logical = pin.size()
         port.set_cursor((initial.x + 10, initial.y + 10))
         QTest.mousePress(pin, Qt.LeftButton, pos=QPoint(8, 8))
         for x in (*range(1500, 2001, 5), 2450, 4478 if interrupted else 2600):
             port.set_cursor((x, 350))
             send_move(app, pin, Qt.AltModifier)
-            assert port.frame(pin) == Rect(x - 10, 340, *initial.size)
+            assert port.negotiated(pin) == Rect(x - 10, 340, *frozen)
+            assert max(abs(a - b) for a, b in zip(port.frame(pin).size, frozen)) <= 1
         count = len(port.writes)
         if interrupted:
             app.sendEvent(pin, QEvent(QEvent.WindowDeactivate))

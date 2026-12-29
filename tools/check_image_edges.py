@@ -286,13 +286,20 @@ def check_source_edges(app, source_dpr, d):
         pin.show()
         flush(app)
         frame = pin._placement.frame
-        center = frame.x + (width + 1) // 2, frame.y + 72
+        center = QPoint(frame.x + 7 + (width + 1) // 2, frame.y + 7 + 72)
         for angle in range(0, 360, 90):
             shot = pin.grab().toImage()
             assert shot.devicePixelRatio() == d
             frame = pin._placement.frame
             w, h = (143, width) if angle in (90, 270) else (width, 143)
-            assert (frame.x + (w + 1) // 2, frame.y + (h + 1) // 2) == center
+            offset = QPoint(7 + (w + 1) // 2, 7 + (h + 1) // 2)
+            assert QPoint(frame.x, frame.y) + offset == center
+            handle = pin.windowHandle()
+            assert pin.geometry() == handle.frameGeometry(), (pin.geometry(), handle.frameGeometry())
+            # 独立读取整窗全局位置。整数 DIP 取整后，实窗中心每轴最多偏 1 个设备像素。
+            actual = handle.frameGeometry().topLeft() * handle.devicePixelRatio() + offset
+            delta = actual - center
+            assert max(abs(delta.x()), abs(delta.y())) <= 1, (width, angle, d, actual, center)
             assert shot.size().toTuple() == frame.size
             expected = pixels(pin.image().toImage())
             box = QRect(QPoint(7, 7), expected.size())

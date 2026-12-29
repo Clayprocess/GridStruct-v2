@@ -146,20 +146,26 @@ class _PinBase(QWidget):
         current = self._placement.monitor if self._placement else None
         return place(spec or self._spec(), self._desktop, anchor, current=current)
 
-    def _commit(self, placement: Placement, *, rebind=False, observed=None):
+    def _commit(self, placement: Placement, *, observed=None):
         previous = self._placement
-        if previous == placement and not rebind:
-            return
+        if previous == placement and observed is None:
+            observed = self._port.frame(self)
+        if observed is not None:
+            # Qt 整数 DIP 往返可能量化原点。只有实际框偏离两种合法表示才补交。
+            write = observed not in (placement.frame, placement.monitor.backing_frame(placement.frame))
+            if not write and previous == placement:
+                return
+        else:
+            write = previous is None or previous.frame != placement.frame
         self._placement = placement
         self._pending = self._negotiated = None
-        previous_frame = observed or (previous.frame if previous else None)
-        if rebind or previous_frame != placement.frame:
+        if write:
             self._applying = True
             try:
                 self._port.set_frame(self, placement.frame)
             finally:
                 self._applying = False
-        if rebind or previous is None or previous.layout != placement.layout:
+        if previous is None or previous.layout != placement.layout:
             self._apply_layout()
         self.stateChanged.emit()
 
@@ -409,8 +415,7 @@ class _PinBase(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._pending = self._negotiated = None
-        if self._port.frame(self) != self._placement.frame:
-            self._commit(self._placement, rebind=True)
+        self._commit(self._placement)
         # 改窗口 flag 会重新发送 showEvent，只在首次显示时做入场动画。
         if not self._entered:
             self._entered = True
@@ -499,10 +504,10 @@ class _PinBase(QWidget):
             self._negotiated = msg.hwnd, msg.dpi
             # Windows 可以仅询价而不切屏，不能把答复沿用到下一轮 DPI 事务。
             QTimer.singleShot(0, self, self._expire_negotiation)
-            plan = self._placement.layout
-            size = (self._drag.start.layout.window if self._drag else
-                    layout(plan.spec, Fraction(msg.dpi, 96)).window)
-            return msg.write_size(size)
+            # SetWindowPos 内同步询价时，目标框已包含工作区裁高、跨屏补边或拖动冻结。
+            if self._applying or self._drag:
+                return msg.write_size(self._placement.frame.size)
+            return msg.write_size(layout(self._placement.layout.spec, Fraction(msg.dpi, 96)).window)
         if isinstance(msg, DpiChanged):
             # 建议 RECT 只读，Qt 必须继续处理本条消息以重建 backing store。
             negotiated = self._negotiated == (msg.hwnd, msg.dpi)
@@ -532,10 +537,10 @@ class _PinBase(QWidget):
             return
         _, target, _ = self._pending
         self._pending = None
-        if target != self._placement:
-            # Qt 已采用计划框时只发布布局，避免重复发出原生移动。
-            self._commit(target, observed=self._port.frame(self))
-        elif self.kind == "image" and self._qr_text:
+        # Qt 处理完建议框后回读实际帧，同计划也可能被系统改过。
+        unchanged = target == self._placement
+        self._commit(target, observed=self._port.frame(self))
+        if unchanged and self.kind == "image" and self._qr_text:
             self._sync_qr()
 
     def _refresh_desktop(self):
