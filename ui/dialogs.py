@@ -14,6 +14,7 @@ from styles import tokens as T
 from .chrome import FramelessChrome, native_corners
 from .motion import animation
 from .primitives import AppButton
+from .toast import anchor_geometry, centered_position
 
 
 class BaseDialog(QDialog):
@@ -85,12 +86,15 @@ class MessageDialog(BaseDialog):
 
     def __init__(self, parent, title, text, *, confirm_text="确定",
                  cancel_text=None, checkbox_text=None, destructive=False, alternate_text=None,
-                 links=(), on_link=None):
+                 links=(), on_link=None, center_on_parent=False):
         super().__init__(parent)
         self.setObjectName("MessageDialog")
         self.setWindowTitle(title)
-        center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
-        area = (QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()).availableGeometry()
+        if center_on_parent:
+            rect, area = anchor_geometry(parent)
+        else:
+            center = parent.mapToGlobal(parent.rect().center()) if parent else QCursor.pos()
+            area = (QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()).availableGeometry()
         # 先预留圆角阴影，正文测宽和布局自动计算的窗口最小宽度才会使用同一块内框。
         self._install_chrome(rounded=True)
         available = area.marginsRemoved(self.contentsMargins()).width() - 2 * T.SPACE_4
@@ -193,6 +197,9 @@ class MessageDialog(BaseDialog):
         default.setToolTip(default.text() + (" (Enter / Esc)" if cancel_text else " (Enter)"))
         default.setDefault(True)
         default.setFocus()
+        if center_on_parent:
+            self.adjustSize()
+            self.move(centered_position(rect, area, self.size()))
 
     # 标题之外的对话框留白也允许拖动，沿用相同的系统移动与离屏回退。
     def mousePressEvent(self, event):

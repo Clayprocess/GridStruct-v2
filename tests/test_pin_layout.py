@@ -1,5 +1,6 @@
 """贴图对齐、拖动打断与菜单排列。"""
 
+from ctypes import addressof, wintypes
 from itertools import combinations
 from unittest.mock import patch
 
@@ -136,6 +137,7 @@ def test_long_image_fits_without_changing_source(qapp):
 @pytest.mark.parametrize("interrupt", ["escape", "deactivate", "blocked"])
 def test_interrupted_drag_clears_guides(pins, qapp, interrupt):
     pin = pins[0]
+    pin.move(80, 80)
     pin.show()
     qapp.processEvents()
     view = pin._content.viewport()
@@ -177,3 +179,33 @@ def test_extreme_aspect_ratio_with_text(pins, width, height):
         group = next(a.menu() for a in menu.actions() if a.text() == "全部贴图")
         next(a for a in group.actions() if a.text() == "整齐排列全部贴图").trigger()
     assert_inside(area, [w.geometry() for w in windows])
+
+
+@pytest.mark.parametrize("finish", ["release", "native", "alt", "interrupted"])
+def test_system_move_owns_drag_and_snaps_only_on_finish(pins, qapp, finish):
+    pin = pins[0]
+    pin.move(90, 120)
+    pin.show()
+    view = pin._content.viewport()
+    start = QPoint(20, 20)
+    corner = qapp.primaryScreen().availableGeometry().topLeft()
+    near_edge = corner + QPoint(4, 5)
+    with patch.object(pin.windowHandle(), "startSystemMove", return_value=True) as move:
+        QTest.mousePress(view, Qt.LeftButton, pos=start)
+        QTest.mouseMove(view, start + QPoint(1, 0))
+        assert pin.pos() == QPoint(90, 120) and not move.called
+        QTest.mouseMove(view, start + QPoint(40, 40))
+        pin.move(near_edge)
+        QTest.mouseMove(view, start + QPoint(60, 60))
+        assert pin.pos() == near_edge and move.call_count == 1
+        if finish == "native":
+            # Windows 的系统移动循环可能吞掉 Qt 客户区的松开事件。
+            message = wintypes.MSG(message=0x0232)
+            pin.nativeEvent(b"windows_generic_MSG", addressof(message))
+            assert pin.pos() == corner and pin._drag_off is None
+        elif finish == "interrupted":
+            qapp.sendEvent(pin, QEvent(QEvent.WindowDeactivate))
+        modifiers = Qt.AltModifier if finish == "alt" else Qt.NoModifier
+        QTest.mouseRelease(view, Qt.LeftButton, modifiers, start)
+        assert pin.pos() == (near_edge if finish in ("alt", "interrupted") else corner)
+        assert not pin._guides and pin._drag_off is None

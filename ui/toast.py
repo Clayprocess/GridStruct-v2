@@ -11,6 +11,30 @@ def _available_area(point):
     return (QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()).availableGeometry()
 
 
+def anchor_geometry(anchor):
+    """按可见内容选屏，屏缝中的中心点无法用 screenAt 定位。"""
+    # 窗口横跨屏缝时 mapToGlobal(0) 可能用另一块屏的 DPR 重算左上角。
+    window = anchor.window()
+    rect = anchor.contentsRect().translated(window.geometry().topLeft() + anchor.mapTo(window, QPoint()))
+
+    def rank(area):
+        visible = rect.intersected(area)
+        dx = max(area.left() - rect.right(), rect.left() - area.right(), 0)
+        dy = max(area.top() - rect.bottom(), rect.top() - area.bottom(), 0)
+        return visible.width() * visible.height(), -(dx * dx + dy * dy)
+
+    area = max((screen.availableGeometry() for screen in QGuiApplication.screens()), key=rank)
+    visible = rect.intersected(area)
+    return (visible if not visible.isEmpty() else rect), area
+
+
+def centered_position(rect, area, size):
+    target = QRect(QPoint(), size)
+    target.moveCenter(rect.center())
+    return QPoint(max(area.left(), min(target.left(), area.right() + 1 - size.width())),
+                  max(area.top(), min(target.top(), area.bottom() + 1 - size.height())))
+
+
 class AppToast(QWidget):
     def __init__(self, text, action=None, *, anchor=None):
         flags = (Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -41,7 +65,7 @@ class AppToast(QWidget):
             button.clicked.connect(callback)
             button.clicked.connect(self.close)
             layout.addWidget(button)
-        area = _available_area(anchor.mapToGlobal(anchor.rect().center()) if anchor else QCursor.pos())
+        area = anchor_geometry(anchor)[1] if anchor else _available_area(QCursor.pos())
         self.ensurePolished()
         margins = layout.contentsMargins()
         width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * body.frameWidth()
@@ -80,18 +104,25 @@ class AppToast(QWidget):
             self.show()
             return
         # 贴图可能只有几十像素，提示仍要完整可读，不能挡住需要核对的图像。
-        rect = QRect(anchor.mapToGlobal(QPoint()), anchor.size())
-        area = _available_area(rect.center())
-        x = max(area.left(), min(rect.center().x() - self.width() // 2, area.right() + 1 - self.width()))
-        y = max(area.top(), min(rect.center().y() - self.height() // 2, area.bottom() + 1 - self.height()))
+        rect, area = anchor_geometry(anchor)
+        size = self.sizeHint()
+        x, y = centered_position(rect, area, size).toTuple()
         gap = T.SPACE_2
-        for pos in (QPoint(x, rect.bottom() + 1 + gap), QPoint(x, rect.top() - self.height() - gap),
-                    QPoint(rect.right() + 1 + gap, y), QPoint(rect.left() - self.width() - gap, y)):
-            if area.contains(QRect(pos, self.size())):
-                self.move(pos)
+        for pos in (QPoint(x, rect.bottom() + 1 + gap), QPoint(x, rect.top() - size.height() - gap),
+                    QPoint(rect.right() + 1 + gap, y), QPoint(rect.left() - size.width() - gap, y)):
+            if area.contains(QRect(pos, size)):
+                self.setGeometry(QRect(pos, size))
                 self.setVisible(anchor.isVisible())
                 return
         self.hide()
+
+    def event(self, event):
+        result = super().event(event)
+        # 提示也是顶层窗口，系统可能在锚点归位后才回送上一屏的位置和大小。
+        if (event.type() in (QEvent.Move, QEvent.Resize) and event.spontaneous()
+                and self.isVisible() and self.parentWidget()):
+            self.display()
+        return result
 
     def closeEvent(self, event):
         # Qt 延迟销毁窗口。在此期间移动锚点，不应让已替换的提示再次出现。
@@ -100,7 +131,8 @@ class AppToast(QWidget):
         super().closeEvent(event)
 
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Move, QEvent.Resize, QEvent.Show):
+        if event.type() in (QEvent.Move, QEvent.Resize, QEvent.Show,
+                            QEvent.ScreenChangeInternal, QEvent.DevicePixelRatioChange):
             self.display()
         elif event.type() == QEvent.Hide:
             self.hide()
