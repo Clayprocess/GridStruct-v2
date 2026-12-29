@@ -15,7 +15,7 @@ from PySide6.QtGui import QPixmap
 
 from capture import longshot_engine as engine, longshot_platform as platform
 from capture.longshot_engine import BridgeFrameQueue, EngineState, TrackStatus
-from tests.longshot_support import Desktop, automatic, drain, observe, running, wait, pixels
+from tests.longshot_support import Desktop, as_pixmap, automatic, drain, observe, running, wait, pixels
 
 
 @pytest.mark.parametrize('action', ['pause', 'cancel', 'set_mode', 'on_layout_changed'])
@@ -205,6 +205,134 @@ def test_detached_manual_relocks(qapp):
         e.submit_frame(page[10:610])
         wait(lambda: e.snapshot.track == TrackStatus.LOCKED)
         assert e.snapshot.viewport_range == (10, 610) and e.snapshot.size_px == (300, 720)
+
+
+@pytest.fixture
+def manual_scroll(qapp, monkeypatch):
+    page = np.random.default_rng(673).integers(0, 256, (2200, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    now = 10.
+    monkeypatch.setattr(engine, 'monotonic', lambda: now)
+    with running(page[:800], region=QRect(0, 0, 320, 600)) as (e, _, output):
+        e._timer.start()
+
+        def sample(offset, seconds=.02, blink=False):
+            nonlocal now
+            now += seconds
+            frame = page[offset:offset+600].copy()
+            if blink:
+                frame[110:140, 85:88, :3] = 255
+            observe(e, frame)
+
+        yield e, sample, page, output
+
+
+def test_manual_bottom_needs_growth_and_stable_samples(manual_scroll):
+    e, sample, _, _ = manual_scroll
+    for _ in range(5):
+        sample(0, .2)
+    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+    sample(120)
+    for _ in range(5):
+        sample(120)
+    assert not e.snapshot.can_drag_tail
+    for i in range(4):
+        sample(120, .1, blink=i % 2 == 1)
+    assert e.snapshot.can_drag_tail and '拖底边' in e.snapshot.status_text
+    assert e.snapshot.state == EngineState.CAPTURING and e._timer.isActive()
+    assert not e.snapshot.automatic and e.snapshot.size_px == (320, 720)
+
+
+def settle_manual(sample, offset):
+    sample(offset)
+    for _ in range(4):
+        sample(offset, .15)
+
+
+@pytest.mark.parametrize('horizontal', [False, True], ids=['no-space', 'horizontal'])
+def test_manual_bottom_requires_vertical_tail_space(qapp, monkeypatch, horizontal):
+    page = np.random.default_rng(674).integers(0, 256, (720, 720, 4), np.uint8)
+    now = 1.
+    monkeypatch.setattr(engine, 'monotonic', lambda: now)
+    region = QRect(0, 0, 600, 600)
+    with running(page if horizontal else page[:600], region=region, horizontal=horizontal) as (e, _, _):
+        frame = page[:600, 100:700] if horizontal else page[100:700, :600]
+        for _ in range(5):
+            now += .2
+            observe(e, frame)
+        assert e.snapshot.viewport_range == (100, 700)
+        assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+        e.pause()
+        assert not e.snapshot.can_drag_tail
+
+
+def test_manual_bottom_rearms_only_on_new_growth(manual_scroll):
+    e, sample, _, _ = manual_scroll
+    settle_manual(sample, 120)
+    assert e.snapshot.can_drag_tail
+    e._wheel(-120)
+    sample(200)
+    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+    assert e.snapshot.size_px == (320, 800)
+    settle_manual(sample, 200)
+    assert e.snapshot.can_drag_tail
+    e._wheel(120)
+    sample(80)
+    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+    assert e.snapshot.size_px == (320, 680)
+    settle_manual(sample, 80)
+    assert not e.snapshot.can_drag_tail
+    settle_manual(sample, 180)
+    assert e.snapshot.can_drag_tail
+    sample(1100)
+    assert e.snapshot.track == TrackStatus.DETACHED_GAP and not e.snapshot.can_drag_tail
+    assert '到底' not in e.snapshot.status_text and e.snapshot.state == EngineState.CAPTURING
+    settle_manual(sample, 180)
+    assert e.snapshot.track == TrackStatus.LOCKED and not e.snapshot.can_drag_tail
+    settle_manual(sample, 230)
+    assert e.snapshot.can_drag_tail and e.snapshot.size_px == (320, 830)
+    e.pause()
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_drag_tail
+    e.resume()
+    settle_manual(sample, 230)
+    assert not e.snapshot.can_drag_tail and e.snapshot.state == EngineState.CAPTURING
+
+
+def test_manual_bottom_drag_discards_pending_frames_and_keeps_tail_fifo(manual_scroll, monkeypatch):
+    e, sample, page, output = manual_scroll
+    settle_manual(sample, 120)
+    assert e.snapshot.can_drag_tail
+    entered, release = Event(), Event()
+    advance = engine.ScrollSequence.advance
+
+    def delayed(sequence, frame):
+        entered.set()
+        assert release.wait(3)
+        return advance(sequence, frame)
+
+    monkeypatch.setattr(engine.ScrollSequence, 'advance', delayed)
+    e.manager.capture_region = lambda rect, area: as_pixmap(page[120:920]).copy(area)
+    e.submit_frame(page[180:780])
+    assert entered.wait(2)
+    e.submit_frame(page[220:820])
+    try:
+        e.update_tail_drag(20, False)
+        assert e.snapshot.state == EngineState.TAIL_DRAG and not e._timer.isActive()
+        e.update_tail_drag(45, True)
+    finally:
+        release.set()
+    drain(e)
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.tail_committed
+    assert e.snapshot.size_px == (320, 765) and e.snapshot.viewport_range == (120, 765)
+    assert np.array_equal(e._worker.tail, page[720:765])
+    e.undo_tail()
+    drain(e)
+    assert not e.snapshot.tail_committed and e.snapshot.size_px == (320, 720)
+    e.update_tail_drag(70, True)
+    e.finish()
+    wait(lambda: output)
+    assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:790])
+    assert e.snapshot.state == EngineState.IDLE
 
 
 def test_hover_settle_lazy_load_and_half_step_retest(qapp):

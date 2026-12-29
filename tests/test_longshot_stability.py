@@ -277,6 +277,30 @@ def drag(flow, dy):
 
 
 @pytest.mark.parametrize('mode', ['light', 'dark'])
+def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qapp, monkeypatch, mode):
+    flow, page, delivered = session
+    apply_theme(qapp, mode)
+    now = 1.
+    monkeypatch.setattr(engine, 'monotonic', lambda: now)
+    for offset in (40, 80):
+        frame = pixmap_bgra(pixmap(page[offset:offset+612], 1.5))
+        observe(flow.engine, frame)
+        assert flow._handle is None and '到底' not in flow._bar._status.text()
+        for _ in range(4):
+            now += .15
+            observe(flow.engine, frame)
+        assert flow._handle.isVisible() and '到底' in flow._bar._status.text()
+        assert flow._bar._toggle.text() == '暂停'
+    flow._manager.capture_region = lambda r, p: pixmap(page[80:800], 1.5).copy(p)
+    drag(flow, 20)
+    assert flow._bar._toggle.text() == '撤销'
+    flow.engine.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:506]).toImage()
+    assert delivered[0].devicePixelRatio() == 1.5
+
+
+@pytest.mark.parametrize('mode', ['light', 'dark'])
 def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     flow, page, delivered = session
     apply_theme(qapp, mode)
