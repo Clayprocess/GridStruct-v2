@@ -35,20 +35,18 @@ from ui.motion import SelectionPill, fade_in, tween
 
 # 同类工具折成一个按钮，右侧小箭头切换，按钮图标跟随所选。
 # 马赛克的像素化/模糊是样式不是工具，留在二级面板里切换。
-_SCAN_COMMAND = ("smart", "智能脱敏", "eye-off")
 TOOL_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
     ("geo", [("rect", "矩形", "square"), ("ellipse", "椭圆", "circle"),
              ("spotlight", "聚光灯", "scan"), ("magnifier", "局部放大镜", "search")]),
     ("pen", [("pencil", "画笔", "pencil"), ("highlight", "荧光笔", "highlighter")]),
     ("lines", [("arrow", "箭头", "arrow-up-right"), ("line", "直线", "slash"), ("polyline", "折线", "polyline")]),
-    ("mosaic", [("mosaic", "手动马赛克", "checkerboard"), _SCAN_COMMAND,
+    ("mosaic", [("mosaic", "手动马赛克", "checkerboard"), ("smart", "智能脱敏", "eye-off"),
                 ("same", "同类打码", "select-all")]),
     ("text", [("text", "文字", "type")]),
     ("serial", [("serial", "序号", "circle-number")]),
     ("eraser", [("eraser", "擦除标注", "eraser")]),
 ]
-# 智能脱敏是下拉菜单的一次性动作，不参与主按钮记忆、旧配置恢复和数字键轮换。
-_GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools if tool != _SCAN_COMMAND}
+_GROUP_OF = {tool[0]: group for group, tools in TOOL_GROUPS for tool in tools}
 _TOOL_INFO = {tool[0]: tool[1:] for _group, tools in TOOL_GROUPS for tool in tools}
 
 
@@ -62,7 +60,7 @@ def shortcut_tool(event, current_tool=None):
     if not 0 <= index < len(TOOL_GROUPS):
         return None
     group, tools = TOOL_GROUPS[index]
-    members = [tool_id for tool_id, _, _ in tools if tool_id in _GROUP_OF]
+    members = [tool_id for tool_id, _, _ in tools if tool_id in _SHORTCUTS]
     if current_tool in members:
         return members[(members.index(current_tool) + 1) % len(members)]
     return group
@@ -98,10 +96,11 @@ def shortcut_action(event):
 _SHORTCUTS = {"record": "Shift+R", "undo": "Ctrl+Z", "save": "Ctrl+S",
               **{action: chr(key) for key, action in _OUTPUT_KEYS.items()},
               CONFIRM_ID: "Ctrl+C / Enter", CANCEL_ID: "Esc"}
+# 数字键轮换不能意外触发全图脱敏。
 _SHORTCUTS.update({
     tool_id: str(number) + (" 循环切换" if len(tools) > 1 else "")
     for number, (_group, tools) in enumerate(TOOL_GROUPS, 1)
-    for tool_id, _label, _icon in tools if tool_id in _GROUP_OF
+    for tool_id, _label, _icon in tools if tool_id != "smart"
 })
 
 
@@ -577,24 +576,13 @@ class FloatPanel(QWidget):
         label, icon_name = _TOOL_INFO[tool_id]
         button = self._buttons[group]
         extra = {"mosaic": "下拉含智能脱敏、同类打码", "geo": "含聚光灯、局部放大镜"}.get(group)
+        if tool_id == "smart":
+            extra = "下拉含手动马赛克、同类打码"
         button.setToolTip(_tip(tool_id, label) + (" · " + extra if extra else ""))
         button.setAccessibleName(label)
         button.setProperty("tool_id", tool_id)
         self._icon_names[group] = icon_name
         button.setIcon(tinted_icon(icon_name, T.GEMINI[self._mode]["text"], _ICON_SIZE))
-
-    def _show_scan(self, scanning):
-        tool_id, label, icon = _SCAN_COMMAND
-        button = self._buttons["mosaic"]
-        action = _TOOL_INFO[self._variant["mosaic"]][0]
-        status = f"{label}识别中" if scanning else "脱敏复核"
-        tip = f"{status} · 点击切换到{action}"
-        button.setToolTip(tip)
-        button.setAccessibleName(tip)
-        button.setProperty("tool_id", tool_id)
-        self._icon_names["mosaic"] = icon
-        button.setIcon(tinted_icon(icon, T.GEMINI[self._mode]["text"], _ICON_SIZE))
-        self._smart_progress.setVisible(scanning)
 
     def paintEvent(self, _event) -> None:
         # 圆角卡片背景：WA_TranslucentBackground 下 QSS 不绘制自身背景，
@@ -734,8 +722,6 @@ class FloatPanel(QWidget):
         for tool_id, label, icon_name in tools:
             action = menu.addAction(_menu_text(tool_id, label), lambda _=False, tid=tool_id: self._pick(tid))
             self._menu_icons.append((action, icon_name))
-            if tool_id not in _GROUP_OF:
-                continue
             action.setCheckable(True)
             if _GROUP_OF[tool_id] == "mosaic":
                 menu.aboutToShow.connect(lambda a=action, tid=tool_id: a.setChecked(self._variant["mosaic"] == tid))
@@ -1017,18 +1003,20 @@ class FloatPanel(QWidget):
     def mark_tool(self, tool_id: str, *, scanning=False) -> None:
         """画布换了工具后同步按钮选中态和组按钮图标，不发信号。"""
         group = _GROUP_OF.get(tool_id)
-        if tool_id == _SCAN_COMMAND[0]:
-            group = "mosaic"
-            self._show_scan(scanning)
-        elif group is None:
+        if group is None:
             self._uncheck_tools()
             return
+        if tool_id != self._variant[group]:
+            self._variant[group] = tool_id
+            get_settings().setValue(f"annotation/{group}_tool", tool_id)
+            self._show_variant(group)
+        if tool_id == "smart":
+            status = "智能脱敏识别中" if scanning else "脱敏复核"
+            self._buttons[group].setToolTip(status)
+            self._buttons[group].setAccessibleName(status)
+            self._smart_progress.setVisible(scanning)
         else:
-            self._restore_mosaic()
-            if tool_id != self._variant[group]:
-                self._variant[group] = tool_id
-                get_settings().setValue(f"annotation/{group}_tool", tool_id)
-                self._show_variant(group)
+            self._clear_scan_feedback()
         self._buttons[group].setChecked(True)
         self._pill.track(self._buttons[group])
 
@@ -1039,13 +1027,13 @@ class FloatPanel(QWidget):
             return None
         return checked.property("tool_id")
 
-    def _restore_mosaic(self):
-        if self._buttons["mosaic"].property("tool_id") == _SCAN_COMMAND[0]:
-            self._smart_progress.hide()
+    def _clear_scan_feedback(self):
+        self._smart_progress.hide()
+        if self._variant["mosaic"] == "smart":
             self._show_variant("mosaic")
 
     def _uncheck_tools(self):
-        self._restore_mosaic()
+        self._clear_scan_feedback()
         self._pill.track(None)
         self._tool_group.setExclusive(False)
         for button in self._tool_group.buttons():

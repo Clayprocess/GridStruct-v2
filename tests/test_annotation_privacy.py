@@ -379,8 +379,12 @@ def test_toolbar(qapp, tmp_path, mode):
         panel.deleteLater()
 
 
-@pytest.mark.parametrize("index, tool, icon", [(0, "mosaic", "checkerboard"), (2, "same", "select-all")])
+@pytest.mark.parametrize("index, tool, icon", [
+    (0, "mosaic", "checkerboard"), (1, "smart", "eye-off"), (2, "same", "select-all"),
+])
 def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
+    from settings import get_settings
+
     source = QPixmap(200, 100)
     source.fill(T.LIGHT["card"])
 
@@ -398,13 +402,18 @@ def test_mosaic_dropdown_memory(qapp, tmp_path, index, tool, icon):
         canvas.update_style("mosaic_mode", "pixel")
         canvas.update_style("mosaic_shape", "rect")
         menu = panel._carets[3].menu()
-        menu.actions()[index].trigger()
-        assert canvas.tool_id == tool
         menu.actions()[1].trigger()
-        assert canvas.tool_id == "smart" and not menu.actions()[1].isCheckable()
-        panel._buttons["mosaic"].click()
-        assert canvas.tool_id == tool
-        menu.actions()[1].trigger()
+        assert canvas.tool_id == get_settings().value("annotation/mosaic_tool") == "smart"
+        if tool != "smart":
+            menu.actions()[index].trigger()
+        assert canvas.tool_id == get_settings().value("annotation/mosaic_tool") == tool
+        button = panel._buttons["mosaic"]
+        for other in ("rect", "arrow", "text"):
+            panel.set_tool(other)
+            assert panel.selected_tool() == other and button.property("tool_id") == tool
+            assert panel._icon_names["mosaic"] == icon
+            button.click()
+            assert panel.selected_tool() == canvas.tool_id == tool
         panel.deleteLater()
         canvas.deleteLater()
         qapp.processEvents()
@@ -449,24 +458,35 @@ def test_smart_primary_feedback(qapp, tmp_path, mode):
         bar = window._toolbar
         button = bar._buttons["mosaic"]
         try:
-            window.select_tool("same")
-            window.select_tool("smart")
+            bar._carets[3].menu().actions()[1].trigger()
+            request = window._privacy._request
             assert window._privacy.running and button.isChecked() and bar.selected_tool() == "smart"
             assert "识别中" in button.accessibleName() and bar._smart_progress.isVisible()
-            assert bar._icon_names["mosaic"] == "eye-off"
+            button.click()
+            assert window._privacy._request is request and not request.cancelled.is_set()
+            assert bar._smart_progress.isVisible()
             window.trigger_action("undo")
             assert not bar._smart_progress.isVisible() and "识别中" not in button.accessibleName()
-            window.select_tool("smart")
-            window._privacy._finished(window._privacy._request, [OCRResult(QRect(2, 3, 70, 20), "Test", 1)], "")
-            assert button.isChecked() and "脱敏复核" in button.toolTip() and not bar._smart_progress.isVisible()
-            assert bar._variant["mosaic"] == get_settings().value("annotation/mosaic_tool") == "same"
-            assert bar._icon_names["mosaic"] == "eye-off"
+            assert get_settings().value("annotation/mosaic_tool") == "smart"
             button.click()
-            assert bar.selected_tool() == window._canvas.tool_id == "same"
-            assert bar._icon_names["mosaic"] == "select-all" and "复核" not in button.toolTip()
-            window.select_tool("smart")
+            assert window._privacy.running
+            rows = [OCRResult(QRect(20, 30, 120, 24), "13800138000", 1)]
+            window._privacy._finished(window._privacy._request, rows, "")
+            assert button.isChecked() and "脱敏复核" in button.toolTip() and not bar._smart_progress.isVisible()
+            assert len(window._canvas.redactions()) == 1
+            window.trigger_action("undo")
+            assert not window._canvas.redactions()
+            window._options.hide()
+            button.click()
+            assert window._options.isVisible() and not window._canvas.redactions()
             window.select_tool("rect")
-            assert not button.isChecked() and bar._icon_names["mosaic"] == "select-all"
+            assert not button.isChecked() and bar._icon_names["mosaic"] == "eye-off"
+            assert "复核" not in button.toolTip()
+            button.click()
+            assert bar.selected_tool() == window._canvas.tool_id == "smart"
+            assert window._options.isVisible() and "脱敏复核" in button.toolTip()
+            assert not window._canvas.redactions() and window._canvas._undo.canRedo()
+            assert service.return_value.requested.emit.call_count == 2
             for expected in ("mosaic", "same", "mosaic"):
                 QTest.keyClick(window._canvas, Qt.Key_4)
                 assert window._canvas.tool_id == expected
@@ -474,16 +494,32 @@ def test_smart_primary_feedback(qapp, tmp_path, mode):
             window.close()
 
 
-def test_legacy_smart_preference(qapp, tmp_path):
-    with patch("settings.storage.data_directory", return_value=tmp_path):
-        from settings import get_settings
-        get_settings().setValue("annotation/mosaic_tool", "smart")
-        panel = FloatPanel()
-        selected = []
-        panel.toolSelected.connect(selected.append)
-        panel._buttons["mosaic"].click()
-        assert selected == ["mosaic"]
-        panel.deleteLater()
+def test_smart_after_same_uses_cached_text_once(qapp, tmp_path):
+    from PySide6.QtCore import QPoint
+    from annotate import AnnotationWindow
+
+    source = QPixmap(480, 300)
+    source.fill(T.PAPER_BACKGROUND)
+    rows = [OCRResult(QRect(20, 30, 120, 24), "Example", 1),
+            OCRResult(QRect(20, 90, 120, 24), "13800138000", 1)]
+    with patch("settings.storage.data_directory", return_value=tmp_path), patch("ocr.controller._get_service") as service:
+        service.return_value.active = None
+        window = AnnotationWindow(source, QPoint())
+        try:
+            window.select_tool("same")
+            canvas = window._canvas
+            canvas.matchRequested.emit(QRectF(rows[0].box))
+            window._privacy._finished(window._privacy._request, rows, "")
+            assert len(canvas.redactions()) == 1
+            window.select_tool("smart")
+            assert len(canvas.redactions()) == 2
+            canvas.undo()
+            window.select_tool("same")
+            window.select_tool("smart")
+            assert len(canvas.redactions()) == 1 and canvas._undo.canRedo()
+            service.return_value.requested.emit.assert_called_once()
+        finally:
+            window.close()
 
 
 @pytest.mark.parametrize("tool", ["mosaic", "smart", "same"])

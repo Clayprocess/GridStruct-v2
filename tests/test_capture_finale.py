@@ -290,6 +290,30 @@ def test_one_panel_and_single_dispatch(flow, qapp):
     assert not isValid(panel)
 
 
+def test_smart_primary_scans_once_per_capture(flow):
+    flow._win._set_selection(BOX)
+    flow._panel._carets[3].menu().actions()[1].trigger()
+    controller = flow._ann._privacy
+    first = controller._request
+    controller._finished(first, [], "")
+    flow._ann.select_tool("arrow")
+    flow._ann._toolbar._buttons["mosaic"].click()
+    assert not controller.running and "未检测到敏感信息" in flow._ann._options.notice.text()
+    flow.cancel()
+
+    flow.start()
+    flow._win._set_selection(BOX)
+    panel = flow._panel
+    button = panel._buttons["mosaic"]
+    assert button.accessibleName() == "智能脱敏" and panel.selected_tool() is None
+    button.click()
+    assert flow._ann._toolbar is panel and panel.selected_tool() == "smart"
+    second = flow._ann._privacy._request
+    assert second is not None and second is not first
+    button.click()
+    assert flow._ann._privacy._request is second and not second.cancelled.is_set()
+
+
 def test_reused_panel_ocr_reopen(flow, qapp, light_theme, monkeypatch):
     from ocr import OCRDocument
     from tools.check_ocr_capture_card import records, flush

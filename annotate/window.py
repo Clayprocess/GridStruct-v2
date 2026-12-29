@@ -26,6 +26,7 @@ from ocr import OCRController, OCRDocument, add_text_layer
 # 开着的标注窗口：托盘退出前逐个按 Esc 的规则确认。
 _open_windows = []
 _FRAME = 1
+_REVIEW_NOTICE = "点击遮罩可单独取消 · 输出前请核对遗漏"
 
 
 def confirm_discard_all():
@@ -122,6 +123,7 @@ class AnnotationWindow(QWidget):
         # 同一后台服务串行执行。打码始终识别原图，不能覆盖复核草稿、自动复制全文或打开文字层。
         self._privacy = OCRController(self)
         self._pending_redactions = []
+        self._smart_review = None
         self._privacy.cancelled.connect(self._pending_redactions.clear)
         self._privacy.stateChanged.connect(self._sync_scan)
         self._privacy.recognized.connect(self._redact)
@@ -250,6 +252,10 @@ class AnnotationWindow(QWidget):
         self._on_action(action)
 
     def _on_tool(self, tool_id):
+        # 重选工具会触发 toolChanged 并取消当前识别。
+        if tool_id == self._canvas.tool_id == "smart" and self._privacy.running:
+            self._options.show()
+            return
         if self._text_layer is not None:
             self._remove_text_layer()
             self._show_ocr_status("已切换到标注", True)
@@ -257,13 +263,17 @@ class AnnotationWindow(QWidget):
         if tool_id in ("same", "smart"):
             self._ocr.cancel()
             self._toolbar._collapse_ocr()
-            if tool_id == "smart":
+        if tool_id == "smart":
+            if self._smart_review is None:
                 self._request_redaction(None)
+            else:
+                self._options.show()
+                self._privacy_notice(self._smart_review)
 
     def _sync_scan(self):
         if self._canvas.tool_id == "smart":
             scanning = self._privacy.running
-            self._toolbar.mark_tool("smart" if scanning or self._privacy.document is not None else "", scanning=scanning)
+            self._toolbar.mark_tool("smart" if scanning or self._smart_review else "", scanning=scanning)
 
     def _privacy_notice(self, text):
         self._options.notice.setText(text)
@@ -276,7 +286,7 @@ class AnnotationWindow(QWidget):
             self._privacy_notice(f"正在本地识别 {len(self._pending_redactions)} 处选区 · 切换工具取消")
             return
         image = self._canvas.scene_background()
-        if self._privacy.document:
+        if self._privacy.document is not None:
             self._redact(self._privacy.document)
         elif self._ocr.document and self._privacy.adopt_document(self._ocr.document, image):
             return
@@ -295,18 +305,17 @@ class AnnotationWindow(QWidget):
         tables = document.capture.tables if document.capture else ()
         dpr = self._canvas.scene_background().devicePixelRatio()
         count = missed = 0
-        smart_missed = False
         # 每次松手对应一步历史，识别是否命中缓存不影响撤销粒度。
         for selection in self._pending_redactions:
             boxes = matching_boxes(rows, selection, dpr, tables, margin=2)
             if boxes:
                 count += apply_redactions(self._canvas, boxes)
-            elif selection is None:
-                smart_missed = True
             else:
                 missed += 1
+        # 同类打码也会生成 OCR 文档，只有整图匹配过才能直接复核，避免重新盖上用户撤掉的遮罩。
+        smart = None in self._pending_redactions
         self._pending_redactions.clear()
-        if smart_missed:
+        if smart and missed:
             notice = "未检测到敏感信息，可手动打码"
         elif missed:
             notice = f"有 {missed} 处未找到匹配文字 · 请重试或手动打码"
@@ -314,6 +323,8 @@ class AnnotationWindow(QWidget):
             notice = "已打码 · 点击遮罩可单独取消，请核对遗漏"
         else:
             notice = "匹配内容已打码 · 请核对遗漏"
+        if smart:
+            self._smart_review = notice if missed else _REVIEW_NOTICE
         self._privacy_notice(notice)
 
     def _remove_text_layer(self):
@@ -333,7 +344,7 @@ class AnnotationWindow(QWidget):
     def _image_changed(self):
         # 脱敏只识别原图，遮罩样式变化不影响请求。切换工具和主动取消仍由各自入口处理。
         if not self._privacy.running and self._canvas.options_tool_id in ("smart", "same"):
-            self._privacy_notice("点击遮罩可单独取消 · 输出前请核对遗漏")
+            self._privacy_notice(_REVIEW_NOTICE)
         if not self._ocr.running and self._ocr_edited():
             # 改过的文字是用户自己核对出来的，标注后仍留着可复制；识别结果只对应标注前的截图，
             # 不再定位，贴图、表格识别也不会复用它（它们按图像版本核对）。
