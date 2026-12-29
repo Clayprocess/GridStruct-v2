@@ -286,10 +286,17 @@ def pin_geometry():
     p = PinWindow(sample(400, 200, 2))
     p.show()
     flush()
-    assert p._content.width() == 200 and p._content.height() == 100, "pin uses physical size as logical size"
-    assert p.height() - p._content.height() == p.width() - p._content.width(), "pin frame is not uniform"
-    p.zoom(2)
-    assert p._content.width() == 400 and p._content.height() == 200
+    from math import ceil
+    for zoom in (1, 2):
+        if zoom == 2:
+            p.zoom(2)
+        view = p._content
+        mapped = view.viewportTransform().mapRect(view.scene().sceneRect())
+        d = p.devicePixelRatioF()
+        assert ceil(mapped.width()) == ceil(400 * zoom / d)
+        assert ceil(mapped.height()) == ceil(200 * zoom / d)
+        assert view.viewport().rect().contains(mapped.toAlignedRect())
+        assert p._placement.frame.size == (400 * zoom + 14, 200 * zoom + 14)
     p._allow_close = True
     p.close()
     p.deleteLater()

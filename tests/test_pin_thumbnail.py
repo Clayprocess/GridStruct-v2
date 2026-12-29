@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QPainter, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QCursor, QContextMenuEvent, QImage, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -23,7 +23,7 @@ def pin(qapp):
     row = OCRResult(QRect(220, 120, 180, 48), "GridStruct", .99)
     with patch("ui.motion.motion_enabled", return_value=False), patch("ocr.controller._get_service"):
         window = PinWindow(source, OCRDocument([row], source))
-        window.move(48, 65)
+        window.move_content_to(QPoint(55, 72))
         window.show()
         qapp.processEvents()
         yield window
@@ -59,10 +59,12 @@ def test_pan_drag_and_restore(pin, turns):
     assert "Shift+滚轮" in view.toolTip()
     center = view.viewport().rect().center()
     start = pin.pos()
+    QCursor.setPos(view.viewport().mapToGlobal(center))
     QTest.mousePress(view.viewport(), Qt.LeftButton, pos=center)
     offset = QPoint(-20, 15)
+    QCursor.setPos(view.viewport().mapToGlobal(center + offset))
     QTest.mouseMove(view.viewport(), center + offset)
-    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=center + offset)
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=center)
     assert pin.pos() == start + offset
     point = view.mapToScene(center)
     scroll(view, -120)

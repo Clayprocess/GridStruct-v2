@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QTextEdit, QToolButton
 
@@ -90,7 +90,7 @@ def check_external_toast(app, tray):
             label = hud.findChild(QLabel)
             bounds = app.primaryScreen().availableGeometry()
             for corner in (bounds.topLeft(), bounds.bottomRight() - pin.rect().bottomRight()):
-                pin.move(corner)
+                pin.move_content_to(corner + QPoint(7, 7) / pin.devicePixelRatioF())
                 app.processEvents()
                 assert hud.isVisible() and hud.isWindow() and hud.windowFlags() & Qt.WindowTransparentForInput
                 assert bounds.contains(hud.frameGeometry()) and not pin.frameGeometry().intersects(hud.frameGeometry())
@@ -98,12 +98,12 @@ def check_external_toast(app, tray):
                 assert label.height() >= label.sizeHint().height()
                 assert hud.grab().toImage().pixelColor(6, hud.height() // 2).alpha() > 128
                 assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text().splitlines()[-1])
-                assert pin.grab(QRect(pin._origin, source.size())).toImage().pixelColor(0, 0) == QColor(T.PAPER_BACKGROUND)
+                assert pin.grab().toImage().pixelColor(7, 7) == QColor(T.PAPER_BACKGROUND)
             pin.hide()
             assert not hud.isVisible()
 
     # 没有图外空间的整屏贴图由托盘指引，不向桌面实际发送通知。
-    full = QPixmap(bounds.size())
+    full = QPixmap(bounds.size() * app.primaryScreen().devicePixelRatio())
     full.fill(QColor(T.PAPER_BACKGROUND))
     with closing_pin(PinWindow(full)) as pin:
         pin.move_content_to(bounds.topLeft())

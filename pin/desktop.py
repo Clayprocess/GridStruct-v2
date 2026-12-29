@@ -218,6 +218,10 @@ class Win32Desktop:
         return r.copy_rect()
 
     def set_frame(self, win, rect: Rect) -> None:
+        # 首显前只准备 Qt 初始几何，不能为取 winId 提前创建默认大小的 HWND。
+        if win.windowHandle() is None:
+            _set_qt_frame(win, rect, self.snapshot())
+            return
         flags = 0x0004 | 0x0010 | 0x0200  # SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
         if not self._set(int(win.winId()), None, rect.x, rect.y, rect.w, rect.h, flags):
             raise C.WinError(C.get_last_error())
@@ -255,6 +259,22 @@ def _qt_frame(monitor, point, size):
     return Rect(*origin, *(size * float(monitor.dpr)).toTuple())
 
 
+def _set_qt_frame(win, rect, desktop):
+    monitor = desktop.owner(rect)
+    x, y, w, h = desktop.to_logical(rect, monitor)
+    point = QPointF(float(x), float(y)).toPoint()
+    size = QSizeF(float(w), float(h)).toSize()
+    work = monitor.work
+    # 超大框贴住左上角时 clamp 也可能原样返回。逐轴只纠正 Qt 舍入造成的越界。
+    clamped = rect.clamp(work)
+    actual = _qt_frame(monitor, point, size)
+    if rect.w <= work.w and rect.x == clamped.x and actual.x + actual.w > work.x + work.w:
+        point.setX(point.x() - 1)
+    if rect.h <= work.h and rect.y == clamped.y and actual.y + actual.h > work.y + work.h:
+        point.setY(point.y() - 1)
+    win.setGeometry(*point.toTuple(), *size.toTuple())
+
+
 class QtDesktop:
     """非 Windows 与离屏兜底，只通过无边框 QWidget 的一处 setGeometry 提交。"""
 
@@ -268,23 +288,16 @@ class QtDesktop:
 
     def frame(self, win) -> Rect:
         r = win.frameGeometry()
-        return _qt_frame(_qt_monitor(win.screen()), r.topLeft(), r.size())
+        # QWidget.screen() 会把 PySide 包装归给贴图，销毁时连带清掉截图缓存。
+        def rank(m):
+            frame = _qt_frame(m, r.topLeft(), r.size())
+            return m.dpr == win.devicePixelRatioF(), m.bounds.overlap(frame), -m.bounds.distance2(frame)
+
+        monitor = max(self.snapshot().monitors, key=rank)
+        return _qt_frame(monitor, r.topLeft(), r.size())
 
     def set_frame(self, win, rect: Rect) -> None:
-        desktop = self.snapshot()
-        monitor = desktop.owner(rect)
-        x, y, w, h = desktop.to_logical(rect, monitor)
-        point = QPointF(float(x), float(y)).toPoint()
-        size = QSizeF(float(w), float(h)).toSize()
-        work = monitor.work
-        # 超大框贴住左上角时 clamp 也可能原样返回。逐轴只纠正 Qt 舍入造成的越界。
-        clamped = rect.clamp(work)
-        actual = _qt_frame(monitor, point, size)
-        if rect.w <= work.w and rect.x == clamped.x and actual.x + actual.w > work.x + work.w:
-            point.setX(point.x() - 1)
-        if rect.h <= work.h and rect.y == clamped.y and actual.y + actual.h > work.y + work.h:
-            point.setY(point.y() - 1)
-        win.setGeometry(*point.toTuple(), *size.toTuple())
+        _set_qt_frame(win, rect, self.snapshot())
 
     def decode(self, kind, message):
         return None

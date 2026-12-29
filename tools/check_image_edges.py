@@ -193,9 +193,9 @@ def annotation_checks(app, helpers, dpr, source_mode, theme, directory):
     return outputs[:1]
 
 
-def render_pin(window, dpr, background):
-    image = QImage(round(window.width() * dpr), round(window.height() * dpr), QImage.Format_RGBA8888)
-    image.setDevicePixelRatio(dpr)
+def render_pin(window, d, background):
+    image = QImage(window.size() * d, QImage.Format_RGBA8888)
+    image.setDevicePixelRatio(d)
     image.fill(background)
     with QPainter(image) as painter:
         window.render(painter, QPoint())
@@ -208,6 +208,7 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
 
     source = QPixmap.fromImage(table_image(dpr, source_mode))
     window = pin.show_pin(source, QPoint(100, 100))
+    d = window.devicePixelRatioF()
     states = []
     background = QColor(T.THEMES[theme]["background"])
     try:
@@ -217,8 +218,8 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
             flush(app)
             with (patch.object(window, "isActiveWindow", return_value=state == "active"),
                   patch.object(window, "underMouse", return_value=state == "hover")):
-                image = render_pin(window, dpr, background)
-                box = physical(window._content.geometry(), dpr)
+                image = render_pin(window, d, background)
+                box = QRect(QPoint(7, 7), source.size())
                 edge = QColor(T.PIN_STATE_COLORS[state])
                 thickness = 2 if state == "active" else 1
                 for distance in range(1, thickness + 1):
@@ -232,10 +233,10 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
                 shadow = at(image, 2, window.height() // 2)
                 assert all(value <= base for value, base in zip(shadow.getRgb()[:3], background.getRgb()[:3]))
                 # 冷灰底本身有色差，在透明底上单独检查阴影是半透明黑。
-                layer = at(render_pin(window, dpr, Qt.transparent), 2, window.height() // 2)
+                layer = at(render_pin(window, d, Qt.transparent), 2, window.height() // 2)
                 assert 0 < layer.alpha() < 255 and layer.red() == layer.green() == layer.blue() == 0
                 assert abs(shadow.blue() - shadow.red()) <= abs(background.blue() - background.red())
-                actual = pixels(image.copy(physical(window._content.geometry(), dpr)))
+                actual = pixels(image.copy(box))
                 expected = pixels(source.toImage())
                 assert actual == expected, ("pin source covered", state, dpr)
                 states.append(image)
@@ -243,8 +244,8 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
         window.set_locked(False)
         window.zoom(1.5)
         QTest.keyClick(window._content, Qt.Key_2)
-        image = render_pin(window, dpr, background)
-        box = physical(window._content.geometry(), dpr)
+        image = render_pin(window, d, background)
+        box = QRect(QPoint(7, 7), source.size().transposed() * 1.5)
         assert image.pixelColor(box.left() - 1, box.center().y()) == QColor(T.PIN_STATE_COLORS[window._edge_state()])
         assert pixels(window._base.toImage()) == pixels(source.toImage())
         expected = pixels(rotated(source))
@@ -263,9 +264,16 @@ def pin_checks(app, helpers, dpr, source_mode, theme, directory):
 
 
 def check_odd_pixels(app):
-    from pin.window import PinWindow
-
     apply_theme(app, "light")
+    d = app.primaryScreen().devicePixelRatio()
+    for source_dpr in (1, 1.25, 1.5, 1.75, 2):
+        check_source_edges(app, source_dpr, d)
+    print(f"PASS {d:.0%} 物理像素余数、独立源 DPR、四边和四向旋转")
+
+
+def check_source_edges(app, source_dpr, d):
+    from pin import PinWindow
+
     for width in (239, 240, 241, 242, 245):
         image = QImage(width, 143, QImage.Format_RGBA8888)
         image.fill(QColor(T.PAPER_BACKGROUND))
@@ -273,18 +281,22 @@ def check_odd_pixels(app):
             for strip, color in zip((QRect(0, 0, 1, 143), QRect(width - 1, 0, 1, 143),
                                      QRect(0, 0, width, 1), QRect(0, 142, width, 1)), T.ANNOTATION_COLORS):
                 painter.fillRect(strip, QColor(color))
-        image.setDevicePixelRatio(1.5)
+        image.setDevicePixelRatio(source_dpr)
         pin = PinWindow(QPixmap.fromImage(image))
         pin.show()
         flush(app)
-        center = pin.mapToGlobal(pin._content.geometry().center())
+        frame = pin._placement.frame
+        center = frame.x + (width + 1) // 2, frame.y + 72
         for angle in range(0, 360, 90):
             shot = pin.grab().toImage()
-            assert shot.devicePixelRatio() == 1.5
-            assert pin.mapToGlobal(pin._content.geometry().center()) == center
+            assert shot.devicePixelRatio() == d
+            frame = pin._placement.frame
+            w, h = (143, width) if angle in (90, 270) else (width, 143)
+            assert (frame.x + (w + 1) // 2, frame.y + (h + 1) // 2) == center
+            assert shot.size().toTuple() == frame.size
             expected = pixels(pin.image().toImage())
-            box = QRect(physical(pin._content.geometry(), 1.5).topLeft(), expected.size())
-            assert pixels(shot.copy(box)) == expected, (width, angle, box)
+            box = QRect(QPoint(7, 7), expected.size())
+            assert pixels(shot.copy(box)) == expected, (width, angle, box, d, source_dpr)
             edge = QColor(T.PIN_STATE_COLORS[pin._edge_state()])
             assert shot.pixelColor(box.right() + 1, box.center().y()) == edge
             assert shot.pixelColor(box.center().x(), box.bottom() + 1) == edge
@@ -294,7 +306,6 @@ def check_odd_pixels(app):
         pin._allow_close = True
         pin.close()
         flush(app)
-    print("PASS 150% 物理像素余数、四边和四向旋转")
 
 
 def main():
@@ -303,8 +314,9 @@ def main():
     if "--odd-pixels" in sys.argv:
         check_odd_pixels(app)
         return
-    subprocess.run([sys.executable, __file__, "--odd-pixels"], check=True,
-                   env={**os.environ, "QT_SCALE_FACTOR": "1.5", "QT_QPA_PLATFORM": "offscreen"})
+    for d in (1, 1.25, 1.5, 1.75, 2):
+        subprocess.run([sys.executable, __file__, "--odd-pixels"], check=True,
+                       env={**os.environ, "QT_SCALE_FACTOR": str(d), "QT_QPA_PLATFORM": "offscreen"})
     OUTPUT.mkdir(parents=True, exist_ok=True)
     assert T.IMAGE_EDGE_COLOR not in T.PIN_STATE_COLORS.values()
     checks = []

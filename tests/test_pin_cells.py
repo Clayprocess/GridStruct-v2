@@ -1,11 +1,15 @@
 """合成贴图的真实鼠标、键盘与剪贴板交互。"""
 
+import os
+from pathlib import Path
+import subprocess
+import sys
 from threading import Event
 from unittest.mock import Mock, patch
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QThreadPool
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor, QCursor, QImage, QPixmap
 from PySide6.QtTest import QTest
 
 from ocr import OCRDocument, OCRResult
@@ -24,7 +28,7 @@ def make_pin(qapp, monkeypatch):
         pin = PinWindow(QPixmap.fromImage(image), OCRDocument(records, image, capture=capture))
         windows.append(pin)
         pin._allow_close = True
-        pin.move(40, 40)
+        pin.move_content_to(QPoint(47, 47))
         pin.show()
         assert QThreadPool.globalInstance().waitForDone(5000)
         qapp.processEvents()
@@ -114,9 +118,11 @@ def test_drag_toggle_interrupt_and_move(make_pin, qapp):
     QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(175, 150))
     QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(55, 50))
     assert copy(pin, qapp).splitlines() == ["项目\t\t", "\tUSD 1 200\t5", "\t\t8"]
+    QCursor.setPos(view.mapToGlobal(QPoint(10, 10)))
     QTest.mousePress(view, Qt.LeftButton, pos=QPoint(10, 10))
+    QCursor.setPos(view.mapToGlobal(QPoint(40, 40)))
     QTest.mouseMove(view, QPoint(40, 40))
-    QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(40, 40))
+    QTest.mouseRelease(view, Qt.LeftButton, pos=QPoint(10, 10))
     assert pin.pos() == start + QPoint(30, 30) and copy(pin, qapp) == ""
     assert pin._content.cells is None and not qapp.clipboard().image().isNull()
     QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, QPoint(60, 100))
@@ -142,7 +148,7 @@ def test_summary_follows_pin_and_avoids_qr(make_pin, qapp):
     for key in (Qt.Key_2, Qt.Key_2, Qt.Key_2, Qt.Key_1):
         QTest.keyClick(view, key)
         pin.zoom(1.1)
-        pin.move(pin.pos() + QPoint(10, 10))
+        pin.move_content_to(pin.content_position() + QPoint(10, 10))
         qapp.processEvents()
         assert bar.isVisible() and qapp.primaryScreen().availableGeometry().contains(bar.geometry())
         assert not bar.geometry().intersects(pin._qr_actions.geometry())
@@ -243,7 +249,7 @@ def test_pin_focus_loss_cancels_lookup_and_hides_card(make_pin, qapp, switch_pin
     records[4] = replace(records[4], text="250 bps")
     if switch_pin:
         other = make_pin(*sheet())
-        other.move(390, 300)
+        other.move_content_to(QPoint(397, 307))
     pin = make_pin(image, records)
     popup = pin._content.word_popup
     for visible in (False, True):
@@ -412,7 +418,8 @@ def test_chinese_borderless_table_still_selectable(make_pin, qapp, cached, field
     assert copy(pin, qapp) == rows[1][0]
 
 
-def test_cached_merge_dpr_and_rotation(make_pin, qapp):
+@pytest.mark.parametrize("zoom", [1, 2])
+def test_cached_merge_dpr_and_rotation(make_pin, qapp, zoom):
     from dataclasses import replace
     from table import capture_layout
     from table.model import CellMerge
@@ -429,14 +436,36 @@ def test_cached_merge_dpr_and_rotation(make_pin, qapp):
         pin = make_pin(image, records, layout)
         detect.assert_not_called()
     view = pin._content.viewport()
-    pin.zoom(2)
-    for point in (QPoint(180, 55), QPoint(165, 180), QPoint(220, 165), QPoint(55, 220)):
+    pin.zoom(zoom)
+    for pixel in (QPoint(180, 55), QPoint(165, 180), QPoint(220, 165), QPoint(55, 220)):
+        point = (pixel * zoom + QPoint(7, 7)) / pin.devicePixelRatioF()
         QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, point)
         assert copy(pin, qapp) == "项目\t"
         assert 'colspan="2"' in qapp.clipboard().mimeData().html()
         QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, point)
         assert copy(pin, qapp) == ""
         QTest.keyClick(view, Qt.Key_2)
+
+
+@pytest.mark.parametrize("dpr", [1.25, 1.5, 2])
+def test_cached_merge_on_scaled_screen(dpr):
+    target = f"{Path(__file__).resolve()}::test_cached_merge_dpr_and_rotation"
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=str(dpr),
+               QT_SCREEN_SCALE_FACTORS="1")
+    subprocess.run([sys.executable, "-m", "pytest", "-q", target], env=env, check=True, timeout=45)
+
+
+def test_fractional_cell_boundary(make_pin):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    pin = make_pin(*sheet())
+    view = pin._content
+    pin.zoom(1.25)
+    for x in (139.9, 140.1):
+        pos = QPointF(7 + 1.25 * x, 7 + 1.25 * 100)
+        event = QMouseEvent(QEvent.MouseMove, pos, pos, Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+        assert view._pixel(event).x() == pytest.approx(x)
 
 
 def test_late_result_after_ocr_invalidated(make_pin, qapp):

@@ -1,6 +1,7 @@
 """物理桌面不变量，预期值以原图像素、独立光标轨迹和工作区为准。"""
 
 import ast
+from dataclasses import replace
 from fractions import Fraction as F
 from pathlib import Path
 
@@ -239,3 +240,13 @@ def test_window_at_125_percent_pads_only_unrepresentable_side():
     )
     assert p.frame == g.Rect(100, 100, 503, 301)
     assert p.layout.content == g.Rect(9, 9, 484, 283)
+
+
+@pytest.mark.parametrize("angle", (0, 90, 180, 270))
+def test_grid_fit_includes_layered_padding(angle):
+    spec = g.PinSpec(g.SizeMode.PHYSICAL, (700, 500), rotation=angle)
+    slot = 502, 502
+    zoom = g.fit_zoom(spec, PAIR, slot)
+    target = g.place(replace(spec, zoom=zoom), PAIR, g.Anchor(0, 0, 9, 9), current=LEFT)
+    assert max(target.frame.size) == 501
+    assert max(target.layout.content.size) == 483
