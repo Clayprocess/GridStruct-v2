@@ -219,12 +219,18 @@ class Win32Desktop:
 
     def set_frame(self, win, rect: Rect) -> None:
         # 首显前只准备 Qt 初始几何，不能为取 winId 提前创建默认大小的 HWND。
-        if win.windowHandle() is None:
+        handle = win.windowHandle()
+        if handle is None:
             _set_qt_frame(win, rect, self.snapshot())
             return
         flags = 0x0004 | 0x0010 | 0x0200  # SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
         if not self._set(int(win.winId()), None, rect.x, rect.y, rect.w, rect.h, flags):
             raise C.WinError(C.get_last_error())
+        # Windows 换屏时不补发逻辑 Resize。物理宽高未变时 QWidget 可能仍缓存旧 DIP。
+        # 只采纳 QWindow 已有的整框，Qt 对相同几何直接返回，不再移动 HWND。
+        actual = handle.geometry()
+        if win.geometry() != actual:
+            win.setGeometry(actual)
 
 
 class _MonitorInfo(C.Structure):

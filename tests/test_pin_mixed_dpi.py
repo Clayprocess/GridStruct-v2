@@ -8,15 +8,15 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer, QThreadPool
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer, QThreadPool
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from ocr import OCRDocument, OCRResult
 from pin import PinTextWindow, PinWindow
-from pin.desktop import DpiChanged, FakeDesktop, QtDesktop, desktop_port
-from pin.geometry import Anchor, Desktop, Monitor, Rect, layout
+from pin.desktop import DpiChanged, FakeDesktop, QtDesktop, Win32Desktop, desktop_port
+from pin.geometry import Anchor, Desktop, Monitor, Rect, layout, round_px
 from tools.check_pin_cells import sheet
 from styles import tokens as T
 from ui import show_toast
@@ -101,12 +101,20 @@ def test_thumbnail_commit_with_stale_window_size(tmp_path):
     run_desktop(tmp_path, "stale-size")
 
 
+def test_win32_first_move_without_logical_resize(tmp_path):
+    run_desktop(tmp_path, "native-move")
+
+
 def run_desktop(tmp_path, *args):
     screens = [
         dict(name="left", x=0, y=0, width=1920, height=1200, logicalDpi=96, logicalBaseDpi=96),
         dict(name="right", x=1920, y=0, width=2560, height=1440, logicalDpi=96, logicalBaseDpi=96),
     ]
     config = {"screens": screens, "synchronousWindowSystemEvents": False}
+    if "native-move" in args:
+        screens[0].update(x=-1920, y=234)
+        screens[1].update(x=0)
+        config["synchronousWindowSystemEvents"] = True
     (tmp_path / "screens.json").write_text(json.dumps(config))
     script = Path(__file__).resolve()
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen:configfile=screens.json",
@@ -138,9 +146,116 @@ class DesktopProbe(FakeDesktop):
         self.qt.set_frame(win, negotiated)
 
 
+class DropResize(QObject):
+    def eventFilter(self, obj, event):
+        return event.type() == QEvent.Resize
+
+
+class NativeMoveProbe(Win32Desktop):
+    """保留 Win32Desktop.set_frame，只用离屏 Qt 代替系统调用。"""
+
+    def __init__(self):
+        qt = QtDesktop()
+        self.snapshot = qt.snapshot
+        self.frame = qt.frame
+        self.point = (-1800, 350)
+        self.writes = []
+        self.drop = DropResize()
+
+    def cursor(self):
+        return self.point
+
+    def _set(self, hwnd, after, x, y, w, h, flags):
+        window = QWidget.find(hwnd)
+        surface = window.windowHandle()
+        frame = Rect(x, y, w, h)
+        self.writes.append(frame)
+        target = window._placement.monitor
+        logical = QRect(*(round_px(n) for n in Desktop.to_logical(frame, target)))
+        if surface.devicePixelRatio() == target.dpr:
+            surface.setGeometry(logical)
+            return True
+        # Issue 292 的 HWND 已换屏且已交付 Move，但未向 QWidget 转发逻辑 Resize。
+        old = window.size()
+        dpi = round(target.dpr * 96)
+        message = DpiChanged("dpi_changed", hwnd, dpi, dpi, frame)
+        assert window.handle_geometry_message(message) == (False, 0)
+        surface.installEventFilter(self.drop)
+        surface.setGeometry(logical)
+        surface.removeEventFilter(self.drop)
+        assert surface.geometry() == logical and surface.devicePixelRatio() == target.dpr
+        assert window.pos() == logical.topLeft() and window.size() == old != surface.size(), (
+            window.geometry(), surface.geometry(), old)
+        return True
+
+
+def check_native_move(app):
+    port = NativeMoveProbe()
+    source = QPixmap(241, 143)
+    source.fill(T.PAPER_BACKGROUND)
+    source.setDevicePixelRatio(1.5)
+    with patch("pin.window.desktop_port", return_value=port):
+        pin = PinWindow(source)
+        text = PinTextWindow("GridStruct 123")
+    left, right = QPoint(-1870, 304), QPoint(50, 70)
+    pin.move_content_to(left)
+    pin.show()
+    app.processEvents()
+    handle = pin.windowHandle()
+    for point, d, size in ((right, 1, (255, 158)), (left, 1.25, (204, 126))):
+        port.writes.clear()
+        pin.move_content_to(point)
+        frame = pin._placement.frame
+        assert frame.size == (255, 158)
+        if point == right:
+            assert frame == Rect(43, 63, 255, 158)
+        for i in range(3):
+            if i:
+                app.processEvents()
+            assert port.writes == [frame]
+            assert pin.geometry() == pin.frameGeometry() == handle.geometry() == handle.frameGeometry(), (
+                pin.geometry(), handle.geometry(), frame, i)
+            assert pin.size().toTuple() == size and pin.devicePixelRatioF() == handle.devicePixelRatio() == d
+            assert pin._content.geometry() == pin.rect()
+            for x, y in ((0, 0), (241, 143)):
+                mapped = pin._content.viewportTransform().map(QPointF(x, y) / 1.5) * d
+                assert (mapped - QPointF(x + 7, y + 7)).manhattanLength() < 1e-6
+    check_native_cards(app, port, pin, text, left)
+
+
+def check_native_cards(app, port, pin, text, left):
+    pin._toggle_thumbnail()
+    text.move_content_to(left)
+    text.show()
+    app.processEvents()
+    for window in (pin, text):
+        # 逻辑贴图拖动中冻结物理框，松手才切回目标屏的逻辑尺寸。
+        start = port.frame(window)
+        port.point = start.x + 10, start.y + 10
+        window._begin_drag()
+        port.writes.clear()
+        port.point = 53, 73
+        window._drag_to(Qt.AltModifier)
+        assert port.writes == [Rect(43, 63, *window._drag.start.frame.size)]
+        for stage in ("drag", "release", "settled"):
+            if stage == "release":
+                window._end_drag()
+            elif stage == "settled":
+                app.processEvents()
+            assert len(port.writes) == (1 if stage == "drag" else 2)
+            assert window.geometry() == window.windowHandle().geometry()
+            assert window.devicePixelRatioF() == 1
+            r = window._placement.layout.content
+            assert window._content.geometry() == QRect(r.x, r.y, r.w, r.h)
+        window._allow_close = True
+        window.close()
+
+
 def check_desktop():
     app = QApplication([])
     assert app.platformName() == "offscreen" and isinstance(desktop_port(), QtDesktop)
+    if "native-move" in sys.argv:
+        return check_native_move(app)
     left, right = app.screens()
     assert left.geometry() == QRect(0, 0, 1536, 960) and left.devicePixelRatio() == 1.25
     assert right.geometry() == QRect(1920, 0, 2560, 1440) and right.devicePixelRatio() == 1
