@@ -10,6 +10,14 @@ import pytest
 from capture.longshot_seam import verify_tail_seam
 
 
+@pytest.fixture(scope='module', autouse=True)
+def single_thread():
+    previous = cv2.getNumThreads()
+    cv2.setNumThreads(1)
+    yield
+    cv2.setNumThreads(previous)
+
+
 @pytest.fixture(scope='module', params=[(720, 320), (2160, 3840)])
 def page(request):
     h, w = request.param
@@ -109,3 +117,19 @@ def test_seam_budget(page, kind):
         p95 = np.percentile(samples, 95)/1e6
         print(f'4K seam {kind} n=100 p95={p95:.3f} ms')
         assert p95 < 2
+
+
+@pytest.mark.parametrize('d', [2, 4, -4, 200])
+def test_motion_of_a_solid_mark_on_blank_page(d):
+    a = np.full((720, 320, 4), 255, np.uint8)
+    a[300:314, 30:54, :3] = 0
+    assert not verify_tail_seam(a, np.roll(a, -d, axis=0)).accepted
+
+
+def test_small_motion_beside_a_hover(page):
+    a = page[:720, :320]
+    b = a.copy()
+    b[120:136, :60, :3] = 0
+    b[120:136, -1, :3] = 0
+    b[120:136, 70:75] = a[124:140, 70:75]
+    assert not verify_tail_seam(a, b).accepted

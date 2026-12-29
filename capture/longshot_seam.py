@@ -25,22 +25,15 @@ def _changes(a, b):
 
 
 def _shifted(a, b, rows, cols):
-    # 每个变化行取左右与居中三个变化点，在原图同列搜索来源行。
-    # 仅统计可唯一定位的颜色，白底和纯色悬停不能靠偶然相等凑出位移。
-    unique, first, counts = np.unique(rows, return_index=True, return_counts=True)
-    if len(unique) < 2:
-        return False
-    for indices in (first+counts//2, first, first+counts-1):
-        x = cols[indices]
-        old = a[unique[:, None], x, :3]
-        new = b[unique, x, :3]
-        same = np.all(old == new, axis=2)
-        found = same.sum(0) == 1
-        source = unique[same.argmax(0)]
-        shifts, votes = np.unique((source-unique)[found], return_counts=True)
-        if np.any((shifts != 0) & (votes >= 2)):
-            return True
-    return False
+    # 在所有变化点中按列与 RGB 查找来源。不能只抽取行首、行尾或中心，
+    # 否则同一行的悬停会掩盖窄子面板的滚动。重复色按首次出现的位置配对。
+    def keys(frame):
+        b, g, r = frame[rows, cols, :3].astype(np.int64).T
+        return (cols << 24) | (r << 16) | (g << 8) | b
+
+    _, old, new = np.intersect1d(keys(a), keys(b), return_indices=True)
+    offsets, votes = np.unique(rows[old]-rows[new], return_counts=True)
+    return np.any((offsets != 0) & (votes >= 2))
 
 
 def verify_tail_seam(inner_bgra: np.ndarray, capture_top_bgra: np.ndarray, *,
