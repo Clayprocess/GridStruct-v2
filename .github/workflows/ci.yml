@@ -253,3 +253,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: windows
         run: python -X utf8 tools/check_annotation_windows_desktop.py
+      - name: 贴图 HWND、物理坐标与 DPI 协商
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -X utf8 tools/check_pin_windows_desktop.py

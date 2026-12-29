@@ -8,7 +8,7 @@ import shutil
 
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QPixmap
-from PySide6.QtCore import QDateTime, QPoint, QTimer, QSaveFile, QIODevice
+from PySide6.QtCore import QDateTime, QTimer, QSaveFile, QIODevice
 
 from settings import data_directory
 from ui import ask_confirmation, show_message, show_toast
@@ -74,7 +74,7 @@ def _annotate(window):
     from annotate import AnnotationWindow
     mode = QApplication.instance().property("theme_mode") or "light"
     # 标注窗口按原图 100% 打开，放在贴图内容的位置上。
-    annotation = AnnotationWindow(window.image(), window._content.mapToGlobal(QPoint(0, 0)), mode, longshot=False)
+    annotation = AnnotationWindow(window.image(), window.content_position(), mode, longshot=False)
     annotation.finished.connect(lambda pixmap: _replace_pin(window, pixmap))
     annotation.cancelled.connect(window.show)
     # 标注窗口没有父对象，必须有人持有 Python 引用，否则会被回收。
@@ -241,6 +241,13 @@ def _validate_state(state):
     for key in ("x", "y"):
         if type(state[key]) is not int or not -(2**31) <= state[key] < 2**31:
             raise ValueError(f"贴图 {key} 坐标无效")
+    if "px" in state:
+        point = state["px"]
+        if (not isinstance(point, list) or len(point) != 2
+                or any(type(v) is not int or not -(2**31) <= v < 2**31 for v in point)):
+            raise ValueError("贴图物理坐标无效")
+    if "monitor" in state and not isinstance(state["monitor"], str):
+        raise ValueError("贴图屏幕标识无效")
     for key, low, high in (("scale", 0.2, 5.0), ("opacity", 0.1, 1.0)):
         value = state[key]
         if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:

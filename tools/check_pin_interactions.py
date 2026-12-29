@@ -1,6 +1,7 @@
 """通过真实 Qt 入口验证图片贴图旋转、选字、关闭、后台 OCR 与会话恢复。"""
 
 import json
+from math import ceil
 import os
 from hashlib import sha256
 from pathlib import Path
@@ -244,8 +245,10 @@ def check_alignment(window):
     x, y = center.x(), center.y()
     expected = {0: (x, y), 90: (height - y, x),
                 180: (width - x, height - y), 270: (y, width - x)}[window._rotation]
-    assert abs(actual.x() - expected[0] * window._scale) <= 1.5, (actual, expected)
-    assert abs(actual.y() - expected[1] * window._scale) <= 1.5, (actual, expected)
+    d = window.devicePixelRatioF()
+    ratio = window._scale * window._base.devicePixelRatio() / d
+    assert abs(actual.x() - 7 / d - expected[0] * ratio) <= 1.5, (actual, expected)
+    assert abs(actual.y() - 7 / d - expected[1] * ratio) <= 1.5, (actual, expected)
     assert window._content.itemAt(actual) is item
     return actual
 
@@ -427,8 +430,12 @@ def main():
                         key(window, digit)
                         assert pixels(window.image().toImage()) == pixels(rotated(source, clockwise))
                         assert window._scale == 1.25 and window._opacity == .6
-                        assert window._content.size().width() == round(126 / dpr * 1.25)
-                        assert window._content.size().height() == round(216 / dpr * 1.25)
+                        view = window._content
+                        mapped = view.viewportTransform().mapRect(view.scene().sceneRect())
+                        d = window.devicePixelRatioF()
+                        assert ceil(mapped.width()) == ceil(126 * 1.25 / d)
+                        assert ceil(mapped.height()) == ceil(216 * 1.25 / d)
+                        assert view.viewport().rect().contains(mapped.toAlignedRect())
                         key(window, Qt.Key_C, Qt.ControlModifier)
                         assert pixels(app.clipboard().image()) == pixels(rotated(source, clockwise))
                         app.clipboard().clear()
@@ -643,7 +650,8 @@ def main():
                 close_session(app)
                 session = directory / "pins" / "session.json"
                 legacy = json.loads(session.read_text(encoding="utf-8"))
-                legacy["pins"][0].pop("rotation")
+                for field in ("rotation", "px", "monitor"):
+                    legacy["pins"][0].pop(field)
                 session.write_text(json.dumps(legacy), encoding="utf-8")
                 assert pin.restore_pins()
                 restored = pin._open_pins[0]
@@ -665,6 +673,8 @@ def main():
                 key(window, Qt.Key_Space)
                 annotation = window.annotation
                 assert annotation.isVisible() and not window.isVisible()
+                assert annotation._canvas._bg_pixmap.devicePixelRatio() == source.devicePixelRatio()
+                assert annotation._canvas.viewport().mapToGlobal(QPoint()) == window.content_position()
                 assert pixels(annotation._canvas._bg_pixmap.toImage()) == expected_image
                 assert pixels(annotation._canvas.render_to_pixmap().toImage()) == expected_image
                 QTest.keyClick(annotation, Qt.Key_Return)
@@ -674,7 +684,7 @@ def main():
                 assert replacement._rotation == 0 and replacement.pin_id != before["id"]
                 assert pixels(replacement.image().toImage()) == expected_image
                 assert pixels(app.clipboard().image()) == expected_image
-                for field in ("x", "y", "scale", "opacity", "topmost", "locked"):
+                for field in ("x", "y", "px", "monitor", "scale", "opacity", "topmost", "locked"):
                     assert replacement.state()[field] == before[field], field
                 assert pin_toast.call_count == 1 and pin_toast.call_args.kwargs["anchor"] is replacement
                 pin_toast.reset_mock()
@@ -719,7 +729,7 @@ def main():
                     assert window._document is None and window._text_layer is None
                     assert window._rotation == 0 and window.pin_id != old_id
                     assert window.geometry() == before and window._scale == 1.25
-                    assert window._content.sceneRect().size() == window._base.deviceIndependentSize()
+                    assert window._content.scene().sceneRect().size() == window._base.deviceIndependentSize()
                     plan.release.set()
                     wait_for(app, lambda: window._document is not None, "正向 OCR 未完成")
                     assert pixels(plan.image) == expected_image and plan.image.devicePixelRatio() == 1.25

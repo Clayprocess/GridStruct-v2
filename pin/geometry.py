@@ -195,6 +195,14 @@ class Placement:
     frame: Rect
     layout: PinLayout
 
+    @property
+    def content_origin(self) -> Point:
+        return self.frame.x + self.layout.content.x, self.frame.y + self.layout.content.y
+
+    @property
+    def content(self) -> Rect:
+        return Rect(*self.content_origin, *self.layout.content.size)
+
 
 def drag_frame(grab_px: Point, cursor_px: Point, size: Point) -> Rect:
     return Rect(cursor_px[0] - grab_px[0], cursor_px[1] - grab_px[1], *size)
@@ -212,6 +220,19 @@ def _layered_extent(length, monitors):
     while any(m.backing_px(length) != length for m in monitors):
         length += 1
     return length
+
+
+def fit_zoom(spec: PinSpec, desktop: Desktop, slot: Point):
+    """为图片排布预留所有屏都能表示的外框，防止右、下透明余量压到相邻格。"""
+    source = spec.source_px[::-1] if spec.rotation in (90, 270) else spec.source_px
+    zoom = spec.zoom
+    for extent, pixels in zip(slot, source):
+        while extent > 2 * spec.chrome_px and any(
+            m.backing_px(extent) != extent for m in desktop.monitors
+        ):
+            extent -= 1
+        zoom = min(zoom, max(1, extent - 2 * spec.chrome_px) / pixels)
+    return zoom
 
 
 def _fit(plan, work):

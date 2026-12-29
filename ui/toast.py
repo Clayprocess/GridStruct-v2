@@ -13,8 +13,10 @@ def _available_area(point):
 
 def anchor_geometry(anchor):
     """按可见内容选屏，屏缝中的中心点无法用 screenAt 定位。"""
-    # 窗口横跨屏缝时 mapToGlobal(0) 可能用另一块屏的 DPR 重算左上角。
     window = anchor.window()
+    provider = getattr(window, "anchor_geometry", None)
+    if provider is not None:
+        return provider()
     rect = anchor.contentsRect().translated(window.geometry().topLeft() + anchor.mapTo(window, QPoint()))
 
     def rank(area):

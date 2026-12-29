@@ -239,7 +239,7 @@ def test_pin_preview_tracks_view(qapp, monkeypatch):
         painter.drawImage(60, 30, qr_image(text, 5, tight=True))
     image.setDevicePixelRatio(1.5)
     pin = PinWindow(image)
-    pin.move(120, 80)
+    pin.move_content_to(QPoint(120, 180))
     pin.show()
     try:
         assert QThreadPool.globalInstance().waitForDone(3000)
@@ -249,14 +249,14 @@ def test_pin_preview_tracks_view(qapp, monkeypatch):
         assert "…" in button.text() and "\n" not in button.text()
         assert "&lt;img&gt;" in button.toolTip() and "&amp;" in button.toolTip()
         start = bar.pos()
-        pin.move(pin.pos() + QPoint(30, 15))
+        pin.move_content_to(pin.content_position() + QPoint(30, 15))
         assert bar.pos() == start + QPoint(30, 15)
         pin.zoom(1.2)
         pin._rotate(90)
         # 顺时针旋转后下边对应原图的右边。
-        origin = pin._content.viewport().mapToGlobal(QPoint())
+        origin = pin.content_position()
         side = qr_image(text, 5, tight=True).width()
-        assert abs(bar.y() - origin.y() - (60 + side) * 1.2 / 1.5 - T.SPACE_1) <= 2
+        assert abs(bar.y() - origin.y() - (60 + side) * 1.2 / pin.devicePixelRatioF() - T.SPACE_1) <= 2
         pin._toggle_thumbnail()
         assert not bar.isVisible() and pin._qr_actions is None
         pin._toggle_thumbnail()
@@ -300,7 +300,7 @@ def test_pin_qr_after_rotated_ocr(qapp, monkeypatch, late):
         painter.drawImage(60, 30, qr_image("hello", 5, tight=True))
     image.setDevicePixelRatio(1.5)
     pin = PinWindow(image)
-    pin.move(120, 80)
+    pin.move_content_to(QPoint(120, 180))
     pin.show()
     try:
         pin._rotate(90)
@@ -314,10 +314,29 @@ def test_pin_qr_after_rotated_ocr(qapp, monkeypatch, late):
         assert pin._rotation == 0
         assert QThreadPool.globalInstance().waitForDone(3000)
         qapp.processEvents()
-        origin = pin._content.viewport().mapToGlobal(QPoint())
+        origin = pin.content_position()
         bar = pin._qr_actions.geometry()
-        assert abs(bar.center().x() - origin.x() - (420 - 30 - 52.5) / 1.5) <= 2
-        assert abs(bar.y() - origin.y() - (60 + 105) / 1.5 - T.SPACE_1) <= 2
+        assert abs(bar.center().x() - origin.x() - (420 - 30 - 52.5) / pin.devicePixelRatioF()) <= 2
+        assert abs(bar.y() - origin.y() - (60 + 105) / pin.devicePixelRatioF() - T.SPACE_1) <= 2
+    finally:
+        pin._allow_close = True
+        pin.close()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_pin_qr_flips_above_work_edge(qapp, monkeypatch):
+    monkeypatch.setattr("ui.motion.motion_enabled", lambda: False)
+    source = QPixmap(160, 100)
+    source.fill(Qt.white)
+    pin = PinWindow(source)
+    area = qapp.primaryScreen().availableGeometry()
+    pin.move_content_to(QPoint(180, area.bottom() - 99))
+    pin.show()
+    try:
+        pin._set_qr_text(0, "bottom", QRect(40, 60, 80, 40))
+        bar = pin._qr_actions.geometry()
+        assert area.contains(bar)
+        assert bar.bottom() + 1 + T.SPACE_1 == area.bottom() - 39
     finally:
         pin._allow_close = True
         pin.close()

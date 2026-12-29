@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from hypothesis import example, given, settings, strategies as st
 import pytest
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QContextMenuEvent, QPainter, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
@@ -49,12 +49,28 @@ def check_view(pin, source, angle, scale):
     assert image.pixelColor(corners[angle // 90]) == QColor(T.LIGHT["foreground"])
     if angle == 0:
         assert image == source.toImage()
-    mapped = view.viewportTransform().mapRect(view.sceneRect())
-    assert mapped.topLeft().manhattanLength() < 1e-6
+    transform = view.viewportTransform()
+    mapped = transform.mapRect(view.scene().sceneRect())
+    d = pin.devicePixelRatioF()
+    assert view.viewport().rect().contains(mapped.toAlignedRect())
+    assert pin._placement.layout.content.size == (int(width * scale + .5), int(height * scale + .5))
     for extent, pixels, actual in ((mapped.width(), width, view.viewport().width()),
                                    (mapped.height(), height, view.viewport().height())):
-        assert extent == pytest.approx(pixels * scale / source.devicePixelRatio())
-        assert 0 <= actual - extent < 1
+        assert extent * d == pytest.approx(pixels * scale)
+        assert abs((actual * d - 14) - pixels * scale) <= d / 2 + .5
+    assert abs(mapped.left() * d - 7) <= .5 + 1e-6
+    assert abs(mapped.top() * d - 7) <= .5 + 1e-6
+    inverse, ok = transform.inverted()
+    assert ok
+    for x, y in ((0, 0), (source.width(), 0), (0, source.height()), (source.width(), source.height())):
+        point = QPointF(x, y) / source.devicePixelRatio()
+        local = transform.map(point)
+        assert (inverse.map(local) - point).manhattanLength() < 1e-6
+        if scale == 1:
+            pixel = local * d
+            assert (pixel - pixel.toPoint()).manhattanLength() < 1e-6
+            assert pixel.x() == pytest.approx(7) or pixel.x() == pytest.approx(width + 7)
+            assert pixel.y() == pytest.approx(7) or pixel.y() == pytest.approx(height + 7)
 
 
 @settings(max_examples=22)
