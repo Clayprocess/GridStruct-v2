@@ -72,19 +72,38 @@ def _detail(rows, keys):
     return len(np.unique(keys[:, 0])) >= 4 and np.any(rows[:, 1:] != rows[:, :-1])
 
 
-def _copies(a, b, ka, kb):
+def _key_offsets(ka, kb):
     # 首行和末行同时锚定。只有两行的副本也可以否决，不能单独授权增长。
     positions = np.flatnonzero((ka[1:, 0] == kb[0, 0]) & (kb[::-1][1:, 0] == ka[-1, 0]))
     for pos in positions:
         d = int(pos) + 1
-        if not np.array_equal(ka[d:], kb[:-d]):
-            continue
-        # 表格边线只有两种行且沿列也只有底色和网格，不能否决金额列。
-        count = len(np.unique(ka[d:, 0]))
-        if count < 2 or (count < 4 and len(np.unique(a[d:].reshape(-1, 4).view(np.uint32))) < 4):
-            continue
-        if np.any(a[d:, 1:] != a[d:, :-1]) and np.array_equal(a[d:], b[:-d]):
+        if np.array_equal(ka[d:], kb[:-d]):
             yield d
+
+
+def _is_copy(a, b, ka, d):
+    # 表格边线只有两种行且沿列也只有底色和网格，不能否决金额列。
+    count = len(np.unique(ka[d:, 0]))
+    if count < 2 or (count < 4 and len(np.unique(a[d:].reshape(-1, 4).view(np.uint32))) < 4):
+        return False
+    return np.any(a[d:, 1:] != a[d:, :-1]) and np.array_equal(a[d:], b[:-d])
+
+
+def _left_periodic_region(a, b, d, p):
+    # 大步离开周期表后，旧帧自身仍有许多副本。仅在 d+p 已出框且 d-p
+    # 仍有交集时，用新露出的 p 行检查竞争解释，不重复扫描旧帧的整片表格。
+    if d < 0:
+        a, b, d = b, a, -d
+    h = len(a)
+    if not h-d <= p < d:
+        return False
+    # 按 d-p 对齐，B[p:] 必须匹配 A[d:]，而后者已精确匹配 B 的开头。
+    size = min(h-d, 64)
+    if size < 16:
+        return False
+    step = max(1, a.shape[1]//96)
+    diff = cv2.absdiff(b[p:p+size, ::step, :3], a[d:d+size, ::step, :3])
+    return np.count_nonzero((diff > 68).any(2).mean(1) > .25) >= size//2
 
 
 def _ambiguous(d, periods, h):
@@ -100,8 +119,10 @@ def _exact(a, b, ka, kb):
     shifts = []
     h = len(a)
     remaining = 2*h
-    for sign, offsets in ((1, _copies(a, b, ka, kb)), (-1, _copies(b, a, kb, ka))):
-        for d in offsets:
+    for sign, x, y, left, right in ((1, a, b, ka, kb), (-1, b, a, kb, ka)):
+        for d in _key_offsets(left, right):
+            if not _is_copy(x, y, left, d):
+                continue
             shifts.append(sign*d)
             remaining -= h-d
             if len(shifts) > 24 or remaining < 0:
@@ -119,7 +140,9 @@ def _exact(a, b, ka, kb):
     if h >= 48:
         # 新露出的几行若有光标闪烁，反向副本会失去精确相等，帧内周期仍能提名。
         for frame, keys in ((a, ka), (b, kb)):
-            for p in _copies(frame, frame, keys, keys):
+            for p in _key_offsets(keys, keys):
+                if _left_periodic_region(a, b, d, p) or not _is_copy(frame, frame, keys, p):
+                    continue
                 periods.add(p)
                 remaining -= h-p
                 if len(periods) > 24 or remaining < 0:
@@ -311,7 +334,7 @@ def _phase(old, new, d):
     cols = max(1, old.shape[1]//96)
     x = a[1:-1:4, ::cols].astype(np.float32)
     r = b[1:-1:4, ::cols] - x
-    best = (cv2.norm(r), 0., r)
+    best = (cv2.norm(r), 0., r, None)
     for sign in (-1, 1):
         g = a[1+sign:len(a)-1+sign:4, ::cols] - x
         power = np.einsum('ij,ij->', g, g)
@@ -319,8 +342,14 @@ def _phase(old, new, d):
         error = r - c*g
         loss = cv2.norm(error)
         if loss < best[0]:
-            best = (loss, sign*c, error)
-    return best[1], best[2]
+            best = (loss, sign*c, error, g)
+    _, phase, error, gradient = best
+    # 留白上的水印与悬停也能拉偏最小二乘，只以强笔画验证分数相位。
+    supported = False
+    if abs(phase) >= .15:
+        strokes = np.abs(error[np.abs(gradient) > 100])
+        supported = strokes.size >= 24 and np.mean(strokes <= 8) > .5
+    return phase, error, supported
 
 
 def _contradiction(old, new, q, phase):
@@ -519,7 +548,7 @@ def _tolerant(a, b, expected):
     if periods is None:
         return MatchResult(MatchVerdict.AMBIGUOUS)
     periods.update(_short_periods(a, b, native))
-    phase, error = _phase(old, new, d)
+    phase, error, supported = _phase(old, new, d)
     rival = _resolve(old, new, x, y, d, periods, phase)
     if rival:
         return rival
@@ -534,10 +563,15 @@ def _tolerant(a, b, expected):
         return MatchResult(verdict)
     seam = 0
     consistent = np.mean(np.abs(error) <= 2) >= .98
-    if consistent and abs(phase) >= .15:
-        if not (_interpolated(old, new, d, phase) and _interpolated(full_a, full_b, d, phase, tail=True)):
+    if abs(phase) >= .15:
+        if consistent:
+            if not (_interpolated(old, new, d, phase) and _interpolated(full_a, full_b, d, phase, tail=True)):
+                return MatchResult(MatchVerdict.CONFLICT)
+            seam = h-max(0, d)
+        elif supported and not _interpolated(full_a, full_b, d, phase, tail=True, tolerance=68):
+            # 水印会破坏逐像素拟合，但同一金额经插值后仍应落在混色上限内。
+            # 这里只能否决，不能跳过常规拼缝检查。
             return MatchResult(MatchVerdict.CONFLICT)
-        seam = h-max(0, d)
     elif consistent:
         # 长交叠上只有一行变动也可能是换号，不能拿其它行的高相关把它投掉。
         if _changed_rows(*_aligned(full_a, full_b, d)).sum() == 1:
@@ -545,13 +579,13 @@ def _tolerant(a, b, expected):
     return MatchResult(verdict, d, seam_row=seam, confidence=float(consensus[k]))
 
 
-def _interpolated(a, b, d, phase, *, tail=False):
+def _interpolated(a, b, d, phase, *, tail=False, tolerance=2):
     old, new = _aligned(a, b, d)
     c = abs(phase)
     if phase > 0:
         # 最末行缺少下一行，只允许未知邻行在 [0,255] 内能产生的值。
         residual = new[-1].astype(np.float32) - (1-c)*old[-1]
-        if residual.min() < -2 or residual.max() > 255*c+2:
+        if residual.min() < -tolerance or residual.max() > 255*c+tolerance:
             return False
         x, neighbor, y = old[:-1], old[1:], new[:-1]
     else:
@@ -559,7 +593,7 @@ def _interpolated(a, b, d, phase, *, tail=False):
     if tail:
         x, neighbor, y = x[-128:], neighbor[-128:], y[-128:]
     predicted = cv2.addWeighted(x, 1-c, neighbor, c, 0)
-    return cv2.norm(predicted, y, cv2.NORM_INF) <= 2
+    return cv2.norm(predicted, y, cv2.NORM_INF) <= tolerance
 
 
 def _fixed_rows(fixed, other, shifted):

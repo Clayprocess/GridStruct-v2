@@ -33,7 +33,41 @@ def _shifted(a, b, rows, cols):
 
     _, old, new = np.intersect1d(keys(a), keys(b), return_indices=True)
     offsets, votes = np.unique(rows[old]-rows[new], return_counts=True)
-    return np.any((offsets != 0) & (votes >= 2))
+    if np.any((offsets != 0) & (votes >= 2)):
+        return True
+
+    # 屏幕固定的渐变会让同一笔画平移后 RGB 不再相等。仅在变化块内比较
+    # 双向平移的 L1 残差，避免单向把新光标与邻近的同色背景当成滚动。
+    block = (rows//64)*((a.shape[1]+63)//64) + cols//64
+    order = np.argsort(block)
+    cuts = np.flatnonzero(np.diff(block[order])) + 1
+    return any(_local_motion(a, b, rows[group], cols[group])
+               for group in np.split(order, cuts) if len(group) >= 8)
+
+
+def _local_motion(a, b, rows, cols):
+    left, top = int(cols.min()), int(rows.min())
+    right, bottom = int(cols.max())+1, int(rows.max())+1
+    mask = np.zeros((bottom-top, right-left), np.uint8)
+    mask[rows-top, cols-left] = 1
+    lo, hi = max(0, top-8), min(len(a), bottom+8)
+    old, new = (cv2.cvtColor(f[lo:hi, left:right], cv2.COLOR_BGRA2BGR) for f in (a, b))
+    start, stop = top-lo, bottom-lo
+    limit = .25*cv2.norm(old[start:stop], new[start:stop], cv2.NORM_L1, mask)
+    for d in range(-8, 9):
+        if not d:
+            continue
+        # 框顶没有邻行，只在两种方向都可观测的交集内比较。
+        i, j = max(start, abs(d)), min(stop, len(old)-abs(d))
+        if i >= j:
+            continue
+        visible = mask[i-start:j-start]
+        u, v = old[i:j], new[i:j]
+        bound = limit if (i, j) == (start, stop) else .25*cv2.norm(u, v, cv2.NORM_L1, visible)
+        if (cv2.norm(old[i+d:j+d], v, cv2.NORM_L1, visible) < bound
+                and cv2.norm(new[i-d:j-d], u, cv2.NORM_L1, visible) < bound):
+            return True
+    return False
 
 
 def verify_tail_seam(inner_bgra: np.ndarray, capture_top_bgra: np.ndarray, *,
