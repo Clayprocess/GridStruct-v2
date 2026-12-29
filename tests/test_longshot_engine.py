@@ -541,3 +541,86 @@ def test_bridge_budget_keeps_original_anchor(timeout):
         if not n:
             assert seq.track == TrackStatus.LOCKED
     assert seq.track == TrackStatus.DETACHED_AMBIGUOUS
+
+
+@pytest.mark.parametrize('source', ['wheel', 'drag', 'unknown', 'reverse', 'resume', 'two_steps'])
+def test_manual_periodic_gap_requires_clean_wheel_interval(qapp, source):
+    base = 216 if source == 'two_steps' else 324
+    page = np.random.default_rng(12).integers(0, 256, (base+1288, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page[base:] = np.tile(page[base:base+624], (3, 1, 1))[:1288]
+    with running(page[:640]) as (e, send, _):
+        for y in range(108, base+1, 108):
+            e._wheel(-120)
+            observe(e, page[y:y+640])
+            assert e.snapshot.viewport_range == (y, y+640)
+        if source == 'resume':
+            e.pause()
+            e.resume()
+        if source != 'unknown':
+            e._wheel(720 if source == 'reverse' else -720)
+        buttons = Qt.LeftButton if source == 'drag' else Qt.NoButton
+        with patch.object(engine.QGuiApplication, 'mouseButtons', return_value=buttons):
+            observe(e, page[base+648:])
+        assert e.snapshot.track == (TrackStatus.DETACHED_GAP if source == 'wheel' else TrackStatus.LOCKED)
+        assert e.snapshot.viewport_range == (base, base+640)
+        send.assert_not_called()
+
+
+@pytest.mark.parametrize('footer', [0, 1, 32, 64, 96])
+def test_tail_bands_read_delivered_strips_and_footer(footer):
+    page = np.random.default_rng(66).integers(0, 256, (600, 100, 4), np.uint8)
+    canvas = engine.StripCanvas()
+    canvas.seed(page[:200])
+    for y in range(1, 101):
+        motion = engine.MatchResult(engine.V.EXACT, 1, footer=footer)
+        view = page[y:y+200].copy()
+        if footer:
+            view[-footer:] = page[-footer:]
+        assert canvas.apply_match(view, motion)
+    with patch.object(canvas, 'materialize', side_effect=AssertionError('不能物化全图')):
+        bands = canvas.tail_bands()
+    assert set(bands) == {200, 200-footer}
+    for end, band in bands.items():
+        assert np.array_equal(band, view[end-64:end])
+        assert not band.flags.writeable
+
+
+def test_held_identical_frames_do_not_stack_probe_wheels(qapp):
+    page = np.random.default_rng(50).integers(0, 256, (624, 320, 4), np.uint8)
+    page = np.tile(page, (2, 1, 1))
+    with running(page[:640]) as (e, send, _):
+        automatic(e)
+        observe(e, page[:640])
+        e.receipt(-120, send.call_args.args[2])
+        observe(e, page[14:654])
+        assert e.snapshot.automatic and send.call_args.args[1] == .5
+        e.receipt(-60, send.call_args.args[2])
+        observe(e, page[14:654], 5)
+        assert [call.args[1] for call in send.call_args_list] == [1, .5]
+        assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+        assert not e.snapshot.automatic and e.snapshot.viewport_range == (0, 640)
+
+
+@pytest.mark.parametrize('dirty', ['untagged', 'inertia', 'clean'])
+def test_only_settled_tagged_steps_calibrate_automatic_scroll(qapp, dirty):
+    page = np.random.default_rng(20).integers(0, 256, (2300, 320, 4), np.uint8)
+    with running(page[:640]) as (e, send, _):
+        automatic(e)
+        observe(e, page[:640])
+        y = 0
+        for i, distance in enumerate((160, 190, 220)):
+            assert send.call_args.args[1] == 1
+            e.receipt(-120, None if dirty == 'untagged' and i == 1 else send.call_args.args[2])
+            if dirty == 'inertia' and i == 1:
+                observe(e, page[y+90:y+730], 2)
+            y += distance
+            observe(e, page[y:y+640])
+            e._step.last_move -= .11
+            observe(e, page[y:y+640], 2)
+        e.receipt(-120, send.call_args.args[2])
+        if dirty == 'clean':
+            assert e._step.expected_delta == 190
+            assert e._step.expected_tolerance == pytest.approx(133.434)
+        else:
+            assert e._step.expected_delta is e._step.expected_tolerance is None
