@@ -1,5 +1,6 @@
 # 图片和文字贴图共用窗口状态；持久化由 pin 模块管理。
 
+from ctypes import wintypes
 import logging
 from pathlib import Path
 from uuid import uuid4
@@ -44,7 +45,7 @@ def _theme():
 class _ConfirmDialog(MessageDialog):
     def __init__(self, title, message, parent=None, *, confirm_text="确认", destructive=False):
         super().__init__(parent, title, message, confirm_text=confirm_text, cancel_text="取消",
-                         destructive=destructive)
+                         destructive=destructive, center_on_parent=parent is not None)
 
 
 def _visible_pins():
@@ -97,6 +98,7 @@ class _PinBase(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose)
         # 阴影需要半透明窗口；卡片和阴影都由 paintEvent 画。
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setContentsMargins(_FRAME, _FRAME, _FRAME, _FRAME)
         self.pin_id = uuid4().hex
         self._scale = 1.0
         self._opacity = 1.0
@@ -113,6 +115,7 @@ class _PinBase(QWidget):
         self._fade = motion.animation(self, b"windowOpacity", T.MOTION_FAST)
         self._fade.finished.connect(self._fade_finished)
         self._drag_off = None
+        self._drag_mode = None
         self._guides = Qt.Edges()
         self._ocr_status = ""
         subscribe_theme(self._refresh_theme, initial=False)
@@ -159,7 +162,8 @@ class _PinBase(QWidget):
     def paintEvent(self, _event):
         state = self._edge_state()
         edge = QColor(T.PIN_STATE_COLORS[state])
-        card = QRectF(self.rect()).adjusted(_FRAME, _FRAME, -_FRAME, -_FRAME)
+        pad = self._padding
+        card = QRectF(self._content.geometry()).adjusted(-pad, -pad, pad, pad)
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(Qt.NoPen)
@@ -217,8 +221,24 @@ class _PinBase(QWidget):
         if limit is not None:
             size = size.boundedTo(limit)
         self._content.setGeometry(self._origin.x(), self._origin.y(), size.width(), size.height())
+        self._sync_frame()
+
+    @Slot()
+    def _sync_frame(self):
+        # 跨屏时 Qt 可能把上一屏的物理宽高当作当前屏的逻辑尺寸。只认视图，不反推缩放。
         margin = 2 * (_FRAME + self._padding)
-        self.resize(size.width() + margin, size.height() + margin)
+        size = self._content.size() + QSize(margin, margin)
+        if self.minimumSize() != size or self.maximumSize() != size:
+            self.setFixedSize(size)
+        if self.size() != size:
+            # 以原生窗口当前中心校准，保留所属屏幕。固定左上角会在屏缝两侧循环切换 DPR。
+            rect = QRect(QPoint(), size)
+            rect.moveCenter(self.windowHandle().geometry().center())
+            self.setGeometry(rect)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_frame()
 
     def zoom(self, factor: float, anchor: QPoint | None = None):
         old_scale = self._scale
@@ -339,6 +359,7 @@ class _PinBase(QWidget):
         super().showEvent(event)
         # 改窗口 flag 会重新发送 showEvent，只在首次显示时做入场动画。
         if not self._entered:
+            self.windowHandle().screenChanged.connect(self._sync_frame)
             self._entered = True
             self.setWindowOpacity(0)
             self._animate_opacity(self._shown_opacity())
@@ -351,30 +372,59 @@ class _PinBase(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and not self._locked:
             self._drag_off = event.globalPosition().toPoint() - self.pos()
+            self._drag_mode = None
             self.update()
         elif event.button() == Qt.MiddleButton:
             self.toggle_original(self.mapFromGlobal(event.globalPosition().toPoint()))
 
+    def _snap(self, rect, screen):
+        others = [w.geometry() for w in _visible_pins()
+                  if w is not self and screen.geometry().intersects(w.geometry())]
+        return snap(rect, screen.availableGeometry(), others)
+
     def mouseMoveEvent(self, event):
-        if self._drag_off is not None and event.buttons() & Qt.LeftButton:
-            cursor = event.globalPosition().toPoint()
-            pos = cursor - self._drag_off
-            self._guides = Qt.Edges()
-            if not event.modifiers() & Qt.AltModifier:
-                rect = QRect(pos, self.size())
-                screen = QGuiApplication.screenAt(cursor) or _screen_for(rect)
-                others = [w.geometry() for w in _visible_pins()
-                          if w is not self and screen.geometry().intersects(w.geometry())]
-                pos, self._guides = snap(rect, screen.availableGeometry(), others)
-            self.move(pos)
-            self.update()
+        if self._drag_off is None or not event.buttons() & Qt.LeftButton or self._drag_mode == "system":
+            return
+        cursor = event.globalPosition().toPoint()
+        pos = cursor - self._drag_off
+        if self._drag_mode is None:
+            # 留出单击和双击的抖动范围，系统接管后不再用旧屏的全局坐标挪窗。
+            if (pos - self.pos()).manhattanLength() < QApplication.startDragDistance():
+                return
+            self._drag_mode = "system"
+            if self.windowHandle().startSystemMove():
+                return
+            self._drag_mode = "manual"
+        self._guides = Qt.Edges()
+        if not event.modifiers() & Qt.AltModifier:
+            rect = QRect(pos, self.size())
+            screen = QGuiApplication.screenAt(cursor) or _screen_for(rect)
+            pos, self._guides = self._snap(rect, screen)
+        self.move(pos)
+        self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self._end_drag()
+            self._finish_drag(event.modifiers())
+
+    def nativeEvent(self, kind, message):
+        # Windows 的移动循环可直接消费松键，WM_EXITSIZEMOVE 才是系统交还窗口的时刻。
+        if (self._drag_mode == "system" and kind == b"windows_generic_MSG"
+                and wintypes.MSG.from_address(int(message)).message == 0x0232):
+            self._finish_drag(QGuiApplication.queryKeyboardModifiers())
+            return False, 0
+        return super().nativeEvent(kind, message)
+
+    def _finish_drag(self, modifiers):
+        if self._drag_mode == "system" and not modifiers & Qt.AltModifier:
+            pos, edges = self._snap(self.geometry(), _screen_for(self.geometry()))
+            if edges:
+                self.move(pos)
+        self._end_drag()
 
     def _end_drag(self):
         self._drag_off = None
+        self._drag_mode = None
         self._guides = Qt.Edges()
         self.update()
 
@@ -382,7 +432,10 @@ class _PinBase(QWidget):
         # 弹窗或切换窗口后，松开鼠标的事件可能发给另一个窗口。
         if event.type() in (QEvent.WindowDeactivate, QEvent.WindowBlocked, QEvent.Hide):
             self._end_drag()
-        return super().event(event)
+        result = super().event(event)
+        if event.type() in (QEvent.ScreenChangeInternal, QEvent.DevicePixelRatioChange):
+            self._sync_frame()
+        return result
 
     def moveEvent(self, event):
         super().moveEvent(event)
