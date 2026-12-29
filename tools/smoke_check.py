@@ -1071,7 +1071,7 @@ def toolbar_group_shortcuts():
                         actions = panel._carets[number - 1].menu().actions()
                         for action in actions:
                             if action.text().startswith("智能脱敏"):
-                                assert "\t" not in action.text() and not action.isCheckable()
+                                assert "\t" not in action.text() and action.isCheckable()
                             else:
                                 assert str(number) in action.text()
                 # 菜单和快捷键共用所选成员；切走再回来先选回折线，再按才轮到箭头。

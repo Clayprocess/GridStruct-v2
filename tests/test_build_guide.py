@@ -338,8 +338,8 @@ def test_tray_and_global_defaults(page):
     assert len(page.findall('.//*[@class="filters"]/button')) == 6
 
 
-def test_capture_groups_and_one_shot_action(page):
-    from annotate.toolbar import ACTIONS, TOOL_GROUPS, UNDO_ACTION, _END_BUTTONS, _GROUP_OF, _SHORTCUTS
+def test_capture_groups_and_shortcuts(page):
+    from annotate.toolbar import ACTIONS, TOOL_GROUPS, UNDO_ACTION, _END_BUTTONS, _SHORTCUTS
 
     capture = bindings(page, "capture")
     groups = actions(page, "tool-group")
@@ -350,11 +350,11 @@ def test_capture_groups_and_one_shot_action(page):
         assert {key: text(node) for key, node in actions(groups[group], "tool").items()} == {
             key: name for key, name, _ in items
         }
-        cycle = '、'.join(name for key, name, _ in items if key in _GROUP_OF)
+        cycle = '、'.join(name for key, name, _ in items if key in _SHORTCUTS)
         assert capture[group] == ("截图与录制", str(n), cycle)
     assert capture["mosaic"][1:] == ("4", "手动马赛克、同类打码")
     assert "智能脱敏" not in text(page.find('.//*[@class="sheet keys"]'))
-    assert "一次性动作，不记忆、不参与数字循环" in text(groups["mosaic"])
+    assert "不参与数字循环" in text(groups["mosaic"])
     toolbar = [UNDO_ACTION, *ACTIONS, *_END_BUTTONS]
     for key, name, _ in toolbar:
         assert capture[key][1:] == (_SHORTCUTS[key], name)

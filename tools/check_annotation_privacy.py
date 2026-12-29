@@ -119,7 +119,8 @@ def check_smart_miss(app, image):
         assert win._options.notice.text() == "未检测到敏感信息，可手动打码"
         with patch.object(win, "_request_redaction") as scan:
             panel._buttons["mosaic"].click()
-            assert win._canvas.tool_id == "same"
+            assert win._canvas.tool_id == "smart" and "脱敏复核" in panel._buttons["mosaic"].toolTip()
+            assert win._options.notice.text() == "未检测到敏感信息，可手动打码"
             QTest.keyClick(win._canvas.viewport(), Qt.Key_4)
             assert win._canvas.tool_id == "mosaic"
             QTest.keyClick(win._canvas.viewport(), Qt.Key_4)
