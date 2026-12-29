@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from uuid import uuid4
 
-from math import ceil
+from math import ceil, floor
 
 from PySide6.QtWidgets import (
     QWidget, QTextEdit, QMenu, QFileDialog,
@@ -230,15 +230,27 @@ class _PinBase(QWidget):
         size = self._content.size() + QSize(margin, margin)
         if self.minimumSize() != size or self.maximumSize() != size:
             self.setFixedSize(size)
+        handle = self.windowHandle()
+        if handle is None or self.size() == handle.size() == size:
+            return
+        rect = QRect(handle.position(), size)
+        # 缩回目标尺寸可能把中心推回另一屏，触发反向 DPI 切换。
+        if not handle.screen().geometry().contains(rect.center()):
+            rect.moveCenter(handle.geometry().center())
         if self.size() != size:
-            # 以原生窗口当前中心校准，保留所属屏幕。固定左上角会在屏缝两侧循环切换 DPR。
-            rect = QRect(QPoint(), size)
-            rect.moveCenter(self.windowHandle().geometry().center())
             self.setGeometry(rect)
+        elif rect.topLeft() != handle.position():
+            handle.setGeometry(rect)
+        else:
+            # 约束没变时 setFixedSize 会短路，平台窗口可能还在等 Resize 事件。
+            handle.resize(size)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._sync_frame()
+    def eventFilter(self, watched, event):
+        # 跨屏后的尺寸可能与 Qt 上次上报值相同，只发 Move 或 Expose。
+        # 在 QWindow 把几何变化转给 QWidget 前校准，避免在 resizeEvent 里递归改尺寸。
+        if event.type() in (QEvent.Resize, QEvent.Move, QEvent.Expose) and watched is self.windowHandle():
+            self._sync_frame()
+        return super().eventFilter(watched, event)
 
     def zoom(self, factor: float, anchor: QPoint | None = None):
         old_scale = self._scale
@@ -359,6 +371,7 @@ class _PinBase(QWidget):
         super().showEvent(event)
         # 改窗口 flag 会重新发送 showEvent，只在首次显示时做入场动画。
         if not self._entered:
+            self.windowHandle().installEventFilter(self)
             self.windowHandle().screenChanged.connect(self._sync_frame)
             self._entered = True
             self.setWindowOpacity(0)
@@ -369,11 +382,15 @@ class _PinBase(QWidget):
             self._close_ready = True
             self.close()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and not self._locked:
-            self._drag_off = event.globalPosition().toPoint() - self.pos()
+    def _begin_drag(self, offset):
+        if not self._locked:
+            self._drag_off = offset
             self._drag_mode = None
             self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._begin_drag(event.position().toPoint())
         elif event.button() == Qt.MiddleButton:
             self.toggle_original(self.mapFromGlobal(event.globalPosition().toPoint()))
 
@@ -382,23 +399,58 @@ class _PinBase(QWidget):
                   if w is not self and screen.geometry().intersects(w.geometry())]
         return snap(rect, screen.availableGeometry(), others)
 
+    def _drag_rect(self, cursor):
+        rect = QRect(cursor.toPoint() - self._drag_off, self.size())
+        screen = QGuiApplication.screenAt(QPoint(floor(cursor.x()), floor(cursor.y())))
+        if screen is None:
+            return rect, _screen_for(rect)
+        bounds = screen.geometry()
+        if bounds.contains(rect.center()):
+            return rect, screen
+
+        # Qt 保留各屏的原生原点。先还原光标物理位置，再按窗口中心所在屏换算抓取点。
+        origin = QPointF(bounds.topLeft())
+        dpr = screen.devicePixelRatio()
+        pixel = origin + (cursor - origin) * dpr
+        center = origin + (QPointF(rect.center()) - origin) * dpr
+        for target in screen.virtualSiblings():
+            if target == screen:
+                continue
+            area = target.geometry()
+            origin = QPointF(area.topLeft())
+            scale = target.devicePixelRatio()
+            point = origin + (pixel - origin) / scale
+            candidate = QRect(point.toPoint() - self._drag_off, self.size())
+            if area.contains(candidate.center()):
+                return candidate, target
+            if QRect(area.topLeft(), area.size() * scale).contains(center.toPoint()):
+                # 换屏缩小后中心又会退回原屏。两屏都无法容纳各自的中心时，
+                # 只把越界轴停在当前屏边缘，直到另一侧能稳定接住窗口。
+                if self.windowHandle().screen() == target:
+                    rect, bounds, screen = candidate, area, target
+                anchor = rect.center()
+                rect.moveCenter(QPoint(max(bounds.left(), min(anchor.x(), bounds.right())),
+                                       max(bounds.top(), min(anchor.y(), bounds.bottom()))))
+                break
+        return rect, screen
+
     def mouseMoveEvent(self, event):
         if self._drag_off is None or not event.buttons() & Qt.LeftButton or self._drag_mode == "system":
             return
-        cursor = event.globalPosition().toPoint()
-        pos = cursor - self._drag_off
+        cursor = event.globalPosition()
         if self._drag_mode is None:
             # 留出单击和双击的抖动范围，系统接管后不再用旧屏的全局坐标挪窗。
-            if (pos - self.pos()).manhattanLength() < QApplication.startDragDistance():
+            delta = self.mapFromGlobal(cursor).toPoint() - self._drag_off
+            if delta.manhattanLength() < QApplication.startDragDistance():
                 return
             self._drag_mode = "system"
-            if self.windowHandle().startSystemMove():
+            if not event.modifiers() & Qt.AltModifier and self.windowHandle().startSystemMove():
                 return
             self._drag_mode = "manual"
+        rect, screen = self._drag_rect(cursor)
+        pos = rect.topLeft()
         self._guides = Qt.Edges()
         if not event.modifiers() & Qt.AltModifier:
-            rect = QRect(pos, self.size())
-            screen = QGuiApplication.screenAt(cursor) or _screen_for(rect)
             pos, self._guides = self._snap(rect, screen)
         self.move(pos)
         self.update()
@@ -750,14 +802,14 @@ class _PinImageView(QGraphicsView):
                 if pin._expanded_pos is None:
                     self._anchor = self._rows().index(target), target.textCursor().position()
                 else:
-                    pin.mousePressEvent(event)
+                    pin._begin_drag(self.viewport().mapTo(pin, pos))
                 return
             self.scene().setFocusItem(None)
             document = pin._document
             if document is not None:
                 document.focus(())
             if self._plain_drag is None:
-                pin.mousePressEvent(event)
+                pin._begin_drag(self.viewport().mapTo(pin, pos))
         else:
             super().mousePressEvent(event)
 

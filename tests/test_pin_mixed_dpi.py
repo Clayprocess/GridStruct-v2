@@ -47,6 +47,11 @@ def check_desktop():
     pin.move(100, 200)
     pin.show()
     check_drag(app, pin)
+    for modifiers in (Qt.NoModifier, Qt.AltModifier):
+        check_seam_drag(app, pin, modifiers, QPoint(100, 200))
+    # 窗口已经属于右屏，抓取点仍在左屏，整数全局坐标往返会损失一个像素。
+    check_seam_drag(app, pin, Qt.NoModifier, QPoint(1840, 226))
+    check_center_crossing(app, pin)
     check_close_and_selection(app, pin, right)
     check_zoom_and_restore(app, pin, source)
 
@@ -79,10 +84,87 @@ def check_drag(app, pin):
     assert pin.pos() == QPoint(1920, 200)
     toast.close()
     assert changes.count("left") >= 3 and changes.count("right") >= 3
+
+    # 绕开手动拖动的落屏计算，直接让 Qt 从左屏把原生窗口移过中心临界点。
+    pin.move(100, 200)
+    app.processEvents()
+    pin.move(1330, 200)
+    app.processEvents()
+    assert pin.size() == handle.size() == QSize(414, 254), (pin.size(), handle.size())
+
+    # 平台尺寸已变，QWidget 尚未收到 Resize 时先到达 DPI 通知。
+    handle.resize(QSize(518, 318))
+    app.sendEvent(pin, QEvent(QEvent.DevicePixelRatioChange))
+    assert pin.size() == handle.size() == QSize(414, 254), (pin.size(), handle.size())
+    app.processEvents()
     for size in (QSize(518, 318), QSize(810, 498)):
         handle.resize(size)
         app.processEvents()
         assert pin.size() == handle.size() == QSize(414, 254)
+    # 反向切屏后，518 × 318 可能恰好等于 Qt 上次记录的尺寸，不再发 QWidget Resize。
+    pin.move(2200, 200)
+    app.processEvents()
+    pin.move(100, 200)
+    app.processEvents()
+    handle.resize(QSize(518, 318))
+    for _ in range(8):
+        app.processEvents()
+        assert pin.size() == handle.size() == QSize(414, 254), (pin.size(), handle.size())
+
+
+def check_seam_drag(app, pin, modifiers, start):
+    pin.move(start)
+    app.processEvents()
+    handle = pin.windowHandle()
+    viewport = pin._content.viewport()
+    grab = QPoint(20, 20)
+    positions = []
+    with patch.object(handle, "startSystemMove", return_value=False) as move:
+        QTest.mousePress(viewport, Qt.LeftButton, modifiers, grab)
+        for x in (1533, 1534) * 4:
+            cursor = QPoint(x, 227)
+            app.sendEvent(viewport, QMouseEvent(QEvent.MouseMove, viewport.mapFromGlobal(cursor), cursor,
+                                                Qt.NoButton, Qt.LeftButton, modifiers))
+            for _ in range(8):
+                app.processEvents()
+                assert pin.size() == handle.size() == QSize(414, 254)
+                assert viewport.mapToGlobal(grab) == cursor
+            positions.append(pin.pos())
+        app.sendEvent(viewport, QMouseEvent(QEvent.MouseButtonRelease, viewport.mapFromGlobal(cursor), cursor,
+                                            Qt.LeftButton, Qt.NoButton, modifiers))
+        for _ in range(8):
+            app.processEvents()
+            assert pin.size() == handle.size() == QSize(414, 254)
+        assert move.called == (modifiers == Qt.NoModifier)
+    # 左屏的两个光标位置对应原生 (1916, 284)、(1918, 284)，右屏窗口内抓取点为 (27, 27)。
+    assert positions == [QPoint(1889, 257), QPoint(1891, 257)] * 4, (modifiers, positions)
+    assert pin.pos() == handle.position() == positions[-1]
+    assert viewport.mapToGlobal(grab) == cursor
+
+
+def check_center_crossing(app, pin):
+    # 抓取点尚在左屏，窗口中心先过界。来回扫过两种缩放下的中心临界位置。
+    pin.move(100, 200)
+    app.processEvents()
+    handle = pin.windowHandle()
+    viewport = pin._content.viewport()
+    grab = QPoint(20, 20)
+    with patch.object(handle, "startSystemMove", return_value=False):
+        QTest.mousePress(viewport, Qt.LeftButton, pos=grab)
+        for xs in (range(1354, 1396), range(1395, 1353, -1)):
+            points = []
+            for x in xs:
+                cursor = QPoint(x, 227)
+                app.sendEvent(viewport, QMouseEvent(QEvent.MouseMove, viewport.mapFromGlobal(cursor), cursor,
+                                                    Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+                app.processEvents()
+                assert pin.size() == handle.size() == QSize(414, 254)
+                point = viewport.mapToGlobal(grab)
+                assert point.y() == 227
+                points.append(point.x())
+            assert points == sorted(points, reverse=xs.step < 0)
+            assert points[-1] == xs[-1]
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=grab)
 
 
 def check_close_and_selection(app, pin, right):
