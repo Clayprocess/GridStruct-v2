@@ -497,3 +497,184 @@ def test_ui_dispatch_latency(qapp):
     median, p95 = np.percentile(samples, (50, 95))
     print(f'1080p UI tick incl. DIB copy n={len(samples)} p50={median:.3f} p95={p95:.3f} ms')
     assert p95 < 2
+
+
+@pytest.mark.parametrize('auto', [False, True])
+@pytest.mark.parametrize('offset', [6, 14, 22])
+def test_bridge_transient_header_without_leaving_lock(qapp, auto, offset):
+    page = np.random.default_rng(10).integers(0, 256, (960, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page[624:664] = page[:40]
+    rival = engine.classify_and_match(page[:640], page[offset:offset+640])
+    assert (rival.verdict, rival.period) == (engine.V.AMBIGUOUS, 624)
+    with running(page[:640]) as (e, send, output):
+        if auto:
+            automatic(e)
+            observe(e, page[:640])
+            e.receipt(-120, send.call_args.args[2])
+        observe(e, page[offset:offset+640])
+        assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.automatic == auto
+        assert e.snapshot.viewport_range == (0, 640)
+        if auto:
+            assert [call.args[1] for call in send.call_args_list] == [1, .5]
+            e.receipt(-60, send.call_args.args[2])
+        for y in (36, 80, 140):
+            observe(e, page[y:y+640])
+            assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.automatic == auto
+            assert e.snapshot.viewport_range == (y, y+640)
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:780])
+
+
+@pytest.mark.parametrize('timeout', [False, True])
+def test_bridge_budget_keeps_original_anchor(timeout):
+    page = np.random.default_rng(10).integers(0, 256, (624, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page = np.tile(page, (2, 1, 1))
+    seq = engine.ScrollSequence(page[:640])
+    for n in range(2 if timeout else 6):
+        y = (n+1)*10
+        motion = seq.advance(engine.Frame(page[y:y+640], timestamp=1+n*(.51 if timeout else .02)))
+        assert motion.verdict == engine.V.AMBIGUOUS
+        assert np.array_equal(seq.inner, page[:640]) and seq.canvas.length == 640
+        if not n:
+            assert seq.track == TrackStatus.LOCKED
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS
+
+
+@pytest.mark.parametrize('source', ['wheel', 'drag', 'unknown', 'reverse', 'resume', 'two_steps'])
+def test_manual_periodic_gap_requires_clean_wheel_interval(qapp, source):
+    base = 216 if source == 'two_steps' else 324
+    page = np.random.default_rng(12).integers(0, 256, (base+1288, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page[base:] = np.tile(page[base:base+624], (3, 1, 1))[:1288]
+    with running(page[:640]) as (e, send, _):
+        for y in range(108, base+1, 108):
+            e._wheel(-120)
+            observe(e, page[y:y+640])
+            assert e.snapshot.viewport_range == (y, y+640)
+        if source == 'resume':
+            e.pause()
+            e.resume()
+        if source != 'unknown':
+            e._wheel(720 if source == 'reverse' else -720)
+        buttons = Qt.LeftButton if source == 'drag' else Qt.NoButton
+        with patch.object(engine.QGuiApplication, 'mouseButtons', return_value=buttons):
+            observe(e, page[base+648:])
+        assert e.snapshot.track == (TrackStatus.DETACHED_GAP if source == 'wheel' else TrackStatus.LOCKED)
+        assert e.snapshot.viewport_range == (base, base+640)
+        send.assert_not_called()
+
+
+@pytest.mark.parametrize('footer', [0, 1, 32, 64, 96])
+def test_tail_bands_read_delivered_strips_and_footer(footer):
+    page = np.random.default_rng(66).integers(0, 256, (600, 100, 4), np.uint8)
+    canvas = engine.StripCanvas()
+    canvas.seed(page[:200])
+    for y in range(1, 101):
+        motion = engine.MatchResult(engine.V.EXACT, 1, footer=footer)
+        view = page[y:y+200].copy()
+        if footer:
+            view[-footer:] = page[-footer:]
+        assert canvas.apply_match(view, motion)
+    with patch.object(canvas, 'materialize', side_effect=AssertionError('不能物化全图')):
+        bands = canvas.tail_bands()
+    assert set(bands) == {200, 200-footer}
+    for end, band in bands.items():
+        assert np.array_equal(band, view[end-64:end])
+        assert not band.flags.writeable
+
+
+def test_held_identical_frames_do_not_stack_probe_wheels(qapp):
+    page = np.random.default_rng(50).integers(0, 256, (624, 320, 4), np.uint8)
+    page = np.tile(page, (2, 1, 1))
+    with running(page[:640]) as (e, send, _):
+        automatic(e)
+        observe(e, page[:640])
+        e.receipt(-120, send.call_args.args[2])
+        observe(e, page[14:654])
+        assert e.snapshot.automatic and send.call_args.args[1] == .5
+        e.receipt(-60, send.call_args.args[2])
+        observe(e, page[14:654], 5)
+        assert [call.args[1] for call in send.call_args_list] == [1, .5]
+        assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+        assert not e.snapshot.automatic and e.snapshot.viewport_range == (0, 640)
+
+
+@pytest.mark.parametrize('dirty', ['untagged', 'inertia', 'clean'])
+def test_only_settled_tagged_steps_calibrate_automatic_scroll(qapp, dirty):
+    page = np.random.default_rng(20).integers(0, 256, (2300, 320, 4), np.uint8)
+    with running(page[:640]) as (e, send, _):
+        automatic(e)
+        observe(e, page[:640])
+        y = 0
+        for i, distance in enumerate((160, 190, 220)):
+            assert send.call_args.args[1] == 1
+            e.receipt(-120, None if dirty == 'untagged' and i == 1 else send.call_args.args[2])
+            if dirty == 'inertia' and i == 1:
+                observe(e, page[y+90:y+730], 2)
+            y += distance
+            observe(e, page[y:y+640])
+            e._step.last_move -= .11
+            observe(e, page[y:y+640], 2)
+        e.receipt(-120, send.call_args.args[2])
+        if dirty == 'clean':
+            assert e._step.expected_delta == 190
+            assert e._step.expected_tolerance == pytest.approx(133.434)
+        else:
+            assert e._step.expected_delta is e._step.expected_tolerance is None
+
+
+@pytest.mark.parametrize('action', ['pause', 'manual', 'timeout', 'tail_undo'])
+def test_hold_budget_restarts_across_operations(qapp, action, monkeypatch):
+    now = 1.
+    monkeypatch.setattr(engine, 'monotonic', lambda: now)
+    page = np.random.default_rng(50).integers(0, 256, (624, 320, 4), np.uint8)
+    page = np.tile(page, (2, 1, 1))
+    with running(page[:800], region=QRect(0, 0, 320, 640)) as (e, send, _):
+        if action in ('manual', 'timeout'):
+            automatic(e)
+            observe(e, page[:640])
+            e.receipt(-120, send.call_args.args[2])
+        observe(e, page[14:654], 5)
+        assert e.snapshot.track == TrackStatus.LOCKED
+        now += 2
+        if action == 'manual':
+            e.set_mode(False)
+        elif action == 'timeout':
+            e.capture_tick()
+        else:
+            e.pause()
+            if action == 'tail_undo':
+                e.update_tail_drag(20, True)
+                drain(e)
+                assert e.snapshot.tail_committed
+                e.undo_tail()
+                drain(e)
+                assert not e.snapshot.tail_committed
+            e.resume()
+        assert not e.snapshot.automatic
+        for _ in range(5):
+            now += .02
+            observe(e, page[14:654])
+            assert e.snapshot.track == TrackStatus.LOCKED
+        observe(e, page[14:654])
+        assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+        assert e.snapshot.viewport_range == (0, 640)
+
+
+def test_unmeasured_gap_cannot_relock_on_forward_copy():
+    page = np.random.default_rng(212).integers(0, 256, (2040, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    page[1400:1960] = page[80:640]
+    seq = engine.ScrollSequence(page[:640])
+    assert seq.advance(engine.Frame(page[800:1440])).verdict == engine.V.NO_OVERLAP
+    assert engine.classify_and_match(page[:640], page[1400:]).delta == 80
+    assert engine.classify_and_match(page[800:1440], page[1400:]).delta == 600
+    assert seq.advance(engine.Frame(page[1400:])).verdict == engine.V.NO_OVERLAP
+    assert seq.track == TrackStatus.DETACHED_GAP
+    assert np.array_equal(pixels(seq.canvas.materialize()), page[:640])
+    assert seq.advance(engine.Frame(page[400:1040])).delta == 400
+    assert seq.track == TrackStatus.LOCKED
+    assert np.array_equal(pixels(seq.canvas.materialize()), page[:1040])

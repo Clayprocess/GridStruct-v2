@@ -208,6 +208,29 @@ class StripCanvas:
         strips.reverse()
         return HistoryIndex(strips, self._start)
 
+    def tail_bands(self) -> dict[int, np.ndarray]:
+        """按末视口坐标回读正文与交付末端。固定页脚独立存放，无需遍历历史。"""
+        if self._start + self._height != self.length:
+            return {}
+        footer = self._footer_rows
+        end = self._height - len(footer)
+        remaining = min(64, end)
+        parts = []
+        for strip in self._backwards():
+            part = strip.pixels[-remaining:]
+            parts.append(part)
+            remaining -= len(part)
+            if not remaining:
+                break
+        body = np.concatenate(parts[::-1])
+        bands = {end: body}
+        if len(footer):
+            start = max(0, len(body)+len(footer)-64)
+            bands[self._height] = np.concatenate((body[start:], footer[-64:]))
+        for band in bands.values():
+            band.flags.writeable = False
+        return bands
+
     def _tail(self, tail):
         if tail is None:
             return self._footer_rows[:0]

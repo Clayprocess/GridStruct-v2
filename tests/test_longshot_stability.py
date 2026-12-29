@@ -402,3 +402,40 @@ def test_no_tail_for_gap_relocated_history_or_dpi_change(session, qapp):
     e.finish()
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:476]).toImage()
+
+
+@pytest.mark.parametrize('change', ['caret', 'hover', 2, 4, 6, -4, 'gradient', 'canvas'])
+def test_tail_seam_transaction(qapp, change):
+    page = texture(850, 320)
+    if change == 'gradient':
+        page[640:760, 90:98] = np.arange(120, dtype=np.uint8)[:, None, None]
+    with running(pixmap_bgra(pixmap(page)), region=QRect(0, 0, 320, 720)) as (e, _, output):
+        e.pause()
+        e.update_tail_drag(20, True)
+        drain(e)
+        assert e.snapshot.extra_rows == 20
+        new = page.copy()
+        if change == 'caret':
+            new[130:160, 85:88] = 0
+        elif change == 'hover':
+            new[120:136, 60:120] = 128
+        elif change == 'canvas':
+            # 模拟重定位后采样锚点与保留的交付像素不一致，抓取与锚点完全相同。
+            new[719, -1, 2] ^= 1
+            e._worker.sequence.inner[719, -1, 0] ^= 1
+        else:
+            delta = 4 if change == 'gradient' else change
+            new[660:760, 90:98] = page[660+delta:760+delta, 90:98]
+        e.manager.capture_region = lambda rect, area: pixmap(new).copy(area)
+        e.update_tail_drag(40, False)
+        drain(e)
+        assert np.array_equal(e._worker.tail, pixmap_bgra(pixmap(page[720:740])))
+        e.update_tail_drag(50, True)
+        drain(e)
+        accepted = change in ('caret', 'hover')
+        end = 770 if accepted else 740
+        assert e.snapshot.size_px == (320, end)
+        assert ('原框' in e.snapshot.status_text) == (not accepted)
+        e.finish()
+        wait(lambda: output)
+        assert output[0] == pixmap(page[:end]).toImage()
