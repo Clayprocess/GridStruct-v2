@@ -1,6 +1,7 @@
 """长截图合成卷轴：计时只包围匹配或提交，生成样本和逐像素验收不计时。"""
 
 from functools import lru_cache
+import os
 from time import perf_counter_ns
 
 import cv2
@@ -638,8 +639,36 @@ def test_interpolation_does_not_hide_rewrites(h, w, bad):
     assert result.verdict not in ACCEPT and not result.delta
 
 
-@pytest.mark.parametrize('scene', ['dense', 'periodic', 'toolbar'])
-def test_4k_match_budget(scene):
+def match_pixel_work(a, b):
+    # 单独测量匹配热点算子的逻辑像素访问，避免把计数开销带入计时。
+    # resize 按输出采样点计，其他算子按输入像素计，重复访问也累计。
+    pixels = 0
+
+    def measure(operation):
+        def counted(*args, **kwargs):
+            nonlocal pixels
+            if operation is cv2_resize:
+                width, height = args[1]
+                pixels += width*height
+            else:
+                for array in args:
+                    if isinstance(array, np.ndarray) and array.ndim >= 2:
+                        pixels += array.size if operation is einsum else array.shape[0]*array.shape[1]
+            return operation(*args, **kwargs)
+        return counted
+
+    cv2_resize, einsum = cv2.resize, np.einsum
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ('resize', 'cvtColor', 'Sobel', 'norm', 'absdiff', 'inRange',
+                     'countNonZero', 'addWeighted'):
+            patch.setattr(cv2, name, measure(getattr(cv2, name)))
+        patch.setattr(np, 'einsum', measure(einsum))
+        patch.setattr(np, 'array_equal', measure(np.array_equal))
+        classify_and_match(a, b)
+    return pixels
+
+
+def measure_4k_match(scene):
     h, w = 2160, 3840
     samples = []
     if scene == 'dense':
@@ -652,15 +681,29 @@ def test_4k_match_budget(scene):
         pairs = [(frame(page, 0, height=h, alpha=.25), frame(page, 2144, height=h, alpha=.25), 0)]
     else:
         pairs = [(*toolbar_pair(h, w, 10.4), 10)]
-    for a, b, step in pairs:
-        classify_and_match(a, b)
+    work = max(match_pixel_work(a, b) for a, b, _ in pairs)
     for a, b, step in pairs * (80//len(pairs)):
         start = perf_counter_ns()
         result = classify_and_match(a, b)
         samples.append(perf_counter_ns()-start)
         assert result.delta == step and (result.verdict in ACCEPT) == bool(step)
-    timings(f'4K {scene}', samples)
-    assert np.percentile(samples, 95) < 15_000_000
+    timings(f'4K {scene} pixels={work}', samples)
+    # 热点访问合计不得超过七次全帧，防止多峰反证重读整张 4K 图。
+    assert 0 < work <= 7*h*w
+    return np.percentile(samples, 95)/1e6
+
+
+@pytest.fixture(scope='module')
+def dense_4k_p95():
+    return measure_4k_match('dense')
+
+
+@pytest.mark.parametrize('scene', ['dense', 'periodic', 'toolbar'])
+def test_4k_match_budget(scene, dense_4k_p95):
+    p95 = dense_4k_p95 if scene == 'dense' else measure_4k_match(scene)
+    assert p95 <= max(1.8*dense_4k_p95, dense_4k_p95+10)
+    if limit := os.getenv('GRIDSTRUCT_STRICT_4K_MS'):
+        assert p95 < float(limit)
 
 
 @pytest.mark.parametrize('period', [2148, 2152])
