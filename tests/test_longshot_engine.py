@@ -624,3 +624,41 @@ def test_only_settled_tagged_steps_calibrate_automatic_scroll(qapp, dirty):
             assert e._step.expected_tolerance == pytest.approx(133.434)
         else:
             assert e._step.expected_delta is e._step.expected_tolerance is None
+
+
+@pytest.mark.parametrize('action', ['pause', 'manual', 'timeout', 'tail_undo'])
+def test_hold_budget_restarts_across_operations(qapp, action, monkeypatch):
+    now = 1.
+    monkeypatch.setattr(engine, 'monotonic', lambda: now)
+    page = np.random.default_rng(50).integers(0, 256, (624, 320, 4), np.uint8)
+    page = np.tile(page, (2, 1, 1))
+    with running(page[:800], region=QRect(0, 0, 320, 640)) as (e, send, _):
+        if action in ('manual', 'timeout'):
+            automatic(e)
+            observe(e, page[:640])
+            e.receipt(-120, send.call_args.args[2])
+        observe(e, page[14:654], 5)
+        assert e.snapshot.track == TrackStatus.LOCKED
+        now += 2
+        if action == 'manual':
+            e.set_mode(False)
+        elif action == 'timeout':
+            e.capture_tick()
+        else:
+            e.pause()
+            if action == 'tail_undo':
+                e.update_tail_drag(20, True)
+                drain(e)
+                assert e.snapshot.tail_committed
+                e.undo_tail()
+                drain(e)
+                assert not e.snapshot.tail_committed
+            e.resume()
+        assert not e.snapshot.automatic
+        for _ in range(5):
+            now += .02
+            observe(e, page[14:654])
+            assert e.snapshot.track == TrackStatus.LOCKED
+        observe(e, page[14:654])
+        assert e.snapshot.track == TrackStatus.DETACHED_AMBIGUOUS
+        assert e.snapshot.viewport_range == (0, 640)

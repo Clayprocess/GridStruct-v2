@@ -454,3 +454,81 @@ def test_calibrated_half_notch_recaptures_periodic_gap(qapp):
         e.finish()
         wait(lambda: output)
         assert np.array_equal(pixels(output[0]), page)
+
+
+@pytest.mark.parametrize('mode', ['auto', 'manual', 'resume'])
+def test_periodic_gap_resample_cannot_drop_a_screen(qapp, mode):
+    from capture.longshot_match import MatchVerdict, classify_and_match
+    from tests.longshot_support import pixels, wait
+
+    # 比半档回退用例多一行。+649 对锚点看似精确的 +25，对缺口帧却只移动了 1 行。
+    base = 2592
+    page = np.random.default_rng(10).integers(0, 256, (base+1289, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    tile = page[base:]
+    tile[624:640] = tile[:16]
+    tile[648:1264] = tile[24:640]
+    tile[1264:1288] = tile[16:40]
+    alias = classify_and_match(tile[:640], tile[649:], expected_delta=648)
+    assert (alias.verdict, alias.delta) == (MatchVerdict.EXACT, 25)
+    with running(page[:640]) as (e, send, output):
+        auto = mode == 'auto'
+        if auto:
+            automatic(e)
+            observe(e, page[:640])
+        y = 0
+        for notch in (1, .5, .5):
+            if auto:
+                assert send.call_args.args[1] == notch
+                e.receipt(round(-120*notch), send.call_args.args[2])
+            for _ in range(int(12*notch)):
+                if not auto:
+                    e._wheel(-120)
+                y += 108
+                observe(e, page[y:y+640])
+                assert e.snapshot.viewport_range == (y, y+640)
+            if auto:
+                e._step.last_move -= .11
+                observe(e, page[y:y+640], 2)
+        if auto:
+            e.receipt(-60, send.call_args.args[2])
+        else:
+            e._wheel(-720)
+        observe(e, tile[648:1288])
+        assert e.snapshot.track == TrackStatus.DETACHED_GAP
+        if mode == 'resume':
+            e.pause()
+            e.resume()
+        if auto:
+            e._step.received -= .36
+        observe(e, tile[649:])
+        assert e.snapshot.size_px == (320, base+640)
+        assert e.snapshot.track == TrackStatus.DETACHED_GAP
+        if auto:
+            assert send.call_args.args[1] == -.5
+            e.receipt(60, send.call_args.args[2])
+            # 注轮回执到达后仍可能先收到旧画面，不能靠回执本身证明已经回退。
+            observe(e, tile[649:])
+            assert e.snapshot.track == TrackStatus.DETACHED_GAP
+        else:
+            send.assert_not_called()
+            observe(e, tile[649:], 3)
+            assert e.snapshot.track == TrackStatus.DETACHED_GAP
+            # 无滚轮事件时，先由历史完整覆盖的唯一视口恢复。
+            observe(e, tile[:640])
+            assert e.snapshot.track == TrackStatus.LOCKED
+        observe(e, tile[22:662])
+        assert e.snapshot.viewport_range == (base+22, base+662)
+        if auto:
+            e._step.last_move -= .11
+            observe(e, tile[22:662], 2)
+            assert send.call_args.args[1] == .5
+            e.receipt(-60, send.call_args.args[2])
+        for pos in (628, 649):
+            observe(e, tile[pos:pos+640])
+            assert e.snapshot.track == TrackStatus.LOCKED
+            assert e.snapshot.viewport_range == (base+pos, base+pos+640)
+        e.finish()
+        wait(lambda: output)
+        assert output[0].height() == 3881
+        assert np.array_equal(pixels(output[0]), page)
