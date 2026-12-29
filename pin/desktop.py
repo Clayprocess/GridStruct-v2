@@ -6,7 +6,7 @@ from fractions import Fraction
 import sys
 from typing import Protocol
 
-from PySide6.QtCore import QPointF, QSizeF
+from PySide6.QtCore import QPointF, QRect, QSizeF
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from .geometry import Desktop, Monitor, Point, Rect, round_px
@@ -272,11 +272,18 @@ def _set_qt_frame(win, rect, desktop):
         point.setX(point.x() - 1)
     if rect.h <= work.h and rect.y == clamped.y and actual.y + actual.h > work.y + work.h:
         point.setY(point.y() - 1)
-    win.setGeometry(*point.toTuple(), *size.toTuple())
+    target = QRect(point, size)
+    handle = win.windowHandle()
+    # QWidget 按缓存尺寸判定是否只移动。换屏后若它已是目标大小，setPosition
+    # 会沿用 QWindow 的冻结尺寸。先提交完整框，随后 QWidget 同步位置时实窗已命中。
+    if (handle is not None and win.isVisible() and handle.devicePixelRatio() == monitor.dpr
+            and win.size() == size and handle.size() != size):
+        handle.setGeometry(target)
+    win.setGeometry(target)
 
 
 class QtDesktop:
-    """非 Windows 与离屏兜底，只通过无边框 QWidget 的一处 setGeometry 提交。"""
+    """非 Windows 与离屏兜底，在提交无边框窗口时同步 Qt 两层几何。"""
 
     def snapshot(self) -> Desktop:
         return Desktop(tuple(_qt_monitor(s) for s in QGuiApplication.screens()))

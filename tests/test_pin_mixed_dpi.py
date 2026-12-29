@@ -97,6 +97,10 @@ def test_thumbnail_release_before_screen_change(tmp_path):
     run_desktop(tmp_path, "early-release")
 
 
+def test_thumbnail_commit_with_stale_window_size(tmp_path):
+    run_desktop(tmp_path, "stale-size")
+
+
 def run_desktop(tmp_path, *args):
     screens = [
         dict(name="left", x=0, y=0, width=1920, height=1200, logicalDpi=96, logicalBaseDpi=96),
@@ -153,10 +157,14 @@ def check_desktop():
         pin.move_content_to(QPoint(100, 200))
         pin.show()
         pin._set_qr_text(0, "synthetic", QRect(180, 100, 140, 100))
-        if "early-release" in sys.argv:
-            pin._commit(pin._plan(Anchor(0, 0, 307, 257)))
-            app.processEvents()
-            check_thumbnail_release(app, pin, port, early=True)
+        if len(sys.argv) > 1:
+            if sys.argv[1] == "stale-size":
+                check_stale_window_size(app, pin, port)
+            else:
+                assert sys.argv[1] == "early-release"
+                pin._commit(pin._plan(Anchor(0, 0, 307, 257)))
+                app.processEvents()
+                check_thumbnail_release(app, pin, port, early=True)
             pin._allow_close = True
             pin.close()
             app.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -263,6 +271,34 @@ def check_frame(pin, port, expected, stage):
     )
     assert actual == expected == pin._placement.frame == port.negotiated(pin), detail
     return detail
+
+
+def check_stale_window_size(app, pin, port):
+    pin.move_content_to(QPoint(2500, 320))
+    app.processEvents()
+    pin._toggle_thumbnail()
+    pin.move_content_to(QPoint(2635, 335))
+    app.processEvents()
+    handle = pin.windowHandle()
+    assert handle.screen().name() == "right" and handle.devicePixelRatio() == pin.devicePixelRatioF() == 1
+    target = pin._plan(Anchor(0, 0, 2637, 337))
+    expected = Rect(2622, 322, 206, 142)
+    assert target.frame == expected
+    # 先只改变真实 QWindow，留下尚未交付给 QWidget 的 Resize，复现 Windows 离屏时序。
+    # 两次分别覆盖释放时移动抓点、原地重提相同计划。
+    for x, y in ((2620, 320), (2622, 322)):
+        assert pin.geometry() == handle.geometry() == QRect(x, y, 206, 142)
+        handle.setGeometry(x, y, 258, 178)
+        assert pin.geometry() == QRect(x, y, 206, 142)
+        assert handle.geometry() == QRect(x, y, 258, 178)
+        count = len(port.writes)
+        pin._commit(target)
+        for i in range(3):
+            if i:
+                app.processEvents()
+            detail = check_frame(pin, port, expected, f"stale size {x=} {i=}")
+            assert pin.geometry() == handle.geometry() == QRect(2622, 322, 206, 142), detail
+            assert port.writes[count:] == [expected], detail
 
 
 def check_thumbnail_release(app, pin, port, *, early=False):
