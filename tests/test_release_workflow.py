@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -15,5 +16,15 @@ def test_release_workflow_matches_prerelease_exactly_and_routes_beta_channel():
 
 def test_release_workflow_source_and_release_note_are_prerelease_version():
     settings = (ROOT / "settings/dialog.py").read_text(encoding="utf-8")
-    assert '_VERSION = "0.5.4-rc.1"' in settings
-    assert (ROOT / "docs/releases/v0.5.4-rc.1.md").is_file()
+    version, = re.findall(r'^_VERSION = "([^"\n]+)"$', settings, re.MULTILINE)
+    tag = f"v{version}"
+    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-(?:beta|rc)\.[0-9]+", tag)
+
+    # 预发布分支尚未打标签，发布时由工作流核对实际标签与源码版本。
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert '$tag = "${{ github.ref_name }}"' in workflow
+    assert "$version = $tag.Substring(1)" in workflow
+    assert 'Test-Path "docs/releases/$tag.md"' in workflow
+    note = ROOT / "docs/releases" / f"{tag}.md"
+    assert note.is_file()
+    assert note.read_text(encoding="utf-8").splitlines()[0] == f"# GridStruct V2 {version}"
