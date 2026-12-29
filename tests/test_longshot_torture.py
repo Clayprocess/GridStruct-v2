@@ -709,3 +709,35 @@ def test_isolated_rewrite_on_plain_page(step, row):
     b[row, 100:120, :3] = 0
     result = classify_and_match(a, b)
     assert result.verdict not in ACCEPT and not result.delta
+
+
+def test_relock_after_periodic_table():
+    from capture.longshot_engine import Frame, ScrollSequence, TrackStatus
+    from tools.check_longshot_windows import synthetic_page
+
+    page = synthetic_page(height=1248)
+    page[:648] = np.tile(page[:96], (8, 1, 1))[:648]
+    seq = ScrollSequence(page[:648].copy())
+    rejected = seq.advance(Frame(page[96:744].copy()))
+    assert (rejected.verdict, rejected.delta) == (V.AMBIGUOUS, 0)
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS and seq.canvas.length == 648
+    recovered = seq.advance(Frame(page[600:].copy()))
+    assert (recovered.verdict, recovered.delta) == (V.EXACT, 600)
+    assert seq.track == TrackStatus.LOCKED and seq.canvas.length == 1248
+    assert np.array_equal(pixels(seq.canvas.materialize()), page)
+    assert classify_and_match(page[600:], page[:648]).delta == -600
+
+
+@pytest.mark.parametrize('alpha', [.1, .17])
+def test_fractional_amount_under_watermark(alpha):
+    def view(label, step):
+        page = document(4242, 640).copy()
+        page[420:470] = 249
+        text(page, label, 120, 456)
+        shifted = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (640, 520))
+        return frame(shifted, 0, height=520, alpha=alpha)
+
+    a = view('31285.13', 0)
+    assert classify_and_match(a, view('31285.13', 10.4)).delta == 10
+    result = classify_and_match(a, view('89470.66', 10.4))
+    assert result.verdict == V.CONFLICT and not result.delta

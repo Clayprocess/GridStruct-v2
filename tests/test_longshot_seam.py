@@ -133,3 +133,17 @@ def test_small_motion_beside_a_hover(page):
     b[120:136, -1, :3] = 0
     b[120:136, 70:75] = a[124:140, 70:75]
     assert not verify_tail_seam(a, b).accepted
+
+
+@pytest.mark.parametrize('delta', [4, -4, 1, 8])
+def test_far_amount_scroll_under_stationary_gradient(delta):
+    gray = np.full((720, 320), 220, np.uint8)
+    cv2.putText(gray, '89470.66', (38, 320), cv2.FONT_HERSHEY_SIMPLEX, .6, 32, 1, cv2.LINE_AA)
+    a, b = (cv2.cvtColor(np.roll(gray, -d, axis=0), cv2.COLOR_GRAY2BGRA) for d in (0, delta))
+    for image in (a, b):
+        image[:, :, 0] += (np.arange(720) % 32).astype(np.uint8)[:, None]
+    bands = {end: a[end-64:end].copy() for end in (624, 720)}
+    verdict = verify_tail_seam(a, b, footer=96, canvas_bands=bands)
+    if delta == 4:
+        assert (verdict.changed_pixels, verdict.changed_rows) == (850, 18)
+    assert not verdict.accepted and verdict.reason == 'motion'
