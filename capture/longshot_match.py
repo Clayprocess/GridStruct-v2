@@ -31,6 +31,8 @@ class MatchResult:
     competitors: tuple[int, ...] = ()
     body_bounds: tuple[int, int] = (0, 0)
     bottom_dynamic: bool = False
+    period: int = 0
+    unverifiable: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -85,18 +87,53 @@ def _copies(a, b, ka, kb):
             yield d
 
 
+def _ambiguous(d, periods, h):
+    rivals = {d}
+    for p in periods:
+        rivals.update((d-p, d+p))
+    shifts = tuple(sorted(rivals))
+    return MatchResult(MatchVerdict.AMBIGUOUS, competitors=shifts, period=min(periods),
+                       unverifiable=tuple(q for q in shifts if h-abs(q) < 48))
+
+
 def _exact(a, b, ka, kb):
     shifts = []
+    h = len(a)
+    remaining = 2*h
     for sign, offsets in ((1, _copies(a, b, ka, kb)), (-1, _copies(b, a, kb, ka))):
         for d in offsets:
             shifts.append(sign*d)
-            if len(shifts) == 2:
-                return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(shifts))
-    if shifts:
-        d, = shifts
-        lo, hi = max(0, -d), len(a) - max(0, d)
-        if hi - lo >= min(24, max(4, len(a)//4)) and _detail(b[lo:hi], kb[lo:hi]):
-            return MatchResult(MatchVerdict.EXACT, d, confidence=1.)
+            remaining -= h-d
+            if len(shifts) > 24 or remaining < 0:
+                return MatchResult(MatchVerdict.AMBIGUOUS)
+    if not shifts:
+        return None
+    d = min(shifts, key=abs)
+    lo, hi = max(0, -d), h - max(0, d)
+    if hi-lo < min(24, max(4, h//4)) or not _detail(b[lo:hi], kb[lo:hi]):
+        return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(shifts)) if len(shifts) > 1 else None
+    # 反向副本、孤立短边不可消去。较长的同向副本还须验证其向反向交集的延伸。
+    periods = {abs(q-d) for q in shifts if q != d}
+    if periods and (any(q*d < 0 for q in shifts) or h-abs(d)-min(periods) < 8):
+        return _ambiguous(d, periods, h)
+    if h >= 48:
+        # 新露出的几行若有光标闪烁，反向副本会失去精确相等，帧内周期仍能提名。
+        for frame, keys in ((a, ka), (b, kb)):
+            for p in _copies(frame, frame, keys, keys):
+                periods.add(p)
+                remaining -= h-p
+                if len(periods) > 24 or remaining < 0:
+                    return MatchResult(MatchVerdict.AMBIGUOUS)
+        periods.update(_short_periods(a, b))
+        if periods:
+            old, new = (_gray_columns(f, cv2.INTER_NEAREST) for f in (a, b))
+            x, y = _moving(old, new)
+            rival = _resolve(old, new, x, y, d, periods, 0.)
+            if rival:
+                return rival
+    elif periods:
+        return _ambiguous(d, periods, h)
+    return MatchResult(MatchVerdict.EXACT, d, confidence=1.)
 
 
 def _rewrite_conflict(old, error, cut):
@@ -145,18 +182,19 @@ def _seam(a, b, delta, top, end):
 
 def _gradient(gray):
     g = cv2.Sobel(gray, cv2.CV_32F, 1, 1)
-    np.clip(g, -144, 144, out=g)
-    g *= cv2.inRange(g, -23, 23) == 0
-    return g
+    cv2.max(g, -144, dst=g)
+    cv2.min(g, 144, dst=g)
+    return cv2.copyTo(g, cv2.bitwise_not(cv2.inRange(g, -23, 23)))
 
 
 def _moving(a, b):
     # 固定水印只在特征中抑制；不能对原图做反混色或平滑。
-    x, y = _gradient(a), _gradient(b)
-    moving = cv2.absdiff(x, y) >= 6
-    x *= moving
-    y *= moving
-    return x, y
+    return _suppress_static(_gradient(a), _gradient(b))
+
+
+def _suppress_static(x, y):
+    moving = cv2.inRange(cv2.absdiff(x, y), 6, 288)
+    return cv2.copyTo(x, moving), cv2.copyTo(y, moving)
 
 
 def _spectrum(g, n):
@@ -220,6 +258,9 @@ def _decide(a, b, shifts, scores, unique, candidates):
         return None
     ranks = scores[candidates][:, useful].mean(1)
     shortlist = candidates[np.argsort(-ranks)[:4]]
+    # 只允许至多两百万个原生像素进入多峰精修，不能回读整个 4K 视口。
+    if a.shape[0]*a.shape[1]*useful.sum()/10 > 2_000_000:
+        return None
     x, y = _native_columns(a, b, np.flatnonzero(useful))
     support = np.array([_cosine(*_aligned(x, y, shifts[k])) for k in shortlist])
     order = np.argsort(-support)
@@ -233,36 +274,153 @@ def _decide(a, b, shifts, scores, unique, candidates):
     return index, (x, y)
 
 
-def _edge_alias(a, b, d, shifts, local, auto, expected, sparse, native):
-    # 假小步 d 与真跳跃 P+d 的长交叠逐像素相同；帧内首尾比远端互相关多出 d 行。
-    h = len(auto)
-    scale = len(a) // h
-    periods = _peaks(auto, .38)
-    periods = periods[(periods >= 8) & (periods <= h-8)]
-    short = _peaks(local, .38)
-    short = short[(np.abs(shifts[short]) > h-48) & (np.abs(shifts[short]) <= h-8)]
-    if expected and abs(expected) > .5*len(a) and abs(d)*scale < .2*abs(expected):
-        if auto[int(.6*h):h-7].max(initial=0) >= .20:
-            return True
-    if not len(periods) and not len(short):
+def _gray_columns(frame, interpolation):
+    small = cv2.resize(frame, (240, len(frame)), interpolation=interpolation)
+    return cv2.cvtColor(small, cv2.COLOR_BGRA2GRAY)
+
+
+def _edge_gray(frame, extent):
+    strip = np.empty((2*extent, frame.shape[1]), np.uint8)
+    cv2.cvtColor(frame[:extent], cv2.COLOR_BGRA2GRAY, dst=strip[:extent])
+    cv2.cvtColor(frame[-extent:], cv2.COLOR_BGRA2GRAY, dst=strip[extent:])
+    return strip
+
+
+def _short_periods(a, b, native=None):
+    # 纵向减半会吞掉仅露 8…16 物理行的周期，直接看两帧首尾及纵向笔画。
+    old, new = _edge_gray(a, 16), _edge_gray(b, 16)
+    periods = set()
+    for count in range(8, 17):
+        # 任一帧可提名。另一帧可能被光标遮住，仍须经反向交集复核。
+        for i, strip in enumerate((old, new)):
+            if cv2.norm(strip[:count], strip[-count:], cv2.NORM_INF) > 68:
+                continue
+            if native and _cosine(native[i][:count], native[i][-count:]) < .72:
+                continue
+            strokes = cv2.absdiff(strip[1:count], strip[:count-1])
+            if cv2.countNonZero(cv2.inRange(strokes, 90, 255)) >= 24:
+                periods.add(len(a)-count)
+                break
+    return periods
+
+
+def _phase(old, new, d):
+    # 在长交集中用同一批样点拟合相邻两行的线性混合，水印会拉偏系数，
+    # 所以周期反证还必须独立推翻整数解释。
+    a, b = _aligned(old, new, d)
+    cols = max(1, old.shape[1]//96)
+    x = a[1:-1:4, ::cols].astype(np.float32)
+    r = b[1:-1:4, ::cols] - x
+    best = (cv2.norm(r), 0., r)
+    for sign in (-1, 1):
+        g = a[1+sign:len(a)-1+sign:4, ::cols] - x
+        power = np.einsum('ij,ij->', g, g)
+        c = min(.5, max(0., float(np.einsum('ij,ij->', g, r)/max(1., power))))
+        error = r - c*g
+        loss = cv2.norm(error)
+        if loss < best[0]:
+            best = (loss, sign*c, error)
+    return best[1], best[2]
+
+
+def _contradiction(old, new, q, phase):
+    a, b = _aligned(old, new, q)
+    same_a, same_b = _aligned(new, old, q)
+    moving = (cv2.absdiff(a, same_a) > 3) & (cv2.absdiff(b, same_b) > 3)
+
+    # 25% 水印最多造成 64 级相位差。分散的强残差才可作证，排除单点或局部光标。
+    def separated(x, y, visible):
+        mask = cv2.inRange(cv2.absdiff(x, y), 69, 255)
+        mask *= visible
+        if cv2.countNonZero(mask) < 16:
+            return False
+        counts = cv2.reduce(mask, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).ravel()
+        blocks = np.add.reduceat(counts, np.arange(8)*len(counts)//8)
+        indices = np.flatnonzero(blocks >= 8*255)
+        return len(indices) >= 2 and indices[-1]-indices[0] >= 2
+
+    if not separated(a, b, moving):
         return False
-    # 多峰决胜后也要查边缘别名，但不能让已排除的周期列再次否决唯一金额列。
-    x, y = native or _moving(*(cv2.cvtColor(f, cv2.COLOR_BGRA2GRAY) for f in (a, b)))
-    for u, v, lags in ((x, x, periods), (y, y, periods), (x, y, shifts[short])):
-        # 粗层的同一峰可能来自奇数或偶数物理行，短边复核不能隔行取样。
-        if scale == 2:
-            lags = (2*lags[:, None] + np.arange(-1, 2)).ravel()
-        for p in lags:
-            left, right = _aligned(u, v, p)
-            points = min(cv2.countNonZero(left), cv2.countNonZero(right))
-            # 同列金额常有共同前缀；没有其他列交叉印证时，不能只凭半个数字判周期。
-            threshold = .72 if sparse or native else min(.72, .42 + 1.8/np.sqrt(max(1, points)))
-            # 长交叠的行周期要有重复正文，发票的共同前缀不是位置别名。
-            if abs(p) < len(u)//2:
-                threshold = max(threshold, .72)
-            if points >= 24 and _cosine(left, right) >= threshold:
-                return True
-    return False
+    if not phase:
+        return True
+    x, neighbor = (a[:-1], a[1:]) if phase > 0 else (a[1:], a[:-1])
+    prediction = cv2.addWeighted(x, 1-abs(phase), neighbor, abs(phase), 0)
+    rows = slice(None, -1) if phase > 0 else slice(1, None)
+    return separated(prediction, b[rows], moving[rows])
+
+
+def _resolve(old, new, x, y, d, periods, phase):
+    # 小步与近屏跳跃共享长交集。只有反向交集越过重复边界，才有机会排除跳跃。
+    h = len(old)
+    if not periods:
+        return None
+    if len(periods) > 64:
+        return MatchResult(MatchVerdict.AMBIGUOUS)
+    if abs(d)*4 >= h or min(periods)*4 < 3*h:
+        return _ambiguous(d, periods, h)
+    left, right = _aligned(x, y, d)
+    bands = zip(np.array_split(left, 6), np.array_split(right, 6))
+    if sum(_cosine(u, v) > .55 for u, v in bands) < 4:
+        return _ambiguous(d, periods, h)
+    remaining = set()
+    budget = 2_000_000
+    for p in sorted(periods):
+        q = d-p if d > 0 else d+p
+        length = h-abs(q)
+        budget -= length*old.shape[1]
+        if budget < 0:
+            return MatchResult(MatchVerdict.AMBIGUOUS)
+        if length < 8:
+            return _ambiguous(d, periods, h)
+        if not _contradiction(old, new, q, phase):
+            remaining.add(p)
+    return _ambiguous(d, remaining, h) if remaining else None
+
+
+def _periods(a, b, d, shifts, local, auto, scale, sparse, native, nominated):
+    n = len(auto[0])
+    h = len(a)
+    peaks = np.union1d(_peaks(auto[0], .38), _peaks(auto[1], .38))
+    peaks = peaks[(peaks >= 8) & (peaks <= n-8)]
+    short = _peaks(local, .38)
+    short = shifts[short[(np.abs(shifts[short]) > n-48) & (np.abs(shifts[short]) <= n-8)]]
+    periods = {abs(int(q)+offset-d) for q in nominated for offset in range(1-scale, scale)}
+    if not len(peaks) and not len(short):
+        return periods
+    if len(peaks)+len(short) > 48:
+        return None
+    # 多峰决胜后只在非周期列上复核，避免被其他列的相同字形投掉唯一金额列。
+    # 大图的近屏相关只读首尾短带，保留 Sobel 所需的邻行。
+    extent = max(h-int(peaks.min(initial=n))*scale, h-int(abs(short).min(initial=n))*scale)+2
+    if native is not None:
+        x, y = native
+    elif extent*2 < h and extent <= 160:
+        x, y = _moving(_edge_gray(a, extent), _edge_gray(b, extent))
+    elif h*a.shape[1] <= 2_000_000:
+        x, y = _moving(*(cv2.cvtColor(f, cv2.COLOR_BGRA2GRAY) for f in (a, b)))
+    else:
+        return None
+    budget = 12_000_000
+    for u, v, lags, cross in ((x, x, peaks, False), (y, y, peaks, False), (x, y, short, True)):
+        for lag in lags:
+            for q in range(int(lag)*scale-scale+1, int(lag)*scale+scale):
+                p = abs(q-d) if cross else abs(q)
+                if not p or p in periods:
+                    continue
+                length = h-abs(q)
+                budget -= length*u.shape[1]
+                if budget < 0:
+                    return None
+                left, right = (u[-length:], v[:length]) if q > 0 else (u[:length], v[-length:])
+                points = min(cv2.countNonZero(left), cv2.countNonZero(right))
+                if points < 24:
+                    continue
+                threshold = .72
+                if not sparse and native is None and abs(q) >= h//2:
+                    threshold = min(.72, .42 + 1.8/np.sqrt(points))
+                if _cosine(left, right) >= threshold:
+                    periods.add(p)
+    return periods
 
 
 def _body_check(u, v):
@@ -293,17 +451,12 @@ def _body_check(u, v):
 def _tolerant(a, b, expected):
     h, w = a.shape[:2]
     inset = min(20, w//6)
+    full_a, full_b = a, b
     a, b = a[:, inset:w-inset], b[:, inset:w-inset]
     scale = 2 if h > 1200 or w > 1920 else 1
     # 大图只取一组原生列供纵向精修；粗层严格两行一组，奇数高度不拉伸。
-    def gray(frame):
-        if scale == 2:
-            frame = cv2.resize(frame, (240, h), interpolation=cv2.INTER_NEAREST)
-        else:
-            frame = cv2.resize(frame, (240, h), interpolation=cv2.INTER_LINEAR)
-        return cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
-
-    old, new = gray(a), gray(b)
+    interpolation = cv2.INTER_NEAREST if scale == 2 else cv2.INTER_LINEAR
+    old, new = _gray_columns(a, interpolation), _gray_columns(b, interpolation)
     diff = cv2.absdiff(old, new)
     changed = diff > 6
     if not changed.any():
@@ -311,9 +464,10 @@ def _tolerant(a, b, expected):
     n = h // scale
     small = (old, new) if scale == 1 else tuple(cv2.resize(f[:2*n], (240, n), interpolation=cv2.INTER_AREA)
                                               for f in (old, new))
-    x, y = _moving(*small)
+    gradient = _gradient(small[0])
+    x, y = _suppress_static(gradient, _gradient(small[1]))
     # 原地活动必须有未移动的正文作为锚。稀疏正文不能仅凭大面积白底判静止。
-    edge = cv2.absdiff(_gradient(small[0]), 0) > 104
+    edge = cv2.absdiff(gradient, 0) > 104
     anchored = edge & (diff[::scale][:n] <= 12) & (x == 0)
     dynamic = anchored.sum() > .55*edge.sum() and changed.mean() < .35
     if dynamic:
@@ -340,29 +494,72 @@ def _tolerant(a, b, expected):
     auto, left_local = _correlate(left, left, lags)
     native = None
     k = candidates[0]
+    nominated = ()
     if len(candidates) > 1:
-        unique = 1 - auto[4:n//2].max(0)
-        decision = _decide(a, b, shifts*scale, scores, unique, candidates)
-        if decision is None:
-            return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(map(int, shifts[candidates]*scale)))
-        k, native = decision
+        offsets = shifts[candidates]*scale
+        small = np.flatnonzero(abs(offsets)*4 < h)
+        if len(small) == 1 and np.all(abs(np.delete(offsets, small)-offsets[small[0]])*4 >= 3*h):
+            k = candidates[small[0]]
+            nominated = np.delete(offsets, small)
+        else:
+            unique = 1 - auto[4:n//2].max(0)
+            decision = _decide(a, b, shifts*scale, scores, unique, candidates)
+            if decision is None:
+                return MatchResult(MatchVerdict.AMBIGUOUS, competitors=tuple(map(int, offsets)))
+            k, native = decision
     _, right_local = _correlate(right, right, lags)
-    autocorr = np.maximum(left_local, right_local)
-    if _edge_alias(a, b, shifts[k], shifts, local, autocorr, expected, active.sum() < 4, native):
-        return MatchResult(MatchVerdict.AMBIGUOUS)
+    autocorr = (left_local, right_local)
     d = int(shifts[k])*scale
     if scale == 2:
         x, y = _moving(old, new)
         d = max(range(d-3, d+4), key=lambda step: _cosine(*_aligned(x, y, step)))
     if not d:
         return MatchResult(MatchVerdict.IN_PLACE_DYNAMIC)
+    periods = _periods(a, b, d, shifts, local, autocorr, scale, active.sum() < 4, native, nominated)
+    if periods is None:
+        return MatchResult(MatchVerdict.AMBIGUOUS)
+    periods.update(_short_periods(a, b, native))
+    phase, error = _phase(old, new, d)
+    rival = _resolve(old, new, x, y, d, periods, phase)
+    if rival:
+        return rival
+    if expected and abs(expected) > .5*h and abs(d) < .2*abs(expected):
+        if any(side[int(.6*n):n-7].max(initial=0) >= .20 for side in autocorr):
+            return MatchResult(MatchVerdict.AMBIGUOUS)
     # 原位不动的上下栏不在可交付的正文内，不能把它们算成单侧清空。
     rows = np.flatnonzero(changed.any(1))
     body = slice(rows[0], rows[-1]+1)
     verdict = _body_check(*_aligned(x[body], y[body], d))
     if verdict != MatchVerdict.TOLERANT:
         return MatchResult(verdict)
-    return MatchResult(verdict, d, confidence=float(consensus[k]))
+    seam = 0
+    consistent = np.mean(np.abs(error) <= 2) >= .98
+    if consistent and abs(phase) >= .15:
+        if not (_interpolated(old, new, d, phase) and _interpolated(full_a, full_b, d, phase, tail=True)):
+            return MatchResult(MatchVerdict.CONFLICT)
+        seam = h-max(0, d)
+    elif consistent:
+        # 长交叠上只有一行变动也可能是换号，不能拿其它行的高相关把它投掉。
+        if _changed_rows(*_aligned(full_a, full_b, d)).sum() == 1:
+            return MatchResult(MatchVerdict.CONFLICT)
+    return MatchResult(verdict, d, seam_row=seam, confidence=float(consensus[k]))
+
+
+def _interpolated(a, b, d, phase, *, tail=False):
+    old, new = _aligned(a, b, d)
+    c = abs(phase)
+    if phase > 0:
+        # 最末行缺少下一行，只允许未知邻行在 [0,255] 内能产生的值。
+        residual = new[-1].astype(np.float32) - (1-c)*old[-1]
+        if residual.min() < -2 or residual.max() > 255*c+2:
+            return False
+        x, neighbor, y = old[:-1], old[1:], new[:-1]
+    else:
+        x, neighbor, y = old[1:], old[:-1], new[1:]
+    if tail:
+        x, neighbor, y = x[-128:], neighbor[-128:], y[-128:]
+    predicted = cv2.addWeighted(x, 1-c, neighbor, c, 0)
+    return cv2.norm(predicted, y, cv2.NORM_INF) <= 2
 
 
 def _fixed_rows(fixed, other, shifted):
@@ -410,7 +607,8 @@ def _stationary_edge(a, b):
 
 def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
                        header_hint: int = 0, footer_hint: int = 0,
-                       expected_delta: int | None = None, allow_reverse: bool = True) -> MatchResult:
+                       expected_delta: float | None = None, allow_reverse: bool = True,
+                       expected_tolerance: float | None = None) -> MatchResult:
     """双向验重后才考虑方向限制；预期步幅仅可否决，不能授权位移。"""
     if prev_bgra.shape != curr_bgra.shape:
         return MatchResult(MatchVerdict.NO_OVERLAP)
@@ -455,6 +653,11 @@ def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
             verified = _tolerant(a[top:end], b[top:end], expected_delta)
             if verified.delta in match.competitors:
                 match = verified
+    if match.unverifiable and expected_delta:
+        tolerance = max(8, .25*abs(expected_delta)) if expected_tolerance is None else expected_tolerance
+        likely = [q for q in match.competitors if abs(q-expected_delta) <= tolerance]
+        if len(likely) == 1 and likely[0] in match.unverifiable:
+            return replace(match, verdict=MatchVerdict.NO_OVERLAP, delta=likely[0])
     if match.delta < 0 and not allow_reverse:
         return MatchResult(MatchVerdict.NO_OVERLAP)
     if match.delta and (first, last) != (top, end):
@@ -465,7 +668,9 @@ def classify_and_match(prev_bgra: np.ndarray, curr_bgra: np.ndarray, *,
             top += _fixed_rows(y[top:first], x[top:first], x[top+d:first+d])
         if last < end:
             end -= _fixed_rows(x[last:end][::-1], y[last:end][::-1], y[last-d:end-d][::-1])
-    seam = _seam(a, b, match.delta, top, end) if match.delta else 0
+    seam = 0
+    if match.delta:
+        seam = top+match.seam_row if match.seam_row else _seam(a, b, match.delta, top, end)
     if seam is None:
         return MatchResult(MatchVerdict.CONFLICT)
     cut = end-match.delta

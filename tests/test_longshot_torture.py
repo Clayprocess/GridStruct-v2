@@ -661,3 +661,51 @@ def test_4k_match_budget(scene):
         assert result.delta == step and (result.verdict in ACCEPT) == bool(step)
     timings(f'4K {scene}', samples)
     assert np.percentile(samples, 95) < 15_000_000
+
+
+@pytest.mark.parametrize('period', [2148, 2152])
+def test_short_period_with_a_blinking_caret(period):
+    page = np.tile(document(10, 3840)[:period], (3, 1))
+    a, b = (frame(page, pos, height=2160, alpha=.25) for pos in (0, period+3))
+    b[-7:-2, 100:103, :3] = 0
+    for left, right in ((a, b), (b, a)):
+        result = classify_and_match(left, right)
+        assert result.verdict not in ACCEPT and not result.delta
+
+
+def test_isolated_two_row_duplicate_still_vetoes_exact():
+    page = np.random.default_rng(55).integers(0, 256, (110, 120, 4), np.uint8)
+    page[98:100] = page[10:12]
+    result = classify_and_match(page[:100], page[10:])
+    assert result.verdict == V.AMBIGUOUS and not result.delta
+
+
+def test_exact_jump_with_caret_only_in_new_rows():
+    page = np.tile(document(10)[:610], (3, 1))
+    a, b = (frame(page, pos) for pos in (0, 634))
+    b[-7:-2, 100:103, :3] = 0
+    assert np.array_equal(a[24:], b[:-24])
+    result = classify_and_match(a, b)
+    assert result.verdict == V.AMBIGUOUS and not result.delta
+
+
+@pytest.mark.parametrize('alpha', [0, .25])
+def test_stationary_overlay_cannot_disprove_a_period(alpha):
+    page = np.tile(document(10)[:600], (3, 1))
+    a, b = (frame(page, pos, alpha=alpha) for pos in (0, 624))
+    for view in (a, b):
+        view[-6:-1, 240:720, :3] = 0
+    result = classify_and_match(a, b)
+    assert result.verdict not in ACCEPT and not result.delta
+
+
+@pytest.mark.parametrize('step', [10, 10.4])
+@pytest.mark.parametrize('row', [110, 200, 485, 509])
+def test_isolated_rewrite_on_plain_page(step, row):
+    page = document(4242, 640)
+    shifted = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (640, 520))
+    a, b = frame(page, 0, height=520), frame(shifted, 0, height=520)
+    assert classify_and_match(a, b).delta == 10
+    b[row, 100:120, :3] = 0
+    result = classify_and_match(a, b)
+    assert result.verdict not in ACCEPT and not result.delta
