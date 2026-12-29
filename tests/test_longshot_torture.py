@@ -1,6 +1,7 @@
 """长截图合成卷轴：计时只包围匹配或提交，生成样本和逐像素验收不计时。"""
 
 from functools import lru_cache
+import os
 from time import perf_counter_ns
 
 import cv2
@@ -539,3 +540,247 @@ def test_append_at_limit():
     assert image.height() == 29000 and image.width() == 1400
     last = np.frombuffer(image.constBits(), np.uint8).reshape(29000, 1400, 4)[-20:]
     assert np.array_equal(last, rows[720:740])
+
+
+def test_track_cannot_turn_a_gap_into_a_perfect_small_step():
+    rng = np.random.default_rng(10)
+    tile = np.full((624, 960), 249, np.uint8)
+    for y in range(0, 624, 48):
+        tile[y+3:y+13, ::2] = rng.integers(0, 256, (10, 480), np.uint8)
+    page = np.tile(tile, (3, 1))
+    a, b, c = (frame(page, pos) for pos in (0, 648, 24))
+    for view in (a, b, c):
+        view[:, 0, :3] = np.arange(640, dtype=np.uint8)[:, None]
+    assert np.array_equal(b, c)
+    for reverse in (False, True):
+        result = classify_and_match(a, b, allow_reverse=reverse)
+        assert result.verdict == V.AMBIGUOUS and result.delta == 0
+        gap = classify_and_match(a, b, allow_reverse=reverse, expected_delta=648)
+        assert (gap.verdict, gap.delta) == (V.NO_OVERLAP, 648)
+        assert gap.period == 624 and 648 in gap.unverifiable
+        assert classify_and_match(a, b, expected_delta=24, expected_tolerance=2).verdict == V.AMBIGUOUS
+
+
+_ALIAS_STEPS = (3, 7, 8, 9, 11, 14, 17, 19, 24)
+
+
+@pytest.mark.parametrize('h,w,periods,steps,total', [
+    (640, 960, range(560, 629, 4), _ALIAS_STEPS, 972),
+    (640, 960, range(605, 631), _ALIAS_STEPS+(25, 29, 36), 1872),
+    (2160, 3840, (2050, 2100, 2112, 2120, 2136, 2140, 2144, 2148, 2152),
+     (3, 8, 11, 19, 24, 25), 108),
+], ids=['972', '1872', '4k-108'])
+def test_periodic_jump_matrix(h, w, periods, steps, total):
+    errors, samples = [], []
+    for seed in ((10,) if h == 2160 else (10, 188, 1234)):
+        for p in periods:
+            page = np.tile(document(seed, w)[:p], (3, 1))
+            for alpha in (.10, .25):
+                a = frame(page, 0, height=h, alpha=alpha)
+                for d in steps:
+                    b = frame(page, p+d, height=h, alpha=alpha)
+                    assert np.array_equal(b, frame(page, d, height=h, alpha=alpha))
+                    start = perf_counter_ns()
+                    result = classify_and_match(a, b, allow_reverse=False)
+                    samples.append(perf_counter_ns()-start)
+                    if result.verdict in ACCEPT or result.delta:
+                        errors.append((p, d, alpha, seed, result))
+    timings(f'periodic false joins {len(errors)}/{total}', samples)
+    assert len(samples) == total and not errors, errors[:5]
+
+
+def toolbar_pair(h, w, step):
+    page = document(4242, w).copy()
+    tile = np.random.default_rng(82).integers(0, 256, (4, w), np.uint8)
+    bar = np.tile(tile, (12, 1))
+    for x in range(20, w, 160):
+        text(bar, 'Add', x, 30)
+    page[:48] = page[h-40:h+8] = bar
+    shifted = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (w, h),
+                             flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return frame(page, 0, height=h), frame(shifted, 0, height=h)
+
+
+@pytest.mark.parametrize('h,w', [(520, 640), (2160, 3840)])
+@pytest.mark.parametrize('step', [10, 10.4])
+def test_repeated_toolbar(h, w, step):
+    a, b = toolbar_pair(h, w, step)
+    result = classify_and_match(a, b, allow_reverse=False)
+    assert result.verdict == (V.EXACT if step == 10 else V.TOLERANT)
+    assert result.delta == 10
+    if step != 10:
+        assert result.seam_row == h-10
+
+
+@pytest.mark.parametrize('step', [10, 10.4])
+def test_repeated_edges_without_distinct_body(step):
+    tile = np.random.default_rng(41).integers(0, 256, (4, 640), np.uint8)
+    page = np.tile(tile, (140, 1))
+    b = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (640, 520))
+    result = classify_and_match(frame(page, 0, height=520), frame(b, 0, height=520))
+    assert result.verdict not in ACCEPT and result.delta == 0
+
+
+@pytest.mark.parametrize('h,w', [(520, 640), (2160, 3840)])
+@pytest.mark.parametrize('bad', ['row', 'last', 'amount', 20, 31, 43])
+def test_interpolation_does_not_hide_rewrites(h, w, bad):
+    a, b = toolbar_pair(h, w, 10.4)
+    cut = h-10
+    if bad == 'row':
+        b[cut-64, :, :3] = 0
+    elif bad == 'last':
+        b[cut-1, 140:154, :3] = 255
+    elif bad == 'amount':
+        cv2.putText(b, '89470.66', (120, cut-58), cv2.FONT_HERSHEY_SIMPLEX,
+                    .55, (32, 32, 32, 255), 1, cv2.LINE_AA)
+    else:
+        b[cut-bad:cut, :, :3] = 255
+    result = classify_and_match(a, b)
+    assert result.verdict not in ACCEPT and not result.delta
+
+
+def match_pixel_work(a, b):
+    # 单独测量匹配热点算子的逻辑像素访问，避免把计数开销带入计时。
+    # resize 按输出采样点计，其他算子按输入像素计，重复访问也累计。
+    pixels = 0
+
+    def measure(operation):
+        def counted(*args, **kwargs):
+            nonlocal pixels
+            if operation is cv2_resize:
+                width, height = args[1]
+                pixels += width*height
+            else:
+                for array in args:
+                    if isinstance(array, np.ndarray) and array.ndim >= 2:
+                        pixels += array.size if operation is einsum else array.shape[0]*array.shape[1]
+            return operation(*args, **kwargs)
+        return counted
+
+    cv2_resize, einsum = cv2.resize, np.einsum
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ('resize', 'cvtColor', 'Sobel', 'norm', 'absdiff', 'inRange',
+                     'countNonZero', 'addWeighted'):
+            patch.setattr(cv2, name, measure(getattr(cv2, name)))
+        patch.setattr(np, 'einsum', measure(einsum))
+        patch.setattr(np, 'array_equal', measure(np.array_equal))
+        classify_and_match(a, b)
+    return pixels
+
+
+def measure_4k_match(scene):
+    h, w = 2160, 3840
+    samples = []
+    if scene == 'dense':
+        page = document(991, w)
+        pairs = [(frame(page, i*23, height=h, alpha=.25),
+                  frame(page, i*23+step, height=h, alpha=.25), step)
+                 for i, step in enumerate(STEPS)]
+    elif scene == 'periodic':
+        page = np.tile(document(10, w)[:2120], (3, 1))
+        pairs = [(frame(page, 0, height=h, alpha=.25), frame(page, 2144, height=h, alpha=.25), 0)]
+    else:
+        pairs = [(*toolbar_pair(h, w, 10.4), 10)]
+    work = max(match_pixel_work(a, b) for a, b, _ in pairs)
+    for a, b, step in pairs * (80//len(pairs)):
+        start = perf_counter_ns()
+        result = classify_and_match(a, b)
+        samples.append(perf_counter_ns()-start)
+        assert result.delta == step and (result.verdict in ACCEPT) == bool(step)
+    timings(f'4K {scene} pixels={work}', samples)
+    # 热点访问合计不得超过七次全帧，防止多峰反证重读整张 4K 图。
+    assert 0 < work <= 7*h*w
+    return np.percentile(samples, 95)/1e6
+
+
+@pytest.fixture(scope='module')
+def dense_4k_p95():
+    return measure_4k_match('dense')
+
+
+@pytest.mark.parametrize('scene', ['dense', 'periodic', 'toolbar'])
+def test_4k_match_budget(scene, dense_4k_p95):
+    p95 = dense_4k_p95 if scene == 'dense' else measure_4k_match(scene)
+    assert p95 <= max(1.8*dense_4k_p95, dense_4k_p95+10)
+    if limit := os.getenv('GRIDSTRUCT_STRICT_4K_MS'):
+        assert p95 < float(limit)
+
+
+@pytest.mark.parametrize('period', [2148, 2152])
+def test_short_period_with_a_blinking_caret(period):
+    page = np.tile(document(10, 3840)[:period], (3, 1))
+    a, b = (frame(page, pos, height=2160, alpha=.25) for pos in (0, period+3))
+    b[-7:-2, 100:103, :3] = 0
+    for left, right in ((a, b), (b, a)):
+        result = classify_and_match(left, right)
+        assert result.verdict not in ACCEPT and not result.delta
+
+
+def test_isolated_two_row_duplicate_still_vetoes_exact():
+    page = np.random.default_rng(55).integers(0, 256, (110, 120, 4), np.uint8)
+    page[98:100] = page[10:12]
+    result = classify_and_match(page[:100], page[10:])
+    assert result.verdict == V.AMBIGUOUS and not result.delta
+
+
+def test_exact_jump_with_caret_only_in_new_rows():
+    page = np.tile(document(10)[:610], (3, 1))
+    a, b = (frame(page, pos) for pos in (0, 634))
+    b[-7:-2, 100:103, :3] = 0
+    assert np.array_equal(a[24:], b[:-24])
+    result = classify_and_match(a, b)
+    assert result.verdict == V.AMBIGUOUS and not result.delta
+
+
+@pytest.mark.parametrize('alpha', [0, .25])
+def test_stationary_overlay_cannot_disprove_a_period(alpha):
+    page = np.tile(document(10)[:600], (3, 1))
+    a, b = (frame(page, pos, alpha=alpha) for pos in (0, 624))
+    for view in (a, b):
+        view[-6:-1, 240:720, :3] = 0
+    result = classify_and_match(a, b)
+    assert result.verdict not in ACCEPT and not result.delta
+
+
+@pytest.mark.parametrize('step', [10, 10.4])
+@pytest.mark.parametrize('row', [110, 200, 485, 509])
+def test_isolated_rewrite_on_plain_page(step, row):
+    page = document(4242, 640)
+    shifted = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (640, 520))
+    a, b = frame(page, 0, height=520), frame(shifted, 0, height=520)
+    assert classify_and_match(a, b).delta == 10
+    b[row, 100:120, :3] = 0
+    result = classify_and_match(a, b)
+    assert result.verdict not in ACCEPT and not result.delta
+
+
+def test_relock_after_periodic_table():
+    from capture.longshot_engine import Frame, ScrollSequence, TrackStatus
+    from tools.check_longshot_windows import synthetic_page
+
+    page = synthetic_page(height=1248)
+    page[:648] = np.tile(page[:96], (8, 1, 1))[:648]
+    seq = ScrollSequence(page[:648].copy())
+    rejected = seq.advance(Frame(page[96:744].copy()))
+    assert (rejected.verdict, rejected.delta) == (V.AMBIGUOUS, 0)
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS and seq.canvas.length == 648
+    recovered = seq.advance(Frame(page[600:].copy()))
+    assert (recovered.verdict, recovered.delta) == (V.EXACT, 600)
+    assert seq.track == TrackStatus.LOCKED and seq.canvas.length == 1248
+    assert np.array_equal(pixels(seq.canvas.materialize()), page)
+    assert classify_and_match(page[600:], page[:648]).delta == -600
+
+
+@pytest.mark.parametrize('alpha', [.1, .17])
+def test_fractional_amount_under_watermark(alpha):
+    def view(label, step):
+        page = document(4242, 640).copy()
+        page[420:470] = 249
+        text(page, label, 120, 456)
+        shifted = cv2.warpAffine(page, np.float32([[1, 0, 0], [0, 1, -step]]), (640, 520))
+        return frame(shifted, 0, height=520, alpha=alpha)
+
+    a = view('31285.13', 0)
+    assert classify_and_match(a, view('31285.13', 10.4)).delta == 10
+    result = classify_and_match(a, view('89470.66', 10.4))
+    assert result.verdict == V.CONFLICT and not result.delta
