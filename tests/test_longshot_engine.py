@@ -335,6 +335,31 @@ def test_manual_bottom_drag_discards_pending_frames_and_keeps_tail_fifo(manual_s
     assert e.snapshot.state == EngineState.IDLE
 
 
+def test_tail_drag_accepts_in_place_change(manual_scroll, monkeypatch):
+    e, sample, page, _ = manual_scroll
+    settle_manual(sample, 120)
+    assert e.snapshot.can_drag_tail
+    frame = page[120:920].copy()
+    frame[130:160, 85:88, :3] = 255
+    monkeypatch.setattr(e.manager, "capture_region", lambda rect, area: as_pixmap(frame).copy(area))
+    e.update_tail_drag(20, True)
+    drain(e)
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.tail_committed
+    assert e.snapshot.size_px == (320, 740)
+
+
+def test_tail_drag_rejects_moved_original_frame(manual_scroll, monkeypatch):
+    e, sample, page, _ = manual_scroll
+    settle_manual(sample, 120)
+    assert e.snapshot.can_drag_tail
+    moved = page[140:940].copy()
+    monkeypatch.setattr(e.manager, "capture_region", lambda rect, area: as_pixmap(moved).copy(area))
+    e.update_tail_drag(20, True)
+    drain(e)
+    assert not e.snapshot.tail_committed and e.snapshot.size_px == (320, 720)
+    assert e.snapshot.status_text == '原框已变化或无法读取，已保留原图'
+
+
 def test_hover_settle_lazy_load_and_half_step_retest(qapp):
     page = np.random.default_rng(188).integers(0, 256, (1400, 320, 4), np.uint8)
     page[:, :, 3] = 255

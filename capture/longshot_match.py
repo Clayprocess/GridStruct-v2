@@ -248,20 +248,38 @@ def _edge_alias(a, b, d, shifts, local, auto, expected, sparse, native):
         return False
     # 多峰决胜后也要查边缘别名，但不能让已排除的周期列再次否决唯一金额列。
     x, y = native or _moving(*(cv2.cvtColor(f, cv2.COLOR_BGRA2GRAY) for f in (a, b)))
-    for u, v, lags in ((x, x, periods), (y, y, periods), (x, y, shifts[short])):
-        # 粗层的同一峰可能来自奇数或偶数物理行，短边复核不能隔行取样。
-        if scale == 2:
-            lags = (2*lags[:, None] + np.arange(-1, 2)).ravel()
-        for p in lags:
-            left, right = _aligned(u, v, p)
-            points = min(cv2.countNonZero(left), cv2.countNonZero(right))
-            # 同列金额常有共同前缀；没有其他列交叉印证时，不能只凭半个数字判周期。
-            threshold = .72 if sparse or native else min(.72, .42 + 1.8/np.sqrt(max(1, points)))
-            # 长交叠的行周期要有重复正文，发票的共同前缀不是位置别名。
-            if abs(p) < len(u)//2:
-                threshold = max(threshold, .72)
-            if points >= 24 and _cosine(left, right) >= threshold:
-                return True
+
+    def score(u, v, p):
+        left, right = _aligned(u, v, p)
+        points = min(cv2.countNonZero(left), cv2.countNonZero(right))
+        # 同版式区块能取得中等相关；只有两帧都近乎重复的行段才算周期别名。
+        return _cosine(left, right) if points >= 24 else 0.
+
+    def detailed(rows, p):
+        left, _ = _aligned(rows, rows, p)
+        return len(np.unique(row_keys(left), axis=0)) >= .8*len(left)
+
+    def periodic(p, high):
+        old, new = score(x, x, p), score(y, y, p)
+        return (min(old, new) >= .55 and max(old, new) >= high
+                and detailed(a, p) and detailed(b, p))
+
+    def expand(lags):
+        return (2*np.asarray(lags)[:, None] + np.arange(-1, 2)).ravel() if scale == 2 else np.asarray(lags)
+
+    if any(periodic(p, .80) for p in expand(periods)):
+        return True
+    # 短边重合只有与已选位移相差一个真实重复周期时才是位置别名；同版式区块不算。
+    chosen = int(d) * scale
+    for p in expand(shifts[short]):
+        left, right = _aligned(x, y, p)
+        points = min(cv2.countNonZero(left), cv2.countNonZero(right))
+        if points < 24 or _cosine(left, right) < .72:
+            continue
+        period = abs(int(p) - chosen)
+        if 8 <= period <= len(x) - 8 and any(
+                periodic(q, .70) for q in range(period-2, period+3) if 8 <= q <= len(x) - 8):
+            return True
     return False
 
 
@@ -348,7 +366,9 @@ def _tolerant(a, b, expected):
         k, native = decision
     _, right_local = _correlate(right, right, lags)
     autocorr = np.maximum(left_local, right_local)
-    if _edge_alias(a, b, shifts[k], shifts, local, autocorr, expected, active.sum() < 4, native):
+    strong = (len(candidates) == 1 and consensus[k] >= .995
+              and h - abs(int(shifts[k]))*scale >= .9*h)
+    if not strong and _edge_alias(a, b, shifts[k], shifts, local, autocorr, expected, active.sum() < 4, native):
         return MatchResult(MatchVerdict.AMBIGUOUS)
     d = int(shifts[k])*scale
     if scale == 2:

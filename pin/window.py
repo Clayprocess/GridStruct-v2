@@ -115,7 +115,9 @@ class _PinBase(QWidget):
         self._fade = motion.animation(self, b"windowOpacity", T.MOTION_FAST)
         self._fade.finished.connect(self._fade_finished)
         self._drag_off = None
+        self._drag_px = None
         self._drag_mode = None
+        self._dpr = None
         self._guides = Qt.Edges()
         self._ocr_status = ""
         subscribe_theme(self._refresh_theme, initial=False)
@@ -216,15 +218,37 @@ class _PinBase(QWidget):
             self.stateChanged.emit()
         self.move(slot.topLeft())
 
-    def _resize_content(self, limit=None):
+    def _window_dpr(self):
+        handle = self.windowHandle()
+        if handle is not None:
+            return handle.devicePixelRatio()
+        screen = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
+        return screen.devicePixelRatio() if screen is not None else 1.0
+
+    def _outer_size_for(self, _dpr):
+        return self.size()
+
+    def _on_dpr_changed(self, _dpr):
+        # 文字贴图逻辑尺寸与 DPR 无关，仅图片贴图重排视图。
+        pass
+
+    def _layout_content(self, limit=None):
         size = self._content_size(limit)
         if limit is not None:
             size = size.boundedTo(limit)
         self._content.setGeometry(self._origin.x(), self._origin.y(), size.width(), size.height())
+
+    def _resize_content(self, limit=None):
+        self._layout_content(limit)
         self._sync_frame()
 
     @Slot()
     def _sync_frame(self):
+        dpr = self._window_dpr()
+        if dpr != self._dpr:
+            old, self._dpr = self._dpr, dpr
+            if old is not None:
+                self._on_dpr_changed(dpr)
         # 跨屏时 Qt 可能把上一屏的物理宽高当作当前屏的逻辑尺寸。只认视图，不反推缩放。
         margin = 2 * (_FRAME + self._padding)
         size = self._content.size() + QSize(margin, margin)
@@ -385,6 +409,7 @@ class _PinBase(QWidget):
     def _begin_drag(self, offset):
         if not self._locked:
             self._drag_off = offset
+            self._drag_px = QPointF(offset - self._origin) * self._window_dpr()
             self._drag_mode = None
             self.update()
 
@@ -399,28 +424,45 @@ class _PinBase(QWidget):
                   if w is not self and screen.geometry().intersects(w.geometry())]
         return snap(rect, screen.availableGeometry(), others)
 
+    @staticmethod
+    def _physical_point(point, screen):
+        origin = QPointF(screen.geometry().topLeft())
+        return origin + (point - origin) * screen.devicePixelRatio()
+
+    @staticmethod
+    def _logical_point(point, screen):
+        origin = QPointF(screen.geometry().topLeft())
+        return origin + (point - origin) / screen.devicePixelRatio()
+
+    def _drag_pos(self, pixel, target):
+        origin = QPointF(target.geometry().topLeft())
+        dpr = target.devicePixelRatio()
+        return (origin + (pixel - origin - self._drag_px) / dpr - QPointF(self._origin)).toPoint()
+
     def _drag_rect(self, cursor):
-        rect = QRect(cursor.toPoint() - self._drag_off, self.size())
         screen = QGuiApplication.screenAt(QPoint(floor(cursor.x()), floor(cursor.y())))
         if screen is None:
+            rect = QRect(cursor.toPoint() - self._drag_off, self.size())
             return rect, _screen_for(rect)
+        drag_px = self._drag_px if self._drag_px is not None else QPointF(self._drag_off - self._origin) * self._window_dpr()
+        pixel = self._physical_point(cursor, screen)
+        rect = QRect(self._drag_pos(pixel, screen), self._outer_size_for(screen.devicePixelRatio()))
         bounds = screen.geometry()
         if bounds.contains(rect.center()):
             return rect, screen
 
-        # Qt 保留各屏的原生原点。先还原光标物理位置，再按窗口中心所在屏换算抓取点。
-        origin = QPointF(bounds.topLeft())
+        # 各屏缩放不同，只有物理像素坐标系连续；按窗口中心所在屏换算回逻辑坐标。
         dpr = screen.devicePixelRatio()
-        pixel = origin + (cursor - origin) * dpr
-        center = origin + (QPointF(rect.center()) - origin) * dpr
+        outer = self._outer_size_for(dpr)
+        origin = QPointF(bounds.topLeft())
+        center = (pixel - origin - drag_px - QPointF(self._origin) * dpr) + origin + QPointF(
+            outer.width() * dpr / 2, outer.height() * dpr / 2)
         for target in screen.virtualSiblings():
             if target == screen:
                 continue
             area = target.geometry()
-            origin = QPointF(area.topLeft())
             scale = target.devicePixelRatio()
-            point = origin + (pixel - origin) / scale
-            candidate = QRect(point.toPoint() - self._drag_off, self.size())
+            candidate = QRect(self._drag_pos(pixel, target), self._outer_size_for(scale))
             if area.contains(candidate.center()):
                 return candidate, target
             if QRect(area.topLeft(), area.size() * scale).contains(center.toPoint()):
@@ -452,7 +494,13 @@ class _PinBase(QWidget):
         self._guides = Qt.Edges()
         if not event.modifiers() & Qt.AltModifier:
             pos, self._guides = self._snap(rect, screen)
-        self.move(pos)
+        # 跨屏时连同目标逻辑尺寸一次提交，否则 Qt 会按旧尺寸判断窗口中心所属屏幕。
+        target = QRect(pos, self._outer_size_for(screen.devicePixelRatio()))
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.setGeometry(target)
+        if target != self.geometry():
+            self.setGeometry(target)
         self.update()
 
     def mouseReleaseEvent(self, event):
@@ -476,6 +524,7 @@ class _PinBase(QWidget):
 
     def _end_drag(self):
         self._drag_off = None
+        self._drag_px = None
         self._drag_mode = None
         self._guides = Qt.Edges()
         self.update()
@@ -1169,9 +1218,10 @@ class PinWindow(_PinBase):
         else:
             super().keyPressEvent(event)
 
-    def _content_size(self, limit=None):
-        # 旋转后的负坐标由变换本身归零，避免 QGraphicsView 用整数滚动条丢掉半个逻辑像素。
-        transform = QTransform().rotate(self._rotation).scale(self._scale, self._scale)
+    def _view_transform(self, dpr, limit=None):
+        # 视图按图像物理像素放大/缩小，换屏只改变 DPR 与逻辑尺寸，不重采样原图。
+        scale = self._scale * self._base.devicePixelRatio() / dpr
+        transform = QTransform().rotate(self._rotation).scale(scale, scale)
         bounds = transform.mapRect(self._content.sceneRect())
         if self._expanded_pos is not None:
             # 短边铺满卡片，长边交给视口滚动，文字命中和图片始终共用同一变换。
@@ -1183,11 +1233,32 @@ class PinWindow(_PinBase):
             factor = min(1.0, limit.width() / bounds.width(), limit.height() / bounds.height())
             transform.scale(factor, factor)
             bounds = transform.mapRect(self._content.sceneRect())
+        return transform, bounds
+
+    def _content_size_for(self, dpr, limit=None):
+        _, bounds = self._view_transform(dpr, limit)
+        size = QSize(ceil(bounds.width()), ceil(bounds.height()))
+        return size.boundedTo(_THUMBNAIL) if self._expanded_pos is not None else size
+
+    def _outer_size_for(self, dpr, limit=None):
+        margin = 2 * (_FRAME + self._padding)
+        return self._content_size_for(dpr, limit) + QSize(margin, margin)
+
+    def _content_size(self, limit=None):
+        dpr = self._window_dpr()
+        self._dpr = dpr
+        transform, bounds = self._view_transform(dpr, limit)
         self._content.setTransform(transform * QTransform.fromTranslate(-bounds.left(), -bounds.top()))
         # 视口必须容纳末列，描边则紧贴实际图像。多出的不足一逻辑像素保持透明。
         self._display_size = bounds.size()
         size = QSize(ceil(bounds.width()), ceil(bounds.height()))
         return size.boundedTo(_THUMBNAIL) if self._expanded_pos is not None else size
+
+    def _on_dpr_changed(self, dpr):
+        if self._drag_px is not None:
+            self._drag_off = self._origin + QPoint(round(self._drag_px.x() / dpr),
+                                                   round(self._drag_px.y() / dpr))
+        self._layout_content()
 
     def _reset_view(self):
         if not self._locked:

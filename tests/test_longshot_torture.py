@@ -539,3 +539,22 @@ def test_append_at_limit():
     assert image.height() == 29000 and image.width() == 1400
     last = np.frombuffer(image.constBits(), np.uint8).reshape(29000, 1400, 4)[-20:]
     assert np.array_equal(last, rows[720:740])
+
+
+def test_repeated_toolbar_is_not_a_position_alias():
+    # 真实页面上下都有同一工具条时，细步滚动不能被当成屏高附近的重复周期而拒绝。
+    page = cv2.cvtColor(document(4242, width=640), cv2.COLOR_GRAY2BGRA)
+    tile = np.full((4, 640, 4), 249, np.uint8)
+    tile[:, :, 3] = 255
+    tile[1] = (200, 200, 200, 255)
+    tile[2, 16:88] = (230, 240, 245, 255)
+    cv2.putText(tile, 'Add', (26, 3), cv2.FONT_HERSHEY_SIMPLEX, .3, (40, 40, 40, 255), 1, cv2.LINE_AA)
+    toolbar = np.tile(tile, (12, 1, 1))
+    page[0:48] = toolbar
+    page[480:528] = toolbar
+    a = np.ascontiguousarray(page[:520])
+    matrix = np.float32([[1, 0, 0], [0, 1, -10.4]])
+    b = cv2.warpAffine(page, matrix, (640, 520), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    b[:, :, 3] = 255
+    result = classify_and_match(a, np.ascontiguousarray(b), allow_reverse=False)
+    assert result.verdict in ACCEPT and result.delta == 10, (result.verdict, result.delta)

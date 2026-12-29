@@ -109,6 +109,13 @@ def _opaque_copy(pixels):
     return result
 
 
+def _still_view(sequence, frame):
+    # 原框允许光标闪烁、悬停等原位变化，但滚动位移必须为零。
+    match = classify_and_match(sequence.inner, frame, header_hint=sequence.stats.header,
+                               footer_hint=sequence.stats.footer, allow_reverse=False)
+    return match.verdict in _STILL and not match.delta
+
+
 class ScrollSequence:
     """单个方向的可交付前缀。参考带只提供绝对位置证据，不是像素来源。"""
     def __init__(self, seed, *, horizontal=False, dpr=1., start=0, span=None):
@@ -407,7 +414,7 @@ class LongShotWorker(Thread):
         elif kind in ('drag', 'tail'):
             if data is None:
                 shown = None
-            elif np.array_equal(data[:sequence.span], sequence.inner):
+            elif _still_view(sequence, data[:sequence.span]):
                 shown = data[sequence.span:].copy()
             else:
                 message = '原框已变化或无法读取，已保留原图'

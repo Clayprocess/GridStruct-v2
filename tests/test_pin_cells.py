@@ -429,7 +429,7 @@ def test_cached_merge_dpr_and_rotation(make_pin, qapp):
         pin = make_pin(image, records, layout)
         detect.assert_not_called()
     view = pin._content.viewport()
-    pin.zoom(2)
+    # DPR 2 贴图在 1x 屏按物理像素显示，视图变换已相当于旧实现的 200% 缩放。
     for point in (QPoint(180, 55), QPoint(165, 180), QPoint(220, 165), QPoint(55, 220)):
         QTest.mouseClick(view, Qt.LeftButton, Qt.ControlModifier, point)
         assert copy(pin, qapp) == "项目\t"

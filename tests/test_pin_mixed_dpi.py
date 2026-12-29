@@ -2,13 +2,14 @@
 
 import json
 import os
+from math import ceil
 from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -29,6 +30,26 @@ def test_mixed_dpi(tmp_path):
                QT_SCALE_FACTOR="1", QT_SCREEN_SCALE_FACTORS="1.25;1",
                PYTHONPATH=str(script.parents[1]))
     subprocess.run([sys.executable, str(script)], env=env, cwd=tmp_path, check=True, timeout=45)
+
+
+def content_size(dpr):
+    return QSize(ceil(500 / dpr), ceil(300 / dpr))
+
+
+def outer_size(dpr):
+    return content_size(dpr) + QSize(14, 14)
+
+
+def pointer_offset(pin, cursor, screen):
+    area = screen.geometry()
+    dpr = screen.devicePixelRatio()
+    pixel = QPointF(area.topLeft()) + (QPointF(cursor) - QPointF(area.topLeft())) * dpr
+    target = pin.windowHandle().screen()
+    target_area = target.geometry()
+    target_dpr = target.devicePixelRatio()
+    outer = QPointF(target_area.topLeft()) + (QPointF(pin.pos()) - QPointF(target_area.topLeft())) * target_dpr
+    content = outer + QPointF(7 * target_dpr, 7 * target_dpr)
+    return pixel - content
 
 
 def check_desktop():
@@ -66,50 +87,56 @@ def check_drag(app, pin):
     toast = show_toast("已识别 1 处文字", anchor=pin, duration=0)
     grab = QPoint(20, 20)
     QTest.mousePress(viewport, Qt.LeftButton, pos=grab)
-    # 旧版每次越过屏缝都将上次外窗宽度再乘 1.25，依次达到 518、648、810。
+    # 换屏只改变逻辑尺寸，内容物理像素保持 500 × 300，视图变换按 base dpr / 屏幕 dpr 换算。
     for x in (1330, 2200, 100, 1280, 2200, 100, 1214, 2200, 100, *range(1467, 1474), 2200, 1700, 100, 1924):
         cursor = QPoint(x + 27, 227)
         app.sendEvent(viewport, QMouseEvent(QEvent.MouseMove, viewport.mapFromGlobal(cursor), cursor,
                                             Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
         app.processEvents()
-        assert pin.size() == handle.size() == QSize(414, 254), (x, pin.size(), handle.size())
-        assert view.geometry() == QRect(7, 7, 400, 240)
-        assert view.viewport().rect() == QRect(0, 0, 400, 240)
-        assert view.itemAt(QPoint(160, 60)) is item
-        assert view.viewportTransform().mapRect(item.sceneBoundingRect()).toRect() == QRect(80, 40, 160, 40)
+        dpr = handle.screen().devicePixelRatio()
+        expected = outer_size(dpr)
+        content = content_size(dpr)
+        assert pin.size() == handle.size() == expected, (x, dpr, pin.size(), handle.size())
+        assert view.geometry() == QRect(7, 7, content.width(), content.height())
+        assert view.viewport().rect() == QRect(0, 0, content.width(), content.height())
+        assert view.itemAt(QPoint(round(200 / dpr), round(75 / dpr))) is item
+        mapped = view.viewportTransform().mapRect(item.sceneBoundingRect()).toRect()
+        assert mapped == QRect(
+            ceil(100 / dpr), ceil(50 / dpr), ceil(200 / dpr), ceil(50 / dpr)), (x, dpr, mapped, item.sceneBoundingRect(), view.transform())
         assert toast.size() == toast.sizeHint()
         assert toast.isVisible() and handle.screen().availableGeometry().contains(toast.geometry())
-        assert toast.y() == pin.y() + 247 + T.SPACE_2
+        assert toast.y() == pin.y() + expected.height() - 7 + T.SPACE_2
     QTest.mouseRelease(viewport, Qt.LeftButton, pos=grab)
-    assert pin.pos() == QPoint(1920, 200)
+    assert pin.pos() == QPoint(1920, 195), pin.pos()
     toast.close()
     assert changes.count("left") >= 3 and changes.count("right") >= 3
 
-    # 绕开手动拖动的落屏计算，直接让 Qt 从左屏把原生窗口移过中心临界点。
+    # 绕开手动拖动的落屏计算，直接让 Qt 把原生窗口移到右屏。
     pin.move(100, 200)
     app.processEvents()
-    pin.move(1330, 200)
+    pin.move(2300, 200)
     app.processEvents()
-    assert pin.size() == handle.size() == QSize(414, 254), (pin.size(), handle.size())
+    assert handle.screen().name() == "right"
+    assert pin.size() == handle.size() == outer_size(1), (pin.size(), handle.size())
 
     # 平台尺寸已变，QWidget 尚未收到 Resize 时先到达 DPI 通知。
     handle.resize(QSize(518, 318))
     app.sendEvent(pin, QEvent(QEvent.DevicePixelRatioChange))
-    assert pin.size() == handle.size() == QSize(414, 254), (pin.size(), handle.size())
+    assert pin.size() == handle.size() == outer_size(1), (pin.size(), handle.size())
     app.processEvents()
     for size in (QSize(518, 318), QSize(810, 498)):
         handle.resize(size)
         app.processEvents()
-        assert pin.size() == handle.size() == QSize(414, 254)
+        assert pin.size() == handle.size() == outer_size(handle.screen().devicePixelRatio())
     # 反向切屏后，518 × 318 可能恰好等于 Qt 上次记录的尺寸，不再发 QWidget Resize。
-    pin.move(2200, 200)
+    pin.move(2300, 200)
     app.processEvents()
     pin.move(100, 200)
     app.processEvents()
     handle.resize(QSize(518, 318))
     for _ in range(8):
         app.processEvents()
-        assert pin.size() == handle.size() == QSize(414, 254), (pin.size(), handle.size())
+        assert pin.size() == handle.size() == outer_size(handle.screen().devicePixelRatio()), (pin.size(), handle.size())
 
 
 def check_seam_drag(app, pin, modifiers, start):
@@ -121,25 +148,33 @@ def check_seam_drag(app, pin, modifiers, start):
     positions = []
     with patch.object(handle, "startSystemMove", return_value=False) as move:
         QTest.mousePress(viewport, Qt.LeftButton, modifiers, grab)
+        cursor = viewport.mapToGlobal(grab)
+        screen = QGuiApplication.screenAt(cursor)
+        initial = pointer_offset(pin, cursor, screen)
         for x in (1533, 1534) * 4:
             cursor = QPoint(x, 227)
+            screen = QGuiApplication.screenAt(cursor)
             app.sendEvent(viewport, QMouseEvent(QEvent.MouseMove, viewport.mapFromGlobal(cursor), cursor,
                                                 Qt.NoButton, Qt.LeftButton, modifiers))
             for _ in range(8):
                 app.processEvents()
-                assert pin.size() == handle.size() == QSize(414, 254)
-                assert viewport.mapToGlobal(grab) == cursor
+                dpr = handle.screen().devicePixelRatio()
+                assert pin.size() == handle.size() == outer_size(dpr), (x, dpr, pin.size(), handle.size())
+                offset = pointer_offset(pin, cursor, screen)
+                assert abs(offset.x() - initial.x()) <= 1.5 and abs(offset.y() - initial.y()) <= 1.5, (
+                    modifiers, x, pin.pos(), offset, initial)
             positions.append(pin.pos())
         app.sendEvent(viewport, QMouseEvent(QEvent.MouseButtonRelease, viewport.mapFromGlobal(cursor), cursor,
                                             Qt.LeftButton, Qt.NoButton, modifiers))
         for _ in range(8):
             app.processEvents()
-            assert pin.size() == handle.size() == QSize(414, 254)
+            dpr = handle.screen().devicePixelRatio()
+            assert pin.size() == handle.size() == outer_size(dpr)
         assert move.called == (modifiers == Qt.NoModifier)
-    # 左屏的两个光标位置对应原生 (1916, 284)、(1918, 284)，右屏窗口内抓取点为 (27, 27)。
-    assert positions == [QPoint(1889, 257), QPoint(1891, 257)] * 4, (modifiers, positions)
+    expected = ([QPoint(1889, 257), QPoint(1891, 257)] * 4 if start == QPoint(1840, 226)
+                else [QPoint(1884, 252), QPoint(1886, 252)] * 4)
+    assert positions == expected, (modifiers, start, positions)
     assert pin.pos() == handle.position() == positions[-1]
-    assert viewport.mapToGlobal(grab) == cursor
 
 
 def check_center_crossing(app, pin):
@@ -152,18 +187,19 @@ def check_center_crossing(app, pin):
     with patch.object(handle, "startSystemMove", return_value=False):
         QTest.mousePress(viewport, Qt.LeftButton, pos=grab)
         for xs in (range(1354, 1396), range(1395, 1353, -1)):
-            points = []
+            offsets = []
             for x in xs:
                 cursor = QPoint(x, 227)
+                screen = QGuiApplication.screenAt(cursor)
                 app.sendEvent(viewport, QMouseEvent(QEvent.MouseMove, viewport.mapFromGlobal(cursor), cursor,
                                                     Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
                 app.processEvents()
-                assert pin.size() == handle.size() == QSize(414, 254)
-                point = viewport.mapToGlobal(grab)
-                assert point.y() == 227
-                points.append(point.x())
-            assert points == sorted(points, reverse=xs.step < 0)
-            assert points[-1] == xs[-1]
+                dpr = handle.screen().devicePixelRatio()
+                assert pin.size() == handle.size() == outer_size(dpr), (x, dpr, pin.size(), handle.size())
+                offsets.append(pointer_offset(pin, cursor, screen))
+            # 跨中心临界点时抓取点的物理偏移不能跳变或回弹。
+            assert all(abs(offset.x() - offsets[0].x()) <= 1.5 and abs(offset.y() - offsets[0].y()) <= 1.5
+                       for offset in offsets), (xs[0], [(round(o.x(), 2), round(o.y(), 2)) for o in offsets])
         QTest.mouseRelease(viewport, Qt.LeftButton, pos=grab)
 
 
@@ -172,6 +208,7 @@ def check_close_and_selection(app, pin, right):
     view = pin._content
     viewport = view.viewport()
     pin.move(2200, 200)
+    app.processEvents()
     dialogs = []
 
     def cancel():
@@ -182,17 +219,17 @@ def check_close_and_selection(app, pin, right):
     QTimer.singleShot(0, cancel)
     QTest.keyClick(pin, Qt.Key_Escape)
     assert pin.isVisible() and right.availableGeometry().contains(dialogs[0])
-    assert dialogs[0].center() == pin.geometry().center()
+    assert dialogs[0].center() == pin.geometry().center(), (dialogs[0], pin.geometry())
     before = viewport.grab().toImage()
     assert before.pixelColor(160, 60) == QColor(T.LIGHT["foreground"])
     with patch.object(handle, "startSystemMove", return_value=True) as move:
-        QTest.mousePress(viewport, Qt.LeftButton, pos=QPoint(82, 60))
-        QTest.mouseMove(viewport, QPoint(235, 60))
-        QTest.mouseRelease(viewport, Qt.LeftButton, pos=QPoint(235, 60))
+        QTest.mousePress(viewport, Qt.LeftButton, pos=QPoint(105, 60))
+        QTest.mouseMove(viewport, QPoint(290, 60))
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=QPoint(290, 60))
         assert view.selected_text() and not move.called
         selected = viewport.grab().toImage()
         assert before.pixelColor(160, 60) != selected.pixelColor(160, 60)
-        assert before.pixelColor(160, 90) == selected.pixelColor(160, 90)
+        assert before.pixelColor(160, 120) == selected.pixelColor(160, 120)
         QTest.mouseDClick(viewport, Qt.LeftButton, pos=QPoint(160, 60))
         QTest.mouseRelease(viewport, Qt.LeftButton, pos=QPoint(160, 60))
         assert app.clipboard().text() == "GridStruct" and pin.isVisible()
@@ -207,12 +244,12 @@ def check_zoom_and_restore(app, pin, source):
                                         Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
     QTest.keyClick(view, Qt.Key_2)
     assert pin.state()["scale"] == 1.1 ** .5 and pin.state()["rotation"] == 90
-    assert view.itemAt(QPoint(189, 168)) is item
+    assert view.itemAt(view.mapFromScene(item.sceneBoundingRect().center())) is item
     pin.move(100, 200)
     app.processEvents()
     # 半格滚轮缩放后，旋转内容为 251.71 × 419.52 DIP，分别向上取整。
     assert pin.size() == QSize(266, 434)
-    assert view.itemAt(QPoint(189, 168)) is item
+    assert view.itemAt(view.mapFromScene(item.sceneBoundingRect().center())) is item
     state = pin.state()
     restored = PinWindow(source)
     restored.restore_state(state)
