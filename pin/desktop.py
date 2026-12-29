@@ -118,9 +118,13 @@ class WindowPosChanging(GeometryMessage):
 
 def _decode(kind, message):
     """仅在当前 nativeEvent 栈内访问可写缓冲区。除预协商外，全部放行给 Qt。"""
-    if bytes(kind) != b"windows_generic_MSG" or not message:
+    if bytes(kind) != b"windows_generic_MSG" or message is None:
         return None
-    msg = MSG.from_address(int(message))
+    # PySide 给 nativeEvent 的 VoidPtr 长度为 0，布尔值不能表示地址是否有效。
+    address = int(message)
+    if not address:
+        return None
+    msg = MSG.from_address(address)
     hwnd, code, addr = msg.hwnd, msg.message, msg.lParam
     if not hwnd:
         return None
@@ -246,6 +250,11 @@ def _qt_monitor(screen):
     return Monitor(screen.name(), bounds, available, Fraction(d), origin.toTuple())
 
 
+def _qt_frame(monitor, point, size):
+    origin = monitor.from_logical(*point.toTuple())
+    return Rect(*origin, *(size * float(monitor.dpr)).toTuple())
+
+
 class QtDesktop:
     """非 Windows 与离屏兜底，只通过无边框 QWidget 的一处 setGeometry 提交。"""
 
@@ -258,16 +267,23 @@ class QtDesktop:
         return _qt_monitor(screen).from_logical(*pos.toTuple())
 
     def frame(self, win) -> Rect:
-        m = _qt_monitor(win.screen())
         r = win.frameGeometry()
-        origin = m.from_logical(*r.topLeft().toTuple())
-        return Rect(*origin, *(r.size() * float(m.dpr)).toTuple())
+        return _qt_frame(_qt_monitor(win.screen()), r.topLeft(), r.size())
 
     def set_frame(self, win, rect: Rect) -> None:
         desktop = self.snapshot()
-        x, y, w, h = desktop.to_logical(rect, desktop.owner(rect))
+        monitor = desktop.owner(rect)
+        x, y, w, h = desktop.to_logical(rect, monitor)
         point = QPointF(float(x), float(y)).toPoint()
         size = QSizeF(float(w), float(h)).toSize()
+        work = monitor.work
+        if rect.clamp(work) == rect:
+            # Qt 独立舍入位置与尺寸。只纠正原本在工作区内的框，跨屏拖动允许越界。
+            actual = _qt_frame(monitor, point, size)
+            if actual.x + actual.w > work.x + work.w:
+                point.setX(point.x() - 1)
+            if actual.y + actual.h > work.y + work.h:
+                point.setY(point.y() - 1)
         win.setGeometry(*point.toTuple(), *size.toTuple())
 
     def decode(self, kind, message):

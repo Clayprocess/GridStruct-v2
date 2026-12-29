@@ -7,6 +7,67 @@ import subprocess
 import sys
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QWidget
+
+
+KIND = b"windows_generic_MSG"
+
+
+class DpiProbe(QWidget):
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint)
+        self.received = []
+        self.trace = []
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+
+    def nativeEvent(self, kind, message):
+        from pin.desktop import MSG, Win32Desktop
+
+        # 独立记录回调原值，即使解码器丢掉消息，CI 仍能区分参数与分派错误。
+        self.event_type = type(kind).__name__, bytes(kind), type(message).__name__
+        if bytes(kind) == KIND:
+            raw = MSG.from_address(int(message))
+            if raw.message == 0x02E4:
+                self.trace.append((raw.hwnd, raw.wParam, raw.wParam & 0xFFFF, raw.wParam >> 16))
+        event = Win32Desktop.decode(kind, message)
+        if event and event.kind == "dpi_scaled_size":
+            self.received.append((event.dpi, event.size))
+            return event.write_size((519, 319))
+        return super().nativeEvent(kind, message)
+
+    def reset_trace(self):
+        self.event_type = None
+        self.received.clear()
+        self.trace.clear()
+
+    def check_reply(self, hwnd, result, size):
+        detail = (
+            f"received={self.received!r} result={result!r} size={(size.cx, size.cy)} "
+            f"hwnd={hwnd} eventType/bytes/messageType={self.event_type!r} "
+            f"hwnd/wParam/low/high={self.trace!r}"
+        )
+        assert self.received == [(144, (401, 203))], detail
+        assert result == 1 and (size.cx, size.cy) == (519, 319), detail
+        assert self.trace == [(hwnd, 144, 144, 0)], detail
+
+
+def test_qwidget_native_event_through_cpp_bridge(qapp):
+    from shiboken6 import VoidPtr
+
+    from pin.desktop import MSG, SIZE
+
+    # 经 QWidgetWindow 转回 Python，让 PySide 自己创建回调参数。
+    win = DpiProbe()
+    win.show()
+    hwnd = int(win.winId())
+    win.reset_trace()
+    size = SIZE(401, 203)
+    msg = MSG(hwnd, 0x02E4, 144, C.addressof(size))
+    handled, result = win.windowHandle().nativeEvent(KIND, VoidPtr(C.addressof(msg)))
+    win.check_reply(hwnd, result, size)
+    assert handled is True
+    win.close()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows QPA 和真实 HWND")
@@ -19,8 +80,8 @@ def test_windows_native_event():
 def check_windows_native_event():
     from ctypes import wintypes as W
 
-    from PySide6.QtCore import Qt, qVersion
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtCore import qVersion
+    from PySide6.QtWidgets import QApplication
 
     from dpi import initialize_dpi_awareness
     from pin.desktop import Win32Desktop, desktop_port
@@ -35,18 +96,7 @@ def check_windows_native_event():
     desktop = port.snapshot()
     assert desktop.monitors and all(m.dpr > 0 and m.work.w > 0 for m in desktop.monitors)
     assert len(port.cursor()) == 2
-    received = []
-
-    class Probe(QWidget):
-        def nativeEvent(self, kind, message):
-            event = port.decode(kind, message)
-            if event and event.kind == "dpi_scaled_size":
-                received.append((event.dpi, event.size))
-                return event.write_size((519, 319))
-            return super().nativeEvent(kind, message)
-
-    win = Probe(None, Qt.FramelessWindowHint)
-    win.setAttribute(Qt.WA_ShowWithoutActivating)
+    win = DpiProbe()
     win.show()
     app.processEvents()
     # 使用独立的 wintypes.MSG 验证真实 ABI，再通过 HWND 实测 Qt 原生分派。
@@ -62,18 +112,17 @@ def check_windows_native_event():
     port.set_frame(win, frame)
     app.processEvents()
     assert port.frame(win) == frame
-    received.clear()
+    win.reset_trace()
     send = C.WinDLL("user32", use_last_error=True).SendMessageW
     send.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     send.restype = C.c_ssize_t
     size = W.SIZE(401, 203)
-    result = send(int(win.winId()), 0x02E4, 144, C.addressof(size))
-    assert received == [(144, (401, 203))]
-    assert result == 1 and (size.cx, size.cy) == (519, 319)
+    assert int(win.winId()) == hwnd
+    result = send(hwnd, 0x02E4, 144, C.addressof(size))
+    win.check_reply(hwnd, result, size)
     win.close()
 
 
-KIND = b"windows_generic_MSG"
 HWND = (1 << (8 * C.sizeof(C.c_void_p) - 2)) + 7
 
 
@@ -99,6 +148,7 @@ def test_native_abi_and_scaled_size():
     assert (size.cx, size.cy) == (519, 321)
     assert Win32Desktop.decode(b"windows_dispatcher_MSG", 1) is None
     assert Win32Desktop.decode(KIND, 0) is None
+    assert Win32Desktop.decode(KIND, None) is None
     assert decode(0x02E4) is None
     assert decode(0x02E4, size, 144, hwnd=0) is None
     assert decode(0x0047) is None
@@ -163,9 +213,6 @@ def test_position_correction_is_local_to_unnegotiated_change(flags):
 
 
 def test_qt_fallback_roundtrips_frameless_window(qapp):
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QWidget
-
     from pin.desktop import QtDesktop, desktop_port
     from pin.geometry import Rect
 
@@ -181,6 +228,48 @@ def test_qt_fallback_roundtrips_frameless_window(qapp):
     win.show()
     qapp.processEvents()
     assert port.frame(win) == frame
+    win.close()
+
+
+def test_qt_fallback_125_percent_work_edges():
+    script = Path(__file__).resolve()
+    env = dict(
+        os.environ,
+        QT_QPA_PLATFORM="offscreen",
+        QT_SCALE_FACTOR="1.25",
+        QT_SCREEN_SCALE_FACTORS="1",
+        PYTHONPATH=str(script.parents[1]),
+    )
+    subprocess.run([sys.executable, str(script), "--work-edges"], env=env, timeout=30, check=True)
+
+
+def check_work_edges():
+    from PySide6.QtWidgets import QApplication
+
+    from pin.desktop import QtDesktop
+    from pin.geometry import Anchor, PinSpec, Rect, SizeMode, place
+
+    app = QApplication([])
+    port = QtDesktop()
+    desktop = port.snapshot()
+    work = desktop.monitors[0].work
+    assert work == Rect(0, 0, 800, 800)
+    spec = PinSpec(SizeMode.LOGICAL, content_dip=(176, 112))
+    win = QWidget(None, Qt.FramelessWindowHint)
+    win.show()
+    for x, y in ((799, 799), (0, 799), (799, 0), (0, 0)):
+        plan = place(spec, desktop, Anchor(0, 0, x, y), current=None)
+        assert plan.frame == Rect(562 if x else 0, 642 if y else 0, 238, 158)
+        port.set_frame(win, plan.frame)
+        app.processEvents()
+        actual = port.frame(win)
+        assert actual == Rect(561 if x else 0, 641 if y else 0, 238, 158), actual
+        assert actual.clamp(work) == actual
+    # 拖动时允许跨屏，不能把有意超出工作区的框吸回屏内。
+    crossing = Rect(700, 700, 200, 200)
+    port.set_frame(win, crossing)
+    app.processEvents()
+    assert port.frame(win) == crossing
     win.close()
 
 
@@ -283,4 +372,7 @@ def test_position_correction_does_not_change_owner_with_partial_flags():
 
 
 if __name__ == "__main__":
-    check_windows_native_event()
+    if "--work-edges" in sys.argv:
+        check_work_edges()
+    else:
+        check_windows_native_event()
