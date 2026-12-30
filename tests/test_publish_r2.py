@@ -225,8 +225,7 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     main([*args, "--portable-zip", str(portable)])
     data = parse_manifest(objects[MANIFEST], f"{BASE}/{MANIFEST}")
     assert (data["version"], data["notes"]) == ("2.1", "说明")
-    assert set(data) == {"schema", "version", "notes", "layers", "portable"}
-    assert data["portable"] == {"url": f"{BASE}/{versioned}"}
+    assert set(data) == {"schema", "version", "notes", "layers"}
     names = [f"{key}-{data['layers'][key]['sha256']}.zip" for key in ("app", "models", "runtime")]
     assert _ops(requests) == [
         ("r2", "GET", MANIFEST),
@@ -246,7 +245,7 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
         assert puts[name].get_header("Cache-control") == "public, max-age=31536000, immutable"
         assert puts[name].get_header("If-none-match") == "*"
     assert objects[versioned] == objects[PORTABLE] == portable.read_bytes()
-    assert PORTABLE not in str(data) and str(data).count(versioned) == 1
+    assert PORTABLE not in str(data) and versioned not in str(data)
     assert puts[PORTABLE].get_header("Cache-control") == "public, max-age=300"
     assert puts[PORTABLE].get_header("If-none-match") is None
     assert puts[MANIFEST].get_header("Cache-control") == "no-cache, max-age=60"
@@ -255,7 +254,6 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
 
     requests.clear()
     main(args)
-    assert json.loads(objects[MANIFEST])["portable"] == data["portable"]
     assert [name for _, method, name, _ in requests if method == "PUT"] == [MANIFEST]
     assert [name for host, method, name, _ in requests if (host, method) == ("r2", "HEAD")] == names
     assert next(req for _, m, _, req in requests if m == "PUT").get_header("If-match") == '"previous"'
@@ -275,19 +273,6 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     assert error.value.code == 1
     assert objects[versioned] == portable.read_bytes()
     assert not any(m == "PUT" and n == MANIFEST for _, m, n, _ in requests)
-
-
-def test_new_stable_release_cannot_drop_download(site, tmp_path):
-    args, objects, requests, _, _ = site
-    portable = tmp_path / "full.zip"
-    portable.write_bytes(b"first install")
-    main([*args, "--portable-zip", str(portable)])
-    before = objects.copy()
-    requests.clear()
-    with pytest.raises(ValueError, match="--portable-zip"):
-        publish(Path(args[0]), "2.2", "新版", BASE)
-    assert objects == before
-    assert _ops(requests) == [("r2", "GET", MANIFEST)]
 
 
 def test_publish_033_over_032_with_legacy_document(site, tmp_path, monkeypatch):
@@ -492,16 +477,10 @@ def guide_only(site, tmp_path):
 
 
 @pytest.mark.parametrize("version", [[], ["--version", "2.1"]])
-@pytest.mark.parametrize("legacy", [False, True])
-def test_guide_only_publishes_exactly_one_page(site, guide_only, version, legacy, capsys):
+def test_guide_only_publishes_exactly_one_page(site, guide_only, version):
     _, objects, requests, _, _ = site
-    if not legacy:
-        data = json.loads(objects[MANIFEST])
-        data["portable"] = {"url": f"{BASE}/GridStruct-V2-v2.1-portable.zip"}
-        objects[MANIFEST] = json.dumps(data).encode()
     before = objects.copy()
     main([*guide_only, *version])
-    assert ("旧清单缺少 portable.url" in capsys.readouterr().out) is legacy
     assert objects == {**before, "guide.html": Path(guide_only[-1]).read_bytes()}
     assert [r[:3] for r in requests] == [
         ("public", "GET", MANIFEST), ("public", "HEAD", "GridStruct-V2-v2.1-portable.zip"),
@@ -512,7 +491,7 @@ def test_guide_only_publishes_exactly_one_page(site, guide_only, version, legacy
     assert put.get_header("Cache-control") == "no-cache, max-age=60"
 
 
-@pytest.mark.parametrize("fault", ["version", "stale_page", "manifest", "wrong_zip", "zip_missing", "zip_partial"])
+@pytest.mark.parametrize("fault", ["version", "stale_page", "manifest", "zip_missing", "zip_partial"])
 def test_guide_only_preflight_never_writes(site, guide_only, fault):
     _, objects, requests, faults, _ = site
     before = objects.copy()
@@ -522,10 +501,6 @@ def test_guide_only_preflight_never_writes(site, guide_only, fault):
         page = Path(guide_only[-1])
         page.write_bytes(page.read_bytes().replace(b"https://gridstruct.clayclay.cc/download",
                                                    f"{BASE}/GridStruct-V2-v1.0-portable.zip".encode()))
-    elif fault == "wrong_zip":
-        data = json.loads(objects[MANIFEST])
-        data["portable"] = {"url": f"{BASE}/GridStruct-V2-v1.0-portable.zip"}
-        faults["public", "GET", MANIFEST] = response(200, json.dumps(data).encode())
     elif fault == "manifest":
         faults["public", "GET", MANIFEST] = response(200, b'{"version": "2.1"}')
     else:

@@ -5,7 +5,7 @@ const {default: worker} = await import(pathToFileURL(process.argv[2]));
 const host = 'https://gridstruct.clayclay.cc';
 const stable = 'https://downloads.clayclay.cc/stable/';
 const zip = stable + 'GridStruct-V2-v1.2.3-portable.zip';
-const manifest = url => JSON.stringify({portable: {url}});
+const manifest = url => JSON.stringify({version: '0.5.4', portable: {url}});
 const calls = [];
 let upstream;
 globalThis.fetch = async (url, options) => {
@@ -13,12 +13,12 @@ globalThis.fetch = async (url, options) => {
   return upstream();
 };
 
-async function check(method, path, status) {
+async function check(method, path, status, location = null) {
   calls.length = 0;
   const response = await worker.fetch(new Request(host + path, {method}), {});
   assert.equal(response.status, status);
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
-  assert.equal(response.headers.get('Location'), status === 302 ? zip : null);
+  assert.equal(response.headers.get('Location'), location);
   assert.equal(response.headers.get('Allow'), status === 405 ? 'GET, HEAD' : null);
   assert.equal(calls.length, status === 405 ? 0 : 1);
   if (calls.length) {
@@ -30,11 +30,24 @@ async function check(method, path, status) {
   }
 }
 
+upstream = () => new Response(JSON.stringify({portable: {url: zip}}));
+await check('GET', '/download?source=guide', 302, zip);
 upstream = () => new Response(manifest(zip));
-await check('GET', '/download?source=guide', 302);
-await check('HEAD', '/download/', 302);
+await check('HEAD', '/download/', 302, zip);
 await check('POST', '/download', 405);
 await check('OPTIONS', '/download/', 405);
+
+const current = stable + 'GridStruct-V2-v0.5.4-portable.zip';
+upstream = () => new Response(JSON.stringify({version: '0.5.4'}));
+await check('GET', '/download', 302, current);
+await check('HEAD', '/download/', 302, current);
+upstream = () => new Response(JSON.stringify({version: '12.10.30', portable: {}}));
+await check('GET', '/download/', 302, stable + 'GridStruct-V2-v12.10.30-portable.zip');
+for (const version of [null, 1, ['0.5.4'], '', '1', '1.2', '1.2.3.4', 'v0.5.4', '0.5.4-rc.3',
+                       '0.5.4-beta.1', ' 0.5.4', '0.5.4\n', '０.５.４', '../0.5.4', '0.5.4?x=1']) {
+  upstream = () => new Response(JSON.stringify({version}));
+  await check('GET', '/download', 503);
+}
 
 for (const url of [null, 1, [zip], 'https://github.com/sample.zip', 'http://downloads.clayclay.cc/stable/a.zip',
                    'https://downloads.clayclay.cc.evil.example/stable/a.zip', 'https://downloads.clayclay.cc/beta/a.zip',
