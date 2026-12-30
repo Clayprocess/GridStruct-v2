@@ -1,6 +1,6 @@
 # GridStruct-V2
 
-[English](#english) | [中文](#中文) · [Releases](https://github.com/Clayprocess/GridStruct-v2/releases) · [Code signing policy](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md)
+[English](#english) | [中文](#中文) · [项目主页](https://gridstruct.clayclay.cc/) · [Releases](https://github.com/Clayprocess/GridStruct-v2/releases) · [Code signing policy](https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md)
 
 On-device document extraction, verification, and translation powered by open-source local models — built for data-sensitive finance, audit, and office workflows on Windows.
 
@@ -36,9 +36,12 @@ Click the folder icon at the top left, press `Ctrl+O` or drop files onto the wor
 3. **Join pages deliberately.** Continuation tables are detected automatically when headers match (or when a headerless continuation follows a matching layout), stopping at grand totals or new table titles (while treating `单位:` / `币种:` lines as metadata rather than new titles). Conflicting tables stay separate with a lightweight locator banner on the Table tab (jump to the conflicting column or dismiss the notice). Click a failed page number to jump to that page, then click Retry this page.
 4. **Export.** Foreground-priority scheduling yields background work to the page you are viewing, and cached results are reused across Document, Table and Translation views. Wait for all pages or explicitly export completed pages. Failed pages require confirmation before skipping. Partial filenames show page counts. Spreadsheet copy and export treat suspected formulas as text and export true numbers with display formats where safe. Prefer XLSX for long account numbers and leading zeros.
 
-### Portable distribution and three entry points
+### Windows installation and three entry points
 
-Extract the entire [Windows portable ZIP](https://downloads.clayclay.cc/stable/GridStruct-V2-portable.zip) into a writable folder. Keep `_internal/` alongside the executables. Python is included.
+- **[Windows installer (recommended)](https://gridstruct.clayclay.cc/download)** — Run the Setup executable to install for your account only, without administrator rights. The default `%LOCALAPPDATA%\GridStruct-V2\` folder avoids OneDrive sync. Use the Start menu shortcuts or run a newer installer in place to upgrade without replacing `user-data/`.
+- **[Portable ZIP](https://gridstruct.clayclay.cc/download/portable)** — For a USB drive or a custom location, extract the entire ZIP into a writable folder outside OneDrive. Keep `_internal/` alongside the executables. Both editions include Python.
+
+[GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) also provides the installer, its `.sha256` checksum and the portable ZIP.
 
 | Executable | Purpose |
 | --- | --- |
@@ -68,8 +71,8 @@ The app leaves system files unchanged. Enabling startup writes the `PixShot` val
 
 1. Disable startup in Settings → General and save to remove that value.
 2. Save your work, close all document windows and quit from the system tray.
-3. Move `user-data` outside the portable folder to keep settings, recent paths, pinned content and the translation pack. This folder may contain sensitive data.
-4. Delete the portable folder. Files saved elsewhere remain in place.
+3. **Installed:** Uninstall GridStruct V2 in Windows Settings → Apps. The uninstaller keeps `user-data/`, including settings, recent paths, pinned content, glossaries and the translation pack. Delete it manually only if you no longer need it.
+4. **Portable:** Move `user-data/` out first if you want to keep it, then delete the portable folder. Files saved elsewhere remain in place.
 
 The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models retain their [third-party licenses](THIRD_PARTY_NOTICES.md). The separate translation pack has its own terms for HY-MT3, llama.cpp and OpenMP. Check its licenses before redistribution.
 
@@ -83,7 +86,10 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 ### 安装与增量更新
 
-从 [GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) 或[完整便携包](https://downloads.clayclay.cc/stable/GridStruct-V2-portable.zip) 下载 Windows ZIP，完整解压到可写目录，保留同级的 `_internal/`。无需另装 Python。
+- **[下载 Windows 安装版（推荐）](https://gridstruct.clayclay.cc/download)**　运行安装包，无需管理员权限。默认只为当前用户安装到 `%LOCALAPPDATA%\GridStruct-V2\`，避开 OneDrive 同步。可从开始菜单启动「GridStruct V2」或「GridStruct 文档识别」，运行新版安装包即可原地升级，保留 `user-data/`。
+- **[便携免安装版（ZIP）](https://gridstruct.clayclay.cc/download/portable)**　适合 U 盘或自定义目录。避开 OneDrive 等同步目录，完整解压到可写目录，保留同级的 `_internal/`。两个版本都无需另装 Python。
+
+[GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) 同时提供安装包、对应的 `.sha256` 校验文件与便携 ZIP。
 
 | 程序 | 使用场景 |
 | --- | --- |
@@ -154,8 +160,8 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 1. 在「设置 → 常规」关闭开机自启并保存，程序会删除该值。
 2. 保存工作，关闭所有独立文档窗口，再从系统托盘右键菜单退出。
-3. 如需保留设置、最近文件路径、贴图会话和翻译包，先将 `user-data` 移出便携目录。该目录可能含原图和识别文字，请妥善保管。
-4. 删除整个便携目录。另存到其他位置的文件不会随之删除。
+3. **安装版**　从 Windows「设置 → 应用」卸载 GridStruct V2，保留 `user-data/` 里的设置、最近文件路径、贴图会话、词表和离线翻译包。该目录可能含原图和识别文字，确认无需保留后可手动删除。
+4. **便携版**　如需保留上述数据，先将 `user-data/` 移出便携目录，再删除整个便携目录。另存到其他位置的文件不会随之删除。
 
 ### 从源码运行与测试
 
@@ -193,7 +199,7 @@ git diff --check
 | `capture/` | 屏幕管理、桌面捕获、选区、吸附、截图流程、长截图 | `ScreenManager`、`DesktopCapture`、`ScreenFrame`、`ScreenshotFlow`、`LongShotFlow`、`ScreenShotWindow`、`RegionDetector`；将选区/拼接结果交给标注流程 |
 | `record/` | 区域录屏 | `RecordFlow` |
 | `dictionary/` | 离线英汉词典与财务术语 | `lookup`、`finance_entry` |
-| `update/` | 便携版更新与恢复 | `check_update`、`stage_update`、`handoff`、`recover_update` |
+| `update/` | Windows 版更新与恢复 | `check_update`、`stage_update`、`handoff`、`recover_update` |
 | `annotate/` | 标注画布、工具、样式和浮动工具条 | `AnnotationWindow`、`AnnotationCanvas`、`MarkStyle`、`FloatPanel`、`create_tool`；输出动作调用其他模块的公开接口 |
 | `pin/` | 图片/文字贴图、窗口管理、会话保存恢复 | `show_pin`、`show_text_pin`、`show_pin_from_clipboard`、`restore_pins`、`save_pins`、`shutdown_pins`、`disable_click_through`；图片识别调用 OCR 接口 |
 | `ocr/` | 原始证据和全文文档、本地推理、后台任务、复核对话框与文字层 | `stamp_regions`、`remove_stamps`、`OCREngine`、`OCRResult`、`OCRDocument`、`OCRController`、`OCRResultDialog`、`OCRReviewPane`、`OCRTextEdit`、`LAYOUTS`、`add_text_layer`、`format_text`；不包含表格/公式识别 |

@@ -16,6 +16,7 @@ from tools.build_guide import BASE_URL, ROOT, build_guide, default_version, port
 from tools.build_site import build_site
 
 DOWNLOAD = "https://gridstruct.clayclay.cc/download"
+PORTABLE = DOWNLOAD + "/portable"
 PROJECT = "https://github.com/Clayprocess/GridStruct-v2"
 POLICY = f"{PROJECT}/blob/master/docs/CODE_SIGNING_POLICY.md"
 
@@ -82,16 +83,19 @@ def site(tmp_path_factory):
 def assert_download(page, count=1):
     links = [a for a in page.iter("a") if "download" in a.attrib or ".zip" in a.get("href")
              or "/download" in a.get("href") or text(a).startswith("下载")]
-    assert [a.get("href") for a in links] == [DOWNLOAD] * (count + 1)
+    assert [a.get("href") for a in links] == [DOWNLOAD, DOWNLOAD, PORTABLE] + [DOWNLOAD] * (count - 1)
     assert all("download" in link.attrib for link in links)
     assert links[0] in page.find("body/header").iter("a") and text(links[0]) == "下载"
-    assert all(text(link) == "下载 Windows 便携版" for link in links[1:])
+    assert all(text(link) == "下载 Windows 安装版（推荐）" and link.get('class') == 'primary'
+               for link in links[1:] if link.get('href') == DOWNLOAD)
+    assert text(links[2]) == "便携免安装版（ZIP）"
     box = page.find('.//*[@id="download"]')
-    assert links[1] in box.iter("a")
+    assert list(box.iter("a"))[:2] == links[1:3]
+    assert all(word in text(box) for word in ("无需管理员权限", "OneDrive", "U 盘"))
     details = box.find("details")
     assert "open" not in details.attrib
     assert text(details.find("summary")) == "命令行直下最新便携包"
-    assert details.find('.//code[@id="download-cmd"]').text == f"curl.exe -L -o GridStruct-V2-portable.zip {DOWNLOAD}"
+    assert details.find('.//code[@id="download-cmd"]').text == f"curl.exe -L -o GridStruct-V2-portable.zip {PORTABLE}"
     assert details.find('.//button[@id="copy-command"]').text == "复制命令"
     assert "重新运行会覆盖同名文件" in text(details)
     assert "断点续传" not in text(details)
@@ -109,14 +113,14 @@ def test_unversioned_site(tmp_path):
         assert not any(word in html for word in ('\u5b98\u7f51', 'GridStruct-V2-v', 'innerHTML', '-C -'))
         page = parse(html)
         assert text(page.find('head/title')) == title
-        assert text(page.find('.//*[@class="platform"]')) == 'Windows 10 / 11 便携版 · 本地离线识别'
-        assert text(page.find('.//footer/div/span')) == 'GridStruct-V2 · Windows 便携版'
+        assert text(page.find('.//*[@class="platform"]')) == 'Windows 10 / 11 · 本地离线识别'
+        assert text(page.find('.//footer/div/span')) == 'GridStruct-V2 · Windows'
 
 
 def test_download_worker(tmp_path):
     build_site(tmp_path)
     routes = json.loads((tmp_path / '_routes.json').read_bytes())
-    assert routes == {'version': 1, 'include': ['/download', '/download/'], 'exclude': []}
+    assert routes == {'version': 1, 'include': ['/download', '/download/*'], 'exclude': []}
     # 让尚未自动识别 ES Module 的 Node 也按 Pages 的加载方式解析 .js。
     (tmp_path / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
     subprocess.run(['node', ROOT / 'tests/check_download_worker.mjs', tmp_path / '_worker.js'], check=True)
@@ -126,7 +130,7 @@ def test_link_icons_and_origins(page, site):
     for doc, cross, glyph, count in [(page, 'https://gridstruct.clayclay.cc/', 'gridstruct', 8),
                                      (site[0], './guide.html', 'description', 9),
                                      (site[1], './index.html', 'gridstruct', 8)]:
-        expected = {PROJECT: 'github', POLICY: 'github', DOWNLOAD: 'download',
+        expected = {PROJECT: 'github', POLICY: 'github', DOWNLOAD: 'download', PORTABLE: 'folder-open',
                     'https://clayclay.cc/': 'home', cross: glyph}
         css = text(doc.find('head/style'))
         seen = []
@@ -136,10 +140,12 @@ def test_link_icons_and_origins(page, site):
                 assert link.get('href') == '#top' and not link.text
                 assert link[0].get('aria-hidden') == 'true' and link[0].find('svg') is not None
                 continue
-            if not path and link.get('href') != '#top':
-                assert link.find('i') is None
-                continue
-            name = expected[path] if path else 'arrow-right'
+            if path:
+                name = expected[path]
+            elif link.get('href') == '#top':
+                name = 'arrow-right'
+            else:
+                name = link[0].get('class').removeprefix('icon ')
             seen.append(name)
             assert not link.text and text(link)
             assert link[0].tag == 'i' and link[0].get('aria-hidden') == 'true'
@@ -502,7 +508,11 @@ def test_update_sources_and_distribution(page, monkeypatch):
     assert tuple(text(row.find("th")) for row in actions(page, "layer").values()) == LAYERS
     assert tuple(text(row.find("th")) for row in actions(page, "entry").values()) == EXES
     updates = text(page.find('.//*[@id="settings"]'))
-    assert "GitHub Release 仅含便携整包，不含增量清单或三层 ZIP" in updates
+    assert "GitHub Release 提供安装包、对应的 SHA-256 校验文件和便携整包，不含增量清单或三层 ZIP" in updates
+    start = text(page.find('.//*[@id="start"]'))
+    assert "%LOCALAPPDATA%\\GridStruct-V2\\" in start and "原地升级保留 user-data/" in start
+    assert "避开 OneDrive" in start and "完整解压到可写目录" in start
+    assert "保留 user-data/" in text(page.find('.//*[@id="privacy"]'))
     assert "无法从 GitHub 增量更新，也不会自动改下整包" in updates
     assert "translation-pack-v2" in updates
     assert re.search(r"≥12 位整数保留为文本.*12–15 位整数仍可.*超过 15 个数字字符", text(page.find('.//*[@id="excel"]')), re.S)

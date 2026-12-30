@@ -1,4 +1,4 @@
-"""从 Windows 便携目录发布 stable 更新，最后从公开域名验证新清单。
+"""发布 stable 或 beta 的 Windows 安装包、便携包与分层更新，最后从公开域名验证新清单。
 
 --translation-only 只上传翻译包并原子替换清单的 translation 字段，供独立工作流在升级 PACKAGE_ID 时使用。
 --guide-only 按公开稳定版本核验整包和本地指南，仅发布并回读 guide.html。
@@ -42,9 +42,10 @@ PREFIX = "stable/"
 CHANNELS = frozenset(("stable", "beta"))
 ORPHAN_UPLOAD_HOURS = 24
 PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, GUIDE))
-# 仅匹配本程序产出的内容寻址层包与版本化便携整包，绝不触碰任何未知或自定义对象。
+# 只清理由本程序产出的内容寻址层包、版本化便携包与安装包。
 VERSIONED_OBJECT = re.compile(
-    r"(?:(?:app|models|runtime|translation)-[0-9a-f]{64}|GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}(?:-(?:beta|rc)\.[0-9]+)?-portable)\.zip"
+    r"(?:app|models|runtime|translation)-[0-9a-f]{64}\.zip|"
+    r"GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}(?:-(?:beta|rc)\.[0-9]+)?-(?:portable\.zip|Setup\.exe)"
 )
 TRANSLATION_OBJECT = re.compile(r"translation-[0-9a-f]{64}\.zip")
 EMPTY_SHA256 = sha256(b"").hexdigest()
@@ -105,6 +106,11 @@ def s3_xml(raw, name):
 def portable_name(version):
     version_key(version)
     return f"GridStruct-V2-v{version}-portable.zip"
+
+
+def installer_name(version):
+    version_key(version)
+    return f"GridStruct-V2-v{version}-Setup.exe"
 
 
 def channel_base(base_url, channel):
@@ -193,7 +199,7 @@ class R2:
 
     def delete_object(self, name):
         with self.request("DELETE", name):
-            print(f"已清理旧对象 {PREFIX}{name}")
+            print(f"已清理旧对象 {self.prefix}{name}")
 
     def list_multipart_uploads(self, prefix=None):
         prefix = self.prefix if prefix is None else prefix
@@ -242,9 +248,9 @@ class R2:
                 raise ValueError("R2 清单缺少 ETag，无法确认是否被其他任务更新")
             return data, {"if-match": etag}
 
-    def upload_zip(self, path, name, entry, force=False):
+    def upload_file(self, path, name, entry, force=False):
         headers = {
-            "content-type": "application/zip",
+            "content-type": "application/octet-stream" if name.endswith(".exe") else "application/zip",
             "cache-control": PORTABLE_ALIAS_CACHE if name == PORTABLE else IMMUTABLE,
         }
         condition = {}
@@ -383,6 +389,7 @@ def _manifest_objects(manifest, base_url=None):
     if "version" in manifest:
         # 不向 manifest.json 新增字段以保持老客户端兼容，直接由版本号推导需保留的整包名。
         names.add(portable_name(manifest["version"]))
+        names.add(installer_name(manifest["version"]))
     for entry in entries:
         path = urlsplit(entry["url"]).path
         if base_path and path.startswith(base_path + "/"):
@@ -454,7 +461,7 @@ def cleanup_stale(r2, current, previous=None, *, prefix=None, base_url=None,
 
 
 def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, portable_zip=None, guide=None,
-            orphan_hours=ORPHAN_UPLOAD_HOURS, force=False, channel="stable"):
+            orphan_hours=ORPHAN_UPLOAD_HOURS, force=False, channel="stable", *, installer=None):
     base = channel_base(base_url, channel)
     url = f"{base}/{MANIFEST}"
     r2 = R2(channel)
@@ -483,15 +490,23 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
 
         for layer in data["layers"].values():
             filename = layer["url"].rsplit("/", 1)[1]
-            r2.upload_zip(output / filename, filename, layer)
+            r2.upload_file(output / filename, filename, layer)
         if translation_zip:
-            r2.upload_zip(translation_zip, name, translation)
+            r2.upload_file(translation_zip, name, translation)
+        if installer:
+            name = installer_name(version)
+            with installer.open("rb") as source:
+                entry = describe(source)
+            r2.upload_file(installer, name, entry, force)
+            # 项目主页按清单版本探测安装包，先验证公网可下载再切换清单。
+            with open_update_url(f"{base}/{name}", head=True) as response:
+                check_object(response.headers, entry["size"], f"公开地址 {base}/{name}")
         if portable_zip:
             with portable_zip.open("rb") as source:
                 portable_entry = describe(source)
-            r2.upload_zip(portable_zip, versioned_portable, portable_entry, force)
+            r2.upload_file(portable_zip, versioned_portable, portable_entry, force)
             if channel == "stable":
-                r2.upload_zip(portable_zip, PORTABLE, portable_entry)
+                r2.upload_file(portable_zip, PORTABLE, portable_entry)
         if guide:
             _upload_guide(r2, base, guide.read_bytes())
         r2.upload_page(MANIFEST, raw, "application/json", **condition)
@@ -521,7 +536,7 @@ def publish_translation(translation_zip, base_url=BASE_URL, force=False, orphan_
     raw = json.dumps(data, ensure_ascii=False, indent=2).encode()
     parse_previous_manifest(raw, url)
 
-    r2.upload_zip(translation_zip, name, translation, force)
+    r2.upload_file(translation_zip, name, translation, force)
     response = r2.request("HEAD", name)
     if response is None:
         raise ValueError(f"R2 未找到刚上传的 {name}")
@@ -547,20 +562,21 @@ def main(argv=None):
     parser.add_argument("--channel", choices=sorted(CHANNELS), default="stable")
     parser.add_argument("--translation-zip", type=Path)
     parser.add_argument("--portable-zip", type=Path)
+    parser.add_argument("--installer", type=Path, help="同版本的 Windows 单用户安装包")
     parser.add_argument("--guide", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--translation-only", action="store_true",
                       help="只发布 --translation-zip 并更新线上清单的 translation 字段")
     mode.add_argument("--guide-only", action="store_true", help="核对线上稳定版本并只发布 --guide")
-    parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包或版本化便携整包")
+    parser.add_argument("--force-upload", action="store_true", help="覆盖 R2 上已有的同名翻译包或版本化安装包、便携包")
     parser.add_argument("--orphan-upload-hours", type=float,
                         help="中止超过该小时数的未完成分片上传（默认 24 小时）")
     args = parser.parse_args(argv)
     if args.orphan_upload_hours is not None and args.orphan_upload_hours <= 0:
         parser.error("--orphan-upload-hours 必须大于 0")
-    release = (args.bundle, args.version, args.notes or args.notes_file, args.portable_zip, args.guide)
+    release = (args.bundle, args.version, args.notes or args.notes_file, args.portable_zip, args.installer, args.guide)
     if args.guide_only:
-        if (not args.guide or args.bundle or args.notes is not None or args.notes_file or args.portable_zip
+        if (not args.guide or args.bundle or args.notes is not None or args.notes_file or args.portable_zip or args.installer
                 or args.translation_zip or args.force_upload or args.orphan_upload_hours is not None):
             parser.error("--guide-only 需要 --guide，仅可另传 --version 和 --base-url")
     elif args.translation_only:
@@ -568,6 +584,8 @@ def main(argv=None):
             parser.error("--translation-only 只接受 --translation-zip、--base-url、--force-upload 和 --orphan-upload-hours")
     elif not all(release[:3]):
         parser.error("完整发布需要 bundle、--version 和 --notes/--notes-file")
+    elif args.installer and not args.portable_zip:
+        parser.error("--installer 需同时提供 --portable-zip")
     elif args.force_upload and not args.portable_zip:
         parser.error("--force-upload 只能与 --translation-only 或 --portable-zip 一起使用")
     orphan_hours = args.orphan_upload_hours or ORPHAN_UPLOAD_HOURS
@@ -580,7 +598,7 @@ def main(argv=None):
             return
         text = args.notes_file.read_text(encoding="utf-8-sig") if args.notes_file else args.notes
         publish(args.bundle, args.version, text, args.base_url, args.translation_zip, args.portable_zip, args.guide,
-                orphan_hours, args.force_upload, args.channel)
+                orphan_hours, args.force_upload, args.channel, installer=args.installer)
     except (KeyError, OSError, HTTPException, ValueError, ElementTree.ParseError) as error:
         parser.exit(1, f"R2 发布或验证失败：{error}\n")
 

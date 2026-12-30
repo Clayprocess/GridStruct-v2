@@ -1,4 +1,4 @@
-# 在 Windows 上构建便携 ZIP 并发布 Release；打包相关改动的 PR 只构建不发布。
+# 在 Windows 上构建单用户安装包与便携 ZIP；打包相关改动的 PR 只构建和验收，不发布。
 # 发布入口二选一：推送 v* 标签，或在 Actions 页手动运行（按 _VERSION 新建标签）。
 # checks 与 build 并行起跑；publish-release 和 r2 必须等 checks、build 和真实上一版升级演练都成功，
 # 任一失败、取消或跳过都不会创建 Release 或写入 R2。
@@ -23,6 +23,8 @@ on:
       - qml/**
       - tools/hooks/**
       - tools/build_guide.py
+      - tools/guide/**
+      - tests/test_release_workflow.py
       - tools/build_portable.py
       - tools/build_installer.py
       - tools/installer/**
@@ -177,12 +179,10 @@ jobs:
           name: GridStruct-V2-portable
           path: dist/GridStruct-V2-*-portable.zip
 
-      - name: 路线 C 原型：编译单用户安装包并核验 asInvoker
-        if: github.event_name == 'pull_request'
+      - name: 编译单用户安装包并核验 asInvoker
         run: python tools/build_installer.py
 
       - uses: actions/upload-artifact@v5
-        if: github.event_name == 'pull_request'
         with:
           name: GridStruct-V2-v${{ steps.version.outputs.version }}-Setup
           path: |
@@ -192,7 +192,6 @@ jobs:
           compression-level: 0
 
       - name: 普通用户静默安装、覆盖升级与卸载保数
-        if: github.event_name == 'pull_request'
         timeout-minutes: 15
         run: |
           # 托管 runner 默认已提权。用临时标准账户及其独立配置文件，避免误测成管理员安装。
@@ -238,7 +237,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: python tools/check_release_upgrade.py (Get-Item dist/GridStruct-V2-*-portable.zip).FullName $env:VERSION
 
-  # 不写 always() 等状态函数，needs 中任一作业未成功即跳过；发布的是 build 上传的同一份 ZIP。
+  # 只发布 build 验收的原始产物；needs 中任一作业未成功即跳过。
   publish-release:
     needs: [checks, build, upgrade-smoke]
     if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
@@ -253,6 +252,10 @@ jobs:
         with:
           name: GridStruct-V2-portable
           path: dist
+      - uses: actions/download-artifact@v6
+        with:
+          name: GridStruct-V2-v${{ needs.build.outputs.version }}-Setup
+          path: dist
       - name: 发布 Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -260,9 +263,10 @@ jobs:
         run: |
           $flags = @("--target", "${{ github.sha }}", "--title", "GridStruct V2 $env:TAG", "--notes-file", "docs/releases/$env:TAG.md")
           if ("${{ needs.build.outputs.prerelease }}" -eq "true") { $flags += "--prerelease" }
-          gh release create $env:TAG "dist/GridStruct-V2-$env:TAG-portable.zip" @flags
+          $setup = "dist/GridStruct-V2-$env:TAG-Setup.exe"
+          gh release create $env:TAG "$setup" "${setup}.sha256" "dist/GridStruct-V2-$env:TAG-portable.zip" @flags
 
-  # 复用已发布的同一份 ZIP。R2 失败可单独重跑，不重复创建 GitHub Release。
+  # 复用已发布的安装包和 ZIP。R2 失败可单独重跑，不重复创建 GitHub Release。
   r2:
     needs: [checks, build, upgrade-smoke, publish-release]
     if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
@@ -292,7 +296,12 @@ jobs:
         with:
           name: GridStruct-V2-portable
           path: dist
-      - name: 发布并校验 R2 三层更新、完整便携包与旧包安全清理
+      - uses: actions/download-artifact@v6
+        if: env.R2_ENABLED == 'true'
+        with:
+          name: GridStruct-V2-v${{ needs.build.outputs.version }}-Setup
+          path: dist
+      - name: 发布并校验 R2 三层更新、安装包、便携包与旧包安全清理
         if: env.R2_ENABLED == 'true'
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -300,10 +309,11 @@ jobs:
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: |
+          $setup = "dist/GridStruct-V2-v$env:VERSION-Setup.exe"
           $zip = "dist/GridStruct-V2-v$env:VERSION-portable.zip"
           python -m zipfile -e $zip dist/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/build_guide.py dist/guide.html --version $env:VERSION --base-url "https://downloads.clayclay.cc/$env:CHANNEL"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # manifest 写入并公开校验后，自动清理过旧层包与版本化整包（保留当前+上一版）并中止超时 24h 的孤儿分片上传。
-          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/$env:TAG.md" --portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL --base-url "https://downloads.clayclay.cc/$env:CHANNEL" --orphan-upload-hours 24
+          python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/$env:TAG.md" --installer $setup --portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL --base-url "https://downloads.clayclay.cc/$env:CHANNEL" --orphan-upload-hours 24

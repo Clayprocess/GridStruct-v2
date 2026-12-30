@@ -8,11 +8,30 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_release_and_guide_workflows_keep_versioned_package_checks():
     release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     guide = (ROOT / ".github/workflows/publish-guide.yml").read_text(encoding="utf-8")
-    assert 'gh release create $env:TAG "dist/GridStruct-V2-$env:TAG-portable.zip" @flags' in release
-    assert '--portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL' in release
+    assert '$setup = "dist/GridStruct-V2-$env:TAG-Setup.exe"' in release
+    assert 'gh release create $env:TAG "$setup" "${setup}.sha256" "dist/GridStruct-V2-$env:TAG-portable.zip" @flags' in release
+    assert '$setup = "dist/GridStruct-V2-v$env:VERSION-Setup.exe"' in release
+    assert '--installer $setup --portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL' in release
     assert "public_manifest()['version']" in guide
     assert "tools/build_guide.py dist/guide.html --version $version" in guide
     assert "tools/publish_r2.py --guide-only --guide dist/guide.html --version $env:VERSION" in guide
+
+
+def test_installer_build_and_smoke_gate_both_publish_jobs():
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    build, tail = workflow.split("\n  upgrade-smoke:")
+    installer = build[build.index("      - name: 编译单用户安装包"):]
+    assert "if:" not in installer and "continue-on-error" not in installer
+    assert "python tools/build_installer.py" in installer
+    assert "New-LocalUser" in installer and "-Credential $credential" in installer
+    assert "check_installer_windows.py $setup" in installer
+    assert 'GridStruct-V2-v${{ steps.version.outputs.version }}-Setup.exe.sha256' in installer
+    release, r2 = tail.split("\n  r2:")
+    for job in (release.split("\n  publish-release:")[1], r2):
+        assert "needs: [checks, build, upgrade-smoke" in job
+        assert "if: github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'" in job
+        assert "name: GridStruct-V2-v${{ needs.build.outputs.version }}-Setup" in job
+        assert "name: GridStruct-V2-portable" in job
 
 
 def test_release_workflow_matches_prerelease_exactly_and_routes_beta_channel():

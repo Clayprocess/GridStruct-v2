@@ -2,7 +2,7 @@
 
 from xml.etree import ElementTree
 
-from .common import BADGE, icon, page_href
+from .common import BADGE, CHAPTER_ICONS, icon, page_href
 from .stages import stage
 
 
@@ -30,8 +30,8 @@ def hero(edition, tiles, guide):
 <p>专为 Windows 办公与财审工作流打造的端侧工具——随手截图、贴图核数、离线识字译表，把复杂的 PDF 与扫描件逐格校平后安全送进 Excel。所有识别与翻译都在本机完成，文档一行不离手。</p>
 {edition.download()}</div>
 <nav class="directory" aria-label="按场景阅读">
-<a href="#capture">极速层<span>截图、贴图与划词</span></a>
-<a href="#workbench">专业工作台<span>PDF、核验与导出</span></a>
+<a href="#capture">{icon(CHAPTER_ICONS['capture'])}极速层<span>截图、贴图与划词</span></a>
+<a href="#workbench">{icon(CHAPTER_ICONS['workbench'])}专业工作台<span>PDF、核验与导出</span></a>
 <a href="{guide}">{icon("description")}完整使用说明<span>快捷键、设置与卸载</span></a>
 </nav></section>'''
 
@@ -42,7 +42,7 @@ def feature(name, title, caption):
 
 def capture():
     return stage('capture', '随手唤起，即刻就绪',
-                 '将便携包完整解压到任意可写目录，双击 GridStruct-V2.exe 即可安静常驻系统托盘——免安装、免管理员权限，单击托盘图标或按下快捷键就能开始。')
+                 '安装完成后，从开始菜单打开 GridStruct V2，或在便携目录双击 GridStruct-V2.exe。程序常驻系统托盘，单击托盘图标或按下快捷键就能开始。')
 
 
 def desktop():
@@ -87,7 +87,7 @@ def closing(edition, guide):
 <p>零授权费、零云端。GridStruct 是独立的「入 Excel 前」提数与核验工具。</p>
 <div class="facts">
 <div><h3>全在本机</h3><p>截图识字、表格识别和翻译在本机完成，装好所需翻译包即可断网使用。</p></div>
-<div><h3>解压即用</h3><p>Windows 便携版无需安装或管理员权限，完整解压到可写目录就能运行。</p></div>
+<div><h3>无需管理员权限</h3><p>安装版只为当前用户安装，升级与卸载都保留个人数据。也可选择解压即用的便携版。</p></div>
 <div><h3>逐格复核，保留原值</h3><p>对照原图改字，导出时保住长账号和负号。原件合计不符，工作簿里仍有批注。</p></div>
 <div><h3>自有代码 MIT 开源</h3><p>可以查阅、修改和分发自有代码。第三方模型与运行库按各自许可使用。</p></div>
 </div>
@@ -98,7 +98,8 @@ def closing(edition, guide):
 def render_home(edition, guide_href):
     guide = page_href(guide_href)
     manual = (guide, icon('description') + '使用说明')
-    nav = [('#capture', '极速层'), ('#workbench', '工作台'), ('#excel', '数值诚实'), ('#settings', '离线与更新'), manual]
+    links = (('capture', '极速层'), ('workbench', '工作台'), ('excel', '数值诚实'), ('settings', '离线与更新'))
+    nav = [(f'#{key}', icon(CHAPTER_ICONS[key]) + label) for key, label in links] + [manual]
     tiles, geometry = matrix(edition.mark)
     chapters = (
         ('capture', capture, '查看截图全部操作与快捷键'),

@@ -11,10 +11,9 @@ p, li { max-width: 66ch }
 .manual { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: clamp(40px,5vw,88px); padding-block: 56px 112px; align-items: start }
 #chapters { position: sticky; top: calc(var(--header) + 38px); display: grid; gap: 4px; font-size: var(--fs-note) }
 #chapters a { padding-block: 9px; color: var(--text); display: flex; align-items: center; gap: 12px }
-#chapters a::before { content: ''; width: 12px; height: 1px; background: var(--line); transition: width .2s var(--ease) }
 #chapters a:hover, #chapters [aria-current] { color: var(--ink) }
 #chapters [aria-current] { font-weight: 500 }
-#chapters [aria-current]::before { width: 32px; background: currentColor }
+#chapters [aria-current] .icon { color: var(--active) }
 
 article { font-size: var(--fs-reading); line-height: 1.85 }
 section { display: grid; grid-template-columns: 26% minmax(0,1fr); column-gap: 6%; row-gap: 14px; align-items: start; scroll-margin-top: 36px }
@@ -57,7 +56,7 @@ article p a { color: var(--active) }
 #empty { padding: 24px 0 }
 
 @media (min-width:1001px) and (max-width:1200px) {
-  header nav { gap: 20px }
+  header nav { gap: 12px }
 }
 @media (max-width:1120px) {
   .intro { grid-template-columns: 1fr; gap: 24px }
@@ -68,7 +67,6 @@ article p a { color: var(--active) }
 @media (max-width:959px) {
   .manual { display: block; padding-block: 20px 64px }
   #chapters { position: static; grid-template-columns: repeat(4,1fr); column-gap: 12px; padding-bottom: 20px; margin-bottom: 36px; border-bottom: 1px solid var(--line) }
-  #chapters a::before { display: none }
 }
 @media (max-width:740px) {
   #chapters { grid-template-columns: 1fr 1fr; font-size: var(--fs-sm) }

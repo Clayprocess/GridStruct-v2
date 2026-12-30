@@ -1,4 +1,4 @@
-"""独立生成 GridStruct 使用说明，默认回链项目主页，供便携版的下载站入口使用。"""
+"""独立生成 GridStruct 使用说明，默认回链项目主页，供 Windows 安装版和便携版共用。"""
 
 import argparse
 from pathlib import Path
@@ -8,26 +8,26 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.guide import reference
-from tools.guide.common import BADGE, BASE_URL, HOME_URL, PROJECT, Edition, icon, page_href
+from tools.guide.common import BADGE, BASE_URL, CHAPTER_ICONS, HOME_URL, PROJECT, Edition, icon, page_href
 from tools.guide.common import default_version as default_version, portable_url as portable_url
 
 
 def render_manual(edition, home_href):
     home = page_href(home_href)
     chapters = (
-        ('start', '上手', '上手与三套入口', reference.start()),
+        ('start', '上手', '安装与三套入口', reference.start()),
         ('capture', '截图', '截图、标注与录屏', reference.capture()),
         ('desktop', '贴图与划词', '贴图、识字与划词', reference.pin() + reference.recognition()),
         ('workbench', '工作台', '工作台与表格复核', reference.workbench() + reference.grid() + reference.editing()),
         ('excel', '导出', '导出到 Excel', reference.excel()),
         ('settings', '设置与更新', '设置、离线翻译与更新',
          reference.settings() + reference.offline() + reference.update(BASE_URL, PROJECT)),
-        ('privacy', '隐私与卸载', '隐私与彻底卸载', reference.privacy()),
+        ('privacy', '隐私与卸载', '隐私与卸载', reference.privacy()),
         ('shortcuts', '快捷键', '快捷键全景速查', reference.shortcuts()),
     )
     back = (home, icon('gridstruct') + '返回项目主页')
-    nav = [back, *((f'#{key}', short) for key, short, _, _ in chapters if key != 'privacy')]
-    toc = ''.join(f'<a href="#{key}">{title}</a>' for key, _, title, _ in chapters)
+    nav = [back, *((f'#{key}', icon(CHAPTER_ICONS[key]) + short) for key, short, _, _ in chapters if key != 'privacy')]
+    toc = ''.join(f'<a href="#{key}">{icon(CHAPTER_ICONS[key])}{title}</a>' for key, _, title, _ in chapters)
     sections = []
     for key, _, title, content in chapters:
         demo = ''
@@ -36,7 +36,7 @@ def render_manual(edition, home_href):
         sections.append(f'<section id="{key}"><div class="heading"><h2>{title}</h2>{demo}</div>\n{content}</section>')
     main = f'''<div class="intro">
 <div><h1>GridStruct-V2 使用说明</h1><span class="platform">{BADGE}</span>
-<p>从第一张截图到核对整份报表，按手头的任务查找操作。<br>按 <kbd>Ctrl+F</kbd> 搜全文，或直接查<a href="#shortcuts">快捷键</a>。</p>
+<p>从第一张截图到核对整份报表，按手头的任务查找操作。<br>按 <kbd>Ctrl+F</kbd> 搜全文，或直接查<a href="#shortcuts">{icon('keyboard')}快捷键</a>。</p>
 <a class="tour" href="{home}">{icon("gridstruct")}查看项目主页动态演示 →</a></div>
 <div>{edition.download()}</div></div>
 <div class="manual"><nav id="chapters" aria-label="使用说明目录">{toc}</nav>
