@@ -5,7 +5,7 @@ from pathlib import Path
 from struct import pack
 from time import monotonic
 
-from PySide6.QtCore import QIODevice, QMimeData, QSaveFile, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QIODevice, QMimeData, QSaveFile, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
@@ -141,7 +141,8 @@ class Preview(Card):
         target = None
         if not copy:
             ext = source.suffix
-            name, _ = QFileDialog.getSaveFileName(self, "保存录制", source.name,
+            directory = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
+            name, _ = QFileDialog.getSaveFileName(self, "保存录制", str(Path(directory) / source.name),
                                                   f"{ext[1:].upper()} (*{ext})")
             if not name:
                 return
@@ -181,6 +182,7 @@ class Preview(Card):
                 show_toast("已复制文件")
             else:
                 save_file(source, target)
+                show_toast("录制已保存", ("复制路径", lambda: QApplication.clipboard().setText(str(target))))
         except OSError as exc:
             show_message(self, "无法导出录制", str(exc))
 
