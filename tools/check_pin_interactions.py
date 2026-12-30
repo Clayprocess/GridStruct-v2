@@ -214,6 +214,8 @@ def check_selection_after_menu(app):
         assert app.activePopupWidget() is None
 
     selected = drag(first)
+    assert not first.flags() & QGraphicsTextItem.ItemAcceptsInputMethod
+    assert not view.testAttribute(Qt.WA_InputMethodEnabled)
     for point in (blank, QPoint(32, 72)):
         clipboard.setText("sentinel")
         cancel_menu(point)

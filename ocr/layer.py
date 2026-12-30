@@ -24,6 +24,8 @@ class _SelectableTextItem(QGraphicsTextItem):
         self.setFont(font)
         self.setDefaultTextColor(QColor(Qt.transparent))
         self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        # Qt 给只读可选文本也开启输入法，中文候选框会截走贴图的 T、L 等快捷键。
+        self.setFlag(QGraphicsTextItem.ItemAcceptsInputMethod, False)
         bounds = self.boundingRect()
         source = QPolygonF([bounds.topLeft(), bounds.topRight(), bounds.bottomRight(), bounds.bottomLeft()])
         if result.polygon:
