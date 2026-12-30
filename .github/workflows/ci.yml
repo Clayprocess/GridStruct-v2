@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [master]
-  pull_request:
+  # PR 统一由 release.yml 的 checks 作业调用本工作流，避免命中打包路径的 PR 双跑 CI。
   workflow_call:
 
 permissions:
