@@ -25,6 +25,7 @@ from PySide6.QtCore import QObject, QTimer, Signal, QRect, QPoint, Slot, Qt, QTh
 
 from .teams import TeamsProbe
 from .visual_grid import CellGrid, local_grids, visual_grids
+from .visual_hit import visible_sibling
 
 _IS_WIN = sys.platform == "win32"
 
@@ -48,6 +49,12 @@ class _Result:
     control: QRect | None = None
     one_off: bool = False
     weak: bool = False
+    siblings: tuple = ()
+    more_parents: bool = False
+
+
+def _same_box(a, b):
+    return all(abs(x - y) <= 2 for x, y in zip(a.getCoords(), b.getCoords()))
 
 
 class _Results(QObject):
@@ -133,6 +140,9 @@ class _Worker:
         def interrupted():
             return self._pending is not None or self._stopped or request is not self._current
 
+        def first_parent(rects):
+            self._results.done.emit(_Result(request, rects, parents=True, more_parents=True))
+
         teams = TeamsProbe(lambda: self._stopped or (self._current is None and interrupted()))
         if isinstance(local, _Accessibility):
             local.interrupted = interrupted
@@ -167,7 +177,8 @@ class _Worker:
                     continue
                 x, y = request.point
                 started = time.perf_counter()
-                rects, cells, control, weak = [], (), None, False
+                rects, cells, control, weak, siblings = [], (), None, False, ()
+                more = False
                 provider = for_window(hwnd)
                 if provider is not None:
                     try:
@@ -175,8 +186,9 @@ class _Worker:
                             provider.check_role = request.check_role
                         rects = provider.hit_path(hwnd, x, y)
                         cells = provider.cells
-                        if isinstance(provider, _Accessibility):
-                            control, weak = provider.control, provider.weak
+                        if isinstance(provider, (_Accessibility, TeamsProbe)):
+                            control, weak, siblings = provider.control, provider.weak, provider.siblings
+                            more = provider.has_parents
                     except OSError as error:
                         print(f"[GridStruct-V2] 点命中查询失败：{error}", flush=True)
                 elapsed = (time.perf_counter() - started) * 1000
@@ -184,17 +196,17 @@ class _Worker:
                 if not interrupted():
                     one_off = provider is not None and provider.one_off
                     self._results.done.emit(_Result(request, rects, elapsed, cells, control=control,
-                                                    one_off=one_off, weak=weak))
-                    if provider and not interrupted():
-                        full = provider.ancestors(interrupted)
+                                                    one_off=one_off, weak=weak, siblings=siblings, more_parents=more))
+                    if more and not interrupted():
+                        full = provider.ancestors(interrupted, first_parent)
                 with self._cond:
                     self.busy = None
                     self._current = None
                     if self._stopped:
                         return
-                if full is not None and full != rects:
+                if more:
                     # 补全耗时不计入慢窗口判断：点命中本身已经出框了。
-                    self._results.done.emit(_Result(request, full, parents=True))
+                    self._results.done.emit(_Result(request, full or rects, parents=True))
         finally:
             # COM 的创建、调用和释放必须在同一线程。
             teams.close()
@@ -295,6 +307,9 @@ class RegionDetector(QObject):
         self._chain = []
         self._level = 0
         self._level_point = None
+        self._pending_steps = 0
+        self._parent_limit = None
+        self.wheel_transition = False
         self._channel = _result_channel()
         self._channel.done.connect(self._on_result)
         self._channel.gridReady.connect(self._on_grid)
@@ -371,27 +386,35 @@ class RegionDetector(QObject):
 
         if self._stopping:
             return
+        manager = ScreenManager.instance()
+        screen = screen or manager.screen_at(pos)
+        hit = None
+        if screen is not None:
+            if point is None:
+                point = manager.logical_to_physical(pos, screen)
+            hit = self._lookup(point.x(), point.y())
+        # 只在已确认的小框内等滚轮要的父层。以原查询点为锚，不能靠连续小步跨过边界。
+        if (hit and self._pending_steps and self._parent_limit is not None and screen is self._screen
+                and self._shown_key == (hit[0], hit[1].getRect()) and self._chain[0].contains(point)
+                and 0 < (point - QPoint(*self._point)).manhattanLength() <= 3):
+            return
         self._refresh_timer.stop()
         previous_cell = self._cell
         self._cell = None
         self._visual_cells = ()
         self._last = QPoint(pos)
-        manager = ScreenManager.instance()
-        self._screen = screen = screen or manager.screen_at(pos)
-        hit = None
-        if screen is not None:
-            if point is None:
-                point = manager.logical_to_physical(pos, screen)
-            self._point = (point.x(), point.y())
-            hit = self._lookup(*self._point)
+        self._screen = screen
         if hit is None:
             self.pause()
             self._chain = []
             self._publish(None)
             return
+        self._point = point.toTuple()
         hwnd, window_rect = hit
         key = (hwnd, window_rect.getRect())
         if self._active and (self._active.key != key or self._active.point != self._point):
+            self._pending_steps = 0
+            self._parent_limit = None
             self._active = None
         x, y = self._point
         previous = self._hits.get(key)
@@ -475,12 +498,14 @@ class RegionDetector(QObject):
         level = 0
         if self._level and key == self._shown_key and self._chain and self._chain[0].contains(x, y):
             selected = self._chain[self._level]
-            same_leaf = all(abs(a - b) <= 2 for a, b in zip(chain[0].getCoords(), self._chain[0].getCoords()))
+            same_leaf = _same_box(chain[0], self._chain[0])
             if selected in chain and (same_leaf or self._level_point == self._point):
                 level = chain.index(selected)
         self._chain = chain
         self._level = level
-        self._publish(key)
+        if self._pending_steps and self._accepted:
+            self._advance()
+        self._publish(key, wheel=level != self._level)
 
     def _element_chain(self, key, window_rect, x, y):
         """点命中路径里包含该点的控件由内到外，去重后按面积排序。"""
@@ -497,6 +522,8 @@ class RegionDetector(QObject):
         if hung_hwnd is not None:
             self._token = object()
             resume = self._active is not None
+            self._pending_steps = 0
+            self._parent_limit = None
             self._active = self._worker = None
             self._watchdog.stop()
             _hung_hwnds[hung_hwnd] = time.monotonic()
@@ -513,7 +540,8 @@ class RegionDetector(QObject):
                 return
             self._worker = _Worker(self._channel)
             self._watchdog.start()
-        if self._active and not self._accepted and self._active.key == key and self._active.point == (x, y):
+        if (self._active and (not self._accepted or self._parent_limit is not None)
+                and self._active.key == key and self._active.point == (x, y)):
             return
         self._sequence += 1
         check_role = bool(self._visual_cells or self._cell or self._grid_request or key in self._control)
@@ -532,17 +560,31 @@ class RegionDetector(QObject):
         x, y = request.point
         if result.parents:
             inner, path, stamp, point = self._hits[key]
+            if not result.more_parents:
+                self._active = None
+                self._parent_limit = None
             if inner not in result.rects:
+                if not result.more_parents:
+                    self._pending_steps = 0
                 return
             path = path + [r for r in result.rects if r.contains(inner) and r not in path]
             self._hits[key] = inner, path, stamp, point
             self._paths[key, point] = inner, path, self._control.get(key)
-            self._active = None
+            if result.more_parents:
+                self._parent_limit = result.rects[0]
             self._show(key, x, y)
             return
         self._accepted = True
         window = QRect(*key[1])
         rects = [r for r in result.rects if _valid_rect(r.intersected(window), x, y, _MIN_ELEMENT)]
+        self._parent_limit = rects[-1] if rects and result.more_parents else None
+        if (result.siblings and rects and rects[-1] in result.siblings and self._screen in self._frames):
+            front = visible_sibling(self._frames[self._screen], result.siblings)
+            if front and front != rects[-1]:
+                # 被挡住的同级元素及其补链不能作为滚轮可选的父级。
+                rects = [front]
+                self._active = None
+                self._parent_limit = None
         if result.control is not None and result.control in rects:
             self._control[key] = result.control.intersected(window)
         else:
@@ -576,6 +618,8 @@ class RegionDetector(QObject):
         self._shown_key = None
         self.confirmed = False
         self._level, self._chain = 0, []
+        self._pending_steps = 0
+        self._parent_limit = None
         if self._active is not None:
             self._active = None
             self._worker.submit(None)
@@ -584,17 +628,24 @@ class RegionDetector(QObject):
         """按下只信任该点的已知目标，空框让遮罩短暂等待同点结果。"""
         if self._stopping:
             return None
+        self._pending_steps = 0
         self.detect(pos, point, screen)
-        if self._shown_key is None:
+        key = self._shown_key
+        if key is None:
             return None
-        return self._last_rect if self.confirmed and self.pixels.contains(point) else QRect()
+        if self.confirmed and self.pixels.contains(point):
+            return self._last_rect
+        # 慢窗口只限流悬停，按下仍须在单击截止前复核新点。
+        if key in self._slow and not _hung(key[0]):
+            self._request(key, key[0], *self._point)
+        return QRect()
 
     def redetect(self, pos: QPoint, point=None, screen=None):
         """选区取消后重新显示高亮：结果和取消前相同也要再发一次。"""
         self._last_rect = QRect()
         self.detect(pos, point, screen)
 
-    def _publish(self, key):
+    def _publish(self, key, *, wheel=False):
         from .screen import ScreenManager
 
         pixels = self._chain[self._level] if self._chain else None
@@ -606,13 +657,14 @@ class RegionDetector(QObject):
         hits = self._hits.get(key)
         confirmed = key is not None and (
             self._only_window or self._level > 0 or self._cell is not None
-            or (hits is not None and hits[3] == self._point) or self._over_control(key, QPoint(*self._point)))
+            or (hits is not None and hits[3] == self._point) or _hung(key[0]))
         # 逻辑框相同不代表原生边界相同；同框从临时预览变为精确命中也要唤醒在等的单击。
         ready = confirmed and not self.confirmed
         self.confirmed = confirmed
         if not ready and (key, pixels, source) == (self._shown_key, self.pixels, self.source) and self._last_rect:
             return
         self._shown_key, self.pixels, self.source = key, pixels, source
+        self.wheel_transition = wheel
         self._last_rect = ScreenManager.instance().physical_rect_to_logical(pixels) if pixels else QRect()
         self.regionDetected.emit(QRect(self._last_rect))
 
@@ -651,13 +703,36 @@ class RegionDetector(QObject):
         grid = self.grid_at(point)
         return grid.cells if grid else ()
 
+    @property
+    def automatic_element(self):
+        return not self._only_window and self._level == 0 and self._cell is None
+
     def step_level(self, delta):
         """delta>0 选更外层的父元素，<0 回到更内层的子元素。"""
+        if self._active and not self._accepted and not self.confirmed:
+            self._pending_steps = max(0, self._pending_steps + delta)
+            return
         if not self._chain or not self._chain[0].contains(*self._point):
             return
+        self._pending_steps += delta
+        self._advance()
+        self._publish(self._shown_key, wheel=True)
+
+    def _advance(self):
+        # 只对滚轮折叠近似重合的边界，保留原始像素、普通悬停和按格拖选的命中链。
+        levels = [0]
+        for i, rect in enumerate(self._chain[1:], 1):
+            # 首包可能只给出文字和整张表，尚未证实中间没有单元格。
+            if self._parent_limit is not None and i > self._level and not self._parent_limit.contains(rect):
+                break
+            if not _same_box(rect, self._chain[levels[-1]]):
+                levels.append(i)
+        current = sum(i <= self._level for i in levels) - 1
+        target = max(0, current + self._pending_steps)
+        index = min(target, len(levels) - 1)
+        self._pending_steps = target - index if self._parent_limit is not None else 0
+        self._level = levels[index]
         self._level_point = self._point
-        self._level = max(0, min(len(self._chain) - 1, self._level + delta))
-        self._publish(self._shown_key)
 
     def shutdown(self):
         if self._stopping:
@@ -851,7 +926,8 @@ def _valid_rect(rect, x, y, minimum=8):
 
 
 class _VariantValue(ctypes.Union):
-    _fields_ = [("lVal", ctypes.c_long), ("pointer", ctypes.c_void_p), ("pad", ctypes.c_byte * 16)]
+    _fields_ = [("lVal", ctypes.c_long), ("boolVal", ctypes.c_short),
+                ("pointer", ctypes.c_void_p), ("pad", ctypes.c_byte * 16)]
 
 
 class _Variant(ctypes.Structure):
@@ -1054,20 +1130,21 @@ class _Accessibility:
         self._user32.EnumChildWindows(hwnd, collect, 0)
         return found
 
-    def _web_path(self, hwnd, x, y):
-        # Teams 宿主的 MSAA 常止于聊天面板，面积又小于整窗，不能靠 _shallow 判断。
-        # 只从快照窗口的可见网页子窗进入，避免全屏点查命中上方的截图遮罩。
+    def _front_render(self, hwnd, x, y):
+        # 从冻结的宿主逐层点查，避开截图遮罩。只进入实际命中的网页子窗，不遍历背后的同级窗口。
         from ctypes import wintypes
-        rc = wintypes.RECT()
-        for child in self._render_widgets(hwnd, (x, y)):
-            if self.interrupted():
-                return []
-            if (self._user32.IsWindowVisible(child) and self._user32.GetWindowRect(child, ctypes.byref(rc))
-                    and rc.left <= x < rc.right and rc.top <= y < rc.bottom and self._child_responsive(child)):
-                path = self._uia_path(child, x, y)
-                if not _shallow(path, QRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)):
-                    return path
-        return self._uia_path(hwnd, x, y)
+
+        for _ in range(self._MAX_DEPTH):
+            point = wintypes.POINT(x, y)
+            if self.interrupted() or not self._user32.ScreenToClient(hwnd, ctypes.byref(point)):
+                break
+            child = self._user32.ChildWindowFromPointEx(hwnd, point, 1 | 4)  # 跳过隐藏、透明窗口。
+            if not child or child == hwnd:
+                break
+            if self._class(child) == "Chrome_RenderWidgetHostHWND":
+                return child
+            hwnd = child
+        return None
 
     def _read_name(self, hwnd):
         ctypes = self._ctypes
@@ -1111,7 +1188,11 @@ class _Accessibility:
             self._release(self._deep[0])
             self._deep = None
 
-    def ancestors(self, interrupted):
+    @property
+    def has_parents(self):
+        return self._deep is not None
+
+    def ancestors(self, interrupted, first_parent=None):
         """沿上次点命中最深对象的 accParent 走到窗口，返回补全后的路径（由外到内）。
 
         矩形相同不代表是同一个对象（包装层常和子元素一样大），只在到达窗口或越界时停。
@@ -1140,6 +1221,10 @@ class _Accessibility:
                 if rect == stop or not rect.contains(x, y):
                     break
                 found.append(rect)
+                if first_parent and rect.contains(rects[-1]) and not _same_box(rect, rects[-1]):
+                    # 更外层可能还要多次跨进程查询，第一档不必等待全部完成。
+                    first_parent([rect, rects[-1]])
+                    first_parent = None
         except OSError:
             complete = False  # 某层取父对象失败：先用已经补到的祖先，下次再重试。
         finally:
@@ -1152,18 +1237,17 @@ class _Accessibility:
         self._walks[key] = (full, complete)
         return full
 
-    def _action_role(self, accessible, child):
-        # 只有可能与表格冲突时才多读一次 MSAA 角色，不能仅凭小矩形判定按钮。
+    def _role(self, accessible, child):
         item, role = _Variant(vt=self._VT_I4), _Variant()
         item.value.lVal = child
         try:
             self._call(accessible, 13, [_Variant, ctypes.POINTER(_Variant)], item, ctypes.byref(role))
         except OSError:
-            return False
+            return None
         if role.vt == self._VT_I4:
-            return role.value.lVal in {2, 3, 11, 12, 43, 56, 57, 58, 62}
+            return role.value.lVal
         ctypes.windll.oleaut32.VariantClear(ctypes.byref(role))
-        return False
+        return None
 
     def _descend(self, root, x, y):
         """逐层 accHitTest，简单子项另记编号供最终胜出的路径读取角色。"""
@@ -1207,6 +1291,21 @@ class _Accessibility:
             return None, rects, True, 0
         return (None if accessible is root else accessible), rects, False, child_id
 
+    def _prefer_uia(self, path, hits, window, preferred, browser, role):
+        if not hits:
+            return True
+        leaf = hits[-1]
+        if self._uia.overlap:
+            # 同层重叠以窗口自身的 accHitTest 为准。整窗、客户区和文档外壳没有给出具体目标。
+            if leaf == path[-1] or role in (None, 9, 10, 15) or leaf == window:
+                return True
+            # 控件装饰仍归所属按钮，避免单独截到按钮里的图标或标签。
+            return self.control is not None and self.control.contains(leaf) and role in (40, 41)
+        if preferred:
+            return _area(path[-1]) < _area(leaf)
+        coarse = _shallow(hits, window) or (browser and _area(leaf) * 2 >= _area(window))
+        return coarse and not self.weak and _area(path[-1]) < _area(leaf)
+
     def hit_path(self, hwnd, x, y):
         """由外到内返回 accHitTest 逐层命中的控件矩形（物理像素），跳过的层由 ancestors() 补。"""
         self._drop_deep()
@@ -1214,52 +1313,53 @@ class _Accessibility:
         self.cells = ()
         self.control = None
         self.weak = False
+        self.siblings = ()
         if not self._responsive(hwnd) or self.interrupted():
             return []
-        teams = self._process(hwnd) in _TEAMS
-        preferred = self._uses_uia(hwnd) or teams
-        web = []
-        if preferred:
-            web = self._web_path(hwnd, x, y) if teams else self._uia_path(hwnd, x, y)
-            if self.interrupted() or (web and self._uia._leaf is not None):
-                return web
+        browser = self._is_browser(hwnd)
+        if browser and hwnd not in self._woken:
+            self._wake(hwnd, (x, y))
+        render = self._front_render(hwnd, x, y)
+        if render is not None:
+            if not self._child_responsive(render):
+                return []
+            hwnd = render
+        preferred = render is not None or self._uses_uia(hwnd)
+        # 控件很小也可能在弹层后方。先查缓存的可见分支，明确的前层不再与背景比面积。
+        path = self._uia_path(hwnd, x, y)
+        if self.interrupted() or (path and self._uia.foreground):
+            return path
+        overlap = bool(path and self._uia.overlap)
+        if overlap and not self.cells and len(self._uia.overlap) == 2:
+            self.siblings = self._uia.overlap
+        if preferred and path and not self.weak and not overlap:
+            return path
         entry = self._root(hwnd)
         if entry is None:
-            return web if preferred or self.interrupted() else self._uia_path(hwnd, x, y)
+            return path
         root, root_rect = entry
-        browser = self._is_browser(hwnd)
-        if hwnd not in self._woken and browser and not self.interrupted():
-            self._wake(hwnd, (x, y))
         deep, rects, failed, child_id = self._descend(root, x, y)
         if failed and not rects:
-            # 窗口对象本身失效（窗口已关）：丢掉缓存，下次重建。
             self._release(self._roots.pop(hwnd)[0])
-            return web if preferred or self.interrupted() else self._uia_path(hwnd, x, y)
-        # Chromium 首查可能只给页面容器；细目标不重复整棵树的跨进程往返。
+            return path
         coarse = not rects or _area(rects[-1]) * 2 >= _area(root_rect)
-        if browser and coarse and not self.interrupted():
+        if browser and coarse and not overlap and not self.interrupted():
             again, rects_again, failed_again, again_id = self._descend(root, x, y)
             if not failed_again and rects_again and (not rects or _area(rects_again[-1]) < _area(rects[-1])):
                 deep, again, rects, child_id = again, deep, rects_again, again_id
+                failed = False
             if again is not None:
                 self._release(again)
-        if web and (not rects or _area(web[-1]) < _area(rects[-1])):
+        role = None
+        if (overlap or self.check_role) and rects and not failed and not self.interrupted():
+            role = self._role(deep or root, child_id)
+        if path and self._prefer_uia(path, rects, root_rect, preferred, browser, role):
             if deep is not None:
                 self._release(deep)
-            return web
-        coarse = browser and (not rects or _area(rects[-1]) * 2 >= _area(root_rect))
-        if not preferred and (coarse or _shallow(rects, root_rect)) and not self.interrupted():
-            # Chromium 的面板未必铺满窗口；只在 UIA 给出更细的有效目标时替换它。
-            fallback = self._web_path(hwnd, x, y) if browser else self._uia_path(hwnd, x, y)
-            if fallback and self._uia._leaf and (not rects or _area(fallback[-1]) < _area(rects[-1])):
-                if deep is not None:
-                    self._release(deep)
-                return fallback
-            self.control = None
-            self.cells = ()
+            return path
+        self.cells = ()
+        self.control = rects[-1] if role in {2, 3, 11, 12, 43, 56, 57, 58, 62} else None
         self.weak = False
-        if self.check_role and rects and not failed and not self.interrupted() and self._action_role(deep or root, child_id):
-            self.control = rects[-1]
         if deep is not None:
             key = (hwnd, tuple(r.getRect() for r in rects))
             walk = self._walks.get(key)
@@ -1295,7 +1395,8 @@ class _UiaTree:
     _CLSID = "ff48dba4-60ef-4201-aa87-54103eef594e"
     _IID = "30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"
     _BOUNDING_RECTANGLE, _CONTROL_TYPE = 30001, 30003
-    _IS_OFFSCREEN = 30022
+    _IS_OFFSCREEN, _IS_DIALOG = 30022, 30174
+    _WINDOW = 50032
     _CONTAINERS = frozenset({0, 50025, 50026, 50030, 50032, 50033})
     _ACTIONS = frozenset({50000, 50009, 50010, 50011, 50014, 50031})
     interrupted = staticmethod(lambda: False)
@@ -1314,11 +1415,13 @@ class _UiaTree:
         call(self._request, 3, [ctypes.c_int], self._BOUNDING_RECTANGLE)
         call(self._request, 3, [ctypes.c_int], self._CONTROL_TYPE)
         call(self._request, 3, [ctypes.c_int], self._IS_OFFSCREEN)
+        call(self._request, 3, [ctypes.c_int], self._IS_DIALOG)
         call(self._automation, 21, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(self._condition))
         self._roots = {}  # hwnd -> 窗口元素
         self._children = {}  # 元素地址 -> [(子元素, 矩形)]
         self._empty_at = {}  # 元素地址 -> 上次取到 0 个子元素的时间
         self._types = {}  # 元素地址 -> 控件类型
+        self._dialogs = {}
         self._offscreen = set()
         self._cell_groups = {}
         self._wide = {}
@@ -1327,6 +1430,8 @@ class _UiaTree:
         """由外到内返回含鼠标的元素矩形，取最内层最小的一条路径。"""
         self.control = None
         self.big_fetch = False
+        self.overlap = ()
+        self.foreground = False
         self._budget = _UIA_VISITS
         self._leaf = None  # (父元素, 最内层元素)
         return self._best(self._root(hwnd), x, y, _Accessibility._MAX_DEPTH)[0]
@@ -1334,7 +1439,7 @@ class _UiaTree:
     def _best(self, node, x, y, depth):
         """node 之下含鼠标的最深一串矩形，以及它是否落在实际控件上。
 
-        同一层有多个含鼠标的子元素时先走最小的；走到底只是没有子元素的空容器（窗格/分组）时，
+        同层重叠先看弹窗，再按控件类型和面积选择；走到底只是没有子元素的空容器（窗格/分组）时，
         换同层其他含鼠标的子元素往下试：任务栏上有盖在图标上方的空整组容器，图标在另一个和
         任务栏等宽的子元素下面（2026-11 真机第三轮）；Chromium 也有和内容等大的空子窗口。
         按钮、滚动条这类实际控件即使没有子元素也直接用。都只到空容器时取最内层最小的那条。
@@ -1349,6 +1454,8 @@ class _UiaTree:
             index, wrappers = self._wide[node.value]
             children = [children[i] for i in index.indices(x, y)]
         for child, rect in children:
+            if child.value in self._offscreen:
+                continue
             if _valid_rect(rect, x, y, _MIN_ELEMENT):
                 inside.append((child, rect))
             elif rect.isEmpty() and self._types[child.value] in self._CONTAINERS:
@@ -1359,12 +1466,27 @@ class _UiaTree:
             return kind not in self._ACTIONS, kind != self._DATA_ITEM, _area(item[1])
 
         inside.sort(key=priority)
+        if len(inside) > 1:
+            self.overlap = tuple(rect for _, rect in inside)
+        # 显式弹层优先于普通子窗口，MSAA 仍可能命中下层控件。
+        front = next(((c, r) for c, r in inside
+                      if self._types[c.value] in self._CONTAINERS and self._is_dialog(c)), None)
+        if front is None and len(inside) > 1:
+            front = next(((c, r) for c, r in inside if self._types[c.value] == self._WINDOW), None)
+        if front is not None:
+            child, rect = front
+            self.foreground = True
+            below, solid = self._best(child, x, y, depth - 1)
+            if not solid:
+                self._leaf = (node, child)
+                return [rect], True
+            return [rect] + below, True
         fallback = []
         for child, rect in inside + wrappers:
             if self._budget <= 0 or self.interrupted():
                 break
             below, solid = self._best(child, x, y, depth - 1)
-            visible = not rect.isEmpty() and child.value not in self._offscreen
+            visible = not rect.isEmpty()
             found = [rect] + below if visible else below
             kind = self._types[child.value]
             # 图标和文字是控件的装饰；独立的嵌套控件仍有自己的命中身份。
@@ -1424,8 +1546,8 @@ class _UiaTree:
             self._empty_at[node.value] = time.monotonic()
         if len(kids) >= _BIG_FETCH:
             self.big_fetch = True
-            wrappers = [(child, rect) for child, rect in kids
-                        if rect.isEmpty() and self._types[child.value] in self._CONTAINERS]
+            wrappers = [(child, rect) for child, rect in kids if child.value not in self._offscreen
+                        and rect.isEmpty() and self._types[child.value] in self._CONTAINERS]
             self._wide[node.value] = CellGrid(tuple(r for _, r in kids)), wrappers
         return kids
 
@@ -1459,6 +1581,19 @@ class _UiaTree:
             for element, _rect in kids:
                 self._release(element)
             self._release(found)
+
+    def _is_dialog(self, element):
+        if element.value in self._dialogs:
+            return self._dialogs[element.value]
+        # GetCachedPropertyValue(12) 返回 VARIANT，未实现的属性也可能持有 COM 引用。
+        value = _Variant()
+        self._call(element, 12, [ctypes.c_int, ctypes.POINTER(_Variant)], self._IS_DIALOG, ctypes.byref(value))
+        if value.vt == 11:  # VT_BOOL
+            self._dialogs[element.value] = bool(value.value.boolVal)
+        else:
+            ctypes.windll.oleaut32.VariantClear(ctypes.byref(value))
+            self._dialogs[element.value] = False
+        return self._dialogs[element.value]
 
     def _cached_int(self, element, index):
         value = ctypes.c_int()

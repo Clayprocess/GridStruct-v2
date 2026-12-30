@@ -17,6 +17,7 @@ from styles import tokens as T
 
 class Detector(QObject):
     regionDetected = Signal(QRect)
+    wheel_transition = False
 
     def __init__(self, **_kwargs):
         super().__init__()

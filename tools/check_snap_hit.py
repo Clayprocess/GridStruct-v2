@@ -64,6 +64,18 @@ class FakeAccessible(snap._Accessibility):
 
         class User32:
             @staticmethod
+            def ScreenToClient(*_args):
+                return True
+
+            @staticmethod
+            def ChildWindowFromPointEx(hwnd, *_args):
+                return next((w for w in reversed(fake.widgets.get(hwnd, ())) if User32.IsWindowVisible(w)), hwnd)
+
+            @staticmethod
+            def IsWindowVisible(_hwnd):
+                return True
+
+            @staticmethod
             def SendMessageTimeoutW(*_args):
                 return 1
 
@@ -84,6 +96,9 @@ class FakeAccessible(snap._Accessibility):
 
     def _is_browser(self, hwnd):
         return hwnd in self.browser_hwnds
+
+    def _class(self, hwnd):
+        return "Chrome_RenderWidgetHostHWND" if any(hwnd in group for group in self.widgets.values()) else ""
 
     def _render_widgets(self, hwnd, point=None):
         return self.widgets.get(hwnd, [])
@@ -329,11 +344,11 @@ def check_two_phase():
             assert results[-1] == expected, (expected, results)
         assert (7, WINDOW.getRect()) not in detector._slow
         print("PASS: two-phase query shows the hit first, then the wheel reaches the whole table")
-        # 补链还没回来时滚轮已切到窗口：补全后仍选中窗口，不能跳回单元格。
+        # 补链还没回来时保留一档意图，不能把临时的整窗当作相邻父级。
         provider = FakeAccessible(page(), deepest=True)
         gate = threading.Event()
         walk = provider.ancestors
-        provider.ancestors = lambda interrupted: (gate.wait(3), walk(interrupted))[1]
+        provider.ancestors = lambda interrupted, first: (gate.wait(3), walk(interrupted, first))[1]
         detector, results = start()
         detector.detect(QPoint(220, 155))
         deadline = time.monotonic() + 3
@@ -342,13 +357,13 @@ def check_two_phase():
             time.sleep(0.01)
         assert results[-1] == TEXT, results
         detector.step_level(1)
-        assert results[-1] == WINDOW, results
+        assert results[-1] == TEXT, results
         gate.set()
         settle(app, detector)
         assert detector._chain[-1] == WINDOW and len(detector._chain) == 6, detector._chain
-        assert results[-1] == WINDOW, ("补链完成不应改变已选层级", results)
+        assert results[-1] == CELL and WINDOW not in results[results.index(TEXT):], results
         detector.step_level(-1)
-        assert results[-1] == BODY, results
+        assert results[-1] == TEXT, results
         detector.shutdown()
         # 补链中途失败，滚轮选中单元格；静止到期自动重试时仍选中单元格，不能先退成整窗。
         provider = FakeAccessible(page(), deepest=True)
@@ -497,6 +512,9 @@ def check_hung_query():
         assert snap._hung(7), "卡住超过阈值的窗口应改用窗口吸附"
         assert detector._worker is None and snap._abandoned == 1
         assert results[-1] == WINDOW
+        point = QPoint(116, 18)
+        assert detector.press(point, point, app.primaryScreen()) == WINDOW
+        assert detector._worker is None
         detector.detect(QPoint(100, 650))
         deadline = time.monotonic() + 2
         while 8 not in seen and time.monotonic() < deadline:
@@ -621,12 +639,19 @@ class FakeUiaTree(snap._UiaTree):
     def __init__(self, tree, types=None):
         self.tree, self.fetched, self.closed, self.big_fetch = tree, [], False, False
         self._children, self._empty_at, self._types = {}, {}, dict(types or {})
+        self._dialogs, self.dialogs, self.dialog_reads = {}, set(), []
         self._offscreen = set()
         self._cell_groups = {}
         self._wide = {}
 
     def _root(self, _hwnd):
         return SimpleNamespace(value="window")
+
+    def _call(self, node, index, types, prop, out):
+        assert index == 12 and prop == self._IS_DIALOG
+        self.dialog_reads.append(node.value)
+        out._obj.vt = 11
+        out._obj.value.boolVal = -1 if node.value in self.dialogs else 0
 
     def _fetch(self, node):
         self.fetched.append(node.value)
@@ -667,7 +692,8 @@ def check_uia_dead_ends():
     assert uia.path(1, 20, 60) == [QRect(0, 0, 800, 600)]
     tree["web"] = [("button", QRect(10, 50, 30, 30))]
     assert uia.path(1, 20, 60) == [QRect(0, 0, 800, 600)], "刚取过的空结果先照用"
-    uia._empty_at["web"] -= snap._UIA_EMPTY_RETRY_S
+    # 越过重试边界，避免浮点时间相减后比阈值小一个舍入误差。
+    uia._empty_at["web"] -= snap._UIA_EMPTY_RETRY_S + .001
     assert uia.path(1, 20, 60) == [QRect(0, 0, 800, 600), QRect(10, 50, 30, 30)]
     assert uia.fetched.count("web") == 2 and uia.fetched.count("window") == 1, uia.fetched
     print("PASS: UIA descent backs out of empty containers (taskbar groups), keeps leaf controls, "
@@ -717,7 +743,7 @@ def check_uia():
     provider.close()
     assert provider._uia.closed
     assert sorted(provider.released) == sorted(provider.acquired), (provider.released, provider.acquired)
-    # MSAA 只到整窗（Qoder）时改用 UIA；MSAA 取得到元素时不碰 UIA。
+    # MSAA 只到整窗时改用 UIA；细目标复用已检查的 UIA 层级。
     flat = FakeAccessible({1: (WINDOW, [5]), 5: (QRect(0, 0, 800, 590), [])})
     flat._uia = FakeUiaTree({"window": [("sidebar", QRect(0, 40, 200, 560))],
                              "sidebar": [("button", QRect(10, 50, 30, 30))]})
@@ -726,9 +752,10 @@ def check_uia():
     flat.close()
     assert sorted(flat.released) == sorted(flat.acquired), (flat.released, flat.acquired)
     deep_msaa = FakeAccessible(page())
-    deep_msaa._uia = FakeUiaTree({})
-    deep_msaa.hit_path(1, 220, 155)
-    assert deep_msaa._uia.fetched == [], "MSAA 取得到元素时不查 UIA"
+    deep_msaa._uia = FakeUiaTree({"window": [("side", QRect(0, 0, 100, 600))]})
+    for x in (220, 221):
+        assert deep_msaa.hit_path(1, x, 155)[-1] == TEXT
+    assert deep_msaa._uia.fetched == ["window"], "复核前层不能随每次移动重新取树"
     # 按进程名/窗口类分流：名单外的 Electron（Qoder）当浏览器；任务栏走 UIA；普通资源管理器窗口不变。
     routing = snap._Accessibility.__new__(snap._Accessibility)
     routing._names = {1: "qoder.exe", 2: "explorer.exe", 3: "explorer.exe", 4: "excel.exe"}

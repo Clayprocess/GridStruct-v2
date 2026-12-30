@@ -9,6 +9,9 @@ def _serve(pipe):
     initialize_dpi_awareness()
     from .snap import _Accessibility
 
+    def first_parent(rects):
+        pipe.send((rects, True))
+
     provider = _Accessibility()
     try:
         with pipe:
@@ -17,9 +20,10 @@ def _serve(pipe):
                 if action == "warm":
                     pipe.send(provider.warm(*args))
                 elif action == "hit":
-                    pipe.send(provider.hit_path(*args))
+                    rects = provider.hit_path(*args)
+                    pipe.send((rects, provider.control, provider.weak, provider.siblings, provider.has_parents))
                 else:
-                    pipe.send(provider.ancestors(pipe.poll))
+                    pipe.send((provider.ancestors(pipe.poll, first_parent), False))
     except (EOFError, OSError):
         # 对端退出或 COM 失效。下一次请求会从新进程重建无障碍树。
         return
@@ -54,14 +58,16 @@ class TeamsProbe:
         self._query("warm", hwnd, cursor)
 
     def hit_path(self, hwnd, x, y):
-        return self._query("hit", hwnd, x, y) or []
+        result = self._query("hit", hwnd, x, y)
+        rects, self.control, self.weak, self.siblings, self.has_parents = result or ([], None, False, (), False)
+        return rects
 
-    def ancestors(self, interrupted):
+    def ancestors(self, interrupted, first_parent=None):
         # 回退到 MSAA 时仍可滚轮选父级。补链沿用点命中的截止时间。
         if self._process is not None and not interrupted():
-            return self._query("ancestors")
+            return self._query("ancestors", first_parent=first_parent)
 
-    def _query(self, action, *args):
+    def _query(self, action, *args, first_parent=None):
         if self._process is None:
             self._start()
         if action != "ancestors":
@@ -70,7 +76,14 @@ class TeamsProbe:
             self._pipe.send((action, args))
             while not self._stopped() and monotonic() < self._deadline:
                 if self._pipe.poll(.025):
-                    return self._pipe.recv()
+                    result = self._pipe.recv()
+                    if action != "ancestors":
+                        return result
+                    rects, more = result
+                    if not more:
+                        return rects
+                    if first_parent:
+                        first_parent(rects)
         except (EOFError, OSError) as error:
             print(f"[GridStruct-V2] Teams 无障碍查询进程已退出：{error}", flush=True)
         self.close()

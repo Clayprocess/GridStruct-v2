@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtTest import QTest
 from shiboken6 import isValid
 
 from capture import DesktopCapture, ScreenFrame, ScreenManager, ScreenShotWindow, snap
@@ -367,6 +368,35 @@ def test_press_in_old_container_waits_for_same_point(detector):
     assert c.selection_pixels == NEXT_TAB and not c._click_timer.isActive()
 
 
+def test_click_at_new_point_inside_cached_control_waits_for_overlay(detector):
+    c, d = detector
+    overlay = QRect(220, 10, 400, 320)
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB], control=NEXT_TAB)
+    point = QPoint(240, 20)
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c._sel.isNull() and c._click_timer.isActive()
+    reply(d, [overlay])
+    assert c.selection_pixels == overlay
+
+
+@pytest.mark.parametrize("target", [NEXT_TAB, QRect(200, 10, 400, 320)], ids=["button", "overlay"])
+def test_slow_window_click_rechecks_one_pixel_move(detector, target):
+    c, d = detector
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB], control=NEXT_TAB, elapsed_ms=350)
+    point = NEXT_TAB.center() + QPoint(1, 0)
+    c.mouse_move(event(point))
+    assert d.pixels == NEXT_TAB and d._worker.submit.call_count == 1
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c._sel.isNull() and c._click_timer.isActive()
+    assert d._worker.submit.call_count == 2 and d._active.point == point.toTuple()
+    reply(d, [target], control=target if target == NEXT_TAB else None)
+    assert c.selection_pixels == target and not c._click_timer.isActive()
+
+
 def test_press_frozen_against_late_packets(detector):
     c, d = detector
     pos = CLOSE.center()
@@ -424,6 +454,102 @@ def test_image_inside_action_beats_visual_grid(detector, kind):
     c.mouse_press(event(pos))
     c.mouse_release(event(pos))
     assert c.selection_pixels == CLOSE
+
+
+@pytest.mark.parametrize("backend", ["native", "browser", "uia"])
+@pytest.mark.parametrize("mode", ["window", "dialog", "only_dialog", "hidden", "empty", "photo", "panel", "text"])
+def test_foreground_overlapping_controls(backend, mode):
+    layer = QRect(10, 10, 780, 580)
+    content = QRect(50, 40, 600, 460)
+    small = QRect(100, 90, 35, 25)
+    back = QRect(30, 20, 700, 500) if mode == "text" else small
+    marked = mode in ("window", "dialog", "only_dialog", "hidden", "empty")
+    target = back if marked else content
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (target, [])},
+                              browsers={1} if backend == "browser" else (),
+                              uia={1} if backend == "uia" else ())
+    tree = provider._uia = FakeUiaTree({
+        "window": [("back", back), ("layer", layer)],
+        "layer": [] if mode == "empty" else [("content", content)],
+    }, {"layer": 50032 if mode in ("window", "hidden") else 50033,
+        "back": 50020 if mode == "text" else 50000, "content": 50006 if mode == "photo" else 50020})
+    if mode in ("dialog", "only_dialog", "empty"):
+        tree.dialogs.add("layer")
+    if mode == "only_dialog":
+        tree.tree["window"] = [("layer", layer)]
+    if mode == "hidden":
+        tree._offscreen.add("layer")
+    provider._role = Mock(return_value={"photo": 40, "panel": 16, "text": 42}.get(mode, 43))
+    path = provider.hit_path(1, *small.center().toTuple())
+    if mode == "hidden":
+        assert path == [back]
+    else:
+        assert path[-1] == (layer if mode == "empty" else content)
+        assert back not in path and provider.control != back
+    provider.close()
+    assert sorted(provider.released) == sorted(provider.acquired)
+
+
+@pytest.mark.parametrize("back_kind", [50032, 50033], ids=["window", "pane"])
+def test_explicit_dialog_beats_smaller_sibling_and_reuses_properties(back_kind):
+    dialog, image = QRect(50, 60, 400, 350), QRect(85, 110, 135, 80)
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (image, [])})
+    tree = provider._uia = FakeUiaTree({
+        "window": [("back", QRect(90, 100, 190, 120)), ("dialog", dialog)],
+        "back": [("button", QRect(100, 110, 120, 40))],
+        "dialog": [("image", image)],
+    }, {"back": back_kind, "dialog": 50033, "image": 50006})
+    tree.dialogs.add("dialog")
+    for x in (150, 151):
+        assert provider.hit_path(1, x, 130) == [dialog, image]
+    assert sorted(tree.dialog_reads) == ["back", "dialog"]
+
+
+@pytest.mark.parametrize("visible", ["button", "panel", "pattern", "borderless"])
+def test_frozen_pixels_resolve_reversed_sibling_hit(desktop, monkeypatch, qapp, visible):
+    panel = QRect(40, 50, 680, 470)
+    button = QRect(150, 230, 100, 36) if visible == "borderless" else QRect(150, 230, 140, 60)
+    expected, behind = (button, panel) if visible in ("button", "borderless") else (panel, button)
+    hit = button if visible == "borderless" else behind
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (hit, [])})
+    provider._uia = FakeUiaTree({"window": [("button", button), ("panel", panel)]},
+                                {"button": 50000, "panel": 50020})
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+    c = desktop()
+    d = c._snap
+    d._only_window = False
+    frame = c.capture.frames[0]
+    with QPainter(frame.pixmap) as p:
+        p.fillRect(panel, QColor(T.LIGHT["foreground"]))
+        if visible == "pattern":
+            for y in range(70, 510, 13):
+                p.fillRect(60, y, 640, 5, QColor(T.LIGHT["secondary"]))
+        if visible == "button":
+            p.fillRect(button, QColor(T.LIGHT["background"]))
+        if visible == "borderless":
+            p.setPen(QColor(T.LIGHT["background"]))
+            p.drawText(button, Qt.AlignCenter, "OK")
+    d.detect(button.center())
+    settle(qapp, d)
+    assert d.pixels == expected and behind not in d._chain
+    c.mouse_press(event(button.center()))
+    c.mouse_release(event(button.center()))
+    assert c.selection_pixels == expected
+
+
+@pytest.mark.parametrize("browser", [True, False])
+def test_front_render_window_wins_even_when_content_fills_it(browser):
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (CLOSE, [])}, browsers={1} if browser else ())
+    provider.widgets = {1: [7, 8]}
+    provider._user32.IsWindowVisible = lambda hwnd: True
+    provider._user32.ScreenToClient = lambda *_: True
+    provider._user32.ChildWindowFromPointEx = lambda hwnd, *_: {1: 5, 5: 8, 8: 8}[hwnd]
+    tree = provider._uia = FakeUiaTree({7: [("back", CLOSE)], 8: [("front", WINDOW)]}, {"front": 50006})
+    tree._root = Mock(side_effect=lambda hwnd: Mock(value=hwnd))
+    assert provider.hit_path(1, *CLOSE.center().toTuple()) == [WINDOW]
+    tree._root.assert_called_once_with(8)
+    provider.close()
+    assert sorted(provider.released) == sorted(provider.acquired)
 
 
 @pytest.mark.parametrize("warm", [False, True])
@@ -621,6 +747,65 @@ def test_reduced_motion(desktop, monkeypatch):
     assert c._snap_shown == target and c._snap_anim.duration() == 0
 
 
+@pytest.mark.parametrize("action", ["cross", "stay", "click", "close", "reduced"])
+def test_cross_gap_does_not_flash_parent(detector, action):
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+    if action == "reduced":
+        c._snap_anim.setDuration(0)
+
+    def brightness(point=QPoint(400, 300)):
+        return render(c._windows[0], 1).pixelColor(point).lightness()
+
+    dim = brightness()
+    lit = brightness(CLOSE.center())
+    d.detect(QPoint(133, 18))
+    reply(d, [WINDOW])
+    assert d.pixels == WINDOW
+    assert c._shown_pixels == CLOSE and c._expand_wait.isActive() and brightness() == dim
+    if action == "close":
+        c.close()
+        assert not c._expand_wait.isActive()
+        return
+    if action == "click":
+        c.mouse_press(event(QPoint(133, 18)))
+        c.mouse_release(event(QPoint(133, 18)))
+        assert c.selection_pixels == WINDOW and not c._expand_wait.isActive()
+        return
+    if action in ("stay", "reduced"):
+        QTest.qWait(T.SNAP_EXPAND_DELAY + 30)
+        assert not c._expand_wait.isActive() and c._shown_pixels == WINDOW
+        if action == "stay":
+            c._snap_anim.setCurrentTime(30)
+            mid = brightness()
+            assert brightness(CLOSE.center()) == lit
+            c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+            assert dim < mid < brightness()
+        assert brightness() > dim and c._reveal_from is None
+        return
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB])
+    c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+    assert c._shown_pixels == NEXT_TAB and not c._expand_wait.isActive() and brightness() == dim
+
+
+def test_slow_crossing_keeps_parent_dim(detector):
+    c, d = detector
+    c._show_snap(CLOSE, pixels=CLOSE)
+    for x in (150, 220, 290, 360):
+        c.mouse_move(event(QPoint(x, 18)))
+        reply(d, [WINDOW])
+        QTest.qWait(T.SNAP_EXPAND_DELAY // 3)
+        assert c._shown_pixels == CLOSE
+    last = CLOSE.translated(300, 0)
+    c.mouse_move(event(last.center()))
+    reply(d, [last])
+    assert c._shown_pixels == last and not c._expand_wait.isActive()
+
+
 def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
     c, d = detector
     c._snap_anim.setDuration(T.MOTION_SNAP)
@@ -635,7 +820,7 @@ def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
     clock[0] += .3
     final = box.translated(40, 0)
     c._show_snap(final, animate=True, pixels=final)
-    assert 50 <= c._snap_anim.duration() <= 70
+    assert 100 <= c._snap_anim.duration() <= 140
     assert c._snap_shown != final
     c._snap_step(.5)
     d._windows = [(7, final)]
@@ -647,6 +832,113 @@ def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
 
 def wheel(c, delta):
     c.wheel(SimpleNamespace(angleDelta=lambda: QPoint(0, delta)))
+
+
+def test_first_tick_before_hit(detector):
+    from tools.check_snap_hit import CELL, ROW, TEXT
+
+    c, d = detector
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    c.queue_move(event(TEXT.center()))
+    wheel(c, 120)
+    reply(d, [ROW, CELL, TEXT])
+    assert d.pixels == CELL
+
+
+def test_first_tick_during_parent_walk(desktop, qapp, monkeypatch):
+    from tools.check_snap_hit import CELL, ROW, TEXT, page
+
+    provider = FakeAccessible(page(), deepest=True)
+    entered, release = Event(), Event()
+    call = provider._call
+
+    def delayed(node, index, *args):
+        if index == 7 and provider._id(node) == 8:
+            entered.set()
+            release.wait(3)
+        return call(node, index, *args)
+
+    provider._call = delayed
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+    c = desktop()
+    d = c._snap
+    d._only_window = False
+    d._frames = {}
+    try:
+        d.detect(TEXT.center())
+        assert entered.wait(2)
+        qapp.processEvents()
+        assert d.pixels == TEXT
+        wheel(c, 120)
+        assert d.pixels == CELL
+    finally:
+        release.set()
+        settle(qapp, d)
+    assert d.pixels == CELL
+    wheel(c, 120)
+    assert d.pixels == ROW
+
+
+def test_wheel_skips_nearly_identical_boxes(detector):
+    from tools.check_snap_hit import CELL, TEXT
+
+    c, d = detector
+    d.detect(TEXT.center())
+    reply(d, [CELL, TEXT.adjusted(-2, -2, 2, 2), TEXT])
+    wheel(c, 120)
+    assert d.pixels == CELL
+    wheel(c, -120)
+    assert d.pixels == TEXT
+
+
+@pytest.mark.parametrize("action", ["stay", "reverse", "jitter", "leave", "press", "pause", "two"])
+def test_first_tick_waits_only_for_the_right_parent(detector, action):
+    from tools.check_snap_hit import CELL, ROW, TABLE, TEXT
+
+    c, d = detector
+    pos = TEXT.center()
+    d.detect(pos)
+    request = d._active
+    reply(d, [TABLE, TEXT], more_parents=True)
+    wheel(c, 240 if action == "two" else 120)
+    assert d.pixels == TEXT
+    if action == "reverse":
+        wheel(c, -120)
+    elif action == "jitter":
+        d.detect(pos + QPoint(3, 0))
+        assert d._worker.submit.call_count == 1
+    elif action == "leave":
+        d.detect(pos + QPoint(4, 0))
+        reply(d, [ROW, CELL, TEXT])
+    elif action == "press":
+        c.mouse_press(event(pos))
+        c.mouse_release(event(pos))
+    elif action == "pause":
+        d.pause()
+    reply(d, [CELL, TEXT], request, parents=True, more_parents=True)
+    waiting = action in ("stay", "jitter", "two")
+    assert d.pixels == (CELL if waiting else TEXT)
+    reply(d, [TABLE, ROW, CELL, TEXT], request, parents=True)
+    if action == "press":
+        assert c.selection_pixels == TEXT
+    assert d.pixels == (ROW if action == "two" else CELL if waiting else TEXT)
+
+
+def test_wheel_animation_does_not_change_hover_timing(detector):
+    from tools.check_snap_hit import CELL, TEXT
+
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    d.detect(TEXT.center())
+    reply(d, [CELL, TEXT])
+    wheel(c, 120)
+    assert c._snap_anim.duration() == 80 and not c._expand_wait.isActive()
+    wheel(c, -120)
+    assert c._snap_anim.duration() == 80
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    assert c._snap_anim.duration() == 120
 
 
 def test_wheel_ticks_and_interruptible_motion(detector):
