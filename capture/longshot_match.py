@@ -115,6 +115,30 @@ def _ambiguous(d, periods, h):
                        unverifiable=tuple(q for q in shifts if h-abs(q) < 48))
 
 
+def _has_body_rival(a, b, ka, kb, delta):
+    # 卡片边缘可能完全重复，正文长交叠却被悬停破坏。只用两帧各自唯一的行提名，
+    # 原始像素相同的行数超过整段短交叠才否决，不据此选择另一个位移。
+    def unique(keys):
+        values, rows, count = np.unique(keys[:, 1], return_index=True, return_counts=True)
+        return values[count == 1], rows[count == 1]
+
+    left, x = unique(ka)
+    right, y = unique(kb)
+    _, i, j = np.intersect1d(left, right, assume_unique=True, return_indices=True)
+    x, y = x[i], y[j]
+    shifts = x-y
+    offsets, counts = np.unique(shifts, return_counts=True)
+    overlap = len(a)-abs(delta)
+    for d in offsets[(counts > overlap) & (offsets != 0)]:
+        # 近屏周期之间可能夹着独有的新行。整行像素都矛盾时，长交叠不能用局部悬停解释。
+        diff = cv2.absdiff(*_aligned(a, b, d))
+        same = cv2.inRange(diff, (0,)*4, (0, 0, 0, 255))
+        rows = x[shifts == d]-max(0, d)
+        if same.any(1).all() and same[rows].all(1).sum() > overlap:
+            return True
+    return False
+
+
 def _exact(a, b, ka, kb):
     shifts = []
     h = len(a)
@@ -156,6 +180,8 @@ def _exact(a, b, ka, kb):
                 return rival
     elif periods:
         return _ambiguous(d, periods, h)
+    if 2*abs(d) > h and _has_body_rival(a, b, ka, kb, d):
+        return MatchResult(MatchVerdict.AMBIGUOUS)
     return MatchResult(MatchVerdict.EXACT, d, confidence=1.)
 
 
