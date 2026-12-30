@@ -184,6 +184,7 @@ class WorkbenchSession:
         self.dismissed_conflicts: set[tuple] = set()
         self.translation_cache = TranslationCache(maxsize=cache_size)
         self._join_tail: list[tuple[object, AmountMeta, int] | None] = [None] * page_count
+        self._join_stamps: list[tuple | None] = [None] * page_count
 
     @property
     def current_state(self) -> PageState:
@@ -199,6 +200,7 @@ class WorkbenchSession:
         self.stamp_alternates.clear()
         self.dismissed_conflicts.clear()
         self._join_tail = [None] * page_count
+        self._join_stamps = [None] * page_count
 
     def page_request(self, index: int) -> tuple[tuple | None, list[Rect] | None]:
         """后台分析这一页要用的 (已有文字框, 框选区域)；首次分析两者都是 None。"""
@@ -348,12 +350,69 @@ class WorkbenchSession:
         table._context_cache = (doc, tokens, table.rect, state.page_height, ctx)
         return ctx
 
+    @staticmethod
+    def _page_stamp(state: PageState) -> tuple:
+        ready = state.analyzed and not state.error and state.regions is None
+        count = len(state.tables)
+        if not count:
+            return (ready, 0, state.page_height, state.tokens)
+        first = state.tables[0]
+        last = state.tables[-1]
+        first_doc = first.review.document if first.review is not None else None
+        last_doc = last.review.document if last.review is not None else None
+        return (
+            ready,
+            count,
+            state.page_height,
+            state.tokens,
+            first.rect,
+            first.join_mode,
+            first.joined,
+            first.auto_joined,
+            first_doc,
+            last.rect,
+            last_doc,
+        )
+
+    @staticmethod
+    def _same_stamp(a: tuple | None, b: tuple) -> bool:
+        if a is None or a[0] != b[0] or a[1] != b[1] or a[2] != b[2] or a[3] is not b[3]:
+            return False
+        if not a[1]:
+            return True
+        return (
+            a[8] is b[8]
+            and a[10] is b[10]
+            and a[5] == b[5]
+            and a[6] == b[6]
+            and a[7] == b[7]
+            and a[4] == b[4]
+            and a[9] == b[9]
+        )
+
     def sync_auto_joins(self, start_page: int | None = None) -> None:
         total = len(self.states)
-        if len(self._join_tail) != total:
+        if not total:
+            return
+        if len(self._join_tail) != total or len(self._join_stamps) != total:
             self._join_tail = [None] * total
+            self._join_stamps = [None] * total
         incremental = start_page is not None
-        begin = 0 if start_page is None else max(0, min(start_page, total))
+        if incremental:
+            stamps = [self._page_stamp(state) for state in self.states]
+            dirty_first = total
+            dirty_last = -1
+            for p in range(total):
+                if self._join_tail[p] is None or not self._same_stamp(self._join_stamps[p], stamps[p]):
+                    if dirty_first == total:
+                        dirty_first = p
+                    dirty_last = p
+            clamped = max(0, min(start_page, total - 1))
+            begin = min(dirty_first, clamped)
+            dirty_last = max(dirty_last, clamped)
+        else:
+            begin = 0
+            dirty_last = total - 1
         if begin > 0 and self._join_tail[begin - 1] is not None:
             group_first, group_meta, group_end_page = self._join_tail[begin - 1]
         else:
@@ -418,8 +477,9 @@ class WorkbenchSession:
                     group_meta = first_meta if len(state.tables) == 1 else extract_amount_meta(last_ctx)
                     group_end_page = page
             self._join_tail[page] = (group_first, group_meta, group_end_page)
-            # 增量同步时，变更页自身必须连带重算其下一页；其后若出口分组状态与上次完全一致即可提前停止。
-            if (incremental and page > start_page and old_tail is not None
+            self._join_stamps[page] = self._page_stamp(state)
+            # 增量同步时，所有脏页及最晚脏页的下一页都须重算；其后出口分组状态与上次一致即可提前停止。
+            if (incremental and page > dirty_last and old_tail is not None
                     and old_tail[0] is group_first and old_tail[1] == group_meta and old_tail[2] == group_end_page):
                 break
 

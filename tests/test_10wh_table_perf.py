@@ -11,16 +11,16 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QWheelEvent
 from PySide6.QtWidgets import QGraphicsScene, QGraphicsTextItem, QWidget
 
-from styles import apply_theme
+from styles import apply_theme, tokens as T
 from table import TableDialog, docx_export, export
 from table.analysis import TableResult
 from table.excel import column_types as compute_column_types
 from table.grid import Candidate, Suggestion
 from table.layout import Column, ColumnGroup, PageLayout, TableBlock, TextBlock
-from table.model import CORRECTED, CellMerge, GridSpec, Rect, TableCell, TableDocument, Token
-from table.review import TableReview, build_document, carry_over
+from table.model import CORRECTED, PENDING, CellMerge, GridSpec, Rect, TableCell, TableDocument, Token
+from table.review import RecordGrid, TableReview, _BoxIndex, build_document, carry_over
 from table.session import WorkbenchSession
-from table.summary import selection_summary, summarize
+from table.summary import SelectionStats, selection_summary, summarize
 
 
 def _doc(rows, merges=()):
@@ -71,7 +71,7 @@ def _reference_dimensions(document):
 def test_workbench_split_event_filter_is_scoped_to_host(qapp):
     apply_theme(qapp, "light")
     image = QImage(320, 240, QImage.Format_RGB32)
-    image.fill(QColor("#ffffff"))
+    image.fill(QColor(T.PAPER_BACKGROUND))
     dialog = TableDialog(image, initial_mode="table")
     dialog.show()
     qapp.processEvents()
@@ -141,6 +141,52 @@ def test_column_types_cached_and_incremental_with_cells():
     assert edited_header.column_types == compute_column_types(edited_header) == ("text", "text", "text", "number")
 
 
+def test_merged_header_anchor_edit_invalidates_all_spanned_columns(tmp_path):
+    # 首行仅 A1:B2 合并锚点，标题行虽被 _header_rows 跳过但仍是第 2 行 A/B 列表头锚点。
+    h_lines = (0, 28, 56, 84, 112)
+    v_lines = (0, 100, 200, 300)
+    grid = GridSpec(h_lines, v_lines, (CellMerge(0, 0, 2, 2),))
+    tokens = (
+        Token("金额", 0.99, Rect(10, 10, 80, 30)),
+        Token("项目", 0.99, Rect(210, 32, 280, 50)),
+        Token("100", 0.99, Rect(10, 60, 80, 78)),
+        Token("123456789012", 0.99, Rect(110, 60, 190, 78)),
+        Token("甲", 0.99, Rect(210, 60, 260, 78)),
+        Token("200", 0.99, Rect(10, 88, 80, 106)),
+        Token("300", 0.99, Rect(110, 88, 180, 106)),
+        Token("乙", 0.99, Rect(210, 88, 260, 106)),
+    )
+    review = TableReview(tokens, grid)
+    # 预热列类型缓存
+    assert review.document.column_types == compute_column_types(review.document) == ("number", "number", "auto")
+    assert selection_summary(review.document, [(2, 1), (3, 1)]).excluded == 0
+
+    # 修改跨行跨列合并锚点 A1：A、B 两列均须更新为 text
+    review.edit(0, 0, "单号")
+    edited = review.document
+    assert edited.column_types == compute_column_types(edited) == ("text", "text", "auto")
+    assert selection_summary(edited, [(2, 1), (3, 1)]) == SelectionStats(None, excluded=2)
+
+    xlsx_path = tmp_path / "merged_header.xlsx"
+    export.save(edited, str(xlsx_path))
+    with ZipFile(xlsx_path) as zf:
+        shared = ["".join(n.itertext()) for n in ET.fromstring(zf.read("xl/sharedStrings.xml"))]
+        sheet = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+        cells = {c.get("r"): (c.get("t"), c.findtext("{*}v")) for c in sheet.findall(".//{*}c")}
+        for ref, text in (("B3", "123456789012"), ("B4", "300")):
+            assert cells[ref][0] == "s" and shared[int(cells[ref][1])] == text
+
+    # 撤销与重做均须与全量重算一致
+    review.undo()
+    assert review.document.column_types == compute_column_types(review.document) == ("number", "number", "auto")
+    review.redo()
+    assert review.document.column_types == compute_column_types(review.document) == ("text", "text", "auto")
+
+    # 拆分合并格后列类型缓存自动重建
+    review.set_grid(grid.without_merges({(0, 0)}))
+    assert review.document.column_types == compute_column_types(review.document)
+
+
 def test_selection_summary_direct_decimal_matches_text_pipeline():
     rows = [
         ("账号", "金额", "比例", "备注"),
@@ -190,15 +236,46 @@ def test_carry_over_preserves_500_edits_and_reuses_untouched_cells():
     # 完全未命中校正的行直接复用原行对象。
     assert carried.cells[550] is recognized.cells[550]
 
-    # 覆盖跨 >64 桶的 tall 合并格校正。
+    # 与常规单行校正混合构造，确保中位行高保持 24px 且超长合并格真实落入 _BoxIndex._tall 桶。
     tall_merge = CellMerge(0, 0, 80, 1)
     tall_grid = GridSpec(h_lines, v_lines, (tall_merge,))
     tall_review = TableReview(tokens, tall_grid)
-    tall_review.edit(0, 0, "超长合并人工值")
+    tall_edits = [(0, 0, "超长合并人工值"), *((100 + i, 2, f"常规-{i}") for i in range(5))]
+    tall_review.edit_many(tall_edits, manual=True)
+    probe_boxes = (
+        tall_grid.cell_rect(0, 0),
+        *(tall_grid.cell_rect(100 + i, 2) for i in range(5)),
+    )
+    probe_index = _BoxIndex(probe_boxes)
+    assert probe_index._tall == (tall_grid.cell_rect(0, 0),)
     tall_review.set_grid(grid)
     assert tall_review.document.cell(40, 0).text == "超长合并人工值"
-    # 其余被 tall 校正覆盖的旧原文不得复活。
+    # 其余被 tall 校正覆盖的旧原文不得复活，常规校正同步保留。
     assert tall_review.document.cell(10, 0).text == ""
+    for i in range(5):
+        assert tall_review.document.cell(100 + i, 2).text == f"常规-{i}"
+
+
+def test_carry_over_record_grid_untouched_attached_row_matches_baseline():
+    # RecordGrid 附行在无校正时由 build_document 保留换行与 PENDING；存在其他格校正时与基线行为一致。
+    note_box = Rect(120, 42, 220, 56)
+    grid = RecordGrid((0, 70, 140), (0, 100, 240), notes=((note_box, 160.0),))
+    tokens = (
+        Token("首列", 0.99, Rect(10, 10, 80, 26)),
+        Token("主项", 0.99, Rect(120, 10, 180, 26)),
+        Token("附行说明", 0.99, note_box),
+        Token("次行", 0.99, Rect(10, 80, 80, 96)),
+    )
+    review = TableReview(tokens, grid)
+    assert review.document.cell(0, 1).text == "主项\n附行说明"
+    assert review.document.cell(0, 1).status == PENDING
+    review.edit(1, 0, "次行改")
+    moved = RecordGrid((0, 72, 140), (0, 100, 240), notes=((note_box, 160.0),))
+    recognized = build_document(tokens, moved)
+    carried = carry_over(review.document, recognized)
+    assert carried.cell(1, 0).text == "次行改"
+    assert carried.cell(0, 1).text == "主项附行说明"
+    assert carried.cell(0, 1).status == ""
 
 
 def test_sync_auto_joins_incremental_matches_full_rescan():
@@ -260,6 +337,51 @@ def test_sync_auto_joins_incremental_matches_full_rescan():
     full_after = [(s.tables[0].joined, s.tables[0].auto_joined) for s in session.states]
     assert inc_after == full_after
     assert not session.states[15].tables[0].joined
+
+
+def test_sync_auto_joins_detects_out_of_band_structure_edit_and_undo():
+    session = WorkbenchSession(3)
+
+    def make_result(rows):
+        doc = _doc(rows)
+        rect = Rect(40, 140, 40 + doc.grid.vertical_lines[-1], 140 + doc.grid.horizontal_lines[-1])
+        table_tokens = tuple(
+            Token(v, 0.99, Rect(c * 100 + 4, r * 28 + 4, (c + 1) * 100 - 4, (r + 1) * 28 - 4))
+            for r, row in enumerate(rows) for c, v in enumerate(row)
+        )
+        page_tokens = tuple(
+            Token(t.text, t.score, Rect(t.box.left + rect.left, t.box.top + rect.top,
+                                        t.box.right + rect.left, t.box.bottom + rect.top))
+            for t in table_tokens
+        )
+        tr = TableResult(rect, table_tokens, Suggestion(Candidate(doc.grid, "structure", 1.0), (), "规则线"))
+        return page_tokens, [tr]
+
+    p0_rows = [("项目", "金额"), ("甲", "100"), ("合计", "100"), ("备注", "50")]
+    p1_rows = [("项目", "金额"), ("乙", "200")]
+    p2_rows = [("项目", "金额"), ("丙", "300")]
+    for idx, rows in ((0, p0_rows), (1, p1_rows)):
+        toks, trs = make_result(rows)
+        session.apply_analysis(toks, trs, page=idx, page_height=1000)
+    assert session.states[1].tables[0].joined
+
+    # 模拟结构删行（走 TableReview.delete_sections 未手动通知 session）：第 1 页末尾露出「合计」。
+    session.states[0].tables[0].review.delete_sections("h", {3})
+    toks2, trs2 = make_result(p2_rows)
+    session.apply_analysis(toks2, trs2, page=2, page_height=1000)
+    assert not session.states[1].tables[0].joined
+    assert session.states[2].tables[0].joined
+    assert [members for _, _, members in session.sheets()] == [[(0, 0)], [(1, 0), (2, 0)]]
+
+    # 撤销第 1 页删行后，增量同步同样不能信任旧尾缓存，三页应重新续接为 1 张表。
+    session.states[0].tables[0].review.undo()
+    session.sync_auto_joins(2)
+    assert session.states[1].tables[0].joined
+    assert session.states[2].tables[0].joined
+    assert [members for _, _, members in session.sheets()] == [[(0, 0), (1, 0), (2, 0)]]
+    inc_state = [(s.tables[0].joined, s.tables[0].auto_joined) for s in session.states]
+    session.sync_auto_joins()
+    assert inc_state == [(s.tables[0].joined, s.tables[0].auto_joined) for s in session.states]
 
 
 def test_streaming_docx_and_single_pass_xlsx_equivalence(tmp_path):

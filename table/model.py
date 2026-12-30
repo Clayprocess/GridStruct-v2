@@ -333,11 +333,11 @@ class TableDocument:
         rows = list(self.cells)
         # 续表只有在表头证据不足时才检查整列数值。沿用已算过的计数，避免改一格重扫全表。
         counts = list(self._numeric_counts or ())
-        text_changed_cols = set()
+        text_changed_cells = []
         for (r, c), cell in changes.items():
             old = rows[r][c]
             if cell.text != old.text:
-                text_changed_cols.add(c)
+                text_changed_cells.append((r, c))
                 if counts and r:
                     counts[c] += numeric_evidence(cell.text) - numeric_evidence(old.text)
             if rows[r] is self.cells[r]:
@@ -350,22 +350,30 @@ class TableDocument:
             object.__setattr__(document, "_numeric_counts", tuple(counts))
         # 单格编辑或仅改导出类型时复用未变动列的列语义，避免每次编辑全表重扫。
         if (old_types := self.__dict__.get("column_types")) is not None:
-            if not text_changed_cols:
+            if not text_changed_cells:
                 document.__dict__["column_types"] = old_types
             else:
                 from .excel import _column_type, _header_rows, _header_type
                 old_headers = _header_rows(self)
                 new_headers = _header_rows(document)
-                if old_headers == new_headers and not (set(old_headers) & {r for r, _ in changes}):
-                    updated = list(old_types)
+                if old_headers == new_headers:
                     grid = document.grid
-                    for c in text_changed_cols:
-                        for r in reversed(new_headers):
-                            mode = _header_type(document.cell(*grid.anchor(r, c)).text.strip())
-                            if mode != "auto":
-                                break
+                    affected_cols = set()
+                    for r, c in text_changed_cells:
+                        merge = grid.merge_at(r, c)
+                        if merge is not None:
+                            affected_cols.update(range(merge.left, merge.right))
                         else:
-                            mode = _column_type([row[c].text.strip() for row in document.cells if row[c].text.strip()])
-                        updated[c] = mode
-                    document.__dict__["column_types"] = tuple(updated)
+                            affected_cols.add(c)
+                    if len(affected_cols) < grid.column_count:
+                        updated = list(old_types)
+                        for c in affected_cols:
+                            for r in reversed(new_headers):
+                                mode = _header_type(document.cell(*grid.anchor(r, c)).text.strip())
+                                if mode != "auto":
+                                    break
+                            else:
+                                mode = _column_type([row[c].text.strip() for row in document.cells if row[c].text.strip()])
+                            updated[c] = mode
+                        document.__dict__["column_types"] = tuple(updated)
         return document

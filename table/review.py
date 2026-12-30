@@ -499,6 +499,7 @@ def carry_over(base, recognized, offset=(0, 0)):
     if not grouped and not confirmed and not marks and not empty_types:
         return recognized
     box_index = _BoxIndex(tuple(part.box for parts in grouped.values() for part in parts)) if grouped else None
+    notes = record_notes(grid) if isinstance(grid, RecordGrid) else None
     grouped_get = grouped.get
     has_extras = bool(marks or empty_types or confirmed)
     cells = []
@@ -521,8 +522,9 @@ def carry_over(base, recognized, offset=(0, 0)):
                 raw_corrections = grouped_get((row, column))
                 # 校正区域可能被新线切开，所有格子都排除已被校正替代的原文，避免拆分后重复出现。
                 remaining = _outside_indexed(cell.tokens, box_index)
-                # 未命中任何校正且无原文被剔除的格直接复用 fresh，跳过重复排布与复核计算。
-                if raw_corrections is not None or remaining is not cell.tokens:
+                attached = notes is not None and any(token.box in notes for token in cell.tokens)
+                # 未命中任何校正且无原文被剔除的常规格直接复用 fresh，跳过重复排布与复核计算。
+                if raw_corrections is not None or remaining is not cell.tokens or attached:
                     corrections = tuple(raw_corrections) if raw_corrections is not None else ()
                     lines = visual_rows((*remaining, *(part for part in corrections if part.text)))
                     text = join_lines(" ".join(part.text for part in line) for line in lines)
