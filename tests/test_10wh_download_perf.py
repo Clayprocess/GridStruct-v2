@@ -482,3 +482,349 @@ def test_tls_security_and_system_cert_store_invariants(tmp_path, tls_cert):
         assert "certifi" not in source
         if rel != "translation/download.py":
             assert "ssl.create_default_context()" in source
+
+
+def test_redirect_to_no_proxy_strips_proxy_authorization(tmp_path, tls_cert):
+    """P1-①：经认证代理 302 跳转至 NO_PROXY CDN 时，直连请求绝不携带 Proxy-Authorization。"""
+    cert, key = tls_cert
+    body = os.urandom(128 * 1024)
+    digest = sha256(body).hexdigest()
+    cdn_headers = []
+    connect_auths = []
+
+    class CdnHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            cdn_headers.append({k.lower(): v for k, v in self.headers.items()})
+            self.send_response(206)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Range", f"bytes 0-{len(body) - 1}/{len(body)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class OriginHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "https://objects.githubusercontent.com/cdn/layer.zip?sig=ok")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    real_ctx = ssl.create_default_context
+    real_conn = socket.create_connection
+
+    class ProxyHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            return
+
+        def do_CONNECT(self):
+            connect_auths.append(self.headers.get("Proxy-Authorization"))
+            upstream = real_conn(("127.0.0.1", origin_srv.server_port), timeout=5)
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+
+            def relay(src, dst):
+                try:
+                    while chunk := src.recv(16384):
+                        dst.sendall(chunk)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        dst.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+
+            t1 = threading.Thread(target=relay, args=(self.connection, upstream), daemon=True)
+            t2 = threading.Thread(target=relay, args=(upstream, self.connection), daemon=True)
+            t1.start()
+            t2.start()
+            t1.join(5)
+            t2.join(5)
+            upstream.close()
+
+    class TLSServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(cert, key)
+
+    origin_srv = TLSServer(("127.0.0.1", 0), OriginHandler)
+    origin_srv.socket = sctx.wrap_socket(origin_srv.socket, server_side=True)
+    cdn_srv = TLSServer(("127.0.0.1", 0), CdnHandler)
+    cdn_srv.socket = sctx.wrap_socket(cdn_srv.socket, server_side=True)
+    proxy_srv = TLSServer(("127.0.0.1", 0), ProxyHandler)
+    for srv in (origin_srv, cdn_srv, proxy_srv):
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+
+    def route_conn(address, *args, **kwargs):
+        host, port = address
+        if host == "127.0.0.1" and port == proxy_srv.server_port:
+            return real_conn(address, *args, **kwargs)
+        assert host == "objects.githubusercontent.com"
+        return real_conn(("127.0.0.1", cdn_srv.server_port), *args, **kwargs)
+
+    proxy_url = f"http://alice:topsecret@127.0.0.1:{proxy_srv.server_port}"
+    url = "https://github.com/Clayprocess/GridStruct-v2/releases/download/v2.0/layer.zip"
+    layer = {"url": url, "size": len(body), "sha256": digest}
+    archive = tmp_path / "layer.zip"
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch("urllib.request.getproxies", return_value={"https": proxy_url}))
+            stack.enter_context(
+                patch("urllib.request.proxy_bypass", side_effect=lambda h: h == "objects.githubusercontent.com")
+            )
+            stack.enter_context(
+                patch("ssl.create_default_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("http.client._create_https_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(patch("socket.create_connection", side_effect=route_conn))
+            up_client._fetch_archive(layer, archive, None)
+        assert sha256(archive.read_bytes()).hexdigest() == digest
+        assert connect_auths == ["Basic YWxpY2U6dG9wc2VjcmV0"]
+        assert len(cdn_headers) == 1
+        assert "proxy-authorization" not in cdn_headers[0]
+    finally:
+        for srv in (origin_srv, cdn_srv, proxy_srv):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_update_cancel_interrupts_stalled_first_chunk_immediately(tmp_path, tls_cert):
+    """P1-②a：首块在途读取停顿时，取消应即时中断底层 socket，不等待服务端超时或停顿结束。"""
+    from concurrent.futures import CancelledError
+
+    cert, key = tls_cert
+    body = os.urandom(128 * 1024)
+    digest = sha256(body).hexdigest()
+    url = "https://downloads.clayclay.cc/stable/layer.zip"
+    with _MockTLSServer(cert, key, body, stall_offset=0, stall_s=0.8) as srv:
+        cancelled = threading.Event()
+        real_ctx = ssl.create_default_context
+        real_conn = socket.create_connection
+
+        def cancel_after_stall():
+            if srv.stall_entered.wait(2.0):
+                time.sleep(0.03)
+                cancelled.set()
+
+        trigger = threading.Thread(target=cancel_after_stall, daemon=True)
+        trigger.start()
+        archive = tmp_path / "layer.zip"
+        t0 = time.monotonic()
+        with ExitStack() as stack:
+            stack.enter_context(patch("urllib.request.getproxies", return_value={}))
+            stack.enter_context(
+                patch("ssl.create_default_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("http.client._create_https_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("socket.create_connection", side_effect=lambda a, *ar, **kw: real_conn(("127.0.0.1", srv.port), *ar, **kw))
+            )
+            with pytest.raises(CancelledError):
+                up_client._fetch_archive({"url": url, "size": len(body), "sha256": digest}, archive, None, cancelled)
+        elapsed = time.monotonic() - t0
+        trigger.join(1.0)
+        assert elapsed < 0.35, f"取消首块停顿耗时过长: {elapsed:.3f}s"
+        assert not archive.exists()
+
+
+def test_update_cancel_reaps_all_workers_during_parallel_download(tmp_path, tls_cert):
+    """P1-②b：6 并发分块下载中途取消时，必须中断在途 I/O 并彻底回收全部 worker 线程。"""
+    from concurrent.futures import CancelledError
+
+    cert, key = tls_cert
+    body = os.urandom(32 * 1024 * 1024)
+    digest = sha256(body).hexdigest()
+    url = "https://downloads.clayclay.cc/stable/layer.zip"
+    with _MockTLSServer(cert, key, body, stall_offset=4 * 1024 * 1024, stall_s=1.0) as srv:
+        cancelled = threading.Event()
+        real_ctx = ssl.create_default_context
+        real_conn = socket.create_connection
+
+        def cancel_when_parallel():
+            if srv.stall_entered.wait(2.0):
+                time.sleep(0.03)
+                cancelled.set()
+
+        trigger = threading.Thread(target=cancel_when_parallel, daemon=True)
+        trigger.start()
+        archive = tmp_path / "layer.zip"
+        t0 = time.monotonic()
+        with ExitStack() as stack:
+            stack.enter_context(patch("urllib.request.getproxies", return_value={}))
+            stack.enter_context(
+                patch("ssl.create_default_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("http.client._create_https_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("socket.create_connection", side_effect=lambda a, *ar, **kw: real_conn(("127.0.0.1", srv.port), *ar, **kw))
+            )
+            with pytest.raises(CancelledError):
+                up_client._fetch_archive({"url": url, "size": len(body), "sha256": digest}, archive, None, cancelled)
+        elapsed = time.monotonic() - t0
+        alive = [t for t in threading.enumerate() if t.name.startswith("update-download")]
+        trigger.join(1.0)
+        assert elapsed < 0.5, f"取消并发下载耗时过长: {elapsed:.3f}s"
+        assert not alive, f"取消后仍残留 worker 线程: {alive}"
+        assert not archive.exists()
+
+
+def test_update_416_terminal_error_closes_response_fd(tmp_path, tls_cert):
+    """P1-②c：HTTP 416 终态异常抛出前必须关闭底层响应对象释放 fd。"""
+    from urllib.error import HTTPError
+
+    cert, key = tls_cert
+
+    class Handler416(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            self.send_response(416)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"nope")
+
+    class TLSServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = TLSServer(("127.0.0.1", 0), Handler416)
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(cert, key)
+    srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+
+    real_ctx = ssl.create_default_context
+    real_conn = socket.create_connection
+    url = "https://downloads.clayclay.cc/stable/layer.zip"
+    layer = {"url": url, "size": 1024, "sha256": "0" * 64}
+    archive = tmp_path / "layer.zip"
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch("urllib.request.getproxies", return_value={}))
+            stack.enter_context(
+                patch("ssl.create_default_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("http.client._create_https_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("socket.create_connection", side_effect=lambda a, *ar, **kw: real_conn(("127.0.0.1", srv.server_port), *ar, **kw))
+            )
+            with pytest.raises(HTTPError) as raised:
+                up_client._fetch_archive(layer, archive, None)
+        assert raised.value.code == 416
+        assert raised.value.fp is None or raised.value.fp.closed
+        assert not archive.exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("engine", ["update", "translation"])
+@pytest.mark.parametrize("target_offset", [0, 4 * 1024 * 1024])
+def test_disconnect_then_timeout_downgrades_to_512kib(tmp_path, tls_cert, engine, target_offset):
+    """P1-③：4 MiB 分块首次遇断连、随后重试再遇超时时，仍自动降级为 512 KiB 并全量通过 SHA-256。"""
+    cert, key = tls_cert
+    body = os.urandom(8 * 1024 * 1024)
+    digest = sha256(body).hexdigest()
+    url = "https://downloads.clayclay.cc/stable/layer.zip"
+    lock = threading.Lock()
+    big_attempts = 0
+    lengths = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            nonlocal big_attempts
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "bytes=0-"))
+            start = int(match[1])
+            end = int(match[2]) if match[2] else len(body) - 1
+            length = end - start + 1
+            with lock:
+                lengths.append(length)
+                if start == target_offset and length > 512 * 1024:
+                    big_attempts += 1
+                    attempt = big_attempts
+                else:
+                    attempt = 0
+            if attempt == 1:
+                # 第 1 次大块：发完响应头与部分字节后中途断流（非超时，且不走空闲连接透明重连）
+                self.send_response(206)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("ETag", '"v1"')
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                try:
+                    self.wfile.write(body[start:start + 1024])
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                self.close_connection = True
+                return
+            if attempt >= 2:
+                # 第 2 次及之后大块：模拟代理扫描超时
+                time.sleep(0.45)
+                self.close_connection = True
+                return
+            data = body[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("ETag", '"v1"')
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+            self.send_header("Content-Length", str(length))
+            self.end_headers()
+            self.wfile.write(data)
+            self.wfile.flush()
+
+    class TLSServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = TLSServer(("127.0.0.1", 0), Handler)
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(cert, key)
+    srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+
+    class _PortRef:
+        port = srv.server_port
+
+    try:
+        if engine == "update":
+            _run_update(tmp_path, cert, _PortRef(), body, digest, url, timeout=0.2)
+        else:
+            _run_translation(tmp_path, cert, _PortRef(), body, digest, url, {"downloads.clayclay.cc"}, timeout=0.2)
+        assert big_attempts == 2
+        assert 512 * 1024 in lengths
+        assert all(n <= 512 * 1024 for n in lengths[-8:])
+    finally:
+        srv.shutdown()
+        srv.server_close()

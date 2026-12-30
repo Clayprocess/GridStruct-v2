@@ -5,17 +5,18 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 import hashlib
-from http.client import BadStatusLine, HTTPException, IncompleteRead, RemoteDisconnected
+from http.client import BadStatusLine, HTTPException, HTTPSConnection, IncompleteRead, RemoteDisconnected
 import json
 import logging
 import re
 import os
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import stat
 import tempfile
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from zipfile import ZipFile
@@ -115,17 +116,39 @@ class _Redirect(HTTPRedirectHandler):
         # urllib 默认会把 HEAD 改成 GET，发布探测不应下载整个离线包。
         if req.get_method() == "HEAD":
             redirected.method = "HEAD"
+        # 重定向到新目标（尤其是 NO_PROXY 直连 CDN）前必须剥离代理认证头，避免泄漏凭据。
+        for header_map in (redirected.headers, redirected.unredirected_hdrs):
+            for key in [k for k in header_map if k.lower() == "proxy-authorization"]:
+                del header_map[key]
         return redirected
+
+
+class _TrackedHTTPSConnection(HTTPSConnection):
+    """把每次建连产出的底层 socket 注册到传输会话，便于取消时即时 shutdown 中断阻塞 I/O。"""
+
+    def __init__(self, *args, session, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._session = session
+
+    def connect(self):
+        self._session.check_open()
+        super().connect()
+        self._session.register_socket(self.sock)
 
 
 class _TransferSession:
     """单次文件传输内复用系统证书库 SSLContext、HTTP/1.1 长连接池与已校验重定向目标。"""
 
-    def __init__(self, origin_url):
+    def __init__(self, origin_url, cancelled=None):
         self.origin_url = origin_url
         self.context = ssl.create_default_context()
+        self._cancelled = cancelled
+        self._done = Event()
+        self._watcher = None
         self._lock = Lock()
         self._idle = {}
+        self._sockets = set()
+        self._aborted = False
         self._closed = False
         self._resolved_url = None
         self._chunk_size = CHUNK_SIZE
@@ -134,6 +157,33 @@ class _TransferSession:
     @property
     def chunk_size(self):
         return self._chunk_size
+
+    def check_open(self):
+        with self._lock:
+            if self._aborted or self._closed:
+                raise CancelledError
+
+    def register_socket(self, sock):
+        if sock is None:
+            return
+        with self._lock:
+            if self._aborted or self._closed:
+                aborted = True
+            else:
+                self._sockets.add(sock)
+                aborted = False
+        if aborted:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            with suppress(OSError):
+                sock.close()
+            raise CancelledError
+
+    def untrack_socket(self, sock):
+        if sock is None:
+            return
+        with self._lock:
+            self._sockets.discard(sock)
 
     def downgrade_chunk_size(self):
         with self._lock:
@@ -157,8 +207,10 @@ class _TransferSession:
                 self._resolved_url = None
 
     def acquire(self, key, http_class, timeout, conn_args, tunnel_host, tunnel_headers, *, fresh=False):
-        if not fresh:
-            with self._lock:
+        with self._lock:
+            if self._aborted or self._closed:
+                raise CancelledError
+            if not fresh:
                 pool = self._idle.get(key)
                 while pool:
                     conn = pool.pop()
@@ -167,34 +219,66 @@ class _TransferSession:
                         if hasattr(conn.sock, "settimeout"):
                             conn.sock.settimeout(timeout)
                         return conn, True
-        conn = http_class(key[0], timeout=timeout, **conn_args)
+        if http_class is HTTPSConnection:
+            conn = _TrackedHTTPSConnection(key[0], timeout=timeout, session=self, **conn_args)
+        else:
+            conn = http_class(key[0], timeout=timeout, **conn_args)
         if tunnel_host:
             conn.set_tunnel(tunnel_host, headers=tunnel_headers)
         return conn, False
 
     def release(self, key, conn):
         with self._lock:
-            if self._closed or conn.sock is None:
+            if self._aborted or self._closed or conn.sock is None:
+                self._sockets.discard(conn.sock)
                 close = True
             else:
                 self._idle.setdefault(key, []).append(conn)
                 close = False
         if close:
-            conn.close()
+            with suppress(OSError):
+                conn.close()
+
+    def abort(self):
+        with self._lock:
+            self._aborted = True
+            idle = [conn for pool in self._idle.values() for conn in pool]
+            self._idle.clear()
+            sockets = list(self._sockets)
+        for sock in sockets:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        for conn in idle:
+            with suppress(OSError):
+                conn.close()
 
     def close(self):
         with self._lock:
             self._closed = True
             conns = [conn for pool in self._idle.values() for conn in pool]
             self._idle.clear()
+            self._sockets.clear()
         for conn in conns:
-            conn.close()
+            with suppress(OSError):
+                conn.close()
 
     def __enter__(self):
+        if self._cancelled is not None:
+            def _watch():
+                while not self._done.is_set():
+                    if self._cancelled.wait(0.005):
+                        self.abort()
+                        return
+
+            self._watcher = Thread(target=_watch, name="update-cancel-watch", daemon=True)
+            self._watcher.start()
         return self
 
     def __exit__(self, *args):
+        self._done.set()
         self.close()
+        if self._watcher is not None:
+            self._watcher.join(timeout=0.1)
 
 
 class _KeepAliveHTTPSHandler(HTTPSHandler):
@@ -215,11 +299,12 @@ class _KeepAliveHTTPSHandler(HTTPSHandler):
         headers = {name.title(): val for name, val in headers.items()}
         tunnel_host = req._tunnel_host
         tunnel_headers = {}
-        proxy_auth = None
-        if tunnel_host:
-            proxy_auth = headers.pop("Proxy-Authorization", None)
-            if proxy_auth is not None:
-                tunnel_headers["Proxy-Authorization"] = proxy_auth
+        # 无论是否走代理，直连请求绝不发送 Proxy-Authorization；仅在建立 CONNECT 隧道时使用。
+        proxy_auth = headers.pop("Proxy-Authorization", None)
+        if tunnel_host and proxy_auth is not None:
+            tunnel_headers["Proxy-Authorization"] = proxy_auth
+        else:
+            proxy_auth = None
         key = (host, tunnel_host, proxy_auth)
         encode_chunked = req.has_header("Transfer-encoding")
 
@@ -238,29 +323,42 @@ class _KeepAliveHTTPSHandler(HTTPSHandler):
                 response = conn.getresponse()
                 break
             except (URLError, HTTPException, OSError) as err:
+                raw_sock = conn.sock
                 conn.close()
+                self._session.untrack_socket(raw_sock)
+                _check_cancelled(self._events)
                 cause = err.reason if isinstance(err, URLError) else err
                 # 服务端关闭空闲长连接时仅透明重建一次，绝不复用脏连接。
                 if reused and attempt == 0 and isinstance(
                     cause, (RemoteDisconnected, BadStatusLine, ConnectionResetError, BrokenPipeError, ssl.SSLEOFError)
                 ):
-                    _check_cancelled(self._events)
                     continue
                 raise
             except BaseException:
+                raw_sock = conn.sock
                 conn.close()
+                self._session.untrack_socket(raw_sock)
                 raise
 
         response.url = req.get_full_url()
         response.msg = response.reason
+        raw_sock = conn.sock
+        session = self._session
+        close_response = response.close
         if response.status != 206 or response.will_close:
             if conn.sock:
                 conn.sock.close()
                 conn.sock = None
+
+            def close_non_reusable():
+                try:
+                    close_response()
+                finally:
+                    session.untrack_socket(raw_sock)
+
+            response.close = close_non_reusable
             return response
 
-        session = self._session
-        close_response = response.close
         released = False
 
         def close():
@@ -285,6 +383,7 @@ class _KeepAliveHTTPSHandler(HTTPSHandler):
                 session.release(key, conn)
             else:
                 conn.close()
+                session.untrack_socket(raw_sock)
 
         response.close = close
         return response
@@ -299,7 +398,15 @@ def _get(url, *, head=False, headers=None, timeout=30, partial_content=False, ev
         handlers.append(_KeepAliveHTTPSHandler(session, events))
     opener = build_opener(*handlers)
     _check_cancelled(events)
-    response = opener.open(request, timeout=timeout)
+    try:
+        response = opener.open(request, timeout=timeout)
+    except HTTPError as error:
+        error.close()
+        _check_cancelled(events)
+        raise
+    except Exception:
+        _check_cancelled(events)
+        raise
     if any(event.is_set() for event in events):
         response.close()
         raise CancelledError
@@ -332,11 +439,11 @@ def _retry(action, attempts, events):
             _check_cancelled(events)
             return result
         except Exception as error:
-            if attempt + 1 >= attempts or not _retryable(error):
-                raise
             if isinstance(error, HTTPError):
                 error.close()
             _check_cancelled(events)
+            if attempt + 1 >= attempts or not _retryable(error):
+                raise
             # 分块在本轮结束时也须唤醒，不能只等待用户取消。
             events[-1].wait(0.5 * (attempt + 1))
 
@@ -368,6 +475,17 @@ def _read_range(url, start, end, size, events, session=None):
         raise
 
 
+def _fetch_subchunks(url, start, end, size, events, session, step):
+    parts = []
+    for sub_start in range(start, end + 1, step):
+        sub_end = min(end, sub_start + step - 1)
+        parts.append(_retry(
+            lambda _a, s=sub_start, e=sub_end: _read_range(url, s, e, size, events, session=session),
+            3, events,
+        ))
+    return b"".join(parts)
+
+
 def _fetch_chunk(url, start, end, size, events, session=None):
     # 自有源和企业网关可能只放行无参数的固定路径：重试始终用原地址，只靠 Range 头定位。
     def fetch(_attempt):
@@ -375,29 +493,28 @@ def _fetch_chunk(url, start, end, size, events, session=None):
             return _read_range(url, start, end, size, events)
         return _read_range(url, start, end, size, events, session=session)
 
-    if session is not None and end - start + 1 > session.fallback_chunk_size:
+    if session is None or end - start + 1 <= session.fallback_chunk_size:
+        return _retry(fetch, 3, events)
+
+    for attempt in range(3):
+        if session.chunk_size < end - start + 1:
+            return _fetch_subchunks(url, start, end, size, events, session, session.chunk_size)
         try:
-            return fetch(0)
+            _check_cancelled(events)
+            result = fetch(attempt)
+            _check_cancelled(events)
+            return result
         except Exception as error:
-            if _is_timeout(error):
-                # 代理扫描 4 MiB 超时时立即降级至 512 KiB 拆分子块，避免白耗多轮大块超时。
-                step = session.downgrade_chunk_size()
-                parts = []
-                for sub_start in range(start, end + 1, step):
-                    sub_end = min(end, sub_start + step - 1)
-                    parts.append(_retry(
-                        lambda _a, s=sub_start, e=sub_end: _read_range(url, s, e, size, events, session=session),
-                        3, events,
-                    ))
-                return b"".join(parts)
-            if not _retryable(error):
-                raise
             if isinstance(error, HTTPError):
                 error.close()
             _check_cancelled(events)
-            events[-1].wait(0.5)
-            return _retry(fetch, 2, events)
-    return _retry(fetch, 3, events)
+            if _is_timeout(error):
+                # 任意一次重试遇代理扫描超时均立即降级至 512 KiB 拆分子块，不再重复超时大块。
+                step = session.downgrade_chunk_size()
+                return _fetch_subchunks(url, start, end, size, events, session, step)
+            if attempt + 1 >= 3 or not _retryable(error):
+                raise
+            events[-1].wait(0.5 * (attempt + 1))
 
 
 def _download_ranges(layer, dest, start, report, cancelled, session):
@@ -429,7 +546,12 @@ def _download_ranges(layer, dest, start, report, cancelled, session):
                 report(len(data))
     finally:
         stop.set()
-        executor.shutdown(wait=False, cancel_futures=True)
+        if cancelled.is_set() or pending:
+            session.abort()
+        for future in pending:
+            future.cancel()
+        _, still_running = wait(pending, timeout=0.5)
+        executor.shutdown(wait=not still_running, cancel_futures=True)
 
 
 def _fallback(url, error, progress):
@@ -615,11 +737,13 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
 
     dest = archive.open("xb")
     try:
-        with _TransferSession(layer["url"]) as session:
+        with _TransferSession(layer["url"], cancelled) as session:
+            downgraded = False
+
             def first_request(attempt):
-                nonlocal first_end
+                nonlocal first_end, downgraded
                 # 仅未分段的响应可能在中途断流后需要回退进度。
-                if attempt:
+                if attempt or reported:
                     dest.seek(0)
                     dest.truncate()
                     report(-reported)
@@ -635,15 +759,24 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
                         first = _read_range_body(response, 0, first_end, size, (cancelled,))
                         session.cache_url(getattr(response, "url", None))
                 except Exception as error:
+                    _check_cancelled((cancelled,))
                     if _is_timeout(error) and first_end + 1 > session.fallback_chunk_size:
                         session.downgrade_chunk_size()
+                        downgraded = True
                     raise
                 dest.write(first)
                 report(len(first))
                 return attempt
 
             with dest:
-                attempt = _retry(first_request, 3, (cancelled,))
+                try:
+                    attempt = _retry(first_request, 3, (cancelled,))
+                except Exception as error:
+                    # 即便前两次遇断连、第 3 次才遇大块超时，也必须给降级后的 512 KiB 重试机会。
+                    if not (_is_timeout(error) and downgraded):
+                        raise
+                    downgraded = False
+                    attempt = _retry(first_request, 3, (cancelled,))
                 if attempt is not None and first_end + 1 < size:
                     _download_ranges(layer, dest, first_end + 1, report, cancelled, session)
         if attempt is not None:
@@ -666,11 +799,16 @@ def _read_range_body(response, start, end, size, events=()):
     remaining = length
     while remaining > 0:
         _check_cancelled(events)
-        part = response.read(min(262144, remaining))
+        try:
+            part = response.read(min(262144, remaining))
+        except Exception:
+            _check_cancelled(events)
+            raise
         if not part:
             break
         chunks.append(part)
         remaining -= len(part)
+    _check_cancelled(events)
     received = length - remaining
     if received != length or getattr(response, "length", None) not in (None, 0):
         raise DownloadIncomplete(received, length)

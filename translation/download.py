@@ -416,32 +416,35 @@ def _fetch(source, start, end, tag, cancel, _attempt, state=None):
         return data
 
 
+def _fetch_subchunks(source, start, end, tag, cancel, state, step):
+    parts = []
+    for sub_start in range(start, end + 1, step):
+        sub_end = min(end, sub_start + step - 1)
+        parts.append(_retry(
+            partial(_fetch, source, sub_start, sub_end, tag, cancel, state=state),
+            cancel,
+        ))
+    return b"".join(parts)
+
+
 def _fetch_chunk(source, start, end, tag, cancel, state):
-    if end - start + 1 > state.fallback_chunk:
+    if end - start + 1 <= state.fallback_chunk:
+        return _retry(partial(_fetch, source, start, end, tag, cancel, state=state), cancel)
+
+    for attempt in range(_ATTEMPTS):
+        if state.chunk_size < end - start + 1:
+            return _fetch_subchunks(source, start, end, tag, cancel, state, state.chunk_size)
         try:
-            return _fetch(source, start, end, tag, cancel, 0, state=state)
+            return _fetch(source, start, end, tag, cancel, attempt, state=state)
         except _TimedOut:
-            # 代理扫描 4 MiB 超时时立即降级回 512 KiB 拆分子块，避免白耗多轮大块超时。
+            # 任意一次重试遇代理扫描超时均立即降级回 512 KiB 拆分子块，不再重复超时大块。
             step = state.downgrade_chunk()
-            parts = []
-            for sub_start in range(start, end + 1, step):
-                sub_end = min(end, sub_start + step - 1)
-                parts.append(_retry(
-                    partial(_fetch, source, sub_start, sub_end, tag, cancel, state=state),
-                    cancel,
-                ))
-            return b"".join(parts)
+            return _fetch_subchunks(source, start, end, tag, cancel, state, step)
         except _Interrupted as exc:
-            if isinstance(exc, _Unavailable) and exc.status not in _RETRY_STATUS:
+            if (attempt + 1 == _ATTEMPTS or isinstance(exc, _StreamInterrupted)
+                    or isinstance(exc, _Unavailable) and exc.status not in _RETRY_STATUS):
                 raise
-            if _ATTEMPTS <= 1:
-                raise
-            _pause(cancel, _BACKOFF)
-            return _retry(
-                partial(_fetch, source, start, end, tag, cancel, state=state),
-                cancel, attempts=_ATTEMPTS - 1,
-            )
-    return _retry(partial(_fetch, source, start, end, tag, cancel, state=state), cancel)
+        _pause(cancel, _BACKOFF * (attempt + 1))
 
 
 def _worker_fetch(source, start, end, tag, cancel, state, session):
@@ -502,8 +505,10 @@ def _transfer(cache, cancel, on_stage, source, label):
     state = _TransferState(source)
 
     with transport.Session() as session:
+        downgraded = False
+
         def first(_attempt):
-            nonlocal offset, tag
+            nonlocal offset, tag, downgraded
             end = min(offset + state.chunk_size, total) - 1
             resolved = []
             try:
@@ -528,10 +533,18 @@ def _transfer(cache, cancel, on_stage, source, label):
             except _TimedOut:
                 if end - offset + 1 > state.fallback_chunk:
                     state.downgrade_chunk()
+                    downgraded = True
                 raise
 
         with _diagnose(label + ("续传" if offset else "首段")):
-            offset = _retry(first, cancel)
+            try:
+                offset = _retry(first, cancel)
+            except _TimedOut:
+                # 即便前两次遇断连、最后一次才遇大块超时，也给降级后的 512 KiB 重试机会。
+                if not downgraded:
+                    raise
+                downgraded = False
+                offset = _retry(first, cancel)
         if offset < total:
             with _diagnose(label + "分块"):
                 try:
