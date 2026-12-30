@@ -1479,6 +1479,8 @@ class PinTextWindow(_PinBase):
         self.setWindowTitle("文字贴图")
         self._content = _PinTextEdit(self)
         self._content.setObjectName("PinText")
+        # 在测量和恢复缩放前应用全局字号，避免首次显示时覆盖会话字号。
+        self._content.ensurePolished()
         self._content.setFrameShape(QFrame.NoFrame)
         self._content.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._content.document().setDocumentMargin(0)
@@ -1490,6 +1492,11 @@ class PinTextWindow(_PinBase):
         # 编辑时贴图随内容伸缩，左上角不动。
         self._content.textChanged.connect(self._resize_content)
         self._resize_content()
+
+    @Slot(str)
+    def _refresh_theme(self, _mode):
+        # 换肤重设了编辑器字体，按当前布局还原字号，不移动贴图。
+        self._apply_layout()
 
     def _spec(self):
         font = QFont(self._content.font())

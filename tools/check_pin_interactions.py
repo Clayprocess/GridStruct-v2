@@ -589,6 +589,17 @@ def main():
                 text._edit_text()
                 menu_action(text, "完成编辑")
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
+                text.zoom(1.6)
+                size = text.size()
+                pixels_before = text._content.document().defaultFont().pixelSize()
+                close_session(app)
+                assert pin.restore_pins()
+                text, = pin._open_pins
+                for mode in ("dark", "light"):
+                    apply_theme(app, mode)
+                    flush(app)
+                    assert text.size() == size
+                    assert text._content.document().defaultFont().pixelSize() == pixels_before
                 text._allow_close = True
                 text.close()
                 flush(app, 180)
