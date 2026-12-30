@@ -159,9 +159,14 @@ def _bands(items, h):
         yield from _band(band, h)
 
 
+def is_vertical(token):
+    # PDF 文字层按墨迹给框，单个窄字形的高宽比无法说明排版方向。
+    return token.box.height > 3 * token.box.width and len(token.text.strip()) > 1
+
+
 def arrange(tokens, tables):
-    notes = [t for t in tokens if t.box.height > 3 * t.box.width]
-    horizontal = [t for t in tokens if t.box.height <= 3 * t.box.width]
+    notes = [t for t in tokens if is_vertical(t)]
+    horizontal = [t for t in tokens if not is_vertical(t)]
     items = sorted([*horizontal, *tables], key=lambda t: (_rect(t).top, _rect(t).left))
     blocks = []
     if items:

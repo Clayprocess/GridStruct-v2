@@ -214,6 +214,10 @@ def check(app, folder, mode):
 def check_sources(app, folder, mode):
     apply_theme(app, mode)
     page = sample()
+    # 单字窄框属于原行，真正的竖排旁注仍须单列并提示复核。
+    page.results += (OCRResult(QRect(697, 930, 3, 26), "|", .99),
+                     OCRResult(QRect(720, 930, 130, 26), "April", .99),
+                     OCRResult(QRect(923, 900, 16, 96), "待校对", .99))
     pages = [replace(page, results=tuple(replace(r, pdf_text=i < count)
                                          for i, r in enumerate(page.results)))
              for count in (0, len(page.results), len(page.results)-1)]
@@ -235,6 +239,12 @@ def check_sources(app, folder, mode):
                 assert source.width() >= source.fontMetrics().horizontalAdvance(label), (
                     view, label, source.width(), source.fontMetrics().horizontalAdvance(label))
                 assert source.font().pixelSize() < T.GEMINI_METRICS["bodySize"]
+                if view == "text":
+                    layout = dialog.text_pane.layout_page
+                    line, note = list(layout.reading_order())[-2:]
+                    assert line.text == "Please check the delivery dates. | April"
+                    assert note.role == "aside" and note.text == "待校对"
+                    assert layout.pending_sources == note.sources
                 image = dialog.grab()
                 check_footers(dialog, image)
                 if index == 2:
