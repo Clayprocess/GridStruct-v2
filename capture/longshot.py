@@ -4,7 +4,7 @@ from PySide6.QtCore import QObject, QRect, Signal
 from PySide6.QtGui import QPixmap
 
 from styles import tokens as T
-from ui import show_message
+from ui import ask_confirmation, show_message
 from .longshot_canvas import MAX_STITCH_LENGTH as MAX_STITCH_LENGTH
 from .longshot_engine import EngineState, LongShotEngine
 from .longshot_platform import exclude_window_from_capture
@@ -60,9 +60,10 @@ class LongShotFlow(QObject):
         self.region, self.region_pixels = QRect(rect), physical_rect
         self._bar = bar = LongShotBar()
         bar.finished.connect(self.engine.finish)
-        bar.cancelled.connect(self.cancel)
+        bar.cancelled.connect(self.request_cancel)
         bar.toggled.connect(self._toggle)
-        bar.mode.clicked.connect(self.engine.set_mode)
+        bar.mode.clicked.connect(lambda: self.engine.set_mode(True))
+        bar.manual.clicked.connect(lambda: self.engine.set_mode(False))
         bar.direction.clicked.connect(self.engine.set_direction)
         self._masks = [_LongShotMask(screen, rect) for screen in self._manager.screens]
         for window in [*self._masks, bar]:
@@ -151,6 +152,17 @@ class LongShotFlow(QObject):
         self.region, self.region_pixels = region, physical
         self.cancel()
         self._on_done(QPixmap.fromImage(image))
+
+    def request_cancel(self):
+        s = self.engine.snapshot
+        if s.state == EngineState.FINISHING:
+            return
+        if self._bar and s.size_px[int(not s.horizontal)] >= 3 * (s.viewport_range[1] - s.viewport_range[0]):
+            self.engine.pause()
+            if not ask_confirmation(self._bar, "取消长截图", "放弃已拼接的内容？",
+                                    confirm_text="放弃", cancel_text="返回", destructive=True):
+                return
+        self.cancel()
 
     def cancel(self):
         if not self.is_active:

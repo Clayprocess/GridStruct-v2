@@ -241,7 +241,7 @@ class ScreenshotFlow(QObject):
         if transient is not None:
             transient.close()
         else:
-            self._longshot.cancel()
+            self._longshot.request_cancel()
 
     def _longshot_closed(self):
         if self._longshot_escape is not None:

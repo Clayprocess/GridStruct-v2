@@ -677,6 +677,8 @@ class LongShotEngine(QObject):
             text = hint = _BOTTOM if drag else '疑似已到底'
         else:
             hint = text + ('，可向下拖动底边补截' if drag and not self._extra else '')
+        if text in ('已拼接', '正在自动滚动') and MAX_STITCH_LENGTH-length < self._span:
+            text = hint = f'剩余 {MAX_STITCH_LENGTH-length} px 即达上限'
         if text == _DETACHED:
             hint += '。已保留当前内容，请往回慢滚或拖动滚动条，看到已对齐后小步滚动；仍无法对齐请扩大选区。'
         snapshot = EngineSnapshot(self._state, self._automatic, self._horizontal, self._track, text, hint,
@@ -1034,7 +1036,7 @@ class LongShotEngine(QObject):
         if old_track != self._track:
             return '已对齐，可继续滚动'
         if result.motion.delta:
-            return '已裁剪，可继续滚动' if self._stats.trimmed else '已拼接，往回滚动可裁剪'
+            return '已裁剪，可继续滚动' if self._stats.trimmed else '已拼接'
         return self.snapshot.status_text
 
     @Slot(int, str, object)

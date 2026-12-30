@@ -77,7 +77,8 @@ def test_qml_architecture():
 def test_icon_sources():
     check_icon_files(ROOT)
     check_icon_references(ROOT)
-    assert len(MANIFEST) == 85
+    assert len(MANIFEST) == 86
+    assert MANIFEST['pause']['codepoint'] == '0xe034'
     paths = set()
     for key in MANIFEST:
         svg = ElementTree.parse(ROOT / f"assets/icons/{key}.svg").getroot()

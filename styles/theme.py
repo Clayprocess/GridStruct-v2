@@ -159,6 +159,9 @@ QWidget#LongShotBar QPushButton {{
     background: {g['pill']}; color: {g['text']}; border: none;
     border-radius: {m['control']//2}px; padding: 0; font-size: {m['buttonSize']}px; font-weight: 500;
 }}
+QWidget#LongShotBar QPushButton#ShotLink {{
+    background: transparent; color: {g['text']}; font-size: {m['noteSize']}px;
+}}
 QWidget#LongShotBar QPushButton:hover {{ background: {g['hover']}; }}
 QWidget#LongShotBar QPushButton:pressed {{ background: {g['selected']}; }}
 QWidget#LongShotBar QPushButton[class="primary"] {{

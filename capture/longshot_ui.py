@@ -2,13 +2,13 @@
 
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QApplication,
-    QBoxLayout, QSizePolicy, QStyle, QStyleOptionButton,
+    QSizePolicy, QStyle, QStyleOptionButton,
 )
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen, QRegion
-from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPoint, QPointF, QSize, Signal
+from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPointF, QSize, Signal
 from styles import tokens as T
-from ui import floating_window_type, subscribe_theme, tinted_icon
-from .longshot_engine import EngineState
+from ui import AppSegmented, floating_window_type, subscribe_theme, tinted_icon
+from .longshot_engine import EngineState, TrackStatus
 
 
 class _LongShotMask(QWidget):
@@ -104,14 +104,17 @@ class _Pill(QPushButton):
             m = T.GEMINI_METRICS
             size = m["iconSize"]
             inset = (self.height() - size) // 2
-            icon = QRect(m["buttonPadding"] if self.text() else inset, inset, size, size)
-            if not self.text() and not self.isChecked():
+            inset_x = (self.width()-size-self.fontMetrics().horizontalAdvance(self.text())-m["iconGap"])//2
+            icon = QRect(inset_x if self.text() else inset, inset, size, size)
+            painter.save()
+            if self.isCheckable() and not self.isChecked():
                 # 同一枚方向箭头在纵向时朝下。
-                painter.translate(self.width(), 0)
+                painter.translate(icon.x()+icon.y()+size, icon.y()-icon.x())
                 painter.rotate(90)
             self.icon().paint(painter, icon, Qt.AlignCenter, QIcon.Normal if self.isEnabled() else QIcon.Disabled)
+            painter.restore()
             if self.text():
-                label = self.rect().adjusted(icon.right() + 1 + m["iconGap"], 0, -m["buttonPadding"], 0)
+                label = self.rect().adjusted(icon.right() + 1 + m["iconGap"], 0, -inset_x, 0)
                 painter.setPen(option.palette.buttonText().color())
                 painter.drawText(label, Qt.AlignCenter, self.text())
 
@@ -130,55 +133,72 @@ class LongShotBar(QWidget):
         self.setWindowTitle("长截图")
         self.setObjectName("LongShotBar")
         layout = QVBoxLayout(self)
-        margin = T.SPACE_4 + T.SPACE_1
-        layout.setContentsMargins(margin, margin - T.SHADOW_OFFSET, margin, margin + T.SHADOW_OFFSET)
-        layout.setSpacing(T.SPACE_3)
+        pad = T.SPACE_3
+        layout.setContentsMargins(pad, pad - T.SHADOW_OFFSET, pad, pad + T.SHADOW_OFFSET)
+        layout.setSpacing(T.SPACE_2)
+        self.direction = _Pill(self, "纵向")
+        self.direction.setCheckable(True)
+        self.direction.toggled.connect(self._update_direction)
+        modes = AppSegmented([("手动", False), ("自动", True)])
+        self.manual, self.mode = modes.button(False), modes.button(True)
+        for button in (self.manual, self.mode):
+            button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 2*T.SPACE_2)
+            button.setToolTip(button.text() + "滚动")
+        self._cancel = _Pill(self, "")
+        self._cancel.setAccessibleName("取消")
+        self._cancel.setToolTip("取消 (Esc)")
+        self._cancel.clicked.connect(self.cancelled.emit)
+        top = QHBoxLayout()
+        top.setSpacing(T.SPACE_1)
+        top.addWidget(self.direction)
+        top.addStretch()
+        top.addWidget(modes)
+        top.addStretch()
+        top.addWidget(self._cancel)
+        layout.addLayout(top)
+
+        self._toggle = _Pill(self, "暂停")
+        self._toggle.clicked.connect(self.toggled.emit)
+        self._finish_button = _Pill(self, "完成", primary=True)
+        self._finish_button.setToolTip("完成 (Enter)")
+        self._finish_button.clicked.connect(self.finished.emit)
+        self._finish_button.setEnabled(False)
+        actions = QHBoxLayout()
+        for button in (self._toggle, self._finish_button):
+            button.setMaximumWidth(T.LONGSHOT_PANEL_WIDTH)
+            actions.addWidget(button, 1)
+        layout.addLayout(actions)
+        self._status = QLabel("向下滚动开始拼接")
+        self._status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.addWidget(self._status)
+        self._size = QLabel()
+        self._size.setObjectName("LongShotSize")
+        self._size.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.overview = QPushButton("看全图")
+        self.overview.setObjectName("ShotLink")
+        self.overview.setFixedWidth(self.fontMetrics().horizontalAdvance("跟随末端") + T.SPACE_2)
+        self.overview.setFixedHeight(T.GEMINI_METRICS["control"])
+        self.overview.setCheckable(True)
+        self.overview.setCursor(Qt.PointingHandCursor)
+        self.overview.toggled.connect(self._draw_preview)
+        meta = QHBoxLayout()
+        meta.addWidget(self._size, 1)
+        meta.addWidget(self.overview)
+        layout.addLayout(meta)
         self._preview = QLabel()
         self._preview.setObjectName("LongShotPreview")
         self._preview.setAlignment(Qt.AlignCenter)
         self._preview.setFixedHeight(T.LONGSHOT_PREVIEW_HEIGHT)
         self._preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         layout.addWidget(self._preview)
-        status = QHBoxLayout()
-        self._status = QLabel("向下滚动开始拼接")
-        self._status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self._size = QLabel()
-        self._size.setObjectName("LongShotSize")
-        self._size.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        status.addWidget(self._status, 1)
-        status.addWidget(self._size)
-        layout.addLayout(status)
-
-        self.direction = _Pill(self, "")
-        self.direction.setCheckable(True)
-        self.direction.toggled.connect(self._update_direction)
-        self.mode = _Pill(self, "自动滚动")
-        self.mode.setCheckable(True)
-        self.mode.toggled.connect(self._update_mode)
-        self._toggle = _Pill(self, "暂停")
-        self._toggle.clicked.connect(self.toggled.emit)
-        self._cancel = _Pill(self, "取消")
-        self._cancel.setToolTip("取消 (Esc)")
-        self._cancel.clicked.connect(self.cancelled.emit)
-        self._finish_button = _Pill(self, "完成", primary=True)
-        self._finish_button.setToolTip("完成 (Enter)")
-        self._finish_button.clicked.connect(self.finished.emit)
-        self._finish_button.setEnabled(False)
-        self._actions = QHBoxLayout()
-        self._actions.setSpacing(T.SPACE_2)
-        for group in ((self.direction, self.mode, self._toggle), (self._cancel, self._finish_button)):
-            row = QHBoxLayout()
-            row.setSpacing(T.SPACE_2)
-            for button in group:
-                row.addWidget(button)
-            self._actions.addLayout(row)
-        layout.addLayout(self._actions)
-        self._wide_width = self._actions.sizeHint().width() + 2 * margin
-        self._compact_width = self._actions.itemAt(0).sizeHint().width() + 2 * margin
-        self.setFixedWidth(self._wide_width)
+        self._image = None
+        self._drag_offset = None
+        self._max_height = T.LONGSHOT_PREVIEW_HEIGHT
+        self.setFixedWidth(T.LONGSHOT_PANEL_WIDTH)
+        self._controls = layout.sizeHint().height() - self._preview.height()
         self._update_direction(False)
         self._toggle.setToolTip("暂停 (Space)")
-        self._toggle_icon = "stop"
+        self._toggle_icon = "pause"
         subscribe_theme(self._refresh_icons)
         QApplication.instance().installEventFilter(self)
 
@@ -186,19 +206,13 @@ class LongShotBar(QWidget):
         self._theme = mode
         self._ink = T.GEMINI[mode]["text"]
         self.direction.setIcon(tinted_icon("arrow-right", self._ink))
-        self._update_mode(self.mode.isChecked())
         self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
         self._cancel.setIcon(tinted_icon("x", self._ink))
         self._finish_button.setIcon(tinted_icon("check", T.GEMINI_METRICS["white"]))
         self.update()
 
-    def _update_mode(self, automatic):
-        self.mode.setText("手动滚动" if automatic else "自动滚动")
-        self.mode.setToolTip("切换为手动滚动" if automatic else "开启自动滚动")
-        self.mode.setIcon(tinted_icon("mouse" if automatic else "longshot", self._ink))
-
     def _update_direction(self, horizontal):
-        self.direction.setAccessibleName("横向" if horizontal else "纵向")
+        self.direction.setText("横向" if horizontal else "纵向")
         self.direction.setToolTip("横向，点击切换为纵向" if horizontal else "纵向，点击切换为横向")
 
     def paintEvent(self, event):
@@ -233,47 +247,60 @@ class LongShotBar(QWidget):
         return True
 
     def place_near(self, region, available):
-        """优先放在采集区外；空间不足时选遮挡面积最小的位置。"""
+        """先为整段预览预留空间，增长时不再移动操作区。"""
+        self._available = available
         gap = T.SPACE_3
-        side = max(region.left() - available.left(), available.right() - region.right()) - gap
-        vertical = max(region.top() - available.top(), available.bottom() - region.bottom()) - gap
-        width = min(self._wide_width, available.width())
-        # 两侧只剩窄缝时，分行可避免遮住正文和滚轮目标。
-        if self._compact_width <= side < width and vertical < self.height():
-            width = side
-        narrow = width < self._wide_width
-        self._actions.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
-        self._size.setVisible(not narrow)
-        layout = self.layout()
-        tight = width < self._compact_width
-        self._actions.itemAt(0).setSpacing(T.SPACE_1 if tight else T.SPACE_2)
-        margin = (T.OVERLAY_PAD if tight else T.SPACE_4) + T.SPACE_1
-        margins = layout.contentsMargins()
-        layout.setContentsMargins(margin, margins.top(), margin, margins.bottom())
-        # 换行后 Qt 会延迟更新最小高度。先排好按钮和状态行，只让预览让出不足的高度。
-        layout.activate()
-        controls = layout.sizeHint().height() - self._preview.height()
-        self._preview.setFixedHeight(min(T.LONGSHOT_PREVIEW_HEIGHT, max(0, available.height() - controls)))
-        self.setFixedSize(width, controls + self._preview.height())
-        layout.activate()
-        w, h = self.width(), self.height()
-        candidates = (
-            QPoint(region.right() + gap, region.center().y() - h // 2),
-            QPoint(region.left() - w - gap, region.center().y() - h // 2),
-            QPoint(region.center().x() - w // 2, region.top() - h - gap),
-            QPoint(region.center().x() - w // 2, region.bottom() + gap),
-        )
-        positions = [QPoint(max(available.left(), min(point.x(), available.right() - w + 1)),
-                            max(available.top(), min(point.y(), available.bottom() - h + 1)))
-                     for point in candidates]
-        def overlap(point):
-            rect = QRect(point, self.size()).intersected(region)
-            return rect.width() * rect.height()
-        self.move(min(positions, key=overlap))
+        w = min(T.LONGSHOT_PANEL_WIDTH, available.width())
+        self.setFixedWidth(w)
+        self.layout().activate()
+        self._controls = self.layout().sizeHint().height() - self._preview.height()
+        self._limit = min(available.height(), max(self._controls, round(available.height() * .75)))
+        height = self._limit
+        x = region.right() + gap
+        y = region.top()
+        if x + w > available.right() + 1:
+            x = region.left() - gap - w
+            if x < available.left():
+                above = region.top() - gap - available.top()
+                below = available.bottom() - region.bottom() - gap
+                if max(above, below) >= self._controls:
+                    height = min(height, max(above, below))
+                    x = region.center().x() - w // 2
+                    y = region.top() - gap - height if above >= below else region.bottom() + gap
+                else:
+                    x = available.right() - w + 1 if available.right()-region.right() >= region.left()-available.left() else available.left()
+        self.move(max(available.left(), min(x, available.right()-w+1)),
+                  max(available.top(), min(y, available.bottom()-height+1)))
+        self._max_height = max(0, height-self._controls)
+        self._resize_preview(T.LONGSHOT_PREVIEW_HEIGHT)
+        self._draw_preview()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.pos()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
+            p = event.globalPosition().toPoint() - self._drag_offset
+            a = self._available
+            self.move(max(a.left(), min(p.x(), a.right()-self.width()+1)),
+                      max(a.top(), min(p.y(), a.bottom()-self.height()+1)))
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_offset is not None:
+            self._drag_offset = None
+            self._max_height = min(self._limit, self._available.bottom()-self.y()+1) - self._controls
+            self._draw_preview()
+
+    def _resize_preview(self, height):
+        h = min(self._max_height, height)
+        if h != self._preview.height():
+            self._preview.setFixedHeight(h)
+        self.setFixedHeight(self._controls + h)
+        self.layout().activate()
 
     def preview_size(self):
-        rect = self._preview.contentsRect()
-        return max(1, rect.width()), max(1, rect.height()), self.devicePixelRatioF()
+        return self._preview.width(), T.LONGSHOT_PREVIEW_HEIGHT, self.devicePixelRatioF(), self._max_height
 
     def apply_snapshot(self, snapshot):
         self._snapshot = snapshot
@@ -281,15 +308,19 @@ class LongShotBar(QWidget):
         w, h = snapshot.size_px
         self._size.setText(f'{w} × {h} px')
         self.layout().activate()
-        self._status.setText(self._status.fontMetrics().elidedText(
-            snapshot.status_text, Qt.ElideRight, self._status.width()))
+        text = snapshot.status_text
+        if snapshot.track != TrackStatus.LOCKED and snapshot.state == EngineState.CAPTURING:
+            text = ("跳帧，请往回慢滚" if snapshot.track == TrackStatus.DETACHED_GAP
+                    else "重复或跳帧，请小步回滚")
+        self._status.setText(self._status.fontMetrics().elidedText(text, Qt.ElideRight, self._status.width()))
         self._status.setToolTip(snapshot.status_tooltip)
         self._preview.setToolTip(self._size.text())
-        self.mode.setChecked(snapshot.automatic)
+        (self.mode if snapshot.automatic else self.manual).setChecked(True)
         self.direction.setChecked(snapshot.horizontal)
         self.direction.setEnabled(snapshot.can_switch_direction)
         enabled = not snapshot.locked_out and snapshot.state != EngineState.TAIL_DRAG
         self.mode.setEnabled(enabled and not snapshot.tail_committed)
+        self.manual.setEnabled(self.mode.isEnabled())
         self._toggle.setEnabled(enabled)
         self._finish_button.setEnabled(snapshot.can_finish)
         if snapshot.locked_out:
@@ -297,7 +328,7 @@ class LongShotBar(QWidget):
         elif snapshot.tail_committed:
             label, icon = '撤销', 'undo-2'
         elif snapshot.state == EngineState.CAPTURING:
-            label, icon = '暂停', 'stop'
+            label, icon = '暂停', 'pause'
         else:
             label, icon = ('继续' if snapshot.can_finish else '开始'), 'arrow-right'
         self._toggle.setText(label)
@@ -307,23 +338,54 @@ class LongShotBar(QWidget):
             self._toggle.setIcon(tinted_icon(icon, self._ink))
 
     def set_preview_image(self, image):
-        s = self._snapshot
-        length = s.size_px[0 if s.horizontal else 1]
+        self._image = image
+        self._draw_preview()
+
+    def _draw_preview(self):
+        whole = self.overview.isChecked()
+        self.overview.setText("跟随末端" if whole else "看全图")
+        if self._image is None:
+            return
+        s, image = self._snapshot, self._image
+        w, h = s.size_px
+        width = self._preview.width()
+        height = T.LONGSHOT_PREVIEW_HEIGHT if s.horizontal else max(1, round(width*h/w))
+        self._resize_preview(height)
+        if not self._preview.height():
+            return
+        dpr = self.devicePixelRatioF()
+        size = self._preview.size() * dpr
         start, end = s.viewport_range
+        if not whole and not s.horizontal and height > self._preview.height():
+            # 只放大当前视口附近的条带，避免为超长图创建同高度的 QPixmap。
+            rows = max(1, round(image.height()*self._preview.height()/height))
+            bottom = max(rows, round(image.height()*end/h))
+            image = image.copy(0, bottom-rows, image.width(), rows).scaled(
+                size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            frac = min(1., (end-start)*height/h/self._preview.height())
+            start, end = 1-frac, 1.
+        else:
+            image = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            length = w if s.horizontal else h
+            start, end = start/length, end/length
         preview = QPixmap.fromImage(image)
+        preview.setDevicePixelRatio(dpr)
         with QPainter(preview) as painter:
             painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 1))
             rect = QRectF(QPointF(), preview.deviceIndependentSize())
             if s.horizontal:
-                rect.setRight(end * rect.width()/length)
-                rect.setLeft(start * preview.deviceIndependentSize().width()/length)
+                rect.setRight(end*rect.width())
+                rect.setLeft(start*preview.deviceIndependentSize().width())
             else:
-                rect.setBottom(end * rect.height()/length)
-                rect.setTop(start * preview.deviceIndependentSize().height()/length)
+                rect.setBottom(end*rect.height())
+                rect.setTop(start*preview.deviceIndependentSize().height())
             painter.drawRect(rect.adjusted(.5, .5, -.5, -.5))
         self._preview.setPixmap(preview)
 
     def closeEvent(self, event):
+        if event.spontaneous():
+            event.ignore()
+            self.cancelled.emit()
+            return
         QApplication.instance().removeEventFilter(self)
-        self.cancelled.emit()
         super().closeEvent(event)

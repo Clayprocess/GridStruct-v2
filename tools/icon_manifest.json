@@ -47,6 +47,7 @@
   "open-wb": {"symbol": "open_in_new", "codepoint": "0xe89e", "sha256": "675380224f85a6774fef1dcb22943582c37bbd26287d528edf4e1595817f4b6d"},
   "paint-bucket": {"symbol": "format_color_fill", "codepoint": "0xe23a", "sha256": "ec3b0311aaac44a491e7e22a556db10a8294a54c2687eadb58bfb656921a957d"},
   "paste": {"symbol": "content_paste", "codepoint": "0xe14f", "sha256": "5ff651a413534a8cd38723c28b3f34677aab0961603602d97aba5737e56c7054"},
+  "pause": {"symbol": "pause", "codepoint": "0xe034", "sha256": "ec8264341eba218d54a1e2b2426fda7c0557620c48bc9d16174a442ae5aee4b3"},
   "pencil": {"symbol": "stylus", "codepoint": "0xf604", "sha256": "4868c2ecb89db2b0edcfe3b64558369aa9bfe960274bb9e5bde4a70798666324"},
   "pin": {"symbol": "push_pin", "codepoint": "0xf10d", "sha256": "e06b1256d19e52b975e3ca7649899db18f045ca2d6d4a6996cf42d6e781a09c1"},
   "plus": {"symbol": "add", "codepoint": "0xe145", "sha256": "4be96904db203f017e7f5c357fcc095e3c027a793c5d8210fb0c99acc3b729c6"},
