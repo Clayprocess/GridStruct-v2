@@ -244,6 +244,13 @@ def run_windows_boundary(app, output_dir, desktop=False):
     non_empty = 0
     first = None
     try:
+        if desktop:
+            # Windows 可能拒绝后台进程抢前台，此时 Qt 仍能报告窗口已激活。
+            deadline = monotonic() + 20
+            while app.widgetAt(region.center()) is not scroll.widget():
+                if monotonic() >= deadline:
+                    raise RuntimeError("合成滚动页被遮挡，请切到验收窗口重试")
+                QTest.qWait(50)
         for _ in range(20):
             started = perf_counter()
             pixels = grabber.grab_bgra()
@@ -259,7 +266,8 @@ def run_windows_boundary(app, output_dir, desktop=False):
         report["grab_ms"] = percentile(samples)
         # 无头 CI 可能只能核验句柄闭环，纯黑桌面单独报告，不伪造像素通过。
         report["headed_pixels"] = "passed" if non_empty else "unavailable_black_desktop"
-        quiet = find_quiet_cursor_point(first, region, QRect(), int(window.winId()))
+        # 停泊点按物理像素命中窗口。这里没有遮罩，不能忽略承载滚动页的主窗。
+        quiet = find_quiet_cursor_point(first, physical, QRect(), 0)
         report["quiet_cursor"] = "passed" if quiet is not None else "unavailable"
         report["dpr_boundaries"] = [1.0, 1.25, 1.5, 2.25]
         report["cross_screen_fallback"] = "screen_manager_logical_rect_to_physical"
@@ -274,7 +282,7 @@ def run_windows_boundary(app, output_dir, desktop=False):
                 raise OSError(f"无法导出 {export_path}")
             report["export"] = str(export_path)
             from PySide6.QtGui import QCursor
-            QCursor.setPos(quiet)
+            QCursor.setPos(manager.physical_to_logical(quiet, manager.physical_screen_at(quiet)))
             focus_scroll_target(0, int(window.winId()))
             hook = WheelHook()
             receipts = []
