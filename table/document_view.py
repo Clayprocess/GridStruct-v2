@@ -41,7 +41,8 @@ class _Paragraph(QTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(T.SPACE_1)
-        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
+        # 先让外层滚动区完成本轮宽度分配。同步改高会在滚动条显隐的临界宽度递归触发 resize。
+        self.document().documentLayout().documentSizeChanged.connect(self._fit_height, Qt.QueuedConnection)
         self.setPlainText(block.text)
 
     def _fit_height(self, size):
@@ -264,14 +265,14 @@ class DocumentPane(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
         layout.addWidget(self.body, 1)
-        self.status = StatusLabel()
+        self.status = StatusLabel(compact_text="待核")
         self.status.setObjectName("OCRStatus")
         self.notice = buttons = QHBoxLayout()
         buttons.addWidget(self.status, 1)
-        self._copy = AppButton("复制", kind="primary", icon="copy", shortcut="Ctrl+Shift+C")
+        # 混合来源和待核提示同时出现时，先缩短按钮并省去重复图标，保留完整来源。
+        self._copy = AppButton("复制", kind="primary", icon="" if compact else "copy", shortcut="Ctrl+Shift+C")
         self._copy.clicked.connect(self.copy_page)
         self.markdown = markdown_button(lambda: self.copy_page(True))
-        # 混合来源提示较长，三卡并排时为底栏保留完整的单行来源。
         if compact:
             self.markdown.setText("Markdown")
         buttons.addWidget(self.markdown)
