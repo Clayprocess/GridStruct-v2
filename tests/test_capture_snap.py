@@ -798,6 +798,113 @@ def wheel(c, delta):
     c.wheel(SimpleNamespace(angleDelta=lambda: QPoint(0, delta)))
 
 
+def test_first_tick_before_hit(detector):
+    from tools.check_snap_hit import CELL, ROW, TEXT
+
+    c, d = detector
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    c.queue_move(event(TEXT.center()))
+    wheel(c, 120)
+    reply(d, [ROW, CELL, TEXT])
+    assert d.pixels == CELL
+
+
+def test_first_tick_during_parent_walk(desktop, qapp, monkeypatch):
+    from tools.check_snap_hit import CELL, ROW, TEXT, page
+
+    provider = FakeAccessible(page(), deepest=True)
+    entered, release = Event(), Event()
+    call = provider._call
+
+    def delayed(node, index, *args):
+        if index == 7 and provider._id(node) == 8:
+            entered.set()
+            release.wait(3)
+        return call(node, index, *args)
+
+    provider._call = delayed
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+    c = desktop()
+    d = c._snap
+    d._only_window = False
+    d._frames = {}
+    try:
+        d.detect(TEXT.center())
+        assert entered.wait(2)
+        qapp.processEvents()
+        assert d.pixels == TEXT
+        wheel(c, 120)
+        assert d.pixels == CELL
+    finally:
+        release.set()
+        settle(qapp, d)
+    assert d.pixels == CELL
+    wheel(c, 120)
+    assert d.pixels == ROW
+
+
+def test_wheel_skips_nearly_identical_boxes(detector):
+    from tools.check_snap_hit import CELL, TEXT
+
+    c, d = detector
+    d.detect(TEXT.center())
+    reply(d, [CELL, TEXT.adjusted(-2, -2, 2, 2), TEXT])
+    wheel(c, 120)
+    assert d.pixels == CELL
+    wheel(c, -120)
+    assert d.pixels == TEXT
+
+
+@pytest.mark.parametrize("action", ["stay", "reverse", "jitter", "leave", "press", "pause", "two"])
+def test_first_tick_waits_only_for_the_right_parent(detector, action):
+    from tools.check_snap_hit import CELL, ROW, TABLE, TEXT
+
+    c, d = detector
+    pos = TEXT.center()
+    d.detect(pos)
+    request = d._active
+    reply(d, [TABLE, TEXT], more_parents=True)
+    wheel(c, 240 if action == "two" else 120)
+    assert d.pixels == TEXT
+    if action == "reverse":
+        wheel(c, -120)
+    elif action == "jitter":
+        d.detect(pos + QPoint(3, 0))
+        assert d._worker.submit.call_count == 1
+    elif action == "leave":
+        d.detect(pos + QPoint(4, 0))
+        reply(d, [ROW, CELL, TEXT])
+    elif action == "press":
+        c.mouse_press(event(pos))
+        c.mouse_release(event(pos))
+    elif action == "pause":
+        d.pause()
+    reply(d, [CELL, TEXT], request, parents=True, more_parents=True)
+    waiting = action in ("stay", "jitter", "two")
+    assert d.pixels == (CELL if waiting else TEXT)
+    reply(d, [TABLE, ROW, CELL, TEXT], request, parents=True)
+    if action == "press":
+        assert c.selection_pixels == TEXT
+    assert d.pixels == (ROW if action == "two" else CELL if waiting else TEXT)
+
+
+def test_wheel_animation_does_not_change_hover_timing(detector):
+    from tools.check_snap_hit import CELL, TEXT
+
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    d.detect(TEXT.center())
+    reply(d, [CELL, TEXT])
+    wheel(c, 120)
+    assert c._snap_anim.duration() == 80 and not c._expand_wait.isActive()
+    wheel(c, -120)
+    assert c._snap_anim.duration() == 80
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    assert c._snap_anim.duration() == 120
+
+
 def test_wheel_ticks_and_interruptible_motion(detector):
     from tools.check_snap_hit import CELL, ROW, TABLE, TEXT
 

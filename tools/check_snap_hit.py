@@ -344,11 +344,11 @@ def check_two_phase():
             assert results[-1] == expected, (expected, results)
         assert (7, WINDOW.getRect()) not in detector._slow
         print("PASS: two-phase query shows the hit first, then the wheel reaches the whole table")
-        # 补链还没回来时滚轮已切到窗口：补全后仍选中窗口，不能跳回单元格。
+        # 补链还没回来时保留一档意图，不能把临时的整窗当作相邻父级。
         provider = FakeAccessible(page(), deepest=True)
         gate = threading.Event()
         walk = provider.ancestors
-        provider.ancestors = lambda interrupted: (gate.wait(3), walk(interrupted))[1]
+        provider.ancestors = lambda interrupted, first: (gate.wait(3), walk(interrupted, first))[1]
         detector, results = start()
         detector.detect(QPoint(220, 155))
         deadline = time.monotonic() + 3
@@ -357,13 +357,13 @@ def check_two_phase():
             time.sleep(0.01)
         assert results[-1] == TEXT, results
         detector.step_level(1)
-        assert results[-1] == WINDOW, results
+        assert results[-1] == TEXT, results
         gate.set()
         settle(app, detector)
         assert detector._chain[-1] == WINDOW and len(detector._chain) == 6, detector._chain
-        assert results[-1] == WINDOW, ("补链完成不应改变已选层级", results)
+        assert results[-1] == CELL and WINDOW not in results[results.index(TEXT):], results
         detector.step_level(-1)
-        assert results[-1] == BODY, results
+        assert results[-1] == TEXT, results
         detector.shutdown()
         # 补链中途失败，滚轮选中单元格；静止到期自动重试时仍选中单元格，不能先退成整窗。
         provider = FakeAccessible(page(), deepest=True)

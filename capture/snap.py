@@ -50,6 +50,11 @@ class _Result:
     one_off: bool = False
     weak: bool = False
     siblings: tuple = ()
+    more_parents: bool = False
+
+
+def _same_box(a, b):
+    return all(abs(x - y) <= 2 for x, y in zip(a.getCoords(), b.getCoords()))
 
 
 class _Results(QObject):
@@ -135,6 +140,9 @@ class _Worker:
         def interrupted():
             return self._pending is not None or self._stopped or request is not self._current
 
+        def first_parent(rects):
+            self._results.done.emit(_Result(request, rects, parents=True, more_parents=True))
+
         teams = TeamsProbe(lambda: self._stopped or (self._current is None and interrupted()))
         if isinstance(local, _Accessibility):
             local.interrupted = interrupted
@@ -170,6 +178,7 @@ class _Worker:
                 x, y = request.point
                 started = time.perf_counter()
                 rects, cells, control, weak, siblings = [], (), None, False, ()
+                more = False
                 provider = for_window(hwnd)
                 if provider is not None:
                     try:
@@ -179,6 +188,7 @@ class _Worker:
                         cells = provider.cells
                         if isinstance(provider, (_Accessibility, TeamsProbe)):
                             control, weak, siblings = provider.control, provider.weak, provider.siblings
+                            more = provider.has_parents
                     except OSError as error:
                         print(f"[GridStruct-V2] 点命中查询失败：{error}", flush=True)
                 elapsed = (time.perf_counter() - started) * 1000
@@ -186,17 +196,17 @@ class _Worker:
                 if not interrupted():
                     one_off = provider is not None and provider.one_off
                     self._results.done.emit(_Result(request, rects, elapsed, cells, control=control,
-                                                    one_off=one_off, weak=weak, siblings=siblings))
-                    if provider and not interrupted():
-                        full = provider.ancestors(interrupted)
+                                                    one_off=one_off, weak=weak, siblings=siblings, more_parents=more))
+                    if more and not interrupted():
+                        full = provider.ancestors(interrupted, first_parent)
                 with self._cond:
                     self.busy = None
                     self._current = None
                     if self._stopped:
                         return
-                if full is not None and full != rects:
+                if more:
                     # 补全耗时不计入慢窗口判断：点命中本身已经出框了。
-                    self._results.done.emit(_Result(request, full, parents=True))
+                    self._results.done.emit(_Result(request, full or rects, parents=True))
         finally:
             # COM 的创建、调用和释放必须在同一线程。
             teams.close()
@@ -297,6 +307,9 @@ class RegionDetector(QObject):
         self._chain = []
         self._level = 0
         self._level_point = None
+        self._pending_steps = 0
+        self._parent_limit = None
+        self.wheel_transition = False
         self._channel = _result_channel()
         self._channel.done.connect(self._on_result)
         self._channel.gridReady.connect(self._on_grid)
@@ -373,27 +386,35 @@ class RegionDetector(QObject):
 
         if self._stopping:
             return
+        manager = ScreenManager.instance()
+        screen = screen or manager.screen_at(pos)
+        hit = None
+        if screen is not None:
+            if point is None:
+                point = manager.logical_to_physical(pos, screen)
+            hit = self._lookup(point.x(), point.y())
+        # 只在已确认的小框内等滚轮要的父层。以原查询点为锚，不能靠连续小步跨过边界。
+        if (hit and self._pending_steps and self._parent_limit is not None and screen is self._screen
+                and self._shown_key == (hit[0], hit[1].getRect()) and self._chain[0].contains(point)
+                and 0 < (point - QPoint(*self._point)).manhattanLength() <= 3):
+            return
         self._refresh_timer.stop()
         previous_cell = self._cell
         self._cell = None
         self._visual_cells = ()
         self._last = QPoint(pos)
-        manager = ScreenManager.instance()
-        self._screen = screen = screen or manager.screen_at(pos)
-        hit = None
-        if screen is not None:
-            if point is None:
-                point = manager.logical_to_physical(pos, screen)
-            self._point = (point.x(), point.y())
-            hit = self._lookup(*self._point)
+        self._screen = screen
         if hit is None:
             self.pause()
             self._chain = []
             self._publish(None)
             return
+        self._point = point.toTuple()
         hwnd, window_rect = hit
         key = (hwnd, window_rect.getRect())
         if self._active and (self._active.key != key or self._active.point != self._point):
+            self._pending_steps = 0
+            self._parent_limit = None
             self._active = None
         x, y = self._point
         previous = self._hits.get(key)
@@ -477,12 +498,14 @@ class RegionDetector(QObject):
         level = 0
         if self._level and key == self._shown_key and self._chain and self._chain[0].contains(x, y):
             selected = self._chain[self._level]
-            same_leaf = all(abs(a - b) <= 2 for a, b in zip(chain[0].getCoords(), self._chain[0].getCoords()))
+            same_leaf = _same_box(chain[0], self._chain[0])
             if selected in chain and (same_leaf or self._level_point == self._point):
                 level = chain.index(selected)
         self._chain = chain
         self._level = level
-        self._publish(key)
+        if self._pending_steps and self._accepted:
+            self._advance()
+        self._publish(key, wheel=level != self._level)
 
     def _element_chain(self, key, window_rect, x, y):
         """点命中路径里包含该点的控件由内到外，去重后按面积排序。"""
@@ -499,6 +522,8 @@ class RegionDetector(QObject):
         if hung_hwnd is not None:
             self._token = object()
             resume = self._active is not None
+            self._pending_steps = 0
+            self._parent_limit = None
             self._active = self._worker = None
             self._watchdog.stop()
             _hung_hwnds[hung_hwnd] = time.monotonic()
@@ -515,7 +540,8 @@ class RegionDetector(QObject):
                 return
             self._worker = _Worker(self._channel)
             self._watchdog.start()
-        if self._active and not self._accepted and self._active.key == key and self._active.point == (x, y):
+        if (self._active and (not self._accepted or self._parent_limit is not None)
+                and self._active.key == key and self._active.point == (x, y)):
             return
         self._sequence += 1
         check_role = bool(self._visual_cells or self._cell or self._grid_request or key in self._control)
@@ -534,23 +560,31 @@ class RegionDetector(QObject):
         x, y = request.point
         if result.parents:
             inner, path, stamp, point = self._hits[key]
+            if not result.more_parents:
+                self._active = None
+                self._parent_limit = None
             if inner not in result.rects:
+                if not result.more_parents:
+                    self._pending_steps = 0
                 return
             path = path + [r for r in result.rects if r.contains(inner) and r not in path]
             self._hits[key] = inner, path, stamp, point
             self._paths[key, point] = inner, path, self._control.get(key)
-            self._active = None
+            if result.more_parents:
+                self._parent_limit = result.rects[0]
             self._show(key, x, y)
             return
         self._accepted = True
         window = QRect(*key[1])
         rects = [r for r in result.rects if _valid_rect(r.intersected(window), x, y, _MIN_ELEMENT)]
+        self._parent_limit = rects[-1] if rects and result.more_parents else None
         if (result.siblings and rects and rects[-1] in result.siblings and self._screen in self._frames):
             front = visible_sibling(self._frames[self._screen], result.siblings)
             if front and front != rects[-1]:
                 # 被挡住的同级元素及其补链不能作为滚轮可选的父级。
                 rects = [front]
                 self._active = None
+                self._parent_limit = None
         if result.control is not None and result.control in rects:
             self._control[key] = result.control.intersected(window)
         else:
@@ -584,6 +618,8 @@ class RegionDetector(QObject):
         self._shown_key = None
         self.confirmed = False
         self._level, self._chain = 0, []
+        self._pending_steps = 0
+        self._parent_limit = None
         if self._active is not None:
             self._active = None
             self._worker.submit(None)
@@ -592,6 +628,7 @@ class RegionDetector(QObject):
         """按下只信任该点的已知目标，空框让遮罩短暂等待同点结果。"""
         if self._stopping:
             return None
+        self._pending_steps = 0
         self.detect(pos, point, screen)
         if self._shown_key is None:
             return None
@@ -602,7 +639,7 @@ class RegionDetector(QObject):
         self._last_rect = QRect()
         self.detect(pos, point, screen)
 
-    def _publish(self, key):
+    def _publish(self, key, *, wheel=False):
         from .screen import ScreenManager
 
         pixels = self._chain[self._level] if self._chain else None
@@ -621,6 +658,7 @@ class RegionDetector(QObject):
         if not ready and (key, pixels, source) == (self._shown_key, self.pixels, self.source) and self._last_rect:
             return
         self._shown_key, self.pixels, self.source = key, pixels, source
+        self.wheel_transition = wheel
         self._last_rect = ScreenManager.instance().physical_rect_to_logical(pixels) if pixels else QRect()
         self.regionDetected.emit(QRect(self._last_rect))
 
@@ -665,11 +703,30 @@ class RegionDetector(QObject):
 
     def step_level(self, delta):
         """delta>0 选更外层的父元素，<0 回到更内层的子元素。"""
+        if self._active and not self._accepted and not self.confirmed:
+            self._pending_steps = max(0, self._pending_steps + delta)
+            return
         if not self._chain or not self._chain[0].contains(*self._point):
             return
+        self._pending_steps += delta
+        self._advance()
+        self._publish(self._shown_key, wheel=True)
+
+    def _advance(self):
+        # 只对滚轮折叠近似重合的边界，保留原始像素、普通悬停和按格拖选的命中链。
+        levels = [0]
+        for i, rect in enumerate(self._chain[1:], 1):
+            # 首包可能只给出文字和整张表，尚未证实中间没有单元格。
+            if self._parent_limit is not None and i > self._level and not self._parent_limit.contains(rect):
+                break
+            if not _same_box(rect, self._chain[levels[-1]]):
+                levels.append(i)
+        current = sum(i <= self._level for i in levels) - 1
+        target = max(0, current + self._pending_steps)
+        index = min(target, len(levels) - 1)
+        self._pending_steps = target - index if self._parent_limit is not None else 0
+        self._level = levels[index]
         self._level_point = self._point
-        self._level = max(0, min(len(self._chain) - 1, self._level + delta))
-        self._publish(self._shown_key)
 
     def shutdown(self):
         if self._stopping:
@@ -1125,7 +1182,11 @@ class _Accessibility:
             self._release(self._deep[0])
             self._deep = None
 
-    def ancestors(self, interrupted):
+    @property
+    def has_parents(self):
+        return self._deep is not None
+
+    def ancestors(self, interrupted, first_parent=None):
         """沿上次点命中最深对象的 accParent 走到窗口，返回补全后的路径（由外到内）。
 
         矩形相同不代表是同一个对象（包装层常和子元素一样大），只在到达窗口或越界时停。
@@ -1154,6 +1215,10 @@ class _Accessibility:
                 if rect == stop or not rect.contains(x, y):
                     break
                 found.append(rect)
+                if first_parent and rect.contains(rects[-1]) and not _same_box(rect, rects[-1]):
+                    # 更外层可能还要多次跨进程查询，第一档不必等待全部完成。
+                    first_parent([rect, rects[-1]])
+                    first_parent = None
         except OSError:
             complete = False  # 某层取父对象失败：先用已经补到的祖先，下次再重试。
         finally:

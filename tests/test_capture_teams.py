@@ -13,6 +13,7 @@ from tools.check_snap_hit import FakeAccessible, FakeUiaTree, FakeUser32, WINDOW
 
 POINT = QPoint(115, 100)
 BUTTON = QRect(100, 90, 35, 25)
+PANEL = QRect(70, 60, 160, 80)
 
 
 def wait_for(predicate):
@@ -156,8 +157,12 @@ def blocked_server(pipe):
             time.sleep(10)
         return [BUTTON]
 
-    provider = Mock(hit_path=hit, control=BUTTON, weak=False, siblings=(BUTTON, WINDOW), warm=Mock(return_value=None),
-                    ancestors=Mock(return_value=[WINDOW, BUTTON]))
+    def parents(_interrupted, first):
+        first([PANEL, BUTTON])
+        return [WINDOW, PANEL, BUTTON]
+
+    provider = Mock(hit_path=hit, control=BUTTON, weak=False, siblings=(BUTTON, WINDOW), has_parents=True,
+                    warm=Mock(return_value=None), ancestors=parents)
     with patch.object(snap, "_Accessibility", return_value=provider):
         teams._serve(pipe)
 
@@ -174,7 +179,9 @@ def test_teams_process_released_on_cancel_and_timeout(monkeypatch):
             probe.warm(7, (110, 100))
             assert probe.hit_path(7, 110, 100) == [BUTTON]
             assert probe.control == BUTTON and probe.siblings == (BUTTON, WINDOW)
-            assert probe.ancestors(stopped.is_set) == [WINDOW, BUTTON]
+            received = []
+            assert probe.ancestors(stopped.is_set, received.append) == [WINDOW, PANEL, BUTTON]
+            assert received == [[PANEL, BUTTON]]
             pid = probe._process.pid
             if cancel:
                 stopped.set()

@@ -341,9 +341,9 @@ class ScreenShotWindow(QObject):
                     self._commit_click()
             return
         if rect != self._snap_rect or pixels != self._snap_pixels:
-            self._show_snap(rect, animate=True, pixels=pixels)
+            self._show_snap(rect, animate=True, pixels=pixels, wheel=self._snap.wheel_transition)
 
-    def _show_snap(self, rect, animate=False, pixels=None):
+    def _show_snap(self, rect, animate=False, pixels=None, *, wheel=False):
         """同 PixPin 的选框切换动画：换元素时旧框滑到新框；出现、消失和按下时直接到位。"""
         now = time.monotonic()
         old, new = self._shown_pixels or self._snap_shown, pixels or rect
@@ -356,12 +356,14 @@ class ScreenShotWindow(QObject):
         self._snap_pixels = pixels
         self._expand_wait.stop()
         self._snap_anim.stop()
+        if self._snap_anim.duration():
+            self._snap_anim.setDuration(T.MOTION_SNAP_WHEEL if wheel else T.MOTION_SNAP)
         if self._reveal_from is not None:
             self.update(QRegion(self._snap_shown))
             self._reveal_from = None
         self._snap_emphasis = 0.0
         # 经过子元素之间的空隙时只推迟亮区扩张，按下仍取当前点的真实目标。
-        if (animate and pixels and self._shown_pixels and pixels.contains(self._shown_pixels)
+        if (animate and not wheel and pixels and self._shown_pixels and pixels.contains(self._shown_pixels)
                 and self._snap.automatic_element):
             area = self._snap_shown.width() * self._snap_shown.height()
             if rect.width() * rect.height() >= max(2 * area, area + T.SNAP_EXPAND_MIN_AREA):
