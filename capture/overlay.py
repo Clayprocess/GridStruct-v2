@@ -66,6 +66,9 @@ class ScreenShotWindow(QObject):
         self._snap_from = QRect()
         self._snap_emphasis = 0.0
         self._snap_at = 0.0
+        self._expand_wait = QTimer(self, singleShot=True, interval=T.SNAP_EXPAND_DELAY)
+        self._expand_wait.timeout.connect(self._reveal_parent)
+        self._reveal_from = None
         self._snap_anim = tween(self, T.MOTION_SNAP)
         self._snap_anim.setStartValue(0.0)
         self._snap_anim.setEndValue(1.0)
@@ -206,6 +209,7 @@ class ScreenShotWindow(QObject):
             return
         self._closed = True
         self._stop_input()
+        self._expand_wait.stop()
         self._snap_anim.stop()
         QApplication.instance().removeEventFilter(self)
         self._manager.changed.disconnect(self._screens_changed)
@@ -238,6 +242,8 @@ class ScreenShotWindow(QObject):
         self._clear_press()
         self._replacement = QRect()
         self._snap_pixels = self._shown_pixels = None
+        self._expand_wait.stop()
+        self._reveal_from = None
         self._snap_anim.stop()
         self.selectionChanged.emit(QRect())
         self._snap.shutdown()
@@ -343,12 +349,24 @@ class ScreenShotWindow(QObject):
         old, new = self._shown_pixels or self._snap_shown, pixels or rect
         distance = max(abs(a - b) for a, b in zip(old.getCoords(), new.getCoords()))
         # 快扫相邻格不追尾；同点切层则从当前画面转向，不能用时间防抖吞掉反向操作。
-        sweep = (now - self._snap_at) * 1000 < T.MOTION_SNAP and not (self._snap_pixels or self._snap_rect).intersects(new)
+        sweep = ((now - self._snap_at) * 1000 < T.SNAP_SWEEP_INTERVAL
+                 and not (self._snap_pixels or self._snap_rect).intersects(new))
         self._snap_at = now if animate and rect else 0.0
         self._snap_rect = QRect(rect)
         self._snap_pixels = pixels
+        self._expand_wait.stop()
         self._snap_anim.stop()
+        if self._reveal_from is not None:
+            self.update(QRegion(self._snap_shown))
+            self._reveal_from = None
         self._snap_emphasis = 0.0
+        # 经过子元素之间的空隙时只推迟亮区扩张，按下仍取当前点的真实目标。
+        if (animate and pixels and self._shown_pixels and pixels.contains(self._shown_pixels)
+                and self._snap.automatic_element):
+            area = self._snap_shown.width() * self._snap_shown.height()
+            if rect.width() * rect.height() >= max(2 * area, area + T.SNAP_EXPAND_MIN_AREA):
+                self._expand_wait.start()
+                return
         if animate and not sweep and self._snap_anim.duration() and old and new and distance > 2:
             # 大跨度只强调目标外沿，不让整个页面横穿屏幕。
             self._snap_from = QRect(old) if distance <= 160 else QRect()
@@ -358,10 +376,23 @@ class ScreenShotWindow(QObject):
         else:
             self._move_snap(rect, pixels)
 
+    def _reveal_parent(self):
+        if not self._snap_anim.duration():
+            self._move_snap(self._snap_rect, self._snap_pixels)
+            return
+        self._reveal_from = self._shown_pixels
+        self._snap_from = QRect()
+        self._snap_anim.start()
+        self._snap_anim.setCurrentTime(2)
+
     def _snap_step(self, t):
         if not self._snap_from:
             self._snap_emphasis = 1.0 - t
             self._move_snap(self._snap_rect, self._snap_pixels)
+            if self._reveal_from is not None:
+                self.update(QRegion(self._snap_rect))
+                if t == 1:
+                    self._reveal_from = None
             return
         # 在原生坐标插值，不能跨混合 DPI 屏幕直接插值逻辑外接框。
         target = self._snap_pixels or self._snap_rect
@@ -580,6 +611,8 @@ class ScreenShotWindow(QObject):
 
     def _move(self, sample, modifiers):
         previous, dirty = self._display_selection(), self._hover_region()
+        if self._expand_wait.isActive() and sample[1] != self._pointer_pixel:
+            self._expand_wait.start()
         self._pointer_pos, self._pointer_pixel, self._pointer_screen = sample
         pos = self._pointer_pos
         self._pick_pixel()
@@ -1101,6 +1134,12 @@ class _ScreenOverlay(QWidget):
             painter.setClipRegion(QRegion(bounds) - QRegion(lit))
             painter.fillRect(bounds, _DIM)
             painter.setClipping(False)
+            if c._reveal_from is not None:
+                previous = c._reveal_from.translated(-self.frame.physical_origin)
+                painter.setOpacity(c._snap_emphasis)
+                for part in QRegion(lit) - QRegion(previous):
+                    painter.fillRect(part, _DIM)
+                painter.setOpacity(1)
             if not lit.isNull():
                 # 保留不同阶段的线宽，描边始终在内容外侧。
                 preview = c._sel.isNull() or c._drag_mode == "create" or bool(c._replacement)

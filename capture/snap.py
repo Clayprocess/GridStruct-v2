@@ -659,6 +659,10 @@ class RegionDetector(QObject):
         grid = self.grid_at(point)
         return grid.cells if grid else ()
 
+    @property
+    def automatic_element(self):
+        return not self._only_window and self._level == 0 and self._cell is None
+
     def step_level(self, delta):
         """delta>0 选更外层的父元素，<0 回到更内层的子元素。"""
         if not self._chain or not self._chain[0].contains(*self._point):

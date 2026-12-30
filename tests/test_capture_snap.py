@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtTest import QTest
 from shiboken6 import isValid
 
 from capture import DesktopCapture, ScreenFrame, ScreenManager, ScreenShotWindow, snap
@@ -710,6 +711,65 @@ def test_reduced_motion(desktop, monkeypatch):
     assert c._snap_shown == target and c._snap_anim.duration() == 0
 
 
+@pytest.mark.parametrize("action", ["cross", "stay", "click", "close", "reduced"])
+def test_cross_gap_does_not_flash_parent(detector, action):
+    c, d = detector
+    c._snap_anim.setDuration(T.MOTION_SNAP)
+    d.detect(CLOSE.center())
+    reply(d, [CLOSE])
+    c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+    if action == "reduced":
+        c._snap_anim.setDuration(0)
+
+    def brightness(point=QPoint(400, 300)):
+        return render(c._windows[0], 1).pixelColor(point).lightness()
+
+    dim = brightness()
+    lit = brightness(CLOSE.center())
+    d.detect(QPoint(133, 18))
+    reply(d, [WINDOW])
+    assert d.pixels == WINDOW
+    assert c._shown_pixels == CLOSE and c._expand_wait.isActive() and brightness() == dim
+    if action == "close":
+        c.close()
+        assert not c._expand_wait.isActive()
+        return
+    if action == "click":
+        c.mouse_press(event(QPoint(133, 18)))
+        c.mouse_release(event(QPoint(133, 18)))
+        assert c.selection_pixels == WINDOW and not c._expand_wait.isActive()
+        return
+    if action in ("stay", "reduced"):
+        QTest.qWait(T.SNAP_EXPAND_DELAY + 30)
+        assert not c._expand_wait.isActive() and c._shown_pixels == WINDOW
+        if action == "stay":
+            c._snap_anim.setCurrentTime(30)
+            mid = brightness()
+            assert brightness(CLOSE.center()) == lit
+            c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+            assert dim < mid < brightness()
+        assert brightness() > dim and c._reveal_from is None
+        return
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB])
+    c._snap_anim.setCurrentTime(T.MOTION_SNAP)
+    assert c._shown_pixels == NEXT_TAB and not c._expand_wait.isActive() and brightness() == dim
+
+
+def test_slow_crossing_keeps_parent_dim(detector):
+    c, d = detector
+    c._show_snap(CLOSE, pixels=CLOSE)
+    for x in (150, 220, 290, 360):
+        c.mouse_move(event(QPoint(x, 18)))
+        reply(d, [WINDOW])
+        QTest.qWait(T.SNAP_EXPAND_DELAY // 3)
+        assert c._shown_pixels == CLOSE
+    last = CLOSE.translated(300, 0)
+    c.mouse_move(event(last.center()))
+    reply(d, [last])
+    assert c._shown_pixels == last and not c._expand_wait.isActive()
+
+
 def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
     c, d = detector
     c._snap_anim.setDuration(T.MOTION_SNAP)
@@ -724,7 +784,7 @@ def test_snap_motion_isolated_and_immediate(detector, monkeypatch):
     clock[0] += .3
     final = box.translated(40, 0)
     c._show_snap(final, animate=True, pixels=final)
-    assert 50 <= c._snap_anim.duration() <= 70
+    assert 100 <= c._snap_anim.duration() <= 140
     assert c._snap_shown != final
     c._snap_step(.5)
     d._windows = [(7, final)]
