@@ -94,6 +94,13 @@ def check(app, folder, mode):
     pane.markdown.click()
     assert "# Field guide" in app.clipboard().text()
     assert "0034" in app.clipboard().text()
+    path = folder / f"{mode}.txt"
+    with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")), \
+            patch("table.dialog.show_toast"):
+        QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+    text = path.read_text(encoding="utf-8")
+    assert "Field guide\n\n" in text
+    assert "Item name\tUnit count\tDelivery date\nPaper lanterns\t0034\t2026-06-07\nPlant pots\t0012\tNext week" in text
 
     def capture(name):
         flush(app)
@@ -338,4 +345,6 @@ if __name__ == "__main__":
     check_shared_projection(app)
     check_queue(app)
     app.aboutToQuit.emit()
+    # 离屏剪贴板最后持有 Python 创建的 QMimeData，须在解释器退出前释放。
+    app.clipboard().clear()
     print("PASS 分栏双表、草稿冲突、翻页迟到、单栏增量重译、复制与表格回写", folder)

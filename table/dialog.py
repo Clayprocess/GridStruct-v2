@@ -2532,7 +2532,8 @@ class TableDialog(BaseDialog):
         path, _ = QFileDialog.getSaveFileName(self, "导出文字", "识别文字.txt", "文本文件 (*.txt)")
         if path:
             try:
-                Path(path).write_text(text, encoding="utf-8")
+                # 表格 TSV 自带 CRLF，段落用 LF。交给文本文件统一换行前去掉已有的回车。
+                Path(path).write_text(text.replace("\r\n", "\n"), encoding="utf-8")
             except OSError as exc:
                 logging.exception("导出识别文字失败")
                 show_message(self, "无法导出文字", save_error_hint(exc))
