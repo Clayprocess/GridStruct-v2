@@ -965,12 +965,15 @@ def plan_overlay_patches(prev_bgra: np.ndarray, curr_bgra: np.ndarray, delta: in
             continue
         if x == 0 or y == 0 or x+w == b.shape[1] or y+h == len(b):
             continue
-        # 新按钮遮住旧帧留白时也会形成同形残差，只有旧帧本身有轮廓才授权修补。
+        # 新出现的按钮也会在留白和字缝中留下同形残差。只认两帧在同一屏幕位置
+        # 共有、且强于补入内容的轮廓，避免把新遮挡反向盖进清晰正文。
         box = np.s_[y-1:y+h+1, x-1:x+w+1]
         kernel = np.ones((3, 3), np.uint8)
-        border = cv2.morphologyEx((labels[box] == i).astype(np.uint8), cv2.MORPH_GRADIENT, kernel)
-        contrast = cv2.morphologyEx(a[box], cv2.MORPH_GRADIENT, kernel).max(2)
-        if np.count_nonzero(contrast[border != 0] > 64) < .5 * border.sum():
+        border = cv2.morphologyEx((labels[box] == i).astype(np.uint8), cv2.MORPH_GRADIENT, kernel) != 0
+        old, current, replacement = (cv2.morphologyEx(view[box], cv2.MORPH_GRADIENT, kernel).max(2)
+                                     for view in (a, fixed, b))
+        shared = np.minimum(old, current)
+        if np.count_nonzero(border & (shared > 64) & (shared > replacement)) < .5 * border.sum():
             continue
         region = np.s_[y:y+h, x:x+w]
         selected = (labels[region] == i) & (still[region] != 0) & diff[region].any(2)
