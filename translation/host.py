@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
-from multiprocessing import BufferTooShort
+from multiprocessing import BufferTooShort, Pipe
+from multiprocessing.connection import wait
 import os
 from pathlib import Path
 import secrets
@@ -58,7 +59,7 @@ def _receive(pipe):
     return message
 
 
-def _handle(pipe, service, executor):
+def _handle(pipe, service, executor, wakeup_rx, wakeup_tx):
     # 原文和最终结果只在本次调用内持有，不能留到下次读管道。
     rid, kind, payload = _receive(pipe)
     if kind == "cancel":
@@ -78,12 +79,17 @@ def _handle(pipe, service, executor):
         )
     else:
         raise TranslationError("离线翻译服务连接中断，请重试。") from _Diagnostic("翻译请求无效。")
+    # 工作线程完成后经单字节管道唤醒 wait()，兼顾 Windows NamedPipe 与 POSIX Pipe。
+    result.add_done_callback(lambda _: wakeup_tx.send_bytes(b"1"))
     try:
-        while not result.done():
-            if pipe.poll(0.025):
-                incoming, action, _ = _receive(pipe)
-                if incoming == rid and action == "cancel":
-                    cancel.set()
+        while True:
+            ready = wait([pipe, wakeup_rx])
+            if wakeup_rx in ready:
+                wakeup_rx.recv_bytes()
+                break
+            incoming, action, _ = _receive(pipe)
+            if incoming == rid and action == "cancel":
+                cancel.set()
         text = result.result()
     except TranslationCancelled as exc:
         _send(pipe, rid, "cancelled", str(exc))
@@ -97,11 +103,13 @@ def _handle(pipe, service, executor):
 
 
 def _serve(pipe, service):
-    with pipe, ThreadPoolExecutor(1) as executor:
+    wakeup_rx, wakeup_tx = Pipe(duplex=False)
+    # executor 先于唤醒管道退出，保证在途回调写出后才关闭句柄。
+    with pipe, wakeup_rx, wakeup_tx, ThreadPoolExecutor(1) as executor:
         try:
             _send(pipe, "", "hello", _endpoint())
             while True:
-                _handle(pipe, service, executor)
+                _handle(pipe, service, executor, wakeup_rx, wakeup_tx)
         except TranslationError as exc:
             exc.log_diagnostic("翻译管道已关闭")
         except (EOFError, OSError, ValueError):
@@ -222,7 +230,7 @@ def _connect(*, start=True, cancel=None):
                 remaining = end - monotonic()
                 if remaining <= 0:
                     raise TranslationError("离线翻译响应超时，请重试。") from ValueError("共享翻译服务握手超时。")
-                if pipe.poll(min(.05, remaining)):
+                if pipe.poll(min(.01, remaining)):
                     break
             _check_cancel(cancel)
             if _receive(pipe) != ["", "hello", name]:
@@ -347,9 +355,10 @@ class TranslationClient:
                 cancelled = True
                 _send(pipe, rid, "cancel")
                 deadline = monotonic() + 4
-            if monotonic() >= deadline:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
                 raise TranslationError("离线翻译响应超时，请重试。") from ValueError("共享翻译服务响应超时。")
-            if not pipe.poll(0.025):
+            if not pipe.poll(min(0.005, remaining)):
                 continue
             incoming, kind, value = _receive(pipe)
             if incoming != rid:

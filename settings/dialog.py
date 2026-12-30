@@ -567,12 +567,9 @@ class SettingsDialog(BaseDialog):
         self._download.forceActiveFocus()
 
     def _refresh_glossary(self):
-        from translation import load_glossary
-
-        glossary = load_glossary(settings=self._s)
-        self._glossary = glossary
-        self._root.setProperty("glossaryEnabled", glossary.enabled)
-        self._glossary_enabled.setChecked(glossary.enabled)
+        enabled = translation_glossary_enabled(self._s)
+        self._root.setProperty("glossaryEnabled", enabled)
+        self._glossary_enabled.setChecked(enabled)
 
     def _open_glossary(self):
         from translation import open_glossary_dir

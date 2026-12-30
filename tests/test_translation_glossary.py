@@ -213,3 +213,78 @@ def test_ensure_current_reloads_external_file_changes_and_new_files(tmp_path):
     write(extra, "source,target\nOther,新增\n")
     glossary.ensure_current()
     assert glossary.lookup("Other") == "新增"
+
+
+def test_disabled_reload_short_circuits_without_reading_disk(tmp_path, monkeypatch):
+    import translation.glossary as module
+
+    write(tmp_path / "terms.tsv", "source\ttarget\nTerm\t译文\n")
+    calls = 0
+    original_read = module._read_file
+
+    def counting_read(path):
+        nonlocal calls
+        calls += 1
+        return original_read(path)
+
+    monkeypatch.setattr(module, "_read_file", counting_read)
+    glossary = Glossary(tmp_path, enabled=False)
+    assert calls == 0
+    assert glossary.entries == {}
+    assert glossary.files == ()
+    assert glossary.fingerprint == ""
+    glossary.ensure_current()
+    assert calls == 0
+    glossary.reload(enabled=True)
+    assert calls == 1
+    assert glossary.lookup("Term") == "译文"
+
+
+def test_load_glossary_caches_by_signature_and_reloads_on_change(tmp_path, monkeypatch):
+    import os
+    import time
+    import translation.glossary as module
+
+    terms = tmp_path / "terms.tsv"
+    write(terms, "source\ttarget\nTerm\t初版\n")
+    calls = 0
+    original_read = module._read_file
+
+    def counting_read(path):
+        nonlocal calls
+        calls += 1
+        return original_read(path)
+
+    monkeypatch.setattr(module, "_read_file", counting_read)
+    settings = MemorySettings({"translation/glossary_enabled": True})
+    first = module.load_glossary(settings=settings, directory=tmp_path)
+    second = module.load_glossary(settings=settings, directory=tmp_path)
+    assert first is second
+    assert calls == 1
+    assert second.lookup("Term") == "初版"
+
+    time.sleep(0.002)
+    write(terms, "source\ttarget\nTerm\t新版\n")
+    os.utime(terms, None)
+    third = module.load_glossary(settings=settings, directory=tmp_path)
+    assert third is first
+    assert calls == 2
+    assert third.lookup("Term") == "新版"
+
+    # 独立配置组合互不串台，且模块级导入不会污染已缓存的关闭实例。
+    disabled = module.load_glossary(settings=MemorySettings({"translation/glossary_enabled": False}), directory=tmp_path)
+    assert disabled is not first
+    assert not disabled.enabled
+    src = tmp_path / "incoming.csv"
+    write(src, "source,target\nAdded,导入\n", "utf-8-sig")
+    module.import_glossary_file(src, settings=MemorySettings({"translation/glossary_enabled": False}),
+                                directory=tmp_path / "sub")
+    assert not disabled.enabled
+
+
+def test_streaming_utf8_bom_csv_and_ascii_fast_path(tmp_path):
+    write(tmp_path / "bom.csv", "# 注释\n\nsource,target\n  Net   Income ,净利润\n", "utf-8-sig")
+    glossary = Glossary(tmp_path, enabled=True)
+    assert glossary.lookup("net income") == "净利润"
+    assert glossary.lookup("NET   INCOME:") == "净利润："
+    assert glossary.lookup("净利润") is None
