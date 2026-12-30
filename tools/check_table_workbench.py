@@ -768,6 +768,9 @@ def check_table_picker(mode):
     QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(menu.actions()[1]).center())
     assert dialog._state.current == 1
     dialog.resize(1800, 900)
+    # 检查标签展开与下一次布局之间的绘制帧，等事件队列清空会错过来源被遮住的瞬间。
+    dialog.space.arrange()
+    assert dialog._text_source.isVisible() and picker.geometry().right() < dialog._text_source.x()
     app.processEvents()
     assert not picker.geometry().intersects(dialog._copy_button.geometry())
     dialog.grab().save(str(output / f'{mode}-many-tables-wide.png'))

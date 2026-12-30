@@ -143,6 +143,9 @@ class TablePicker(QFrame):
         self.setObjectName("TablePicker")
         self._tabs = tabs
         self.available = 180
+        self._preferred_width = T.WORKBENCH_PILL_HEIGHT
+        self.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        self.setMinimumWidth(T.WORKBENCH_PILL_HEIGHT)
         self._layout_signature = None
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
@@ -166,6 +169,9 @@ class TablePicker(QFrame):
         self._reveal_timer.timeout.connect(self.reveal_current)
         tabs.currentChanged.connect(lambda _index: self._reveal_timer.start(0))
         self.hide()
+
+    def sizeHint(self):
+        return QSize(self._preferred_width, T.WORKBENCH_PILL_HEIGHT)
 
     def _choose(self):
         menu = QMenu(self)
@@ -212,7 +218,10 @@ class TablePicker(QFrame):
         self._back.setVisible(overflow)
         self._forward.setVisible(overflow)
         width = T.WORKBENCH_PILL_HEIGHT if compact else min(available, content_width)
-        self.setFixedSize(width, T.WORKBENCH_PILL_HEIGHT)
+        # 让页脚一次分配标签和来源的位置。强制改宽会在相邻控件移动前先盖住它们一帧。
+        if width != self._preferred_width:
+            self._preferred_width = width
+            self.updateGeometry()
         self._row.activate()
         signature = (self._tabs.count(), available, tab_width)
         if reveal or signature != self._layout_signature:
