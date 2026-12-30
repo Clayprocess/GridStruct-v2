@@ -29,8 +29,7 @@ p { max-width: 58ch }
 }
 .hero::after { z-index: -1 }
 .intro { text-align: center; width: 100%; padding: 12px 0 52px }
-.wordmark { display: inline-block; position: relative }
-.version { position: absolute; top: 15%; left: calc(100% + 14px); font-size: 13px; color: var(--platinum) }
+.platform { color: var(--silver) }
 .intro > p { color: var(--platinum); margin: 20px auto 30px; font-size: var(--fs-lead); line-height: 1.68; text-wrap: balance }
 .hero #download { max-width: min(90%,620px) }
 .hero .primary:hover { color: var(--accent); background: var(--white) }
@@ -126,7 +125,7 @@ article section { padding-top: var(--space) }
 .stage > .modes button[aria-pressed=true] { color: var(--ink); font-weight: 500; box-shadow: inset 0 -1px var(--ink) }
 [data-stage=words] > .modes { --text: var(--platinum); --ink: var(--white); position: absolute; top: 8px; inset-inline: 0; z-index: 2; gap: 22px; font-size: var(--fs-sm) }
 
-.more { display: block; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text) }
+a.more { display: flex; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text) }
 .more:hover { color: var(--active) }
 .statement { max-width: none; padding-block: 76px; text-align: center; font-size: var(--fs-section); line-height: 1.55; letter-spacing: -.025em; font-weight: 500; color: var(--ink) }
 .statement span { display: inline-block }
@@ -395,7 +394,8 @@ article section { padding-top: var(--space) }
   .directory { padding-bottom: 10px; gap: 8px }
   .sequence { height: clamp(416px,80cqw,500px) }
   [data-stage=words] .sequence { min-height: 460px }
-  .directory a { display: block; padding-top: 14px; font-size: var(--fs-sm) }
+  .directory a { display: flex; align-content: start; flex-wrap: wrap; padding-top: 14px; font-size: var(--fs-sm); row-gap: 0 }
+  .directory span { flex-basis: 100%; white-space: normal }
   .directory span { display: block; font-size: 11.5px; margin-top: 4px; text-wrap: balance }
   .directory a::after, .directory span::before { display: none }
   .stage:has(.steps), [data-stage=excel]:has(.steps), .heading, .pair, #adjust, #settings :is(.heading,.pair) { grid-template-columns: minmax(0,1fr); gap: 24px }
@@ -418,7 +418,6 @@ article section { padding-top: var(--space) }
   .actions { flex-direction: column; gap: 18px }
   .intro { padding: 15px 0 34px }
   .aperture { --unit: min(15.8vw,8.6svh) }
-  .version { font-size: 11.5px; left: calc(100% + 7px) }
   .intro > p { max-width: 89%; margin: 16px auto 24px }
   .directory { grid-template-columns: 1fr 1fr 1.18fr }
   .directory a { min-height: 64px }

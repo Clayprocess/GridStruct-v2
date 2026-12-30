@@ -447,8 +447,9 @@ def test_guide(site, tmp_path):
     main([*args, "--guide", str(guide)])
     html = objects["guide.html"].decode()
     assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
-    assert 'href="https://downloads.clayclay.cc/stable/GridStruct-V2-v2.1-portable.zip"' in html
-    assert "curl.exe -C - -L -O https://downloads.clayclay.cc/stable/GridStruct-V2-v2.1-portable.zip" in html
+    assert html.count('href="https://gridstruct.clayclay.cc/download"') == 2
+    assert "curl.exe -L -o GridStruct-V2-portable.zip https://gridstruct.clayclay.cc/download" in html
+    assert "GridStruct-V2-v" not in html and "-C -" not in html
     assert "<details " in html and "<details open" not in html
     assert all(word in html for word in ("截图与贴图", "二维码", "离线解码", "主动点击", "HTTP(S)", "系统默认浏览器"))
     assert all(word in html for word in ("卸载", "关闭开机自启", "系统托盘", "删除便携程序目录", "user-data", "不上传"))
@@ -497,7 +498,9 @@ def test_guide_only_preflight_never_writes(site, guide_only, fault):
     if fault == "version":
         guide_only.extend(["--version", "2.1.0"])
     elif fault == "stale_page":
-        build_guide(Path(guide_only[-1]), "2.0", BASE)
+        page = Path(guide_only[-1])
+        page.write_bytes(page.read_bytes().replace(b"https://gridstruct.clayclay.cc/download",
+                                                   f"{BASE}/GridStruct-V2-v1.0-portable.zip".encode()))
     elif fault == "manifest":
         faults["public", "GET", MANIFEST] = response(200, b'{"version": "2.1"}')
     else:

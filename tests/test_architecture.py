@@ -77,12 +77,12 @@ def test_qml_architecture():
 def test_icon_sources():
     check_icon_files(ROOT)
     check_icon_references(ROOT)
-    assert len(MANIFEST) == 83
+    assert len(MANIFEST) == 85
     paths = set()
     for key in MANIFEST:
         svg = ElementTree.parse(ROOT / f"assets/icons/{key}.svg").getroot()
         assert svg.get("width") == svg.get("height") == "24", key
-        assert svg.get("viewBox") == ("0 0 24 24" if key == "longshot" else "0 0 960 960"), key
+        assert svg.get("viewBox") == {"longshot": "0 0 24 24", "github": "0 0 98 98"}.get(key, "0 0 960 960"), key
         assert svg.get("fill") == "currentColor", key
         assert len(svg) == 1 and svg[0].tag == "{http://www.w3.org/2000/svg}path", key
         assert set(svg[0].attrib) == {"d"}, key

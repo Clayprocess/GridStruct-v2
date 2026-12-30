@@ -1,4 +1,4 @@
-"""独立生成 GridStruct 使用说明，默认回链官网，供便携版的下载站入口使用。"""
+"""独立生成 GridStruct 使用说明，默认回链项目主页，供便携版的下载站入口使用。"""
 
 import argparse
 from pathlib import Path
@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.guide import reference
-from tools.guide.common import BASE_URL, HOME_URL, PROJECT, Edition, page_href
+from tools.guide.common import BADGE, BASE_URL, HOME_URL, PROJECT, Edition, icon, page_href
 from tools.guide.common import default_version as default_version, portable_url as portable_url
 
 
@@ -25,19 +25,19 @@ def render_manual(edition, home_href):
         ('privacy', '隐私与卸载', '隐私与彻底卸载', reference.privacy()),
         ('shortcuts', '快捷键', '快捷键全景速查', reference.shortcuts()),
     )
-    back = (home, '返回官网')
+    back = (home, icon('gridstruct') + '返回项目主页')
     nav = [back, *((f'#{key}', short) for key, short, _, _ in chapters if key != 'privacy')]
     toc = ''.join(f'<a href="#{key}">{title}</a>' for key, _, title, _ in chapters)
     sections = []
     for key, _, title, content in chapters:
         demo = ''
         if key in ('capture', 'desktop', 'workbench', 'excel', 'settings'):
-            demo = f'<a href="{home}#{key}">看动图演示 <i class="icon arrow-up-right"></i></a>'
+            demo = f'<a href="{home}#{key}">{icon("gridstruct")}看动图演示</a>'
         sections.append(f'<section id="{key}"><div class="heading"><h2>{title}</h2>{demo}</div>\n{content}</section>')
     main = f'''<div class="intro">
-<div><h1>GridStruct-V2 使用说明</h1><span class="version">v{edition.version}</span>
+<div><h1>GridStruct-V2 使用说明</h1><span class="platform">{BADGE}</span>
 <p>从第一张截图到核对整份报表，按手头的任务查找操作。<br>按 <kbd>Ctrl+F</kbd> 搜全文，或直接查<a href="#shortcuts">快捷键</a>。</p>
-<a class="tour" href="{home}">查看官网动态演示 →</a></div>
+<a class="tour" href="{home}">{icon("gridstruct")}查看项目主页动态演示 →</a></div>
 <div>{edition.download()}</div></div>
 <div class="manual"><nav id="chapters" aria-label="使用说明目录">{toc}</nav>
 <article>{''.join(sections)}</article></div>'''
@@ -53,9 +53,9 @@ def build_guide(output, version=None, base_url=BASE_URL, home_href=HOME_URL):
 
 
 def add_options(parser, home_href):
-    parser.add_argument('--version', help='发布版本号，默认读取 settings/dialog.py 的 _VERSION')
-    parser.add_argument('--base-url', default=BASE_URL, help='下载地址前缀')
-    parser.add_argument('--home-href', default=home_href, help='官网地址（默认 %(default)s）')
+    parser.add_argument('--version', help='校验发布版本号，默认读取 settings/dialog.py 的 _VERSION，页面不显示版本')
+    parser.add_argument('--base-url', default=BASE_URL, help='校验发布源地址，页面下载入口固定指向稳定版')
+    parser.add_argument('--home-href', default=home_href, help='项目主页地址（默认 %(default)s）')
 
 
 def main(argv=None):
