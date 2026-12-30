@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 import translation as tr
-from settings import SettingsDialog
+from settings import SettingsDialog, VERSION
 from tools.check_translation_package import OfflineInstall
 from tools.check_translation_ui import wait
 from styles import apply_theme, tokens as T
@@ -392,8 +392,10 @@ def check_corners(dialog):
 def check_about_motion(app):
     from xml.etree import ElementTree
 
-    with patch("ui.motion.motion_enabled", return_value=True):
+    with patch("ui.motion.motion_enabled", return_value=True), \
+            patch("settings.dialog.sys", SimpleNamespace(platform=sys.platform, frozen=True)):
         dialog = SettingsDialog()
+    assert dialog._item("identityVersion").property("text") == f"v{VERSION} · Windows 便携版"
     dialog.resize(920, 660)
     dialog.show()
     dialog.activateWindow()
@@ -795,7 +797,6 @@ def check_app_updates(app, config):
     from urllib.request import OpenerDirector
     from ssl import SSLCertVerificationError
 
-    from settings import VERSION
     from tools.build_release_manifest import build_release
     from tools.build_portable import EXECUTABLES, MODELS
 
@@ -864,6 +865,7 @@ def check_app_updates(app, config):
         QTest.qWait(50)
         assert address.isVisible() and address.height() == action.height() == 32
         assert VERSION in dialog._item("identityVersion").property("text") and not requests
+        assert dialog._item("identityVersion").property("text") == f"v{VERSION} · 源码运行"
 
         def capture(state):
             for mode in ("light", "dark"):

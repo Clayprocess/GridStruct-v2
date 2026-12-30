@@ -19,6 +19,7 @@ Rectangle {
     property bool windows: false
     property bool feedback: false
     property string version
+    property string edition
     property string hotkeyError
     property var packageInfo: ({})
     property bool glossaryEnabled: false
@@ -657,12 +658,12 @@ Rectangle {
                 AboutHero {
                     id: aboutHero
                     objectName: "aboutHero"
-                    version: root.version
+                    version: root.version + " · " + root.edition
                     query: root.query
                     selected: root.page === 6
                     inViewport: y + height + root.contentTop > scroll.contentY + g.caption
                         && y + root.contentTop < scroll.contentY + scroll.availableHeight
-                    keywords: "关于 GridStruct-V2 复制版本号 Windows 便携版 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
+                    keywords: "关于 GridStruct-V2 复制版本号 " + version + " 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
                 }
                 Section {
                     category: 6

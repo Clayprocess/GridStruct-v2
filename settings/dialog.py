@@ -284,6 +284,7 @@ class SettingsDialog(BaseDialog):
         self._root.setProperty("windows", windows)
         self._root.setProperty("tray", apply_hotkeys is not None)
         self._root.setProperty("version", _VERSION)
+        self._root.setProperty("edition", "Windows 便携版" if getattr(sys, "frozen", False) else "源码运行")
         self._root.setProperty("scrollExtent", T.SCROLL_EXTENT)
         self._root.setProperty("scrollMin", T.SCROLL_MIN)
         self._root.dismiss.connect(self.reject)
