@@ -283,15 +283,17 @@ class StripCanvas:
             self._dirty = 0
 
         def area_resize(src, dst_w, dst_h, dst=None):
-            # 级联 4×/2× 整数倍 INTER_AREA（命中 OpenCV 2×/4× SIMD 盒滤快路径且零跳行混叠），
-            # 再做最终 INTER_AREA 缩放；仅影响预览缩略图，materialize 原图逐像素不变。
+            # 级联 4×/2× 整数倍 INTER_AREA（命中 OpenCV 2×/4× SIMD 盒滤快路径且零跳行混叠）；
+            # 非整除边用 BORDER_REPLICATE 补齐 0..3 px，避免裁边丢弃奇宽/奇高末行末列细线；原图不变。
             cur = src
-            while cur.shape[0] >= 4 * dst_h and cur.shape[1] >= 4 * dst_w:
-                bh, bw = cur.shape[0] // 4, cur.shape[1] // 4
-                cur = cv2.resize(cur[:bh * 4, :bw * 4], (bw, bh), interpolation=cv2.INTER_AREA)
-            while cur.shape[0] >= 2 * dst_h and cur.shape[1] >= 2 * dst_w:
-                bh, bw = cur.shape[0] // 2, cur.shape[1] // 2
-                cur = cv2.resize(cur[:bh * 2, :bw * 2], (bw, bh), interpolation=cv2.INTER_AREA)
+            for factor in (4, 2):
+                while cur.shape[0] >= factor * dst_h and cur.shape[1] >= factor * dst_w:
+                    pad_h = (-cur.shape[0]) % factor
+                    pad_w = (-cur.shape[1]) % factor
+                    if pad_h or pad_w:
+                        cur = cv2.copyMakeBorder(cur, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
+                    cur = cv2.resize(cur, (cur.shape[1] // factor, cur.shape[0] // factor),
+                                     interpolation=cv2.INTER_AREA)
             return cv2.resize(cur, (dst_w, dst_h), dst=dst, interpolation=cv2.INTER_AREA)
 
         fast_preview = self._width > 1920

@@ -68,59 +68,15 @@ def history_gray(frame):
     return cv2.cvtColor(small, cv2.COLOR_BGRA2GRAY)
 
 
-def _has_horizontal_variation(rows):
-    # 按行块早退，避免对 4K 全帧分配整幅临时布尔数组，结果与全量横向差分完全一致。
-    if rows.shape[1] < 2:
-        return False
-    for start in range(0, len(rows), 32):
-        chunk = rows[start:start + 32]
-        if np.any(chunk[:, 1:] != chunk[:, :-1]):
-            return True
-    return False
-
-
 def _detail(rows, keys):
-    return len(np.unique(keys[:, 0])) >= 4 and _has_horizontal_variation(rows)
+    return len(np.unique(keys[:, 0])) >= 4 and np.any(rows[:, 1:] != rows[:, :-1])
 
 
 def _key_offsets(ka, kb):
-    # 首行和末行同时锚定，再以高方差非纯色锚点行过滤假偏移，减少白底行触发大量 array_equal。
-    # 只有两行的副本也可以否决，不能单独授权增长，因此仅对锚点落入交集内的偏移做二次过滤。
-    h = len(ka)
-    if h < 2:
-        return
-    ds = np.flatnonzero(
-        (ka[1:, 0] == kb[0, 0]) & (ka[1:, 1] == kb[0, 1])
-        & (kb[-2::-1, 0] == ka[-1, 0]) & (kb[-2::-1, 1] == ka[-1, 1])
-    ) + 1
-    if len(ds) > 1:
-        b_dev = np.abs(kb[:, 0].astype(np.float64) - np.median(kb[:, 0]))
-        anchors = {int(np.argmax(b_dev))}
-        if h >= 8:
-            anchors.add(int(np.argmax(b_dev[:h // 4])))
-        for row in anchors:
-            if b_dev[row] == 0:
-                continue
-            in_range = ds < h - row
-            if in_range.any():
-                keep = np.ones(len(ds), dtype=bool)
-                sub = ds[in_range]
-                keep[in_range] = (ka[sub + row, 0] == kb[row, 0]) & (ka[sub + row, 1] == kb[row, 1])
-                ds = ds[keep]
-                if len(ds) <= 1:
-                    break
-    if len(ds) > 1:
-        a_dev = np.abs(ka[:, 0].astype(np.float64) - np.median(ka[:, 0]))
-        tail_start = h - max(1, h // 4)
-        row = tail_start + int(np.argmax(a_dev[tail_start:]))
-        if a_dev[row] > 0:
-            in_range = ds <= row
-            if in_range.any():
-                keep = np.ones(len(ds), dtype=bool)
-                sub = ds[in_range]
-                keep[in_range] = (kb[row - sub, 0] == ka[row, 0]) & (kb[row - sub, 1] == ka[row, 1])
-                ds = ds[keep]
-    for d in ds.tolist():
+    # 首行和末行同时锚定。只有两行的副本也可以否决，不能单独授权增长。
+    positions = np.flatnonzero((ka[1:, 0] == kb[0, 0]) & (kb[::-1][1:, 0] == ka[-1, 0]))
+    for pos in positions:
+        d = int(pos) + 1
         if np.array_equal(ka[d:], kb[:-d]):
             yield d
 
@@ -130,7 +86,7 @@ def _is_copy(a, b, ka, d):
     count = len(np.unique(ka[d:, 0]))
     if count < 2 or (count < 4 and len(np.unique(a[d:].reshape(-1, 4).view(np.uint32))) < 4):
         return False
-    return _has_horizontal_variation(a[d:]) and np.array_equal(a[d:], b[:-d])
+    return np.any(a[d:, 1:] != a[d:, :-1]) and np.array_equal(a[d:], b[:-d])
 
 
 def _left_periodic_region(a, b, d, p):
@@ -988,87 +944,29 @@ def locate_in_history(history_index: HistoryIndex, frame_bgra: np.ndarray, *,
     if not hits and allow_tolerant:
         verdict = MatchVerdict.TOLERANT
         gray = history_gray(frame_bgra)
-        # 宽历史保留完整纵向分辨率（零奇偶相位偏置），先做整数倍横向面积平均粗筛再在原宽 ±4 行精核。
-        if index.gray.shape[1] > 120 and size >= 64 and len(index.gray) >= size + 4:
-            target = _gradient(gray)
-            probe = target[header:end]
-            factor = max(2, index.gray.shape[1] // 80)
-            coarse_w = index.gray.shape[1] // factor
-            trimmed = coarse_w * factor
-            src_c = cv2.resize(index.gray[:, :trimmed], (coarse_w, len(index.gray)), interpolation=cv2.INTER_AREA)
-            tgt_c = cv2.resize(gray[:, :trimmed], (coarse_w, len(gray)), interpolation=cv2.INTER_AREA)
-            src_g, tgt_g = _gradient(src_c), _gradient(tgt_c)
-            src_g[cv2.absdiff(src_g, tgt_g[index.screen_rows]) < 6] = 0
-            coarse_scores = cv2.matchTemplate(src_g, tgt_g[header:end], cv2.TM_CCORR_NORMED).ravel()
-            # 粗筛阈值上限保持 ≤0.40，绝不因主峰更高而漏掉同强度或略弱的竞争峰。
-            threshold = float(np.clip(coarse_scores.max(initial=0.0), .18, .40))
-            coarse_peaks = _peaks(coarse_scores, threshold)
-            coarse_peaks = coarse_peaks[np.argsort(-coarse_scores[coarse_peaks])[:16]]
-            probe_norm = cv2.norm(probe)
-            conflict = False
-            seen = set()
-            for peak in coarse_peaks:
-                cand = int(peak)
-                if cand + 4 < header:
-                    continue
-                lo = max(header, cand - 4)
-                hi = min(limit - 1, cand + 4)
-                if lo > hi or not probe_norm:
-                    continue
-                # Sobel 3x3 仅需上下各 1 行邻域，切片内梯度与整幅历史逐元素一致。
-                pad_lo = max(0, lo - 1)
-                pad_hi = min(len(index.gray), hi + size + 1)
-                win_src = _gradient(index.gray[pad_lo:pad_hi])[lo - pad_lo:hi + size - pad_lo]
-                win_src[cv2.absdiff(win_src, target[index.screen_rows[lo:hi + size]]) < 6] = 0
-                row_energy = np.einsum('ij,ij->i', win_src, win_src)
-                prefix = np.concatenate(([0.0], np.cumsum(row_energy, dtype=np.float64)))
-                best_offset, best_score = 0, -1.0
-                for offset in range(hi - lo + 1):
-                    denom = float(np.sqrt(prefix[offset + size] - prefix[offset]) * probe_norm)
-                    score = float(np.einsum('ij,ij->', win_src[offset:offset + size], probe)) / denom if denom else 0.0
-                    if score > best_score:
-                        best_offset, best_score = offset, score
-                start = lo + best_offset
-                if start in seen:
-                    continue
-                seen.add(start)
-                window = win_src[best_offset:best_offset + size]
-                check = _body_check(window, probe)
-                if check == MatchVerdict.CONFLICT:
-                    conflict = True
-                if check != MatchVerdict.TOLERANT or best_score < .45:
-                    continue
-                bands = zip(np.array_split(window, 6), np.array_split(probe, 6))
-                if sum(_cosine(u, v) > .40 for u, v in bands) >= 5:
-                    hits.append(int(start))
-                    if len(hits) > 1:
-                        return MatchResult(MatchVerdict.AMBIGUOUS)
-            if not hits and conflict:
-                return MatchResult(MatchVerdict.CONFLICT)
-        else:
-            # 每个条带各有自己的屏幕相位，不能把整幅历史当成一个视口去静水印。
-            source, target = _gradient(index.gray), _gradient(gray)
-            source[cv2.absdiff(source, target[index.screen_rows]) < 6] = 0
-            probe = target[header:end]
-            scores = cv2.matchTemplate(source, probe, cv2.TM_CCORR_NORMED).ravel()
-            # 半屏被替换时全宽相关可能低于提名线；弱峰只作冲突诊断，不授权裁尾。
-            conflict = False
-            for start in _peaks(scores, np.clip(scores.max(), .20, .45)):
-                if start < header:
-                    continue
-                window = source[start:start+size]
-                check = _body_check(window, probe)
-                if check == MatchVerdict.CONFLICT:
-                    conflict = True
-                if check != MatchVerdict.TOLERANT or scores[start] < .45:
-                    continue
-                bands = zip(np.array_split(window, 6), np.array_split(probe, 6))
-                if sum(_cosine(u, v) > .40 for u, v in bands) >= 5:
-                    hits.append(int(start))
-            if len(hits) > 1:
-                return MatchResult(MatchVerdict.AMBIGUOUS)
-            if not hits and conflict:
-                return MatchResult(MatchVerdict.CONFLICT)
+        # 每个条带各有自己的屏幕相位，不能把整幅历史当成一个视口去静水印。
+        source, target = _gradient(index.gray), _gradient(gray)
+        source[cv2.absdiff(source, target[index.screen_rows]) < 6] = 0
+        probe = target[header:end]
+        scores = cv2.matchTemplate(source, probe, cv2.TM_CCORR_NORMED).ravel()
+        # 半屏被替换时全宽相关可能低于提名线；弱峰只作冲突诊断，不授权裁尾。
+        conflict = False
+        for start in _peaks(scores, np.clip(scores.max(), .20, .45)):
+            if start < header:
+                continue
+            window = source[start:start+size]
+            check = _body_check(window, probe)
+            if check == MatchVerdict.CONFLICT:
+                conflict = True
+            if check != MatchVerdict.TOLERANT or scores[start] < .45:
+                continue
+            bands = zip(np.array_split(window, 6), np.array_split(probe, 6))
+            if sum(_cosine(u, v) > .40 for u, v in bands) >= 5:
+                hits.append(int(start))
+        if len(hits) > 1:
+            return MatchResult(MatchVerdict.AMBIGUOUS)
+        if not hits and conflict:
+            return MatchResult(MatchVerdict.CONFLICT)
     if not hits:
         return MatchResult(MatchVerdict.NO_OVERLAP)
     return MatchResult(verdict, hits[0]-header-index.viewport_start, header, footer, body_bounds=(header, end))

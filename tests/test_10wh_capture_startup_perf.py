@@ -179,51 +179,30 @@ def test_render_preview_4k_thin_lines_shift_invariant_no_aliasing():
     assert abs(means[0] - means[1]) <= 2.0, f"4K preview aliased across 1px shift: means={means}"
 
 
-def test_locate_in_history_4k_coarse_to_fine_unique_periodic_and_conflict():
-    import cv2
+def test_render_preview_4k_odd_dimensions_keep_1px_edge_lines():
+    """奇高 3840×2159 末行与奇宽 3839×2160 末列的 1px 边缘黑线不得在 4K 预览中被整除裁边丢弃。"""
     import numpy as np
     from capture.longshot_canvas import StripCanvas
-    from capture.longshot_engine import Frame, ScrollSequence
-    from capture.longshot_match import MatchVerdict, locate_in_history
-    from tests.test_longshot_torture import watermark
 
-    h, w, step = 2160, 3840, 340
-    gray = _make_4k_page(h + 5 * step, w)
-    wm = watermark((h, w), True, 0.25)
-
-    def wm_frame(pos):
-        g = cv2.multiply(gray[pos:pos + h], wm, scale=1 / 255)
-        return cv2.cvtColor(g, cv2.COLOR_GRAY2BGRA)
-
-    # 唯一容错命中
-    seq = ScrollSequence(wm_frame(0))
-    for i in range(1, 6):
-        res = seq.advance(Frame(wm_frame(i * step)))
-        assert res.verdict == MatchVerdict.TOLERANT
-    idx = seq.canvas.history_index()
-    probe = wm_frame(2 * step)
-    found = locate_in_history(idx, probe)
-    assert found.verdict == MatchVerdict.TOLERANT
-    assert found.delta == 2 * step - idx.viewport_start
-
-    # 半屏被替换时返回 CONFLICT，不得静默接受
-    corrupted = probe.copy()
-    corrupted[:h // 2, :, :3] = 249
-    conflict = locate_in_history(idx, corrupted)
-    assert conflict.verdict == MatchVerdict.CONFLICT
-
-    # 周期重复历史返回 AMBIGUOUS，保持周期零误拼硬不变量
-    tile = gray[:h]
-    periodic = np.vstack((tile, tile))
+    bottom_edge = np.full((2159, 3840, 4), 255, np.uint8)
+    bottom_edge[-1, :, :3] = 0
     canvas = StripCanvas()
-    canvas.seed(cv2.cvtColor(cv2.multiply(periodic[:h], wm, scale=1 / 255), cv2.COLOR_GRAY2BGRA))
-    canvas._append(h, 0, cv2.cvtColor(cv2.multiply(periodic[h:2 * h], wm, scale=1 / 255), cv2.COLOR_GRAY2BGRA))
-    ambiguous = locate_in_history(canvas.history_index(), wm_frame(0))
-    assert ambiguous.verdict == MatchVerdict.AMBIGUOUS
+    canvas.seed(bottom_edge)
+    img = canvas.render_preview(384, 216, 1.0)
+    arr = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.width(), 4)
+    assert int(arr[-1, :, 0].min()) < 245, "bottom 1px edge line dropped on odd height 3840x2159"
+
+    right_edge = np.full((2160, 3839, 4), 255, np.uint8)
+    right_edge[:, -1, :3] = 0
+    canvas = StripCanvas()
+    canvas.seed(right_edge)
+    img = canvas.render_preview(384, 216, 1.0)
+    arr = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.width(), 4)
+    assert int(arr[:, -1, 0].min()) < 245, "right 1px edge line dropped on odd width 3839x2160"
 
 
-def test_locate_in_history_4k_odd_phase_competing_copy_never_trims_history():
-    """P0 回归：偶位置 [100:2260] 与奇位置 [3561:5721] 同内容竞争时，必须判 AMBIGUOUS 且不得静默裁尾。"""
+def test_locate_in_history_4k_competing_copy_never_trims_history():
+    """历史竞争防误裁守卫：偶/奇位置 [100:2260] 与 [3561:5721] 同内容竞争时必须判 AMBIGUOUS 且保留 8960 行。"""
     import numpy as np
     from capture.longshot_engine import Frame, ScrollSequence
     from capture.longshot_match import MatchVerdict
@@ -243,26 +222,6 @@ def test_locate_in_history_4k_odd_phase_competing_copy_never_trims_history():
     rev = seq.advance(Frame(frame(page, 3561, height=2160, alpha=.25), reverse=True))
     assert rev.verdict == MatchVerdict.AMBIGUOUS
     assert seq.canvas.length == 8960
-
-
-def test_key_offsets_anchor_filter_preserves_exact_and_two_row_duplicates():
-    import numpy as np
-    from capture.longshot_match import _key_offsets, row_keys
-
-    # 大量纯白页边距行 + 末尾 2 行孤立副本：高方差锚点过滤不得漏掉任何真实偏移
-    page = np.full((140, 120, 4), 255, np.uint8)
-    rng = np.random.default_rng(55)
-    page[30:90, 20:100, :3] = rng.integers(0, 250, (60, 80, 3), np.uint8)
-    a, b = page[:100].copy(), page[15:115].copy()
-    ka, kb = row_keys(a), row_keys(b)
-    expected = [d for d in range(1, len(a)) if np.array_equal(ka[d:], kb[:-d])]
-    assert list(_key_offsets(ka, kb)) == expected and 15 in expected
-
-    # 孤立 2 行副本 (d = h - 2) 必须仍被提名
-    dup = rng.integers(0, 256, (110, 120, 4), np.uint8)
-    dup[98:100] = dup[10:12]
-    kd_a, kd_b = row_keys(dup[:100]), row_keys(dup[10:])
-    assert 98 in list(_key_offsets(kd_a, kd_b))
 
 
 # ---------- 2. TeamsProbe 零 Qt 隔离与协作取消 ----------
