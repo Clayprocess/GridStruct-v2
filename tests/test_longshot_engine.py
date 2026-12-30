@@ -20,7 +20,7 @@ from tests.longshot_support import Desktop, as_pixmap, automatic, drain, observe
 
 @pytest.mark.parametrize('action', ['pause', 'cancel', 'set_mode', 'on_layout_changed'])
 @pytest.mark.parametrize('blocked', ['classify_and_match', 'apply_match', 'render_preview'])
-def test_stale_worker_never_commits(qapp, monkeypatch, action, blocked):
+def test_interrupted_worker_only_commits_on_same_axis_mode_switch(qapp, monkeypatch, action, blocked):
     page = np.random.default_rng(42).integers(0, 256, (1300, 320, 4), np.uint8)
     page[:, :, 3] = 255
     with running(page[:600]) as (e, send, output):
@@ -55,7 +55,8 @@ def test_stale_worker_never_commits(qapp, monkeypatch, action, blocked):
             e.finish()
             e.finish()
             wait(lambda: output)
-            assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:600])
+            end = 980 if action == 'set_mode' else 600
+            assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:end])
 
 
 def test_mailbox_dies_only_on_gui_thread_after_slow_cancel(qapp, monkeypatch):
@@ -166,8 +167,8 @@ def test_no_overlap_never_becomes_positive_context_delta():
         assert context_delta(QPixmap(40, 40), QPixmap(40, 40), 10, 20) == 0
 
 
-@pytest.mark.parametrize('gap', [False, True])
-def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, gap):
+@pytest.mark.parametrize('action', ['finish', 'recover', 'resume', 'unreadable', 'automatic'])
+def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, action):
     page = np.random.default_rng(67).integers(0, 256, (1600, 320, 4), np.uint8)
     page[:, :, 3] = 255
     entered, release = Event(), Event()
@@ -178,8 +179,8 @@ def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, gap):
         assert release.wait(3)
         return advance(sequence, frame)
 
-    with running(page[:600]) as (e, _, output):
-        if gap:
+    with running(page[:600]) as (e, send, output), patch.object(platform, 'find_quiet_cursor_point') as park:
+        if action == 'recover':
             observe(e, page[980:1580])
             assert e.snapshot.track == TrackStatus.DETACHED_GAP
         monkeypatch.setattr(engine.ScrollSequence, 'advance', slow)
@@ -188,14 +189,45 @@ def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, gap):
         for y in (300, 450, 600, 750, 900):
             e.submit_frame(page[y:y+600])
         try:
+            if action in ('resume', 'unreadable', 'automatic'):
+                e._last_wheel = engine.monotonic()
             e.pause_for_user()
             assert not e._timer.isActive() and e.snapshot.state == EngineState.PAUSED
-            assert '整理' in e.snapshot.status_text
-            e.finish()
+            assert '整理' in e.snapshot.status_text and len(e._worker.queue) == 5
+            if action == 'resume':
+                e.resume()
+                e.submit_frame(page[900:1500])
+            elif action == 'unreadable':
+                with patch.object(e, '_verify', side_effect=OSError('已切窗')) as verify:
+                    wait(lambda: e.snapshot.can_finish)
+                    verify.assert_called_once()
+            elif action == 'automatic':
+                park.return_value = e.region.center()
+                e.set_mode(True)
+                e.set_mode(True)
+            if action != 'automatic':
+                e.finish()
         finally:
             release.set()
+        if action == 'automatic':
+            drain(e)
+            park.assert_called_once()
+            assert np.array_equal(park.call_args.args[0], page[900:1500])
+            assert e.snapshot.automatic and e._timer.isActive() and not send.called
+            e.finish()
         wait(lambda: output)
         assert np.array_equal(pixels(output[0]), page[:1500])
+
+
+def test_pending_still_frame_cannot_scroll_before_parking(qapp):
+    page = np.random.default_rng(68).integers(0, 256, (600, 320, 4), np.uint8)
+    with running(page) as (e, send, _):
+        e.submit_frame(page)
+        e.set_mode(True)
+        drain(e)
+        assert e.snapshot.automatic and e._timer.isActive() and not send.called
+        observe(e, page)
+        send.assert_called_once()
 
 
 def test_pause_collects_scroll_inertia_before_finish(qapp):

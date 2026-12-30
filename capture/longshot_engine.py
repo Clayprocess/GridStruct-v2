@@ -433,7 +433,7 @@ class LongShotWorker(Thread):
                 if kind == 'finish':
                     # 完成前须保留桥接帧和已确认的调整，未松手的预览不能写入成图。
                     self.commands = [command for command in self.commands if command[0] != 'drag']
-                if kind == 'drag' and self.commands and self.commands[-1][0] == 'drag':
+                if kind in ('drag', 'park') and self.commands and self.commands[-1][0] == kind:
                     self.commands.pop()
                 self.commands.append((kind, data))
             self.condition.notify()
@@ -455,7 +455,7 @@ class LongShotWorker(Thread):
                 if self.stopped:
                     return
                 gen, seed = self.generation, self.seed
-                if self.queue and (not self.commands or self.commands[0][0] in ('finish', 'drag', 'tail')):
+                if self.queue and (not self.commands or self.commands[0][0] in ('finish', 'drag', 'tail', 'park')):
                     kind, data = 'frame', self.queue.pop()
                 else:
                     kind, data = self.commands.pop(0)
@@ -726,17 +726,12 @@ class LongShotEngine(QObject):
     def _increment(self):
         return self._stats.total_length > self._span
 
-    def _invalidate(self, stop=False):
-        self._tail_seq += 1
+    def _reset_scroll(self):
         self._release.stop()
         self._last_wheel = -1.
         self._settle.stop()
         self._timer.stop()
         self._manual_scroll = None
-        self._generation += 1
-        if self._worker is not None:
-            self._worker.invalidate(self._generation, stop)
-        self._mailbox.generation(self._generation)
         if self._hook is not None:
             self._hook.cancel_scroll()
         self._step = None
@@ -744,6 +739,14 @@ class LongShotEngine(QObject):
         self._next = 1
         self._rates.clear()
         self._wheel_notches = 0
+
+    def _invalidate(self, stop=False):
+        self._reset_scroll()
+        self._tail_seq += 1
+        self._generation += 1
+        if self._worker is not None:
+            self._worker.invalidate(self._generation, stop)
+        self._mailbox.generation(self._generation)
         self._extra = self._committed
 
     def set_direction(self, horizontal):
@@ -769,7 +772,7 @@ class LongShotEngine(QObject):
     def set_mode(self, automatic):
         if self._state not in (EngineState.CAPTURING, EngineState.PAUSED) or self._locked or self._committed:
             return
-        self._invalidate()
+        self._reset_scroll()
         self._state = EngineState.CAPTURING
         if not automatic or self._track != TrackStatus.LOCKED:
             self._manual()
@@ -805,6 +808,8 @@ class LongShotEngine(QObject):
         if pixels is not None:
             self._worker.post('frame', Frame(pixels, not self._automatic and self._reverse,
                                              timestamp=monotonic(), final=True))
+        elif self._state == EngineState.PAUSED and not self._locked:
+            self._publish(self._pause_status())
 
     def pause(self, reason='已暂停'):
         if self._state != EngineState.CAPTURING:
@@ -826,6 +831,7 @@ class LongShotEngine(QObject):
         rect, bounds, area = self._extended_area()
         pixels = self._read_range(rect, area)
         if pixels is None:
+            self._restore_tail()
             return
         self._state = EngineState.TAIL_DRAG
         self._publish('正在核对新范围')
@@ -1164,6 +1170,8 @@ class LongShotEngine(QObject):
         if kind == 'extend' and not result.message and self._state != EngineState.FINISHING:
             self._apply_extension(result.stats)
             return
+        # 确认后线程就能取走停靠命令。此前积压的静止帧只参与对齐，不能触发注轮。
+        parking = self._automatic and any(cmd == 'park' for cmd, _ in self._worker.commands)
         self._worker.accept()
         if kind == 'finish':
             rect, physical = self.tail_region(self._committed), self.physical_rect
@@ -1175,7 +1183,7 @@ class LongShotEngine(QObject):
         if self._state == EngineState.FINISHING and kind != 'tail':
             return
         if kind == 'park':
-            if self._state == EngineState.CAPTURING:
+            if self._state == EngineState.CAPTURING and self._automatic and not self._timer.isActive():
                 self._park(result)
             return
         old_track, old_length = self._track, self._stats.total_length
@@ -1208,8 +1216,9 @@ class LongShotEngine(QObject):
                 if self._state == EngineState.PAUSED:
                     text = self._pause_status()
             elif self._automatic:
-                self._drive(result)
-                text = self.snapshot.status_text
+                if not parking or self._track != TrackStatus.LOCKED:
+                    self._drive(result)
+                    text = self.snapshot.status_text
             else:
                 text = self._manual_status(result, old_track, old_length)
         self._publish(text)
@@ -1253,6 +1262,7 @@ class LongShotEngine(QObject):
         if extra:
             data = self._read_range(self.tail_region(extra), self._bounds.adjusted(0, 0, 0, extra))
             if data is None:
+                self._restore_tail()
                 return
         self._publish('正在调整范围')
         self._worker.post('tail' if final else 'drag', (data, self._tail_seq))
@@ -1269,12 +1279,16 @@ class LongShotEngine(QObject):
                 raise OSError('原框尺寸改变')
             return platform.pixmap_bgra(pm)
         except (OSError, RuntimeError):
-            if gen == self._generation:
-                self._invalidate()
-                self._state = EngineState.PAUSED
-                self._publish('原框无法读取，已保留原图')
-                self._worker.post('preview')
             return None
+
+    def _restore_tail(self):
+        # 抓屏期间的布局变化会同步锁定会话，不能冲掉布局提示。
+        if self._locked or self._state == EngineState.IDLE:
+            return
+        self._state = EngineState.PAUSED
+        self._extra = self._committed
+        self._publish('原框无法读取，已保留原图')
+        self._worker.post('preview')
 
     def undo_tail(self):
         self.update_tail_drag(0, True)
