@@ -16,7 +16,6 @@ import stat
 import tempfile
 from threading import Event
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
@@ -25,7 +24,7 @@ from .manifest import (
     describe, layer_for, normalize_source, origin, parse_manifest, version_key,
 )
 
-from .transaction import RECEIPT, locked_install
+from .transaction import RECEIPT, install_lock, locked_install, stage_identity
 
 DEFAULT_MANIFEST_URL = "https://downloads.clayclay.cc/stable/manifest.json"
 MANIFEST_URL = f"{GITHUB_RELEASES}/latest/download/manifest.json"
@@ -37,7 +36,6 @@ MANIFEST_TIMEOUT = 12
 CHUNK_SIZE = 512 * 1024
 DOWNLOAD_WORKERS = 4
 CHUNK_TIMEOUT = 20
-_ACTIVE_STAGE_DIRS: set[Path] = set()
 
 
 class UpdateChanged(ValueError):
@@ -57,6 +55,10 @@ class UpdateStorageError(OSError):
         super().__init__(f"{role}不可用：{type(error).__name__} errno={getattr(error, 'errno', None)}")
 
 
+class HashMismatch(ValueError):
+    """下载的更新包或解压文件与清单摘要不一致。"""
+
+
 class RangeMismatch(ValueError):
     """服务端返回了其他位置的数据。"""
 
@@ -71,21 +73,6 @@ class DownloadIncomplete(ValueError):
 def manifest_url(*, cleared=False):
     default = MANIFEST_URL if cleared else DEFAULT_MANIFEST_URL
     return os.environ.get("GRIDSTRUCT_UPDATE_URL", default)
-
-
-def _normalize_update_source(url):
-    if url == MANIFEST_URL:
-        return url
-    try:
-        return normalize_source(url)
-    except ValueError:
-        # 旧版已保存的测试/企业清单地址继续可读，设置窗口的新通道地址仍严格走 normalize_source。
-        target = urlsplit(url) if isinstance(url, str) else None
-        if (target and target.scheme == "https" and not target.query and not target.fragment
-                and target.path in ("/manifest.json", "/releases/manifest.json")):
-            origin(url)
-            return url
-        raise
 
 
 def _check_cancelled(events):
@@ -116,10 +103,10 @@ class _Redirect(HTTPRedirectHandler):
         host = origin(newurl)
         if host == "github.com" and self.hosts == GITHUB_HOSTS:
             base, _, asset = newurl.rpartition("/")
-            if asset != self.asset or not re.fullmatch(
-                re.escape(GITHUB_RELEASES) + r"/download/v[0-9]+(?:\.[0-9]+){0,2}(?:-(?:beta|rc)\.[0-9]+)?", base
-            ):
+            prefix = GITHUB_RELEASES + "/download/v"
+            if asset != self.asset or not base.startswith(prefix):
                 raise ValueError("拒绝非本仓库的发行文件重定向")
+            version_key(base.removeprefix(prefix))
         if host not in self.hosts:
             raise ValueError("拒绝跨站更新重定向")
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -333,29 +320,22 @@ def _probe_directory(path: Path, role: str) -> None:
             pass
 
 
-def _cleanup_orphan_stages(parent: Path) -> None:
-    try:
-        entries = tuple(parent.iterdir())
-    except OSError:
-        logging.exception("无法检查更新暂存目录")
-        return
-    for path in entries:
-        if not path.name.startswith(".gridstruct-update-") or path.name in {".gridstruct-update.pending", ".gridstruct-update.complete"}:
+def _cleanup_interrupted_downloads(root: Path) -> None:
+    # 只读安装目录内的下载凭据。拿到安装锁后，仍未移交的下载才确定已中断。
+    for marker in root.glob(".gridstruct-update-*.downloading"):
+        if not re.fullmatch(r"\.gridstruct-update-[a-z0-9_]+", marker.stem):
             continue
         try:
-            info = path.lstat()
-            if path.is_symlink() or stat.S_ISLNK(info.st_mode):
+            directory = checked_path(root.parent.resolve(), marker.stem)
+            checked_path(root, marker.name)
+            if (not directory.is_dir() or directory.samefile(root) or not marker.is_file()
+                    or os.path.lexists(directory / ".owner") or os.path.lexists(directory / "backup")
+                    or marker.stat().st_size != 32 or marker.read_bytes() != stage_identity(root, directory)):
                 continue
-            if os.name == "nt" and getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                continue
-            if path.is_dir():
-                if path.absolute() in _ACTIVE_STAGE_DIRS:
-                    continue
-                shutil.rmtree(path)
-            elif path.is_file():
-                path.unlink()
-        except OSError:
-            logging.exception("无法清理孤立更新暂存目录")
+            shutil.rmtree(directory)
+            marker.unlink()
+        except (OSError, ValueError):
+            logging.warning("无法核对或清理中断的更新下载，已保留现场")
 
 
 def _check_update_storage(root: Path) -> None:
@@ -365,22 +345,21 @@ def _check_update_storage(root: Path) -> None:
     # 首次运行可能还没有 user-data，不能为了探针改变安装目录时间戳。
     if data.exists():
         _probe_directory(data, "数据目录")
-    if not (root / ".gridstruct-update.pending").exists() and not (root / ".gridstruct-update.complete").exists():
-        _cleanup_orphan_stages(root.parent)
 
 
 def check_update(root, url=None, *, current_version, progress=None, cancelled=None):
     """以当前运行版本为最低版本。向用户展示返回计划的版本、说明、分层及总字节数。"""
     cancelled = cancelled or Event()
     root = Path(root).absolute()
-    _check_update_storage(root)
     try:
-        url = _normalize_update_source(url or manifest_url(cleared=url == ""))
+        url = normalize_source(url or manifest_url(cleared=url == ""))
     except ValueError as error:
         raise InvalidUpdateAddress("更新地址格式不正确") from error
     if progress:
         progress("checking", 0)
     with locked_install(root):
+        _check_update_storage(root)
+        _cleanup_interrupted_downloads(root)
         try:
             raw, data = _manifest(url, cancelled, CHECK_ATTEMPTS)
         except NETWORK_ERRORS as error:
@@ -395,7 +374,7 @@ def verify(stream, expected, dest=None, on_chunk=None):
     if actual["size"] < expected["size"]:
         raise DownloadIncomplete(actual["size"], expected["size"])
     if actual["sha256"] != expected["sha256"]:
-        raise ValueError("更新文件 SHA-256 不符")
+        raise HashMismatch("更新文件 SHA-256 不符")
 
 
 def _fetch_archive(layer, archive, progress, cancelled=None):
@@ -494,8 +473,15 @@ class StagedUpdate:
             raise ValueError("暂存目录无效")
 
     def discard(self):
-        _ACTIVE_STAGE_DIRS.discard(self.directory.absolute())
-        shutil.rmtree(self.directory)
+        with install_lock(self.root):
+            # 已开始备份的包只能由安装事务回滚或提交，不能从设置窗口撤销。
+            if not os.path.lexists(self.directory / "backup"):
+                self.discard_locked()
+
+    def discard_locked(self):
+        marker = checked_path(self.directory, ".owner")
+        if marker.is_file() and marker.read_bytes() == stage_identity(self.root, self.directory):
+            shutil.rmtree(self.directory)
 
 
 def stage_update(plan: UpdatePlan, *, progress=None, cancelled=None):
@@ -517,14 +503,18 @@ def _stage(plan, url, progress, cancelled):
             plan = replace(plan, url=url, digest=hashlib.sha256(raw).hexdigest())
         if _plan(plan.root, url, plan.current_version, raw, data, progress) != plan:
             raise UpdateChanged("发布清单或本机安装已变化，请重新确认")
-    directory = Path(tempfile.mkdtemp(prefix=".gridstruct-update-", dir=plan.root.parent))
-    try:
-        for name in plan.layers:
-            _download(data["layers"][name], directory, progress, cancelled)
-        (directory / "manifest.json").write_bytes(raw)
-        _ACTIVE_STAGE_DIRS.add(directory.absolute())
-        return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
-                            plan.baseline, plan.current_version)
-    except BaseException:
-        shutil.rmtree(directory)
-        raise
+        directory = Path(tempfile.mkdtemp(prefix=".gridstruct-update-", dir=plan.root.parent))
+        marker = plan.root / (directory.name + ".downloading")
+        try:
+            with marker.open("xb") as stream:
+                stream.write(stage_identity(plan.root, directory))
+            for name in plan.layers:
+                _download(data["layers"][name], directory, progress, cancelled)
+            (directory / "manifest.json").write_bytes(raw)
+            # 等待重启时已不再持锁，凭据随包移交，其他入口不得把它当作下载残留。
+            os.replace(marker, directory / ".owner")
+            return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
+                                plan.baseline, plan.current_version)
+        except BaseException:
+            _cleanup_interrupted_downloads(plan.root)
+            raise

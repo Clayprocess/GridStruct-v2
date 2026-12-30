@@ -1,12 +1,13 @@
 """协议 1。content_sha256 标识安装内容，sha256 标识传输的 ZIP 字节。"""
 
 import hashlib
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
 import re
 import stat
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 LAYERS = ("app", "models", "runtime")
 UPDATER = "GridStruct-Updater.exe"
@@ -25,30 +26,33 @@ def origin(url):
     if not isinstance(url, str) or not url.isascii() or re.search(r"[\x00-\x20\\#\x7f]", url):
         raise ValueError("更新地址无效")
     target = urlsplit(url)
-    if (target.scheme != "https" or not target.hostname or target.netloc.lower() != target.hostname
-            or not re.fullmatch(r"[a-z0-9.-]+", target.hostname)):
-        raise ValueError("更新仅支持 HTTPS 自有域名")
-    return target.hostname
+    host = target.hostname
+    if (target.scheme != "https" or not host or target.netloc.lower() != host or len(host) > 253
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))):
+        raise ValueError("更新仅支持合法 HTTPS 主机")
+    if re.fullmatch(r"[0-9.]+", host):
+        IPv4Address(host)
+    return host
 
 
 def normalize_source(url):
     """将设置里的更新源地址规范化为指定通道的清单地址。"""
-    if not isinstance(url, str) or not url.isascii() or re.search(r"[\x00-\x20\\#\x7f]", url):
-        raise ValueError("更新地址无效")
-    target = urlsplit(url)
     host = origin(url)
-    if target.query or target.fragment:
-        raise ValueError("更新地址不允许查询参数或片段")
-    path = target.path.rstrip("/")
-    if path in ("", "/"):
-        channel = "stable"
-    elif path in ("/stable", "/beta"):
-        channel = path[1:]
-    elif target.path in ("/stable/manifest.json", "/beta/manifest.json"):
-        return url
-    else:
-        raise ValueError("更新地址路径只能是 /stable 或 /beta")
-    return f"https://{host}/{channel}/manifest.json"
+    if "?" in url:
+        raise ValueError("更新地址不允许查询参数")
+    path = urlsplit(url).path
+    if "//" in path or "/manifest.json/" in path:
+        raise ValueError("更新地址路径无效")
+    path = path.removesuffix("/") or "/stable"
+    for segment in path[1:].split("/"):
+        # 拒绝编码后的分隔符、二次转义和点段，避免网关解码后改变目录。
+        decoded = unquote(segment, errors="strict")
+        if (not re.fullmatch(r"[A-Za-z0-9._~!$&'()*+,;=:@%-]+", segment)
+                or decoded in (".", "..") or re.search(r"[\x00-\x1f\x7f/\\%?#]", decoded)):
+            raise ValueError("更新地址路径无效")
+    if not path.endswith("/manifest.json"):
+        path += "/manifest.json"
+    return f"https://{host}{path}"
 
 
 def validate_path(path):
@@ -145,18 +149,26 @@ def _validate_archive(entry, host, version):
 def version_key(version):
     if not isinstance(version, str):
         raise ValueError("版本号应为数字点分格式")
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+){0,2})(?:-(beta|rc)\.([0-9]+))?", version)
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+){0,2})(?:-([a-zA-Z]+)((?:\.[0-9]+)*))?", version)
     if not match or (match.group(2) and match.group(1).count(".") != 2):
         raise ValueError("版本号应为数字点分格式")
     numbers = tuple(map(int, match.group(1).split(".")))
-    stage = {None: 2, "beta": 0, "rc": 1}[match.group(2)]
-    revision = int(match.group(3) or 0)
-    return numbers + (0,) * (3 - len(numbers)) + (stage, revision)
+    # 同一核心版本先按预发布名称排序，再逐段比较数字；正式版永远排在最后。
+    stage = (match.group(2) or "").lower()
+    revisions = tuple(map(int, (match.group(3) or "").split(".")[1:]))
+    return numbers + (0,) * (3 - len(numbers)) + (not stage, stage, revisions)
+
+
+class ManifestError(ValueError):
+    """服务端清单不符合更新协议。"""
 
 
 def parse_manifest(raw, url):
     """构建和下载共用同一协议，所有静态对象必须来自清单所在站点。"""
-    return _parse_manifest(raw, url, EXES)
+    try:
+        return _parse_manifest(raw, url, EXES)
+    except ValueError as error:
+        raise ManifestError(str(error)) from error
 
 
 def parse_previous_manifest(raw, url):

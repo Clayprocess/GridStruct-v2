@@ -11,7 +11,6 @@ Rectangle {
     property int scrollExtent
     property int scrollMin
     property string hotkeyField
-    property string defaultSource
     property bool advancedOpen: false
     property string sourceError
     onSourceErrorChanged: if (sourceError) advancedOpen = true
@@ -667,7 +666,7 @@ Rectangle {
                 }
                 Section {
                     category: 6
-                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 高级更新设置 更新源地址 HTTPS manifest.json Cloudflare"
+                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 高级更新设置 更新通道 稳定版 测试版 自定义更新源 更新源地址 HTTPS manifest.json Cloudflare"
                     GeminiRow {
                         id: updateRow
                         objectName: "updateRow"
@@ -709,8 +708,7 @@ Rectangle {
                         id: advancedRow
                         objectName: "advancedRow"
                         readonly property string title: "高级更新设置"
-                        readonly property string hint: !source.text.trim() ? "GitHub 更新源"
-                            : source.text.trim() === root.defaultSource ? "默认更新源" : "自定义更新源"
+                        readonly property string hint: channel.displayText
                         readonly property string keywords: "展开 收起 更新源地址 自定义更新源"
                         readonly property bool matches: parent.filterText
                             ? [parent.groupText, title, hint, keywords].join(" ").toLowerCase().includes(parent.filterText)
@@ -760,7 +758,7 @@ Rectangle {
                                     width: Math.max(0, advancedTrailing.x - x - g.medium)
                                     spacing: g.tiny
                                     GeminiText { text: advancedRow.title; width: parent.width }
-                                    GeminiText { text: advancedRow.hint; note: true; width: parent.width }
+                                    GeminiText { text: advancedRow.hint; visible: !root.advancedOpen; note: true; width: parent.width }
                                 }
                                 Row {
                                     id: advancedTrailing
@@ -804,11 +802,13 @@ Rectangle {
                         readonly property string filterText: parent.filterText
                         readonly property string groupText: parent.groupText
                         readonly property bool activeGroup: parent.activeGroup
-                        readonly property bool matches: sourceRow.matches
+                        readonly property bool matches: advancedRow.matches
+                        readonly property bool custom: channel.currentData() === "custom"
+                        readonly property real expandedHeight: channelRow.height + (custom ? sourceRow.height : 0)
                         visible: matches && (root.advancedOpen || height > 0)
                         width: parent.width
-                        height: root.advancedOpen && matches ? sourceRow.implicitHeight : 0
-                        clip: height < sourceRow.implicitHeight
+                        height: root.advancedOpen && matches ? expandedHeight : 0
+                        clip: height < expandedHeight
                         Behavior on height { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
                         Rectangle {
                             visible: root.advancedOpen
@@ -819,19 +819,37 @@ Rectangle {
                             opacity: 0.65
                         }
                         GeminiRow {
+                            id: channelRow
+                            visible: root.advancedOpen
+                            title: "更新通道"
+                            GeminiPillCombo {
+                                id: channel
+                                objectName: "updateChannel"
+                                Accessible.name: channelRow.title
+                                width: Math.min(channelRow.available, Math.max(implicitWidth, g.comboMin + g.control + g.small))
+                                model: ["稳定版（默认）", "测试版", "自定义更新源"]
+                                values: ["stable", "beta", "custom"]
+                            }
+                            GeminiPillButton {
+                                objectName: "restoreSource"
+                                text: "恢复默认"
+                                visible: channel.currentIndex !== 0
+                                onClicked: channel.currentIndex = 0
+                            }
+                        }
+                        GeminiRow {
                             id: sourceRow
-                            visible: matches && root.advancedOpen
-                            opacity: root.advancedOpen ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                            y: channelRow.height
+                            visible: root.advancedOpen && sourceDisclosure.custom
                             title: "更新源地址"
-                            hint: root.sourceError || "填写 HTTPS 清单地址。清空或连接失败时使用 GitHub。"
+                            hint: root.sourceError || "填写 HTTPS 目录或清单地址。清空或连接失败时使用 GitHub。"
                             stacked: true
                             TextField {
                                 id: source
                                 objectName: "updateSource"
                                 onTextChanged: root.sourceError = ""
                                 Accessible.name: sourceRow.title
-                                placeholderText: "留空使用 GitHub，或填写 HTTPS 清单地址"
+                                placeholderText: "https://…"
                                 color: g.text
                                 placeholderTextColor: g.note
                                 font.pixelSize: g.bodySize
@@ -843,15 +861,6 @@ Rectangle {
                                 verticalAlignment: Text.AlignVCenter
                                 background: Rectangle { color: g.pill; radius: height / 2 }
                                 GeminiFocus { visible: parent.activeFocus }
-                            }
-                            GeminiPillButton {
-                                objectName: "restoreSource"
-                                text: "恢复默认"
-                                enabled: source.text !== root.defaultSource
-                                onClicked: {
-                                    source.text = root.defaultSource
-                                    source.editingFinished()
-                                }
                             }
                         }
                     }

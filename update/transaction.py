@@ -16,7 +16,7 @@ COMPLETE = ".gridstruct-update.complete"
 
 
 @contextmanager
-def _lock(root):
+def install_lock(root):
     # Windows 最后一个句柄关闭时自动删锁；POSIX 直接锁目录，不留下可误删的锁文件。
     if os.name == "nt":
         path = root.with_name(f".{root.name}.update-lock")
@@ -44,6 +44,10 @@ def _info(path, limit=None):
 def _identity(directory):
     info = directory.stat()
     return [os.path.normcase(str(directory.resolve())), info.st_dev, info.st_ino]
+
+
+def stage_identity(root, directory):
+    return hashlib.sha256(json.dumps([_identity(root), _identity(directory)]).encode()).digest()
 
 
 def _persist(path, data):
@@ -197,7 +201,7 @@ def locked_install(root):
     if not root.is_dir() or any(part.casefold() == "user-data" for part in root.resolve().parts):
         raise ValueError("安装目录无效，禁止更新用户数据目录")
     checked_path(root, RECEIPT)
-    with _lock(root):
+    with install_lock(root):
         recover_locked(root)
         yield
 
