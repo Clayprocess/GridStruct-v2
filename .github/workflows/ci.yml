@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# 仅取消同一 PR 被新提交替代的旧根 CI；master push 与 release.yml 的 workflow_call 用唯一键且绝不取消。
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.workflow == 'CI' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.workflow == 'CI' }}
+
 env:
   PYTHONUTF8: "1"
   QT_QPA_PLATFORM: offscreen

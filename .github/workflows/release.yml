@@ -44,6 +44,11 @@ on:
 permissions:
   contents: read
 
+# 仅取消同一 PR 被新提交替代的旧验包运行；tag 与手动发版用唯一键且绝不取消，保留 r2 通道互斥锁。
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('release-pr-{0}', github.event.pull_request.number) || format('release-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
