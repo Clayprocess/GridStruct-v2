@@ -13,7 +13,7 @@ from PySide6.QtCore import QRect, QRectF, QSizeF
 from PySide6.QtGui import QImage
 from PySide6.QtPdf import QPdfDocument
 
-from ocr import OCREngine, OCRResult
+from ocr import OCREngine
 from table import analysis, candidates, grid, pdf_text
 from table.model import CellMerge, GridSpec, Rect, SourceSpan, Token
 from table.pages import collect_pages
@@ -187,19 +187,80 @@ def test_tiny_isolated_hidden_digit_on_rule_returns_none(qapp, tmp_path):
     page.source.close()
 
 
-def test_invisible_minus_with_vector_dash_preserves_negative_amount(qapp, tmp_path):
+def _naive_trusted_text(gray, glyphs):
+    rows = np.zeros(gray.shape[0], dtype=bool)
+    boxes = [box.toAlignedRect() for _, box, _ in glyphs]
+    active = []
+    for box in sorted(boxes, key=QRect.top):
+        x, y, w, h = box.getRect()
+        glyph = gray[y:y + h, x:x + w]
+        pad = max(2, h // 8)
+        patch = gray[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad]
+        if np.ptp(glyph) < 6 or patch.sum() - glyph.sum() < 150 * (patch.size - glyph.size):
+            rows[y:y + h] = True
+        active = [other for other in active if other.bottom() >= y]
+        for other in active:
+            overlap = box.intersected(other)
+            if (overlap.width() > .35 * min(w, other.width())
+                    and overlap.height() > .4 * min(h, other.height())):
+                rows[other.top():max(y + h, other.bottom() + 1)] = True
+        active.append(box)
+    visible = [glyph for glyph, box in zip(glyphs, boxes) if not rows[box.top():box.bottom() + 1].any()]
+    return visible, rows
+
+
+def test_invisible_minus_with_vector_dash_and_tj_kerning_preserves_negative_amount(qapp, tmp_path):
+    # 覆盖 [-150 (123456)] TJ 字距偏移与 (123.45) Tj 小数两种不可见负号 + 矢量短横场景，
+    # 确认 1D 行级回退严格还原 -123456 与 -123.45，绝不变正、绝不拼出双小数点。
+    stream = (
+        "0.5 w "
+        "40 630 240 120 re S "
+        "40 660 m 280 660 l S 40 690 m 280 690 l S 40 720 m 280 720 l S "
+        "160 630 m 160 750 l S "
+        "BT /F 14 Tf 50 730 Td (Item) Tj 120 0 Td (Amount) Tj ET "
+        "BT /F 14 Tf 50 700 Td (Row1) Tj 120 0 Td (100000) Tj ET "
+        "BT /F 14 Tf 50 670 Td (Row2) Tj ET "
+        "BT /F 14 Tf 170 670 Td 3 Tr (-) Tj 0 Tr [-150 (123456)] TJ ET "
+        "0 g 170 675.5 4.5 1 re f "
+        "BT /F 14 Tf 50 640 Td (Row3) Tj ET "
+        "BT /F 14 Tf 170 640 Td 3 Tr (-) Tj 0 Tr (123.45) Tj ET "
+        "0 g 170 645.5 4.5 1 re f"
+    )
+    pdf_path = tmp_path / "invisible_minus_e2e.pdf"
+    _write_raw_pdf(pdf_path, [stream])
+    (page,), problems = collect_pages([str(pdf_path)], qapp)
+    assert not problems
+    image = page.render()
+    engine = OCREngine()
+    results = pdf_text.read_pdf_text(*page.pdf_source(), image, recognizer=engine)
+    page.source.close()
+
+    assert results is not None
+    model = Mock()
+    model.suggest_grid.return_value = None
+    _, (table,) = analysis.analyze(image, results, structure_recognizer=model)
+    doc = build_document(table.tokens, table.suggestion.selected.grid)
+    assert doc.rows == (
+        ("Item", "Amount"),
+        ("Row1", "100000"),
+        ("Row2", "-123456"),
+        ("Row3", "-123.45"),
+    )
+
+
+def test_clipped_amount_31pt_never_silently_truncates_as_pdf_text(qapp, tmp_path):
+    # 31pt 裁宽把 1234.56 末尾截断时，1D 行级隔离必须交由局部 OCR，绝不能静默以 pdf_text=True 输出 1234。
     stream = (
         "0.5 w "
         "40 660 240 90 re S "
         "40 690 m 280 690 l S 40 720 m 280 720 l S "
         "160 660 m 160 750 l S "
-        "BT /F 14 Tf 50 730 Td (Item) Tj 120 0 Td (Amount) Tj ET "
-        "BT /F 14 Tf 50 700 Td (Row1) Tj 120 0 Td (100000) Tj ET "
-        "BT /F 14 Tf 50 670 Td (Row2) Tj ET "
-        "BT /F 14 Tf 170 670 Td 3 Tr (-) Tj 0 Tr (123456) Tj ET "
-        "0 g 170 675.5 4.5 1 re f"
+        "BT /F 12 Tf 50 730 Td (Item) Tj 120 0 Td (Amount) Tj ET "
+        "BT /F 12 Tf 50 700 Td (Row1) Tj 120 0 Td (9876.54) Tj ET "
+        "BT /F 12 Tf 50 670 Td (Row2) Tj ET "
+        "q 168 662 31 24 re W n BT /F 12 Tf 170 670 Td (1234.56) Tj ET Q"
     )
-    pdf_path = tmp_path / "invisible_minus.pdf"
+    pdf_path = tmp_path / "clipped_amount_31pt.pdf"
     _write_raw_pdf(pdf_path, [stream])
     (page,), problems = collect_pages([str(pdf_path)], qapp)
     assert not problems
@@ -210,98 +271,9 @@ def test_invisible_minus_with_vector_dash_preserves_negative_amount(qapp, tmp_pa
     page.source.close()
 
     assert results is not None
-    # 仅受影响的负号单元格走 1 次局部 OCR，同行左侧 Row2 与其余行保持原生直读。
-    assert spy.call_count == 1
-    assert spy.call_args.args[0].width() < image.width() / 2
-    native_texts = {r.text for r in results if r.pdf_text}
-    assert {"Item", "Amount", "Row1", "100000", "Row2"} <= native_texts
-    assert "123456" not in native_texts
-    model = Mock()
-    model.suggest_grid.return_value = None
-    _, (table,) = analysis.analyze(image, results, structure_recognizer=model)
-    doc = build_document(table.tokens, table.suggestion.selected.grid)
-    assert doc.rows == (("Item", "Amount"), ("Row1", "100000"), ("Row2", "-123456"))
-
-
-def test_clipped_column_isolates_only_clipped_cell_to_local_ocr(qapp, tmp_path, monkeypatch):
-    xs = [30 + i * 66 for i in range(9)]
-    ys = [800 - i * 18 for i in range(12)]
-    parts = ["1.0 w "]
-    for y in ys:
-        parts.append(f"{xs[0]:.1f} {y:.1f} m {xs[-1]:.1f} {y:.1f} l S ")
-    for x in xs:
-        parts.append(f"{x:.1f} {ys[-1]:.1f} m {x:.1f} {ys[0]:.1f} l S ")
-    headers = ("Account", "Code", "Dept", "Debit", "Credit", "Tax", "Net", "Balance")
-    for c, label in enumerate(headers):
-        parts.append(f"BT /F 10 Tf {xs[c] + 4:.1f} {ys[1] + 4:.1f} Td ({label}) Tj ET ")
-    for r in range(10):
-        ty = ys[r + 2] + 4
-        if r in (3, 7):
-            # 模拟列宽裁切末两字，使 'a'/'l' 落到纯白剪裁区外。
-            parts.append(
-                f"q {xs[0] + 1:.1f} {ys[r + 2] + 1:.1f} 31.5 14.0 re W n "
-                f"BT /F 10 Tf {xs[0] + 4:.1f} {ty:.1f} Td (SubTotal) Tj ET Q "
-            )
-        else:
-            parts.append(f"BT /F 10 Tf {xs[0] + 4:.1f} {ty:.1f} Td (Row-{r:02d}) Tj ET ")
-        row_rest = (f"0000{r:02d}", f"D{r + 1}", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
-        for c, val in enumerate(row_rest, start=1):
-            parts.append(f"BT /F 10 Tf {xs[c] + 4:.1f} {ty:.1f} Td ({val}) Tj ET ")
-
-    pdf_path = tmp_path / "clipped_col0.pdf"
-    _write_raw_pdf(pdf_path, ["".join(parts)])
-
-    def fake_ocr(crop, **_kw):
-        return (OCRResult(QRect(16, 16, 60, 20), "SubTotal", 0.95),)
-
-    recognize = Mock(side_effect=fake_ocr)
-    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
-
-    (page,), problems = collect_pages([str(pdf_path)], qapp)
-    assert not problems
-    image = page.render()
-    results = pdf_text.read_pdf_text(*page.pdf_source(), image)
-    page.source.close()
-
-    # 仅 2 处被裁单元格走局部 OCR（窄裁区），绝不静默截成 SubTo，也不连坐同行右侧 7 列干净金额。
-    assert recognize.call_count == 2
-    assert all(call.args[0].width() < image.width() / 4 for call in recognize.call_args_list)
-    assert results is not None
-    assert all(r.pdf_text for r in results if r.text != "SubTotal")
-    model = Mock()
-    model.suggest_grid.return_value = None
-    _, (table,) = analysis.analyze(image, results, structure_recognizer=model)
-    doc = build_document(table.tokens, table.suggestion.selected.grid)
-    assert doc.rows[4] == ("SubTotal", "000003", "D4", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
-    assert doc.rows[8] == ("SubTotal", "000007", "D8", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
-
-
-def test_2d_dark_redaction_isolates_only_redacted_column(qapp, tmp_path, monkeypatch):
-    stream = (
-        "0.5 w 40 680 480 60 re S 40 710 m 520 710 l S 200 680 m 200 740 l S 360 680 m 360 740 l S "
-        "BT /F 12 Tf 50 720 Td (Item) Tj 160 0 Td (Code) Tj 160 0 Td (Amount) Tj ET "
-        "BT /F 12 Tf 50 690 Td (12345678901) Tj ET "
-        "0 g 46 684 120 20 re f "
-        "0 g BT /F 12 Tf 210 690 Td (000123) Tj 160 0 Td (9,876.54) Tj ET"
-    )
-    pdf_path = tmp_path / "redacted_col0.pdf"
-    _write_raw_pdf(pdf_path, [stream])
-    recognize = Mock(return_value=())
-    monkeypatch.setattr(OCREngine, "recognize_image", recognize)
-
-    (page,), problems = collect_pages([str(pdf_path)], qapp)
-    assert not problems
-    image = page.render()
-    results = pdf_text.read_pdf_text(*page.pdf_source(), image)
-    page.source.close()
-
-    recognize.assert_called_once()
-    crop = recognize.call_args.args[0]
-    assert crop.width() < image.width() / 2 and crop.height() < image.height() / 3
-    texts = [r.text for r in results]
-    assert "12345678901" not in texts
-    assert "000123" in texts and "9,876.54" in texts
-    assert all(r.pdf_text for r in results if r.text in ("000123", "9,876.54"))
+    assert spy.call_count >= 1
+    assert not any(r.pdf_text and r.text == "1234" for r in results)
+    assert any(r.pdf_text and r.text == "9876.54" for r in results)
 
 
 def test_trusted_text_integral_and_overlap_equivalence():
@@ -314,23 +286,56 @@ def test_trusted_text_integral_and_overlap_equivalence():
         glyphs.append(("8", QRectF(x, 40, 14, 20), i))
     # 空白裁切字（ptp == 0, 亮底）
     glyphs.append(("x", QRectF(600, 40, 14, 20), 20))
+    # 独立干净行
+    for i in range(10):
+        x = 20 + i * 24
+        cv2.putText(gray, "5", (x, 108), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 0, 2)
+        glyphs.append(("5", QRectF(x, 90, 14, 20), 21 + i))
     # 深底反白字（暗底）
-    gray[120:155, 40:140] = 20
-    cv2.putText(gray, "R", (60, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 255, 2)
-    glyphs.append(("R", QRectF(60, 128, 14, 20), 21))
-    # 同行远列干净字（与暗底字同行但隔开列缝，不应被连坐）
-    cv2.putText(gray, "9", (400, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 0, 2)
-    glyphs.append(("9", QRectF(400, 128, 14, 20), 22))
+    gray[150:185, 40:140] = 20
+    cv2.putText(gray, "R", (60, 175), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 255, 2)
+    glyphs.append(("R", QRectF(60, 158, 14, 20), 31))
+    # 同行远列字（1D 策略应同批隔离，与基线严格一致）
+    cv2.putText(gray, "9", (400, 175), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 0, 2)
+    glyphs.append(("9", QRectF(400, 158, 14, 20), 32))
     # 重叠双字
     cv2.putText(gray, "A", (60, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 0, 2)
-    glyphs.append(("A", QRectF(60, 228, 16, 20), 23))
-    glyphs.append(("B", QRectF(64, 230, 16, 20), 24))
+    glyphs.append(("A", QRectF(60, 228, 16, 20), 33))
+    glyphs.append(("B", QRectF(64, 230, 16, 20), 34))
+    # 随机补充多行跨桶宽字与紧邻字（行间留白），检验与基线逐行严格等价
+    rng = Random(2026)
+    pos = 35
+    for row_y in range(280, 560, 32):
+        for _ in range(16):
+            x = rng.randrange(10, 1140)
+            w = rng.randrange(6, 42)
+            if pos % 5 != 0:
+                gray[row_y + 2:row_y + 18, x + 2:x + w - 2] = 0
+            glyphs.append(("k", QRectF(x, row_y, w, 20), pos))
+            pos += 1
 
-    visible, hidden_boxes = pdf_text._trusted_text(gray, glyphs)
-    visible_pos = {pos for _, _, pos in visible}
-    assert visible_pos == set(range(20)) | {22}
-    # 纯白平坦字 'x'、暗底 'R' 与重叠 'A'/'B' 均必须进入局部回退框，不得静默丢弃。
-    assert len(hidden_boxes) == 4
+    expected_visible, expected_rows = _naive_trusted_text(gray, glyphs)
+    actual_visible, actual_rows = pdf_text._trusted_text(gray, glyphs)
+    assert actual_visible == expected_visible
+    assert np.array_equal(actual_rows, expected_rows)
+
+    # 细负号仅占行中段时，单轮按同基线已隐藏字形整高补齐，低位小数点不漏网且不波及下一行。
+    thin_gray = np.full((200, 300), 255, dtype=np.uint8)
+    for x in (40, 56, 76):
+        cv2.putText(thin_gray, "8", (x, 78), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 0, 2)
+    thin_gray[76:80, 70:74] = 0
+    cv2.putText(thin_gray, "9", (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 0, 2)
+    thin_glyphs = [
+        ("-", QRectF(26, 68, 10, 3), 0),
+        ("1", QRectF(40, 56, 14, 24), 1),
+        ("2", QRectF(56, 56, 14, 24), 2),
+        (".", QRectF(70, 76, 4, 4), 3),
+        ("3", QRectF(76, 56, 14, 24), 4),
+        ("9", QRectF(40, 118, 14, 24), 5),
+    ]
+    vis_thin, rows_thin = pdf_text._trusted_text(thin_gray, thin_glyphs)
+    assert [ch for ch, _, _ in vis_thin] == ["9"]
+    assert not rows_thin[118:142].any()
 
 
 def test_stacked_broken_upper_table_above_ruled_lower_table_not_dropped():

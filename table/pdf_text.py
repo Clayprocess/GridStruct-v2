@@ -251,12 +251,13 @@ def _result(rect, text, chars, index):
 
 
 def _trusted_text(gray, glyphs):
-    """重叠、纯色遮盖或深底反白的局部区域只能从最终像素读取，不连坐同行其余干净列。"""
+    """重叠、纯色遮盖或深底反白的行，只能从最终像素读取。"""
     import cv2
 
-    if not glyphs:
-        return [], []
     img_h, img_w = gray.shape
+    rows = np.zeros(img_h, dtype=bool)
+    if not glyphs:
+        return [], rows
     rects = []
     for _, box, _ in glyphs:
         x = max(0, min(img_w - 1, floor(box.left())))
@@ -269,7 +270,7 @@ def _trusted_text(gray, glyphs):
     xs, ys, xrs, ybs = coords[:, 0], coords[:, 1], coords[:, 2], coords[:, 3]
     ws, hs = xrs - xs, ybs - ys
 
-    # 64 位积分图精确表示 8K 像素累加与平方和，批量求外圈均亮与格内方差。
+    # 64 位积分图精确求外圈均亮与格内方差，与逐字切片 sum/ptp 保持严格等价。
     integral, integral_sq = cv2.integral2(gray, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
     pads = np.maximum(2, hs // 8)
     px0 = np.maximum(0, xs - pads)
@@ -286,24 +287,25 @@ def _trusted_text(gray, glyphs):
     # 反白位图没有上层字框，却能给被遮住的字制造反差。只在框外一圈判断底色。
     dark_bg = (p_sum - g_sum) < 150.0 * (p_size - g_size)
 
-    # Popoviciu 上界：ptp <= 5 时方差必 <= 6.25；只对低方差候选精算 ptp，结果与逐字 np.ptp 完全等价。
-    low_var = (g_size * g_sq - g_sum * g_sum) <= 7.0 * g_size * g_size
+    # Popoviciu 上界：ptp <= 5 时方差必 <= 6.25；只对低方差候选精算 ptp，结果严格等价。
+    low_var = (g_sq / g_size) - (g_sum / g_size) ** 2 <= 7.0
     flat = np.zeros(len(glyphs), dtype=bool)
     for idx in np.flatnonzero(low_var):
         x, y, xr, yb = rects[idx]
         if int(np.ptp(gray[y:yb, x:xr])) < 6:
             flat[idx] = True
 
-    # 只比较纵向与横向均可能相交的字框：按 64px 横向分桶 + 纵向扫描线，避免每行 O(W^2) 全扫。
-    # 平坦/不可见、暗底遮盖与叠字一律归入局部不可信区，绝不静默删字。
-    untrusted = flat | dark_bg
+    for idx in np.flatnonzero(flat | dark_bg):
+        rows[ys[idx]:ybs[idx]] = True
+
+    # 只比较纵向与横向均可能相交的字框：64px 横向分桶 + 纵向扫描线，避免百万次 QRect 绑定调用。
     ordered = sorted(
-        ((y, x, xr, yb, xr - x, yb - y, idx) for idx, (x, y, xr, yb) in enumerate(rects)),
-        key=lambda item: (item[0], item[1]),
+        ((y, x, xr, yb, xr - x, yb - y) for x, y, xr, yb in rects),
+        key=lambda item: item[0],
     )
     buckets = {}
     for item in ordered:
-        y, x, xr, yb, w, h, idx = item
+        y, x, xr, yb, w, h = item
         for b in range(x >> 6, ((xr - 1) >> 6) + 1):
             active = buckets.get(b)
             if active:
@@ -312,60 +314,30 @@ def _trusted_text(gray, glyphs):
                     if other[3] <= y:
                         continue
                     kept.append(other)
-                    oy, ox, oxr, oyb, ow, oh, oidx = other
+                    oy, ox, oxr, oyb, ow, oh = other
                     if ox < xr and x < oxr:
                         iw = (xr if xr < oxr else oxr) - (x if x > ox else ox)
                         if iw > .35 * (w if w < ow else ow):
                             ih = (yb if yb < oyb else oyb) - (y if y > oy else oy)
                             if ih > .4 * (h if h < oh else oh):
-                                untrusted[idx] = True
-                                untrusted[oidx] = True
+                                rows[oy:yb if yb > oyb else oyb] = True
                 kept.append(item)
                 buckets[b] = kept
             else:
                 buckets[b] = [item]
 
-    # 不可信字沿同行紧邻短语（字距 <= 0.85 * 字高）连带送局部 OCR，不跨列缝连坐右侧干净列。
-    if untrusted.any():
-        band_rows = np.zeros(img_h, dtype=bool)
-        for idx in np.flatnonzero(untrusted):
-            _, y, _, yb = rects[idx]
-            band_rows[y:yb] = True
-        candidates = [item for item in ordered if band_rows[item[0]:item[3]].any()]
-        candidates.sort(key=lambda item: item[1])
-        changed = True
-        while changed:
-            changed = False
-            for i, (y, x, xr, yb, _w, h, idx) in enumerate(candidates):
-                if not untrusted[idx]:
-                    continue
-                for j in range(i + 1, len(candidates)):
-                    oy, ox, oxr, oyb, _ow, oh, oidx = candidates[j]
-                    span = h if h > oh else oh
-                    if ox - xr > .85 * span:
-                        break
-                    v_slack = max(2, int(.15 * span))
-                    if not untrusted[oidx] and (yb if yb < oyb else oyb) + v_slack > (y if y > oy else oy):
-                        untrusted[oidx] = True
-                        changed = True
-                for j in range(i - 1, -1, -1):
-                    oy, ox, oxr, oyb, _ow, oh, oidx = candidates[j]
-                    span = h if h > oh else oh
-                    if x - oxr > .85 * span:
-                        if x - ox > 4 * span:
-                            break
-                        continue
-                    v_slack = max(2, int(.15 * span))
-                    if not untrusted[oidx] and (yb if yb < oyb else oyb) + v_slack > (y if y > oy else oy):
-                        untrusted[oidx] = True
-                        changed = True
+    # 细负号/短横只覆盖行中段几像素，把直接命中它的同基线字形整高并入 rows，避免低位小数点或逗号漏网。
+    if rows.any():
+        seed = rows.copy()
+        for _, y, _, yb in rects:
+            if seed[y:yb].any():
+                rows[y:yb] = True
 
-    visible = [glyph for glyph, skip in zip(glyphs, untrusted) if not skip]
-    hidden_boxes = [rects[idx] for idx in np.flatnonzero(untrusted)]
-    return visible, hidden_boxes
+    visible = [glyph for glyph, (_, y, _, yb) in zip(glyphs, rects) if not rows[y:yb].any()]
+    return visible, rows
 
 
-def _image_regions(rgba, gray, glyphs, hidden_boxes):
+def _image_regions(rgba, gray, glyphs, hidden_rows):
     """消去彩色图形、直线和已解释的字形，把剩余笔画聚成局部识别区。"""
     import cv2
     height = max(10, round(median(box.height() for _, box, _ in glyphs)))
@@ -388,33 +360,13 @@ def _image_regions(rgba, gray, glyphs, hidden_boxes):
     # 只在最终页面像素上判断，页外、被裁掉和被遮住的路径不参与补字。
     original = ink.copy()
     marks = np.zeros_like(ink)
-    if hidden_boxes:
-        # 仅连通触及不可信框的局部暗块，先用 5px 竖向开运算滤除表格横线，避免沿格线连坐其余列。
-        bands = []
-        for x, y, xr, yb in sorted(hidden_boxes, key=lambda b: b[1]):
-            if bands and y <= bands[-1][1]:
-                bands[-1][1] = max(bands[-1][1], yb)
-                bands[-1][2].append((x, y, xr, yb))
-            else:
-                bands.append([y, yb, [(x, y, xr, yb)]])
-        pad_y = max(4, height // 2)
-        block_kernel = np.ones((5, 1), np.uint8)
-        for y0, y1, band_boxes in bands:
-            sy0 = max(0, y0 - pad_y)
-            sy1 = min(gray.shape[0], y1 + pad_y)
-            dark = cv2.morphologyEx((gray[sy0:sy1] < 180).astype(np.uint8), cv2.MORPH_OPEN, block_kernel)
-            _, labels = cv2.connectedComponents(dark)
-            hit = set()
-            for x, y, xr, yb in band_boxes:
-                marks[y:yb, x:xr] = 255
-                ink[max(0, y-3):yb+3, max(0, x-3):xr+3] = 0
-                found = np.unique(labels[y - sy0:yb - sy0, x:xr])
-                hit.update(int(label) for label in found if label)
-            if hit:
-                marks[sy0:sy1][np.isin(labels, tuple(hit))] = 255
+    # 整页宽的裁图会让短表头缩得过小。保留遮盖条实际宽度，兼顾覆盖层比原文长的情况。
+    marks[hidden_rows] = (gray[hidden_rows] < 180) * 255
     for _, box, _ in glyphs:
-        x, y, xr, yb = floor(box.left()), floor(box.top()), ceil(box.right()), ceil(box.bottom())
-        ink[max(0, y-3):yb+3, max(0, x-3):xr+3] = 0
+        x, y, w, h = box.toAlignedRect().getRect()
+        if hidden_rows[y:y+h].any():
+            marks[y:y+h, x:x+w] = 255
+        ink[max(0, y-3):y+h+3, max(0, x-3):x+w+3] = 0
 
     # 成行的小字也保留。独立图形须有字形尺度和笔画，不能漏掉孤立的位图数字。
     slashes = []
@@ -425,7 +377,7 @@ def _image_regions(rgba, gray, glyphs, hidden_boxes):
         if min(part[0].mean(), part[-1].mean(), part[:, 0].mean(), part[:, -1].mean()) > 190:
             continue
         # 膨胀前逐笔判别。用未抹字的邻域排除日期、文字残笔和多笔画符号。
-        if .5 * height <= h <= 2 * height and not marks[y:y+h, x:x+w].any() and slash_slope(part, min_slope=.46):
+        if .5 * height <= h <= 2 * height and not hidden_rows[y:y+h].any() and slash_slope(part, min_slope=.46):
             pad = max(3, h // 3)
             neighborhood = original[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
             if cv2.countNonZero(neighborhood) == area:
@@ -495,10 +447,10 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=Non
     rgba = image.convertToFormat(QImage.Format_RGBA8888)
     pixels = np.frombuffer(rgba.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
     gray = cv2.cvtColor(pixels, cv2.COLOR_RGBA2GRAY)
-    visible, hidden_boxes = _trusted_text(gray, glyphs)
+    visible, hidden_rows = _trusted_text(gray, glyphs)
     if not visible:
         return None
-    regions, slashes = _image_regions(pixels, gray, visible, hidden_boxes)
+    regions, slashes = _image_regions(pixels, gray, glyphs, hidden_rows)
     native = _lines(visible, expected)
     # 图形没有文字层；保留独立的补识框，在相邻裁区中也和已有字形一样遮去。
     marks = tuple(OCRResult(box, "/", .99, raw_index=len(native) + i) for i, box in enumerate(slashes))
