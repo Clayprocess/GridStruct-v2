@@ -655,7 +655,7 @@ def check_geometry(bar):
     assert len(buttons) == 7
     assert all(isinstance(b, AppButton) for b in buttons)
     assert [b.text() for b in buttons if b.kind == "primary"] == ["完成"]
-    assert bar._toggle.property("class") == bar.overview.property("class") == "outline"
+    assert bar._toggle.kind == bar.overview.kind == "outline"
     assert isinstance(bar.mode.parentWidget(), AppSegmented)
     assert bar.manual.parentWidget() is bar.mode.parentWidget()
     assert bar.manual.size() == bar.manual.sizeHint() == bar.mode.size()

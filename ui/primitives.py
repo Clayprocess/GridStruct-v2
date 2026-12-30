@@ -106,8 +106,8 @@ class AppButton(_Pill):
     _padding = M["buttonPadding"]
 
     def __init__(self, text, parent=None, *, kind="secondary", icon="", shortcut=""):
-        if kind not in ("primary", "secondary", "icon") or (kind == "icon" and not icon):
-            raise ValueError("按钮只支持 primary、secondary 或带图标的 icon")
+        if kind not in ("primary", "secondary", "outline", "icon") or (kind == "icon" and not icon):
+            raise ValueError("按钮只支持 primary、secondary、outline 或带图标的 icon")
         super().__init__(parent)
         self.kind = kind
         self._symbol = icon
@@ -152,7 +152,7 @@ class AppButton(_Pill):
                 if self.kind == "icon":
                     hover = g["closeHover"] if self.objectName() == "ChromeClose" else g["hover"]
                     self._background(p, M["clear"], hover)
-                elif self.property("class") == "outline":
+                elif self.kind == "outline":
                     self._background(p, g["hover"], g["selected"], g["off"])
                 else:
                     self._background(p, g["pill"], g["selected"])
