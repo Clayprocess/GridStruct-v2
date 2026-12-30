@@ -1,7 +1,16 @@
-"""列表/表格的格内多行编辑器：表格识别和文字识别共用同一种改字手感。"""
+"""列表和表格的换行测量与格内编辑。"""
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QPlainTextEdit, QStyledItemDelegate
+from PySide6.QtWidgets import QPlainTextEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+
+
+class WrappedCellDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        # Qt 按整格宽度估算折行，实际绘制却会扣除样式留白，临界宽度的末行会被省略。
+        opt = QStyleOptionViewItem(option)
+        view = opt.widget
+        opt.rect = view.style().subElementRect(QStyle.SE_ItemViewItemText, opt, view)
+        return super().sizeHint(opt, index)
 
 
 class MultilineDelegate(QStyledItemDelegate):

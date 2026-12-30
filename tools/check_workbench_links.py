@@ -13,7 +13,7 @@ from PySide6.QtCore import QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QTextCursor, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QStyle, QStyleOptionSlider, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange,
+    QApplication, QFrame, QHeaderView, QStyle, QStyleOptionSlider, QTableWidget, QTableWidgetItem, QTableWidgetSelectionRange,
 )
 
 from styles import apply_theme, tokens as T
@@ -152,6 +152,16 @@ def check_table_scroll(app):
     flush(app)
     same_row(dialog, 49)
     assert table.verticalScrollBar().value() == bar.maximum() == bar.value()
+    # 整格能放下一行，扣掉样式留白后必须折行，两栏应与显式换行时一样高。
+    phrase = "Logistics Delivery"
+    output.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+    output.setColumnWidth(1, output.fontMetrics().horizontalAdvance(phrase) + T.SPACE_2)
+    output.item(49, 1).setText(phrase.replace(" ", "\n"))
+    flush(app)
+    wrapped = output.rowHeight(49)
+    output.item(49, 1).setText(phrase)
+    flush(app)
+    assert table.rowHeight(49) == output.rowHeight(49) == wrapped > output.rowHeight(48)
     close(app, dialog)
 
 

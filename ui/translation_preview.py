@@ -10,10 +10,11 @@ from PySide6.QtCore import QEvent, QObject, QRect, Qt, QThread, QThreadPool, QTi
 from PySide6.QtGui import QColor, QKeySequence, QLinearGradient, QPainter, QPalette, QShortcut, QTextCursor, QTextLayout, QTextOption, QRegion
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
-    QPlainTextEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QPlainTextEdit, QStyle, QStyleOptionViewItem, QTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from styles import tokens as T
+from .delegates import WrappedCellDelegate
 from .menu import menu_icon
 from .primitives import AppButton, AppDropdown, StatusLabel
 from .stream_motion import StreamEdge, StreamMotion
@@ -244,7 +245,7 @@ def _tsv(grid):
     return stream.getvalue()
 
 
-class StreamCellDelegate(QStyledItemDelegate):
+class StreamCellDelegate(WrappedCellDelegate):
     """仅改变正在翻译的格子的画笔，换行、选区和省略仍由原生样式绘制。"""
 
     def paint(self, painter, option, index):

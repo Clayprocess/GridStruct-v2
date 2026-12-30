@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from ocr import add_text_layer
 from styles import tokens as T
-from ui import AppButton, StatusLabel, show_toast, subscribe_theme
+from ui import AppButton, StatusLabel, WrappedCellDelegate, show_toast, subscribe_theme
 from .document import has_header, page_text, with_blocks
 from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import link_color, markdown_button
@@ -60,6 +60,7 @@ class _Table(QTableWidget):
         self._refit.timeout.connect(self.fit)
         self.horizontalScrollBar().rangeChanged.connect(self._schedule_fit)
         self.setObjectName("DocumentGrid")
+        self.setItemDelegate(WrappedCellDelegate(self))
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionMode(QTableWidget.NoSelection)
         self.setFocusPolicy(Qt.NoFocus)
