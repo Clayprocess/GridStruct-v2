@@ -44,10 +44,15 @@ class OCRDocument(QObject):
     changed = Signal()
     focused = Signal(object)
 
-    def __init__(self, results, image=None, *, capture=None, image_key=None):
+    def __init__(self, results, image=None, *, capture=None, image_key=None, _owned=False):
         super().__init__()
-        # QImage 写时复制，复用底图缓冲而不深拷贝 4K 像素；调用方后续改动时由 Qt 自动分离。
-        self._image = image.toImage() if isinstance(image, QPixmap) else QImage(image) if image is not None else QImage()
+        if image is None:
+            self._image = QImage()
+        elif _owned:
+            self._image = image
+        else:
+            # 独占像素快照，防止调用方经预取的 QImage.bits / NumPy 视图原地改写造成摘要错位。
+            self._image = image.toImage().copy() if isinstance(image, QPixmap) else image.copy()
         self.image_key = _image_key(self._image) if image_key is None else image_key
         self._raw = tuple(replace(item, box=QRect(item.box)) for item in results)
         self._capture = capture
@@ -92,12 +97,7 @@ class OCRDocument(QObject):
 
     def matches(self, image):
         image = image.toImage() if isinstance(image, QPixmap) else image
-        if image.isNull():
-            return False
-        if (not self._image.isNull() and image.cacheKey() == self._image.cacheKey()
-                and image.devicePixelRatio() == self._image.devicePixelRatio()):
-            return True
-        return self.image_key == _image_key(image)
+        return not image.isNull() and self.image_key == _image_key(image)
 
     def focus(self, ids):
         ids = tuple(ids)
@@ -220,9 +220,9 @@ class OCRDocument(QObject):
         """持久化边界严格校验；失败由贴图恢复保留原记录并告知用户。"""
         if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] not in (1, 2):
             raise ValueError("不支持的 OCR 数据版本")
-        image = image.toImage() if isinstance(image, QPixmap) else image
-        key = _image_key(image)
-        if image.isNull() or payload.get("image_key") != key:
+        snapshot = image.toImage().copy() if isinstance(image, QPixmap) else image.copy()
+        key = _image_key(snapshot)
+        if snapshot.isNull() or payload.get("image_key") != key:
             raise ValueError("OCR 结果对应的图像内容或缩放比例不一致")
         raw, layout = payload.get("raw"), payload.get("layout")
         if not isinstance(raw, list) or not isinstance(layout, list):
@@ -257,7 +257,7 @@ class OCRDocument(QObject):
             records.append(OCRResult(QRect(*box), text, score, item_id=identifier,
                                      polygon=tuple(tuple(point) for point in polygon), raw_index=raw_index,
                                      chars=tuple((item[0], float(item[1]), float(item[2])) for item in chars)))
-        document = cls(records, image, image_key=key)
+        document = cls(records, snapshot, image_key=key, _owned=True)
         by_id = {item.item_id: item for item in document._raw}
         arranged, used = [], set()
         for entry in layout:

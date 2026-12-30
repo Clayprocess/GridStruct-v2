@@ -249,7 +249,7 @@ class OCRController(QObject):
         self._document = None
         self._automatic = automatic
         self.recognized.emit([])
-        request = _Request(pixmap.toImage(), Event(), prepare, foreground=not automatic)
+        request = _Request(pixmap.toImage().copy(), Event(), prepare, foreground=not automatic)
         self._request = request
         # 窗口销毁后，未转交的排队任务与迟到结果均作废；弱引用加断开连接避免旧图像滞留到关窗。
         req_ref = weakref.ref(request)
@@ -395,19 +395,16 @@ class OCRController(QObject):
         request = self._request
         if request is None or request.cancelled.is_set() or pixmap.isNull():
             return None
-        image = pixmap.toImage()
-        same_buffer = (image.cacheKey() == request.image.cacheKey()
-                       and image.devicePixelRatio() == request.image.devicePixelRatio())
-        if not same_buffer and _image_key(request.image) != _image_key(image):
+        if _image_key(request.image) != _image_key(pixmap.toImage()):
             return None
         request.handed_off = True
         self._end_wait()
         self._set_state(OCRState.IDLE, "")
         return (self._service, request)
 
-    def adopt_document(self, document, pixmap, *, trusted=False):
+    def adopt_document(self, document, pixmap):
         """同图转移结果，无需重新识别。"""
-        if not trusted and not document.matches(pixmap):
+        if not document.matches(pixmap):
             self.cancel()
             self._set_state(OCRState.IDLE, "图片内容已变化，请重新识别文字（已修改的内容暂予保留）。")
             return False

@@ -126,8 +126,8 @@ class AppToast(QWidget):
         return width, height, limit
 
     def _try_reuse(self, text, duration):
-        if (self._action is not None or self._scrollable or not self.isVisible()
-                or self._persistent != (not duration)):
+        if (not duration or self._persistent or self._action is not None
+                or self._scrollable or not self.isVisible()):
             return False
         area = anchor_geometry(self.parentWidget())[1]
         _, height, limit = self._fit_message(text, area)
@@ -194,8 +194,9 @@ def show_toast(text, action=None, *, anchor=None, duration=None):
         duration = T.TOAST_MS if action is None else T.TOAST_ACTION_MS
     if anchor is not None:
         existing = anchor.findChildren(AppToast, options=Qt.FindDirectChildrenOnly)
-        if action is None and len(existing) == 1 and existing[0]._try_reuse(text, duration):
-            toast = existing[0]
+        visible = [toast for toast in existing if toast.isVisible()]
+        if action is None and duration and len(visible) == 1 and visible[0]._try_reuse(text, duration):
+            toast = visible[0]
             toast.display()
             toast._restart_timer(duration)
             return toast

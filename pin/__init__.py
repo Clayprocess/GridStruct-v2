@@ -27,9 +27,7 @@ _restoring = False
 _shutting_down = False
 _restore_failed = False
 _save_error = None
-# 已确认落盘的 (目录, pin_id) 跳过重复 stat；备份引用按文件元信息缓存避免拖动重读。
-_persisted_images: set = set()
-_backup_cache: dict = {}
+# 仅在首次扫描目录、有关闭或换 ID 替换时触发孤儿图清理，避免拖拽期间反复读取备份。
 _prune_needed = False
 _last_prune_dir = None
 _last_saved_ids: set[str] = set()
@@ -186,19 +184,17 @@ def save_pins() -> bool:
         for window in _open_pins:
             state = window.state()
             if window.kind == "image":
-                key = (directory, window.pin_id)
-                if key not in _persisted_images:
-                    image_path = directory / f"{window.pin_id}.png"
-                    if not image_path.exists():
-                        image_file = QSaveFile(str(image_path))
-                        if not image_file.open(QIODevice.WriteOnly):
-                            raise OSError(image_file.errorString())
-                        if not window._base.save(image_file, "PNG"):
-                            image_file.cancelWriting()
-                            raise OSError(f"无法自动保存图片：{image_path}")
-                        if not image_file.commit():
-                            raise OSError(image_file.errorString())
-                    _persisted_images.add(key)
+                image_path = directory / f"{window.pin_id}.png"
+                # 每次保存都核实目标 PNG 存在：文件被外部删移时立即补写，确保重启不丢图。
+                if not image_path.exists():
+                    image_file = QSaveFile(str(image_path))
+                    if not image_file.open(QIODevice.WriteOnly):
+                        raise OSError(image_file.errorString())
+                    if not window._base.save(image_file, "PNG"):
+                        image_file.cancelWriting()
+                        raise OSError(f"无法自动保存图片：{image_path}")
+                    if not image_file.commit():
+                        raise OSError(image_file.errorString())
             states.append(state)
         data = json.dumps({"version": 1, "pins": states}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         session = QSaveFile(str(directory / "session.json"))
@@ -227,47 +223,26 @@ def save_pins() -> bool:
     return True
 
 
-def _backup_ids(directory, backup):
-    try:
-        stat = backup.stat()
-    except OSError:
-        return None
-    cache_key = (directory, backup.name, stat.st_mtime_ns, stat.st_size)
-    if cache_key in _backup_cache:
-        return _backup_cache[cache_key]
-    ids = None
-    try:
-        data = json.loads(backup.read_text(encoding="utf-8"))
-        # 坏会话也会被原样备份；无法完整读出引用时，原图必须留下供恢复。
-        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("pins"), list):
-            found = set()
-            for state in data["pins"]:
-                _validate_state(state)
-                found.add(state["id"])
-            ids = frozenset(found)
-    except (OSError, ValueError, TypeError, KeyError):
-        ids = None
-    if len(_backup_cache) > 128:
-        _backup_cache.clear()
-    _backup_cache[cache_key] = ids
-    return ids
-
-
 def _prune_images(directory, keep):
     """删除已关闭贴图留下的图片。会话备份引用的图片保留，备份读不了时一张都不删。"""
+    # 删除孤儿文件不可逆，每次执行清理前直接读取全部备份清单，不缓存删除决策。
     for backup in directory.glob("session-backup-*.json"):
-        ids = _backup_ids(directory, backup)
-        if ids is None:
+        try:
+            data = json.loads(backup.read_text(encoding="utf-8"))
+            # 坏会话也会被原样备份；无法完整读出引用时，原图必须留下供恢复。
+            if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("pins"), list):
+                return
+            for state in data["pins"]:
+                _validate_state(state)
+                keep.add(state["id"])
+        except (OSError, ValueError, TypeError, KeyError):
             return
-        keep.update(ids)
     for image in directory.glob("*.png"):
         if re.fullmatch(r"[0-9a-f]{32}", image.stem) and image.stem not in keep:
             try:
                 image.unlink()
             except OSError:
                 pass  # 文件被占用等情况下次保存再删，不打断贴图使用。
-            else:
-                _persisted_images.discard((directory, image.stem))
 
 
 def _validate_state(state):
@@ -364,7 +339,8 @@ def _offer_continue(path, problems):
 
 def restore_pins() -> bool:
     """启动时恢复未关闭贴图。坏记录单独隔离，正常贴图照常恢复；全部完好时返回 True。"""
-    global _restoring, _restore_failed
+    global _restoring, _restore_failed, _last_prune_dir
+    _last_prune_dir = None
     try:
         directory = data_directory() / "pins"
     except OSError:
@@ -378,8 +354,6 @@ def restore_pins() -> bool:
     prepared, problems = _read_session(directory, path)
     _restoring = True
     for state, pixmap in prepared:
-        if state["kind"] == "image":
-            _persisted_images.add((directory, state["id"]))
         document = None
         if state["kind"] == "image" and "ocr" in state:
             from ocr import OCRDocument

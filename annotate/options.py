@@ -262,9 +262,10 @@ class ToolOptions(QWidget):
 
     @Slot(str)
     def _refresh_icons(self, _mode):
-        # 不重放数值与字体绑定，保留尚未提交的输入及焦点。
+        # 不重放数值与字体绑定，保留尚未提交的输入及焦点；换肤会重置 QSS 最小宽度，同步恢复色块尺寸。
         for button, render in (*self._palette_icons, *self._icons):
             button.setIcon(render())
+        self._fix_palette_size()
 
     def sync_tool(self, tool_id):
         if tool_id != self._tool_id:
@@ -325,6 +326,8 @@ class ToolOptions(QWidget):
         split = 0
         if tool_id not in ("mosaic", "eraser"):
             self._palette_row.show()
+            if self._palette_current.minimumWidth() != T.GEMINI_METRICS["control"]:
+                self._fix_palette_size()
             self._bind("color", self._palette_row, self._refresh_palette)
         else:
             self._palette_row.hide()
@@ -460,14 +463,20 @@ class ToolOptions(QWidget):
             group.addButton(button)
             buttons[color] = button
         for button in (current, *buttons.values()):
-            button.ensurePolished()
-            button.setFixedSize(T.GEMINI_METRICS["control"], T.GEMINI_METRICS["control"])
             button.clicked.connect(self._canvas.restore_focus)
         self._palette_row = row
         self._palette_current = current
         self._palette_group = group
         self._palette_buttons = buttons
+        self._fix_palette_size()
         row.hide()
+
+    def _fix_palette_size(self):
+        # 挂入 FloatPanel 或切换主题时 Qt 会按 QSS 重算 Swatch 最小宽度，统一固定到控件尺寸。
+        size = T.GEMINI_METRICS["control"]
+        for button in (self._palette_current, *self._palette_buttons.values()):
+            button.ensurePolished()
+            button.setFixedSize(size, size)
 
     def _refresh_palette(self, _):
         value, mixed = self._canvas.foreground()

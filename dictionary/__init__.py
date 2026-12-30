@@ -76,7 +76,7 @@ def _lookup_core(word):
         "word": word,
         "headword": key,
         "phonetic": phonetic,
-        "senses": senses,
-        "forms": forms,
+        "senses": [list(pair) for pair in senses],
+        "forms": list(forms),
         "result": "\n".join(f"{tag} {meaning}".strip() for tag, meaning in senses),
     }

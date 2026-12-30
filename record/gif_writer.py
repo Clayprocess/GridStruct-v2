@@ -1,4 +1,4 @@
-"""静帧合并、脏矩形子帧与 2× 下采样调色板复用，流式写出低体积 GIF。"""
+"""静帧合并、脏矩形子帧与无漏色调色板复用，流式写出低体积 GIF。"""
 from contextlib import closing
 
 import cv2
@@ -13,21 +13,33 @@ _MEAN_COLOR_ERR = 12.0
 _MAX_COLOR_ERR = 36
 
 
-def _build_palette(rgb):
-    h, w = rgb.shape[:2]
-    sample = rgb[::2, ::2] if w >= 64 and h >= 64 else rgb
-    palette = Image.fromarray(sample).quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-    lut = np.asarray(palette.getpalette()[:768], dtype=np.int16).reshape(256, 3)
-    return palette, lut
+def _quantize_full(img):
+    # 全像素 FASTOCTREE 量化，避免抽样跳行/跳列漏掉 1px 细线色。
+    frame = img.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+    lut = np.asarray(frame.getpalette()[:768], dtype=np.uint8).reshape(256, 3)
+    channels = (lut[:, 0].copy(), lut[:, 1].copy(), lut[:, 2].copy())
+    return frame, channels
 
 
-def _palette_mismatch(roi_rgb, quantized, lut):
-    # 抽样比对量化色差，仅在大场景切换偏色时重建局部调色板。
-    step = 4 if roi_rgb.shape[0] >= 16 and roi_rgb.shape[1] >= 16 else 1
-    actual = roi_rgb[::step, ::step].astype(np.int16)
-    mapped = lut[np.asarray(quantized)[::step, ::step]]
-    diff = np.abs(actual - mapped)
-    return float(diff.mean()) > _MEAN_COLOR_ERR or int(diff.max()) > _MAX_COLOR_ERR
+def _palette_mismatch(roi_rgb, quantized, lut_channels):
+    # OpenCV SIMD 逐像素核对脏区色差，不漏任何 1px/小块新色且避免 NumPy 标量索引开销。
+    idx = np.asarray(quantized)
+    peak = 0.0
+    total_mean = 0.0
+    diffs = []
+    for channel, table in zip(cv2.split(roi_rgb), lut_channels):
+        diff = cv2.absdiff(channel, cv2.LUT(idx, table))
+        channel_max = cv2.minMaxLoc(diff)[1]
+        if channel_max > _MAX_COLOR_ERR:
+            return True
+        if channel_max > peak:
+            peak = channel_max
+        diffs.append(diff)
+    if peak <= _MEAN_COLOR_ERR:
+        return False
+    for diff in diffs:
+        total_mean += cv2.mean(diff)[0]
+    return (total_mean / 3.0) > _MEAN_COLOR_ERR
 
 
 def _flush_frame(output, frame, offset, start, stop, include_color_table):
@@ -58,14 +70,8 @@ def export_gif(source, target, cancelled):
             arr = np.frombuffer(pixels, dtype=np.uint8).reshape(h, w, 4)
             if prev_arr is None:
                 rgb = cv2.cvtColor(arr, cv2.COLOR_BGRA2RGB)
-                img = Image.fromarray(rgb)
-                if w >= 64 and h >= 64:
-                    global_palette, global_lut = _build_palette(rgb)
-                    frame = img.quantize(palette=global_palette, dither=Image.Dither.NONE)
-                else:
-                    frame = img.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-                    global_palette = frame
-                    global_lut = np.asarray(frame.getpalette()[:768], dtype=np.int16).reshape(256, 3)
+                frame, global_lut = _quantize_full(Image.fromarray(rgb))
+                global_palette = frame
                 active_palette, active_lut, active_is_global = global_palette, global_lut, True
                 header, _ = GifImagePlugin.getheader(frame, info={"loop": 0})
                 output.writelines(header)
@@ -98,17 +104,15 @@ def export_gif(source, target, cancelled):
                     pending = [frame, (x0, y0), start, start + duration, False]
                     continue
             frame = roi_img.quantize(palette=active_palette, dither=Image.Dither.NONE)
-            if large_change and _palette_mismatch(roi_rgb, frame, active_lut):
-                if (x1 - x0) >= 64 and (y1 - y0) >= 64:
-                    active_palette, active_lut = _build_palette(roi_rgb)
-                    frame = roi_img.quantize(palette=active_palette, dither=Image.Dither.NONE)
-                else:
-                    frame = roi_img.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-                    active_palette = frame
-                    active_lut = np.asarray(frame.getpalette()[:768], dtype=np.int16).reshape(256, 3)
-                active_is_global = False
+            include_color_table = not active_is_global
+            if _palette_mismatch(roi_rgb, frame, active_lut):
+                frame, local_lut = _quantize_full(roi_img)
+                include_color_table = True
+                # 仅在大面积场景切换时替换后续复用调色板，小块新色只写当前子帧局部色表。
+                if large_change:
+                    active_palette, active_lut, active_is_global = frame, local_lut, False
             prev_pixels, prev_arr = pixels, arr
-            pending = [frame, (x0, y0), start, start + duration, not active_is_global]
+            pending = [frame, (x0, y0), start, start + duration, include_color_table]
 
         if pending is not None:
             _flush_frame(output, *pending)

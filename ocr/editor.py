@@ -121,6 +121,7 @@ class OCRTextEdit(QTextEdit):
             self.setExtraSelections([])
             self.marksChanged.emit()
             return
+        self._pending_entries = {}
         if document.draft is None and restore_layout:
             from settings import get_settings
             document.set_layout(saved_layout(get_settings()))
@@ -210,6 +211,7 @@ class OCRTextEdit(QTextEdit):
         if self.toPlainText() != text:
             position = self.textCursor().position()
             self._loading = True
+            self._pending_entries = {}
             with QSignalBlocker(self):
                 self.setPlainText(text)
                 self._format_blocks()
@@ -285,16 +287,19 @@ class OCRTextEdit(QTextEdit):
             if item.score >= PENDING_SCORE:
                 continue
             cached = previous.get(item.item_id)
-            if cached is not None and cached[0] == start and cached[1] == end:
-                selection = cached[2]
+            # 校验活 QTextCursor 实际起止位：Qt 编辑或重设文本可能拉伸或塌缩已有光标。
+            if (cached is not None
+                    and cached.cursor.anchor() == start
+                    and cached.cursor.position() == end):
+                selection = cached
             else:
-                selection = QTextEdit.ExtraSelection() if cached is None else cached[2]
+                selection = QTextEdit.ExtraSelection()
                 cursor = QTextCursor(document)
                 cursor.setPosition(start)
                 cursor.setPosition(end, QTextCursor.KeepAnchor)
                 selection.cursor = cursor
                 selection.format = pending
-            entries[item.item_id] = (start, end, selection)
+            entries[item.item_id] = selection
             selections.append(selection)
         self._pending_entries = entries
         self._pending_selections = selections
