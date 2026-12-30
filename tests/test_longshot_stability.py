@@ -1,6 +1,8 @@
 """合成短框、原生像素与被打断的采样，不读取真实桌面。"""
 
+from contextlib import contextmanager
 from threading import Event, get_ident
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -279,10 +281,8 @@ def drag(flow, dy, *, settle=True):
         drain(flow.engine)
 
 
-@pytest.mark.parametrize('session, first, second, expected', [(216, 60, -40, 246), (600, 20, 40, 690)],
-                         indirect=['session'])
-def test_redrag_while_first_release_is_in_flight(session, monkeypatch, first, second, expected):
-    flow, page, delivered = session
+@contextmanager
+def pending_redrag(flow, first, second):
     e = flow.engine
     entered, release = Event(), Event()
     process = engine.LongShotWorker._process
@@ -293,27 +293,61 @@ def test_redrag_while_first_release_is_in_flight(session, monkeypatch, first, se
             assert release.wait(3)
         return process(worker, kind, data, seed)
 
-    monkeypatch.setattr(engine.LongShotWorker, '_process', blocked)
-    monkeypatch.setattr(engine.platform, 'native_windows', lambda: True)
-    monkeypatch.setattr(e, '_verify', lambda: None)
-    monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(80, flow._handle.bottom))
-    drag(flow, first, settle=False)
-    wait(entered.is_set)
-    try:
-        drag(flow, second, settle=False)
-        assert e.snapshot.size_px == (240, expected) and e._release.isActive()
+    with (patch.object(engine.LongShotWorker, '_process', blocked),
+          patch.object(engine.platform, 'native_windows', return_value=True),
+          patch.object(e, '_verify', return_value=None),
+          patch.object(e.manager, 'cursor_position', lambda: QPoint(80, flow._handle.bottom))):
+        drag(flow, first, settle=False)
+        wait(entered.is_set)
+        try:
+            drag(flow, second, settle=False)
+            assert e._release.isActive()
+            yield
+        finally:
+            release.set()
+        wait(lambda: not e._release.isActive() and e.snapshot.state == EngineState.PAUSED)
+
+
+@pytest.mark.parametrize('session, first, second, expected', [(216, 60, -40, 246), (600, 20, 40, 690)],
+                         indirect=['session'])
+def test_redrag_while_first_release_is_in_flight(session, first, second, expected):
+    flow, page, delivered = session
+    e = flow.engine
+    with pending_redrag(flow, first, second):
+        assert e.snapshot.size_px == (240, expected)
         updates, previews = [], []
         e.snapshotChanged.connect(updates.append)
         e.previewUpdated.connect(previews.append)
-    finally:
-        release.set()
-    wait(lambda: not e._release.isActive() and e.snapshot.state == EngineState.PAUSED)
     assert all(s.size_px == (240, expected) and s.state == EngineState.TAIL_DRAG for s in updates[:-1])
     assert len(previews) == 1
     flow._bar._finish_button.click()
     wait(lambda: delivered)
     assert flow.region_pixels == QRect(0, 180, 240, expected)
     assert delivered[0].toImage() == pixmap(page[180:180+expected], 1.5).toImage()
+
+
+@pytest.mark.parametrize('session', [600], indirect=True)
+def test_unreadable_redrag_waits_for_committed_tail_before_resume(session):
+    flow, page, delivered = session
+    e, bar = flow.engine, flow._bar
+    with pending_redrag(flow, 20, 40):
+        assert e.snapshot.size_px == (240, 690)
+        with patch.object(e, '_verify', side_effect=OSError('已切窗')) as verify:
+            wait(lambda: not e._release.isActive())
+            verify.assert_called_once()
+        assert e.snapshot.state == EngineState.TAIL_DRAG and not bar._toggle.isEnabled()
+    assert e.snapshot.status_text == '原框无法读取，已保留原图'
+    assert e.snapshot.size_px == (240, 630) and bar.undo.isVisible()
+    bar._toggle.click()
+    drain(e)
+    e._timer.stop()
+    assert e.snapshot.state == EngineState.CAPTURING and e.region.height() == 420
+    observe(e, pixmap_bgra(pixmap(page[280:910], 1.5)))
+    assert e.snapshot.size_px == (240, 730)
+    bar._finish_button.click()
+    wait(lambda: delivered)
+    assert flow.region_pixels == QRect(0, 180, 240, 630)
+    assert delivered[0].toImage() == pixmap(page[180:910], 1.5).toImage()
 
 
 @pytest.mark.parametrize('mode', ['light', 'dark'])

@@ -454,7 +454,7 @@ class LongShotWorker(Thread):
                 if self.stopped:
                     return
                 gen, seed = self.generation, self.seed
-                if self.queue and (not self.commands or self.commands[0][0] in ('finish', 'drag', 'tail', 'park')):
+                if self.queue and (not self.commands or self.commands[0][0] in ('finish', 'drag', 'tail', 'restore', 'park')):
                     kind, data = 'frame', self.queue.pop()
                 else:
                     kind, data = self.commands.pop(0)
@@ -514,6 +514,8 @@ class LongShotWorker(Thread):
                 message = '原框未对齐，已保留原图'
             if kind == 'tail':
                 tail = shown
+        elif kind == 'restore':
+            seq, message = data
         elif kind == 'extend':
             if sequence.extend(*data, tail):
                 shown = tail = None
@@ -1160,9 +1162,9 @@ class LongShotEngine(QObject):
         old_track = self._track
         self._stats, self._track = result.stats, result.track
         text = self.snapshot.status_text
-        if kind in ('drag', 'tail', 'extend'):
+        if kind in ('drag', 'tail', 'restore', 'extend'):
             # 松手命令按序提交，但只有最后一次拖动能改变当前选择和预览。
-            if kind == 'tail':
+            if kind in ('tail', 'restore'):
                 self._committed = result.extra
             if kind != 'extend' and result.seq != self._tail_seq:
                 return
@@ -1256,10 +1258,10 @@ class LongShotEngine(QObject):
         # 抓屏期间的布局变化会同步锁定会话，不能冲掉布局提示。
         if self._locked or self._state == EngineState.IDLE:
             return
-        self._state = EngineState.PAUSED
-        self._extra = self._committed
-        self._publish('原框无法读取，已保留原图')
-        self._worker.post('preview')
+        # 前一次松手可能仍在排队，等线程确认实际尾部后才能继续滚动。
+        self._state = EngineState.TAIL_DRAG
+        self._publish('正在核对新范围')
+        self._worker.post('restore', (self._tail_seq, '原框无法读取，已保留原图'))
 
     def undo_tail(self):
         self.update_tail_drag(0, True)
