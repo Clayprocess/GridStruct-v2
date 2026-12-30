@@ -40,6 +40,7 @@ class _LongShotMask(QWidget):
 
 class _TailHandle(QWidget):
     """遮罩保持鼠标穿透，只有底边这一小块可拖动。"""
+    pressed = Signal()
     dragged = Signal(int, bool)
 
     def __init__(self, screen):
@@ -51,7 +52,7 @@ class _TailHandle(QWidget):
         self.windowHandle().setScreen(screen)
         self.setFixedSize(T.OVERLAY_HEIGHT, T.CAPTURE_HANDLE_SIZE)
         self.setCursor(Qt.SizeVerCursor)
-        self.setAccessibleName("向下拖动底边补截")
+        self.setAccessibleName("向下拖动调整截图范围")
         self._offset = None
 
     def paintEvent(self, event):
@@ -70,6 +71,7 @@ class _TailHandle(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self._offset = self.bottom - event.globalPosition().y()
+            self.pressed.emit()
 
     def mouseMoveEvent(self, event):
         if self._offset is not None and event.buttons() & Qt.LeftButton:
@@ -122,7 +124,7 @@ class _Pill(QPushButton):
 class LongShotBar(QWidget):
     """选区旁的拼接预览和控制卡。"""
     finished = Signal()
-    cancelled = Signal()
+    closing = Signal(object)
     toggled = Signal()
 
     def __init__(self):
@@ -147,7 +149,7 @@ class LongShotBar(QWidget):
         self._cancel = _Pill(self, "")
         self._cancel.setAccessibleName("取消")
         self._cancel.setToolTip("取消 (Esc)")
-        self._cancel.clicked.connect(self.cancelled.emit)
+        self._cancel.clicked.connect(self.close)
         top = QHBoxLayout()
         top.setSpacing(T.SPACE_1)
         top.addWidget(self.direction)
@@ -183,6 +185,13 @@ class LongShotBar(QWidget):
         self.overview.toggled.connect(self._draw_preview)
         meta = QHBoxLayout()
         meta.addWidget(self._size, 1)
+        self.undo = QPushButton("撤销")
+        self.undo.setObjectName("ShotLink")
+        self.undo.setFixedSize(T.OVERLAY_HEIGHT, T.GEMINI_METRICS["control"])
+        self.undo.setToolTip("撤销底边调整")
+        self.undo.setCursor(Qt.PointingHandCursor)
+        self.undo.hide()
+        meta.addWidget(self.undo)
         meta.addWidget(self.overview)
         layout.addLayout(meta)
         self._preview = QLabel()
@@ -235,7 +244,7 @@ class LongShotBar(QWidget):
                 or watched.window() is not self or QApplication.activePopupWidget() is not None):
             return False
         if event.key() == Qt.Key_Escape:
-            self.cancelled.emit()
+            self.close()
         elif event.modifiers() & ~Qt.KeypadModifier:
             return False
         elif event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
@@ -321,18 +330,18 @@ class LongShotBar(QWidget):
         enabled = not snapshot.locked_out and snapshot.state != EngineState.TAIL_DRAG
         self.mode.setEnabled(enabled and not snapshot.tail_committed)
         self.manual.setEnabled(self.mode.isEnabled())
+        self.undo.setVisible(snapshot.tail_committed and not snapshot.locked_out)
+        self.undo.setEnabled(enabled)
         self._toggle.setEnabled(enabled)
         self._finish_button.setEnabled(snapshot.can_finish)
         if snapshot.locked_out:
             label, icon = '已停', 'stop'
-        elif snapshot.tail_committed:
-            label, icon = '撤销', 'undo-2'
         elif snapshot.state == EngineState.CAPTURING:
             label, icon = '暂停', 'pause'
         else:
-            label, icon = ('继续' if snapshot.can_finish else '开始'), 'arrow-right'
+            label, icon = ('开始' if snapshot.state == EngineState.IDLE else '继续'), 'arrow-right'
         self._toggle.setText(label)
-        self._toggle.setToolTip(label if snapshot.locked_out else ('撤销补尾' if snapshot.tail_committed else label) + ' (Space)')
+        self._toggle.setToolTip(label if snapshot.locked_out else label + ' (Space)')
         if icon != self._toggle_icon:
             self._toggle_icon = icon
             self._toggle.setIcon(tinted_icon(icon, self._ink))
@@ -383,9 +392,7 @@ class LongShotBar(QWidget):
         self._preview.setPixmap(preview)
 
     def closeEvent(self, event):
-        if event.spontaneous():
-            event.ignore()
-            self.cancelled.emit()
-            return
-        QApplication.instance().removeEventFilter(self)
-        super().closeEvent(event)
+        self.closing.emit(event)
+        if event.isAccepted():
+            QApplication.instance().removeEventFilter(self)
+            super().closeEvent(event)

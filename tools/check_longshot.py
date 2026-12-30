@@ -256,6 +256,8 @@ def check_short_region():
         e = flow.engine
         if horizontal:
             flow._bar.direction.click()
+        # 此处由 tick 逐帧推进。切回手动会重启定时器，不能在 drain 中插入额外帧。
+        e._timer.timeout.disconnect(e._on_timer)
         e._timer.stop()
         drain(e)
         flow._bar.move(100, 100)
@@ -395,6 +397,7 @@ def check_sample_target():
                         patch.object(flow._bar, 'set_preview_image', wraps=flow._bar.set_preview_image) as preview:
                     if target in ('controls', 'resume') and automatic:
                         e.set_mode(False)
+                        e._timer.stop()
                     if target == 'resume':
                         observe(e, pixmap_bgra(page.copy(0, 300, 64, 648).transformed(rotate)))
                         active = owner = 202
@@ -646,7 +649,8 @@ def check_flow():
 
 def check_geometry(bar):
     assert not bar.findChildren(QComboBox)
-    buttons = bar.findChildren(QAbstractButton)
+    buttons = [b for b in bar.findChildren(QAbstractButton) if b is not bar.undo]
+    assert not bar.undo.isVisible()
     rects = [QRect(b.mapTo(bar, QPoint()), b.size()) for b in buttons]
     assert len(buttons) == 7
     assert [b.text() for b in buttons if b.property("class") == "primary"] == ["完成"]
@@ -769,6 +773,9 @@ def check_settled_geometry():
             QTest.qWait(100)
             bar = flow._bar
             for button in bar.findChildren(QAbstractButton):
+                if button is bar.undo:
+                    assert not button.isVisible()
+                    continue
                 rect = QRect(button.mapToGlobal(QPoint()), button.size())
                 assert button.isEnabled() and screen.contains(rect), (mode, screen, button.text(), rect)
                 assert bar.childAt(bar.mapFromGlobal(rect.center())) is button
@@ -804,7 +811,8 @@ def check_recovery_controls():
                 bar.place_near(QRect(8, 10, width - 16, 400), QRect(0, 0, width, 640))
                 e = flow.engine
                 e._timer.stop()
-                sample(e, frame(1800))
+                # 此处模拟已经停稳的缺口，避免新滚轮触发暂停时的惯性收尾。
+                observe(e, pixmap_bgra(frame(1800)))
                 for automatic in (False, True):
                     if automatic:
                         bar.mode.click()
@@ -818,7 +826,7 @@ def check_recovery_controls():
                     assert '自动续滚' not in hint and not bar.mode.isChecked()
                     assert bar.grab().save(str(out / f'recover-{mode}-{horizontal}-{bar.width()}-{automatic}.png'))
                     QTest.mouseClick(bar._toggle, Qt.LeftButton)
-                    assert not e._timer.isActive() and bar._status.text() == '已暂停' and bar._toggle.text() == '继续'
+                    assert not e._timer.isActive() and bar._status.text() == '已暂停，需继续对齐' and bar._toggle.text() == '继续'
                     QTest.keyClick(bar, Qt.Key_Space)
                     assert e.snapshot.track != TrackStatus.LOCKED and e._timer.isActive() and '跳帧' in bar._status.text()
                 bar._finish_button.click()

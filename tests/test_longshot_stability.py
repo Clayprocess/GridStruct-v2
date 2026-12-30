@@ -285,7 +285,8 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
     for offset in (40, 80):
         frame = pixmap_bgra(pixmap(page[offset:offset+612], 1.5))
         observe(flow.engine, frame)
-        assert flow._handle is None and '到底' not in flow._bar._status.text()
+        assert flow._handle.isVisible() and not flow.engine.snapshot.can_drag_tail
+        assert '到底' not in flow._bar._status.text()
         for _ in range(4):
             now += .15
             observe(flow.engine, frame)
@@ -293,7 +294,7 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
         assert flow._bar._toggle.text() == '暂停'
     flow._manager.capture_region = lambda r, p: pixmap(page[80:800], 1.5).copy(p)
     drag(flow, 20)
-    assert flow._bar._toggle.text() == '撤销'
+    assert flow._bar.undo.isVisible() and flow._bar._toggle.text() == '继续'
     flow.engine.finish()
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:506]).toImage()
@@ -304,15 +305,15 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
 def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     flow, page, delivered = session
     apply_theme(qapp, mode)
-    assert flow._handle is None
+    assert flow._handle.isVisible() and not flow.engine.snapshot.can_drag_tail
     flow._toggle()
     assert flow._handle.isVisible()
     drag(flow, 40)
     assert flow._bar._size.text() == '240 × 276 px'
-    assert not flow._bar.mode.isEnabled() and flow._bar._toggle.text() == '撤销'
+    assert not flow._bar.mode.isEnabled() and flow._bar.undo.isVisible() and flow._bar._toggle.text() == '继续'
     drag(flow, -10)
     assert flow._bar._size.text() == '240 × 261 px'
-    flow._bar._toggle.click()
+    flow._bar.undo.click()
     drain(flow.engine)
     assert flow.engine.snapshot.state == EngineState.PAUSED and flow._bar._size.text() == '240 × 216 px'
     assert image_of(flow.engine._worker.sequence.canvas).toImage() == pixmap(page[180:396]).toImage()
@@ -321,6 +322,56 @@ def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:720]).toImage()
     assert delivered[0].devicePixelRatio() == 1.5
+
+
+@pytest.mark.parametrize('automatic', [False, True])
+def test_resize_resume_matches_each_pixel(session, qapp, automatic, monkeypatch):
+    flow, page, delivered = session
+    e = flow.engine
+    monkeypatch.setattr(engine.QCursor, 'setPos', lambda point: None)
+    monkeypatch.setattr(engine.platform, 'focus_scroll_target', lambda *args: 1)
+    monkeypatch.setattr(engine.platform, 'find_quiet_cursor_point', lambda *args: e.region.center())
+    monkeypatch.setattr(engine.platform, 'send_scroll_step', lambda *args: None)
+    if automatic:
+        flow._bar.mode.click()
+        drain(e)
+        assert e.snapshot.automatic
+        e._timer.stop()
+    observe(e, pixmap_bgra(pixmap(page[60:672], 1.5)))
+    flow._manager.capture_region = lambda r, p: pixmap(page[60:780], 1.5).copy(p)
+    drag(flow, 60)
+    wait(lambda: e.snapshot.tail_committed)
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.size_px == (240, 366)
+    assert flow._bar.undo.isVisible() and flow._bar._toggle.text() == '继续'
+    flow._bar._toggle.click()
+    drain(e)
+    e._timer.stop()
+    assert e.snapshot.state == EngineState.CAPTURING and e.snapshot.automatic == automatic
+    assert e.region == QRect(0, 120, 160, 204)
+    assert e._bounds == QRect(0, 180, 240, 306)
+    assert not e.snapshot.tail_committed and not flow._bar.undo.isVisible()
+    for offset in (110, 175, 245):
+        area = e._grabber.physical_rect
+        observe(e, pixmap_bgra(pixmap(page[offset:offset+720], 1.5).copy(area)))
+        assert e.snapshot.track == TrackStatus.LOCKED
+        assert image_of(e._worker.sequence.canvas).toImage() == pixmap(page[180:486+offset]).toImage()
+    e.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:731]).toImage()
+    assert flow.region_pixels == QRect(0, 180, 240, 306)
+
+
+def test_resume_rechecks_expanded_anchor(session, qapp):
+    flow, page, delivered = session
+    drag(flow, 40)
+    flow._manager.capture_region = lambda r, p: pixmap(page[2:722], 1.5).copy(p)
+    flow._toggle()
+    drain(flow.engine)
+    assert flow.engine.snapshot.state == EngineState.PAUSED
+    assert flow.engine.snapshot.tail_committed and '原框' in flow.engine.snapshot.status_text
+    flow.engine.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:456]).toImage()
 
 
 def test_tail_rejects_moved_original_and_preserves_previous_extension(session, qapp):

@@ -166,6 +166,83 @@ def test_no_overlap_never_becomes_positive_context_delta():
         assert context_delta(QPixmap(40, 40), QPixmap(40, 40), 10, 20) == 0
 
 
+@pytest.mark.parametrize('gap', [False, True])
+def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, gap):
+    page = np.random.default_rng(67).integers(0, 256, (1600, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    entered, release = Event(), Event()
+    advance = engine.ScrollSequence.advance
+
+    def slow(sequence, frame):
+        entered.set()
+        assert release.wait(3)
+        return advance(sequence, frame)
+
+    with running(page[:600]) as (e, _, output):
+        if gap:
+            observe(e, page[980:1580])
+            assert e.snapshot.track == TrackStatus.DETACHED_GAP
+        monkeypatch.setattr(engine.ScrollSequence, 'advance', slow)
+        e.submit_frame(page[150:750])
+        assert entered.wait(2)
+        for y in (300, 450, 600, 750, 900):
+            e.submit_frame(page[y:y+600])
+        try:
+            e.pause_for_user()
+            assert not e._timer.isActive() and e.snapshot.state == EngineState.PAUSED
+            assert '整理' in e.snapshot.status_text
+            e.finish()
+        finally:
+            release.set()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:1500])
+
+
+def test_pause_collects_scroll_inertia_before_finish(qapp):
+    page = np.random.default_rng(75).integers(0, 256, (840, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    with running(page[:600]) as (e, _, output):
+        e.manager.capture_region = lambda rect, area: as_pixmap(page[240:])
+        e._last_wheel = engine.monotonic()
+        e.pause_for_user()
+        assert e.snapshot.state == EngineState.PAUSED and not e.snapshot.can_finish
+        wait(lambda: e.snapshot.can_finish)
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page)
+
+
+def test_pause_cannot_hold_an_unresolved_final_frame():
+    page = np.random.default_rng(76).integers(0, 256, (624, 320, 4), np.uint8)
+    page = np.tile(page, (2, 1, 1))
+    seq = engine.ScrollSequence(page[:640])
+    assert seq.advance(engine.Frame(page[14:654])).verdict == engine.V.AMBIGUOUS
+    assert seq.track == TrackStatus.LOCKED
+    seq.advance(engine.Frame(page[14:654], final=True))
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS
+    assert seq.canvas.length == 640
+
+
+def test_resize_waits_for_clear_edge(qapp, monkeypatch):
+    page = np.random.default_rng(82).integers(0, 256, (800, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    with running(page, region=QRect(0, 0, 320, 600)) as (e, _, output):
+        e.pause_for_user()
+        monkeypatch.setattr(platform, 'native_windows', lambda: True)
+        monkeypatch.setattr(e, '_verify', lambda: None)
+        monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(160, 630))
+        e.update_tail_drag(30, True)
+        assert e.snapshot.state == EngineState.TAIL_DRAG and not e.snapshot.can_finish
+        assert e.snapshot.extra_rows == 30 and not e.snapshot.tail_committed
+        assert e._worker.tail is None
+        monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(400, 630))
+        wait(lambda: e.snapshot.tail_committed)
+        assert e.snapshot.state == EngineState.PAUSED
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:630])
+
+
 def test_queue_preserves_bridges():
     queue = BridgeFrameQueue()
     for n in (0, 30, 60, 60, 90, 120, 150, 180, 210):

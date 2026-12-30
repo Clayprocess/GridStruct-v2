@@ -193,8 +193,8 @@ def check_capture(app):
     QTest.keyClick(bar.mode, Qt.Key_Return)
     assert not actions
     for index, title in enumerate(("开始", "暂停", "继续")):
-        bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING if index == 1 else EngineState.PAUSED,
-                                          can_finish=index > 0))
+        state = (EngineState.IDLE, EngineState.CAPTURING, EngineState.PAUSED)[index]
+        bar.apply_snapshot(EngineSnapshot(state, can_finish=index > 0))
         assert bar._toggle.toolTip() == f"{title} (Space)"
         QTest.keyClick(bar._finish_button if index else bar.mode, Qt.Key_Space)
     QTest.keyClick(bar._toggle, Qt.Key_Return)
