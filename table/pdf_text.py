@@ -2,6 +2,7 @@
 
 from ctypes import c_int
 from dataclasses import replace
+from math import ceil, floor
 from statistics import median
 from threading import Lock
 from unicodedata import category, east_asian_width, normalize
@@ -112,6 +113,10 @@ def _glyphs(pdf, index, selection, image, path):
             rect = rect.adjusted(-.5, 0, .5, 0)
         elif rect.height() == 0 and rect.width() > 0:
             rect = rect.adjusted(0, -.5, 0, .5)
+        elif (rect.width() == 0 and rect.height() == 0
+              and (rect.x() != 0 or rect.y() != 0)
+              and 0 <= rect.x() < size.width() and 0 <= rect.y() < size.height()):
+            rect = rect.adjusted(-.5, -.5, .5, .5)
         # intersected 会把倒置字框转为正宽高，必须先拒绝，否则按横坐标排序会倒读金额。
         if rect.isEmpty():
             return ()
@@ -220,31 +225,119 @@ def _result(rect, text, chars, index):
 
 
 def _trusted_text(gray, glyphs):
-    """重叠、纯色遮盖或深底反白的行，只能从最终像素读取。"""
-    rows = np.zeros(gray.shape[0], dtype=bool)
-    boxes = [box.toAlignedRect() for _, box, _ in glyphs]
-    active = []
-    for box in sorted(boxes, key=QRect.top):
-        x, y, w, h = box.getRect()
-        # 反白位图没有上层字框，却能给被遮住的字制造反差。只在框外一圈判断底色。
-        glyph = gray[y:y+h, x:x+w]
-        pad = max(2, h // 8)
-        patch = gray[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
-        if np.ptp(glyph) < 6 or patch.sum() - glyph.sum() < 150 * (patch.size - glyph.size):
-            rows[y:y+h] = True
-        # 只比较纵向仍相交的字框。按较小字框算占比，避免窄数字藏在宽字中。
-        active = [other for other in active if other.bottom() >= y]
-        for other in active:
-            overlap = box.intersected(other)
-            if (overlap.width() > .35 * min(w, other.width())
-                    and overlap.height() > .4 * min(h, other.height())):
-                rows[other.top():max(y + h, other.bottom() + 1)] = True
-        active.append(box)
-    visible = [glyph for glyph, box in zip(glyphs, boxes) if not rows[box.top():box.bottom() + 1].any()]
-    return visible, rows
+    """重叠、纯色遮盖或深底反白的局部区域只能从最终像素读取，不连坐同行其余干净列。"""
+    import cv2
+
+    if not glyphs:
+        return [], []
+    img_h, img_w = gray.shape
+    rects = []
+    for _, box, _ in glyphs:
+        x = max(0, min(img_w - 1, floor(box.left())))
+        y = max(0, min(img_h - 1, floor(box.top())))
+        xr = max(x + 1, min(img_w, ceil(box.right())))
+        yb = max(y + 1, min(img_h, ceil(box.bottom())))
+        rects.append((x, y, xr, yb))
+
+    coords = np.asarray(rects, dtype=np.intp)
+    xs, ys, xrs, ybs = coords[:, 0], coords[:, 1], coords[:, 2], coords[:, 3]
+    ws, hs = xrs - xs, ybs - ys
+
+    # 64 位积分图精确表示 8K 像素累加与平方和，批量求外圈均亮与格内方差。
+    integral, integral_sq = cv2.integral2(gray, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
+    pads = np.maximum(2, hs // 8)
+    px0 = np.maximum(0, xs - pads)
+    py0 = np.maximum(0, ys - pads)
+    px1 = np.minimum(img_w, xrs + pads)
+    py1 = np.minimum(img_h, ybs + pads)
+
+    g_sum = integral[ybs, xrs] - integral[ys, xrs] - integral[ybs, xs] + integral[ys, xs]
+    g_sq = integral_sq[ybs, xrs] - integral_sq[ys, xrs] - integral_sq[ybs, xs] + integral_sq[ys, xs]
+    p_sum = integral[py1, px1] - integral[py0, px1] - integral[py1, px0] + integral[py0, px0]
+
+    g_size = (ws * hs).astype(np.float64)
+    p_size = ((px1 - px0) * (py1 - py0)).astype(np.float64)
+    # 反白位图没有上层字框，却能给被遮住的字制造反差。只在框外一圈判断底色。
+    dark_bg = (p_sum - g_sum) < 150.0 * (p_size - g_size)
+
+    # Popoviciu 上界：ptp <= 5 时方差必 <= 6.25；只对低方差候选精算 ptp，结果与逐字 np.ptp 完全等价。
+    low_var = (g_size * g_sq - g_sum * g_sum) <= 7.0 * g_size * g_size
+    flat = np.zeros(len(glyphs), dtype=bool)
+    for idx in np.flatnonzero(low_var):
+        x, y, xr, yb = rects[idx]
+        if int(np.ptp(gray[y:yb, x:xr])) < 6:
+            flat[idx] = True
+
+    # 只比较纵向与横向均可能相交的字框：按 64px 横向分桶 + 纵向扫描线，避免每行 O(W^2) 全扫。
+    dark_or_overlap = dark_bg.copy()
+    ordered = sorted(
+        ((y, x, xr, yb, xr - x, yb - y, idx) for idx, (x, y, xr, yb) in enumerate(rects)),
+        key=lambda item: (item[0], item[1]),
+    )
+    buckets = {}
+    for item in ordered:
+        y, x, xr, yb, w, h, idx = item
+        for b in range(x >> 6, ((xr - 1) >> 6) + 1):
+            active = buckets.get(b)
+            if active:
+                kept = []
+                for other in active:
+                    if other[3] <= y:
+                        continue
+                    kept.append(other)
+                    oy, ox, oxr, oyb, ow, oh, oidx = other
+                    if ox < xr and x < oxr:
+                        iw = (xr if xr < oxr else oxr) - (x if x > ox else ox)
+                        if iw > .35 * (w if w < ow else ow):
+                            ih = (yb if yb < oyb else oyb) - (y if y > oy else oy)
+                            if ih > .4 * (h if h < oh else oh):
+                                dark_or_overlap[idx] = True
+                                dark_or_overlap[oidx] = True
+                kept.append(item)
+                buckets[b] = kept
+            else:
+                buckets[b] = [item]
+
+    # 暗底遮盖或叠字沿同行紧邻短语（字距 <= 0.85 * 字高）连带重识，不跨列缝连坐右侧干净列。
+    if dark_or_overlap.any():
+        band_rows = np.zeros(img_h, dtype=bool)
+        for idx in np.flatnonzero(dark_or_overlap):
+            _, y, _, yb = rects[idx]
+            band_rows[y:yb] = True
+        candidates = [item for item in ordered if band_rows[item[0]:item[3]].any()]
+        candidates.sort(key=lambda item: item[1])
+        changed = True
+        while changed:
+            changed = False
+            for i, (y, x, xr, yb, _w, h, idx) in enumerate(candidates):
+                if not dark_or_overlap[idx]:
+                    continue
+                for j in range(i + 1, len(candidates)):
+                    oy, ox, oxr, oyb, _ow, oh, oidx = candidates[j]
+                    limit = .85 * (h if h > oh else oh)
+                    if ox - xr > limit:
+                        break
+                    if not dark_or_overlap[oidx] and (yb if yb < oyb else oyb) > (y if y > oy else oy):
+                        dark_or_overlap[oidx] = True
+                        changed = True
+                for j in range(i - 1, -1, -1):
+                    oy, ox, oxr, oyb, _ow, oh, oidx = candidates[j]
+                    span = h if h > oh else oh
+                    if x - oxr > .85 * span:
+                        if x - ox > 4 * span:
+                            break
+                        continue
+                    if not dark_or_overlap[oidx] and (yb if yb < oyb else oyb) > (y if y > oy else oy):
+                        dark_or_overlap[oidx] = True
+                        changed = True
+
+    hidden = flat | dark_or_overlap
+    visible = [glyph for glyph, skip in zip(glyphs, hidden) if not skip]
+    hidden_boxes = [rects[idx] for idx in np.flatnonzero(dark_or_overlap)]
+    return visible, hidden_boxes
 
 
-def _image_regions(rgba, gray, glyphs, hidden_rows):
+def _image_regions(rgba, gray, glyphs, hidden_boxes):
     """消去彩色图形、直线和已解释的字形，把剩余笔画聚成局部识别区。"""
     import cv2
     height = max(10, round(median(box.height() for _, box, _ in glyphs)))
@@ -267,13 +360,33 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
     # 只在最终页面像素上判断，页外、被裁掉和被遮住的路径不参与补字。
     original = ink.copy()
     marks = np.zeros_like(ink)
-    # 整页宽的裁图会让短表头缩得过小。保留遮盖条实际宽度，兼顾覆盖层比原文长的情况。
-    marks[hidden_rows] = (gray[hidden_rows] < 180) * 255
+    if hidden_boxes:
+        # 仅连通触及不可信框的局部暗块，先用 5px 竖向开运算滤除表格横线，避免沿格线连坐其余列。
+        bands = []
+        for x, y, xr, yb in sorted(hidden_boxes, key=lambda b: b[1]):
+            if bands and y <= bands[-1][1]:
+                bands[-1][1] = max(bands[-1][1], yb)
+                bands[-1][2].append((x, y, xr, yb))
+            else:
+                bands.append([y, yb, [(x, y, xr, yb)]])
+        pad_y = max(4, height // 2)
+        block_kernel = np.ones((5, 1), np.uint8)
+        for y0, y1, band_boxes in bands:
+            sy0 = max(0, y0 - pad_y)
+            sy1 = min(gray.shape[0], y1 + pad_y)
+            dark = cv2.morphologyEx((gray[sy0:sy1] < 180).astype(np.uint8), cv2.MORPH_OPEN, block_kernel)
+            _, labels = cv2.connectedComponents(dark)
+            hit = set()
+            for x, y, xr, yb in band_boxes:
+                marks[y:yb, x:xr] = 255
+                ink[max(0, y-3):yb+3, max(0, x-3):xr+3] = 0
+                found = np.unique(labels[y - sy0:yb - sy0, x:xr])
+                hit.update(int(label) for label in found if label)
+            if hit:
+                marks[sy0:sy1][np.isin(labels, tuple(hit))] = 255
     for _, box, _ in glyphs:
-        x, y, w, h = box.toAlignedRect().getRect()
-        if hidden_rows[y:y+h].any():
-            marks[y:y+h, x:x+w] = 255
-        ink[max(0, y-3):y+h+3, max(0, x-3):x+w+3] = 0
+        x, y, xr, yb = floor(box.left()), floor(box.top()), ceil(box.right()), ceil(box.bottom())
+        ink[max(0, y-3):yb+3, max(0, x-3):xr+3] = 0
 
     # 成行的小字也保留。独立图形须有字形尺度和笔画，不能漏掉孤立的位图数字。
     slashes = []
@@ -284,7 +397,7 @@ def _image_regions(rgba, gray, glyphs, hidden_rows):
         if min(part[0].mean(), part[-1].mean(), part[:, 0].mean(), part[:, -1].mean()) > 190:
             continue
         # 膨胀前逐笔判别。用未抹字的邻域排除日期、文字残笔和多笔画符号。
-        if .5 * height <= h <= 2 * height and not hidden_rows[y:y+h].any() and slash_slope(part, min_slope=.46):
+        if .5 * height <= h <= 2 * height and not marks[y:y+h, x:x+w].any() and slash_slope(part, min_slope=.46):
             pad = max(3, h // 3)
             neighborhood = original[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
             if cv2.countNonZero(neighborhood) == area:
@@ -354,10 +467,10 @@ def read_pdf_text(path, index, expected, image, *, on_stage=None, recognizer=Non
     rgba = image.convertToFormat(QImage.Format_RGBA8888)
     pixels = np.frombuffer(rgba.constBits(), np.uint8).reshape(image.height(), image.width(), 4)
     gray = cv2.cvtColor(pixels, cv2.COLOR_RGBA2GRAY)
-    visible, hidden_rows = _trusted_text(gray, glyphs)
+    visible, hidden_boxes = _trusted_text(gray, glyphs)
     if not visible:
         return None
-    regions, slashes = _image_regions(pixels, gray, glyphs, hidden_rows)
+    regions, slashes = _image_regions(pixels, gray, visible, hidden_boxes)
     native = _lines(visible, expected)
     # 图形没有文字层；保留独立的补识框，在相邻裁区中也和已有字形一样遮去。
     marks = tuple(OCRResult(box, "/", .99, raw_index=len(native) + i) for i, box in enumerate(slashes))

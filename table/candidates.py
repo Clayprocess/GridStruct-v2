@@ -27,6 +27,7 @@ def _junctions(pixels):
 
 
 def _aligned(tokens):
+    blocks = []
     for first, second in pairwise(visual_rows(tokens)):
         if min(len(first), len(second)) < 2:
             continue
@@ -37,7 +38,13 @@ def _aligned(tokens):
             continue
         boxes = [t.box for t in (*first, *second)]
         x, y = min(b.left for b in boxes), min(b.top for b in boxes)
-        yield QRect(x, y, max(b.right for b in boxes) - x, max(b.bottom for b in boxes) - y)
+        rect = QRect(x, y, max(b.right for b in boxes) - x, max(b.bottom for b in boxes) - y)
+        # 相邻两行对共享中间行，合并为连续块避免对同一无线表重复跑几十次 rule_masks。
+        if blocks and blocks[-1].intersects(rect.adjusted(-20, -20, 20, 20)):
+            blocks[-1] = blocks[-1].united(rect)
+        else:
+            blocks.append(rect)
+    return blocks
 
 
 def local_candidates(pixels, tokens, regions):

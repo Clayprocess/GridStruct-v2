@@ -69,6 +69,8 @@ class SlanetPlus:
         options = ort.SessionOptions()
         options.intra_op_num_threads = _cpu_threads()
         options.inter_op_num_threads = 1
+        # 屏蔽 slanet-plus.onnx 动态解码循环的 VerifyOutputSizes 告警风暴，仅保留错误级日志。
+        options.log_severity_level = 3
         session = ort.InferenceSession(MODEL_PATH, sess_options=options, providers=["CPUExecutionProvider"])
         # 词表写在模型元数据里；首尾补上 sos/eos 后与输出的 50 类对齐。
         tokens = session.get_modelmeta().custom_metadata_map["character"].splitlines()

@@ -145,14 +145,15 @@ def _missing_slashes(gray, spec, column, cells, marks):
                 yield mark
 
 
-def _scan_marks(pixels, tokens, areas, image, *, result_count):
+def _scan_marks(pixels, tokens, areas, image, *, result_count, masks=None):
     """只在有闭合格线的扫描表内复核，保留原 OCR 框的来源、分数和原文下标。"""
     import cv2
     from ocr import OCRResult
 
     revised = list(tokens)
     extra = []
-    for rect, _ in areas:
+    crop_rules = {}
+    for area_index, (rect, _) in enumerate(areas):
         left, top, w, h = rect.getRect()
         indices = [i for i, t in enumerate(tokens) if left <= t.box.center_x < left+w
                    and top <= t.box.center_y < top+h]
@@ -160,7 +161,9 @@ def _scan_marks(pixels, tokens, areas, image, *, result_count):
                    for i in indices):
             continue
         crop = pixels[top:top+h, left:left+w]
-        spec = grid.closed_grid(grid.detect_rules(crop))
+        rules = grid.detect_rules(crop, masks)
+        crop_rules[area_index] = rules
+        spec = grid.closed_grid(rules)
         if not spec:
             continue
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
@@ -186,7 +189,7 @@ def _scan_marks(pixels, tokens, areas, image, *, result_count):
                 box = QRectF(x/dpr, y/dpr, width/dpr, depth/dpr).toAlignedRect()
                 polygon = ((x, y), (x+width, y), (x+width, y+depth), (x, y+depth))
                 extra.append(OCRResult(box, "/", .99, polygon=polygon, raw_index=result_count + len(extra)))
-    return tuple(revised) + tokens_from_results(extra, image), tuple(extra)
+    return tuple(revised) + tokens_from_results(extra, image), tuple(extra), crop_rules
 
 
 def content_rect(tokens, pixels):
@@ -373,15 +376,16 @@ def _inside(tokens, rect):
                 yield _shift(part, rect.left(), rect.top())
 
 
-def analyze_region(pixels, tokens, rect=None, *, masks=None, region_source="manual", projected=None, quick=False,
-                   selected_only=False, structure_recognizer=None, cancelled=None, foreground=False):
+def analyze_region(pixels, tokens, rect=None, *, masks=None, rules=None, region_source="manual", projected=None,
+                   quick=False, selected_only=False, structure_recognizer=None, cancelled=None, foreground=False):
     """在整页像素里裁出 rect 分析；有逐字证据时先沿表边界切分，再按中心落框。"""
     source = text_source(tokens)
     if rect is not None:
         area = np.s_[rect.top():rect.bottom() + 1, rect.left():rect.right() + 1]
         pixels = pixels[area].copy()
         tokens = tuple(_inside(tokens, rect))
-    rules = grid.detect_rules(pixels, masks)
+    if rules is None:
+        rules = grid.detect_rules(pixels, masks)
     if quick and tokens and (rules.strong or projected is not None or all(t.pdf_text for t in tokens)):
         suggestion = grid.suggest(pixels, tokens, rules=rules, region_source=region_source,
                                   projected=projected)
@@ -507,6 +511,7 @@ class AnalysisResume:
     areas: list | None = None
     source: str = ""
     masks: object = None
+    crop_rules: dict | None = None
     completed_tables: list = None
 
     def __post_init__(self):
@@ -533,6 +538,7 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
         areas = resume.areas
         source = resume.source
         masks = resume.masks
+        crop_rules = resume.crop_rules or {}
         table_results = list(resume.completed_tables)
     else:
         resuming_recover = resume is not None and resume.recover_pending
@@ -554,13 +560,15 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
             results = tuple(results)
             tokens = tokens_from_results(results, image)
         yielded = False
+        crop_rules = {}
         try:
             pixels = image_to_bgr(image)
             if regions is None:
                 areas, source, masks = _auto_regions(pixels, tokens, fallback=not skip_fallback)
                 if source == "ruled" and not any(t.pdf_text for t in tokens):
-                    tokens, extra = _scan_marks(pixels, tokens, areas, image,
-                                                result_count=len(results) if fresh else None)
+                    tokens, extra, crop_rules = _scan_marks(pixels, tokens, areas, image,
+                                                            result_count=len(results) if fresh else None,
+                                                            masks=masks)
                     if extra:
                         results += extra
                 if fresh and source == "borderless":
@@ -585,18 +593,19 @@ def analyze(image, results=None, on_stage=None, tokens=None, regions=None, on_re
         return tokens, ()
     if on_stage is not None:
         on_stage("structure")
-    for rect, projected in areas[len(table_results):]:
+    for area_index, (rect, projected) in enumerate(areas[len(table_results):], start=len(table_results)):
         if is_cancelled():
             return tokens, ()
         if should_yield is not None and should_yield():
             raise AnalysisYielded(AnalysisResume(
                 tokens=tokens, pixels=pixels, areas=areas, source=source,
-                masks=masks, completed_tables=table_results,
+                masks=masks, crop_rules=crop_rules, completed_tables=table_results,
             ))
         try:
             table_results.append(analyze_region(
-                pixels, tokens, rect, masks=masks, region_source=source, quick=True,
-                projected=projected, structure_recognizer=structure_recognizer,
+                pixels, tokens, rect, masks=masks, rules=crop_rules.get(area_index),
+                region_source=source, quick=True, projected=projected,
+                structure_recognizer=structure_recognizer,
                 cancelled=cancelled, foreground=foreground,
             ))
         except TableStructureError:

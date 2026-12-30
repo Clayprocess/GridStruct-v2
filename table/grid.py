@@ -4,7 +4,7 @@
 常量与打分权重保持原值，只改成 numpy BGR 图像输入、去掉 v1 的协议层。
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import math
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -150,7 +150,7 @@ def _rule_ink(gray):
     return ink
 
 
-def rule_masks(image):
+def rule_masks(image, *, with_ink=False):
     """原分辨率上的长横线、竖线掩膜。"""
     import cv2
     height, width = image.shape[:2]
@@ -160,7 +160,10 @@ def rule_masks(image):
         cv2.MORPH_RECT, (max(MIN_RULE_KERNEL, round(width * RULE_KERNEL_RATIO)), 1)))
     vertical_mask = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(
         cv2.MORPH_RECT, (1, max(MIN_RULE_KERNEL, round(height * RULE_KERNEL_RATIO)))))
-    return horizontal_mask, _supported_verticals(gray, horizontal_mask, vertical_mask)
+    vertical_mask = _supported_verticals(gray, horizontal_mask, vertical_mask)
+    if with_ink:
+        return horizontal_mask, vertical_mask, ink
+    return horizontal_mask, vertical_mask
 
 
 def _supported_verticals(gray, horizontal, vertical):
@@ -190,7 +193,11 @@ def _supported_verticals(gray, horizontal, vertical):
 def detect_rules(image, masks=None):
     """在原分辨率上找长横线/竖线。"""
     height, width = image.shape[:2]
-    horizontal_mask, vertical_mask = rule_masks(image) if masks is None else masks
+    if masks is None:
+        horizontal_mask, vertical_mask, ink = rule_masks(image, with_ink=True)
+    else:
+        horizontal_mask, vertical_mask = masks
+        ink = None
     horizontal = _extract_lines(horizontal_mask, np.count_nonzero(horizontal_mask, axis=1) / width, True)
     vertical = _extract_lines(vertical_mask, np.count_nonzero(vertical_mask, axis=0) / height, False)
 
@@ -203,7 +210,7 @@ def detect_rules(image, masks=None):
     strong = (len(strong_horizontal) >= MIN_HORIZONTAL_RULES and len(strong_vertical) >= MIN_VERTICAL_RULES
               and strong_intersections >= MIN_RULE_INTERSECTIONS
               and strong_intersections / possible >= MIN_INTERSECTION_DENSITY)
-    local = strong and _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask)
+    local = strong and _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask, ink=ink)
     return RuleEvidence(horizontal, vertical, strong, width, height, local)
 
 
@@ -239,7 +246,7 @@ def _runs(values):
 
 # ---- 按 OCR 行和列空白建网格 ----
 
-def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask):
+def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_mask, *, ink=None):
     # 一格长的分隔线在长表中可能不足整轴的 10%。按相邻框线之间的跨度
     # 查贯通墨迹，避免把重复对齐、彼此断开的字形当成分隔线。
     import cv2
@@ -248,7 +255,6 @@ def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_ma
                for lines, extent in ((horizontal, image.shape[1]), (vertical, image.shape[0]))]
     if min(map(len, borders)) < 2:
         return False
-    ink = None
     for axis, mask in enumerate((vertical_mask, horizontal_mask.T)):
         kernel = max(MIN_RULE_KERNEL, round(len(mask) * RULE_KERNEL_RATIO))
         limit = max(kernel, len(mask) * RULE_EVIDENCE_THRESHOLD)
@@ -256,7 +262,7 @@ def _has_local_divider(image, horizontal, vertical, horizontal_mask, vertical_ma
             start, end = first.position, last.position
             if end - start > limit + 2:
                 continue
-            # 比形态学核更短的线会在开运算时消失，仅此时回查原图。
+            # 比形态学核更短的线会在开运算时消失，优先复用 rule_masks 已生成的 ink 图。
             source = mask
             if end - start < kernel + 2:
                 if ink is None:
@@ -365,15 +371,21 @@ def _pdf_grid(tokens, width, height):
     return GridSpec(tuple(horizontal), vertical, merges).compact()
 
 
-def text_grid(tokens, width, height):
+def text_grid(tokens, width, height, *, insets=None):
     """返回 (网格, 列对齐重复度)；文字行不足时返回 None。"""
-    usable = [token for token in tokens if token.text.strip()]
-    if len(usable) < MIN_TEXT_ROWS:
-        return None
+    if insets is None:
+        usable = [token for token in tokens if token.text.strip()]
+        if len(usable) < MIN_TEXT_ROWS:
+            return None
+        insets = [_inset(token.box) for token in usable]
+    else:
+        pairs = [(token, box) for token, box in zip(tokens, insets) if token.text.strip()]
+        if len(pairs) < MIN_TEXT_ROWS:
+            return None
+        usable, insets = [p[0] for p in pairs], [p[1] for p in pairs]
     rows = _cluster_rows(usable)
     if len(rows) < MIN_TEXT_ROWS:
         return None
-    insets = [_inset(token.box) for token in usable]
     axis = _axis_clearance(insets, height, True)
     horizontal = [0]
     for previous, following in pairwise(rows):
@@ -461,8 +473,9 @@ def _is_bullet(token, median_height, extent):
 
 # ---- 把 SLANet 的近似坐标吸到原图证据上，拓扑不变 ----
 
-def snap_grid(grid, rules, tokens):
-    insets = [_inset(token.box) for token in tokens]
+def snap_grid(grid, rules, tokens, *, insets=None):
+    if insets is None:
+        insets = [_inset(token.box) for token in tokens]
     horizontal = _snap_axis(grid.horizontal_lines, rules.image_height, rules.horizontal_lines, insets, True)
     vertical = _snap_axis(grid.vertical_lines, rules.image_width, rules.vertical_lines, insets, False)
     return GridSpec(horizontal, vertical, grid.merges).compact()
@@ -546,8 +559,10 @@ def _snap_axis(lines, extent, rule_lines, insets, horizontal):
 
 # ---- 打分：不同来源的候选在同一套原图证据上比较 ----
 
-def score(grid, strategy, tokens, rules, *, alignment, topology):
-    crossing = _crossing_ratio(grid, tokens)
+def score(grid, strategy, tokens, rules, *, alignment, topology, insets=None):
+    if insets is None:
+        insets = tuple(_inset(token.box) for token in tokens)
+    crossing = _crossing_ratio(grid, tokens, insets=insets)
     if strategy == STRUCTURE:
         evidence = 1.0 if rules.strong else alignment * WEAK_STRUCTURE_ALIGNMENT_SCALE
     else:
@@ -555,7 +570,7 @@ def score(grid, strategy, tokens, rules, *, alignment, topology):
     raw = (SCORE_BASE
            + NON_CROSSING_WEIGHT * (1.0 - crossing)
            + RULE_SUPPORT_WEIGHT * _rule_support(grid, rules)
-           + WHITESPACE_SUPPORT_WEIGHT * _whitespace_support(grid, tokens)
+           + WHITESPACE_SUPPORT_WEIGHT * _whitespace_support(grid, tokens, insets=insets)
            + REPEATED_ALIGNMENT_WEIGHT * _clamp(alignment)
            + TOPOLOGY_VALIDITY_WEIGHT * _clamp(topology)
            + STRATEGY_EVIDENCE_WEIGHT * evidence
@@ -564,24 +579,57 @@ def score(grid, strategy, tokens, rules, *, alignment, topology):
     return Candidate(grid, strategy, _clamp(raw))
 
 
-def _crossing_ratio(grid, tokens):
+def _crossing_ratio(grid, tokens, *, insets=None):
     """被网格线穿过的文字占比；合并单元格内部不画的线不算穿过。"""
     if not tokens:
         return 0.0
+    boxes = tuple(_inset(token.box) for token in tokens) if insets is None else insets
+    h_lines = grid.horizontal_lines
+    v_lines = grid.vertical_lines
+    h_last = len(h_lines) - 1
+    v_last = len(v_lines) - 1
+    merges = grid.merges
     crossed = 0
-    for token in tokens:
-        box = _inset(token.box)
-        row, column = grid.cell_at(round(token.box.center_x), round(token.box.center_y))
-        crossed += any(
-            box.top < value < box.bottom
-            and not any(merge.top < index < merge.bottom and merge.left <= column < merge.right for merge in grid.merges)
-            for index, value in enumerate(grid.horizontal_lines[1:-1], start=1)
-        ) or any(
-            box.left < value < box.right
-            and (not token.pdf_text or any(left < value < right for _, left, right in token.chars))
-            and not any(merge.left < index < merge.right and merge.top <= row < merge.bottom for merge in grid.merges)
-            for index, value in enumerate(grid.vertical_lines[1:-1], start=1)
-        )
+    for token, box in zip(tokens, boxes):
+        h_lo = bisect_right(h_lines, box.top)
+        if h_lo < 1:
+            h_lo = 1
+        h_hi = bisect_left(h_lines, box.bottom)
+        if h_hi > h_last:
+            h_hi = h_last
+        v_lo = bisect_right(v_lines, box.left)
+        if v_lo < 1:
+            v_lo = 1
+        v_hi = bisect_left(v_lines, box.right)
+        if v_hi > v_last:
+            v_hi = v_last
+        if h_lo >= h_hi and v_lo >= v_hi:
+            continue
+        row = column = None
+        hit = False
+        if h_lo < h_hi:
+            if not merges:
+                hit = True
+            else:
+                row, column = grid.cell_at(round(token.box.center_x), round(token.box.center_y))
+                for index in range(h_lo, h_hi):
+                    if not any(m.top < index < m.bottom and m.left <= column < m.right for m in merges):
+                        hit = True
+                        break
+        if not hit and v_lo < v_hi:
+            for index in range(v_lo, v_hi):
+                value = v_lines[index]
+                if token.pdf_text and not any(left < value < right for _, left, right in token.chars):
+                    continue
+                if not merges:
+                    hit = True
+                    break
+                if row is None:
+                    row, column = grid.cell_at(round(token.box.center_x), round(token.box.center_y))
+                if not any(m.left < index < m.right and m.top <= row < m.bottom for m in merges):
+                    hit = True
+                    break
+        crossed += hit
     return crossed / len(tokens)
 
 
@@ -613,13 +661,35 @@ def _unexplained_rules(grid, rules):
     return unexplained / total if total else 0.0
 
 
-def _whitespace_support(grid, tokens):
+def _whitespace_support(grid, tokens, *, insets=None):
     internal = grid.row_count - 1 + grid.column_count - 1
     if internal <= 0 or not tokens:
         return 0.0
-    boxes = [_inset(token.box) for token in tokens]
-    supported = (sum(not any(box.top < value < box.bottom for box in boxes) for value in grid.horizontal_lines[1:-1])
-                 + sum(not any(box.left < value < box.right for box in boxes) for value in grid.vertical_lines[1:-1]))
+    boxes = tuple(_inset(token.box) for token in tokens) if insets is None else insets
+    h_lines = grid.horizontal_lines
+    v_lines = grid.vertical_lines
+    h_last = len(h_lines) - 1
+    v_last = len(v_lines) - 1
+    h_crossed = bytearray(len(h_lines))
+    v_crossed = bytearray(len(v_lines))
+    for box in boxes:
+        lo = bisect_right(h_lines, box.top)
+        if lo < 1:
+            lo = 1
+        hi = bisect_left(h_lines, box.bottom)
+        if hi > h_last:
+            hi = h_last
+        for index in range(lo, hi):
+            h_crossed[index] = 1
+        lo = bisect_right(v_lines, box.left)
+        if lo < 1:
+            lo = 1
+        hi = bisect_left(v_lines, box.right)
+        if hi > v_last:
+            hi = v_last
+        for index in range(lo, hi):
+            v_crossed[index] = 1
+    supported = internal - sum(h_crossed) - sum(v_crossed)
     return supported / internal
 
 
@@ -684,6 +754,29 @@ def _has_priority(candidate, rules, *, records=False):
     )
 
 
+def _has_deep_crossing(spec, tokens, *, tolerance=2):
+    """区分 1-2px 擦线与真正跨线合并/溢出文字；后者绝不跳过结构模型。"""
+    h_lines = spec.horizontal_lines
+    v_lines = spec.vertical_lines
+    h_last = len(h_lines) - 1
+    v_last = len(v_lines) - 1
+    for token in tokens:
+        box = _inset(token.box)
+        if box.bottom - box.top > 2 * tolerance:
+            lo = max(1, bisect_right(h_lines, box.top + tolerance))
+            hi = min(h_last, bisect_left(h_lines, box.bottom - tolerance))
+            if lo < hi:
+                return True
+        if box.right - box.left > 2 * tolerance:
+            lo = max(1, bisect_right(v_lines, box.left + tolerance))
+            hi = min(v_last, bisect_left(v_lines, box.right - tolerance))
+            for index in range(lo, hi):
+                value = v_lines[index]
+                if not token.pdf_text or any(left < value < right for _, left, right in token.chars):
+                    return True
+    return False
+
+
 def can_skip_structure(candidate, tokens, rules, *, selected_only=False):
     """工作台要保留可切换的候选，只有规则能独立定格时才跳过结构推理。"""
     # 无强横线时加入模型不会移除对齐列，STRUCTURE 又没有排序优先权。
@@ -694,8 +787,14 @@ def can_skip_structure(candidate, tokens, rules, *, selected_only=False):
         return False
     if candidate.strategy == RULES:
         h, v = rules.horizontal_lines, rules.vertical_lines
-        return (_complete_axis(h, v, spec.row_count) and _complete_axis(v, h, spec.column_count)
-                and not _crossing_ratio(spec, tokens))
+        if not (_complete_axis(h, v, spec.row_count) and _complete_axis(v, h, spec.column_count)):
+            return False
+        crossing = _crossing_ratio(spec, tokens)
+        if not crossing:
+            return True
+        # 完整贯通的矢量闭合表允许极少数 1-2px 擦线跳过模型；凡真正深跨框线一律交给 SLANet 核查合并格。
+        return (crossing <= 0.02 and all(t.pdf_text for t in tokens)
+                and not _has_deep_crossing(spec, tokens))
 
     if candidate.strategy not in (BORDERLESS, PDF_COLUMNS) or spec.row_count < 3:
         return False
@@ -734,13 +833,15 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     height, width = image.shape[:2]
     if rules is None:
         rules = detect_rules(image, masks)
+    insets = tuple(_inset(token.box) for token in tokens)
     candidates = []
     notes = {}
     if projected is not None:
         # 跨列附注不参与列缝投影，也不应作为列线切字的反证。
         notes = record_notes(projected)
         main = [t for t in tokens if t.box not in notes]
-        candidates.append(score(projected, BORDERLESS, main, rules, alignment=1., topology=1.))
+        main_insets = tuple(box for t, box in zip(tokens, insets) if t.box not in notes)
+        candidates.append(score(projected, BORDERLESS, main, rules, alignment=1., topology=1., insets=main_insets))
     pdf = any(t.pdf_text for t in tokens)
     scan = region_source == "ruled" and bool(tokens) and not pdf
     # 闭合判断仍看最长连续段；避让和落格时断口两侧各自有效，多个断口也不能丢掉短段。
@@ -755,21 +856,22 @@ def suggest(image, tokens, structure=None, *, masks=None, region_source="manual"
     elif tokens and all(t.pdf_text for t in tokens) and not rules.strong:
         projected = _pdf_grid(tokens, width, height)
         if projected:
-            candidates.append(score(projected, PDF_COLUMNS, tokens, rules, alignment=1., topology=1.))
+            candidates.append(score(projected, PDF_COLUMNS, tokens, rules, alignment=1., topology=1., insets=insets))
     if structure is not None:
-        snapped = snap_grid(structure, rules, tokens)
+        snapped = snap_grid(structure, rules, tokens, insets=insets)
         topology = 1.
         if scan:
             snapped, topology = _avoid_words(snapped, rules, tokens, vertical_rules)
         if region_source != "manual" and tokens and _empty_top_row(snapped, tokens, rules):
             snapped = snapped.without_line("h", 1)
         candidates.append(score(snapped, STRUCTURE, tokens, rules,
-                                alignment=_repeated_alignment(snapped, tokens), topology=topology))
+                                alignment=_repeated_alignment(snapped, tokens), topology=topology, insets=insets))
     if ruled and (not scan or structure is None or ruled != snapped):
-        candidates.append(score(ruled, RULES, tokens, rules, alignment=1., topology=1.))
-    text = text_grid(tokens, width, height) if tokens else None
+        candidates.append(score(ruled, RULES, tokens, rules, alignment=1., topology=1., insets=insets))
+    text = text_grid(tokens, width, height, insets=insets) if tokens else None
     if text is not None:
-        candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1], topology=TEXT_TOPOLOGY_VALIDITY))
+        candidates.append(score(text[0], TEXT_ROWS, tokens, rules, alignment=text[1],
+                                topology=TEXT_TOPOLOGY_VALIDITY, insets=insets))
 
     # 完整框线或纯空白对齐列优先；存在明显横线（如三线表）时按分数与结构模型择优。
     ranked, seen = [], set()
