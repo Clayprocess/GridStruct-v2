@@ -282,10 +282,18 @@ class StripCanvas:
             self._preview = np.empty((pos(MAX_STITCH_LENGTH)+1, width, 4), np.uint8)
             self._dirty = 0
 
+        fast_preview = self._width > 1920
+
         def update(start, rows):
             top, bottom = pos(start), pos(start+len(rows))
             if top < bottom:
-                cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
+                if fast_preview:
+                    # 4K 宽条带先按 ≥2× 目标采样率整数步长零拷贝切片再线性缩放；仅影响预览，不改原图。
+                    step = max(1, len(rows) // (2 * (bottom - top)))
+                    src = rows[::step] if step > 1 else rows
+                    cv2.resize(src, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_LINEAR)
+                else:
+                    cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
 
         for strip in self._backwards():
             if strip.end <= self._dirty:
@@ -297,9 +305,16 @@ class StripCanvas:
         update(self.length, tail)
         length = self.length+len(tail)
         ratio = min(scale, h/length)
-        pixels = cv2.resize(self._preview[:pos(length)],
-                            (max(1, round(ratio*self._width)), max(1, round(ratio*length))),
-                            interpolation=cv2.INTER_AREA)
+        dst_w = max(1, round(ratio*self._width))
+        dst_h = max(1, round(ratio*length))
+        preview_src = self._preview[:pos(length)]
+        if fast_preview:
+            step = max(1, len(preview_src) // (2 * dst_h))
+            if step > 1:
+                preview_src = preview_src[::step]
+            pixels = cv2.resize(preview_src, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+        else:
+            pixels = cv2.resize(preview_src, (dst_w, dst_h), interpolation=cv2.INTER_AREA)
         pixels = np.ascontiguousarray(self._rows(pixels))
         image = QImage(pixels.data, pixels.shape[1], len(pixels), pixels.strides[0], QImage.Format_ARGB32)
         image.setDevicePixelRatio(preview_dpr)

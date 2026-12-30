@@ -344,7 +344,9 @@ class ScrollSequence:
                 if not self.canvas.history_index().agrees(pos+motion.header, body):
                     motion = MatchResult(V.CONFLICT)
         if motion.verdict in _ACCEPT:
-            patches = plan_overlay_patches(self.inner, inner, motion.delta, motion.header, motion.seam_row)
+            # EXACT 已验证交叠像素逐字节一致，仅 TOLERANT 才需要检测静态悬浮遮挡补丁。
+            patches = (plan_overlay_patches(self.inner, inner, motion.delta, motion.header, motion.seam_row)
+                       if motion.verdict == V.TOLERANT else ())
             stats = self.canvas.apply_match(self.rows(inner), motion, reverse_trim=reverse and not detached,
                                             relocate_only=detached and pos+self.span <= self.canvas.length,
                                             patches=patches)

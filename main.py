@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import sys
 
+_SYS_MODULES = sys.modules
+
 
 # 必须先于 Qt 和其他可能创建 HWND 的模块初始化进程 DPI 模式。
 if __name__ == "__main__":
@@ -41,20 +43,130 @@ if __name__ != "__mp_main__":
     from ui import install_theme_updates, set_taskbar_app_id, tinted_icon, show_desktop_check, show_message
     from ui.motion import enable_menu_effects
     from tray import create_tray, GlobalHotkey, parse_hotkey
-    from annotate import confirm_discard_all
-    from capture import ScreenshotFlow, ScreenManager
-    from record import RecordFlow
-
-    from pin import show_pin_from_clipboard, restore_pins, save_pins, shutdown_pins, disable_click_through
-    from selection import SelectionController
     from settings import (
-        stored_hotkeys, SettingsDialog, VERSION, get_settings, check_updates,
+        stored_hotkeys, VERSION, get_settings, data_directory,
         install_crash_logger, translation_warmup_enabled,
     )
 
 APP_NAME = "GridStruct-V2"
 # 显示名称变化时仍与旧包共享单实例锁，避免争抢全局热键。
 _SINGLE_INSTANCE_KEY = "PixShot_SingleInstance_v1"
+
+
+def __getattr__(name: str):
+    if name == "ScreenshotFlow":
+        from capture import ScreenshotFlow
+        globals()[name] = ScreenshotFlow
+        return ScreenshotFlow
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _selection_options(settings):
+    # INI 的非空字符串可能被 Qt 转为真，涉及自动取词的开关只接受明确的 true；不触发 SettingsDialog/QML 导入。
+    return tuple(str(settings.value(key, False)).lower() == "true"
+                 for key in ("selection/auto", "selection/clipboard"))
+
+
+def _settings_dialog_class():
+    dialog_mod = _SYS_MODULES.get("settings.dialog")
+    return dialog_mod.SettingsDialog if dialog_mod is not None else None
+
+
+def show_pin_from_clipboard():
+    from pin import show_pin_from_clipboard as _show_pin_from_clipboard
+    return _show_pin_from_clipboard()
+
+
+def restore_pins():
+    # 无历史贴图会话时不导入 pin/annotate/ocr，避免托盘冷启动常驻无用模块。
+    if not (data_directory(create=False) / "pins" / "session.json").exists():
+        return True
+    from pin import restore_pins as _restore_pins
+    return _restore_pins()
+
+
+def save_pins():
+    if "pin" not in _SYS_MODULES:
+        return True
+    from pin import save_pins as _save_pins
+    return _save_pins()
+
+
+def _shutdown_pins():
+    if "pin" not in _SYS_MODULES:
+        return True
+    from pin import shutdown_pins
+    return shutdown_pins()
+
+
+def _disable_click_through():
+    if "pin" not in _SYS_MODULES:
+        return
+    from pin import disable_click_through
+    disable_click_through()
+
+
+class _LazyScreenshotFlow:
+    """首次截图或长截图时再加载 capture.flow/annotate/ocr，保持托盘冷启轻量。"""
+
+    def __init__(self, app, theme_mode, hotkeys, on_before_capture):
+        self._app = app
+        self._mode = theme_mode
+        self._hotkeys = hotkeys
+        self._on_before = on_before_capture
+        self._flow = None
+
+    @property
+    def idle(self):
+        return self._flow is None or self._flow.idle
+
+    def _ensure(self):
+        if self._flow is None:
+            cls = globals().get("ScreenshotFlow") or __getattr__("ScreenshotFlow")
+            self._flow = cls(self._app, theme_mode=self._mode, hotkeys=self._hotkeys)
+            self._flow.beforeCapture.connect(self._on_before)
+        return self._flow
+
+    def start(self):
+        return self._ensure().start()
+
+    def start_longshot(self):
+        return self._ensure().start_longshot()
+
+    def cancel(self):
+        if self._flow is not None:
+            self._flow.cancel()
+
+
+class _LazyRecordFlow:
+    """首次录屏时再加载 record.flow，同时保持 app.record_flow 入口可用。"""
+
+    def __init__(self, app, hotkeys, on_before_capture):
+        self._app = app
+        self._hotkeys = hotkeys
+        self._on_before = on_before_capture
+        self._flow = None
+
+    @property
+    def idle(self):
+        return self._flow is None or self._flow.idle
+
+    def _ensure(self):
+        if self._flow is None:
+            from record import RecordFlow
+            self._flow = RecordFlow(self._app, self._hotkeys)
+            self._flow.beforeCapture.connect(self._on_before)
+        return self._flow
+
+    def start(self):
+        return self._ensure().start()
+
+    def start_region(self, region, pixels=None):
+        return self._ensure().start_region(region, pixels)
+
+    def cancel(self):
+        if self._flow is not None:
+            self._flow.cancel()
 
 
 def _ensure_single_instance(key: str = _SINGLE_INSTANCE_KEY) -> QSharedMemory | None:
@@ -171,6 +283,7 @@ def main() -> int:
 
     install_theme_updates(app)
     app.setQuitOnLastWindowClosed(False)  # 常驻托盘：无窗口时不退出
+    from capture import ScreenManager
     ScreenManager.instance()
     try:
         config = get_settings()
@@ -183,25 +296,26 @@ def main() -> int:
     print(f"[GridStruct-V2] 启动，主题：{mode}")
 
     hotkey = GlobalHotkey(app)
-    flow = ScreenshotFlow(app, theme_mode=mode, hotkeys=hotkey)
-    recording = RecordFlow(app, hotkey)
-    app.record_flow = recording
 
     def _editing_hotkey():
+        cls = _settings_dialog_class()
         active = app.activeWindow()
-        return isinstance(active, SettingsDialog) and active.recording_hotkey()
+        return cls is not None and isinstance(active, cls) and active.recording_hotkey()
 
     def _selection_available():
+        cls = _settings_dialog_class()
         modal = app.activeModalWidget()
         return (flow.idle and recording.idle and not _editing_hotkey()
-                and (modal is None or isinstance(modal, SettingsDialog)))
+                and (modal is None or (cls is not None and isinstance(modal, cls))))
 
+    from selection import SelectionController
     selection = SelectionController(app, _selection_available)
-    flow.beforeCapture.connect(selection.dismiss)
-    recording.beforeCapture.connect(selection.dismiss)
+    flow = _LazyScreenshotFlow(app, mode, hotkey, selection.dismiss)
+    recording = _LazyRecordFlow(app, hotkey, selection.dismiss)
+    app.record_flow = recording
     app.apply_selection = selection.configure
     if sys.platform == "win32":
-        auto, fallback = SettingsDialog.selection_options(config)
+        auto, fallback = _selection_options(config)
         problem = selection.configure(auto, fallback)
         if problem:
             selection.configure(False, fallback)
@@ -222,9 +336,21 @@ def main() -> int:
         from table import open_document
         open_document()
 
+    def _open_settings(*, about=False):
+        from settings import SettingsDialog
+        SettingsDialog.open_from_tray(_apply_hotkeys, about=about)
+
+    def _check_updates():
+        from settings import check_updates
+        check_updates()
+
     def _exit():
         # 贴图标注、长截图结果标注不盖住任务栏，托盘可点：先按 Esc 的规则确认未保存的标注。
-        if confirm_discard_all() and shutdown_pins():
+        if "annotate" in _SYS_MODULES:
+            from annotate import confirm_discard_all
+            if not confirm_discard_all():
+                return
+        if _shutdown_pins():
             flow.cancel()
             app.quit()
 
@@ -235,11 +361,11 @@ def main() -> int:
         "longshot": lambda: recording.idle and flow.start_longshot(),
         "document": _open_document,
         "selection": _select_text,
-        "settings": lambda: SettingsDialog.open_from_tray(_apply_hotkeys),
-        "update": check_updates,
-        "about": lambda: SettingsDialog.open_from_tray(_apply_hotkeys, about=True),
+        "settings": _open_settings,
+        "update": _check_updates,
+        "about": lambda: _open_settings(about=True),
         "exit": _exit,
-        "restore_pin_input": disable_click_through,
+        "restore_pin_input": _disable_click_through,
     }
 
     tray_icon = create_tray(app, callbacks)
