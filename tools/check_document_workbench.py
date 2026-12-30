@@ -813,15 +813,35 @@ def check_pin_layer(image, records):
     for open_workbench in (source._recognize_table, source._recognize):
         open_workbench()
         dialog, = windows()
-        for focus in (dialog, reference, dialog):
+        for focus in (dialog, reference, source, dialog):
             focus.activateWindow()
             flush(app)
             assert app.activeWindow() is focus
-            assert bool(source.windowFlags() & Qt.WindowStaysOnTopHint) == (focus is reference)
+            assert not source.windowFlags() & Qt.WindowStaysOnTopHint
             assert reference.windowFlags() & Qt.WindowStaysOnTopHint
             assert (source.winId(), source.geometry(), source.state()) == original
         dialog.close()
         assert not windows() and source.windowFlags() & Qt.WindowStaysOnTopHint
+    source._recognize()
+    first, = windows()
+    source._recognize_table()
+    second, = windows() - {first}
+    first.close()
+    assert windows() == {second} and not source.windowFlags() & Qt.WindowStaysOnTopHint
+    second.showMinimized()
+    flush(app)
+    assert second.isMinimized() and not source.windowFlags() & Qt.WindowStaysOnTopHint
+    second.close()
+    assert not windows() and source.windowFlags() & Qt.WindowStaysOnTopHint
+    source._recognize()
+    dialog, = windows()
+    QTest.keyClick(source, Qt.Key_T)
+    assert source.windowFlags() & Qt.WindowStaysOnTopHint
+    assert (source.winId(), source.geometry(), source.state()) == original
+    QTest.keyClick(source, Qt.Key_T)
+    assert not source.windowFlags() & Qt.WindowStaysOnTopHint
+    dialog.close()
+    assert not windows() and not source.windowFlags() & Qt.WindowStaysOnTopHint
     source.set_topmost(False)
     source._recognize_table()
     dialog, = windows()

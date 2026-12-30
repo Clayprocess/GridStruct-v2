@@ -361,7 +361,7 @@ class _PinBase(QWidget):
                 dx, dy = arrows[key]
                 self._commit(self._plan(Anchor(0, 0, x + dx, y + dy), self._placement.layout.spec))
         elif key == Qt.Key_T and not modifiers:
-            self.set_topmost(not self._topmost)
+            self.set_topmost(not self._is_topmost())
         elif key == Qt.Key_L and not modifiers:
             self.set_locked(not self._locked)
         else:
@@ -379,14 +379,16 @@ class _PinBase(QWidget):
         # 同 PixPin：穿透时只把高于上限的不透明度压到上限，本来就更透明的保持不变。
         return min(self._opacity, T.PIN_CLICK_THROUGH_OPACITY) if self._click_through else self._opacity
 
+    def _is_topmost(self):
+        # 工作台打开期间，菜单和快捷键操作实际层级，会话仍保存用户偏好。
+        return bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
+
     def set_topmost(self, enabled: bool):
         if self._closing:
             return
-        visible = self.isVisible()
         self._topmost = enabled
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
-        if visible:
-            self.show()
+        set_topmost(self, enabled)
+        if self.isVisible():
             self._show_hud("已置顶" if enabled else "已取消置顶")
         self.stateChanged.emit()
 
@@ -659,7 +661,7 @@ class _PinBase(QWidget):
         top = menu.addAction(menu_icon("pin"), "窗口置顶")
         top.setShortcut("T")
         top.setCheckable(True)
-        top.setChecked(self._topmost)
+        top.setChecked(self._is_topmost())
         top.triggered.connect(self.set_topmost)
         lock = menu.addAction(menu_icon("lock"), "锁定")
         lock.setShortcut("L")
@@ -1368,27 +1370,18 @@ class PinWindow(_PinBase):
 
     @Slot(object)
     def _watch_workbench(self, dialog):
-        # 工作台独立于贴图存活，同一张贴图可以打开多个识别窗口。
+        # 只在首个工作台打开时让位，切换应用和后续开窗都尊重用户手动置顶。
+        if not self._workbenches and self._is_topmost():
+            set_topmost(self, False)
+            dialog.raise_()
         self._workbenches.add(dialog)
-        dialog.windowHandle().activeChanged.connect(self._sync_workbench_layer)
-        # 关闭时平台可能直接销毁句柄，不再发 activeChanged。
-        dialog.finished.connect(self._sync_workbench_layer)
-        self._sync_workbench_layer()
+        dialog.finished.connect(self._workbench_finished)
 
     @Slot()
-    def _sync_workbench_layer(self):
-        # 临时让位不改变菜单勾选和下次恢复的置顶偏好，也不重建贴图的原生窗口。
-        if not self._topmost:
-            return
-        # Windows 原生另存为会让 Qt 的焦点窗口变空，沿模态框的父链找工作台。
-        active = QApplication.activeModalWidget() or QApplication.activeWindow()
-        while active and active not in self._workbenches:
-            active = active.parentWidget()
-        topmost = active is None
-        if topmost != bool(self.windowFlags() & Qt.WindowStaysOnTopHint):
-            set_topmost(self, topmost)
-            if active:
-                active.raise_()
+    def _workbench_finished(self):
+        self._workbenches.discard(self.sender())
+        if not self._workbenches and self._topmost and not self._is_topmost():
+            set_topmost(self, True)
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,
