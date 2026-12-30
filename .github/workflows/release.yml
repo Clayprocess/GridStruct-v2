@@ -1,6 +1,7 @@
-# 在 Windows 上构建单用户安装包与便携 ZIP；打包相关改动的 PR 只构建和验收，不发布。
+# 在 Windows 上构建单用户安装包与便携 ZIP；全部 PR 统一由本工作流调用一次 CI，
+# 并由只读 Ubuntu plan 作业按打包路径决定是否执行构建与安装验收，PR 永不发布。
 # 发布入口二选一：推送 v* 标签，或在 Actions 页手动运行（按 _VERSION 新建标签）。
-# checks 与 build 并行起跑；publish-release 和 r2 必须等 checks、build 和真实上一版升级演练都成功，
+# checks 与 plan/build 并行起跑；publish-release 和 r2 必须等 checks、build 和真实上一版升级演练都成功，
 # 任一失败、取消或跳过都不会创建 Release 或写入 R2。
 name: release
 
@@ -9,40 +10,14 @@ on:
     tags: ["v*"]
   workflow_dispatch:
   pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - gridstruct-v2.spec
-      - main.py
-      - document_main.py
-      - import_smoke.py
-      - table/__init__.py
-      - selection/__init__.py
-      - translation/__init__.py
-      - tests/test_frozen_imports.py
-      - app.manifest
-      - qml/**
-      - tools/hooks/**
-      - tools/build_guide.py
-      - tools/guide/**
-      - tests/test_release_workflow.py
-      - tools/build_portable.py
-      - tools/build_installer.py
-      - tools/installer/**
-      - tools/check_installer_windows.py
-      - tests/test_build_installer.py
-      - tools/build_release_manifest.py
-      - tools/check_update_flow.py
-      - tools/check_release_upgrade.py
-      - update/**
-      - tools/publish_r2.py
-      - tests/test_publish_r2.py
-      - requirements.txt
-      - LICENSE
-      - THIRD_PARTY_NOTICES.md
-      - licenses/**
 
 permissions:
   contents: read
+
+# 仅取消同一 PR 被新提交替代的旧运行；tag 与手动发版用唯一键且绝不取消，保留 r2 通道互斥锁。
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('release-pr-{0}', github.event.pull_request.number) || format('release-run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
@@ -50,7 +25,34 @@ jobs:
     permissions:
       contents: read
 
+  plan:
+    name: 判断 PR 是否需要打包验收
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.classify.outputs.should_build }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: 判定本次运行是否需要打包验收
+        id: classify
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "非 PR 事件（${{ github.event_name }}），必须执行打包验收"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 tools/ci_release_paths.py --base HEAD^1 --head HEAD --github-output "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: github.event_name != 'pull_request' || needs.plan.outputs.should_build == 'true'
     runs-on: windows-latest
     outputs:
       publish: ${{ steps.version.outputs.publish }}
@@ -317,3 +319,65 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # manifest 写入并公开校验后，自动清理过旧层包与版本化整包（保留当前+上一版）并中止超时 24h 的孤儿分片上传。
           python tools/publish_r2.py dist/release/GridStruct-V2 --version $env:VERSION --notes-file "docs/releases/$env:TAG.md" --installer $setup --portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL --base-url "https://downloads.clayclay.cc/$env:CHANNEL" --orphan-upload-hours 24
+
+  # 单一 PR 汇总门禁：强校验 checks、plan 及应运行的打包/升级链路，仅明确无需打包时允许 skipped。
+  pr-gate:
+    name: PR 汇总门禁
+    needs: [checks, plan, build, upgrade-smoke]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CHECKS_RESULT: ${{ needs.checks.result }}
+      PLAN_RESULT: ${{ needs.plan.result }}
+      SHOULD_BUILD: ${{ needs.plan.outputs.should_build }}
+      BUILD_RESULT: ${{ needs.build.result }}
+      UPGRADE_REQUIRED: ${{ needs.build.outputs.upgrade }}
+      UPGRADE_RESULT: ${{ needs.upgrade-smoke.result }}
+    steps:
+      - name: 校验全部必需 PR 作业结果
+        shell: python3 {0}
+        run: |
+          import os
+          import sys
+
+          checks = os.environ["CHECKS_RESULT"]
+          plan = os.environ["PLAN_RESULT"]
+          should_build = os.environ["SHOULD_BUILD"]
+          build = os.environ["BUILD_RESULT"]
+          upgrade_required = os.environ["UPGRADE_REQUIRED"]
+          upgrade = os.environ["UPGRADE_RESULT"]
+
+          errors = []
+          if checks != "success":
+              errors.append(f"checks 未成功：{checks}")
+          if plan != "success":
+              errors.append(f"plan 未成功：{plan}")
+          if should_build == "true":
+              if build != "success":
+                  errors.append(f"需要打包验收但 build 未成功：{build}")
+              if upgrade_required == "true":
+                  if upgrade != "success":
+                      errors.append(f"命中升级链路但 upgrade-smoke 未成功：{upgrade}")
+              elif upgrade_required == "":
+                  if upgrade != "skipped":
+                      errors.append(f"未命中升级链路时 upgrade-smoke 状态异常：{upgrade}")
+              else:
+                  errors.append(f"build.outputs.upgrade 取值非法：{upgrade_required!r}")
+          elif should_build == "false":
+              if build != "skipped":
+                  errors.append(f"无需打包时 build 状态异常：{build}")
+              if upgrade != "skipped":
+                  errors.append(f"无需打包时 upgrade-smoke 状态异常：{upgrade}")
+          else:
+              errors.append(f"plan.outputs.should_build 取值非法：{should_build!r}")
+
+          print(
+              f"PR 门禁汇总: checks={checks}, plan={plan}, should_build={should_build!r}, "
+              f"build={build}, upgrade_required={upgrade_required!r}, upgrade-smoke={upgrade}"
+          )
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
