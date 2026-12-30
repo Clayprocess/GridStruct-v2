@@ -27,13 +27,18 @@ Only these project executables built by the trusted public GitHub Actions releas
 - `GridStruct-V2.exe` — 截图与托盘主程序 / main application
 - `GridStruct-Doc.exe` — 识别文档 / document recognition
 - `GridStruct-Updater.exe` — 更新与恢复 / updater and recovery
+- `GridStruct-V2-v<version>-Setup.exe` — Inno Setup 单用户安装包 / per-user Windows installer
+
+[GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) 同时提供安装包、`.sha256` 校验文件和便携 ZIP。摘要仅供核对文件完整性，不是代码签名。
+
+GitHub Releases provides the installer, its `.sha256` checksum and the portable ZIP. A checksum verifies integrity, not publisher identity.
 
 ## Privacy & Network Disclosure · 隐私与联网
 
 截图、文档以及识别与翻译内容全部在本机离线处理，不上传。仅在用户主动执行以下操作时访问外部服务。
 
 - 检查更新、确认下载更新或下载可选离线翻译包时，默认访问自有更新源 `downloads.clayclay.cc` 或 GitHub Releases。自行配置更新源时也会访问指定站点。
-- 打开使用说明时，浏览器访问上述自有域名。打开项目或政策链接会访问 GitHub。
+- 打开项目主页、使用说明或下载时，浏览器访问 `gridstruct.clayclay.cc` 或 `downloads.clayclay.cc`。打开源码或政策链接会访问 GitHub。
 - 截图与贴图中的二维码均在本机离线解码。仅当用户主动点击二维码中的 HTTP(S) 链接时，程序才会交由系统默认浏览器打开该链接。目标网站适用其自身的隐私政策。
 - 点击“复制反馈模板”或“打开 Teams”时，模板自动附带非敏感摘要，包括版本与运行方式、应用和任务栏主题、离线翻译安装状态、系统版本、CPU、逻辑线程数、内存和屏幕规格，不含用户名、主机名、IP 地址、路径、进程或文档内容。复制只写入剪贴板。打开 Teams 时，启动页会收到收件人和预填模板，点击开发者姓名则只预填简短问候。请审阅确认后自行发送，勿附敏感信息。
 
@@ -43,14 +48,16 @@ Screenshots, documents, OCR and translation content are processed offline and ne
 
 ## System Changes & Uninstallation · 系统变更与卸载
 
-程序不会修改系统文件。启用开机自启会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入名为 `PixShot` 的字符串值，指向主程序。关闭时仅删除该值。
+程序不会修改系统文件。安装版无需管理员权限，默认安装到 `%LOCALAPPDATA%\GridStruct-V2\`，在当前用户下创建卸载记录、开始菜单快捷方式及可选桌面快捷方式。覆盖升级保留 `user-data/`。便携版无需安装。
+
+启用开机自启会在当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下写入名为 `PixShot` 的字符串值，指向主程序。关闭时仅删除该值。
 
 1. 在「设置 → 常规」关闭开机自启并保存。
 2. 保存工作，关闭所有独立文档窗口，从系统托盘右键菜单退出程序。
-3. 如需保留设置、历史和翻译包，先把便携程序目录内的 `user-data` 移到目录外。无需保留时可将其一并删除。
-4. 删除便携程序目录。另存到其他位置的文件不会随之删除。
+3. 安装版：从 Windows「设置 → 应用」卸载 GridStruct V2。卸载会移除快捷方式与卸载记录，保留 `user-data/` 里的设置、历史、贴图、词表与离线翻译包。确认不再需要时可手动删除该目录。
+4. 便携版：如需保留数据，先把 `user-data/` 移到目录外，再删除便携程序目录。另存到其他位置的文件不会随之删除。
 
-No system files are modified. Disable startup and save to remove the current user's `PixShot` Run value. Close document windows and quit from the system tray. Move `user-data` out first if you want to keep it, then delete the portable folder.
+No system files are modified. The installer needs no administrator rights. It defaults to `%LOCALAPPDATA%\GridStruct-V2\` and adds a per-user uninstall entry, Start menu shortcuts and an optional desktop shortcut. Disable startup to remove the current user's `PixShot` Run value, close document windows and quit from the tray. In-place upgrades and removal via Windows Settings → Apps preserve `user-data/`. Delete it separately to remove personal data. For the portable ZIP, move `user-data/` out first if you want to keep it, then delete the portable folder.
 
 ## Licensing Transparency · 许可说明
 

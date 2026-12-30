@@ -21,7 +21,7 @@ def build_site(output, version=None, base_url=BASE_URL, home_href='./index.html'
     (output / 'guide.html').write_text(manual, encoding='utf-8', newline='\n')
     copyfile(ASSETS / '_worker.js', output / '_worker.js')
     (output / '_routes.json').write_text(
-        '{"version":1,"include":["/download","/download/"],"exclude":[]}', encoding='utf-8')
+        '{"version":1,"include":["/download","/download/*"],"exclude":[]}', encoding='utf-8')
     # 仅为会自动探测站点根目录的浏览器兜底，离线手册不引用额外文件。
     copyfile(ROOT / 'assets/app/gridstruct.ico', output / 'favicon.ico')
 

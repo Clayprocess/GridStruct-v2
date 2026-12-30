@@ -65,7 +65,12 @@ def response(status, body=b"", **headers):
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def channel():
+    return "stable"
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, channel):
     bundle = tmp_path / "便携版"
     for path in (APP, DOCUMENT, UPDATER, DLL, *MODELS):
         write(bundle, path, path.encode())
@@ -85,7 +90,7 @@ def site(tmp_path, monkeypatch):
     def bucket_list(query):
         prefix = query.get("prefix", "")
         if "uploads" in query:
-            items = sorted((f"stable/{key}", uid) for (key, uid) in uploads)
+            items = sorted((f"{channel}/{key}", uid) for (key, uid) in uploads)
             items = [(key, uid) for key, uid in items if key.startswith(prefix)]
             key_marker = query.get("key-marker", "")
             uid_marker = query.get("upload-id-marker", "")
@@ -100,7 +105,7 @@ def site(tmp_path, monkeypatch):
                 ElementTree.SubElement(root, "NextKeyMarker").text = page[-1][0]
                 ElementTree.SubElement(root, "NextUploadIdMarker").text = page[-1][1]
             for full_key, uid in page:
-                raw_name = full_key.removeprefix("stable/")
+                raw_name = full_key.removeprefix(f"{channel}/")
                 node = ElementTree.SubElement(root, "Upload")
                 ElementTree.SubElement(node, "Key").text = full_key
                 ElementTree.SubElement(node, "UploadId").text = uid
@@ -108,7 +113,7 @@ def site(tmp_path, monkeypatch):
                 ElementTree.SubElement(node, "Initiated").text = initiated.isoformat().replace("+00:00", "Z")
             return "uploads-list", lambda: response(200, ElementTree.tostring(root))
 
-        keys = sorted(f"stable/{name}" for name in objects if f"stable/{name}".startswith(prefix))
+        keys = sorted(f"{channel}/{name}" for name in objects if f"{channel}/{name}".startswith(prefix))
         size = bucket_page_size[0]
         start = int(query["continuation-token"]) if "continuation-token" in query else 0
         page = keys[start:start + size]
@@ -171,7 +176,7 @@ def site(tmp_path, monkeypatch):
         if api and target.path == "/test-bucket":
             name, handler = bucket_list(query)
         else:
-            name = target.path.removeprefix("/test-bucket/stable/") if api else target.path.rsplit("/", 1)[1]
+            name = target.path.removeprefix(f"/test-bucket/{channel}/") if api else target.path.rsplit("/", 1)[1]
             if query:
                 operation, handler = multipart(req, method, name, query, body)
                 name = f"{name}?{operation}"
@@ -179,10 +184,10 @@ def site(tmp_path, monkeypatch):
         requests.append((*route, req))
         if api:
             if target.path != "/test-bucket":
-                assert target.path == f"/test-bucket/stable/{name.split('?')[0]}"
+                assert target.path == f"/test-bucket/{channel}/{name.split('?')[0]}"
             check_signature(req, body)
         else:
-            assert req.full_url == f"{BASE}/{name}"
+            assert req.full_url == f"https://updates.example.org/{channel}/{name}"
             assert not req.has_header("Authorization")
         fault = faults.get(route) or faults.get((*route[:2], "*"))
         if isinstance(fault, list):
@@ -273,6 +278,63 @@ def test_upload_order_headers_and_repeat(site, tmp_path):
     assert error.value.code == 1
     assert objects[versioned] == portable.read_bytes()
     assert not any(m == "PUT" and n == MANIFEST for _, m, n, _ in requests)
+
+
+@pytest.mark.parametrize("channel, version", [("stable", "2.1.0"), ("beta", "2.1.0-rc.1")])
+def test_installer_public_before_switch_and_keeps_manifest_schema(site, channel, version, tmp_path):
+    args, objects, requests, _, _ = site
+    args[2] = version
+    name = f"GridStruct-V2-v{version}-Setup.exe"
+    installer, portable, translation = tmp_path / name, tmp_path / "app.zip", tmp_path / "pack.zip"
+    installer.write_bytes(b"MZ-installer")
+    portable.write_bytes(b"portable")
+    translation.write_bytes(b"translation")
+    command = [*args, "--channel", channel, "--installer", str(installer),
+               "--portable-zip", str(portable), "--translation-zip", str(translation)]
+    main(command)
+    manifest = parse_manifest(objects[MANIFEST], f"https://updates.example.org/{channel}/{MANIFEST}")
+    assert set(manifest) == {"schema", "version", "notes", "layers", "translation"}
+    assert manifest["version"] == version and set(manifest["layers"]) == {"app", "models", "runtime"}
+    assert objects[manifest["translation"]["url"].rsplit("/", 1)[1]] == translation.read_bytes()
+    assert objects[name] == installer.read_bytes()
+    assert objects[f"GridStruct-V2-v{version}-portable.zip"] == portable.read_bytes()
+    assert (PORTABLE in objects) == (channel == "stable")
+    ops = _ops(requests)
+    assert ops.index(("r2", "PUT", name)) < ops.index(("public", "HEAD", name)) < ops.index(("r2", "PUT", MANIFEST))
+    put = next(req for _, method, key, req in requests if method == "PUT" and key == name)
+    assert put.get_header("Content-type") == "application/octet-stream"
+    assert put.get_header("Cache-control") == "public, max-age=31536000, immutable"
+    assert put.get_header("If-none-match") == "*"
+    requests.clear()
+    main(command)
+    assert ("r2", "PUT", name) not in _ops(requests) and ("public", "HEAD", name) in _ops(requests)
+
+
+def test_installer_requires_portable_fallback_before_upload(site):
+    args, _, requests, _, _ = site
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--installer", "setup.exe"])
+    assert error.value.code == 2 and not requests
+
+
+@pytest.mark.parametrize("failure", ["missing", "size", "etag"])
+def test_unavailable_installer_keeps_previous_release(site, tmp_path, failure):
+    args, objects, requests, faults, _ = site
+    main(args)
+    previous = objects[MANIFEST]
+    requests.clear()
+    args[2] = "2.2.0"
+    setup = tmp_path / "GridStruct-V2-v2.2.0-Setup.exe"
+    setup.write_bytes(b"MZ")
+    portable = tmp_path / "portable.zip"
+    portable.write_bytes(b"zip")
+    headers = {"Content-Length": "1" if failure == "size" else "2", "ETag": 'W/"weak"' if failure == "etag" else '"ok"'}
+    faults["public", "HEAD", setup.name] = response(404 if failure == "missing" else 200, **headers)
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--installer", str(setup), "--portable-zip", str(portable)])
+    assert error.value.code == 1 and objects[MANIFEST] == previous
+    assert not any(method == "DELETE" or (method == "PUT" and key in {MANIFEST, PORTABLE})
+                   for _, method, key, _ in requests)
 
 
 def test_publish_033_over_032_with_legacy_document(site, tmp_path, monkeypatch):
@@ -448,7 +510,8 @@ def test_guide(site, tmp_path):
     html = objects["guide.html"].decode()
     assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
     assert html.count('href="https://gridstruct.clayclay.cc/download"') == 2
-    assert "curl.exe -L -o GridStruct-V2-portable.zip https://gridstruct.clayclay.cc/download" in html
+    assert html.count('href="https://gridstruct.clayclay.cc/download/portable"') == 1
+    assert "curl.exe -L -o GridStruct-V2-portable.zip https://gridstruct.clayclay.cc/download/portable</code>" in html
     assert "GridStruct-V2-v" not in html and "-C -" not in html
     assert "<details " in html and "<details open" not in html
     assert all(word in html for word in ("截图与贴图", "二维码", "离线解码", "主动点击", "HTTP(S)", "系统默认浏览器"))
@@ -547,6 +610,7 @@ def test_full_publish_stops_before_manifest_on_stale_guide(site, guide_only):
 
 @pytest.mark.parametrize("extra", [
     [], ["bundle"], ["--translation-only"], ["--translation-zip", "pack.zip"], ["--portable-zip", "full.zip"],
+    ["--installer", "setup.exe"],
     ["--notes", ""], ["--notes-file", "notes.md"], ["--force-upload"], ["--orphan-upload-hours", "24"],
 ])
 def test_guide_only_rejects_conflicting_options(site, extra):
@@ -657,7 +721,7 @@ def test_translation_only_conflicts_and_guards(site, multipart, tmp_path):
         main(command)
     assert [r[:3] for r in requests] == [("r2", "GET", MANIFEST)]
 
-    for extra in (["--version", "2.1"], ["--portable-zip", "x.zip"], [args[0]]):
+    for extra in (["--version", "2.1"], ["--portable-zip", "x.zip"], ["--installer", "setup.exe"], [args[0]]):
         with pytest.raises(SystemExit) as error:
             main([*command, *extra])
         assert error.value.code == 2
@@ -689,11 +753,17 @@ def test_versioned_portable_multipart_and_force_upload(site, tmp_path, monkeypat
     monkeypatch.setattr("tools.publish_r2.PART_SIZE", 5)
     portable = tmp_path / "portable-full.zip"
     portable.write_bytes(b"portable-zip")
+    setup = tmp_path / "GridStruct-V2-v2.1-Setup.exe"
+    setup.write_bytes(b"MZ-installer")
     versioned = "GridStruct-V2-v2.1-portable.zip"
-    command = [*args, "--portable-zip", str(portable)]
+    command = [*args, "--portable-zip", str(portable), "--installer", str(setup)]
     main(command)
     sent = {r[2]: r[3] for r in requests if r[0] == "r2"}
     assert objects[versioned] == objects[PORTABLE] == b"portable-zip"
+    assert objects[setup.name] == setup.read_bytes()
+    assert sent[f"{setup.name}?uploads"].get_header("Content-type") == "application/octet-stream"
+    assert sent[f"{setup.name}?uploads"].get_header("Cache-control") == "public, max-age=31536000, immutable"
+    assert sent[f"{setup.name}?complete"].get_header("If-none-match") == "*"
     assert sent[f"{versioned}?uploads"].get_header("Cache-control") == "public, max-age=31536000, immutable"
     assert sent[f"{versioned}?complete"].get_header("If-none-match") == "*"
     assert sent[f"{PORTABLE}?uploads"].get_header("Cache-control") == "public, max-age=300"
@@ -744,6 +814,9 @@ def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
     v2_trans = v2["translation"]["url"].rsplit("/", 1)[1]
     v2_portable = "GridStruct-V2-v2.0-portable.zip"
 
+    for version in ("1.0", "2.0", "3.0"):
+        objects[f"GridStruct-V2-v{version}-Setup.exe"] = b"MZ"
+
     # 放入绝不能删除的自定义/异常命名对象。
     protected_custom = (
         "custom.zip",
@@ -755,6 +828,9 @@ def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
         "GridStruct-V2-v0.4.0-rc1-portable.zip",
         "GridStruct-V2-v1.2.3.4-portable.zip",
         "backup/GridStruct-V2-v1.0-portable.zip",
+        "backup/GridStruct-V2-v1.0-Setup.exe",
+        "GridStruct-V2-v1.0-Setup.exe.sha256",
+        "GridStruct-V2-v1.0-Other.exe",
     )
     for name in protected_custom:
         objects[name] = b"keep"
@@ -770,6 +846,8 @@ def test_cleanup_preserves_current_previous_and_custom_objects(site, tmp_path):
     # 验证分页确实触发了多次 ListObjectsV2。
     assert [r[:3] for r in requests].count(("r2", "GET", "list")) > 1
     assert v1_app not in objects and v1_trans not in objects and v1_portable not in objects
+    assert "GridStruct-V2-v1.0-Setup.exe" not in objects
+    assert {"GridStruct-V2-v2.0-Setup.exe", "GridStruct-V2-v3.0-Setup.exe"} <= objects.keys()
     for name in (MANIFEST, PORTABLE, "guide.html", v2_app, v2_trans, v2_portable,
                  v3_app, v3_trans, v3_portable, *protected_custom):
         assert name in objects, name
@@ -814,9 +892,10 @@ def test_cleanup_aborts_only_expired_multipart_uploads(site):
     stale_1 = (f"translation-{'1' * 64}.zip", "old-1")
     stale_2 = (f"app-{'2' * 64}.zip", "old-2")
     stale_3 = ("GridStruct-V2-v0.3.4-portable.zip", "old-3")
+    stale_4 = ("GridStruct-V2-v0.3.4-beta.1-Setup.exe", "old-4")
     fresh = (f"translation-{'3' * 64}.zip", "new-1")
     boundary = (f"runtime-{'4' * 64}.zip", "edge-1")
-    for pair, age in ((stale_1, 25), (stale_2, 48), (stale_3, 30), (fresh, 2), (boundary, 24)):
+    for pair, age in ((stale_1, 25), (stale_2, 48), (stale_3, 30), (stale_4, 25), (fresh, 2), (boundary, 24)):
         uploads[pair] = {}
         upload_times[pair] = now - timedelta(hours=age)
 
@@ -824,7 +903,7 @@ def test_cleanup_aborts_only_expired_multipart_uploads(site):
 
     deleted, aborted = cleanup_stale(R2(), None, None, orphan_hours=24, now=now)
     assert deleted == []
-    assert set(aborted) == {stale_1, stale_2, stale_3}
+    assert set(aborted) == {stale_1, stale_2, stale_3, stale_4}
     assert stale_1 not in uploads and stale_2 not in uploads and stale_3 not in uploads
     assert fresh in uploads and boundary in uploads
     assert [r[:3] for r in requests].count(("r2", "GET", "uploads-list")) >= 5
@@ -877,6 +956,7 @@ def test_cleanup_translation_only_never_deletes_old_layers_or_non_translation_up
     objects[orphan_app] = b"old-app"
     objects[orphan_models] = b"old-models"
     objects[orphan_portable] = b"old-portable"
+    objects["GridStruct-V2-v0.1.0-Setup.exe"] = b"old-setup"
     objects[PORTABLE] = b"alias"
     old_app_upload = (f"app-{'7' * 64}.zip", "app-up")
     old_portable_upload = ("GridStruct-V2-v0.2.0-portable.zip", "portable-up")
@@ -889,6 +969,7 @@ def test_cleanup_translation_only_never_deletes_old_layers_or_non_translation_up
     main(["--translation-only", "--translation-zip", str(t2), "--base-url", BASE])
     assert orphan_app in objects and orphan_models in objects
     assert orphan_portable in objects and PORTABLE in objects
+    assert "GridStruct-V2-v0.1.0-Setup.exe" in objects
     assert old_app_upload in uploads and old_portable_upload in uploads
     assert old_trans_upload not in uploads
 
