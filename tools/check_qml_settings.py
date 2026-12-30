@@ -1283,10 +1283,18 @@ def check_shortcut_guide(app, config):
             else:
                 click(dialog, button.parentItem().parentItem())
             assert button.property("text") != label
+            if label == "展开":
+                QTest.qWait(60)
+                guide = button.parentItem().parentItem()
+                first = next(row for row in guide.parentItem().childItems() if row.property("title") == "截图")
+                assert bounds(dialog, button).top() >= T.GEMINI_METRICS["header"]
+                available = scroll.property("availableHeight")
+                assert available - bounds(dialog, first).top() >= min(first.height(), available / 2)
     register.assert_not_called()
     assert len(dialog._hotkeys) == 6
     toggle = dialog._hotkeys["toggle_pins"]
     assert toggle.property("sequence") == ""
+    dialog._root.ensureVisible(toggle)
     click_setting(dialog, toggle)
     QTest.keyClick(dialog._view, Qt.Key_F7)
     assert config.value("hotkey/toggle_pins") == register.call_args.args[0]["toggle_pins"] == "F7"
