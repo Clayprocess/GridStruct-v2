@@ -133,7 +133,8 @@ def check_mixed(app, flow):
         screen.devicePixelRatio.return_value = scale
     target = OUT / "mixed.mp4"
     try:
-        with patch.object(manager, "_records", records), patch.object(manager, "screens", tuple(records)):
+        # screens 是没有 deleter 的属性，成对替换并恢复同一份屏幕快照。
+        with patch.multiple(manager, _records=records, _screens=tuple(records)):
             flow.start_region(QRect(600, 600, 900, 200))
             assert flow.rect == QRect(900, 600, 600, 600)
             flow.begin()
