@@ -385,6 +385,9 @@ def check_short(app):
 
 
 def check_flip(app):
+    from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
+    from ocr import OCRDocument
+
     # 选区靠屏幕底边：下方连卡片放不下，整条翻到选区上方，卡片在主条外侧。
     screen = app.primaryScreen().availableGeometry()
     pixmap = QPixmap(500, 140)
@@ -395,6 +398,35 @@ def check_flip(app):
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() < panel._button_row.mapTo(panel, QPoint()).y()
     window.close()
     flush(app)
+
+    # 从框选交接的主条仍应自动避让原图；只有用户拖过的位置才固定。
+    frame = QPixmap(screen.size())
+    frame.fill(T.PAPER_BACKGROUND)
+    capture = DesktopCapture([ScreenFrame(app.primaryScreen(), screen, frame, screen.topLeft())])
+    region = QRect(screen.left() + 80, screen.bottom() - 230, 500, 140)
+    for dragged in (False, True):
+        flow = ScreenshotFlow(app)
+        with patch("capture.flow.capture_virtual_desktop", return_value=capture):
+            flow.start()
+        try:
+            flow._win._set_selection(region)
+            panel = flow._panel
+            if dragged:
+                panel.move(panel.pos() + QPoint(12, 0))
+                panel.keep_position()
+            origin = panel.main_position()
+            panel._buttons["geo"].click()
+            assert panel.main_position() == origin
+            image = flow._ann._render()
+            assert flow._ann._ocr.adopt_document(OCRDocument(records(), image), image)
+            flush(app)
+            if dragged:
+                assert panel.main_position() == origin
+            else:
+                assert panel.geometry().bottom() < region.top(), (panel.geometry(), region)
+        finally:
+            flow.cancel()
+            flush(app)
 
 
 def check_tall_card(app):

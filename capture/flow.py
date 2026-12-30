@@ -284,9 +284,11 @@ class ScreenshotFlow(QObject):
         crosses_screens = sum(frame.geometry.intersects(rect) for frame in capture.frames) > 1
 
         panel, self._panel = self._panel, None
-        # 跨屏标注会重新裁定视口，交接时沿用屏幕上实际显示的主条锚点。
-        toolbar_pos = panel.main_position() if panel is not None and panel.isVisible() else None
+        toolbar_pos = None
         if panel is not None:
+            # 跨屏会重算视口，保留实际锚点。单屏沿用自动定位，OCR 展开时才能避开选区。
+            if panel.isVisible():
+                toolbar_pos = panel.main_position() if crosses_screens else panel.manual_position()
             panel.toolSelected.disconnect(self._select_tool)
             panel.actionTriggered.disconnect(self._trigger_action)
         self._shot = None
