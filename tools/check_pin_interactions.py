@@ -256,7 +256,7 @@ def check_alignment(window):
 def close_session(app):
     assert pin.shutdown_pins()
     for window in list(pin._open_pins):
-        window.close()
+        assert window.close(), "退出应用时任一贴图拒绝首次关闭都会中止 QApplication.quit()"
     flush(app, 180)
     pin._open_pins.clear()
     pin._shutting_down = False

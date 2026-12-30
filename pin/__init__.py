@@ -371,5 +371,7 @@ def shutdown_pins() -> bool:
             return False
     _shutting_down = True
     for window in _open_pins:
+        # QApplication.quit() 遇到首个被忽略的关闭事件就会中止，退出时不能等单张贴图淡出。
         window._allow_close = True
+        window._close_ready = True
     return True
