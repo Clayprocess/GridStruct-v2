@@ -512,6 +512,9 @@ def check_hung_query():
         assert snap._hung(7), "卡住超过阈值的窗口应改用窗口吸附"
         assert detector._worker is None and snap._abandoned == 1
         assert results[-1] == WINDOW
+        point = QPoint(116, 18)
+        assert detector.press(point, point, app.primaryScreen()) == WINDOW
+        assert detector._worker is None
         detector.detect(QPoint(100, 650))
         deadline = time.monotonic() + 2
         while 8 not in seen and time.monotonic() < deadline:

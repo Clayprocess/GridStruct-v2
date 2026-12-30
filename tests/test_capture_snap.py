@@ -381,6 +381,22 @@ def test_click_at_new_point_inside_cached_control_waits_for_overlay(detector):
     assert c.selection_pixels == overlay
 
 
+@pytest.mark.parametrize("target", [NEXT_TAB, QRect(200, 10, 400, 320)], ids=["button", "overlay"])
+def test_slow_window_click_rechecks_one_pixel_move(detector, target):
+    c, d = detector
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB], control=NEXT_TAB, elapsed_ms=350)
+    point = NEXT_TAB.center() + QPoint(1, 0)
+    c.mouse_move(event(point))
+    assert d.pixels == NEXT_TAB and d._worker.submit.call_count == 1
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c._sel.isNull() and c._click_timer.isActive()
+    assert d._worker.submit.call_count == 2 and d._active.point == point.toTuple()
+    reply(d, [target], control=target if target == NEXT_TAB else None)
+    assert c.selection_pixels == target and not c._click_timer.isActive()
+
+
 def test_press_frozen_against_late_packets(detector):
     c, d = detector
     pos = CLOSE.center()

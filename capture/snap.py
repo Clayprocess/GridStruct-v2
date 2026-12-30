@@ -630,9 +630,15 @@ class RegionDetector(QObject):
             return None
         self._pending_steps = 0
         self.detect(pos, point, screen)
-        if self._shown_key is None:
+        key = self._shown_key
+        if key is None:
             return None
-        return self._last_rect if self.confirmed and self.pixels.contains(point) else QRect()
+        if self.confirmed and self.pixels.contains(point):
+            return self._last_rect
+        # 慢窗口只限流悬停，按下仍须在单击截止前复核新点。
+        if key in self._slow and not _hung(key[0]):
+            self._request(key, key[0], *self._point)
+        return QRect()
 
     def redetect(self, pos: QPoint, point=None, screen=None):
         """选区取消后重新显示高亮：结果和取消前相同也要再发一次。"""
@@ -651,7 +657,7 @@ class RegionDetector(QObject):
         hits = self._hits.get(key)
         confirmed = key is not None and (
             self._only_window or self._level > 0 or self._cell is not None
-            or (hits is not None and hits[3] == self._point))
+            or (hits is not None and hits[3] == self._point) or _hung(key[0]))
         # 逻辑框相同不代表原生边界相同；同框从临时预览变为精确命中也要唤醒在等的单击。
         ready = confirmed and not self.confirmed
         self.confirmed = confirmed
