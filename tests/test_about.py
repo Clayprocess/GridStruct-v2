@@ -58,8 +58,10 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
         assert not config.contains("update/url")
         assert not window._source.isVisible()
         window._item("advanced").click()
+        channel = window._item("updateChannel")
+        assert channel.isVisible() and channel.currentData() == "stable" and not window._source.isVisible()
+        channel.setCurrentIndex(channel.findData("custom"))
         assert window._source.isVisible()
-        window._source.setProperty("text", "")
         assert window._save_source() and config.value("update/url") == ""
         assert update.manifest_url(cleared=True) == update.GITHUB_RELEASES + "/latest/download/manifest.json"
 
@@ -70,7 +72,7 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
                 opened.assert_called_once()
                 return opened.call_args.args[0]
 
-        assert launch("help").toString() == "https://downloads.clayclay.cc/stable/guide.html"
+        assert launch("help").toString() == "https://gridstruct.clayclay.cc/guide"
         assert launch("dataFolder").toLocalFile() == tmp_path.as_posix()
         monkeypatch.setattr(feedback, "translation_installed", lambda: (False, ""))
         monkeypatch.setattr(feedback, "taskbar_mode", lambda mode: "dark")
@@ -220,8 +222,10 @@ def test_about_source_and_search(qapp, tmp_path, monkeypatch):
         window._root.navigate(6)
         advanced = window._item("advanced")
         status = window._item("advancedRow")
-        assert not window._source.isVisible() and status.property("hint") == "默认更新源"
+        assert not window._source.isVisible() and status.property("hint") == "稳定版（默认）"
         advanced.click()
+        channel = window._item("updateChannel")
+        channel.setCurrentIndex(channel.findData("custom"))
         for key, url in ((Qt.Key_Return, "https://example.invalid/one"), (Qt.Key_Tab, "https://example.invalid/two")):
             window._source.forceActiveFocus()
             window._source.selectAll()
@@ -239,7 +243,7 @@ def test_about_source_and_search(qapp, tmp_path, monkeypatch):
         assert window._source.hasActiveFocus() and window._source.isVisible()
         window._item("restoreSource").click()
         assert config.value("update/url") == update.manifest_url() == window._source.property("text")
-        assert status.property("hint") == "默认更新源"
+        assert status.property("hint") == "稳定版（默认）" and not window._source.isVisible()
         window.close()
         window.deleteLater()
         check.assert_not_called()

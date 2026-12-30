@@ -347,18 +347,20 @@ def check_immediate(app, folder):
             assert dialog._guides.isChecked() and config.value("capture_guides", type=bool)
         assert warning.call_count == 2
         dialog._root.navigate(6)
+        dialog._item("advanced").click()
+        dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
         dialog._source.forceActiveFocus()
         dialog._source.selectAll()
-        url = "https://dl.example.com/manifest.json"
+        url = "https://dl.example.com/team"
         QTest.keyClicks(dialog._view, url)
-        assert not config.contains("update/url")
+        assert config.value("update/url") == ""
         QTest.keyClick(dialog._view, Qt.Key_Return)
         assert dialog.isVisible() and config.value("update/url") == url
-        QTest.keyClicks(dialog._view, "?v=2")
+        QTest.keyClicks(dialog._view, "/v2")
         assert config.value("update/url") == url
         dialog._root.navigate(2)
         QTest.qWait(30)
-        assert config.value("update/url") == url + "?v=2"
+        assert config.value("update/url") == url + "/v2"
         dialog._shot_dir.forceActiveFocus()
         QTest.keyClicks(dialog._view, "D:/audit")
         assert not config.contains("screenshot_dir")
@@ -370,17 +372,18 @@ def check_immediate(app, folder):
             reopened = SettingsDialog(apply_hotkeys=register)
         assert reopened._theme.currentData() == "dark" and reopened._item("language") is None
         assert reopened._img_fmt.currentData() == "jpg" and reopened._shot_dir.property("text") == "D:/audit"
-        assert reopened._source.property("text") == url + "?v=2"
+        assert reopened._source.property("text") == url + "/v2"
         assert reopened._hotkey_texts()["pin"] == "F8"
         assert {name: reopened._item(name).isChecked() for name in toggles} == toggles
         reopened.show()
         reopened._root.navigate(6)
+        reopened._item("advanced").click()
         QTest.qWait(30)
         reopened._source.forceActiveFocus()
         reopened._source.setProperty("text", "http://unsafe.invalid")
         QTest.keyClick(reopened._view, Qt.Key_Return)
         assert reopened.isVisible() and "https://" in reopened._root.property("sourceError")
-        assert reopened._s.value("update/url") == url + "?v=2"
+        assert reopened._s.value("update/url") == url + "/v2"
         reopened._root.navigate(2)
         reopened._shot_dir.forceActiveFocus()
         reopened._shot_dir.setProperty("text", "D:/other")

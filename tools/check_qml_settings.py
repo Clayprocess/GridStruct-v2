@@ -186,7 +186,7 @@ def check_narrow_pages(app, output):
     pages = ("theme autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
              "ocrCopy ocrPin", "screenshot pin toggle_pins record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
-             "copyVersion update advanced updateSource help dataFolder teams maintainer project license notices")
+             "copyVersion update advanced updateChannel restoreSource updateSource help dataFolder teams maintainer project license notices")
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         for index, names in enumerate(pages):
@@ -194,6 +194,7 @@ def check_narrow_pages(app, output):
             QTest.qWait(40)
             if index == 6:
                 dialog._root.setProperty("advancedOpen", True)
+                dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
                 QTest.qWait(40)
             controls = [dialog._item(name) for name in names.split()]
             if index == 4:
@@ -434,12 +435,12 @@ def check_about_motion(app):
     point.setX(round(bounds(dialog, row).left()) + 2)
     QTest.mouseClick(dialog._view, Qt.LeftButton, pos=point)
     QTest.qWait(60)
-    assert dialog._source.isVisible() and 0 < arrow.rotation() < 180
+    assert dialog._channel.isVisible() and not dialog._source.isVisible() and 0 < arrow.rotation() < 180
     QTest.qWait(T.MOTION_BASE)
     assert arrow.rotation() == 180
     click(dialog, arrow)
     QTest.qWait(T.MOTION_BASE)
-    assert not dialog._source.isVisible() and arrow.rotation() == 0
+    assert not dialog._channel.isVisible() and arrow.rotation() == 0
 
     other = QDialog()
     other.show()
@@ -829,7 +830,8 @@ def check_app_updates(app, config):
                     paused.set()
                     assert resume.wait(5)
                     if stop == "failure":
-                        raise ValueError("更新文件 SHA-256 不符")
+                        from update import HashMismatch
+                        raise HashMismatch("更新文件 SHA-256 不符")
                 return super().read(size)
 
         github = "https://github.com/Clayprocess/GridStruct-v2/releases/latest/download/manifest.json"
@@ -860,10 +862,12 @@ def check_app_updates(app, config):
         address = dialog._item("updateSource")
         row = dialog._item("updateRow")
         assert not address.isVisible() and not requests
-        assert dialog._item("advancedRow").property("hint") == "默认更新源"
+        assert dialog._item("advancedRow").property("hint") == "稳定版（默认）"
         dialog._item("advanced").click()
         QTest.qWait(50)
-        assert address.isVisible() and address.height() == action.height() == 32
+        channel = dialog._item("updateChannel")
+        assert channel.isVisible() and not address.isVisible() and channel.height() == action.height() == 32
+        channel_width = channel.width()
         assert VERSION in dialog._item("identityVersion").property("text") and not requests
         assert dialog._item("identityVersion").property("text") == f"v{VERSION} · 源码运行"
 
@@ -884,22 +888,34 @@ def check_app_updates(app, config):
         until("当前已是最新版本")
         assert requests == ["https://downloads.clayclay.cc/stable/manifest.json"] * 3 + [github]
         requests.clear()
+        click_setting(dialog, channel)
+        QTest.keyClick(dialog._view, Qt.Key_Down)
+        QTest.keyClick(dialog._view, Qt.Key_Return)
+        assert config.value("update/url") == "https://downloads.clayclay.cc/beta/manifest.json"
+        assert not address.isVisible() and not requests
+        assert channel.width() >= channel_width  # 选中短名称后，弹层仍须容得下「稳定版（默认）」。
+        capture("beta")
+        click_setting(dialog, channel)
+        QTest.keyClick(dialog._view, Qt.Key_Down)
+        QTest.keyClick(dialog._view, Qt.Key_Return)
+        assert address.isVisible() and address.height() == action.height()
+        capture("custom")
         address.setProperty("text", "http://dl.example.com/manifest.json")
         click_setting(dialog, action)
         assert "https://" in dialog._root.property("sourceError") and not requests
-        assert dialog.isVisible() and not config.contains("update/url")
+        assert dialog.isVisible() and config.value("update/url") == ""
         address.setProperty("text", url)
-        assert not requests and not config.contains("update/url") and not dialog._root.property("sourceError")
+        assert not requests and config.value("update/url") == "" and not dialog._root.property("sourceError")
         click_setting(dialog, action)
         assert config.value("update/url") == url
         until("当前已是最新版本")
         assert requests == [url]
         address.forceActiveFocus()
-        address.setProperty("text", url + "?changed")
+        address.setProperty("text", base + "/changed")
         with patch.object(config, "status", return_value=QSettings.AccessError):
             center = bounds(dialog, action).center().toPoint()
             QTest.mousePress(dialog._view, Qt.LeftButton, pos=center)
-            assert address.hasActiveFocus() and address.property("text") == url + "?changed"
+            assert address.hasActiveFocus() and address.property("text") == base + "/changed"
             QTest.mouseRelease(dialog._view, Qt.LeftButton, pos=center)
             QTest.qWait(30)
             assert dialog._job is None and requests == [url] and config.value("update/url") == url
@@ -985,7 +1001,7 @@ def check_app_updates(app, config):
                 QTest.qWait(50)
                 assert not job.cancelled.is_set() and action.isVisible() and not progress.isVisible()
                 if stop == "failure":
-                    assert "校验未通过" in row.property("hint") and action.property("text") == "检查更新"
+                    assert "SHA-256 校验失败" in row.property("hint") and action.property("text") == "检查更新"
                 else:
                     assert dialog._stage is job.future.result() and dialog._stage.directory.is_dir()
                     assert "更新已就绪" in row.property("hint") and action.property("text") == "立即重启更新"

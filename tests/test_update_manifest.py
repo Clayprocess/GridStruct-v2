@@ -30,18 +30,31 @@ def request_url(url):
 def test_prerelease_version_order_and_rejection():
     from update import version_key
 
-    versions = ["0.5.3", "0.5.4-beta.1", "0.5.4-rc.1", "0.5.4-rc.2", "0.5.4"]
-    assert versions == sorted(versions, key=version_key)
-    for invalid in ("0.5.4-alpha.1", "0.5.4-rc", "0.5-beta.1", "0.5.4-rc.1.0"):
+    versions = ["0.5.3", "0.5.4-alpha", "0.5.4-alpha.1", "0.5.4-beta.1", "0.5.4-nightly.3",
+                "0.5.4-pre.1.2", "0.5.4-pre.1.10", "0.5.4-rc.1", "0.5.4-rc.2", "0.5.4-rc.10", "0.5.4"]
+    keys = list(map(version_key, versions))
+    assert all(left < right for left, right in zip(keys, keys[1:]))
+    for invalid in ("0.5.4-", "0.5.4-rc.", "0.5-beta.1", "0.5.4-rc..1", "0.5.4-../x", "0.5.4-pre.-1"):
         with pytest.raises(ValueError):
             version_key(invalid)
+
+
+@pytest.mark.parametrize("current", ["2.0.0-pre.2", "2.0.0-pre.10", "2.0.0"])
+def test_prerelease_version_floor(bundle, site, current):
+    from update import UpdateChanged, check_update
+
+    publish_next(bundle, site, "2.0.0-pre.2")
+    write(bundle, APP, b"different")
+    with pytest.raises(UpdateChanged):
+        check_update(bundle, current_version=current)
+    assert site[2] == [BASE + "/manifest.json"]
 
 
 def test_prerelease_manifest_roundtrip(bundle, tmp_path):
     from tools.build_release_manifest import build_release
     from update import parse_manifest
 
-    version = "0.5.4-rc.1"
+    version = "0.5.4-preview.1.2"
     data = build_release(bundle, tmp_path / "release", version, "预发布", BASE)
     parsed = parse_manifest((tmp_path / "release/manifest.json").read_bytes(), BASE + "/manifest.json")
     assert parsed["version"] == version
@@ -56,6 +69,11 @@ def test_prerelease_manifest_roundtrip(bundle, tmp_path):
         ("https://downloads.clayclay.cc/beta", "https://downloads.clayclay.cc/beta/manifest.json"),
         ("https://downloads.clayclay.cc/beta/", "https://downloads.clayclay.cc/beta/manifest.json"),
         ("https://downloads.clayclay.cc/stable", "https://downloads.clayclay.cc/stable/manifest.json"),
+        (BASE, BASE + "/manifest.json"),
+        (BASE + "/manifest.json", BASE + "/manifest.json"),
+        (BASE + "/dev-2/app_1.0/", BASE + "/dev-2/app_1.0/manifest.json"),
+        (BASE + "/%E4%B8%AD/manifest.json", BASE + "/%E4%B8%AD/manifest.json"),
+        ("HTTPS://DOWNLOADS.CLAYCLAY.CC/beta/manifest.json", "https://downloads.clayclay.cc/beta/manifest.json"),
     ],
 )
 def test_normalize_update_source(source, expected):
@@ -67,9 +85,11 @@ def test_normalize_update_source(source, expected):
 @pytest.mark.parametrize(
     "source",
     [
-        "https://downloads.clayclay.cc/foo",
-        "https://downloads.clayclay.cc/foo/manifest.json",
-        "https://downloads.clayclay.cc/beta/extra",
+        "https://-bad.example/beta", "https://bad-.example/", "https://bad..example/",
+        "https://bad_host/beta", "https://999.1.2.3/stable", "https://user@example.org/",
+        BASE + "/../x", BASE + "/./x", BASE + "//a", BASE + "/%2E%2e", BASE + "/%5c",
+        BASE + "/%252f", BASE + "/%2F", BASE + "/%00", BASE + "/%GG", BASE + "/bad\\path",
+        BASE + "/a b", BASE + "/<bad>", BASE + "/manifest.json/", BASE + "?",
         "https://downloads.clayclay.cc/beta?channel=1",
         "https://downloads.clayclay.cc/beta#fragment",
         "http://downloads.clayclay.cc/beta",
@@ -502,7 +522,7 @@ def test_cancel_before_retry(bundle, site):
     assert not list(bundle.parent.glob(".gridstruct-update-*"))
 
 
-@pytest.mark.parametrize("fault", ["short", "sha", "tls", "changed", "address"])
+@pytest.mark.parametrize("fault", ["short", "sha", "json", "schema", "tls", "changed", "address"])
 def test_update_error_and_private_log(bundle, site, monkeypatch, fault, caplog):
     from ssl import SSLCertVerificationError
     from urllib.error import URLError
@@ -524,8 +544,14 @@ def test_update_error_and_private_log(bundle, site, monkeypatch, fault, caplog):
         detail = f"downloading DownloadIncomplete 下载不完整，收到 5/{layer['size']}"
     elif fault == "sha":
         archive.write_bytes(bytes(layer["size"]))
-        expected = "下载文件不完整或校验未通过"
-        detail = "downloading ValueError 更新文件 SHA-256 不符"
+        expected = "更新文件 SHA-256 校验失败"
+        detail = "downloading HashMismatch 更新文件 SHA-256 不符"
+    elif fault in ("json", "schema"):
+        data["schema"] = 2
+        raw = b"private-key" if fault == "json" else json.dumps(data).encode()
+        (output / "manifest.json").write_bytes(raw)
+        expected = "更新清单格式错误或协议版本不兼容"
+        detail = "checking ManifestError"
     elif fault == "tls":
         original = OpenerDirector.open
 
@@ -825,7 +851,7 @@ def test_frozen_handoff_and_restart(bundle, site, monkeypatch):
     assert launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
     assert args[1:] == [str(os.getpid()), bundle, stage.directory, stage.url, stage.digest,
                         stage.baseline, stage.current_version, *stage.layers]
-    cleanup.assert_called_once_with(runner, worker.pid)
+    cleanup.assert_called_once_with(runner, worker.pid, hashlib.sha256(UPDATER.encode()).hexdigest())
     apply_staged_update(stage, restart=True)
     assert launch.call_args.args[0] == [bundle / APP]
     assert launch.call_args.kwargs["cwd"] == bundle
@@ -846,6 +872,24 @@ def test_handoff_launch_failure_keeps_stage(bundle, site, monkeypatch):
     with pytest.raises(PermissionError, match="locked"):
         handoff(stage, helper=bundle / UPDATER)
     assert snapshot(bundle.parent) == before
+    stage.discard()
+
+
+def test_failed_launch_does_not_sweep_foreign_runner_files(bundle, site, monkeypatch):
+    from update import handoff
+
+    write(bundle, APP, b"old")
+    stage = stage_site(bundle)
+
+    def blocked(args, **kwargs):
+        write(args[0].parent, "keep.txt", b"private")
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(subprocess, "Popen", blocked)
+    with pytest.raises(PermissionError, match="locked"):
+        handoff(stage, helper=bundle / UPDATER)
+    file, = bundle.parent.glob(".gridstruct-runner-*/keep.txt")
+    assert file.read_bytes() == b"private"
     stage.discard()
 
 
@@ -987,6 +1031,16 @@ def test_reject_insecure_source(bundle, site, monkeypatch, url):
     with pytest.raises(ValueError):
         stage_site(bundle)
     assert site[2] == []
+
+
+def test_custom_subpath_checked_before_any_download(bundle, site):
+    from update import check_update
+
+    assert check_update(bundle, BASE + "/", current_version="1") is None
+    assert site[2] == [BASE + "/manifest.json"]
+    with pytest.raises(ValueError):
+        check_update(bundle, "https://bad..example/releases/manifest.json", current_version="1")
+    assert site[2] == [BASE + "/manifest.json"]
 
 
 def test_reject_cross_origin(bundle, site):
@@ -1287,6 +1341,87 @@ def test_existing_portable_version_is_a_floor(bundle, site, version):
     with pytest.raises(ValueError):
         check_update(bundle, current_version=version)
     assert site[2] == [BASE + "/manifest.json"]
+
+
+@pytest.mark.parametrize("point", ["first", "committed"])
+def test_check_preserves_other_install_transaction(bundle, site, tmp_path, point):
+    from update import recover_update
+
+    other, original, stage, waiting = interrupted_install(bundle, site, tmp_path, point)
+    before = fingerprints(other, stage.directory, waiting.directory)
+    # 独立入口没有创建备份的进程内状态。
+    script = """
+import sys
+from update import client
+client._manifest = lambda *args: (b'', {'version': '1', 'layers': {}})
+client.check_update(sys.argv[1], current_version='1')
+"""
+    subprocess.run([sys.executable, "-c", script, bundle], cwd=ROOT, check=True, timeout=10)
+    assert fingerprints(other, stage.directory, waiting.directory) == before
+    recover_update(other)
+    if point == "first":
+        assert snapshot(other) == original
+    waiting.discard()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_only_abandoned_download_is_cleaned(bundle, site, tmp_path, replaced):
+    from update import check_update
+
+    write(bundle, APP, b"old")
+    ready = stage_site(bundle)
+    script = """
+import os, sys
+from pathlib import Path
+from urllib.request import OpenerDirector
+from update import check_update, stage_update
+
+def fetch(self, request, **kwargs):
+    stream = (Path(sys.argv[2]) / request.full_url.rsplit('/', 1)[1]).open('rb')
+    stream.status = 200
+    return stream
+
+def progress(phase, count):
+    if phase == 'downloading' and count:
+        print('paused', flush=True)
+        sys.stdin.read()
+        os._exit(79)
+
+OpenerDirector.open = fetch
+stage_update(check_update(sys.argv[1], current_version='1'), progress=progress)
+"""
+    worker = subprocess.Popen([sys.executable, "-c", script, bundle, site[0]], cwd=ROOT,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert worker.stdout.readline().strip() == b"paused"
+        archive, = tmp_path.glob(".gridstruct-update-*/layer.zip")
+        with pytest.raises(FileExistsError):
+            check_update(bundle, current_version="1")
+        assert archive.exists()
+    finally:
+        worker.communicate(timeout=10)
+    assert worker.returncode == 79
+    if replaced:
+        archive.parent.rename(tmp_path / "moved")
+        write(archive.parent, "keep", b"private")
+    assert check_update(bundle, current_version="1")
+    if replaced:
+        assert (archive.parent / "keep").read_bytes() == b"private"
+    else:
+        assert not archive.parent.exists()
+    assert (ready.directory / "manifest.json").is_file()
+    ready.discard()
+
+
+def test_discard_cannot_consume_a_pending_backup(bundle, site, tmp_path):
+    from update import recover_update
+
+    root, original, stage, _ = interrupted_install(bundle, site, tmp_path)
+    before = fingerprints(root, stage.directory)
+    stage.discard()
+    assert fingerprints(root, stage.directory) == before
+    recover_update(root)
+    assert snapshot(root) == original
 
 
 def test_receipt_only_change_rejects_old_stage(bundle, site, tmp_path):
@@ -1599,7 +1734,8 @@ def test_default_and_fallback(bundle, site, monkeypatch, failure):
                                     "http://objects.githubusercontent.com/file",
                                     "https://github.com/other/repo/releases/download/v2.0/manifest.json",
                                     "https://github.com.evil.org/file"])
-def test_github_redirect(monkeypatch, target):
+@pytest.mark.parametrize("tag", [TAG, GITHUB + "/download/v2.0.1-preview.1.2"])
+def test_github_redirect(monkeypatch, target, tag):
     from io import BytesIO
     from email.message import Message
     from urllib.request import HTTPSHandler
@@ -1614,7 +1750,7 @@ def test_github_redirect(monkeypatch, target):
         response.headers = Message()
         response.info = lambda: response.headers
         if req.full_url == LATEST:
-            response.headers["Location"] = TAG + "/manifest.json"
+            response.headers["Location"] = tag + "/manifest.json"
         else:
             response.headers["Location"] = target
         response.code = response.status = 200 if req.full_url == target else 302
@@ -1625,11 +1761,11 @@ def test_github_redirect(monkeypatch, target):
     if target == "https://objects.githubusercontent.com/file":
         with _get(LATEST) as response:
             assert response.read() == b"ok"
-        assert requests == [LATEST, TAG + "/manifest.json", target]
+        assert requests == [LATEST, tag + "/manifest.json", target]
     else:
         with pytest.raises(ValueError):
             _get(LATEST)
-        assert requests == [LATEST, TAG + "/manifest.json"]
+        assert requests == [LATEST, tag + "/manifest.json"]
     requests.clear()
     with pytest.raises(ValueError):
         _get(BASE + "/manifest.json")

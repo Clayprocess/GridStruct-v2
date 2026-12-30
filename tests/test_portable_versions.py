@@ -26,12 +26,12 @@ def test_version_files(tmp_path):
 
 
 def test_prerelease_version_files_keep_string_and_numeric_resource(tmp_path):
-    portable.write_version_files(tmp_path, "0.5.4-rc.1")
+    portable.write_version_files(tmp_path, "0.5.4-preview.1.2")
     tree = ast.parse((tmp_path / "GridStruct-V2.txt").read_text(encoding="utf-8"), mode="eval")
     fields = {node.args[0].value: node.args[1].value for node in ast.walk(tree)
               if isinstance(node, ast.Call) and node.func.id == "StringStruct"}
     fixed = tree.body.keywords[0].value
-    assert fields["ProductVersion"] == fields["FileVersion"] == "0.5.4-rc.1"
+    assert fields["ProductVersion"] == fields["FileVersion"] == "0.5.4-preview.1.2"
     assert {kw.arg: ast.literal_eval(kw.value) for kw in fixed.keywords} == {
         "filevers": (0, 5, 4, 0), "prodvers": (0, 5, 4, 0)}
 
@@ -67,6 +67,7 @@ def test_windows_manifest():
     assert root.find(".//{*}requestedExecutionLevel").attrib == {"level": "asInvoker", "uiAccess": "false"}
     assert root.findtext(".//{*}dpiAware") == "true/PM"
     assert root.findtext(".//{*}dpiAwareness") == "PerMonitorV2, PerMonitor"
+    assert root.findtext(".//{http://schemas.microsoft.com/SMI/2016/WindowsSettings}longPathAware") == "true"
     assert {node.get("Id") for node in root.findall(".//{*}supportedOS")} >= {
         "{35138b9a-5d96-4fbd-8e2d-a2440225f93a}", "{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}",
         "{1f676c76-80e1-4239-95bb-83d0f6d0da78}", "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
@@ -79,6 +80,10 @@ def test_windows_manifest():
     for resources in ({}, {24: {1: {0: data.replace(b"8e0f7a12", b"00000000")}}}):
         with pytest.raises(RuntimeError, match="supportedOS"):
             portable.verify_exe_manifest(portable.ROOT, resources)
+    long_path = b'<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>'
+    for invalid in (b"", long_path.replace(b"true", b"false"), long_path.replace(b"2016", b"2005")):
+        with pytest.raises(RuntimeError, match="longPathAware"):
+            portable.verify_exe_manifest(portable.ROOT, {24: {1: {0: data, 1: data.replace(long_path, invalid)}}})
     for bad_dpi in (
         data.replace(b"PerMonitorV2, PerMonitor", b"PerMonitor"),
         data.replace(b"PerMonitorV2, PerMonitor", b"PerMonitorV2Extra"),

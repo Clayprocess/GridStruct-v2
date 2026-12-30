@@ -172,7 +172,7 @@ def test_version_download_and_help(page):
     tree = ast.parse((ROOT / 'settings/dialog.py').read_text(encoding='utf-8'))
     help_urls = [node.elts[1].value for node in ast.walk(tree) if isinstance(node, ast.Tuple)
                  and len(node.elts) == 2 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == 'help']
-    assert help_urls == [f'{BASE_URL}/guide.html']
+    assert help_urls == ['https://gridstruct.clayclay.cc/guide']
     assert_shell(page)
 
 

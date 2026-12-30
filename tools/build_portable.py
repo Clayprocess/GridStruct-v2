@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from tools.icon_checks import check_icon_files, check_icon_references
-from update import EXES as EXECUTABLES, UPDATER
+from update import EXES as EXECUTABLES, UPDATER, version_key
 
 BOOTLOADER = Path("PyInstaller/bootloader/Windows-64bit-intel/runw.exe")
 MODELS = ("PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "slanet-plus.onnx")
@@ -36,14 +36,13 @@ DICTIONARY = "assets/app/dictionary/core.zdict"
 GLOSSARY = "assets/app/glossary/builtin_finance_glossary.tsv"
 DICTIONARY_LICENSE = "licenses/ECDICT.txt"
 RUNTIME_PACKAGES = ("PySide6", "onnxruntime", "rapidocr", "XlsxWriter", "pypdfium2")
-VERSION_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(?:beta|rc)\.[0-9]+)?$")
 
 
 def version_numbers(version):
-    match = VERSION_PATTERN.fullmatch(version)
-    if not match:
+    numbers = version_key(version)[:3]
+    if version.partition("-")[0].count(".") != 2:
         raise ValueError(f"版本号格式无效：{version!r}")
-    return (*map(int, match.groups()), 0)
+    return (*numbers, 0)
 
 
 def write_version_files(directory, version):
@@ -250,6 +249,8 @@ def verify_exe_manifest(path, resources):
         values = {item.strip().lower() for item in root.findtext(dpi_query, "", namespace).split(",")}
         if "permonitorv2" not in values:
             raise RuntimeError(f"{path.name} 缺少 PerMonitorV2 DPI 声明。")
+        if root.findtext("asm:application/asm:windowsSettings/ws:longPathAware", "", namespace) != "true":
+            raise RuntimeError(f"{path.name} 缺少 longPathAware 长路径支持声明。")
 
 
 def verify_executables(bundle, version):

@@ -15,20 +15,28 @@ from .transaction import RECEIPT, begin, finish, locked_install, recover_locked
 from .manifest import EXES, UPDATER, checked_path, parse_manifest
 
 
-def _cleanup_runner(runner, pid):
+def _remove_runner(runner, digest):
+    if runner.is_file() and hashlib.sha256(runner.read_bytes()).hexdigest() == digest:
+        runner.unlink()
+    if not any(runner.parent.iterdir()):
+        runner.parent.rmdir()
+
+
+def _cleanup_runner(runner, pid, digest):
     # onefile 的引导进程比 Python 子进程更晚退出。只删除本次副本，路径不拼进命令。
     if os.name != "nt":
-        runner.unlink()
-        runner.parent.rmdir()
+        _remove_runner(runner, digest)
         return
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
         subprocess.Popen(
             [powershell, "-NoProfile", "-NonInteractive", "-Command",
              f"Wait-Process -Id {pid} -ErrorAction SilentlyContinue; "
+             "if ((Get-FileHash -Algorithm SHA256 -LiteralPath $env:GRIDSTRUCT_RUNNER).Hash -ne "
+             "$env:GRIDSTRUCT_RUNNER_SHA256) { exit }; "
              "[IO.File]::Delete($env:GRIDSTRUCT_RUNNER); "
              "[IO.Directory]::Delete([IO.Path]::GetDirectoryName($env:GRIDSTRUCT_RUNNER))"],
-            env=dict(os.environ, GRIDSTRUCT_RUNNER=str(runner)), cwd=powershell.parent,
+            env=dict(os.environ, GRIDSTRUCT_RUNNER=str(runner), GRIDSTRUCT_RUNNER_SHA256=digest), cwd=powershell.parent,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except OSError:
@@ -38,6 +46,7 @@ def _cleanup_runner(runner, pid):
 
 def launch_helper(helper, args, *, directory_parent=None):
     # 事务目录在更新器退出前就要删除，运行副本需另放在安装目录旁。
+    digest = hashlib.sha256(helper.read_bytes()).hexdigest()
     directory = Path(tempfile.mkdtemp(prefix=".gridstruct-runner-", dir=directory_parent or helper.parent.parent))
     runner = directory / helper.name
     try:
@@ -47,9 +56,9 @@ def launch_helper(helper, args, *, directory_parent=None):
             env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
         )
     except OSError:
-        shutil.rmtree(directory)
+        _remove_runner(runner, digest)
         raise
-    _cleanup_runner(runner, worker.pid)
+    _cleanup_runner(runner, worker.pid, digest)
     return worker
 
 
@@ -134,6 +143,6 @@ def apply_staged_update(stage: StagedUpdate, *, restart=False):
         except BaseException:
             recover_locked(stage.root)
             if stage.directory.exists():
-                stage.discard()
+                stage.discard_locked()
             raise
         recover_locked(stage.root)

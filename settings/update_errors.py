@@ -10,7 +10,18 @@ from urllib.error import HTTPError, URLError
 import update
 
 _LOG_LIMIT = 256 * 1024
-INVALID_ADDRESS = "更新地址格式不正确，请输入以 https:// 开头的完整地址。"
+INVALID_ADDRESS = "更新地址格式不正确，请填写有效的 HTTPS 目录或清单地址（https://），不要包含查询参数或片段。"
+_ACCESS = "权限不足或文件为只读，请检查文件夹权限或取消只读属性。"
+_BUSY = "文件正被其他程序或云同步占用，请关闭占用程序后重试。"
+_MISSING = "找不到文件，可能尚未从云盘完整下载到本地，请确认已全部离线保留。"
+_FULL = "磁盘空间不足，请清理空间后重试。"
+_WINDOWS_STORAGE = {
+    2: _MISSING, 3: _MISSING, 5: _ACCESS, 32: _BUSY, 33: _BUSY, 112: _FULL,
+    362: "云文件提供程序未运行，请启动云盘客户端后重试。",
+    388: "云盘网络不可用，请恢复网络连接后重试。",
+    391: "云文件正在使用，请关闭占用程序并等待同步完成后重试。",
+    396: "云文件不支持此硬链接，请将应用移至非同步目录后重试。",
+}
 
 
 def _storage_error(error):
@@ -26,6 +37,22 @@ def _error_code(error):
     return getattr(error, "winerror", None) or getattr(error, "errno", None)
 
 
+def _storage_tip(cause):
+    # Windows 会把共享冲突等多种错误都映射为 PermissionError(EACCES)。
+    winerror = getattr(cause, "winerror", None)
+    if winerror in _WINDOWS_STORAGE:
+        return _WINDOWS_STORAGE[winerror]
+    if isinstance(cause, PermissionError) or cause.errno in (errno.EACCES, errno.EPERM):
+        return _ACCESS
+    if isinstance(cause, FileNotFoundError) or cause.errno == errno.ENOENT:
+        return _MISSING
+    if cause.errno == errno.ENOSPC:
+        return _FULL
+    if isinstance(cause, FileExistsError):
+        return "另一个入口可能正在更新，请稍后重试。"
+    return "读写失败，请检查文件夹权限和磁盘状态后重试。"
+
+
 def _message(error):
     if isinstance(error, update.InvalidUpdateAddress):
         return INVALID_ADDRESS
@@ -33,6 +60,10 @@ def _message(error):
         return "本机文件或更新清单已变化，请重新检查更新。"
     if isinstance(error, update.DownloadIncomplete):
         return "下载中断，文件不完整，请检查网络后重试。"
+    if isinstance(error, update.ManifestError):
+        return "更新清单格式错误或协议版本不兼容，请核对更新源或联系维护人。"
+    if isinstance(error, update.HashMismatch):
+        return "更新文件 SHA-256 校验失败，文件可能已损坏，已停止安装。请重新下载。"
     reason = error.reason if isinstance(error, URLError) else error
     if isinstance(reason, ssl.SSLEOFError):
         return "下载中断，请检查网络后重试。"
@@ -40,19 +71,12 @@ def _message(error):
         return "无法建立安全连接，请核对更新源地址和电脑时间后重试。"
     if isinstance(error, (URLError, TimeoutError, ConnectionError, HTTPException)):
         return "网络连接失败或下载中断，请检查网络后重试。"
-    if isinstance(error, OSError) or isinstance(reason, OSError):
-        role, cause = _storage_error(error if isinstance(error, OSError) else reason)
+    if isinstance(error, OSError):
+        role, cause = _storage_error(error)
         code = _error_code(cause)
-        if isinstance(cause, PermissionError) or code in (errno.EACCES, errno.EPERM, 5):
-            return f"无法写入{role}（权限不足或文件为只读，错误码 {code}），请检查文件夹权限或取消只读属性后重试。"
-        if code in (32, 33):
-            return f"{role}中的文件正被其他程序或云同步占用（错误码 {code}），请关闭同步/杀毒占用后重试。"
-        if isinstance(cause, FileNotFoundError) or code in (errno.ENOENT, 2, 3, 362, 396):
-            return f"无法读取{role}中的文件（可能尚未从云盘完整下载到本地，错误码 {code}），请确认已全部离线保留后重试。"
-        if code in (errno.ENOSPC, 112):
-            return f"磁盘空间不足，无法写入{role}中的更新文件（错误码 {code}），请清理空间后重试。"
-        return f"更新文件读写失败（{role}，错误码 {code}），请检查文件夹权限和磁盘状态后重试。"
-    return "下载文件不完整或校验未通过，请重新检查更新。"
+        label = f"（错误码 {code}）" if code is not None else ""
+        return f"{role}{label}：{_storage_tip(cause)}"
+    return "更新未完成，请重新检查更新或联系维护人。"
 
 
 def _detail(error, message):

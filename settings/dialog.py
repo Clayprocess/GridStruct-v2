@@ -66,6 +66,19 @@ def check_updates(parent=None):
 
 _UPDATE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="app-update")
 _LAYER_NAMES = {"app": "应用层", "models": "OCR 模型", "runtime": "运行时"}
+_UPDATE_CHANNELS = {
+    "stable": update.DEFAULT_MANIFEST_URL,
+    "beta": "https://downloads.clayclay.cc/beta/manifest.json",
+}
+
+
+def _source_channel(source):
+    try:
+        url = update.normalize_source(source)
+    except ValueError:
+        # 旧配置可能留空（使用 GitHub）或需要修正，不能静默改成稳定版。
+        return "custom"
+    return next((key for key, value in _UPDATE_CHANNELS.items() if url == value), "custom")
 
 
 def _plan_summary(plan):
@@ -374,7 +387,7 @@ class SettingsDialog(BaseDialog):
         self._root.setProperty("feedback", bool(recipient))
         project = "https://github.com/Clayprocess/GridStruct-v2"
         for name, url in (
-            ("help", "https://downloads.clayclay.cc/stable/guide.html"),
+            ("help", "https://gridstruct.clayclay.cc/guide"),
             ("maintainer", "https://clayclay.cc/"),
             ("project", project),
             ("license", project + "/blob/master/LICENSE"),
@@ -387,12 +400,13 @@ class SettingsDialog(BaseDialog):
             self._item("teams").clicked.connect(partial(self._defer_modal, partial(self._open_feedback, recipient)))
         self._item("copy").clicked.connect(self._copy_template)
         self._item("copyVersion").clicked.connect(self._copy_version)
-        self._root.setProperty("defaultSource", update.manifest_url())
         self._job = self._plan = self._stage = None
         self._update_timer = QTimer(self, interval=50)
         self._update_timer.timeout.connect(self._poll_update)
         self._source = self._item("updateSource")
-        self._source.setProperty("text", self._s.value("update/url", update.manifest_url(), type=str))
+        self._channel = self._item("updateChannel")
+        self._display_source(self._s.value("update/url", update.manifest_url(), type=str))
+        self._channel.currentIndexChanged.connect(self._change_channel)
         self._source.editingFinished.connect(self._save_source)
         self._source.textChanged.connect(self._interrupt_modal)
         self._source.textChanged.connect(self._reset_update)
@@ -695,9 +709,19 @@ class SettingsDialog(BaseDialog):
         self._plan = None
         self._root.setProperty("updateInfo", {})
 
+    def _display_source(self, source):
+        self._source.setProperty("text", source)
+        self._channel.setCurrentIndex(self._channel.findData(_source_channel(source.strip())))
+
+    def _change_channel(self):
+        channel = self._channel.currentData()
+        if channel != _source_channel(self._source.property("text").strip()):
+            self._source.setProperty("text", _UPDATE_CHANNELS.get(channel, ""))
+            self._save_source()
+
     def _valid_source(self, url):
         try:
-            update.origin(url)
+            update.normalize_source(url)
         except ValueError:
             self._root.setProperty("sourceError", INVALID_ADDRESS)
             return False
@@ -709,7 +733,10 @@ class SettingsDialog(BaseDialog):
         if source and not self._valid_source(source):
             return False
         before = self._s.value("update/url", update.manifest_url(), type=str)
-        return source == before or self._save({"update/url": source})
+        if source != before and not self._save({"update/url": source}):
+            return False
+        self._display_source(source)
+        return True
 
     @Slot()
     def _update_action(self):
@@ -884,7 +911,7 @@ class SettingsDialog(BaseDialog):
                     problem += "\n未能恢复配置文件，请检查目录写入权限。"
             # 更新源变化会关闭旧确认框，先回填再显示本次错误。
             if "update/url" in values:
-                self._source.setProperty("text", before.get("update/url", update.manifest_url()))
+                self._display_source(before.get("update/url", update.manifest_url()))
             message = problem
             if restore_hotkeys:
                 error = restore_hotkeys()

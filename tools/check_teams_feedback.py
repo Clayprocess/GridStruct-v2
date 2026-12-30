@@ -94,7 +94,7 @@ def main():
                             QTest.keyClick(app.focusWidget(), Qt.Key_Return)
                             app.processEvents()
                             target = "https://clayclay.cc/" if name == "maintainer" else (
-                                "https://downloads.clayclay.cc/stable/guide.html")
+                                "https://gridstruct.clayclay.cc/guide")
                             launch.assert_called_once_with(QUrl(target))
                             assert dialog.isVisible() and not dialog.result()
                 dialog.close()

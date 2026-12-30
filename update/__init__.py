@@ -7,12 +7,13 @@ handoff 等待父进程退出，或在文件未占用时直接 apply_staged_upda
 from .transaction import recover_update
 from .apply import apply_staged_update, handoff
 from .client import (
-    DEFAULT_MANIFEST_URL, DownloadIncomplete, InvalidUpdateAddress, StagedUpdate, UpdateChanged, UpdatePlan, UpdateStorageError,
+    DEFAULT_MANIFEST_URL, DownloadIncomplete, HashMismatch, InvalidUpdateAddress, StagedUpdate, UpdateChanged,
+    UpdatePlan, UpdateStorageError,
     check_update, manifest_url, stage_update,
 )
 from .client import _get as open_update_url
 from .manifest import (
-    EXES, UPDATER, GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, checked_path, content_hash,
+    EXES, UPDATER, GITHUB_HOSTS, GITHUB_RELEASES, LAYERS, MAX_MANIFEST, ManifestError, checked_path, content_hash,
     describe, layer_for, normalize_source, origin, parse_manifest, parse_previous_manifest, validate_path, version_key,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "EXES", "UPDATER", "GITHUB_HOSTS", "GITHUB_RELEASES", "manifest_url", "stage_update", "LAYERS", "MAX_MANIFEST",
     "DEFAULT_MANIFEST_URL", "checked_path", "content_hash",
     "describe", "layer_for", "normalize_source", "origin", "parse_manifest", "parse_previous_manifest", "validate_path", "version_key",
-    "open_update_url", "DownloadIncomplete", "InvalidUpdateAddress", "UpdateChanged", "UpdateStorageError",
+    "open_update_url", "DownloadIncomplete", "HashMismatch", "ManifestError", "InvalidUpdateAddress",
+    "UpdateChanged", "UpdateStorageError",
 ]
