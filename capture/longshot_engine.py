@@ -576,8 +576,8 @@ class LongShotEngine(QObject):
         self._timer.timeout.connect(self._on_timer)
         self._settle = QTimer(self, singleShot=True, interval=200)
         self._settle.timeout.connect(self._last_frame)
-        self._release = QTimer(self, interval=32)
-        self._release.timeout.connect(self._confirm_range)
+        self._release = QTimer(self, singleShot=True)
+        self._release.timeout.connect(lambda: self._sample_tail(self._extra, True))
         self._worker = self._hook = self._grabber = None
         self._retiring = set()
         self._mailbox = _Mailbox(self)
@@ -700,13 +700,11 @@ class LongShotEngine(QObject):
         resize = (not self._locked and not self._horizontal and aligned and self.tail_space > 0
                   and stats.viewport_end == stats.total_length and self._state != EngineState.FINISHING)
         drag = resize and (candidate or self._state in (EngineState.PAUSED, EngineState.TAIL_DRAG))
-        if candidate and drag:
-            # 手滚停顿只能确认画面稳定，不能据此推断页面已到末尾。
-            text = hint = '可拖底边调范围，无需到底'
-        elif text == _BOTTOM:
+        if text == _BOTTOM:
             text = hint = _BOTTOM if drag else '疑似已到底'
         else:
-            hint = text + ('，可向下拖动底边补截' if drag and not self._extra else '')
+            # 手滚短暂停顿只更新可操作状态，避免在「已拼接」和操作提示之间反复切换。
+            hint = text + ('，可拖底边调范围，无需到底' if resize and not self._extra else '')
         if text in ('已拼接', '正在自动滚动') and MAX_STITCH_LENGTH-length < self._span:
             text = hint = f'剩余 {MAX_STITCH_LENGTH-length} px 即达上限'
         if text == _DETACHED:
@@ -760,7 +758,7 @@ class LongShotEngine(QObject):
         if not text and not self._horizontal and self.tail_space and not self._increment:
             recommended = min(round(500*self.dpr), self._screen_pixels.height()//3)
             if self._span < recommended:
-                text = '选区较矮，可下拉底边或慢滚'
+                text = '选区较矮，建议慢滚'
         self._publish(text or ('向右' if self._horizontal else '向下') + '滚动开始拼接')
 
     def set_mode(self, automatic):
@@ -1186,7 +1184,7 @@ class LongShotEngine(QObject):
                 self._committed = self._extra
                 if self._state != EngineState.FINISHING:
                     self._state = EngineState.PAUSED
-            text = result.message or ('范围已更新，可继续或完成' if self._extra else '已暂停')
+                text = result.message or ('范围已更新' if self._extra else '已暂停')
         elif kind == 'frame':
             interval = min(48, max(16, round(result.elapsed*1000)))
             if self._timer.interval() != interval:
@@ -1226,21 +1224,13 @@ class LongShotEngine(QObject):
         extra = max(0, min(extra_rows, self.tail_space, MAX_STITCH_LENGTH-self._stats.total_length))
         self._release.stop()
         if extra and (self._settle.isActive() or self._cursor_over_tail(extra)):
-            # 鼠标光圈会直接出现在桌面像素里。拖动时只更新边框，移开后再做完整接缝验证。
+            # 拖动期间只预览边框。松手后等惯性采样和桌面合成结束，不依赖下一次鼠标移动。
             self._extra = extra
             if final:
-                self._clear_since = None
-                self._release.start()
-            text = '正在等待滚动停止' if self._settle.isActive() else '移开鼠标以确认范围'
-            self._publish(text if final else '正在调整范围')
+                self._release.start(max(0, self._settle.remainingTime()) + 120)
+            self._publish('正在调整范围')
             return
-        data = None
-        if extra:
-            data = self._read_range(self.tail_region(extra), self._bounds.adjusted(0, 0, 0, extra))
-            if data is None:
-                return
-        self._publish('正在核对底边' if final else '正在调整范围')
-        self._worker.post('tail' if final else 'drag', data)
+        self._sample_tail(extra, final)
 
     def _cursor_over_tail(self, extra):
         if not platform.native_windows():
@@ -1249,17 +1239,14 @@ class LongShotEngine(QObject):
         band.setTop(self.region.bottom())
         return band.adjusted(-64, -64, 64, 64).contains(self.manager.cursor_position())
 
-    def _confirm_range(self):
-        if self._settle.isActive():
-            return
-        if self._cursor_over_tail(self._extra):
-            self._clear_since = None
-            self._publish('移开鼠标以确认范围')
-        elif self._clear_since is None:
-            # 指针已移出时，桌面合成器仍可能保留上一帧的光圈。
-            self._clear_since = monotonic()
-        elif monotonic()-self._clear_since >= .12:
-            self.update_tail_drag(self._extra, True)
+    def _sample_tail(self, extra, final):
+        data = None
+        if extra:
+            data = self._read_range(self.tail_region(extra), self._bounds.adjusted(0, 0, 0, extra))
+            if data is None:
+                return
+        self._publish('正在调整范围')
+        self._worker.post('tail' if final else 'drag', data)
 
     def _read_range(self, rect, area):
         gen = self._generation

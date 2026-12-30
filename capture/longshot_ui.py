@@ -129,11 +129,9 @@ class LongShotBar(QWidget):
         layout.addLayout(actions)
         self._status = QLabel("向下滚动开始拼接")
         self._status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout.addWidget(self._status)
         self._size = QLabel()
         self._size.setObjectName("LongShotSize")
-        self._size.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        # 全图按钮显隐不能反过来改变预览的高度预算。
+        self._size.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         self._size.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         self.overview = AppButton("全图", icon="maximize")
         self.overview.setProperty("class", "outline")
@@ -143,12 +141,16 @@ class LongShotBar(QWidget):
         self.overview.hide()
         self.undo = AppButton("撤销底边调整", kind="icon", icon="undo-2")
         self.undo.hide()
-        meta = QHBoxLayout()
-        meta.setSpacing(T.SPACE_1)
-        meta.addWidget(self._size, 1)
-        meta.addWidget(self.undo)
-        meta.addWidget(self.overview)
-        layout.addLayout(meta)
+        self._meta = QHBoxLayout()
+        self._meta.setSpacing(T.SPACE_1)
+        self._meta.addWidget(self._size)
+        self._meta.addWidget(self.undo)
+        self._meta.addWidget(self.overview)
+        self._info = QHBoxLayout()
+        self._info.setSpacing(T.SPACE_1)
+        self._info.addWidget(self._status, 1)
+        self._info.addLayout(self._meta)
+        layout.addLayout(self._info)
         self._preview = QLabel()
         self._preview.setObjectName("LongShotPreview")
         self._preview.setAlignment(Qt.AlignCenter)
@@ -217,6 +219,9 @@ class LongShotBar(QWidget):
         gap = T.SPACE_3
         w = min(T.LONGSHOT_PANEL_WIDTH, available.width())
         self.setFixedWidth(w)
+        # 以单行信息栏为基准，避免全图按钮的显隐反过来改变溢出阈值。
+        self._info.setDirection(QHBoxLayout.LeftToRight)
+        self.overview.hide()
         self.layout().activate()
         self._controls = self.layout().sizeHint().height() - self._preview.height()
         self._limit = min(available.height(), max(self._controls, round(available.height() * .75)))
@@ -258,10 +263,11 @@ class LongShotBar(QWidget):
             self._draw_preview()
 
     def _resize_preview(self, height):
-        h = min(self._max_height, height)
+        controls = self.layout().sizeHint().height() - self._preview.height()
+        h = max(0, min(self._max_height + self._controls - controls, height))
         if h != self._preview.height():
             self._preview.setFixedHeight(h)
-        self.setFixedHeight(self._controls + h)
+        self.setFixedHeight(controls + h)
         self.layout().activate()
 
     def preview_size(self):
@@ -272,12 +278,6 @@ class LongShotBar(QWidget):
         self.setEnabled(snapshot.state != EngineState.FINISHING)
         w, h = snapshot.size_px
         self._size.setText(f'{w} × {h} px')
-        self.layout().activate()
-        text = snapshot.status_text
-        if snapshot.track != TrackStatus.LOCKED and snapshot.state == EngineState.CAPTURING:
-            text = ("跳帧，请往回慢滚" if snapshot.track == TrackStatus.DETACHED_GAP
-                    else "重复或跳帧，请小步回滚")
-        self._status.setText(self._status.fontMetrics().elidedText(text, Qt.ElideRight, self._status.width()))
         self._status.setToolTip(snapshot.status_tooltip)
         self._preview.setToolTip(self._size.text())
         (self.mode if snapshot.automatic else self.manual).setChecked(True)
@@ -288,6 +288,7 @@ class LongShotBar(QWidget):
         self.manual.setEnabled(self.mode.isEnabled())
         self.undo.setVisible(snapshot.tail_committed and not snapshot.locked_out)
         self.undo.setEnabled(enabled)
+        self._update_status()
         self._toggle.setEnabled(enabled)
         self._finish_button.setEnabled(snapshot.can_finish)
         if snapshot.locked_out:
@@ -301,6 +302,22 @@ class LongShotBar(QWidget):
             if snapshot.locked_out:
                 self._toggle.setToolTip(label)
 
+    def _update_status(self):
+        s = self._snapshot
+        text = s.status_text
+        if s.track != TrackStatus.LOCKED and s.state == EngineState.CAPTURING:
+            text = "跳帧，请往回慢滚" if s.track == TrackStatus.DETACHED_GAP else "重复或跳帧，请回滚"
+        metrics = self._status.fontMetrics()
+        summary = text.partition("，")[0]
+        needed = self._meta.sizeHint().width() + self._info.spacing() + metrics.horizontalAdvance(summary)
+        expanded = s.locked_out or self.overview.isVisibleTo(self) or needed > self._preview.width()
+        self._info.setDirection(QHBoxLayout.TopToBottom if expanded else QHBoxLayout.LeftToRight)
+        self.layout().activate()
+        width = self._status.width()
+        if metrics.horizontalAdvance(text) > width:
+            text = summary
+        self._status.setText(metrics.elidedText(text, Qt.ElideRight, width))
+
     def set_preview_image(self, image):
         self._image = image
         self._draw_preview()
@@ -313,9 +330,11 @@ class LongShotBar(QWidget):
         width = self._preview.width()
         height = T.LONGSHOT_PREVIEW_HEIGHT if s.horizontal else max(1, round(width*h/w))
         overflow = not s.horizontal and 0 < self._max_height < height
-        self.overview.setVisible(overflow)
-        if not overflow:
-            self.overview.setChecked(False)
+        if self.overview.isVisibleTo(self) != overflow:
+            self.overview.setVisible(overflow)
+            if not overflow:
+                self.overview.setChecked(False)
+            self._update_status()
         self._resize_preview(height)
         if not self._preview.height():
             return

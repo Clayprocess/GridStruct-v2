@@ -287,10 +287,12 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
         observe(flow.engine, frame)
         assert flow._handle.isVisible() and not flow.engine.snapshot.can_drag_tail
         assert '到底' not in flow._bar._status.text()
+        assert flow._bar._status.text() == '已拼接'
         for _ in range(4):
             now += .15
             observe(flow.engine, frame)
-        assert flow._handle.isVisible() and '到底' in flow._bar._status.text()
+        assert flow._handle.isVisible() and '无需到底' in flow._bar._status.toolTip()
+        assert flow.engine.snapshot.can_drag_tail and flow._bar._status.text() == '已拼接'
         assert flow._bar._toggle.text() == '暂停'
     flow._manager.capture_region = lambda r, p: pixmap(page[80:800], 1.5).copy(p)
     drag(flow, 20)
@@ -299,6 +301,25 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:506]).toImage()
     assert delivered[0].devicePixelRatio() == 1.5
+
+
+def test_drag_before_first_wheel_resumes_with_pointer_on_handle(session, monkeypatch):
+    flow, page, delivered = session
+    e, bar = flow.engine, flow._bar
+    with monkeypatch.context() as patch:
+        patch.setattr(engine.platform, 'native_windows', lambda: True)
+        patch.setattr(e, '_verify', lambda: None)
+        patch.setattr(e.manager, 'cursor_position', lambda: QPoint(80, 304))
+        drag(flow, 40)
+        wait(lambda: e.snapshot.tail_committed)
+    assert bar._toggle.isEnabled() and bar._finish_button.isEnabled()
+    assert bar._status.text() == '范围已更新' and bar._size.text() == '240 × 276 px'
+    bar._toggle.click()
+    drain(e)
+    assert e.snapshot.state == EngineState.CAPTURING and e._bounds == QRect(0, 180, 240, 276)
+    e.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:456]).toImage()
 
 
 @pytest.mark.parametrize('mode', ['light', 'dark'])
@@ -380,7 +401,8 @@ def test_tail_rejects_moved_original_and_preserves_previous_extension(session, q
     drag(flow, 20)
     flow._manager.capture_region = lambda r, p: pixmap(page[1:721], 1.5).copy(p)
     drag(flow, 40)
-    assert '原框' in flow._bar._status.text()
+    assert '原框未对齐' in flow._bar._status.text() and '…' not in flow._bar._status.text()
+    assert '已保留原图' in flow._bar._status.toolTip()
     flow.engine.finish()
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:426]).toImage()

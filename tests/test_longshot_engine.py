@@ -223,7 +223,8 @@ def test_pause_cannot_hold_an_unresolved_final_frame():
     assert seq.canvas.length == 640
 
 
-def test_resize_waits_for_clear_edge(qapp, monkeypatch):
+@pytest.mark.parametrize("move_away", [True, False])
+def test_resize_confirms_after_release_with_or_without_cursor_motion(qapp, monkeypatch, move_away):
     page = np.random.default_rng(82).integers(0, 256, (800, 320, 4), np.uint8)
     page[:, :, 3] = 255
     with running(page, region=QRect(0, 0, 320, 600)) as (e, _, output):
@@ -235,9 +236,12 @@ def test_resize_waits_for_clear_edge(qapp, monkeypatch):
         assert e.snapshot.state == EngineState.TAIL_DRAG and not e.snapshot.can_finish
         assert e.snapshot.extra_rows == 30 and not e.snapshot.tail_committed
         assert e._worker.tail is None
-        monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(400, 630))
+        if move_away:
+            monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(400, 630))
         wait(lambda: e.snapshot.tail_committed)
-        assert e.snapshot.state == EngineState.PAUSED
+        assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_finish
+        assert not e._release.isActive()
+        assert e.snapshot.size_px == (320, 630)
         e.finish()
         wait(lambda: output)
         assert np.array_equal(pixels(output[0]), page[:630])
@@ -315,7 +319,8 @@ def test_manual_bottom_needs_growth_and_stable_samples(manual_scroll):
     assert not e.snapshot.can_drag_tail
     for i in range(4):
         sample(120, .1, blink=i % 2 == 1)
-    assert e.snapshot.can_drag_tail and '拖底边' in e.snapshot.status_text
+    assert e.snapshot.can_drag_tail and '拖底边' in e.snapshot.status_tooltip
+    assert e.snapshot.status_text == '已拼接'
     assert e.snapshot.state == EngineState.CAPTURING and e._timer.isActive()
     assert not e.snapshot.automatic and e.snapshot.size_px == (320, 720)
 

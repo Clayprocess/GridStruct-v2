@@ -688,6 +688,9 @@ def check_geometry(bar):
         key = {"暂停": "Space", "继续": "Space", "取消": "Esc", "完成": "Enter"}.get(button.text())
         if key:
             assert key in button.toolTip() and button.text() in button.toolTip()
+    if not overflow and bar._toggle.text() != '已停':
+        assert abs(bar._status.geometry().center().y() - bar._size.geometry().center().y()) <= 1
+        assert bar._status.geometry().right() < bar._size.x()
     if bar._size.isVisible():
         assert bar._size.fontMetrics().horizontalAdvance(bar._size.text()) <= bar._size.width()
     assert not bar._status.wordWrap()
@@ -961,13 +964,15 @@ def check_growth():
     assert bar._preview.pixmap().width() == width
     bar.overview.click()
     # 等高时两种预览相同，再增长一行才需要切换。回滚时也不能挪动操作区。
-    limit = bar._preview.height()
+    limit = bar._max_height
+    assert bar._preview.height() < limit
     for length in (limit, limit+1, limit-1, limit+1):
         bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING, size_px=(bar._preview.width(), length),
                                           viewport_range=(length-100, length)))
         bar.set_preview_image(texture(bar._preview.width(), length).toImage())
         flush()
         assert bar.overview.isVisible() == (length > limit)
+        assert (bar._preview.height() < length) == (length > limit)
         assert not bar.overview.isChecked() and bar.overview.text() == "全图"
         assert bar._toggle.mapToGlobal(QPoint()) == anchor
         assert bar.height() == 810 + min(0, length-limit)
