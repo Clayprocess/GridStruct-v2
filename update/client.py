@@ -1,6 +1,7 @@
 """只在显式调用时访问分发站。暂存区位于安装目录旁，保证替换不跨卷。"""
 
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 import hashlib
@@ -516,5 +517,8 @@ def _stage(plan, url, progress, cancelled):
             return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
                                 plan.baseline, plan.current_version)
         except BaseException:
+            if directory.exists() and not marker.exists():
+                with suppress(OSError):
+                    directory.rmdir()
             _cleanup_interrupted_downloads(plan.root)
             raise

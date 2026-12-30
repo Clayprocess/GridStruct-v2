@@ -45,7 +45,7 @@ PROTECTED_OBJECTS = frozenset((MANIFEST, PORTABLE, GUIDE))
 # 只清理由本程序产出的内容寻址层包、版本化便携包与安装包。
 VERSIONED_OBJECT = re.compile(
     r"(?:app|models|runtime|translation)-[0-9a-f]{64}\.zip|"
-    r"GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}(?:-(?:beta|rc)\.[0-9]+)?-(?:portable\.zip|Setup\.exe)"
+    r"GridStruct-V2-v[0-9]+(?:\.[0-9]+){0,2}(?:-[a-zA-Z]+(?:\.[0-9]+)*)?-(?:portable\.zip|Setup\.exe)"
 )
 TRANSLATION_OBJECT = re.compile(r"translation-[0-9a-f]{64}\.zip")
 EMPTY_SHA256 = sha256(b"").hexdigest()

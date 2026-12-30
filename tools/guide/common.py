@@ -20,7 +20,7 @@ CHAPTER_ICONS = {
     'start': 'mouse-pointer-2', 'capture': 'screenshot', 'desktop': 'pin', 'workbench': 'open-wb',
     'excel': 'table', 'settings': 'settings', 'privacy': 'lock', 'shortcuts': 'keyboard',
 }
-VERSION_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]+){0,2}|[0-9]+\.[0-9]+\.[0-9]+-(?:beta|rc)\.[0-9]+)")
+VERSION_RE = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}(?:-[a-zA-Z]+(?:\.[0-9]+)*)?")
 # 地址还要能直接粘贴进 PowerShell 和 curl（不能有通配、参数、变量或管道）。
 HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 BASE_RE = re.compile(rf"https://{HOST_LABEL}(?:\.{HOST_LABEL})*(?:/[a-z0-9._~-]+)*", re.ASCII | re.I)

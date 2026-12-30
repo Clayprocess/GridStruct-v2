@@ -974,6 +974,19 @@ def test_cleanup_translation_only_never_deletes_old_layers_or_non_translation_up
     assert old_trans_upload not in uploads
 
 
+def test_cleanup_generic_prereleases(site):
+    from tools.publish_r2 import R2
+
+    _, objects, *_ = site
+    stale = {"GridStruct-V2-v1.2.3-alpha.1-Setup.exe", "GridStruct-V2-v1.2.3-preview.1.2-portable.zip"}
+    custom = "GridStruct-V2-v1.2.3-preview.1.extra-portable.zip"
+    for name in (*stale, custom):
+        objects[name] = b"old"
+    deleted, _ = cleanup_stale(R2(), None, base_url=BASE)
+    assert set(deleted) == stale
+    assert custom in objects
+
+
 def test_cleanup_protects_urls_with_query_and_fragment(site):
     args, objects, *_ = site
     from tools.publish_r2 import R2
