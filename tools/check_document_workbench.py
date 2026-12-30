@@ -799,6 +799,59 @@ def check(folder, mode):
     check_image_entries(image, result, png)
 
 
+def check_pin_layer(image, records):
+    from pin import PinWindow
+
+    pixmap = QPixmap.fromImage(image)
+    source = PinWindow(pixmap, document=OCRDocument(records, image))
+    reference = PinWindow(pixmap)
+    for pin in (source, reference):
+        pin._allow_close = True
+        pin.show()
+    flush(app)
+    original = source.winId(), source.geometry(), source.state()
+    for open_workbench in (source._recognize_table, source._recognize):
+        open_workbench()
+        dialog, = windows()
+        for focus in (dialog, reference, source, dialog):
+            focus.activateWindow()
+            flush(app)
+            assert app.activeWindow() is focus
+            assert not source.windowFlags() & Qt.WindowStaysOnTopHint
+            assert reference.windowFlags() & Qt.WindowStaysOnTopHint
+            assert (source.winId(), source.geometry(), source.state()) == original
+        dialog.close()
+        assert not windows() and source.windowFlags() & Qt.WindowStaysOnTopHint
+    source._recognize()
+    first, = windows()
+    source._recognize_table()
+    second, = windows() - {first}
+    first.close()
+    assert windows() == {second} and not source.windowFlags() & Qt.WindowStaysOnTopHint
+    second.showMinimized()
+    flush(app)
+    assert second.isMinimized() and not source.windowFlags() & Qt.WindowStaysOnTopHint
+    second.close()
+    assert not windows() and source.windowFlags() & Qt.WindowStaysOnTopHint
+    source._recognize()
+    dialog, = windows()
+    QTest.keyClick(source, Qt.Key_T)
+    assert source.windowFlags() & Qt.WindowStaysOnTopHint
+    assert (source.winId(), source.geometry(), source.state()) == original
+    QTest.keyClick(source, Qt.Key_T)
+    assert not source.windowFlags() & Qt.WindowStaysOnTopHint
+    dialog.close()
+    assert not windows() and not source.windowFlags() & Qt.WindowStaysOnTopHint
+    source.set_topmost(False)
+    source._recognize_table()
+    dialog, = windows()
+    dialog.close()
+    assert not windows() and not source.windowFlags() & Qt.WindowStaysOnTopHint
+    source.close()
+    reference.close()
+    wait(app, lambda: not isValid(source) and not isValid(reference), "贴图未关闭")
+
+
 def check_image_entries(image, result, png):
     from annotate import AnnotationWindow
     from pin import PinWindow
@@ -806,6 +859,7 @@ def check_image_entries(image, result, png):
     settings.setValue("window/ocr_topmost", True)
     settings.setValue("window/table_topmost", False)
     records = sample()[1]
+    check_pin_layer(image, records)
     pixmap = QPixmap.fromImage(image)
     for entry in ("截图", "贴图", "浮卡", "纯文字"):
         controller._service.requested.emit.reset_mock()

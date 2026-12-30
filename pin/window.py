@@ -6,6 +6,7 @@ import logging
 from math import ceil
 from pathlib import Path
 from uuid import uuid4
+from weakref import WeakSet
 
 from PySide6.QtWidgets import (
     QWidget, QTextEdit, QMenu, QFileDialog,
@@ -13,13 +14,13 @@ from PySide6.QtWidgets import (
     QGraphicsTextItem, QGraphicsPixmapItem, QFrame, QSystemTrayIcon,
 )
 from PySide6.QtGui import QDesktopServices, QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Signal, Slot
+from PySide6.QtCore import QDateTime, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, Signal, Slot
 
 from capture import QRActions, scan_qr, web_url
 from styles import tokens as T
 from ui import (
     AppButton, floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
-    show_toast, zoom_step,
+    set_topmost, show_toast, zoom_step,
 )
 
 from .cells import CellSelection, SummaryBar, hit_table, scan_tables
@@ -45,6 +46,14 @@ _RESTORE_MOUSE = "右键点击托盘图标 → 取消所有贴图鼠标穿透"
 
 def _theme():
     return T.THEMES[QApplication.instance().property("theme_mode") or "light"]
+
+
+def _pin_save_path(extension, fallback):
+    from settings import get_settings
+
+    directory = get_settings().value("screenshot_dir", "") or QStandardPaths.writableLocation(fallback)
+    stamp = QDateTime.currentDateTime().toString("yyyy-MM-dd_HH-mm-ss")
+    return str(Path(directory) / f"贴图_{stamp}.{extension}")
 
 
 class _ConfirmDialog(MessageDialog):
@@ -352,7 +361,7 @@ class _PinBase(QWidget):
                 dx, dy = arrows[key]
                 self._commit(self._plan(Anchor(0, 0, x + dx, y + dy), self._placement.layout.spec))
         elif key == Qt.Key_T and not modifiers:
-            self.set_topmost(not self._topmost)
+            self.set_topmost(not self._is_topmost())
         elif key == Qt.Key_L and not modifiers:
             self.set_locked(not self._locked)
         else:
@@ -370,14 +379,19 @@ class _PinBase(QWidget):
         # 同 PixPin：穿透时只把高于上限的不透明度压到上限，本来就更透明的保持不变。
         return min(self._opacity, T.PIN_CLICK_THROUGH_OPACITY) if self._click_through else self._opacity
 
+    def _is_topmost(self):
+        # 工作台打开期间，菜单和快捷键操作实际层级，会话仍保存用户偏好。
+        return bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
+
+    def _apply_topmost(self, enabled):
+        set_topmost(self, enabled)
+
     def set_topmost(self, enabled: bool):
         if self._closing:
             return
-        visible = self.isVisible()
         self._topmost = enabled
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, enabled)
-        if visible:
-            self.show()
+        self._apply_topmost(enabled)
+        if self.isVisible():
             self._show_hud("已置顶" if enabled else "已取消置顶")
         self.stateChanged.emit()
 
@@ -650,7 +664,7 @@ class _PinBase(QWidget):
         top = menu.addAction(menu_icon("pin"), "窗口置顶")
         top.setShortcut("T")
         top.setCheckable(True)
-        top.setChecked(self._topmost)
+        top.setChecked(self._is_topmost())
         top.triggered.connect(self.set_topmost)
         lock = menu.addAction(menu_icon("lock"), "锁定")
         lock.setShortcut("L")
@@ -1015,6 +1029,7 @@ class PinWindow(_PinBase):
         self._expanded_pos = None
         self._rotation = 0
         self._ocr_controller = None
+        self._workbenches = WeakSet()
         self._document = None
         self._text_layer = None
         self._content = _PinImageView(self._base, self)
@@ -1298,8 +1313,9 @@ class PinWindow(_PinBase):
         self._show_hud("已复制")
 
     def _save(self):
+        suggested = _pin_save_path("png", QStandardPaths.PicturesLocation)
         path, selected = QFileDialog.getSaveFileName(
-            self, "保存贴图", "贴图.png", "PNG (*.png);;JPG (*.jpg);;BMP (*.bmp)")
+            self, "保存贴图", suggested, "PNG (*.png);;JPG (*.jpg);;BMP (*.bmp)")
         if path:
             suffix = {"PNG (*.png)": ".png", "JPG (*.jpg)": ".jpg", "BMP (*.bmp)": ".bmp"}[selected]
             if not Path(path).suffix:
@@ -1314,6 +1330,7 @@ class PinWindow(_PinBase):
         if self._ocr_controller is None:
             self._ocr_controller = OCRController(self, layer_first=True)
             self._ocr_controller.recognized.connect(self._show_text_layer)
+            self._ocr_controller.workbenchCreated.connect(self._watch_workbench)
             self._ocr_controller.statusChanged.connect(self._show_ocr_status)
 
     def _recognize(self):
@@ -1349,9 +1366,34 @@ class PinWindow(_PinBase):
         from table import open_table
         document = self._document
         if not self._rotation and document is not None and document.matches(self._base):
-            open_table(self._base, document.raw_results, text_document=document, initial_mode="table")
+            dialog = open_table(self._base, document.raw_results, text_document=document, initial_mode="table")
         else:
-            open_table(self.image(), None, initial_mode="table")
+            dialog = open_table(self.image(), None, initial_mode="table")
+        self._watch_workbench(dialog)
+
+    def _apply_topmost(self, enabled):
+        for window in (self, self._qr_actions, self._summary):
+            if window is not None:
+                set_topmost(window, enabled)
+
+    @Slot(object)
+    def _watch_workbench(self, dialog):
+        if self._closing or self._closed:
+            return
+        # 只在首个工作台打开时让位，切换应用和后续开窗都尊重用户手动置顶。
+        if not self._workbenches and self._is_topmost():
+            self._apply_topmost(False)
+            dialog.raise_()
+        self._workbenches.add(dialog)
+        dialog.finished.connect(self._workbench_finished)
+
+    @Slot()
+    def _workbench_finished(self):
+        if self._closing or self._closed:
+            return
+        self._workbenches.discard(self.sender())
+        if not self._workbenches and self._topmost and not self._is_topmost():
+            self._apply_topmost(True)
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,
@@ -1479,6 +1521,8 @@ class PinTextWindow(_PinBase):
         self.setWindowTitle("文字贴图")
         self._content = _PinTextEdit(self)
         self._content.setObjectName("PinText")
+        # 在测量和恢复缩放前应用全局字号，避免首次显示时覆盖会话字号。
+        self._content.ensurePolished()
         self._content.setFrameShape(QFrame.NoFrame)
         self._content.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._content.document().setDocumentMargin(0)
@@ -1490,6 +1534,11 @@ class PinTextWindow(_PinBase):
         # 编辑时贴图随内容伸缩，左上角不动。
         self._content.textChanged.connect(self._resize_content)
         self._resize_content()
+
+    @Slot(str)
+    def _refresh_theme(self, _mode):
+        # 换肤重设了编辑器字体，按当前布局还原字号，不移动贴图。
+        self._apply_layout()
 
     def _spec(self):
         font = QFont(self._content.font())
@@ -1523,7 +1572,8 @@ class PinTextWindow(_PinBase):
         self._show_hud("已复制")
 
     def _save(self):
-        path, _ = QFileDialog.getSaveFileName(self, "保存文字贴图", "贴图.txt", "文本文件 (*.txt)")
+        suggested = _pin_save_path("txt", QStandardPaths.DocumentsLocation)
+        path, _ = QFileDialog.getSaveFileName(self, "保存文字贴图", suggested, "文本文件 (*.txt)")
         if path:
             if not Path(path).suffix:
                 path += ".txt"

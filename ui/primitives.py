@@ -22,13 +22,18 @@ def _colors():
 
 
 class StatusLabel(QLabel):
-    def __init__(self):
+    def __init__(self, *, compact_text=""):
         super().__init__()
+        self._compact_text = compact_text
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(HEIGHT)
 
     def paintEvent(self, event):
-        line = self.fontMetrics().elidedText(self.text().replace("\n", " "), Qt.ElideMiddle, self.width())
+        text = self.text().replace("\n", " ")
+        metrics = self.fontMetrics()
+        if self._compact_text and metrics.horizontalAdvance(text) > self.width():
+            text = self._compact_text
+        line = metrics.elidedText(text, Qt.ElideMiddle, self.width())
         with QPainter(self) as painter:
             painter.setPen(self.palette().windowText().color())
             painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, line)

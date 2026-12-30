@@ -8,7 +8,7 @@ from unittest.mock import patch
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QStandardPaths, Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
@@ -76,7 +76,30 @@ def main():
                 QTest.qWait(250)
                 assert preview.picture.pixmap() and not preview.picture.pixmap().isNull()
                 assert preview.grab().save(str(OUT / f"{mode}-offscreen-preview.png"))
-                preview.gif.click()
+                target = Path(temp) / "exports" / "copy.mp4"
+                target.parent.mkdir()
+                with patch("record.preview.QFileDialog.getSaveFileName", return_value=(str(target), "")) as choose, \
+                        patch("record.preview.show_toast") as toast:
+                    app.clipboard().setText("保留原内容")
+                    preview.save.click()
+                    assert Path(choose.call_args.args[2]) == Path(
+                        QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)) / source.name
+                    assert target.read_bytes() == source.read_bytes()
+                    assert app.clipboard().text() == "保留原内容"
+                    label, copy_path = toast.call_args.args[1]
+                    assert label == "复制路径"
+                    copy_path()
+                    assert app.clipboard().text() == str(target)
+                    choose.return_value = (str(Path(temp) / "failed.mp4"), "")
+                    with patch("record.preview.save_file", side_effect=OSError("模拟写入失败")), \
+                            patch("record.preview.show_message") as error:
+                        preview.save.click()
+                        error.assert_called_once()
+                    preview.gif.click()
+                    choose.return_value = ("", "")
+                    preview.save.click()
+                    assert Path(choose.call_args.args[2]) == target.parent / "loop.gif"
+                    assert not preview.job and toast.call_count == 1
                 preview.copy.click()
                 QTest.keyClick(preview, Qt.Key_Escape)
                 assert not preview.job and not preview.isVisible()

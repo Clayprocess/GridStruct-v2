@@ -19,6 +19,7 @@ Rectangle {
     property bool windows: false
     property bool feedback: false
     property string version
+    property string edition
     property string hotkeyError
     property var packageInfo: ({})
     property bool glossaryEnabled: false
@@ -66,10 +67,12 @@ Rectangle {
     }
     function ensureVisible(item) {
         let y = item.mapToItem(cards, 0, 0).y
+        // 超过一屏的说明从开头读，收起按钮也留在视口内。
+        let height = Math.min(item.height, scroll.availableHeight - root.contentTop - 2 * g.small)
         if (y < scroll.contentY + g.small)
             scroll.contentY = Math.max(0, y - g.small)
-        else if (root.contentTop + y + item.height + g.small > scroll.contentY + scroll.availableHeight)
-            scroll.contentY = root.contentTop + y + item.height + g.small - scroll.availableHeight
+        else if (root.contentTop + y + height + g.small > scroll.contentY + scroll.availableHeight)
+            scroll.contentY = root.contentTop + y + height + g.small - scroll.availableHeight
     }
     onQueryChanged: scroll.contentY = 0
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) dismiss() }
@@ -520,6 +523,7 @@ Rectangle {
                     }
                 }
                 Section {
+                    id: guideSection
                     category: 4
                     GeminiRow {
                         id: guide
@@ -540,6 +544,10 @@ Rectangle {
                         }
                     }
                     Repeater {
+                        onCountChanged: if (count) {
+                            parent.forceLayout()
+                            root.ensureVisible(guideSection)
+                        }
                         model: guide.expanded ? [
                             ["截图", "1–7 选工具，连按循环 · O 快捷识别 · T 工作台 · P 贴图 · L 长截图\n几何下拉含聚光灯、局部放大镜 · 马赛克下拉含智能脱敏、同类打码\n框选前 WASD 移光标 · 框选后 WASD 移选区 · 双击边框去白边\nShift+WASD 内收 · Alt+WASD 外扩\n方向键移动 · Shift+方向键内收 · Ctrl+方向键外扩\n, / . 回看前后截图 · Ctrl+A 选屏或全选标注\nR 重复选区 · C 取色 · Shift 切换格式 · Shift+R 录制选区\nCtrl+C / Enter 复制 · Ctrl+S 保存 · Esc 退出\nCtrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Delete / Backspace 删除标注"],
                             ["贴图", "T 置顶 · L 锁定 · Space 标注 · 1 / 2 左旋 / 右旋\n格内滑选文字 · 跨格拖选后 Ctrl+C 复制到 Excel\nShift 拖选格 · Ctrl 点选增减 · Shift+双击 折叠或展开\nCtrl+C 复制 · Ctrl+S 保存 · Ctrl+0 原始大小 · Esc 关闭"],
@@ -650,12 +658,12 @@ Rectangle {
                 AboutHero {
                     id: aboutHero
                     objectName: "aboutHero"
-                    version: root.version
+                    version: root.version + " · " + root.edition
                     query: root.query
                     selected: root.page === 6
                     inViewport: y + height + root.contentTop > scroll.contentY + g.caption
                         && y + root.contentTop < scroll.contentY + scroll.availableHeight
-                    keywords: "关于 GridStruct-V2 复制版本号 Windows 便携版 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
+                    keywords: "关于 GridStruct-V2 复制版本号 " + version + " 隐私 离线截图 文档表格识别 贴图录屏 划词翻译"
                 }
                 Section {
                     category: 6

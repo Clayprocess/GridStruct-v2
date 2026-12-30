@@ -214,6 +214,8 @@ def check_selection_after_menu(app):
         assert app.activePopupWidget() is None
 
     selected = drag(first)
+    assert not first.flags() & QGraphicsTextItem.ItemAcceptsInputMethod
+    assert not view.testAttribute(Qt.WA_InputMethodEnabled)
     for point in (blank, QPoint(32, 72)):
         clipboard.setText("sentinel")
         cancel_menu(point)
@@ -256,7 +258,7 @@ def check_alignment(window):
 def close_session(app):
     assert pin.shutdown_pins()
     for window in list(pin._open_pins):
-        window.close()
+        assert window.close(), "退出应用时任一贴图拒绝首次关闭都会中止 QApplication.quit()"
     flush(app, 180)
     pin._open_pins.clear()
     pin._shutting_down = False
@@ -404,6 +406,7 @@ def main():
             settings = QSettings(str(directory / "settings.ini"), QSettings.IniFormat)
             settings.setValue("ocr/auto_pin", False)
             settings.setValue("ocr/direct_copy", False)
+            settings.setValue("screenshot_dir", str(directory))
             with (patch("pin.data_directory", return_value=directory),
                   patch("settings.data_directory", return_value=directory),
                   patch("settings.get_settings", return_value=settings),
@@ -442,8 +445,11 @@ def main():
                         menu_action(window, "复制图片")
                         assert pixels(app.clipboard().image()) == pixels(rotated(source, clockwise))
                         saved = directory / f"export-{dpr}-{digit}.png"
-                        with patch("pin.window.QFileDialog.getSaveFileName", return_value=(str(saved), "PNG (*.png)")):
+                        with patch("pin.window.QFileDialog.getSaveFileName",
+                                   return_value=(str(saved), "PNG (*.png)")) as choose:
                             key(window, Qt.Key_S, Qt.ControlModifier)
+                            suggested = Path(choose.call_args.args[2])
+                            assert suggested.parent == directory and suggested.match("贴图_*.png")
                             assert pixels(QImage(str(saved))) == pixels(rotated(source, clockwise))
                             saved.unlink()
                             menu_action(window, "保存为文件")
@@ -586,9 +592,26 @@ def main():
                 assert "12" in text._content.toPlainText() and "rotation" not in text.state()
                 key(text, Qt.Key_Escape)
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
+                saved = directory / "note.txt"
+                with patch("pin.window.QFileDialog.getSaveFileName", return_value=(str(saved), "")) as choose:
+                    key(text, Qt.Key_S, Qt.ControlModifier)
+                    suggested = Path(choose.call_args.args[2])
+                    assert suggested.parent == directory and suggested.match("贴图_*.txt")
+                    assert saved.read_text(encoding="utf-8") == text.state()["text"]
                 text._edit_text()
                 menu_action(text, "完成编辑")
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
+                text.zoom(1.6)
+                size = text.size()
+                pixels_before = text._content.document().defaultFont().pixelSize()
+                close_session(app)
+                assert pin.restore_pins()
+                text, = pin._open_pins
+                for mode in ("dark", "light"):
+                    apply_theme(app, mode)
+                    flush(app)
+                    assert text.size() == size
+                    assert text._content.document().defaultFont().pixelSize() == pixels_before
                 text._allow_close = True
                 text.close()
                 flush(app, 180)

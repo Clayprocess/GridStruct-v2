@@ -991,6 +991,11 @@ def _test_worker(ready, entered, pipe):
     ready.set()
 
     def read(hwnd, stopped, **options):
+        if sys.platform == "win32":
+            # 在真实子进程内验证，主进程的 DPI 模式不能保证 UIA 返回物理坐标。
+            awareness = ctypes.c_int()
+            assert ctypes.WinDLL("shcore").GetProcessDpiAwareness(None, ctypes.byref(awareness)) == 0
+            assert awareness.value == 2  # PROCESS_PER_MONITOR_DPI_AWARE
         if options["points"] == ((10, 10), (80, 460)):
             Event().wait(.55)
         if hwnd == 1:

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from ocr import add_text_layer
 from styles import tokens as T
-from ui import AppButton, StatusLabel, show_toast, subscribe_theme
+from ui import AppButton, StatusLabel, WrappedCellDelegate, show_toast, subscribe_theme
 from .document import has_header, page_text, with_blocks
 from .layout import ColumnGroup, TableBlock, TextBlock
 from .reference import link_color, markdown_button
@@ -41,7 +41,8 @@ class _Paragraph(QTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(T.SPACE_1)
-        self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
+        # 先让外层滚动区完成本轮宽度分配。同步改高会在滚动条显隐的临界宽度递归触发 resize。
+        self.document().documentLayout().documentSizeChanged.connect(self._fit_height, Qt.QueuedConnection)
         self.setPlainText(block.text)
 
     def _fit_height(self, size):
@@ -60,6 +61,7 @@ class _Table(QTableWidget):
         self._refit.timeout.connect(self.fit)
         self.horizontalScrollBar().rangeChanged.connect(self._schedule_fit)
         self.setObjectName("DocumentGrid")
+        self.setItemDelegate(WrappedCellDelegate(self))
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionMode(QTableWidget.NoSelection)
         self.setFocusPolicy(Qt.NoFocus)
@@ -263,14 +265,14 @@ class DocumentPane(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(T.SPACE_2)
         layout.addWidget(self.body, 1)
-        self.status = StatusLabel()
+        self.status = StatusLabel(compact_text="待核")
         self.status.setObjectName("OCRStatus")
         self.notice = buttons = QHBoxLayout()
         buttons.addWidget(self.status, 1)
-        self._copy = AppButton("复制", kind="primary", icon="copy", shortcut="Ctrl+Shift+C")
+        # 混合来源和待核提示同时出现时，先缩短按钮并省去重复图标，保留完整来源。
+        self._copy = AppButton("复制", kind="primary", icon="" if compact else "copy", shortcut="Ctrl+Shift+C")
         self._copy.clicked.connect(self.copy_page)
         self.markdown = markdown_button(lambda: self.copy_page(True))
-        # 混合来源提示较长，三卡并排时为底栏保留完整的单行来源。
         if compact:
             self.markdown.setText("Markdown")
         buttons.addWidget(self.markdown)
@@ -319,7 +321,7 @@ class DocumentPane(QWidget):
         if self.low or page.pending_sources:
             notes.append("有文字待核对 (F8)")
         self.status.setText(" · ".join(notes))
-        self.status.setMinimumWidth(2 * T.SPACE_3 if notes else 0)
+        self.status.setMinimumWidth(self.status.fontMetrics().horizontalAdvance("待核") if notes else 0)
 
     def show_totals(self, reviews):
         for block, view in zip(self.layout_page.reading_order(), self.body.views):

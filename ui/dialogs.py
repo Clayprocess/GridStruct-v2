@@ -272,6 +272,9 @@ def set_topmost(window, on):
         no_size_move_activate = 0x0001 | 0x0002 | 0x0010
         ctypes.windll.user32.SetWindowPos(int(window.winId()), topmost if on else not_topmost,
                                           0, 0, 0, 0, no_size_move_activate)
+        if window.testAttribute(Qt.WA_TranslucentBackground):
+            # Qt 重设分层窗口标志后，Windows 需要重新收到带 alpha 的像素才能命中内容区。
+            window.update()
 
 
 def topmost_button(dialog, key):

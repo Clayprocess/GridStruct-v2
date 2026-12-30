@@ -122,6 +122,12 @@ def main():
     cases.append({"case": "dynamic_outside_overlap", "actual": find_overlap(frame(0), outside_overlap), "expected": 763})
     # 容差后备：闪烁光标、抗锯齿抖动、吸顶/吸底栏要能接上，重复内容和空白仍拒绝。
     cases.append({"case": "shift_dynamic_overlap", "actual": find_shift(frame(0), dynamic)[0], "expected": 763})
+    # 新帧才出现的遮挡不能反向盖住已经清晰的正文。位移正确还要核对合成像素。
+    stitcher = Replay()
+    stitcher.feed(frame(0))
+    stitcher.feed(dynamic)
+    cases.append({"case": "stitch_new_overlay_pixels", "expected": True,
+                  "actual": stitcher.result.toImage() == page.copy(0, 0, 1200, 1037).toImage()})
     noisy = frame(137).toImage()
     for index in range(400):
         noisy.setPixelColor(index * 37 % 1200, index * 53 % 900, QColor(T.LIGHT["muted_foreground"]))

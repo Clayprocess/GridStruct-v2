@@ -1209,14 +1209,6 @@ class FloatPanel(QWidget):
             bar_y = rect.bottom() + _GAP + margins.top()
             above_y = rect.top() - _GAP - margins.bottom() - bar.height()
             bar_above = bar_y + bar.height() + margins.bottom() > geo.bottom() + 1
-            # 识别全文卡片很高：下方连卡片放不下、上方放得下时整条翻到选区上方，卡片不压住截图（Clay 2026-11-05 定）。
-            # 二级面板不这样做：换工具时主条跳到另一边太晃。
-            card_height = 0
-            if has_card:
-                # 复位时按未压缩的正文估算，手拖时的限高只适用于原来的锚点。
-                card_height = fixed + self._ocr_preferred_height + _CARD_GAP
-            if card_height and not bar_above and bar_y + bar.height() + card_height + margins.bottom() > geo.bottom() + 1:
-                bar_above = above_y - card_height - margins.top() >= geo.top()
             if bar_above:
                 bar_y = max(geo.top() + margins.top(), above_y)
         # 二级面板放在主条背向选区的一侧，不遮住截图；那一侧放不下才换到另一侧。
@@ -1224,7 +1216,11 @@ class FloatPanel(QWidget):
         above = bar_y + bar.height() + margins.bottom() - geo.top()
         # 手拖主条到屏幕中间时，两边可能都容不下全文和选项。只缩短可滚动正文，保持主条锚点。
         if has_card:
-            room = max(above, below) - outside - fixed
+            # 自动放置时只能用选区外的净空；手拖时则沿主条向两侧展开。
+            room = max(above, below)
+            if self._manual is None:
+                room = max(rect.top() - _GAP - geo.top(), geo.bottom() + 1 - rect.bottom() - _GAP)
+            room -= outside + fixed
             if self._ocr_size is not None:
                 room = min(geo.height() - outside, self._ocr_size.height()) - fixed
             if panel and self._swap_text.isHidden():
@@ -1258,6 +1254,17 @@ class FloatPanel(QWidget):
                  else bar_y - margins.top())
         y = max(geo.top(), min(y, geo.bottom() + 1 - size.height()))
         target = QRect(QPoint(x, y), size)
+        # 原文估高不含译文和工具选项。按整窗实测尺寸避让，拖动和拉伸时尊重用户锚点。
+        if has_card and self._manual is None and not resize_anchor and target.intersects(rect):
+            if rect.top() - geo.top() >= size.height() + _GAP:
+                target.moveTop(rect.top() - _GAP - size.height())
+            elif geo.right() - rect.right() >= size.width() + _GAP:
+                target.moveLeft(rect.right() + _GAP)
+            elif rect.left() - geo.left() >= size.width() + _GAP:
+                target.moveLeft(rect.left() - _GAP - size.width())
+            if target.left() != x:
+                self._button_layout.setContentsMargins(0, 0, 0, 0)
+                self._button_layout.activate()
         if self.geometry() != target:
             self.setGeometry(target)
         self._root_layout.activate()

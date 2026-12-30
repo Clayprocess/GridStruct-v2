@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QThreadPool
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 from ocr import OCRDocument, OCRResult
 from pin import PinWindow
@@ -65,6 +65,23 @@ def render(app, mode):
     output = ROOT / ".scratch" / "pin-cells"
     output.mkdir(parents=True, exist_ok=True)
     assert shot.save(str(output / f"{mode}-{dpr:g}.png"))
+    windows = (pin, qr, bar)
+    handles = [w.winId() for w in windows]
+    dialog = QDialog()
+    dialog.show()
+    pin._watch_workbench(dialog)
+    assert all(not w.windowFlags() & Qt.WindowStaysOnTopHint for w in windows)
+    for expected in (True, False):
+        QTest.keyClick(pin, Qt.Key_T)
+        assert all(bool(w.windowFlags() & Qt.WindowStaysOnTopHint) == expected for w in windows)
+    dialog.close()
+    assert all(not w.windowFlags() & Qt.WindowStaysOnTopHint for w in windows)
+    QTest.keyClick(pin, Qt.Key_T)
+    dialog.show()
+    pin._watch_workbench(dialog)
+    dialog.close()
+    assert all(w.windowFlags() & Qt.WindowStaysOnTopHint for w in windows)
+    assert [w.winId() for w in windows] == handles
     QTest.keyClick(view, Qt.Key_Escape)
     QTest.mouseRelease(view, Qt.LeftButton, Qt.ShiftModifier, end)
     assert pin.isVisible() and not bar.isVisible()
@@ -74,7 +91,11 @@ def render(app, mode):
     QTest.keyClick(view, Qt.Key_Escape)
     QTest.mouseRelease(view, Qt.LeftButton, pos=end)
     assert not pin._content.cells and not pin._content.selected_text() and pin._summary is None
+    dialog.show()
+    pin._watch_workbench(dialog)
     pin.close()
+    dialog.close()
+    assert not pin.windowFlags() & Qt.WindowStaysOnTopHint
     assert not qr.isVisible()
     app.sendPostedEvents(None, QEvent.DeferredDelete)
     print(f"PASS {mode} {dpr:.0%}")

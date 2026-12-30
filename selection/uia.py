@@ -563,6 +563,10 @@ def read(hwnd, stopped, *, points=None, clipboard=False, app_pid=None, automatio
 
 def serve(pipe):
     """每个子进程只驻留一条 MTA 工作线程，主进程可以连同挂死的提供程序调用一起回收。"""
+    # spawn 不继承托盘进程的 DPI 模式，须在创建 UIA 客户端前与鼠标钩子统一为物理坐标。
+    from dpi import initialize_dpi_awareness
+    initialize_dpi_awareness()
+
     def run():
         try:
             with pipe, ExitStack() as stack:

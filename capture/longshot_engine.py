@@ -671,7 +671,10 @@ class LongShotEngine(QObject):
                 and not self._locked and not self._horizontal and aligned
                 and stats.viewport_end == stats.total_length and self.tail_space > 0)
         if candidate and drag:
-            text = hint = _BOTTOM
+            # 手滚停顿只能确认画面稳定，不能据此推断页面已到末尾。
+            text = hint = '滚动到底后可拖底边补截'
+        elif text == _BOTTOM:
+            text = hint = _BOTTOM if drag else '疑似已到底'
         else:
             hint = text + ('，可向下拖动底边补截' if drag and not self._extra else '')
         if text == _DETACHED:
@@ -1003,8 +1006,10 @@ class LongShotEngine(QObject):
         elif now-step.received >= step.grace:
             if step.notches < 1:
                 self._send(1)
+            elif self._increment:
+                self.pause('疑似已到右端' if self._horizontal else _BOTTOM)
             else:
-                self.pause(_BOTTOM if self._increment else '当前位置无法滚动，请手动滚动')
+                self.pause('当前位置无法滚动，请手动滚动')
 
     def _manual_status(self, result, old_track, old_length):
         motion, notches = result.motion, result.manual_notches

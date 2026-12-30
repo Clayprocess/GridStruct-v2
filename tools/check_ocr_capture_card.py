@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QApplication, QListView
 from PySide6.QtTest import QTest
 from styles import apply_theme, tokens as T
-from ui import AppButton, AppDropdown
+from ui import AppButton, AppDropdown, TranslationPreview
 
 OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "capture_ocr_polish"
 
@@ -385,6 +385,9 @@ def check_short(app):
 
 
 def check_flip(app):
+    from capture import DesktopCapture, ScreenFrame, ScreenshotFlow
+    from ocr import OCRDocument
+
     # 选区靠屏幕底边：下方连卡片放不下，整条翻到选区上方，卡片在主条外侧。
     screen = app.primaryScreen().availableGeometry()
     pixmap = QPixmap(500, 140)
@@ -393,8 +396,59 @@ def check_flip(app):
     panel = window._toolbar
     assert panel.geometry().bottom() < window.geometry().top(), (panel.geometry(), window.geometry())
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() < panel._button_row.mapTo(panel, QPoint()).y()
+    # 原文和译文同时展开，上下都放不下时利用左右空位。工作区原点可以为负。
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at, \
+            patch("translation.is_installed", return_value=False):
+        desktop = QRect(-2200, -120, 2200, 1000)
+        screen_at.return_value.availableGeometry.return_value = desktop
+        panel._translate.click()
+        flush(app)
+        preview = panel._ocr_feedback.findChild(TranslationPreview)
+        preview.output.setPlainText("译文\n" * 80)
+        wide = QRect(desktop.left() + 40, desktop.top() + 410, desktop.width() - 80, 420)
+        panel.set_position_near(wide)
+        assert desktop.contains(panel.geometry()) and panel.geometry().bottom() < wide.top(), panel.geometry()
+        panel._ocr_size = panel._ocr_feedback.size()
+        panel._ocr_size.setWidth(panel._button_row.width() + 180)
+        for x in (desktop.left() + 100, desktop.right() - 650):
+            tall = QRect(x, desktop.top() + 150, 550, 700)
+            panel.set_position_near(tall)
+            assert desktop.contains(panel.geometry()) and not panel.geometry().intersects(tall), panel.geometry()
+            assert panel.main_position().x() == panel.x()
+        panel.set_manual_position(tall.topLeft())
+        panel.set_position_near(tall)
+        assert panel.main_position() == tall.topLeft()
     window.close()
     flush(app)
+
+    # 从框选交接的主条仍应自动避让原图；只有用户拖过的位置才固定。
+    frame = QPixmap(screen.size())
+    frame.fill(T.PAPER_BACKGROUND)
+    capture = DesktopCapture([ScreenFrame(app.primaryScreen(), screen, frame, screen.topLeft())])
+    region = QRect(screen.left() + 80, screen.bottom() - 230, 500, 140)
+    for dragged in (False, True):
+        flow = ScreenshotFlow(app)
+        with patch("capture.flow.capture_virtual_desktop", return_value=capture):
+            flow.start()
+        try:
+            flow._win._set_selection(region)
+            panel = flow._panel
+            if dragged:
+                panel.move(panel.pos() + QPoint(12, 0))
+                panel.keep_position()
+            origin = panel.main_position()
+            panel._buttons["geo"].click()
+            assert panel.main_position() == origin
+            image = flow._ann._render()
+            assert flow._ann._ocr.adopt_document(OCRDocument(records(), image), image)
+            flush(app)
+            if dragged:
+                assert panel.main_position() == origin
+            else:
+                assert panel.geometry().bottom() < region.top(), (panel.geometry(), region)
+        finally:
+            flow.cancel()
+            flush(app)
 
 
 def check_tall_card(app):

@@ -654,6 +654,7 @@ with patch("socket.socket.connect", side_effect=AssertionError("锁争用时不�
             dialog.reject()
             ui.wait(app, panel.copy.isEnabled, "下载后未自动翻译")
             ui.wait(app, lambda: TranslationTask.session().active is None, "翻译任务未收尾")
+            ui.wait(app, lambda: panel.task is None, "译文预览未收尾")
             translate.assert_called_once()
             self.assertEqual(panel.output.toPlainText(), "译文")
             self.clean()

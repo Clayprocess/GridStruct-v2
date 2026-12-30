@@ -125,6 +125,28 @@ def test_full_equivalence(qapp, tmp_path, joined):
         oracle.close()
 
 
+def test_editor_follows_resized_rows_and_discards_draft_on_rebuild(qapp):
+    dialog = workbench(qapp, False)
+    table = dialog._table
+    try:
+        item = table.item(2, 2)
+        table.setCurrentItem(item)
+        table.editItem(item)
+        qapp.processEvents()
+        editor = dialog.cell_editor()
+        editor.setPlainText("未提交")
+        before = editor.y()
+        dialog._edit_cells([(1, 2, "金额\n" * 4)], manual=True)
+        assert editor.y() > before and editor.geometry() == table.visualItemRect(item)
+        assert editor.toPlainText() == "未提交"
+        original = dialog._review.document
+        dialog._refresh()
+        qapp.processEvents()
+        assert dialog.cell_editor() is None and dialog._review.document is original
+    finally:
+        dialog.close()
+
+
 def test_paste_rejects_partial_writes(qapp):
     dialog = workbench(qapp, False)
     try:

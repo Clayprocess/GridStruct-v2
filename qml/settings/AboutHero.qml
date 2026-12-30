@@ -154,7 +154,7 @@ Item {
                         wrapMode: Text.WordWrap
                         fontSizeMode: Text.HorizontalFit
                         minimumPixelSize: g.noteSize - 1
-                        text: "v" + hero.version + " · Windows 便携版"
+                        text: "v" + hero.version
                         note: true
                         font.weight: Font.Medium
                     }

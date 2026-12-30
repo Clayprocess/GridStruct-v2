@@ -10,10 +10,10 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QPen
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from ocr import OCRDocument, OCRResult
 from styles import apply_theme, tokens as T
@@ -22,6 +22,7 @@ from table.analysis import analyze
 from table.pages import ImagePage
 from tools.check_document_workbench import check_footers
 from tools.check_recognition_workbench import flush, wait
+from ui import AppToast
 
 
 def sample():
@@ -94,6 +95,21 @@ def check(app, folder, mode):
     pane.markdown.click()
     assert "# Field guide" in app.clipboard().text()
     assert "0034" in app.clipboard().text()
+    path = folder / f"{mode}.txt"
+    settings = QSettings(str(folder / "export.ini"), QSettings.IniFormat)
+    settings.setValue("table/export_dir", str(folder / "previous"))
+    copied = app.clipboard().text()
+    with patch.object(dialog.space, "settings", settings), \
+            patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")) as choose, \
+            patch("table.dialog.show_toast"):
+        QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+        suggested = Path(choose.call_args.args[2])
+        assert suggested.parent == folder / "previous" and suggested.match("识别文字_*.txt")
+        assert settings.value("table/export_dir") == str(folder)
+        assert app.clipboard().text() == copied
+    text = path.read_text(encoding="utf-8")
+    assert "Field guide\n\n" in text
+    assert "Item name\tUnit count\tDelivery date\nPaper lanterns\t0034\t2026-06-07\nPlant pots\t0012\tNext week" in text
 
     def capture(name):
         flush(app)
@@ -157,10 +173,21 @@ def check(app, folder, mode):
         capture("document")
         with TemporaryDirectory() as tmp:
             txt = Path(tmp) / "document.txt"
-            with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(txt), "")):
+            with patch.object(dialog.space, "settings", settings), \
+                    patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(txt), "")) as choose:
                 QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+                assert Path(choose.call_args.args[2]).parent == folder
             text = txt.read_text(encoding="utf-8")
             assert "Field guide" in text and "0034" in text
+            notice, = [w for w in app.topLevelWidgets() if isinstance(w, AppToast)
+                       and w.isVisible() and w.findChild(QPushButton)]
+            button = notice.findChild(QPushButton)
+            assert button.text() == "复制路径"
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert app.clipboard().text() == str(txt) and not notice.isVisible()
+        # 离屏平台关闭可点击的 Tool 后没有活动窗口，QTest 不会像系统点击那样激活工作台。
+        dialog.activateWindow()
+        flush(app)
         pane._document.focus([blocks[0].sources[0].item_id])
         assert pane.body.active == panel.output.active == 0
         editor.selectAll()
@@ -187,6 +214,10 @@ def check(app, folder, mode):
 def check_sources(app, folder, mode):
     apply_theme(app, mode)
     page = sample()
+    # 单字窄框属于原行，真正的竖排旁注仍须单列并提示复核。
+    page.results += (OCRResult(QRect(697, 930, 3, 26), "|", .99),
+                     OCRResult(QRect(720, 930, 130, 26), "April", .99),
+                     OCRResult(QRect(923, 900, 16, 96), "待校对", .99))
     pages = [replace(page, results=tuple(replace(r, pdf_text=i < count)
                                          for i, r in enumerate(page.results)))
              for count in (0, len(page.results), len(page.results)-1)]
@@ -208,6 +239,12 @@ def check_sources(app, folder, mode):
                 assert source.width() >= source.fontMetrics().horizontalAdvance(label), (
                     view, label, source.width(), source.fontMetrics().horizontalAdvance(label))
                 assert source.font().pixelSize() < T.GEMINI_METRICS["bodySize"]
+                if view == "text":
+                    layout = dialog.text_pane.layout_page
+                    line, note = list(layout.reading_order())[-2:]
+                    assert line.text == "Please check the delivery dates. | April"
+                    assert note.role == "aside" and note.text == "待校对"
+                    assert layout.pending_sources == note.sources
                 image = dialog.grab()
                 check_footers(dialog, image)
                 if index == 2:
@@ -338,4 +375,6 @@ if __name__ == "__main__":
     check_shared_projection(app)
     check_queue(app)
     app.aboutToQuit.emit()
+    # 离屏剪贴板最后持有 Python 创建的 QMimeData，须在解释器退出前释放。
+    app.clipboard().clear()
     print("PASS 分栏双表、草稿冲突、翻页迟到、单栏增量重译、复制与表格回写", folder)

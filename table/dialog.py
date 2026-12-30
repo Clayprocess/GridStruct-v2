@@ -2107,6 +2107,9 @@ class TableDialog(BaseDialog):
             self._selection_changed()
 
     def _refresh(self):
+        # 全量重建后原行列可能已经换了内容，不能把旧草稿写回新表。
+        if editor := self.cell_editor():
+            self._table.itemDelegate().closeEditor.emit(editor, QStyledItemDelegate.NoHint)
         self.space.dismiss()
         self._check_continuation()
         findings = self._review.findings
@@ -2510,14 +2513,23 @@ class TableDialog(BaseDialog):
             raise ValueError(f"第 {number} 页的草稿与版式冲突，请返回该页核对。")
         return layout
 
-    def _word_path(self, scope):
+    def _export_path(self, name, extension):
         directory = self.space.settings.value("table/export_dir", "") or QStandardPaths.writableLocation(
             QStandardPaths.DocumentsLocation)
-        dialog = QFileDialog(self, f"导出 Word · {scope}", directory, "Word 文档 (*.docx)")
+        stamp = QDateTime.currentDateTime().toString("yyyy-MM-dd_HH-mm-ss")
+        return Path(directory) / f"{name}_{stamp}.{extension}"
+
+    def _exported(self, path, message):
+        self.space.settings.setValue("table/export_dir", str(Path(path).parent))
+        show_toast(message, ("复制路径", lambda: QApplication.clipboard().setText(path)))
+
+    def _word_path(self, scope):
+        suggested = self._export_path(scope, "docx")
+        dialog = QFileDialog(self, f"导出 Word · {scope}", str(suggested.parent), "Word 文档 (*.docx)")
         dialog.setAcceptMode(QFileDialog.AcceptSave)
         # 让系统按补齐后缀的最终路径确认覆盖。
         dialog.setDefaultSuffix("docx")
-        dialog.selectFile(f"{scope}_{QDateTime.currentDateTime().toString('yyyy-MM-dd_HH-mm-ss')}.docx")
+        dialog.selectFile(suggested.name)
         path = dialog.selectedFiles()[0] if dialog.exec() else None
         dialog.deleteLater()
         return path
@@ -2529,15 +2541,17 @@ class TableDialog(BaseDialog):
             return
         pane = self.text_pane
         text = page_text(pane.layout_page) if isinstance(pane, DocumentPane) else pane._document.text()
-        path, _ = QFileDialog.getSaveFileName(self, "导出文字", "识别文字.txt", "文本文件 (*.txt)")
+        suggested = self._export_path("识别文字", "txt")
+        path, _ = QFileDialog.getSaveFileName(self, "导出文字", str(suggested), "文本文件 (*.txt)")
         if path:
             try:
-                Path(path).write_text(text, encoding="utf-8")
+                # 表格 TSV 自带 CRLF，段落用 LF。交给文本文件统一换行前去掉已有的回车。
+                Path(path).write_text(text.replace("\r\n", "\n"), encoding="utf-8")
             except OSError as exc:
                 logging.exception("导出识别文字失败")
                 show_message(self, "无法导出文字", save_error_hint(exc))
             else:
-                show_toast("已导出文字")
+                self._exported(path, "已导出文字")
 
     def _export_word(self, *, translated=False):
         if self.space.composing:
@@ -2581,8 +2595,7 @@ class TableDialog(BaseDialog):
         except OSError as exc:
             show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
             return
-        self.space.settings.setValue("table/export_dir", str(Path(path).parent))
-        show_toast(f"已导出{scope}", ("复制路径", lambda: QApplication.clipboard().setText(path)))
+        self._exported(path, f"已导出{scope}")
 
     def _export_file(self):
         if self._amount_preview:
@@ -2595,10 +2608,7 @@ class TableDialog(BaseDialog):
         if not sheets:
             show_toast("没有可导出的表格")
             return
-        from settings import get_settings
-        settings = get_settings()
-        directory = settings.value("table/export_dir", "") or QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
-        filename = f"表格{plan.partial_label}_{QDateTime.currentDateTime().toString('yyyy-MM-dd_HH-mm-ss')}.xlsx"
+        suggested = self._export_path(f"表格{plan.partial_label}", "xlsx")
         # 多张表时不给 CSV：一个 CSV 只装得下一张表。
         filters = EXPORT_FILTERS if len(sheets) == 1 else MULTI_EXPORT_FILTERS
         # 选保存位置时后台可能又分析完几页；提示必须和上面定下的导出内容同一时刻算。
@@ -2607,7 +2617,7 @@ class TableDialog(BaseDialog):
         snapshots = [(table, table.review.document) for table in tables]
         # 接续表共用一个工作表，表头取第一段的设置。
         frozen = {name: self._states[p].tables[i].frozen for name, _, members in sheets for p, i in members[:1]}
-        path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(Path(directory) / filename), filters)
+        path, chosen = QFileDialog.getSaveFileName(self, "导出表格", str(suggested), filters)
         if not path or not self._recheck_export(plan, require_tables=True):
             return
         if not Path(path).suffix:
@@ -2627,10 +2637,7 @@ class TableDialog(BaseDialog):
             show_message(self, "导出失败", f"{save_error_hint(exc)}\n{path}")
             return
         self.session.mark_exported(snapshots)
-        settings.setValue("table/export_dir", str(Path(path).parent))
-        # 同截图保存：不动剪贴板，提示里可点复制路径。
-        show_toast(plan.export_done_message(len(sheets), note),
-                   ("复制路径", lambda: QApplication.clipboard().setText(path)))
+        self._exported(path, plan.export_done_message(len(sheets), note))
 
 
 def _conflict_note(page, reason):

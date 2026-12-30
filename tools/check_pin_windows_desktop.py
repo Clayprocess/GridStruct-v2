@@ -22,6 +22,7 @@ from pin import PinTextWindow, PinWindow
 from pin.desktop import Win32Desktop
 from pin.geometry import Rect, layout, round_px
 from styles import tokens as T
+from ui import set_topmost
 
 
 def bind(user, name, result, *args):
@@ -45,6 +46,7 @@ class Native:
         self.origin = bind(user, "ClientToScreen", W.BOOL, W.HWND, C.POINTER(W.POINT))
         self.outer = bind(user, "GetWindowRect", W.BOOL, W.HWND, C.POINTER(W.RECT))
         self.foreground = bind(user, "GetForegroundWindow", W.HWND)
+        self.at = bind(user, "WindowFromPoint", W.HWND, W.POINT)
         self.previous = bind(user, "GetWindow", W.HWND, W.HWND, W.UINT)
         self.send = bind(user, "SendMessageW", C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 
@@ -109,12 +111,26 @@ def exercise(native, pin, monitors):
                 commit.reset_mock()
                 pin.move_content_to(pos)
                 assert pin._placement.monitor == monitor
+                # 纯移动未必触发重绘。先查原生落点，再让 Qt 提交 layered window 的整数 DIP 投影。
+                frame = pin._placement.frame
+                assert pin._port.frame(pin) in (frame, monitor.backing_frame(frame))
+                pin.repaint()
                 for _ in range(2):
                     pump()
                     native.check(pin)
                     assert int(pin.winId()) == hwnd and native.previous(hwnd, 3) == z
                     assert native.foreground() == foreground and pin.windowOpacity() == opacity == 1
                     assert commit.call_count == int(pin._placement.frame != before.frame)
+    # 工作台借用再归还层级后，系统仍须把内容区的点击交给同一张贴图。
+    rect = W.RECT()
+    assert native.outer(hwnd, C.byref(rect))
+    center = W.POINT((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+    assert native.at(center) == hwnd
+    set_topmost(pin, False)
+    pump()
+    set_topmost(pin, True)
+    pump()
+    assert native.at(center) == hwnd
     pin._allow_close = True
     pin.close()
     pump()

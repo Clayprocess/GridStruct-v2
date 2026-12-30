@@ -3,7 +3,7 @@
 import re
 
 from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QKeySequence, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
@@ -143,6 +143,9 @@ class TablePicker(QFrame):
         self.setObjectName("TablePicker")
         self._tabs = tabs
         self.available = 180
+        self._preferred_width = T.WORKBENCH_PILL_HEIGHT
+        self.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
+        self.setMinimumWidth(T.WORKBENCH_PILL_HEIGHT)
         self._layout_signature = None
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
@@ -166,6 +169,9 @@ class TablePicker(QFrame):
         self._reveal_timer.timeout.connect(self.reveal_current)
         tabs.currentChanged.connect(lambda _index: self._reveal_timer.start(0))
         self.hide()
+
+    def sizeHint(self):
+        return QSize(self._preferred_width, T.WORKBENCH_PILL_HEIGHT)
 
     def _choose(self):
         menu = QMenu(self)
@@ -212,7 +218,10 @@ class TablePicker(QFrame):
         self._back.setVisible(overflow)
         self._forward.setVisible(overflow)
         width = T.WORKBENCH_PILL_HEIGHT if compact else min(available, content_width)
-        self.setFixedSize(width, T.WORKBENCH_PILL_HEIGHT)
+        # 让页脚一次分配标签和来源的位置。强制改宽会在相邻控件移动前先盖住它们一帧。
+        if width != self._preferred_width:
+            self._preferred_width = width
+            self.updateGeometry()
         self._row.activate()
         signature = (self._tabs.count(), available, tab_width)
         if reveal or signature != self._layout_signature:
@@ -239,6 +248,14 @@ class AmountDelegate(MultilineDelegate):
     editing = Signal(bool)
 
     def eventFilter(self, editor, event):
+        # Enter / Tab 会立即打开下一格。空编辑历史不应截走表格的撤销和重做。
+        if event.type() == QEvent.ShortcutOverride and (
+                event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)
+                or event.key() == Qt.Key_Y and event.modifiers() == Qt.ControlModifier):
+            document = editor.document()
+            if not document.isUndoAvailable() and not document.isRedoAvailable():
+                event.ignore()
+                return True
         # 选词键交给原生编辑器，跳过父委托的提交、换格与取消。
         if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
                 and editor.window().space.composing):

@@ -104,7 +104,7 @@ def _tables(reviews, known, included):
 def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None, included=None,
                       engine_id=None, model_id=None):
     """调用方传本页分析得到的 tokens 和当前校对对象，不重新识别或填表。"""
-    from .reading import arrange
+    from .reading import arrange, is_vertical
 
     reviews = tuple(reviews)
     known = {t.source.item_id: t.source for t in tokens if t.source is not None}
@@ -121,7 +121,7 @@ def build_page_layout(page, size_px, tokens, reviews=(), *, draft=None, included
     crossing = []
     for token in tokens:
         box = token.box
-        if box.height > 3 * box.width or any(
+        if is_vertical(token) or any(
                 t.rect.top <= box.center_y < t.rect.bottom
                 and (box.left < t.rect.left < box.right or box.left < t.rect.right < box.right)
                 for t in tables):

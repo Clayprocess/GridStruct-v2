@@ -131,6 +131,32 @@ def check_sheet(mode):
     dialog.close()
 
 
+def check_edit_history():
+    dialog = make_dialog()
+    table = dialog._table
+    dialog.activateWindow()
+    table.setCurrentCell(1, 1)
+    table.setFocus()
+    app.processEvents()
+    QTest.keyClick(table, Qt.Key_9)
+    QTest.keyClick(app.focusWidget(), Qt.Key_Return)
+    app.processEvents()
+    assert table.currentColumn() == 2 and table.item(1, 1).text() == "9"
+    QTest.keyClick(app.focusWidget(), Qt.Key_Z, Qt.ControlModifier)
+    assert table.item(1, 1).text() == dialog._review.document.rows[1][1] == "12O"
+    QTest.keyClick(app.focusWidget(), Qt.Key_Y, Qt.ControlModifier)
+    assert table.item(1, 1).text() == dialog._review.document.rows[1][1] == "9"
+    # 下一格开始输入后，撤销与重做只改格内草稿。
+    editor = dialog.cell_editor()
+    QTest.keyClick(editor, Qt.Key_8)
+    QTest.keyClick(editor, Qt.Key_Z, Qt.ControlModifier)
+    assert editor.toPlainText() == "1.234,56" and table.item(1, 1).text() == "9"
+    QTest.keyClick(editor, Qt.Key_Y, Qt.ControlModifier)
+    assert editor.toPlainText() == "8" and table.item(1, 2).text() == "1.234,56"
+    dialog.close()
+    app.processEvents()
+
+
 def check_findings(mode):
     apply_theme(app, mode)
     rows = (("甲", "100", "12"), ("乙", "200", ""), ("合计", "310", "15"))
@@ -742,6 +768,9 @@ def check_table_picker(mode):
     QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(menu.actions()[1]).center())
     assert dialog._state.current == 1
     dialog.resize(1800, 900)
+    # 检查标签展开与下一次布局之间的绘制帧，等事件队列清空会错过来源被遮住的瞬间。
+    dialog.space.arrange()
+    assert dialog._text_source.isVisible() and picker.geometry().right() < dialog._text_source.x()
     app.processEvents()
     assert not picker.geometry().intersects(dialog._copy_button.geometry())
     dialog.grab().save(str(output / f'{mode}-many-tables-wide.png'))
@@ -760,6 +789,7 @@ if __name__ == '__main__':
         check_summary(mode)
         check_table_picker(mode)
     check_continuation()
+    check_edit_history()
     check_continuous_regions()
     check_interrupted_move()
     check_region_history()
