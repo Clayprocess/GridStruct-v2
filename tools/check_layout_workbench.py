@@ -10,10 +10,10 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QInputMethodEvent, QPainter, QPen
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from ocr import OCRDocument, OCRResult
 from styles import apply_theme, tokens as T
@@ -22,6 +22,7 @@ from table.analysis import analyze
 from table.pages import ImagePage
 from tools.check_document_workbench import check_footers
 from tools.check_recognition_workbench import flush, wait
+from ui import AppToast
 
 
 def sample():
@@ -95,9 +96,17 @@ def check(app, folder, mode):
     assert "# Field guide" in app.clipboard().text()
     assert "0034" in app.clipboard().text()
     path = folder / f"{mode}.txt"
-    with patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")), \
+    settings = QSettings(str(folder / "export.ini"), QSettings.IniFormat)
+    settings.setValue("table/export_dir", str(folder / "previous"))
+    copied = app.clipboard().text()
+    with patch.object(dialog.space, "settings", settings), \
+            patch("table.dialog.QFileDialog.getSaveFileName", return_value=(str(path), "")) as choose, \
             patch("table.dialog.show_toast"):
         QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+        suggested = Path(choose.call_args.args[2])
+        assert suggested.parent == folder / "previous" and suggested.match("识别文字_*.txt")
+        assert settings.value("table/export_dir") == str(folder)
+        assert app.clipboard().text() == copied
     text = path.read_text(encoding="utf-8")
     assert "Field guide\n\n" in text
     assert "Item name\tUnit count\tDelivery date\nPaper lanterns\t0034\t2026-06-07\nPlant pots\t0012\tNext week" in text
@@ -164,10 +173,21 @@ def check(app, folder, mode):
         capture("document")
         with TemporaryDirectory() as tmp:
             txt = Path(tmp) / "document.txt"
-            with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(txt), "")):
+            with patch.object(dialog.space, "settings", settings), \
+                    patch("PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=(str(txt), "")) as choose:
                 QTest.keyClick(editor, Qt.Key_S, Qt.ControlModifier)
+                assert Path(choose.call_args.args[2]).parent == folder
             text = txt.read_text(encoding="utf-8")
             assert "Field guide" in text and "0034" in text
+            notice, = [w for w in app.topLevelWidgets() if isinstance(w, AppToast)
+                       and w.isVisible() and w.findChild(QPushButton)]
+            button = notice.findChild(QPushButton)
+            assert button.text() == "复制路径"
+            QTest.mouseClick(button, Qt.LeftButton)
+            assert app.clipboard().text() == str(txt) and not notice.isVisible()
+        # 离屏平台关闭可点击的 Tool 后没有活动窗口，QTest 不会像系统点击那样激活工作台。
+        dialog.activateWindow()
+        flush(app)
         pane._document.focus([blocks[0].sources[0].item_id])
         assert pane.body.active == panel.output.active == 0
         editor.selectAll()
