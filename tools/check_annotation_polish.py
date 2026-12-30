@@ -44,7 +44,7 @@ def check_popups(mode):
         for pos in (QPoint(), QPoint(150, 150), QPoint(3839, 2159)):
             painter.drawPoint(pos)
     screen.setDevicePixelRatio(1.5)
-    popup = PipettePopup(screen, "C 复制颜色 · Shift 切换格式")
+    popup = PipettePopup(screen)
     for pos in (QPoint(), QPoint(2560, 1440), QPoint(100, 100)):
         assert popup.pick(pos, pos) == ink
         assert popup._crop.size() == QSize(15, 7)

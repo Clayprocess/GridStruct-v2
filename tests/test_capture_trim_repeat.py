@@ -146,6 +146,7 @@ def test_repeat_confirmation_only(qapp, monkeypatch):
     try:
         flow.start()
         c = flow._win
+        loupe_size = c._windows[0].loupe.size()
         QTest.keyClick(c._windows[0], Qt.Key_R)
         assert c._sel.isEmpty()
         c._set_selection(BOX)
@@ -165,7 +166,7 @@ def test_repeat_confirmation_only(qapp, monkeypatch):
         flow.cancel()
         flow.start()
         c = flow._win
-        assert any("R 复用" in hint for hint in c._windows[0].loupe._hints)
+        assert c._windows[0].loupe.size() == loupe_size
         c._show_snap(BOX)
         c.mouse_press(event(BOX.center()))
         QTest.keyClick(c._windows[0], Qt.Key_R)

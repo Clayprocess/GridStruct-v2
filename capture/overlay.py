@@ -1056,12 +1056,7 @@ class _ScreenOverlay(QWidget):
         self.setScreen(frame.screen)
         self.setGeometry(frame.geometry)
         from annotate import PipettePopup
-        hint = "Shift 切换颜色格式 · C 复制颜色"
-        if controller._keep_open:
-            hint += " · Ctrl+C 复制截图"
-        if controller._last_region:
-            hint += " · 未框选时 R 复用上次选区"
-        self.loupe = PipettePopup(frame.pixmap, hint=hint, origin=frame.physical_origin)
+        self.loupe = PipettePopup(frame.pixmap, origin=frame.physical_origin)
 
     def nativeEvent(self, kind, message):
         if self.controller._frozen and kind == b"windows_generic_MSG" and MSG.from_address(int(message)).message == 0x21:

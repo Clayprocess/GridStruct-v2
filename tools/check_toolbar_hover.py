@@ -451,8 +451,8 @@ def main():
                 overlay._set_selection(QRect(frame.topLeft() + QPoint(90, 55), QSize(320, 150)))
                 assert flow._panel._buttons["longshot"].toolTip() == "长截图 (L)"
                 check_recognition_buttons(flow._panel)
-                hints = overlay._windows[0].loupe._hints
-                assert "C 复制颜色" in hints and "Ctrl+C 复制截图" in hints
+                loupe = overlay._windows[0].loupe
+                assert loupe.height() == loupe._preview.height() + 2 * loupe._line + 2 * T.SPACE_2
                 first_hover(overlay._windows[0], flow._panel, "geo")
                 print(f"PASS first hover during selection ({app.platformName()})", flush=True)
                 QToolTip.hideText()

@@ -28,11 +28,10 @@ _OFFSET = QPoint(10, 20)
 
 
 class PipettePopup(QWidget):
-    """跟随鼠标的取色放大镜：上面是放大图，下面一行坐标、一行颜色，再是快捷键提示，全部居中。"""
+    """跟随鼠标显示放大像素、屏幕坐标和颜色值。"""
 
-    def __init__(self, pixmap: QPixmap, hint: str = "", origin: QPoint = QPoint()):
-        """origin 是这张图左上角的全局物理坐标，用来显示鼠标所在像素的屏幕坐标；
-        hint 中用 " · " 分隔的每一项单独一行。"""
+    def __init__(self, pixmap: QPixmap, *, origin: QPoint = QPoint()):
+        """origin 是这张图左上角的全局物理坐标。"""
         super().__init__(
             None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
             | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
@@ -40,7 +39,6 @@ class PipettePopup(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self._pm = pixmap
-        self._hints = [part for part in hint.split(" · ") if part]
         self._origin = QPoint(origin)
         self._crop = None
         self._center = QPoint()
@@ -52,12 +50,11 @@ class PipettePopup(QWidget):
         metrics = QFontMetrics(self._font)
         # 按最长的格式定宽：切换格式或颜色时卡片不伸缩、不跳动。
         widest = max(metrics.horizontalAdvance(format_color(QColor(255, 255, 255), f)) for f in COLOR_FORMATS)
-        widest = max(widest, metrics.horizontalAdvance(format_color(QColor(0, 255, 255), "HSV")),
-                     *(metrics.horizontalAdvance(text) for text in self._hints))
+        widest = max(widest, metrics.horizontalAdvance(format_color(QColor(0, 255, 255), "HSV")))
         self._line = metrics.height() + _PAD
         self._preview = QSize(_COLUMNS * _ZOOM, _ROWS * _ZOOM)
         width = max(self._preview.width(), _SWATCH + _PAD + widest + 2 * _PAD)
-        self.setFixedSize(width, self._preview.height() + _PAD + (2 + len(self._hints)) * self._line + _PAD)
+        self.setFixedSize(width, self._preview.height() + 2 * self._line + 2 * _PAD)
 
     def set_source(self, pixmap):
         self.hide()
@@ -143,10 +140,6 @@ class PipettePopup(QWidget):
             p.setBrush(Qt.NoBrush)
             p.setPen(QColor(g["text"]))
             p.drawText(row.adjusted(left + _SWATCH + _PAD, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
-            p.setPen(QColor(g["note"]))
-            for hint in self._hints:
-                row.translate(0, self._line)
-                p.drawText(row, Qt.AlignCenter, hint)
             p.setPen(QPen(QColor(g["edge"]), 1))
             p.drawPath(outline)
 
