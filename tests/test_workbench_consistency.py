@@ -1,12 +1,13 @@
 """工作台跨入口的真实选区、剪贴板与异常定位。"""
 
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMenu, QTableWidgetSelectionRange
+from PySide6.QtWidgets import QMenu, QStyledItemDelegate, QStyleOptionViewItem, QTableWidgetSelectionRange
 
 from table.model import CellMerge
 from table.validation import Finding, Kind, Severity
@@ -154,6 +155,30 @@ def test_large_font_narrow_summary_with_mismatches(qapp, desk):
     table.clearSelection()
     qapp.processEvents()
     assert dialog._mismatch.isVisible() and dialog._mismatch.text() == "合计不符 2 · F8"
+
+
+def test_document_status_and_narrow_cell(desk):
+    dialog = desk((("项目", "金额"), ("合计", "31")))
+    dialog.pages[0].results = ()
+    dialog._state.tokens = ()
+    dialog.set_mode("text")
+    pane = dialog.text_pane
+    page = pane.layout_page
+    pane.refresh(replace(page, pending_regions=("pending",)))
+    status = pane.status
+    assert status.minimumWidth() == status.fontMetrics().horizontalAdvance("待核")
+    assert "未纳入文档" in status.toolTip() == status.text()
+    pane.refresh(page)
+    assert not status.toolTip() and status.minimumWidth() == 0
+
+    view, = pane.body.views
+    index = view.model().index(0, 0)
+    option = QStyleOptionViewItem()
+    for width in (0, 1):
+        option.rect.setWidth(width)
+        if width:
+            option.widget = view
+        assert view.itemDelegate().sizeHint(option, index) == QStyledItemDelegate().sizeHint(option, index)
 
 
 def test_document_warning_copy_and_jump(qapp, desk):

@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QApplication, QListView
 from PySide6.QtTest import QTest
 from styles import apply_theme, tokens as T
-from ui import AppButton, AppDropdown
+from ui import AppButton, AppDropdown, TranslationPreview
 
 OUTPUT = Path(__file__).resolve().parents[1] / ".scratch" / "capture_ocr_polish"
 
@@ -403,10 +403,18 @@ def check_flip(app):
         screen_at.return_value.availableGeometry.return_value = desktop
         panel._translate.click()
         flush(app)
+        preview = panel._ocr_feedback.findChild(TranslationPreview)
+        preview.output.setPlainText("译文\n" * 80)
+        wide = QRect(desktop.left() + 40, desktop.top() + 410, desktop.width() - 80, 420)
+        panel.set_position_near(wide)
+        assert desktop.contains(panel.geometry()) and panel.geometry().bottom() < wide.top(), panel.geometry()
+        panel._ocr_size = panel._ocr_feedback.size()
+        panel._ocr_size.setWidth(panel._button_row.width() + 180)
         for x in (desktop.left() + 100, desktop.right() - 650):
             tall = QRect(x, desktop.top() + 150, 550, 700)
             panel.set_position_near(tall)
             assert desktop.contains(panel.geometry()) and not panel.geometry().intersects(tall), panel.geometry()
+            assert panel.main_position().x() == panel.x()
         panel.set_manual_position(tall.topLeft())
         panel.set_position_near(tall)
         assert panel.main_position() == tall.topLeft()

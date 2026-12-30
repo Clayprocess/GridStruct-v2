@@ -383,11 +383,14 @@ class _PinBase(QWidget):
         # 工作台打开期间，菜单和快捷键操作实际层级，会话仍保存用户偏好。
         return bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
 
+    def _apply_topmost(self, enabled):
+        set_topmost(self, enabled)
+
     def set_topmost(self, enabled: bool):
         if self._closing:
             return
         self._topmost = enabled
-        set_topmost(self, enabled)
+        self._apply_topmost(enabled)
         if self.isVisible():
             self._show_hud("已置顶" if enabled else "已取消置顶")
         self.stateChanged.emit()
@@ -1368,20 +1371,29 @@ class PinWindow(_PinBase):
             dialog = open_table(self.image(), None, initial_mode="table")
         self._watch_workbench(dialog)
 
+    def _apply_topmost(self, enabled):
+        for window in (self, self._qr_actions, self._summary):
+            if window is not None:
+                set_topmost(window, enabled)
+
     @Slot(object)
     def _watch_workbench(self, dialog):
+        if self._closing or self._closed:
+            return
         # 只在首个工作台打开时让位，切换应用和后续开窗都尊重用户手动置顶。
         if not self._workbenches and self._is_topmost():
-            set_topmost(self, False)
+            self._apply_topmost(False)
             dialog.raise_()
         self._workbenches.add(dialog)
         dialog.finished.connect(self._workbench_finished)
 
     @Slot()
     def _workbench_finished(self):
+        if self._closing or self._closed:
+            return
         self._workbenches.discard(self.sender())
         if not self._workbenches and self._topmost and not self._is_topmost():
-            set_topmost(self, True)
+            self._apply_topmost(True)
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,

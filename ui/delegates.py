@@ -8,8 +8,10 @@ class WrappedCellDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         # Qt 按整格宽度估算折行，实际绘制却会扣除样式留白，临界宽度的末行会被省略。
         opt = QStyleOptionViewItem(option)
-        view = opt.widget
-        opt.rect = view.style().subElementRect(QStyle.SE_ItemViewItemText, opt, view)
+        if opt.rect.width() > 0:
+            view = opt.widget
+            text_rect = view.style().subElementRect(QStyle.SE_ItemViewItemText, opt, view)
+            opt.rect.setWidth(max(1, text_rect.width()))
         return super().sizeHint(opt, index)
 
 

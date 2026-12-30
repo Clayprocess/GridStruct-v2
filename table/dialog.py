@@ -2107,6 +2107,9 @@ class TableDialog(BaseDialog):
             self._selection_changed()
 
     def _refresh(self):
+        # 全量重建后原行列可能已经换了内容，不能把旧草稿写回新表。
+        if editor := self.cell_editor():
+            self._table.itemDelegate().closeEditor.emit(editor, QStyledItemDelegate.NoHint)
         self.space.dismiss()
         self._check_continuation()
         findings = self._review.findings

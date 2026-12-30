@@ -30,9 +30,10 @@ class StatusLabel(QLabel):
 
     def paintEvent(self, event):
         text = self.text().replace("\n", " ")
-        line = self.fontMetrics().elidedText(text, Qt.ElideMiddle, self.width())
-        if self._compact_text and line != text:
-            line = self._compact_text
+        metrics = self.fontMetrics()
+        if self._compact_text and metrics.horizontalAdvance(text) > self.width():
+            text = self._compact_text
+        line = metrics.elidedText(text, Qt.ElideMiddle, self.width())
         with QPainter(self) as painter:
             painter.setPen(self.palette().windowText().color())
             painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, line)

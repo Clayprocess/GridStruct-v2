@@ -321,7 +321,7 @@ class DocumentPane(QWidget):
         if self.low or page.pending_sources:
             notes.append("有文字待核对 (F8)")
         self.status.setText(" · ".join(notes))
-        self.status.setMinimumWidth(2 * T.SPACE_3 if notes else 0)
+        self.status.setMinimumWidth(self.status.fontMetrics().horizontalAdvance("待核") if notes else 0)
 
     def show_totals(self, reviews):
         for block, view in zip(self.layout_page.reading_order(), self.body.views):

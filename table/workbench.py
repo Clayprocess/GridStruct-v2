@@ -250,7 +250,8 @@ class AmountDelegate(MultilineDelegate):
     def eventFilter(self, editor, event):
         # Enter / Tab 会立即打开下一格。空编辑历史不应截走表格的撤销和重做。
         if event.type() == QEvent.ShortcutOverride and (
-                event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)):
+                event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)
+                or event.key() == Qt.Key_Y and event.modifiers() == Qt.ControlModifier):
             document = editor.document()
             if not document.isUndoAvailable() and not document.isRedoAvailable():
                 event.ignore()
