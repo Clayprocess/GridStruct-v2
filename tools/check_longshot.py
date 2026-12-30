@@ -652,7 +652,6 @@ def check_geometry(bar):
     assert not bar.findChildren(QComboBox)
     buttons = [b for b in bar.findChildren(QAbstractButton) if b is not bar.undo]
     assert not bar.undo.isVisible()
-    rects = [QRect(b.mapTo(bar, QPoint()), b.size()) for b in buttons]
     assert len(buttons) == 7
     assert all(isinstance(b, AppButton) for b in buttons)
     assert [b.text() for b in buttons if b.kind == "primary"] == ["完成"]
@@ -661,7 +660,16 @@ def check_geometry(bar):
     assert bar.manual.parentWidget() is bar.mode.parentWidget()
     assert bar.manual.size() == bar.manual.sizeHint() == bar.mode.size()
     assert bar.direction.width() == 32 and bar.direction.kind == bar._cancel.kind == "icon"
-    assert len({rect.center().y() for rect in rects}) == 3
+    overflow = False
+    if bar._image is not None:
+        w, h = bar._snapshot.size_px
+        preview = bar._preview
+        overflow = not bar._snapshot.horizontal and 0 < preview.height() < round(preview.width()*h/w)
+    assert bar.overview.isVisible() == overflow
+    if not overflow:
+        buttons.remove(bar.overview)
+    rects = [QRect(b.mapTo(bar, QPoint()), b.size()) for b in buttons]
+    assert len({rect.center().y() for rect in rects}) == (3 if overflow else 2)
     assert bar._cancel.width() == 32 and bar.direction.text() in ("纵向", "横向") and "向" in bar.direction.toolTip()
     for i, button in enumerate(buttons):
         assert button.isVisible() and button.height() == 32
@@ -783,6 +791,8 @@ def check_settled_geometry():
             for button in bar.findChildren(QAbstractButton):
                 if button is bar.undo:
                     assert not button.isVisible()
+                    continue
+                if button is bar.overview and not button.isVisible():
                     continue
                 rect = QRect(button.mapToGlobal(QPoint()), button.size())
                 assert button.isEnabled() and screen.contains(rect), (mode, screen, button.text(), rect)
@@ -931,6 +941,7 @@ def check_growth():
     bar = flow._bar
     anchor = bar._toggle.mapToGlobal(QPoint())
     initial = bar.height()
+    assert not bar.overview.isVisible()
     for length in (2200, 12000):
         bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING, size_px=(1200, length),
                                           viewport_range=(length-600, length)))
@@ -948,6 +959,18 @@ def check_growth():
     assert bar._preview.pixmap().width() < width
     bar.overview.click()
     assert bar._preview.pixmap().width() == width
+    bar.overview.click()
+    # 等高时两种预览相同，再增长一行才需要切换。回滚时也不能挪动操作区。
+    limit = bar._preview.height()
+    for length in (limit, limit+1, limit-1, limit+1):
+        bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING, size_px=(bar._preview.width(), length),
+                                          viewport_range=(length-100, length)))
+        bar.set_preview_image(texture(bar._preview.width(), length).toImage())
+        flush()
+        assert bar.overview.isVisible() == (length > limit)
+        assert not bar.overview.isChecked() and bar.overview.text() == "全图"
+        assert bar._toggle.mapToGlobal(QPoint()) == anchor
+        assert bar.height() == 810 + min(0, length-limit)
     flow.cancel()
     flow, _ = start_flow()
     for y in range(150, 901, 150):

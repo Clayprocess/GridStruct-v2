@@ -132,11 +132,15 @@ class LongShotBar(QWidget):
         layout.addWidget(self._status)
         self._size = QLabel()
         self._size.setObjectName("LongShotSize")
-        self._size.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._size.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        # 全图按钮显隐不能反过来改变预览的高度预算。
+        self._size.setFixedHeight(T.WORKBENCH_PILL_HEIGHT)
         self.overview = AppButton("全图", icon="maximize")
         self.overview.setProperty("class", "outline")
         self.overview.setCheckable(True)
         self.overview.toggled.connect(self._view_changed)
+        self.overview.clicked.connect(self._draw_preview)
+        self.overview.hide()
         self.undo = AppButton("撤销底边调整", kind="icon", icon="undo-2")
         self.undo.hide()
         meta = QHBoxLayout()
@@ -175,7 +179,6 @@ class LongShotBar(QWidget):
     def _view_changed(self, whole):
         self.overview.set_symbol("跟随" if whole else "全图", "longshot" if whole else "maximize")
         self.overview.setToolTip("跟随拼接末端" if whole else "查看完整长图")
-        self._draw_preview()
 
     def paintEvent(self, event):
         rect = QRectF(self.rect()).adjusted(T.SPACE_1, T.SPACE_1, -T.SPACE_1, -T.SPACE_1)
@@ -303,20 +306,23 @@ class LongShotBar(QWidget):
         self._draw_preview()
 
     def _draw_preview(self):
-        whole = self.overview.isChecked()
         if self._image is None:
             return
         s, image = self._snapshot, self._image
         w, h = s.size_px
         width = self._preview.width()
         height = T.LONGSHOT_PREVIEW_HEIGHT if s.horizontal else max(1, round(width*h/w))
+        overflow = not s.horizontal and 0 < self._max_height < height
+        self.overview.setVisible(overflow)
+        if not overflow:
+            self.overview.setChecked(False)
         self._resize_preview(height)
         if not self._preview.height():
             return
         dpr = self.devicePixelRatioF()
         size = self._preview.size() * dpr
         start, end = s.viewport_range
-        if not whole and not s.horizontal and height > self._preview.height():
+        if overflow and not self.overview.isChecked():
             # 只放大当前视口附近的条带，避免为超长图创建同高度的 QPixmap。
             rows = max(1, round(image.height()*self._preview.height()/height))
             bottom = max(rows, round(image.height()*end/h))
