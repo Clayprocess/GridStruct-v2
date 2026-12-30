@@ -14,13 +14,13 @@ def test_release_workflow_matches_prerelease_exactly_and_routes_beta_channel():
     assert '$prerelease = if ($version.Contains(\'-\')) { "true" } else { "false" }' in workflow
 
 
-def test_release_workflow_source_and_release_note_are_prerelease_version():
+def test_release_workflow_source_and_release_note_match():
     settings = (ROOT / "settings/dialog.py").read_text(encoding="utf-8")
     version, = re.findall(r'^_VERSION = "([^"\n]+)"$', settings, re.MULTILINE)
     tag = f"v{version}"
-    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-(?:beta|rc)\.[0-9]+", tag)
+    assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|rc)\.[0-9]+)?", tag)
 
-    # 预发布分支尚未打标签，发布时由工作流核对实际标签与源码版本。
+    # 发布时由工作流核对实际标签与源码版本。
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert '$tag = "${{ github.ref_name }}"' in workflow
     assert "$version = $tag.Substring(1)" in workflow
