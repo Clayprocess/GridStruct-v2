@@ -3,7 +3,7 @@
 import re
 
 from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QPen
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QKeySequence, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QStyle, QStyleOptionViewItem, QTabBar,
 )
@@ -239,6 +239,13 @@ class AmountDelegate(MultilineDelegate):
     editing = Signal(bool)
 
     def eventFilter(self, editor, event):
+        # Enter / Tab 会立即打开下一格。空编辑历史不应截走表格的撤销和重做。
+        if event.type() == QEvent.ShortcutOverride and (
+                event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)):
+            document = editor.document()
+            if not document.isUndoAvailable() and not document.isRedoAvailable():
+                event.ignore()
+                return True
         # 选词键交给原生编辑器，跳过父委托的提交、换格与取消。
         if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
                 and editor.window().space.composing):
