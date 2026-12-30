@@ -769,6 +769,8 @@ def check_failed_reimport(path):
     with patch.object(tr.TranslationClient, "translate", return_value="译文") as translate:
         panel = preview(pane)
         wait(app, panel.copy.isEnabled, "首次翻译未完成")
+        # 首字出现即可复制，整段内容要等预览把流式尾段显示完。
+        wait(app, lambda: panel.task is None, "首次译文未收尾")
         settings = SettingsDialog()
         settings.show_translation()
         settings.show()
@@ -784,6 +786,7 @@ def check_failed_reimport(path):
         assert panel.retry.isVisible() and panel.retry.isEnabled()
         panel.retry.click()
         wait(app, panel.copy.isEnabled, "旧包重试失败")
+        wait(app, lambda: panel.task is None, "重试译文未收尾")
         assert translate.call_count == 2 and panel.output.toPlainText() == "译文"
         close(app, settings)
     close(app, owner)
