@@ -67,7 +67,7 @@ def test_existing_pixshot_run_value_only_moves_with_the_app():
     assert "RegDeleteValue(HKCU, RunKey, 'PixShot')" in uninstall
 
 
-@pytest.mark.parametrize("override", [None, "1.2.3-rc.4"])
+@pytest.mark.parametrize("override", [None, "1.2.3-rc.4", "0.5.5-preview.1"])
 def test_dry_run_renders_actual_script_without_compiler(bundle, tmp_path, monkeypatch, override):
     monkeypatch.setenv("ISCC_PATH", str(tmp_path / "missing.exe"))
     output = tmp_path / "安装 包"
@@ -95,7 +95,7 @@ def test_incomplete_bundle_is_rejected(bundle, tmp_path, missing):
 
 def test_rejects_invalid_version_and_recursive_output(bundle, tmp_path):
     invalid = dry_run(bundle, tmp_path / "out", "--version", "../0.5.4")
-    assert invalid.returncode != 0 and "版本号格式无效" in invalid.stderr
+    assert invalid.returncode != 0 and "版本号应为数字点分格式" in invalid.stderr
     file = tmp_path / "file"
     file.touch()
     for output in (bundle / "out", file):
