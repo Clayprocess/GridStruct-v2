@@ -31,12 +31,14 @@ def pixmap(rows, dpr=1):
 
 
 @pytest.fixture
-def session(qapp):
+def session(qapp, request):
+    height = getattr(request, 'param', 216)
     page = texture(1400)
-    shot = pixmap(page[:720], 1.5)
-    desktop = DesktopCapture([ScreenFrame(qapp.primaryScreen(), QRect(0, 0, 160, 480), shot, QPoint())])
-    rect = QRect(0, 120, 160, 144)
-    pixels = QRect(0, 180, 240, 216)
+    shot = pixmap(page[:720 if height == 216 else 1080], 1.5)
+    screen = QRect(0, 0, 160, round(shot.height()/1.5))
+    desktop = DesktopCapture([ScreenFrame(qapp.primaryScreen(), screen, shot, QPoint())])
+    rect = QRect(0, 120, 160, round(height/1.5))
+    pixels = QRect(0, 180, 240, height)
     delivered = []
     flow = LongShotFlow(qapp, delivered.append)
     flow._manager = Desktop(rect)
@@ -266,14 +268,52 @@ def test_tail_fifo_cases(session, qapp, monkeypatch, undo):
     _assert_tail_commit_and_undo_are_fifo_before_finish(session, qapp, monkeypatch, undo)
 
 
-def drag(flow, dy):
+def drag(flow, dy, *, settle=True):
     grip = flow._handle
     start = grip.rect().center()
     finish = grip.mapToGlobal(start) + QPoint(38, dy)
     QTest.mousePress(grip, Qt.LeftButton, pos=start)
     QTest.mouseMove(grip, grip.mapFromGlobal(finish))
     QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.mapFromGlobal(finish))
-    drain(flow.engine)
+    if settle:
+        drain(flow.engine)
+
+
+@pytest.mark.parametrize('session, first, second, expected', [(216, 60, -40, 246), (600, 20, 40, 690)],
+                         indirect=['session'])
+def test_redrag_while_first_release_is_in_flight(session, monkeypatch, first, second, expected):
+    flow, page, delivered = session
+    e = flow.engine
+    entered, release = Event(), Event()
+    process = engine.LongShotWorker._process
+
+    def blocked(worker, kind, data, seed):
+        if kind == 'tail':
+            entered.set()
+            assert release.wait(3)
+        return process(worker, kind, data, seed)
+
+    monkeypatch.setattr(engine.LongShotWorker, '_process', blocked)
+    monkeypatch.setattr(engine.platform, 'native_windows', lambda: True)
+    monkeypatch.setattr(e, '_verify', lambda: None)
+    monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(80, flow._handle.bottom))
+    drag(flow, first, settle=False)
+    wait(entered.is_set)
+    try:
+        drag(flow, second, settle=False)
+        assert e.snapshot.size_px == (240, expected) and e._release.isActive()
+        updates, previews = [], []
+        e.snapshotChanged.connect(updates.append)
+        e.previewUpdated.connect(previews.append)
+    finally:
+        release.set()
+    wait(lambda: not e._release.isActive() and e.snapshot.state == EngineState.PAUSED)
+    assert all(s.size_px == (240, expected) and s.state == EngineState.TAIL_DRAG for s in updates[:-1])
+    assert len(previews) == 1
+    flow._bar._finish_button.click()
+    wait(lambda: delivered)
+    assert flow.region_pixels == QRect(0, 180, 240, expected)
+    assert delivered[0].toImage() == pixmap(page[180:180+expected], 1.5).toImage()
 
 
 @pytest.mark.parametrize('mode', ['light', 'dark'])

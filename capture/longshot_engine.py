@@ -376,6 +376,7 @@ class _Result:
     extra: int = 0
     message: str = ''
     manual_notches: float = 0
+    seq: int = 0
 
 
 class _Mailbox(QObject):
@@ -499,10 +500,12 @@ class LongShotWorker(Thread):
             return sequence, tail, point
         message = ''
         motion = None
+        seq = 0
         shown = tail
         if kind == 'frame':
             motion = sequence.advance(data)
         elif kind in ('drag', 'tail'):
+            data, seq = data
             sequence.reset_hold()
             if data is None:
                 shown = None
@@ -522,7 +525,7 @@ class LongShotWorker(Thread):
             preview = canvas.render_preview(*self.preview_size, tail_bgra=shown)
         result = _Result(sequence.stats, sequence.track, motion, preview, monotonic()-started,
                          data.timestamp if motion else 0, 0 if shown is None else len(shown), message,
-                         data.manual_notches if motion else 0)
+                         data.manual_notches if motion else 0, seq)
         return sequence, tail, result
 
 
@@ -572,6 +575,7 @@ class LongShotEngine(QObject):
         self._state = EngineState.IDLE
         self._manual_scroll = None
         self._generation = 0
+        self._tail_seq = 0
         self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._on_timer)
         self._settle = QTimer(self, singleShot=True, interval=200)
@@ -723,6 +727,7 @@ class LongShotEngine(QObject):
         return self._stats.total_length > self._span
 
     def _invalidate(self, stop=False):
+        self._tail_seq += 1
         self._release.stop()
         self._last_wheel = -1.
         self._settle.stop()
@@ -1177,11 +1182,13 @@ class LongShotEngine(QObject):
         self._stats, self._track = result.stats, result.track
         text = self.snapshot.status_text
         if kind in ('drag', 'tail', 'extend'):
-            if kind == 'drag' and self._release.isActive():
+            # 松手命令按序提交，但只有最后一次拖动能改变当前选择和预览。
+            if kind == 'tail':
+                self._committed = result.extra
+            if kind != 'extend' and result.seq != self._tail_seq:
                 return
             self._extra = result.extra
             if kind != 'drag':
-                self._committed = self._extra
                 if self._state != EngineState.FINISHING:
                     self._state = EngineState.PAUSED
                 text = result.message or ('范围已更新' if self._extra else '已暂停')
@@ -1194,6 +1201,7 @@ class LongShotEngine(QObject):
                 text = self.snapshot.status_text
             elif self._state != EngineState.CAPTURING:
                 if self._track != TrackStatus.LOCKED:
+                    self._tail_seq += 1
                     self._release.stop()
                     self._extra = self._committed
                     self._state = EngineState.PAUSED
@@ -1220,6 +1228,7 @@ class LongShotEngine(QObject):
         if self._state == EngineState.CAPTURING:
             # 只在手滚转入补截时作废在途采样，后续拖动和撤销沿用同一命令队列。
             self._invalidate()
+        self._tail_seq += 1
         self._state = EngineState.TAIL_DRAG
         extra = max(0, min(extra_rows, self.tail_space, MAX_STITCH_LENGTH-self._stats.total_length))
         self._release.stop()
@@ -1246,7 +1255,7 @@ class LongShotEngine(QObject):
             if data is None:
                 return
         self._publish('正在调整范围')
-        self._worker.post('tail' if final else 'drag', data)
+        self._worker.post('tail' if final else 'drag', (data, self._tail_seq))
 
     def _read_range(self, rect, area):
         gen = self._generation
