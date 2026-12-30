@@ -35,9 +35,15 @@ def visible_sibling(frame, siblings):
     if _outlined(pixels, small.translated(-frame.physical_origin)):
         return small
     x, y, w, h = local.getRect()
-    sample = pixels[y:y+h:max(1, h // 64), x:x+w:max(1, w // 64)]
-    if np.ptp(sample, axis=(0, 1)).max() < 4:
+    region = pixels[y:y+h, x:x+w]
+    dy, dx = max(1, h // 64), max(1, w // 64)
+    sample = region[::dy, ::dx]
+    if all(np.ptp(channel) < 4 for channel in sample.T):
         return large
+    # 只有内部有文字或图标、外围纯色时，大面板的边线不能证明小控件被遮挡。
+    ring = np.concatenate((region[0, ::dx], region[-1, ::dx], region[::dy, 0], region[::dy, -1]))
+    if all(np.ptp(channel) < 4 for channel in ring.T):
+        return None
     outer = large.translated(-frame.physical_origin)
     if bounds.contains(outer.adjusted(-3, -3, 3, 3)) and _outlined(pixels, outer):
         return large

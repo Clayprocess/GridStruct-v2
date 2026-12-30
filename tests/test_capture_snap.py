@@ -505,12 +505,13 @@ def test_explicit_dialog_beats_smaller_sibling_and_reuses_properties(back_kind):
     assert sorted(tree.dialog_reads) == ["back", "dialog"]
 
 
-@pytest.mark.parametrize("visible", ["button", "panel", "pattern"])
+@pytest.mark.parametrize("visible", ["button", "panel", "pattern", "borderless"])
 def test_frozen_pixels_resolve_reversed_sibling_hit(desktop, monkeypatch, qapp, visible):
     panel = QRect(40, 50, 680, 470)
-    button = QRect(150, 230, 140, 60)
-    expected, behind = (button, panel) if visible == "button" else (panel, button)
-    provider = FakeAccessible({1: (WINDOW, [2]), 2: (behind, [])})
+    button = QRect(150, 230, 100, 36) if visible == "borderless" else QRect(150, 230, 140, 60)
+    expected, behind = (button, panel) if visible in ("button", "borderless") else (panel, button)
+    hit = button if visible == "borderless" else behind
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (hit, [])})
     provider._uia = FakeUiaTree({"window": [("button", button), ("panel", panel)]},
                                 {"button": 50000, "panel": 50020})
     monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
@@ -525,6 +526,9 @@ def test_frozen_pixels_resolve_reversed_sibling_hit(desktop, monkeypatch, qapp, 
                 p.fillRect(60, y, 640, 5, QColor(T.LIGHT["secondary"]))
         if visible == "button":
             p.fillRect(button, QColor(T.LIGHT["background"]))
+        if visible == "borderless":
+            p.setPen(QColor(T.LIGHT["background"]))
+            p.drawText(button, Qt.AlignCenter, "OK")
     d.detect(button.center())
     settle(qapp, d)
     assert d.pixels == expected and behind not in d._chain
