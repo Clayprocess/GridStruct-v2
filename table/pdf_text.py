@@ -20,6 +20,8 @@ from .session import AnalysisYielded
 
 # 扫描页判别在提交线程，逐字取框在分析线程。PDFium 不支持跨线程同时调用。
 _pdf_lock = Lock()
+# 仅允许在 72 DPI 取整下可能坍缩为 0x0 的微小标点（需同基线正常字形上下文），绝不扩张隐藏数字/字母。
+_TINY_ZERO_BOX_CHARS = frozenset(".,-·'`:;，。、﹣‐‑−﹒﹐")
 
 
 def is_scan(path, index):
@@ -90,6 +92,7 @@ def _glyphs(pdf, index, selection, image, path):
     boxes = None if individual else _page_boxes(path, index, text, size)
     bound_index = 0
     glyphs = []
+    zero_expanded = []
     for pos, ch in enumerate(text):
         if ch.isspace():
             continue
@@ -109,14 +112,17 @@ def _glyphs(pdf, index, selection, image, path):
                 return ()
             rect = part.boundingRectangle()
         # QtPdf 把两侧取整到同一点时，只恢复这一个点的取整范围，仍须逐字核实笔画。
+        expanded_zero = False
         if rect.width() == 0 and rect.height() > 0:
             rect = rect.adjusted(-.5, 0, .5, 0)
         elif rect.height() == 0 and rect.width() > 0:
             rect = rect.adjusted(0, -.5, 0, .5)
         elif (rect.width() == 0 and rect.height() == 0
+              and ch in _TINY_ZERO_BOX_CHARS
               and (rect.x() != 0 or rect.y() != 0)
               and 0 <= rect.x() < size.width() and 0 <= rect.y() < size.height()):
             rect = rect.adjusted(-.5, -.5, .5, .5)
+            expanded_zero = True
         # intersected 会把倒置字框转为正宽高，必须先拒绝，否则按横坐标排序会倒读金额。
         if rect.isEmpty():
             return ()
@@ -124,7 +130,27 @@ def _glyphs(pdf, index, selection, image, path):
         box = box.intersected(QRectF(image.rect()))
         if box.isEmpty():
             return ()
+        if expanded_zero:
+            zero_expanded.append(len(glyphs))
         glyphs.append((ch, box, pos))
+    if zero_expanded:
+        zero_set = set(zero_expanded)
+        normal = [glyphs[i][1] for i in range(len(glyphs)) if i not in zero_set]
+        if not normal:
+            return ()
+
+        def _same_baseline_neighbor(box, nbox):
+            unit = nbox.height()
+            return (abs(box.center().y() - nbox.center().y()) <= 1.2 * unit
+                    and max(0.0, nbox.left() - box.right(), box.left() - nbox.right()) <= 3.0 * unit)
+
+        for idx in zero_expanded:
+            box = glyphs[idx][1]
+            near = (glyphs[j][1] for j in (idx - 1, idx + 1)
+                    if 0 <= j < len(glyphs) and j not in zero_set)
+            if not any(_same_baseline_neighbor(box, nbox) for nbox in near) and not any(
+                    _same_baseline_neighbor(box, nbox) for nbox in normal):
+                return ()
     return glyphs
 
 
@@ -269,7 +295,8 @@ def _trusted_text(gray, glyphs):
             flat[idx] = True
 
     # 只比较纵向与横向均可能相交的字框：按 64px 横向分桶 + 纵向扫描线，避免每行 O(W^2) 全扫。
-    dark_or_overlap = dark_bg.copy()
+    # 平坦/不可见、暗底遮盖与叠字一律归入局部不可信区，绝不静默删字。
+    untrusted = flat | dark_bg
     ordered = sorted(
         ((y, x, xr, yb, xr - x, yb - y, idx) for idx, (x, y, xr, yb) in enumerate(rects)),
         key=lambda item: (item[0], item[1]),
@@ -291,17 +318,17 @@ def _trusted_text(gray, glyphs):
                         if iw > .35 * (w if w < ow else ow):
                             ih = (yb if yb < oyb else oyb) - (y if y > oy else oy)
                             if ih > .4 * (h if h < oh else oh):
-                                dark_or_overlap[idx] = True
-                                dark_or_overlap[oidx] = True
+                                untrusted[idx] = True
+                                untrusted[oidx] = True
                 kept.append(item)
                 buckets[b] = kept
             else:
                 buckets[b] = [item]
 
-    # 暗底遮盖或叠字沿同行紧邻短语（字距 <= 0.85 * 字高）连带重识，不跨列缝连坐右侧干净列。
-    if dark_or_overlap.any():
+    # 不可信字沿同行紧邻短语（字距 <= 0.85 * 字高）连带送局部 OCR，不跨列缝连坐右侧干净列。
+    if untrusted.any():
         band_rows = np.zeros(img_h, dtype=bool)
-        for idx in np.flatnonzero(dark_or_overlap):
+        for idx in np.flatnonzero(untrusted):
             _, y, _, yb = rects[idx]
             band_rows[y:yb] = True
         candidates = [item for item in ordered if band_rows[item[0]:item[3]].any()]
@@ -310,15 +337,16 @@ def _trusted_text(gray, glyphs):
         while changed:
             changed = False
             for i, (y, x, xr, yb, _w, h, idx) in enumerate(candidates):
-                if not dark_or_overlap[idx]:
+                if not untrusted[idx]:
                     continue
                 for j in range(i + 1, len(candidates)):
                     oy, ox, oxr, oyb, _ow, oh, oidx = candidates[j]
-                    limit = .85 * (h if h > oh else oh)
-                    if ox - xr > limit:
+                    span = h if h > oh else oh
+                    if ox - xr > .85 * span:
                         break
-                    if not dark_or_overlap[oidx] and (yb if yb < oyb else oyb) > (y if y > oy else oy):
-                        dark_or_overlap[oidx] = True
+                    v_slack = max(2, int(.15 * span))
+                    if not untrusted[oidx] and (yb if yb < oyb else oyb) + v_slack > (y if y > oy else oy):
+                        untrusted[oidx] = True
                         changed = True
                 for j in range(i - 1, -1, -1):
                     oy, ox, oxr, oyb, _ow, oh, oidx = candidates[j]
@@ -327,13 +355,13 @@ def _trusted_text(gray, glyphs):
                         if x - ox > 4 * span:
                             break
                         continue
-                    if not dark_or_overlap[oidx] and (yb if yb < oyb else oyb) > (y if y > oy else oy):
-                        dark_or_overlap[oidx] = True
+                    v_slack = max(2, int(.15 * span))
+                    if not untrusted[oidx] and (yb if yb < oyb else oyb) + v_slack > (y if y > oy else oy):
+                        untrusted[oidx] = True
                         changed = True
 
-    hidden = flat | dark_or_overlap
-    visible = [glyph for glyph, skip in zip(glyphs, hidden) if not skip]
-    hidden_boxes = [rects[idx] for idx in np.flatnonzero(dark_or_overlap)]
+    visible = [glyph for glyph, skip in zip(glyphs, untrusted) if not skip]
+    hidden_boxes = [rects[idx] for idx in np.flatnonzero(untrusted)]
     return visible, hidden_boxes
 
 

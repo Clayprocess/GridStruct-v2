@@ -26,24 +26,36 @@ def _junctions(pixels):
             yield QRect(int(x), int(y), int(w), int(h))
 
 
-def _aligned(tokens):
+def _aligned(tokens, regions=()):
+    if regions:
+        tokens = [
+            t for t in tokens
+            if not any(r.contains(round(t.box.center_x), round(t.box.center_y)) for r in regions)
+        ]
     blocks = []
+    prev_row = None
+    prev_gap = 0
     for first, second in pairwise(visual_rows(tokens)):
         if min(len(first), len(second)) < 2:
             continue
         height = max(first[0].box.height, second[0].box.height)
-        if second[0].box.top - first[0].box.bottom > 4 * height:
+        gap = second[0].box.top - first[0].box.bottom
+        if gap > 4 * height:
             continue
         if sum(any(abs(a.box.left - b.box.left) < height for b in second) for a in first) < 2:
             continue
         boxes = [t.box for t in (*first, *second)]
         x, y = min(b.left for b in boxes), min(b.top for b in boxes)
         rect = QRect(x, y, max(b.right for b in boxes) - x, max(b.bottom for b in boxes) - y)
-        # 相邻两行对共享中间行，合并为连续块避免对同一无线表重复跑几十次 rule_masks。
-        if blocks and blocks[-1].intersects(rect.adjusted(-20, -20, 20, 20)):
+        # 仅合并共享行且行距连贯的相邻行对，避免跨表间隙合并抬高局部形态学核或把中心拖入已识别表。
+        same_band = (prev_row is first and gap <= max(2 * height, 1.5 * prev_gap)
+                     and prev_gap <= max(2 * height, 1.5 * gap))
+        if blocks and same_band and blocks[-1].intersects(rect):
             blocks[-1] = blocks[-1].united(rect)
         else:
             blocks.append(rect)
+        prev_row = second
+        prev_gap = max(0, gap)
     return blocks
 
 
@@ -51,7 +63,7 @@ def local_candidates(pixels, tokens, regions):
     height, width = pixels.shape[:2]
     page = QRect(0, 0, width, height)
     seen = []
-    for rect in (*_junctions(pixels), *_aligned(tokens)):
+    for rect in (*_junctions(pixels), *_aligned(tokens, regions)):
         if any(other.contains(rect.center()) for other in (*regions, *seen)):
             continue
         margin = max(40, min(rect.width(), rect.height()) // 2)

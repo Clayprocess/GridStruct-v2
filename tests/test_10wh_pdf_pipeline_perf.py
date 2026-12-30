@@ -10,9 +10,10 @@ import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QRect, QRectF, QSizeF
-from PySide6.QtGui import QFont, QImage, QPainter, QPdfWriter
+from PySide6.QtGui import QImage
+from PySide6.QtPdf import QPdfDocument
 
-from ocr import OCREngine
+from ocr import OCREngine, OCRResult
 from table import analysis, candidates, grid, pdf_text
 from table.model import CellMerge, GridSpec, Rect, SourceSpan, Token
 from table.pages import collect_pages
@@ -83,38 +84,44 @@ def _naive_whitespace_support(spec, tokens):
 
 
 def test_8pt_zero_size_glyph_reads_directly_without_ocr_fallback(qapp, tmp_path, monkeypatch):
-    pdf_path = tmp_path / "dense_8pt_55r.pdf"
-    writer = QPdfWriter(str(pdf_path))
-    writer.setResolution(200)
-    font = QFont("Helvetica")
-    font.setPointSize(8)
-    with QPainter(writer) as painter:
-        painter.setFont(font)
-        xs = [80 + c * 180 for c in range(9)]
-        ys = [80 + r * 36 for r in range(57)]
-        for y in ys:
-            painter.drawLine(xs[0], y, xs[-1], y)
-        for x in xs:
-            painter.drawLine(x, ys[0], x, ys[-1])
-        headers = ("Account", "Code", "Dept", "Debit", "Credit", "Tax", "Net", "Balance")
-        for c, label in enumerate(headers):
-            painter.drawText(QRect(xs[c] + 6, ys[0] + 4, 168, 28), 0x81, label)
-        for r in range(55):
-            row_vals = (
-                f"Row-{r:03d}",
-                f"00{r:04d}",
-                f"D{r % 7 + 1}",
-                *(f"{1234.56 + r * 1.13 + c * 7.25:,.2f}" for c in range(5)),
-            )
-            for c, value in enumerate(row_vals):
-                painter.drawText(QRect(xs[c] + 6, ys[r + 1] + 4, 168, 28), 0x81, value)
-    del writer
+    # 使用原始 PDF Type1 文字指令避免 Windows 离屏环境下 QPdfWriter 只写字形轮廓。
+    pdf_path = tmp_path / "dense_small_55r.pdf"
+    xs = [30.25 + c * 66.0 for c in range(9)]
+    ys = [800.75 - r * 13.25 for r in range(57)]
+    parts = ["0.5 w "]
+    for y in ys:
+        parts.append(f"{xs[0]:.2f} {y:.2f} m {xs[-1]:.2f} {y:.2f} l S ")
+    for x in xs:
+        parts.append(f"{x:.2f} {ys[-1]:.2f} m {x:.2f} {ys[0]:.2f} l S ")
+    headers = ("Account", "Code", "Dept", "Debit", "Credit", "Tax", "Net", "Balance")
+    for c, label in enumerate(headers):
+        parts.append(f"BT /F 7.5 Tf {xs[c] + 3:.2f} {ys[1] + 3:.2f} Td ({label}) Tj ET ")
+    for r in range(55):
+        ty = ys[r + 2] + 3.0
+        row_vals = (
+            f"Row-{r:03d}",
+            f"00{r:04d}",
+            f"D{r % 7 + 1}",
+            *(f"{1234.56 + r * 1.13 + c * 7.25:,.2f}" for c in range(5)),
+        )
+        for c, value in enumerate(row_vals):
+            parts.append(f"BT /F 7.5 Tf {xs[c] + 3:.2f} {ty:.2f} Td ({value}) Tj ET ")
+    _write_raw_pdf(pdf_path, ["".join(parts)])
 
-    monkeypatch.setattr(OCREngine, "recognize_image", Mock(side_effect=AssertionError("8pt 矢量页不应回退 OCR")))
+    monkeypatch.setattr(OCREngine, "recognize_image", Mock(side_effect=AssertionError("小字号矢量页不应回退 OCR")))
     (page,), problems = collect_pages([str(pdf_path)], qapp)
     assert not problems
+    source = page.pdf_source()
+    assert source is not None
+    # 确认样本在跨平台 PDFium 下真实触发了 0x0 小数点字框。
+    doc_check = QPdfDocument(None)
+    assert doc_check.load(str(pdf_path)) == QPdfDocument.Error.None_
+    boxes = pdf_text._page_boxes(str(pdf_path), 0, source[2], doc_check.pagePointSize(0))
+    doc_check.close()
+    assert boxes and any(b.width() == 0 and b.height() == 0 for b in boxes.values())
+
     image = page.render()
-    results = pdf_text.read_pdf_text(*page.pdf_source(), image)
+    results = pdf_text.read_pdf_text(*source, image)
     page.source.close()
 
     assert results is not None and len(results) == 56 * 8
@@ -130,36 +137,93 @@ def test_8pt_zero_size_glyph_reads_directly_without_ocr_fallback(qapp, tmp_path,
     assert doc.rows[-1][1] == "000054"
 
 
-@pytest.mark.parametrize("rect, accepted", [
-    (QRectF(50.0, 40.0, 0.0, 0.0), True),
-    (QRectF(0.0, 0.0, 0.0, 0.0), False),
-    (QRectF(-0.5, 40.0, 0.0, 0.0), False),
-    (QRectF(100.0, 40.0, 0.0, 0.0), False),
-    (QRectF(50.0, -0.5, 0.0, 0.0), False),
-    (QRectF(50.0, 100.0, 0.0, 0.0), False),
-    (QRectF(50.0, 40.0, -4.0, -8.0), False),
+@pytest.mark.parametrize("text, target_idx, rect, accepted", [
+    ("1.5", 1, QRectF(50.0, 40.0, 0.0, 0.0), True),
+    ("1-5", 1, QRectF(50.0, 40.0, 0.0, 0.0), True),
+    (".", 0, QRectF(50.0, 40.0, 0.0, 0.0), False),
+    ("195", 1, QRectF(50.0, 40.0, 0.0, 0.0), False),
+    ("1.5", 1, QRectF(0.0, 0.0, 0.0, 0.0), False),
+    ("1.5", 1, QRectF(-0.5, 40.0, 0.0, 0.0), False),
+    ("1.5", 1, QRectF(100.0, 40.0, 0.0, 0.0), False),
+    ("1.5", 1, QRectF(50.0, -0.5, 0.0, 0.0), False),
+    ("1.5", 1, QRectF(50.0, 100.0, 0.0, 0.0), False),
+    ("1.5", 1, QRectF(50.0, 40.0, -4.0, -8.0), False),
 ])
-def test_zero_size_glyph_boundary_and_inversion_filtering(monkeypatch, rect, accepted):
+def test_zero_size_glyph_boundary_and_inversion_filtering(monkeypatch, text, target_idx, rect, accepted):
     monkeypatch.setattr(pdf_text, "_page_boxes", lambda *args: None)
-    pdf, selection, part = Mock(), Mock(), Mock()
+    pdf, selection = Mock(), Mock()
     pdf.pagePointSize.return_value = QSizeF(100.0, 100.0)
-    selection.text.return_value = "."
+    selection.text.return_value = text
     selection.bounds.return_value = []
-    part.text.return_value = "."
-    part.boundingRectangle.return_value = rect
-    pdf.getSelectionAtIndex.return_value = part
+
+    def get_part(_index, pos, _length):
+        part = Mock()
+        part.text.return_value = text[pos]
+        if pos == target_idx:
+            part.boundingRectangle.return_value = rect
+        else:
+            part.boundingRectangle.return_value = QRectF(42.0 + pos * 8.0, 32.0, 6.0, 10.0)
+        return part
+
+    pdf.getSelectionAtIndex.side_effect = get_part
     image = QImage(200, 200, QImage.Format_RGB32)
 
     glyphs = pdf_text._glyphs(pdf, 0, selection, image, "synthetic.pdf")
     if accepted:
-        assert len(glyphs) == 1
-        ch, box, pos = glyphs[0]
-        assert ch == "." and pos == 0 and box.width() > 0 and box.height() > 0
+        assert len(glyphs) == len(text)
+        ch, box, pos = glyphs[target_idx]
+        assert ch == text[target_idx] and pos == target_idx and box.width() > 0 and box.height() > 0
     else:
         assert glyphs == ()
 
 
-def test_clipped_column_does_not_taint_right_columns_or_trigger_ocr(qapp, tmp_path, monkeypatch):
+def test_tiny_isolated_hidden_digit_on_rule_returns_none(qapp, tmp_path):
+    pdf_path = tmp_path / "hidden_01pt_digit.pdf"
+    _write_raw_pdf(pdf_path, ["BT /F 0.1 Tf 50 720 Td 3 Tr (9) Tj ET 0 g 40 720 480 1 re f"])
+    (page,), problems = collect_pages([str(pdf_path)], qapp)
+    assert not problems
+    image = page.render()
+    assert pdf_text.read_pdf_text(*page.pdf_source(), image) is None
+    page.source.close()
+
+
+def test_invisible_minus_with_vector_dash_preserves_negative_amount(qapp, tmp_path):
+    stream = (
+        "0.5 w "
+        "40 660 240 90 re S "
+        "40 690 m 280 690 l S 40 720 m 280 720 l S "
+        "160 660 m 160 750 l S "
+        "BT /F 14 Tf 50 730 Td (Item) Tj 120 0 Td (Amount) Tj ET "
+        "BT /F 14 Tf 50 700 Td (Row1) Tj 120 0 Td (100000) Tj ET "
+        "BT /F 14 Tf 50 670 Td (Row2) Tj ET "
+        "BT /F 14 Tf 170 670 Td 3 Tr (-) Tj 0 Tr (123456) Tj ET "
+        "0 g 170 675.5 4.5 1 re f"
+    )
+    pdf_path = tmp_path / "invisible_minus.pdf"
+    _write_raw_pdf(pdf_path, [stream])
+    (page,), problems = collect_pages([str(pdf_path)], qapp)
+    assert not problems
+    image = page.render()
+    engine = OCREngine()
+    with patch.object(engine, "recognize_image", wraps=engine.recognize_image) as spy:
+        results = pdf_text.read_pdf_text(*page.pdf_source(), image, recognizer=engine)
+    page.source.close()
+
+    assert results is not None
+    # 仅受影响的负号单元格走 1 次局部 OCR，同行左侧 Row2 与其余行保持原生直读。
+    assert spy.call_count == 1
+    assert spy.call_args.args[0].width() < image.width() / 2
+    native_texts = {r.text for r in results if r.pdf_text}
+    assert {"Item", "Amount", "Row1", "100000", "Row2"} <= native_texts
+    assert "123456" not in native_texts
+    model = Mock()
+    model.suggest_grid.return_value = None
+    _, (table,) = analysis.analyze(image, results, structure_recognizer=model)
+    doc = build_document(table.tokens, table.suggestion.selected.grid)
+    assert doc.rows == (("Item", "Amount"), ("Row1", "100000"), ("Row2", "-123456"))
+
+
+def test_clipped_column_isolates_only_clipped_cell_to_local_ocr(qapp, tmp_path, monkeypatch):
     xs = [30 + i * 66 for i in range(9)]
     ys = [800 - i * 18 for i in range(12)]
     parts = ["1.0 w "]
@@ -186,7 +250,11 @@ def test_clipped_column_does_not_taint_right_columns_or_trigger_ocr(qapp, tmp_pa
 
     pdf_path = tmp_path / "clipped_col0.pdf"
     _write_raw_pdf(pdf_path, ["".join(parts)])
-    recognize = Mock(side_effect=AssertionError("列宽裁切空白字符不应触发同行误杀 OCR"))
+
+    def fake_ocr(crop, **_kw):
+        return (OCRResult(QRect(16, 16, 60, 20), "SubTotal", 0.95),)
+
+    recognize = Mock(side_effect=fake_ocr)
     monkeypatch.setattr(OCREngine, "recognize_image", recognize)
 
     (page,), problems = collect_pages([str(pdf_path)], qapp)
@@ -195,15 +263,17 @@ def test_clipped_column_does_not_taint_right_columns_or_trigger_ocr(qapp, tmp_pa
     results = pdf_text.read_pdf_text(*page.pdf_source(), image)
     page.source.close()
 
-    recognize.assert_not_called()
-    assert results is not None and all(r.pdf_text for r in results)
+    # 仅 2 处被裁单元格走局部 OCR（窄裁区），绝不静默截成 SubTo，也不连坐同行右侧 7 列干净金额。
+    assert recognize.call_count == 2
+    assert all(call.args[0].width() < image.width() / 4 for call in recognize.call_args_list)
+    assert results is not None
+    assert all(r.pdf_text for r in results if r.text != "SubTotal")
     model = Mock()
     model.suggest_grid.return_value = None
     _, (table,) = analysis.analyze(image, results, structure_recognizer=model)
-    model.suggest_grid.assert_not_called()
     doc = build_document(table.tokens, table.suggestion.selected.grid)
-    assert doc.rows[4] == ("SubTo", "000003", "D4", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
-    assert doc.rows[8] == ("SubTo", "000007", "D8", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
+    assert doc.rows[4] == ("SubTotal", "000003", "D4", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
+    assert doc.rows[8] == ("SubTotal", "000007", "D8", "-1,234.56", "2,345.67", "345.67", "1,000.00", "9,876.54")
 
 
 def test_2d_dark_redaction_isolates_only_redacted_column(qapp, tmp_path, monkeypatch):
@@ -259,7 +329,46 @@ def test_trusted_text_integral_and_overlap_equivalence():
     visible, hidden_boxes = pdf_text._trusted_text(gray, glyphs)
     visible_pos = {pos for _, _, pos in visible}
     assert visible_pos == set(range(20)) | {22}
-    assert len(hidden_boxes) == 3  # 暗底 'R' + 重叠 'A'/'B'；纯白裁切 'x' 不进 hidden_boxes
+    # 纯白平坦字 'x'、暗底 'R' 与重叠 'A'/'B' 均必须进入局部回退框，不得静默丢弃。
+    assert len(hidden_boxes) == 4
+
+
+def test_stacked_broken_upper_table_above_ruled_lower_table_not_dropped():
+    pixels = np.full((1200, 1000, 3), 255, np.uint8)
+    xs = (200, 350, 500)
+    # 上 2x2 表（y=100，行距 32，三条竖线在 y=117、145 各断 3px）
+    for y in (100, 132, 164):
+        pixels[y:y + 2, 200:502] = 0
+    for x in xs:
+        pixels[100:166, x:x + 2] = 0
+        pixels[117:120, x:x + 2] = 255
+        pixels[145:148, x:x + 2] = 255
+    # 下 6x2 表（y=200，行距 32）
+    for y in range(200, 200 + 6 * 32 + 1, 32):
+        pixels[y:y + 2, 200:502] = 0
+    for x in xs:
+        pixels[200:200 + 6 * 32 + 2, x:x + 2] = 0
+    tokens = []
+    for r in range(2):
+        y = 108 + r * 32
+        for c in range(2):
+            tokens.append(Token(f"U{r}{c}", 0.99, Rect(xs[c] + 15, y, xs[c] + 125, y + 18)))
+    for r in range(6):
+        y = 208 + r * 32
+        for c in range(2):
+            tokens.append(Token(f"L{r}{c}", 0.99, Rect(xs[c] + 15, y, xs[c] + 125, y + 18)))
+    tokens = tuple(tokens)
+
+    regions = analysis.document_regions(pixels, tokens)
+    assert len(regions) == 2
+    image = QImage(pixels.data, 1000, 1200, pixels.strides[0], QImage.Format_BGR888).copy()
+    model = Mock()
+    model.suggest_grid.return_value = None
+    _, tables = analysis.analyze(image, tokens=tokens, structure_recognizer=model)
+    assert len(tables) == 2
+    assert sum(len(t.tokens) for t in tables) == 16
+    assert [(t.suggestion.selected.grid.row_count, t.suggestion.selected.grid.column_count)
+            for t in tables] == [(2, 2), (6, 2)]
 
 
 def test_borderless_45r_merges_aligned_candidates_and_caps_rule_masks():
