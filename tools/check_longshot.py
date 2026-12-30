@@ -20,6 +20,7 @@ from capture import DesktopCapture, ScreenFrame
 from tests.longshot_support import Desktop, Replay, drain, image_of, observe, wait
 from contextlib import contextmanager
 from styles import apply_theme, tokens as T
+from ui import AppButton, AppSegmented, tinted_icon
 
 
 app = QApplication([])
@@ -653,22 +654,27 @@ def check_geometry(bar):
     assert not bar.undo.isVisible()
     rects = [QRect(b.mapTo(bar, QPoint()), b.size()) for b in buttons]
     assert len(buttons) == 7
-    assert [b.text() for b in buttons if b.property("class") == "primary"] == ["完成"]
+    assert all(isinstance(b, AppButton) for b in buttons)
+    assert [b.text() for b in buttons if b.kind == "primary"] == ["完成"]
+    assert bar._toggle.property("class") == bar.overview.property("class") == "outline"
+    assert isinstance(bar.mode.parentWidget(), AppSegmented)
+    assert bar.manual.parentWidget() is bar.mode.parentWidget()
+    assert bar.manual.size() == bar.manual.sizeHint() == bar.mode.size()
+    assert bar.direction.width() == 32 and bar.direction.kind == bar._cancel.kind == "icon"
     assert len({rect.center().y() for rect in rects}) == 3
     assert bar._cancel.width() == 32 and bar.direction.text() in ("纵向", "横向") and "向" in bar.direction.toolTip()
     for i, button in enumerate(buttons):
         assert button.isVisible() and button.height() == 32
-        if button in (bar.direction, bar._toggle, bar._finish_button, bar._cancel):
-            assert button.iconSize().width() == 16 and not button.icon().isNull()
+        if button in (bar.manual, bar.mode):
+            assert button.text() in ("手动", "自动")
         else:
-            assert button.text() in ("手动", "自动", "看全图", "跟随末端")
+            assert T.GEMINI_METRICS["iconSize"] == 16 and button._symbol
+            assert not tinted_icon(button._symbol, T.LIGHT["foreground"]).isNull()
         assert bar.rect().contains(rects[i])
         assert not any(rects[i].intersects(rect) for rect in rects[:i])
-        if button.text():
-            required = button.fontMetrics().horizontalAdvance(button.text())
-            if not button.icon().isNull():
-                required += 2 * 14 + 16 + 6
-            assert button.width() >= required
+        assert button.width() >= button.sizeHint().width()
+        if button.kind != "icon" and button._symbol:
+            assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 2 * 14 + 16 + 6
     assert "取消 (Esc)" == bar._cancel.toolTip()
     for button in buttons:
         key = {"暂停": "Space", "继续": "Space", "取消": "Esc", "完成": "Enter"}.get(button.text())
@@ -685,10 +691,11 @@ def check_switches():
     bar = flow._bar
     check_geometry(bar)
     assert bar.mode.text() == "自动" and bar.manual.isChecked() and not bar.mode.isChecked() and bar._toggle.text() == "暂停"
+    assert bar._toggle._symbol == "pause" and bar.direction._symbol == "arrow-down"
     assert "29000" not in bar._status.text()
     QTest.mouseClick(bar.direction, Qt.LeftButton)
     e = flow.engine
-    assert e.snapshot.horizontal and e._span == 160
+    assert e.snapshot.horizontal and e._span == 160 and bar.direction._symbol == "arrow-right"
     bar.direction.click()
     assert not e.snapshot.horizontal and e._span == 400
     e._timer.stop()
@@ -705,6 +712,7 @@ def check_switches():
     assert e.snapshot.size_px[1] == 490
     QTest.keyClick(bar._finish_button, Qt.Key_Space)
     assert not e._timer.isActive() and bar._toggle.text() == '继续' and not delivered
+    assert bar._toggle._symbol == 'play'
     check_geometry(bar)
     QTest.keyClick(bar.mode, Qt.Key_Space)
     assert e._timer.isActive() and bar._toggle.text() == '暂停' and not bar.mode.isChecked()
@@ -933,7 +941,10 @@ def check_growth():
         check_geometry(bar)
     assert bar.height() == 810
     width = bar._preview.pixmap().width()
+    assert bar.overview.text() == "全图" and bar.overview._symbol == "maximize"
+    assert bar._preview.pixmap().toImage().pixelColor(0, 0).alpha() == 0
     bar.overview.click()
+    assert bar.overview.text() == "跟随" and bar.overview._symbol == "longshot"
     assert bar._preview.pixmap().width() < width
     bar.overview.click()
     assert bar._preview.pixmap().width() == width

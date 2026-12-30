@@ -152,6 +152,8 @@ class AppButton(_Pill):
                 if self.kind == "icon":
                     hover = g["closeHover"] if self.objectName() == "ChromeClose" else g["hover"]
                     self._background(p, M["clear"], hover)
+                elif self.property("class") == "outline":
+                    self._background(p, g["hover"], g["selected"], g["off"])
                 else:
                     self._background(p, g["pill"], g["selected"])
                 color = g["text"]

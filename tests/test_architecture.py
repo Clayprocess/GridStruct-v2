@@ -77,7 +77,9 @@ def test_qml_architecture():
 def test_icon_sources():
     check_icon_files(ROOT)
     check_icon_references(ROOT)
-    assert len(MANIFEST) == 86
+    assert len(MANIFEST) == 88
+    assert MANIFEST['arrow-down']['codepoint'] == '0xe5db'
+    assert MANIFEST['play']['codepoint'] == '0xe037'
     assert MANIFEST['pause']['codepoint'] == '0xe034'
     paths = set()
     for key in MANIFEST:

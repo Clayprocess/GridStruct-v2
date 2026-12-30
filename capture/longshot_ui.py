@@ -1,13 +1,10 @@
 """长截图浮窗：只绘制引擎已确认的状态与缩略图。"""
 
-from PySide6.QtWidgets import (
-    QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QApplication,
-    QSizePolicy, QStyle, QStyleOptionButton,
-)
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen, QRegion
-from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QPointF, QSize, Signal
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtCore import Qt, QEvent, QRectF, QPointF, Signal
 from styles import tokens as T
-from ui import AppSegmented, floating_window_type, subscribe_theme, tinted_icon
+from ui import AppButton, AppSegmented, floating_window_type, subscribe_theme
 from .longshot_engine import EngineState, TrackStatus
 
 
@@ -84,43 +81,6 @@ class _TailHandle(QWidget):
             self.dragged.emit(bottom, True)
 
 
-class _Pill(QPushButton):
-    """保留原生按钮交互，图文间距不随平台样式变化。"""
-
-    def __init__(self, parent, text, primary=False):
-        super().__init__(text, parent)
-        self.setProperty("class", "primary" if primary else "secondary")
-        self.setIconSize(QSize(T.ICON_SIZE, T.ICON_SIZE))
-        self.setCursor(Qt.PointingHandCursor)
-        self.ensurePolished()
-        m = T.GEMINI_METRICS
-        width = self.fontMetrics().horizontalAdvance(text) + m["iconSize"] + m["iconGap"] + 2 * m["buttonPadding"]
-        self.setFixedSize(width if text else m["control"], m["control"])
-
-    def paintEvent(self, event):
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        option.icon, option.text = QIcon(), ""
-        with QPainter(self) as painter:
-            self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
-            m = T.GEMINI_METRICS
-            size = m["iconSize"]
-            inset = (self.height() - size) // 2
-            inset_x = (self.width()-size-self.fontMetrics().horizontalAdvance(self.text())-m["iconGap"])//2
-            icon = QRect(inset_x if self.text() else inset, inset, size, size)
-            painter.save()
-            if self.isCheckable() and not self.isChecked():
-                # 同一枚方向箭头在纵向时朝下。
-                painter.translate(icon.x()+icon.y()+size, icon.y()-icon.x())
-                painter.rotate(90)
-            self.icon().paint(painter, icon, Qt.AlignCenter, QIcon.Normal if self.isEnabled() else QIcon.Disabled)
-            painter.restore()
-            if self.text():
-                label = self.rect().adjusted(icon.right() + 1 + m["iconGap"], 0, -inset_x, 0)
-                painter.setPen(option.palette.buttonText().color())
-                painter.drawText(label, Qt.AlignCenter, self.text())
-
-
 class LongShotBar(QWidget):
     """选区旁的拼接预览和控制卡。"""
     finished = Signal()
@@ -138,37 +98,34 @@ class LongShotBar(QWidget):
         pad = T.SPACE_3
         layout.setContentsMargins(pad, pad - T.SHADOW_OFFSET, pad, pad + T.SHADOW_OFFSET)
         layout.setSpacing(T.SPACE_2)
-        self.direction = _Pill(self, "纵向")
-        self.direction.setCheckable(True)
-        self.direction.toggled.connect(self._update_direction)
         modes = AppSegmented([("手动", False), ("自动", True)])
         self.manual, self.mode = modes.button(False), modes.button(True)
-        for button in (self.manual, self.mode):
-            button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 2*T.SPACE_2)
-            button.setToolTip(button.text() + "滚动")
-        self._cancel = _Pill(self, "")
+        self.manual.setToolTip("手动滚动")
+        self.mode.setToolTip("自动滚动")
+        self.direction = AppButton("纵向", kind="icon", icon="arrow-down")
+        self.direction.setCheckable(True)
+        self.direction.toggled.connect(self._update_direction)
+        self._cancel = AppButton("取消", kind="icon", icon="x", shortcut="Esc")
         self._cancel.setAccessibleName("取消")
-        self._cancel.setToolTip("取消 (Esc)")
         self._cancel.clicked.connect(self.close)
         top = QHBoxLayout()
         top.setSpacing(T.SPACE_1)
-        top.addWidget(self.direction)
-        top.addStretch()
         top.addWidget(modes)
         top.addStretch()
+        top.addWidget(self.direction)
         top.addWidget(self._cancel)
         layout.addLayout(top)
 
-        self._toggle = _Pill(self, "暂停")
+        self._toggle = AppButton("暂停", icon="pause", shortcut="Space")
+        self._toggle.setProperty("class", "outline")
         self._toggle.clicked.connect(self.toggled.emit)
-        self._finish_button = _Pill(self, "完成", primary=True)
-        self._finish_button.setToolTip("完成 (Enter)")
+        self._finish_button = AppButton("完成", kind="primary", icon="check", shortcut="Enter")
         self._finish_button.clicked.connect(self.finished.emit)
         self._finish_button.setEnabled(False)
         actions = QHBoxLayout()
-        for button in (self._toggle, self._finish_button):
-            button.setMaximumWidth(T.LONGSHOT_PANEL_WIDTH)
-            actions.addWidget(button, 1)
+        actions.setSpacing(T.SPACE_2)
+        actions.addWidget(self._toggle, 1)
+        actions.addWidget(self._finish_button, 1)
         layout.addLayout(actions)
         self._status = QLabel("向下滚动开始拼接")
         self._status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -176,21 +133,15 @@ class LongShotBar(QWidget):
         self._size = QLabel()
         self._size.setObjectName("LongShotSize")
         self._size.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.overview = QPushButton("看全图")
-        self.overview.setObjectName("ShotLink")
-        self.overview.setFixedWidth(self.fontMetrics().horizontalAdvance("跟随末端") + T.SPACE_2)
-        self.overview.setFixedHeight(T.GEMINI_METRICS["control"])
+        self.overview = AppButton("全图", icon="maximize")
+        self.overview.setProperty("class", "outline")
         self.overview.setCheckable(True)
-        self.overview.setCursor(Qt.PointingHandCursor)
-        self.overview.toggled.connect(self._draw_preview)
-        meta = QHBoxLayout()
-        meta.addWidget(self._size, 1)
-        self.undo = QPushButton("撤销")
-        self.undo.setObjectName("ShotLink")
-        self.undo.setFixedSize(T.OVERLAY_HEIGHT, T.GEMINI_METRICS["control"])
-        self.undo.setToolTip("撤销底边调整")
-        self.undo.setCursor(Qt.PointingHandCursor)
+        self.overview.toggled.connect(self._view_changed)
+        self.undo = AppButton("撤销底边调整", kind="icon", icon="undo-2")
         self.undo.hide()
+        meta = QHBoxLayout()
+        meta.setSpacing(T.SPACE_1)
+        meta.addWidget(self._size, 1)
         meta.addWidget(self.undo)
         meta.addWidget(self.overview)
         layout.addLayout(meta)
@@ -204,25 +155,27 @@ class LongShotBar(QWidget):
         self._drag_offset = None
         self._max_height = T.LONGSHOT_PREVIEW_HEIGHT
         self.setFixedWidth(T.LONGSHOT_PANEL_WIDTH)
+        for button in self.findChildren(AppButton):
+            button.setCursor(Qt.PointingHandCursor)
         self._controls = layout.sizeHint().height() - self._preview.height()
         self._update_direction(False)
-        self._toggle.setToolTip("暂停 (Space)")
-        self._toggle_icon = "pause"
-        subscribe_theme(self._refresh_icons)
+        self._view_changed(False)
+        subscribe_theme(self._refresh_theme)
         QApplication.instance().installEventFilter(self)
 
-    def _refresh_icons(self, mode):
+    def _refresh_theme(self, mode):
         self._theme = mode
-        self._ink = T.GEMINI[mode]["text"]
-        self.direction.setIcon(tinted_icon("arrow-right", self._ink))
-        self._toggle.setIcon(tinted_icon(self._toggle_icon, self._ink))
-        self._cancel.setIcon(tinted_icon("x", self._ink))
-        self._finish_button.setIcon(tinted_icon("check", T.GEMINI_METRICS["white"]))
+        self._draw_preview()
         self.update()
 
     def _update_direction(self, horizontal):
-        self.direction.setText("横向" if horizontal else "纵向")
+        self.direction.set_symbol("横向" if horizontal else "纵向", "arrow-right" if horizontal else "arrow-down")
         self.direction.setToolTip("横向，点击切换为纵向" if horizontal else "纵向，点击切换为横向")
+
+    def _view_changed(self, whole):
+        self.overview.set_symbol("跟随" if whole else "全图", "longshot" if whole else "maximize")
+        self.overview.setToolTip("跟随拼接末端" if whole else "查看完整长图")
+        self._draw_preview()
 
     def paintEvent(self, event):
         rect = QRectF(self.rect()).adjusted(T.SPACE_1, T.SPACE_1, -T.SPACE_1, -T.SPACE_1)
@@ -236,7 +189,7 @@ class LongShotBar(QWidget):
                 painter.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
                 painter.drawRoundedRect(rect.adjusted(-spread, -spread, spread, spread),
                                         radius + spread, radius + spread)
-            painter.setBrush(QColor(T.GEMINI[self._theme]["canvas"]))
+            painter.setBrush(QColor(T.GEMINI[self._theme]["popup"]))
             painter.drawRoundedRect(rect.translated(0, -T.SHADOW_OFFSET), radius, radius)
 
     def eventFilter(self, watched, event):
@@ -339,12 +292,11 @@ class LongShotBar(QWidget):
         elif snapshot.state == EngineState.CAPTURING:
             label, icon = '暂停', 'pause'
         else:
-            label, icon = ('开始' if snapshot.state == EngineState.IDLE else '继续'), 'arrow-right'
-        self._toggle.setText(label)
-        self._toggle.setToolTip(label if snapshot.locked_out else label + ' (Space)')
-        if icon != self._toggle_icon:
-            self._toggle_icon = icon
-            self._toggle.setIcon(tinted_icon(icon, self._ink))
+            label, icon = ('开始' if snapshot.state == EngineState.IDLE else '继续'), 'play'
+        if self._toggle.text() != label:
+            self._toggle.set_symbol(label, icon)
+            if snapshot.locked_out:
+                self._toggle.setToolTip(label)
 
     def set_preview_image(self, image):
         self._image = image
@@ -352,7 +304,6 @@ class LongShotBar(QWidget):
 
     def _draw_preview(self):
         whole = self.overview.isChecked()
-        self.overview.setText("跟随末端" if whole else "看全图")
         if self._image is None:
             return
         s, image = self._snapshot, self._image
@@ -377,18 +328,32 @@ class LongShotBar(QWidget):
             image = image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             length = w if s.horizontal else h
             start, end = start/length, end/length
-        preview = QPixmap.fromImage(image)
+        # QLabel 的圆角背景不会裁剪图像，缩略图和视口描边共用同一条轮廓。
+        preview = QPixmap(image.size())
+        preview.fill(Qt.transparent)
         preview.setDevicePixelRatio(dpr)
+        bounds = QRectF(QPointF(), preview.deviceIndependentSize())
+        path = QPainterPath()
+        path.addRoundedRect(bounds.adjusted(.5, .5, -.5, -.5), T.RADIUS_LG, T.RADIUS_LG)
         with QPainter(preview) as painter:
-            painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), 1))
-            rect = QRectF(QPointF(), preview.deviceIndependentSize())
-            if s.horizontal:
-                rect.setRight(end*rect.width())
-                rect.setLeft(start*preview.deviceIndependentSize().width())
-            else:
-                rect.setBottom(end*rect.height())
-                rect.setTop(start*preview.deviceIndependentSize().height())
-            painter.drawRect(rect.adjusted(.5, .5, -.5, -.5))
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setClipPath(path)
+            painter.drawImage(bounds, image)
+            painter.setClipping(False)
+            painter.setPen(QPen(QColor(T.GEMINI[self._theme]["edge"]), T.HAIRLINE))
+            painter.drawPath(path)
+            if start > 0 or end < 1:
+                rect = QRectF(bounds)
+                if s.horizontal:
+                    rect.setLeft(start*bounds.width())
+                    rect.setRight(end*bounds.width())
+                else:
+                    rect.setTop(start*bounds.height())
+                    rect.setBottom(end*bounds.height())
+                viewport = QPainterPath()
+                viewport.addRect(rect.adjusted(.5, .5, -.5, -.5))
+                painter.setPen(QPen(QColor(T.LONGSHOT_FRAME), T.HAIRLINE))
+                painter.drawPath(path.intersected(viewport))
         self._preview.setPixmap(preview)
 
     def closeEvent(self, event):
