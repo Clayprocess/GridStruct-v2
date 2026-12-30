@@ -11,7 +11,7 @@ from time import monotonic
 import weakref
 
 import numpy as np
-from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor, QGuiApplication, QImage, QRegion
 
 from . import longshot_platform as platform
@@ -376,6 +376,7 @@ class _Result:
     message: str = ''
     manual_notches: float = 0
     seq: int = 0
+    point: QPoint | None = None
 
 
 class _Mailbox(QObject):
@@ -492,11 +493,12 @@ class LongShotWorker(Thread):
             image.reinterpretAsFormat(QImage.Format_RGB32)
             return sequence, tail, image
         if kind == 'park':
+            seq, *args = data
             try:
-                point = platform.find_quiet_cursor_point(sequence.rows(sequence.inner), *data)
+                point = platform.find_quiet_cursor_point(sequence.rows(sequence.inner), *args)
             except OSError:
                 point = None
-            return sequence, tail, point
+            return sequence, tail, _Result(sequence.stats, sequence.track, seq=seq, point=point)
         message = ''
         motion = None
         seq = 0
@@ -562,6 +564,7 @@ class LongShotEngine(QObject):
         self._state = EngineState.IDLE
         self._generation = 0
         self._tail_seq = 0
+        self._park_seq = 0
         self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._on_timer)
         self._settle = QTimer(self, singleShot=True, interval=200)
@@ -760,8 +763,9 @@ class LongShotEngine(QObject):
                 self.snapshotChanged.emit(self.snapshot)
             return
         self._automatic = True
+        self._park_seq += 1
         self._publish('正在准备自动滚动')
-        self._worker.post('park', (self._bounds, self.manager.logical_rect_to_physical(self._bar()),
+        self._worker.post('park', (self._park_seq, self._bounds, self.manager.logical_rect_to_physical(self._bar()),
                                    self._mask(self.region.center())))
 
     def pause_for_user(self):
@@ -1156,8 +1160,9 @@ class LongShotEngine(QObject):
         if self._state == EngineState.FINISHING and kind != 'tail':
             return
         if kind == 'park':
-            if self._state == EngineState.CAPTURING and self._automatic and not self._timer.isActive():
-                self._park(result)
+            if (result.seq == self._park_seq and self._state == EngineState.CAPTURING
+                    and self._automatic and not self._timer.isActive()):
+                self._park(result.point)
             return
         old_track = self._track
         self._stats, self._track = result.stats, result.track

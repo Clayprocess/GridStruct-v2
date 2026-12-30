@@ -219,6 +219,40 @@ def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, action):
         assert np.array_equal(pixels(output[0]), page[:1500])
 
 
+def test_reenter_automatic_parks_only_after_pending_manual_frames(qapp, monkeypatch):
+    page = np.random.default_rng(69).integers(0, 256, (1500, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    entered, release = Event(), Event()
+    old, current = QPoint(40, 100), QPoint(120, 300)
+
+    def find_point(frame, *args):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(3)
+            return old
+        return current if np.array_equal(frame, page[900:]) else None
+
+    monkeypatch.setattr(platform, 'find_quiet_cursor_point', find_point)
+    with running(page[:600]) as (e, send, output), patch.object(engine.QCursor, 'setPos') as move:
+        e.set_mode(True)
+        assert entered.wait(2)
+        try:
+            e.set_mode(False)
+            for y in range(150, 901, 150):
+                e.submit_frame(page[y:y+600])
+            e.pause_for_user()
+            e.set_mode(True)
+            assert len(e._worker.queue) == 6
+        finally:
+            release.set()
+        drain(e)
+        move.assert_called_once_with(current)
+        assert e.snapshot.automatic and e._timer.isActive() and not send.called
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page)
+
+
 def test_pending_still_frame_cannot_scroll_before_parking(qapp):
     page = np.random.default_rng(68).integers(0, 256, (600, 320, 4), np.uint8)
     with running(page) as (e, send, _):
