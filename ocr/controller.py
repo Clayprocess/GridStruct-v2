@@ -192,6 +192,7 @@ class OCRController(QObject):
     等待、失败、超时都只发 statusChanged，由所在窗口在界面内展示，不弹窗打断截图。
     """
     recognized = Signal(object)
+    workbenchCreated = Signal(object)
     failed = Signal(str)
     cancelled = Signal()
     statusChanged = Signal(str, bool)
@@ -387,6 +388,7 @@ class OCRController(QObject):
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+        self.workbenchCreated.emit(dialog)
 
     def detach_pending(self, pixmap):
         """同图识别进行中转交后台任务所有权，供工作台接力结果而避免重跑 OCR。"""

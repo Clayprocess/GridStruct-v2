@@ -6,6 +6,7 @@ import logging
 from math import ceil
 from pathlib import Path
 from uuid import uuid4
+from weakref import WeakSet
 
 from PySide6.QtWidgets import (
     QWidget, QTextEdit, QMenu, QFileDialog,
@@ -19,7 +20,7 @@ from capture import QRActions, scan_qr, web_url
 from styles import tokens as T
 from ui import (
     AppButton, floating_window_type, MessageDialog, motion, subscribe_theme, menu_icon, save_error_hint, show_message,
-    show_toast, zoom_step,
+    set_topmost, show_toast, zoom_step,
 )
 
 from .cells import CellSelection, SummaryBar, hit_table, scan_tables
@@ -1023,6 +1024,7 @@ class PinWindow(_PinBase):
         self._expanded_pos = None
         self._rotation = 0
         self._ocr_controller = None
+        self._workbenches = WeakSet()
         self._document = None
         self._text_layer = None
         self._content = _PinImageView(self._base, self)
@@ -1323,6 +1325,7 @@ class PinWindow(_PinBase):
         if self._ocr_controller is None:
             self._ocr_controller = OCRController(self, layer_first=True)
             self._ocr_controller.recognized.connect(self._show_text_layer)
+            self._ocr_controller.workbenchCreated.connect(self._watch_workbench)
             self._ocr_controller.statusChanged.connect(self._show_ocr_status)
 
     def _recognize(self):
@@ -1358,9 +1361,34 @@ class PinWindow(_PinBase):
         from table import open_table
         document = self._document
         if not self._rotation and document is not None and document.matches(self._base):
-            open_table(self._base, document.raw_results, text_document=document, initial_mode="table")
+            dialog = open_table(self._base, document.raw_results, text_document=document, initial_mode="table")
         else:
-            open_table(self.image(), None, initial_mode="table")
+            dialog = open_table(self.image(), None, initial_mode="table")
+        self._watch_workbench(dialog)
+
+    @Slot(object)
+    def _watch_workbench(self, dialog):
+        # 工作台独立于贴图存活，同一张贴图可以打开多个识别窗口。
+        self._workbenches.add(dialog)
+        dialog.windowHandle().activeChanged.connect(self._sync_workbench_layer)
+        # 关闭时平台可能直接销毁句柄，不再发 activeChanged。
+        dialog.finished.connect(self._sync_workbench_layer)
+        self._sync_workbench_layer()
+
+    @Slot()
+    def _sync_workbench_layer(self):
+        # 临时让位不改变菜单勾选和下次恢复的置顶偏好，也不重建贴图的原生窗口。
+        if not self._topmost:
+            return
+        # Windows 原生另存为会让 Qt 的焦点窗口变空，沿模态框的父链找工作台。
+        active = QApplication.activeModalWidget() or QApplication.activeWindow()
+        while active and active not in self._workbenches:
+            active = active.parentWidget()
+        topmost = active is None
+        if topmost != bool(self.windowFlags() & Qt.WindowStaysOnTopHint):
+            set_topmost(self, topmost)
+            if active:
+                active.raise_()
 
     def _rerun_ocr(self):
         dialog = _ConfirmDialog("重新识别", "重新识别会覆盖当前结果和修改。", self,
