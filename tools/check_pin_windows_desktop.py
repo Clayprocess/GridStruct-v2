@@ -109,6 +109,10 @@ def exercise(native, pin, monitors):
                 commit.reset_mock()
                 pin.move_content_to(pos)
                 assert pin._placement.monitor == monitor
+                # 纯移动未必触发重绘。先查原生落点，再让 Qt 提交 layered window 的整数 DIP 投影。
+                frame = pin._placement.frame
+                assert pin._port.frame(pin) in (frame, monitor.backing_frame(frame))
+                pin.repaint()
                 for _ in range(2):
                     pump()
                     native.check(pin)
