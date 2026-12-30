@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 from hypothesis import HealthCheck, settings
@@ -23,6 +24,19 @@ def qapp():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown():
+    yield
+    qt_core = sys.modules.get("PySide6.QtCore")
+    if qt_core is None:
+        return
+    app = qt_core.QCoreApplication.instance()
+    if app is not None:
+        # pytest 不跑主事件循环，WA_DeleteOnClose / deleteLater 若不冲刷会跨用例堆积僵尸控件，
+        # 拖慢后续用例的首次 processEvents() 甚至触发异步等待超时。
+        app.sendPostedEvents(None, qt_core.QEvent.DeferredDelete)
 
 
 @pytest.fixture
