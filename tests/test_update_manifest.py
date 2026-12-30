@@ -772,6 +772,23 @@ def test_manifest_rejects_paths_before_download(bundle, site, path):
     assert requests == [BASE + "/manifest.json"]
 
 
+def test_stage_marker_creation_failure_removes_only_new_directory(bundle, site, monkeypatch):
+    write(bundle, APP, b"old")
+    existing = bundle.parent / ".gridstruct-update-existing"
+    existing.mkdir()
+    original_open = Path.open
+
+    def fail_marker(path, mode="r", *args, **kwargs):
+        if path.suffix == ".downloading" and mode == "xb":
+            raise PermissionError("marker denied")
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_marker)
+    with pytest.raises(PermissionError, match="marker denied"):
+        stage_site(bundle)
+    assert list(bundle.parent.glob(".gridstruct-update-*")) == [existing]
+
+
 def test_install_and_repeat(bundle, site):
     from update import apply_staged_update
 

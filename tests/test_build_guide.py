@@ -104,8 +104,8 @@ def assert_download(page, count=1):
 def test_unversioned_site(tmp_path):
     first, second = tmp_path / 'a', tmp_path / 'b'
     build_site(first, '0.5.4')
-    build_site(second, '9.9.9')
-    for name in ('index.html', 'guide.html', '_worker.js', '_routes.json'):
+    build_site(second, '9.9.9-preview.1.2')
+    for name in ('index.html', 'guide.html', '_worker.js', '_routes.json', 'favicon.ico'):
         assert (first / name).read_bytes() == (second / name).read_bytes()
     for name, title in [('index.html', 'GridStruct'), ('guide.html', 'GridStruct 使用说明')]:
         html = (first / name).read_text(encoding='utf-8')
@@ -357,6 +357,11 @@ def test_build_guide_cli_with_explicit_version_and_base_url(tmp_path):
     assert html.count("GridStruct-V2-portable.zip") == 1
 
 
+@pytest.mark.parametrize("version", ["1-alpha", "1.2-alpha.1", "1.2.3-preview.1.2", "1.2.3-beta.1", "1.2.3-rc.2"])
+def test_prerelease_portable_url(version):
+    assert portable_url(version) == portable_url("1.2.3")
+
+
 @pytest.mark.parametrize("bad_version", ["", "v0.4.0", "0.4.0-rc1", "0.4.0;whoami", "1.2.3.4", "０.５.２", "1\n"])
 def test_portable_url_rejects_invalid_version(bad_version):
     with pytest.raises(ValueError, match="无效版本号"):
@@ -515,5 +520,8 @@ def test_update_sources_and_distribution(page, monkeypatch):
     assert "保留 user-data/" in text(page.find('.//*[@id="privacy"]'))
     assert "无法从 GitHub 增量更新，也不会自动改下整包" in updates
     assert "translation-pack-v2" in updates
+    assert "设置 → 关于 → 高级更新设置" in updates
+    assert "更新通道" in updates and "稳定版（默认）、测试版或自定义更新源" in updates
+    assert "任意合法的 https:// 子路径" in updates
     assert re.search(r"≥12 位整数保留为文本.*12–15 位整数仍可.*超过 15 个数字字符", text(page.find('.//*[@id="excel"]')), re.S)
     assert page.find('.//*[@id="privacy"]//a[.="Clay Bai"]').get("href") == "https://clayclay.cc/"

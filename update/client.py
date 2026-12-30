@@ -516,5 +516,7 @@ def _stage(plan, url, progress, cancelled):
             return StagedUpdate(plan.root, directory, plan.url, plan.digest, plan.layers,
                                 plan.baseline, plan.current_version)
         except BaseException:
+            if directory.exists() and not marker.exists():
+                directory.rmdir()
             _cleanup_interrupted_downloads(plan.root)
             raise
