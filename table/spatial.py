@@ -18,6 +18,16 @@ from .image_tools import ImageTools
 _EDITORS = (QLineEdit, QTextEdit, QPlainTextEdit)
 _LABELS = {"source": "原图", "result": "结果", "reference": "译文"}
 _M = T.GEMINI_METRICS
+_INTERACTIVE_EVENTS = frozenset((
+    QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
+    QEvent.Resize, QEvent.KeyPress, QEvent.KeyRelease, QEvent.InputMethod, QEvent.Wheel,
+    QEvent.WindowDeactivate, QEvent.UngrabMouse, QEvent.NativeGesture, QEvent.FocusOut,
+    QEvent.ShortcutOverride,
+))
+_WATCHED_EVENTS = _INTERACTIVE_EVENTS | frozenset((
+    QEvent.ChildAdded, QEvent.Polish, QEvent.Hide, QEvent.LayoutRequest,
+    QEvent.DragEnter, QEvent.Show, QEvent.Paint,
+))
 
 
 class _WaitingPreview(QWidget):
@@ -201,7 +211,14 @@ class WorkbenchSplit(QWidget):
         self.result = self.panes["result"].stack
         self._sync_cards()
         self.splitter.setSizes([500] * 3)
-        QApplication.instance().installEventFilter(self)
+        # 仅监听工作台宿主及其子控件，避免全局过滤器拦截应用内非控件对象（如数万个 QGraphicsTextItem）。
+        self._watch_widget(self.host)
+
+    def _watch_widget(self, widget):
+        widget.installEventFilter(self)
+        if widget.children():
+            for child in widget.findChildren(QWidget):
+                child.installEventFilter(self)
 
     @property
     def composing(self):
@@ -394,6 +411,11 @@ class WorkbenchSplit(QWidget):
         if page is not self.waiting:
             self.waiting.image = None
         self.source.setCurrentWidget(page)
+        # 确保预览视口与画布的过滤器位于 QScrollArea 内部过滤器之前，不丢滚轮缩放与平移手势。
+        if view is not None:
+            view.viewport().installEventFilter(self)
+        if self.host._canvas is not None:
+            self.host._canvas.installEventFilter(self)
         if self._fit:
             self._fit_image()
         elif view:
@@ -732,27 +754,46 @@ class WorkbenchSplit(QWidget):
 
     def eventFilter(self, obj, event):
         kind = event.type()
-        if kind == QEvent.Hide and obj is self._view:
-            self._cell_move.stop()
-        if kind == QEvent.LayoutRequest and obj in (self.result.currentWidget(), self.panel, self.image_tools):
-            self.schedule()
-        # 文件交给文档窗口，不能由正文或单元格编辑器把路径插入草稿。
-        if (kind == QEvent.DragEnter and self.host.acceptDrops() and obj is not self.host
-                and isinstance(obj, QWidget) and obj.window() is self.host and event.mimeData().hasUrls()):
-            event.ignore()
-            return True
-        if kind == QEvent.Show and isinstance(obj, QMenu) and self.host.text_pane and obj.parentWidget():
-            view = obj.parentWidget().parentWidget()
-            if isinstance(view, QTextEdit) and self.host.text_pane.isAncestorOf(view):
-                self._guard_text_menu(obj, view)
-        if kind == QEvent.Paint and isinstance(obj, QMenu) and obj in self.host.findChildren(QMenu):
-            with QPainter(obj) as painter:
-                painter.setRenderHint(QPainter.Antialiasing)
-                draw_popup(painter, obj.rect(), T.GEMINI[self.host._mode])
-        if kind not in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
-                        QEvent.Resize, QEvent.KeyPress, QEvent.KeyRelease, QEvent.InputMethod, QEvent.Wheel,
-                        QEvent.WindowDeactivate, QEvent.UngrabMouse, QEvent.NativeGesture, QEvent.FocusOut,
-                        QEvent.ShortcutOverride):
+        if kind not in _WATCHED_EVENTS:
+            return False
+        if kind == QEvent.ChildAdded:
+            child = event.child()
+            if isinstance(child, QWidget):
+                self._watch_widget(child)
+            return False
+        if kind == QEvent.Polish:
+            # QAbstractScrollArea 等在构造后给 viewport 挂内部过滤器；Polish 时把工作台过滤器重新置顶。
+            obj.installEventFilter(self)
+            return False
+        if kind == QEvent.Hide:
+            if obj is self._view:
+                self._cell_move.stop()
+            return False
+        if kind == QEvent.LayoutRequest:
+            if obj in (self.result.currentWidget(), self.panel, self.image_tools):
+                self.schedule()
+            return False
+        if kind == QEvent.DragEnter:
+            # 文件交给文档窗口，不能由正文或单元格编辑器把路径插入草稿。
+            if (self.host.acceptDrops() and obj is not self.host
+                    and isinstance(obj, QWidget) and obj.window() is self.host and event.mimeData().hasUrls()):
+                event.ignore()
+                return True
+            return False
+        if kind == QEvent.Show:
+            if isinstance(obj, _EDITORS):
+                # 单元格编辑器在构造后会被 delegate 挂上过滤器；显示前把工作台过滤器重新置顶。
+                obj.installEventFilter(self)
+            elif isinstance(obj, QMenu) and self.host.text_pane and obj.parentWidget():
+                view = obj.parentWidget().parentWidget()
+                if isinstance(view, QTextEdit) and self.host.text_pane.isAncestorOf(view):
+                    self._guard_text_menu(obj, view)
+            return False
+        if kind == QEvent.Paint:
+            if isinstance(obj, QMenu) and obj in self.host.findChildren(QMenu):
+                with QPainter(obj) as painter:
+                    painter.setRenderHint(QPainter.Antialiasing)
+                    draw_popup(painter, obj.rect(), T.GEMINI[self.host._mode])
             return False
         if not isinstance(obj, QWidget) or obj.window() is not self.host:
             return False

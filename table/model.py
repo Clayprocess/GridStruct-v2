@@ -299,6 +299,11 @@ class TableDocument:
         return tuple(tuple(cell.text for cell in row) for row in self.cells)
 
     @cached_property
+    def column_types(self):
+        from .excel import column_types
+        return column_types(self)
+
+    @cached_property
     def findings(self):
         return findings(self)
 
@@ -328,9 +333,13 @@ class TableDocument:
         rows = list(self.cells)
         # 续表只有在表头证据不足时才检查整列数值。沿用已算过的计数，避免改一格重扫全表。
         counts = list(self._numeric_counts or ())
+        text_changed_cols = set()
         for (r, c), cell in changes.items():
-            if counts and r:
-                counts[c] += numeric_evidence(cell.text) - numeric_evidence(rows[r][c].text)
+            old = rows[r][c]
+            if cell.text != old.text:
+                text_changed_cols.add(c)
+                if counts and r:
+                    counts[c] += numeric_evidence(cell.text) - numeric_evidence(old.text)
             if rows[r] is self.cells[r]:
                 rows[r] = list(rows[r])
             rows[r][c] = cell
@@ -339,4 +348,24 @@ class TableDocument:
         document = replace(self, cells=tuple(rows))
         if counts:
             object.__setattr__(document, "_numeric_counts", tuple(counts))
+        # 单格编辑或仅改导出类型时复用未变动列的列语义，避免每次编辑全表重扫。
+        if (old_types := self.__dict__.get("column_types")) is not None:
+            if not text_changed_cols:
+                document.__dict__["column_types"] = old_types
+            else:
+                from .excel import _column_type, _header_rows, _header_type
+                old_headers = _header_rows(self)
+                new_headers = _header_rows(document)
+                if old_headers == new_headers and not (set(old_headers) & {r for r, _ in changes}):
+                    updated = list(old_types)
+                    grid = document.grid
+                    for c in text_changed_cols:
+                        for r in reversed(new_headers):
+                            mode = _header_type(document.cell(*grid.anchor(r, c)).text.strip())
+                            if mode != "auto":
+                                break
+                        else:
+                            mode = _column_type([row[c].text.strip() for row in document.cells if row[c].text.strip()])
+                        updated[c] = mode
+                    document.__dict__["column_types"] = tuple(updated)
         return document

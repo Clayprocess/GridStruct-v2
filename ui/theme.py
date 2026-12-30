@@ -28,29 +28,38 @@ class _TaskbarEvents(QAbstractNativeEventFilter):
         return False, 0
 
 
+_THEME_EVENTS = frozenset((
+    QEvent.Show, QEvent.PlatformSurface, QEvent.Polish, QEvent.DynamicPropertyChange,
+))
+
+
 class _ThemeUpdates(QObject):
     changed = Signal(str)
     icon_mode = None
 
     def eventFilter(self, watched, event):
-        if (event.type() == QEvent.Show and isinstance(watched, QWidget)
-                and watched.windowType() in (Qt.Window, Qt.Dialog)):
-            if not watched.testAttribute(Qt.WA_SetWindowIcon):
-                watched.setWindowIcon(self.parent().windowIcon())
-            if (QGuiApplication.platformName() == "windows" and not watched.parentWidget()
-                    and not watched.windowHandle().property("taskbarHwnd")):
-                hwnd = int(watched.winId())
-                watched.windowHandle().setProperty("taskbarHwnd", hwnd)
-                sync_taskbar(hwnd, mode=self.icon_mode)
-        if (event.type() == QEvent.PlatformSurface and isinstance(watched, QWindow)
-                and event.surfaceEventType() == QPlatformSurfaceEvent.SurfaceAboutToBeDestroyed
-                and (hwnd := watched.property("taskbarHwnd"))):
-            sync_taskbar(hwnd, clear=True)
-            watched.setProperty("taskbarHwnd", None)
-        if event.type() == QEvent.Polish and isinstance(watched, QMenu):
-            prepare_menu(watched)
-        if (event.type() == QEvent.DynamicPropertyChange and watched is self.parent()
-                and event.propertyName() == b"theme_mode"):
+        t = event.type()
+        if t not in _THEME_EVENTS:
+            return False
+        if t == QEvent.Show:
+            if isinstance(watched, QWidget) and watched.windowType() in (Qt.Window, Qt.Dialog):
+                if not watched.testAttribute(Qt.WA_SetWindowIcon):
+                    watched.setWindowIcon(self.parent().windowIcon())
+                if (QGuiApplication.platformName() == "windows" and not watched.parentWidget()
+                        and not watched.windowHandle().property("taskbarHwnd")):
+                    hwnd = int(watched.winId())
+                    watched.windowHandle().setProperty("taskbarHwnd", hwnd)
+                    sync_taskbar(hwnd, mode=self.icon_mode)
+        elif t == QEvent.PlatformSurface:
+            if (isinstance(watched, QWindow)
+                    and event.surfaceEventType() == QPlatformSurfaceEvent.SurfaceAboutToBeDestroyed
+                    and (hwnd := watched.property("taskbarHwnd"))):
+                sync_taskbar(hwnd, clear=True)
+                watched.setProperty("taskbarHwnd", None)
+        elif t == QEvent.Polish:
+            if isinstance(watched, QMenu):
+                prepare_menu(watched)
+        elif watched is self.parent() and event.propertyName() == b"theme_mode":
             mode = watched.property("theme_mode")
             self.refresh_icons()
             self.changed.emit(mode)
