@@ -55,7 +55,6 @@ class EngineSnapshot:
     viewport_range: tuple[int, int] = (0, 0)
     can_finish: bool = False
     can_switch_direction: bool = False
-    can_drag_tail: bool = False
     tail_committed: bool = False
     locked_out: bool = False
     extra_rows: int = 0
@@ -548,20 +547,6 @@ class _Step:
     expected_tolerance: float | None = None
 
 
-@dataclass
-class _ManualScroll:
-    """每次实际增长开启新一轮，按采样时间判断停滚，避免把后台积压算作静止。"""
-    still: int = 0
-    since: float = 0
-    bottom_candidate: bool = False
-
-    def observe_still(self, timestamp):
-        if not self.still:
-            self.since = timestamp
-        self.still += 1
-        self.bottom_candidate = self.still >= 3 and timestamp-self.since >= .35
-
-
 class LongShotEngine(QObject):
     snapshotChanged = Signal(object)
     previewUpdated = Signal(QImage)
@@ -573,7 +558,6 @@ class LongShotEngine(QObject):
         self.manager = manager
         self.snapshot = EngineSnapshot()
         self._state = EngineState.IDLE
-        self._manual_scroll = None
         self._generation = 0
         self._tail_seq = 0
         self._timer = QTimer(self, interval=16)
@@ -699,15 +683,11 @@ class LongShotEngine(QObject):
         aligned = self._track == TrackStatus.LOCKED
         direction = enabled and aligned and not (self._automatic or self._committed or self._increment)
         direction = direction and self.region == self._original_region
-        candidate = (self._state == EngineState.CAPTURING and not self._automatic
-                     and self._manual_scroll is not None and self._manual_scroll.bottom_candidate)
         resize = (not self._locked and not self._horizontal and aligned and self.tail_space > 0
                   and stats.viewport_end == stats.total_length and self._state != EngineState.FINISHING)
-        drag = resize and (candidate or self._state in (EngineState.PAUSED, EngineState.TAIL_DRAG))
         if text == _BOTTOM:
-            text = hint = _BOTTOM if drag else '疑似已到底'
+            text = hint = _BOTTOM if resize else '疑似已到底'
         else:
-            # 手滚短暂停顿只更新可操作状态，避免在「已拼接」和操作提示之间反复切换。
             hint = text + ('，可拖底边调范围，无需到底' if resize and not self._extra else '')
         if text in ('已拼接', '正在自动滚动') and MAX_STITCH_LENGTH-length < self._span:
             text = hint = f'剩余 {MAX_STITCH_LENGTH-length} px 即达上限'
@@ -716,8 +696,7 @@ class LongShotEngine(QObject):
         finish = self._state != EngineState.FINISHING and not self._release.isActive() and not self._settle.isActive()
         snapshot = EngineSnapshot(self._state, self._automatic, self._horizontal, self._track, text, hint,
                                   size, (stats.viewport_start, stats.viewport_end+self._extra),
-                                  finish, direction, drag,
-                                  bool(self._committed), self._locked, self._extra, resize)
+                                  finish, direction, bool(self._committed), self._locked, self._extra, resize)
         if snapshot != self.snapshot:
             self.snapshot = snapshot
             self.snapshotChanged.emit(snapshot)
@@ -731,7 +710,6 @@ class LongShotEngine(QObject):
         self._last_wheel = -1.
         self._settle.stop()
         self._timer.stop()
-        self._manual_scroll = None
         if self._hook is not None:
             self._hook.cancel_scroll()
         self._step = None
@@ -1134,7 +1112,7 @@ class LongShotEngine(QObject):
             else:
                 self.pause('当前位置无法滚动，请手动滚动')
 
-    def _manual_status(self, result, old_track, old_length):
+    def _manual_status(self, result, old_track):
         motion, notches = result.motion, result.manual_notches
         if (old_track != TrackStatus.LOCKED or self._track != TrackStatus.LOCKED
                 or motion.verdict == V.AMBIGUOUS or motion.competitors):
@@ -1144,13 +1122,6 @@ class LongShotEngine(QObject):
                 self._learn(motion.delta, notches)
             else:
                 self._rates.clear()
-        if self._stats.total_length > old_length:
-            self._manual_scroll = _ManualScroll()
-        elif result.motion.verdict not in _STILL:
-            # 回滚裁掉尾部后视口仍在画布末端，不能沿用上一轮的增长证据。
-            self._manual_scroll = None
-        elif self._manual_scroll is not None:
-            self._manual_scroll.observe_still(result.timestamp)
 
         if self._track != TrackStatus.LOCKED:
             return _DETACHED
@@ -1186,7 +1157,7 @@ class LongShotEngine(QObject):
             if self._state == EngineState.CAPTURING and self._automatic and not self._timer.isActive():
                 self._park(result)
             return
-        old_track, old_length = self._track, self._stats.total_length
+        old_track = self._track
         self._stats, self._track = result.stats, result.track
         text = self.snapshot.status_text
         if kind in ('drag', 'tail', 'extend'):
@@ -1220,7 +1191,7 @@ class LongShotEngine(QObject):
                     self._drive(result)
                     text = self.snapshot.status_text
             else:
-                text = self._manual_status(result, old_track, old_length)
+                text = self._manual_status(result, old_track)
         self._publish(text)
         if result.preview is not None:
             self.previewUpdated.emit(result.preview)

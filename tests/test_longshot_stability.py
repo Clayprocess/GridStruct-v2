@@ -325,14 +325,14 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
     for offset in (40, 80):
         frame = pixmap_bgra(pixmap(page[offset:offset+612], 1.5))
         observe(flow.engine, frame)
-        assert flow._handle.isVisible() and not flow.engine.snapshot.can_drag_tail
+        assert flow._handle.isVisible() and flow.engine.snapshot.can_resize
         assert '到底' not in flow._bar._status.text()
         assert flow._bar._status.text() == '已拼接'
         for _ in range(4):
             now += .15
             observe(flow.engine, frame)
         assert flow._handle.isVisible() and '无需到底' in flow._bar._status.toolTip()
-        assert flow.engine.snapshot.can_drag_tail and flow._bar._status.text() == '已拼接'
+        assert flow.engine.snapshot.can_resize and flow._bar._status.text() == '已拼接'
         assert flow._bar._toggle.text() == '暂停'
     flow._manager.capture_region = lambda r, p: pixmap(page[80:800], 1.5).copy(p)
     drag(flow, 20)
@@ -366,7 +366,7 @@ def test_drag_before_first_wheel_resumes_with_pointer_on_handle(session, monkeyp
 def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     flow, page, delivered = session
     apply_theme(qapp, mode)
-    assert flow._handle.isVisible() and not flow.engine.snapshot.can_drag_tail
+    assert flow._handle.isVisible() and flow.engine.snapshot.can_resize
     flow._toggle()
     assert flow._handle.isVisible()
     drag(flow, 40)

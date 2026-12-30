@@ -340,82 +340,61 @@ def manual_scroll(qapp, monkeypatch):
         yield e, sample, page, output
 
 
-def test_manual_bottom_needs_growth_and_stable_samples(manual_scroll):
+def test_manual_resize_does_not_flicker_when_scrolling_stops(manual_scroll):
     e, sample, _, _ = manual_scroll
-    for _ in range(5):
-        sample(0, .2)
-    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+    assert e.snapshot.can_resize and '到底' not in e.snapshot.status_text
     sample(120)
-    for _ in range(5):
-        sample(120)
-    assert not e.snapshot.can_drag_tail
-    for i in range(4):
-        sample(120, .1, blink=i % 2 == 1)
-    assert e.snapshot.can_drag_tail and '拖底边' in e.snapshot.status_tooltip
+    assert e.snapshot.can_resize
+    updates = []
+    e.snapshotChanged.connect(updates.append)
+    for i in range(5):
+        sample(120, .15, blink=i % 2 == 1)
+    assert not updates
+    assert e.snapshot.can_resize and '拖底边' in e.snapshot.status_tooltip
     assert e.snapshot.status_text == '已拼接'
     assert e.snapshot.state == EngineState.CAPTURING and e._timer.isActive()
     assert not e.snapshot.automatic and e.snapshot.size_px == (320, 720)
 
 
-def settle_manual(sample, offset):
-    sample(offset)
-    for _ in range(4):
-        sample(offset, .15)
-
-
 @pytest.mark.parametrize('horizontal', [False, True], ids=['no-space', 'horizontal'])
-def test_manual_bottom_requires_vertical_tail_space(qapp, monkeypatch, horizontal):
+def test_resize_requires_vertical_tail_space(qapp, horizontal):
     page = np.random.default_rng(674).integers(0, 256, (720, 720, 4), np.uint8)
-    now = 1.
-    monkeypatch.setattr(engine, 'monotonic', lambda: now)
     region = QRect(0, 0, 600, 600)
     with running(page if horizontal else page[:600], region=region, horizontal=horizontal) as (e, _, _):
         frame = page[:600, 100:700] if horizontal else page[100:700, :600]
-        for _ in range(5):
-            now += .2
-            observe(e, frame)
+        observe(e, frame)
         assert e.snapshot.viewport_range == (100, 700)
-        assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+        assert not e.snapshot.can_resize and '到底' not in e.snapshot.status_text
         e.pause()
-        assert not e.snapshot.can_drag_tail
+        assert not e.snapshot.can_resize
 
 
-def test_manual_bottom_rearms_only_on_new_growth(manual_scroll):
+def test_manual_resize_tracks_aligned_viewport_after_trim_and_recovery(manual_scroll):
     e, sample, _, _ = manual_scroll
-    settle_manual(sample, 120)
-    assert e.snapshot.can_drag_tail
     e._wheel(-120)
     sample(200)
-    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
-    assert e.snapshot.size_px == (320, 800)
-    settle_manual(sample, 200)
-    assert e.snapshot.can_drag_tail
+    assert e.snapshot.can_resize and e.snapshot.size_px == (320, 800)
     e._wheel(120)
     sample(80)
-    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
-    assert e.snapshot.size_px == (320, 680)
-    settle_manual(sample, 80)
-    assert not e.snapshot.can_drag_tail
-    settle_manual(sample, 180)
-    assert e.snapshot.can_drag_tail
+    assert e.snapshot.can_resize and e.snapshot.size_px == (320, 680)
+    sample(180)
     sample(1100)
-    assert e.snapshot.track == TrackStatus.DETACHED_GAP and not e.snapshot.can_drag_tail
+    assert e.snapshot.track == TrackStatus.DETACHED_GAP and not e.snapshot.can_resize
     assert '到底' not in e.snapshot.status_text and e.snapshot.state == EngineState.CAPTURING
-    settle_manual(sample, 180)
-    assert e.snapshot.track == TrackStatus.LOCKED and not e.snapshot.can_drag_tail
-    settle_manual(sample, 230)
-    assert e.snapshot.can_drag_tail and e.snapshot.size_px == (320, 830)
+    sample(180)
+    assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.can_resize
+    sample(230)
+    assert e.snapshot.can_resize and e.snapshot.size_px == (320, 830)
     e.pause()
-    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_drag_tail
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_resize
     e.resume()
-    settle_manual(sample, 230)
-    assert not e.snapshot.can_drag_tail and e.snapshot.state == EngineState.CAPTURING
+    assert e.snapshot.can_resize and e.snapshot.state == EngineState.CAPTURING
 
 
 def test_manual_bottom_drag_discards_pending_frames_and_keeps_tail_fifo(manual_scroll, monkeypatch):
     e, sample, page, output = manual_scroll
-    settle_manual(sample, 120)
-    assert e.snapshot.can_drag_tail
+    sample(120)
+    assert e.snapshot.can_resize
     entered, release = Event(), Event()
     advance = engine.ScrollSequence.advance
 
