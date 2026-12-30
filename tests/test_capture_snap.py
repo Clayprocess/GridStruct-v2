@@ -367,6 +367,19 @@ def test_press_in_old_container_waits_for_same_point(detector):
     assert c.selection_pixels == NEXT_TAB and not c._click_timer.isActive()
 
 
+def test_click_at_new_point_inside_cached_control_waits_for_overlay(detector):
+    c, d = detector
+    overlay = QRect(220, 10, 400, 320)
+    d.detect(NEXT_TAB.center())
+    reply(d, [NEXT_TAB], control=NEXT_TAB)
+    point = QPoint(240, 20)
+    c.mouse_press(event(point))
+    c.mouse_release(event(point))
+    assert c._sel.isNull() and c._click_timer.isActive()
+    reply(d, [overlay])
+    assert c.selection_pixels == overlay
+
+
 def test_press_frozen_against_late_packets(detector):
     c, d = detector
     pos = CLOSE.center()
@@ -424,6 +437,82 @@ def test_image_inside_action_beats_visual_grid(detector, kind):
     c.mouse_press(event(pos))
     c.mouse_release(event(pos))
     assert c.selection_pixels == CLOSE
+
+
+@pytest.mark.parametrize("backend", ["native", "browser", "uia"])
+@pytest.mark.parametrize("mode", ["window", "dialog", "only_dialog", "hidden", "empty", "photo", "panel", "text"])
+def test_foreground_overlapping_controls(backend, mode):
+    layer = QRect(10, 10, 780, 580)
+    content = QRect(50, 40, 600, 460)
+    small = QRect(100, 90, 35, 25)
+    back = QRect(30, 20, 700, 500) if mode == "text" else small
+    marked = mode in ("window", "dialog", "only_dialog", "hidden", "empty")
+    target = back if marked else content
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (target, [])},
+                              browsers={1} if backend == "browser" else (),
+                              uia={1} if backend == "uia" else ())
+    tree = provider._uia = FakeUiaTree({
+        "window": [("back", back), ("layer", layer)],
+        "layer": [] if mode == "empty" else [("content", content)],
+    }, {"layer": 50032 if mode in ("window", "hidden") else 50033,
+        "back": 50020 if mode == "text" else 50000, "content": 50006 if mode == "photo" else 50020})
+    tree._is_dialog = lambda node: mode in ("dialog", "only_dialog", "empty") and node.value == "layer"
+    if mode == "only_dialog":
+        tree.tree["window"] = [("layer", layer)]
+    if mode == "hidden":
+        tree._offscreen.add("layer")
+    provider._role = Mock(return_value={"photo": 40, "panel": 16, "text": 42}.get(mode, 43))
+    path = provider.hit_path(1, *small.center().toTuple())
+    if mode == "hidden":
+        assert path == [back]
+    else:
+        assert path[-1] == (layer if mode == "empty" else content)
+        assert back not in path and provider.control != back
+    provider.close()
+    assert sorted(provider.released) == sorted(provider.acquired)
+
+
+@pytest.mark.parametrize("visible", ["button", "panel", "pattern"])
+def test_frozen_pixels_resolve_reversed_sibling_hit(desktop, monkeypatch, qapp, visible):
+    panel = QRect(40, 50, 680, 470)
+    button = QRect(150, 230, 140, 60)
+    expected, behind = (button, panel) if visible == "button" else (panel, button)
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (behind, [])})
+    provider._uia = FakeUiaTree({"window": [("button", button), ("panel", panel)]},
+                                {"button": 50000, "panel": 50020})
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+    c = desktop()
+    d = c._snap
+    d._only_window = False
+    frame = c.capture.frames[0]
+    with QPainter(frame.pixmap) as p:
+        p.fillRect(panel, QColor(T.LIGHT["foreground"]))
+        if visible == "pattern":
+            for y in range(70, 510, 13):
+                p.fillRect(60, y, 640, 5, QColor(T.LIGHT["secondary"]))
+        if visible == "button":
+            p.fillRect(button, QColor(T.LIGHT["background"]))
+    d.detect(button.center())
+    settle(qapp, d)
+    assert d.pixels == expected and behind not in d._chain
+    c.mouse_press(event(button.center()))
+    c.mouse_release(event(button.center()))
+    assert c.selection_pixels == expected
+
+
+@pytest.mark.parametrize("browser", [True, False])
+def test_front_render_window_wins_even_when_content_fills_it(browser):
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (CLOSE, [])}, browsers={1} if browser else ())
+    provider.widgets = {1: [7, 8]}
+    provider._user32.IsWindowVisible = lambda hwnd: True
+    provider._user32.ScreenToClient = lambda *_: True
+    provider._user32.ChildWindowFromPointEx = lambda hwnd, *_: {1: 5, 5: 8, 8: 8}[hwnd]
+    tree = provider._uia = FakeUiaTree({7: [("back", CLOSE)], 8: [("front", WINDOW)]}, {"front": 50006})
+    tree._root = Mock(side_effect=lambda hwnd: Mock(value=hwnd))
+    assert provider.hit_path(1, *CLOSE.center().toTuple()) == [WINDOW]
+    tree._root.assert_called_once_with(8)
+    provider.close()
+    assert sorted(provider.released) == sorted(provider.acquired)
 
 
 @pytest.mark.parametrize("warm", [False, True])

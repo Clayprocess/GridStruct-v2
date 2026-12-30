@@ -17,7 +17,8 @@ def _serve(pipe):
                 if action == "warm":
                     pipe.send(provider.warm(*args))
                 elif action == "hit":
-                    pipe.send(provider.hit_path(*args))
+                    rects = provider.hit_path(*args)
+                    pipe.send((rects, provider.control, provider.weak, provider.siblings))
                 else:
                     pipe.send(provider.ancestors(pipe.poll))
     except (EOFError, OSError):
@@ -54,7 +55,9 @@ class TeamsProbe:
         self._query("warm", hwnd, cursor)
 
     def hit_path(self, hwnd, x, y):
-        return self._query("hit", hwnd, x, y) or []
+        result = self._query("hit", hwnd, x, y)
+        rects, self.control, self.weak, self.siblings = result or ([], None, False, ())
+        return rects
 
     def ancestors(self, interrupted):
         # 回退到 MSAA 时仍可滚轮选父级。补链沿用点命中的截止时间。

@@ -156,7 +156,7 @@ def blocked_server(pipe):
             time.sleep(10)
         return [BUTTON]
 
-    provider = Mock(hit_path=hit, warm=Mock(return_value=None),
+    provider = Mock(hit_path=hit, control=BUTTON, weak=False, siblings=(BUTTON, WINDOW), warm=Mock(return_value=None),
                     ancestors=Mock(return_value=[WINDOW, BUTTON]))
     with patch.object(snap, "_Accessibility", return_value=provider):
         teams._serve(pipe)
@@ -173,11 +173,13 @@ def test_teams_process_released_on_cancel_and_timeout(monkeypatch):
             stopped.clear()
             probe.warm(7, (110, 100))
             assert probe.hit_path(7, 110, 100) == [BUTTON]
+            assert probe.control == BUTTON and probe.siblings == (BUTTON, WINDOW)
             assert probe.ancestors(stopped.is_set) == [WINDOW, BUTTON]
             pid = probe._process.pid
             if cancel:
                 stopped.set()
             assert probe.hit_path(7, 120, 100) == []
+            assert probe.control is None and not probe.siblings
             assert pid not in {child.pid for child in active_children()}
     finally:
         probe.close()

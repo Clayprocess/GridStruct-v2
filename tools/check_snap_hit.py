@@ -64,6 +64,18 @@ class FakeAccessible(snap._Accessibility):
 
         class User32:
             @staticmethod
+            def ScreenToClient(*_args):
+                return True
+
+            @staticmethod
+            def ChildWindowFromPointEx(hwnd, *_args):
+                return next((w for w in reversed(fake.widgets.get(hwnd, ())) if User32.IsWindowVisible(w)), hwnd)
+
+            @staticmethod
+            def IsWindowVisible(_hwnd):
+                return True
+
+            @staticmethod
             def SendMessageTimeoutW(*_args):
                 return 1
 
@@ -84,6 +96,9 @@ class FakeAccessible(snap._Accessibility):
 
     def _is_browser(self, hwnd):
         return hwnd in self.browser_hwnds
+
+    def _class(self, hwnd):
+        return "Chrome_RenderWidgetHostHWND" if any(hwnd in group for group in self.widgets.values()) else ""
 
     def _render_widgets(self, hwnd, point=None):
         return self.widgets.get(hwnd, [])
@@ -628,6 +643,9 @@ class FakeUiaTree(snap._UiaTree):
     def _root(self, _hwnd):
         return SimpleNamespace(value="window")
 
+    def _is_dialog(self, node):
+        return False
+
     def _fetch(self, node):
         self.fetched.append(node.value)
         for name, _rect in self.tree.get(node.value, []):
@@ -667,7 +685,8 @@ def check_uia_dead_ends():
     assert uia.path(1, 20, 60) == [QRect(0, 0, 800, 600)]
     tree["web"] = [("button", QRect(10, 50, 30, 30))]
     assert uia.path(1, 20, 60) == [QRect(0, 0, 800, 600)], "刚取过的空结果先照用"
-    uia._empty_at["web"] -= snap._UIA_EMPTY_RETRY_S
+    # 越过重试边界，避免浮点时间相减后比阈值小一个舍入误差。
+    uia._empty_at["web"] -= snap._UIA_EMPTY_RETRY_S + .001
     assert uia.path(1, 20, 60) == [QRect(0, 0, 800, 600), QRect(10, 50, 30, 30)]
     assert uia.fetched.count("web") == 2 and uia.fetched.count("window") == 1, uia.fetched
     print("PASS: UIA descent backs out of empty containers (taskbar groups), keeps leaf controls, "
@@ -717,7 +736,7 @@ def check_uia():
     provider.close()
     assert provider._uia.closed
     assert sorted(provider.released) == sorted(provider.acquired), (provider.released, provider.acquired)
-    # MSAA 只到整窗（Qoder）时改用 UIA；MSAA 取得到元素时不碰 UIA。
+    # MSAA 只到整窗时改用 UIA；细目标复用已检查的 UIA 层级。
     flat = FakeAccessible({1: (WINDOW, [5]), 5: (QRect(0, 0, 800, 590), [])})
     flat._uia = FakeUiaTree({"window": [("sidebar", QRect(0, 40, 200, 560))],
                              "sidebar": [("button", QRect(10, 50, 30, 30))]})
@@ -726,9 +745,10 @@ def check_uia():
     flat.close()
     assert sorted(flat.released) == sorted(flat.acquired), (flat.released, flat.acquired)
     deep_msaa = FakeAccessible(page())
-    deep_msaa._uia = FakeUiaTree({})
-    deep_msaa.hit_path(1, 220, 155)
-    assert deep_msaa._uia.fetched == [], "MSAA 取得到元素时不查 UIA"
+    deep_msaa._uia = FakeUiaTree({"window": [("side", QRect(0, 0, 100, 600))]})
+    for x in (220, 221):
+        assert deep_msaa.hit_path(1, x, 155)[-1] == TEXT
+    assert deep_msaa._uia.fetched == ["window"], "复核前层不能随每次移动重新取树"
     # 按进程名/窗口类分流：名单外的 Electron（Qoder）当浏览器；任务栏走 UIA；普通资源管理器窗口不变。
     routing = snap._Accessibility.__new__(snap._Accessibility)
     routing._names = {1: "qoder.exe", 2: "explorer.exe", 3: "explorer.exe", 4: "excel.exe"}
