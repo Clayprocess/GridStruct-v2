@@ -279,9 +279,10 @@ def test_manifest_retry_and_github_fallback(site):
     assert "已切换到备用源下载翻译包…" in stages
     assert len([c for c in site.calls if c[1].endswith("manifest.json")]) == 1
     hosts = [host for host, _, _ in site.requests()]
-    # 每块都从 github.com 重新取得签名地址（并发线程交错，不强求逐对相邻）；不拼查询参数。
+    # 首块通过 github.com 白名单校验后缓存签名 CDN 地址，后续分块（含单块重试）直连 CDN 且不拼额外参数。
     assert set(hosts) == {"github.com", "release-assets.githubusercontent.com"}
-    assert hosts.count("github.com") == hosts.count("release-assets.githubusercontent.com")
+    assert hosts.count("github.com") == 1
+    assert hosts.count("release-assets.githubusercontent.com") > 1
     assert not any("?" in path for host, path, _ in site.calls if host != "release-assets.githubusercontent.com")
     assert chunk_starts(site, "release-assets.githubusercontent.com").count(CHUNK * 3) == 2
 
@@ -416,9 +417,24 @@ def test_cancel_stops_new_requests(site):
     assert tr.download_state(site.data) == (False, False)
 
 
+@pytest.mark.parametrize("expired_status", [403, 410])
+def test_github_redirect_cache_expiry_refreshes_through_whitelist(site, expired_status):
+    """缓存的签名 CDN 地址遇到 403/410 时清缓存，回退 github.com 重过白名单并更新缓存。"""
+    site.faults = {
+        "manifest": [lambda s, c: Reply(404)],
+        ("release-assets.githubusercontent.com", CHUNK * 2): [lambda s, *a: Reply(expired_status)],
+    }
+    assert run(site)
+    tr.verify_install(site.data)
+    hosts = [host for host, _, _ in site.requests()]
+    assert 2 <= hosts.count("github.com") <= 1 + download._WORKERS
+    assert hosts.count("github.com") < hosts.count("release-assets.githubusercontent.com")
+    assert chunk_starts(site, "release-assets.githubusercontent.com").count(CHUNK * 2) == 2
+
+
 def test_memory_stays_bounded(tmp_path, monkeypatch):
-    # 真实分块参数下合成 40 MiB 包：内存只随在途窗口增长，与文件大小无关。
-    size = 40 * 1024 * 1024
+    # 真实 4 MiB 分块参数下合成 64 MiB 包（16 块 > 窗口 12）：内存只随在途窗口增长，与文件大小无关。
+    size = 64 * 1024 * 1024
     body = bytes(range(256)) * (size // 256)
     monkeypatch.setattr(package, "ARCHIVE_BYTES", size)
     monkeypatch.setattr(package, "ARCHIVE_SHA256", sha256(body).hexdigest())
@@ -445,5 +461,5 @@ def test_memory_stays_bounded(tmp_path, monkeypatch):
         tracemalloc.stop()
     assert digests == [package.ARCHIVE_SHA256]
     calls = site.requests("release-assets.githubusercontent.com")
-    assert len(calls) == 80 and calls[0][2]["Range"] == "bytes=0-524287"
+    assert len(calls) == 16 and calls[0][2]["Range"] == f"bytes=0-{download._CHUNK - 1}"
     assert peak < (download._WINDOW + 3) * download._CHUNK, peak

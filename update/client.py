@@ -5,7 +5,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 import hashlib
-from http.client import IncompleteRead
+from http.client import BadStatusLine, HTTPException, IncompleteRead, RemoteDisconnected
 import json
 import logging
 import re
@@ -15,9 +15,9 @@ import shutil
 import ssl
 import stat
 import tempfile
-from threading import Event
+from threading import Event, Lock
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from zipfile import ZipFile
 
 from .manifest import (
@@ -33,9 +33,10 @@ NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
 RETRY_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 CHECK_ATTEMPTS = 3
 MANIFEST_TIMEOUT = 12
-# 长连接经代理时容易在首字节前卡死；分小块请求可显著缩短单次等待并支持按块重试。
-CHUNK_SIZE = 512 * 1024
-DOWNLOAD_WORKERS = 4
+# 默认 4 MiB 分块配合长连接摊薄高延迟握手；遇企业代理首字节超时自动降级回 512 KiB。
+CHUNK_SIZE = 4 * 1024 * 1024
+FALLBACK_CHUNK_SIZE = 512 * 1024
+DOWNLOAD_WORKERS = 6
 CHUNK_TIMEOUT = 20
 
 
@@ -117,11 +118,186 @@ class _Redirect(HTTPRedirectHandler):
         return redirected
 
 
-def _get(url, *, head=False, headers=None, timeout=30, partial_content=False, events=()):
+class _TransferSession:
+    """单次文件传输内复用系统证书库 SSLContext、HTTP/1.1 长连接池与已校验重定向目标。"""
+
+    def __init__(self, origin_url):
+        self.origin_url = origin_url
+        self.context = ssl.create_default_context()
+        self._lock = Lock()
+        self._idle = {}
+        self._closed = False
+        self._resolved_url = None
+        self._chunk_size = CHUNK_SIZE
+        self.fallback_chunk_size = min(CHUNK_SIZE, FALLBACK_CHUNK_SIZE)
+
+    @property
+    def chunk_size(self):
+        return self._chunk_size
+
+    def downgrade_chunk_size(self):
+        with self._lock:
+            if self._chunk_size > self.fallback_chunk_size:
+                self._chunk_size = self.fallback_chunk_size
+            return self._chunk_size
+
+    def target_url(self):
+        with self._lock:
+            return self._resolved_url or self.origin_url
+
+    def cache_url(self, final_url):
+        if not final_url or final_url == self.origin_url:
+            return
+        with self._lock:
+            self._resolved_url = final_url
+
+    def invalidate_url(self, stale_url):
+        with self._lock:
+            if self._resolved_url == stale_url:
+                self._resolved_url = None
+
+    def acquire(self, key, http_class, timeout, conn_args, tunnel_host, tunnel_headers, *, fresh=False):
+        if not fresh:
+            with self._lock:
+                pool = self._idle.get(key)
+                while pool:
+                    conn = pool.pop()
+                    if conn.sock is not None:
+                        conn.timeout = timeout
+                        if hasattr(conn.sock, "settimeout"):
+                            conn.sock.settimeout(timeout)
+                        return conn, True
+        conn = http_class(key[0], timeout=timeout, **conn_args)
+        if tunnel_host:
+            conn.set_tunnel(tunnel_host, headers=tunnel_headers)
+        return conn, False
+
+    def release(self, key, conn):
+        with self._lock:
+            if self._closed or conn.sock is None:
+                close = True
+            else:
+                self._idle.setdefault(key, []).append(conn)
+                close = False
+        if close:
+            conn.close()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            conns = [conn for pool in self._idle.values() for conn in pool]
+            self._idle.clear()
+        for conn in conns:
+            conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class _KeepAliveHTTPSHandler(HTTPSHandler):
+    """在标准 urllib 管线内复用共享 SSLContext 与 HTTP/1.1 长连接，仅回收干净读尽的 206 连接。"""
+
+    def __init__(self, session, events=()):
+        super().__init__(context=session.context)
+        self._session = session
+        self._events = events
+
+    def do_open(self, http_class, req, **http_conn_args):
+        host = req.host
+        if not host:
+            raise URLError("no host given")
+        headers = dict(req.unredirected_hdrs)
+        headers.update({k: v for k, v in req.headers.items() if k not in headers})
+        headers["Connection"] = "keep-alive"
+        headers = {name.title(): val for name, val in headers.items()}
+        tunnel_host = req._tunnel_host
+        tunnel_headers = {}
+        proxy_auth = None
+        if tunnel_host:
+            proxy_auth = headers.pop("Proxy-Authorization", None)
+            if proxy_auth is not None:
+                tunnel_headers["Proxy-Authorization"] = proxy_auth
+        key = (host, tunnel_host, proxy_auth)
+        encode_chunked = req.has_header("Transfer-encoding")
+
+        for attempt in range(2):
+            _check_cancelled(self._events)
+            conn, reused = self._session.acquire(
+                key, http_class, req.timeout, http_conn_args, tunnel_host, tunnel_headers,
+                fresh=attempt > 0,
+            )
+            try:
+                try:
+                    conn.request(req.get_method(), req.selector, req.data, headers,
+                                 encode_chunked=encode_chunked)
+                except OSError as err:
+                    raise URLError(err) from err
+                response = conn.getresponse()
+                break
+            except (URLError, HTTPException, OSError) as err:
+                conn.close()
+                cause = err.reason if isinstance(err, URLError) else err
+                # 服务端关闭空闲长连接时仅透明重建一次，绝不复用脏连接。
+                if reused and attempt == 0 and isinstance(
+                    cause, (RemoteDisconnected, BadStatusLine, ConnectionResetError, BrokenPipeError, ssl.SSLEOFError)
+                ):
+                    _check_cancelled(self._events)
+                    continue
+                raise
+            except BaseException:
+                conn.close()
+                raise
+
+        response.url = req.get_full_url()
+        response.msg = response.reason
+        if response.status != 206 or response.will_close:
+            if conn.sock:
+                conn.sock.close()
+                conn.sock = None
+            return response
+
+        session = self._session
+        close_response = response.close
+        released = False
+
+        def close():
+            nonlocal released
+            if released:
+                return
+            released = True
+            try:
+                # 必须在 close_response() 清空 fp 之前确认正文已读尽且调用方校验通过。
+                reusable = (
+                    getattr(response, "_reusable", False)
+                    and response.status == 206
+                    and response.isclosed()
+                    and response.length == 0
+                    and not response.will_close
+                    and not response.chunked
+                    and conn.sock is not None
+                )
+            finally:
+                close_response()
+            if reusable:
+                session.release(key, conn)
+            else:
+                conn.close()
+
+        response.close = close
+        return response
+
+
+def _get(url, *, head=False, headers=None, timeout=30, partial_content=False, events=(), session=None):
     # Cloudflare 会把默认 Python-urllib UA 当作自动化流量拦截（1010），需使用应用标识。
     fields = {"User-Agent": "GridStruct-V2", **(headers or {})}
     request = Request(url, method="HEAD" if head else "GET", headers=fields)
-    opener = build_opener(_Redirect(url, events))
+    handlers = [_Redirect(url, events)]
+    if session is not None:
+        handlers.append(_KeepAliveHTTPSHandler(session, events))
+    opener = build_opener(*handlers)
     _check_cancelled(events)
     response = opener.open(request, timeout=timeout)
     if any(event.is_set() for event in events):
@@ -133,6 +309,10 @@ def _get(url, *, head=False, headers=None, timeout=30, partial_content=False, ev
         response.close()
         raise HTTPError(url, status, "更新服务不可用", None, None)
     return response
+
+
+def _is_timeout(error):
+    return isinstance(error, TimeoutError) or (isinstance(error, URLError) and isinstance(error.reason, TimeoutError))
 
 
 def _retryable(error):
@@ -161,38 +341,81 @@ def _retry(action, attempts, events):
             events[-1].wait(0.5 * (attempt + 1))
 
 
-def _read_range(url, start, end, size, events):
+def _read_range(url, start, end, size, events, session=None):
     headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
-    with _get(url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True, events=events) as response:
-        if response.status != 206:
-            raise ValueError("更新服务不支持分段下载")
-        return _read_range_body(response, start, end, size)
+    target = session.target_url() if session is not None else url
+    try:
+        with _get(target, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True,
+                  events=events, session=session) as response:
+            if response.status != 206:
+                raise ValueError("更新服务不支持分段下载")
+            data = _read_range_body(response, start, end, size, events)
+            if session is not None and target == session.origin_url:
+                session.cache_url(getattr(response, "url", None))
+            return data
+    except HTTPError as error:
+        # 缓存的签名 CDN 地址过期（403/410）时清缓存，回退原始地址重新走完整重定向白名单。
+        if session is not None and target != session.origin_url and error.code in (403, 410):
+            error.close()
+            session.invalidate_url(target)
+            with _get(session.origin_url, headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True,
+                      events=events, session=session) as response:
+                if response.status != 206:
+                    raise ValueError("更新服务不支持分段下载")
+                data = _read_range_body(response, start, end, size, events)
+                session.cache_url(getattr(response, "url", None))
+                return data
+        raise
 
 
-def _fetch_chunk(url, start, end, size, events, first_attempt=0):
+def _fetch_chunk(url, start, end, size, events, session=None):
     # 自有源和企业网关可能只放行无参数的固定路径：重试始终用原地址，只靠 Range 头定位。
-    # 保留外层整层重试预算，已写盘的块不再重新下载。
     def fetch(_attempt):
-        return _retry(lambda _chunk_attempt: _read_range(url, start, end, size, events), 3, events)
+        if session is None:
+            return _read_range(url, start, end, size, events)
+        return _read_range(url, start, end, size, events, session=session)
 
-    return _retry(fetch, 3 - first_attempt, events)
+    if session is not None and end - start + 1 > session.fallback_chunk_size:
+        try:
+            return fetch(0)
+        except Exception as error:
+            if _is_timeout(error):
+                # 代理扫描 4 MiB 超时时立即降级至 512 KiB 拆分子块，避免白耗多轮大块超时。
+                step = session.downgrade_chunk_size()
+                parts = []
+                for sub_start in range(start, end + 1, step):
+                    sub_end = min(end, sub_start + step - 1)
+                    parts.append(_retry(
+                        lambda _a, s=sub_start, e=sub_end: _read_range(url, s, e, size, events, session=session),
+                        3, events,
+                    ))
+                return b"".join(parts)
+            if not _retryable(error):
+                raise
+            if isinstance(error, HTTPError):
+                error.close()
+            _check_cancelled(events)
+            events[-1].wait(0.5)
+            return _retry(fetch, 2, events)
+    return _retry(fetch, 3, events)
 
 
-def _download_ranges(layer, dest, start, report, cancelled, attempt=0):
+def _download_ranges(layer, dest, start, report, cancelled, session):
     size = layer["size"]
-    offsets = iter(range(start, size, CHUNK_SIZE))
+    offset = start
     stop = Event()
     executor = ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS, thread_name_prefix="update-download")
     pending = {}
     try:
         while True:
             _check_cancelled((cancelled,))
-            while len(pending) < DOWNLOAD_WORKERS * 2:
-                first = next(offsets, None)
-                if first is None:
-                    break
-                last = min(size, first + CHUNK_SIZE) - 1
-                future = executor.submit(_fetch_chunk, layer["url"], first, last, size, (cancelled, stop), attempt)
+            while len(pending) < DOWNLOAD_WORKERS * 2 and offset < size:
+                first = offset
+                last = min(size, first + session.chunk_size) - 1
+                offset = last + 1
+                future = executor.submit(
+                    _fetch_chunk, layer["url"], first, last, size, (cancelled, stop), session
+                )
                 pending[future] = first
             if not pending:
                 return
@@ -381,9 +604,8 @@ def verify(stream, expected, dest=None, on_chunk=None):
 def _fetch_archive(layer, archive, progress, cancelled=None):
     cancelled = cancelled or Event()
     size = layer["size"]
-    first_end = min(CHUNK_SIZE, size) - 1
-    headers = {"Range": f"bytes=0-{first_end}", "Accept-Encoding": "identity"}
     reported = 0
+    first_end = 0
 
     def report(count):
         nonlocal reported
@@ -391,29 +613,39 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
         if progress:
             progress("downloading", count)
 
-    def first_request(attempt):
-        # 仅未分段的响应可能在中途断流后需要回退进度。
-        if attempt:
-            dest.seek(0)
-            dest.truncate()
-            report(-reported)
-        report(0)
-        with _get(layer["url"], headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True,
-                  events=(cancelled,)) as response:
-            if response.status == 200:
-                verify(response, layer, dest, report)
-                return None
-            first = _read_range_body(response, 0, first_end, size)
-        dest.write(first)
-        report(len(first))
-        return attempt
-
     dest = archive.open("xb")
     try:
-        with dest:
-            attempt = _retry(first_request, 3, (cancelled,))
-            if attempt is not None and first_end + 1 < size:
-                _download_ranges(layer, dest, first_end + 1, report, cancelled, attempt)
+        with _TransferSession(layer["url"]) as session:
+            def first_request(attempt):
+                nonlocal first_end
+                # 仅未分段的响应可能在中途断流后需要回退进度。
+                if attempt:
+                    dest.seek(0)
+                    dest.truncate()
+                    report(-reported)
+                report(0)
+                first_end = min(session.chunk_size, size) - 1
+                headers = {"Range": f"bytes=0-{first_end}", "Accept-Encoding": "identity"}
+                try:
+                    with _get(layer["url"], headers=headers, timeout=CHUNK_TIMEOUT, partial_content=True,
+                              events=(cancelled,), session=session) as response:
+                        if response.status == 200:
+                            verify(response, layer, dest, report)
+                            return None
+                        first = _read_range_body(response, 0, first_end, size, (cancelled,))
+                        session.cache_url(getattr(response, "url", None))
+                except Exception as error:
+                    if _is_timeout(error) and first_end + 1 > session.fallback_chunk_size:
+                        session.downgrade_chunk_size()
+                    raise
+                dest.write(first)
+                report(len(first))
+                return attempt
+
+            with dest:
+                attempt = _retry(first_request, 3, (cancelled,))
+                if attempt is not None and first_end + 1 < size:
+                    _download_ranges(layer, dest, first_end + 1, report, cancelled, session)
         if attempt is not None:
             with archive.open("rb") as stream:
                 verify(stream, layer)
@@ -422,7 +654,7 @@ def _fetch_archive(layer, archive, progress, cancelled=None):
         raise
 
 
-def _read_range_body(response, start, end, size):
+def _read_range_body(response, start, end, size, events=()):
     # 206 缺少 Content-Range 无法确认数据位置，与错位同样按分块失败重试。
     content_range = getattr(response, "headers", {}).get("Content-Range")
     if content_range is None or not re.fullmatch(
@@ -430,10 +662,20 @@ def _read_range_body(response, start, end, size):
     ):
         raise RangeMismatch("更新服务返回的字节范围与请求不符")
     length = end - start + 1
-    data = response.read(length)
-    if len(data) != length:
-        raise DownloadIncomplete(len(data), length)
-    return data
+    chunks = []
+    remaining = length
+    while remaining > 0:
+        _check_cancelled(events)
+        part = response.read(min(262144, remaining))
+        if not part:
+            break
+        chunks.append(part)
+        remaining -= len(part)
+    received = length - remaining
+    if received != length or getattr(response, "length", None) not in (None, 0):
+        raise DownloadIncomplete(received, length)
+    response._reusable = True
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
 def _download(layer, directory, progress, cancelled):
