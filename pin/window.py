@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QGraphicsTextItem, QGraphicsPixmapItem, QFrame, QSystemTrayIcon,
 )
 from PySide6.QtGui import QDesktopServices, QPixmap, QGuiApplication, QFont, QPainter, QColor, QPen, QRegion, QTextCursor, QTransform
-from PySide6.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer, Signal, Slot
+from PySide6.QtCore import QDateTime, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, Signal, Slot
 
 from capture import QRActions, scan_qr, web_url
 from styles import tokens as T
@@ -45,6 +45,14 @@ _RESTORE_MOUSE = "右键点击托盘图标 → 取消所有贴图鼠标穿透"
 
 def _theme():
     return T.THEMES[QApplication.instance().property("theme_mode") or "light"]
+
+
+def _pin_save_path(extension, fallback):
+    from settings import get_settings
+
+    directory = get_settings().value("screenshot_dir", "") or QStandardPaths.writableLocation(fallback)
+    stamp = QDateTime.currentDateTime().toString("yyyy-MM-dd_HH-mm-ss")
+    return str(Path(directory) / f"贴图_{stamp}.{extension}")
 
 
 class _ConfirmDialog(MessageDialog):
@@ -1298,8 +1306,9 @@ class PinWindow(_PinBase):
         self._show_hud("已复制")
 
     def _save(self):
+        suggested = _pin_save_path("png", QStandardPaths.PicturesLocation)
         path, selected = QFileDialog.getSaveFileName(
-            self, "保存贴图", "贴图.png", "PNG (*.png);;JPG (*.jpg);;BMP (*.bmp)")
+            self, "保存贴图", suggested, "PNG (*.png);;JPG (*.jpg);;BMP (*.bmp)")
         if path:
             suffix = {"PNG (*.png)": ".png", "JPG (*.jpg)": ".jpg", "BMP (*.bmp)": ".bmp"}[selected]
             if not Path(path).suffix:
@@ -1530,7 +1539,8 @@ class PinTextWindow(_PinBase):
         self._show_hud("已复制")
 
     def _save(self):
-        path, _ = QFileDialog.getSaveFileName(self, "保存文字贴图", "贴图.txt", "文本文件 (*.txt)")
+        suggested = _pin_save_path("txt", QStandardPaths.DocumentsLocation)
+        path, _ = QFileDialog.getSaveFileName(self, "保存文字贴图", suggested, "文本文件 (*.txt)")
         if path:
             if not Path(path).suffix:
                 path += ".txt"

@@ -404,6 +404,7 @@ def main():
             settings = QSettings(str(directory / "settings.ini"), QSettings.IniFormat)
             settings.setValue("ocr/auto_pin", False)
             settings.setValue("ocr/direct_copy", False)
+            settings.setValue("screenshot_dir", str(directory))
             with (patch("pin.data_directory", return_value=directory),
                   patch("settings.data_directory", return_value=directory),
                   patch("settings.get_settings", return_value=settings),
@@ -442,8 +443,11 @@ def main():
                         menu_action(window, "复制图片")
                         assert pixels(app.clipboard().image()) == pixels(rotated(source, clockwise))
                         saved = directory / f"export-{dpr}-{digit}.png"
-                        with patch("pin.window.QFileDialog.getSaveFileName", return_value=(str(saved), "PNG (*.png)")):
+                        with patch("pin.window.QFileDialog.getSaveFileName",
+                                   return_value=(str(saved), "PNG (*.png)")) as choose:
                             key(window, Qt.Key_S, Qt.ControlModifier)
+                            suggested = Path(choose.call_args.args[2])
+                            assert suggested.parent == directory and suggested.match("贴图_*.png")
                             assert pixels(QImage(str(saved))) == pixels(rotated(source, clockwise))
                             saved.unlink()
                             menu_action(window, "保存为文件")
@@ -586,6 +590,12 @@ def main():
                 assert "12" in text._content.toPlainText() and "rotation" not in text.state()
                 key(text, Qt.Key_Escape)
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
+                saved = directory / "note.txt"
+                with patch("pin.window.QFileDialog.getSaveFileName", return_value=(str(saved), "")) as choose:
+                    key(text, Qt.Key_S, Qt.ControlModifier)
+                    suggested = Path(choose.call_args.args[2])
+                    assert suggested.parent == directory and suggested.match("贴图_*.txt")
+                    assert saved.read_text(encoding="utf-8") == text.state()["text"]
                 text._edit_text()
                 menu_action(text, "完成编辑")
                 assert text._content.isReadOnly() and text.isVisible() and "12" in text.state()["text"]
