@@ -412,6 +412,29 @@ def test_scanned_pdf_cells(qapp, effect):
         assert max(abs(a - b) for a, b in zip(actual.getCoords(), target.getCoords())) <= 2
 
 
+@pytest.mark.parametrize("effect", ["plain", "shadow", "inverted", "two_rows", "grain"])
+def test_faded_scan_with_gaps(qapp, effect):
+    import cv2
+
+    image, cells = pdf_table(rows=2 if effect == "two_rows" else 6, broken=True)
+    rgba = np.frombuffer(image.bits(), np.uint8).reshape(image.height(), image.width(), 4)
+    rgba[:] = cv2.GaussianBlur(rgba, (5, 5), 1.1)
+    rgba[:, :, :3] = 205 + rgba[:, :, :3] * .19
+    if effect == "shadow":
+        rgba[:, :, :3] -= np.linspace(0, 58, image.width(), dtype=np.uint8)[None, :, None]
+    if effect == "inverted":
+        image.invertPixels()
+    if effect == "grain":
+        noise = np.random.default_rng(90210).normal(0, 2, rgba.shape[:2])
+        rgba[:, :, :3] = (rgba[:, :, :3] + noise[:, :, None]).clip(0, 255)
+    grids = local_grids(image, QPoint(), image.rect())
+    if effect == "two_rows":
+        assert not grids
+    else:
+        (grid,) = grids
+        assert set(grid) == set(cells)
+
+
 def test_local_grid_repeated_stroke_beside_border(qapp):
     image, cells = pdf_table(broken=True)
     with QPainter(image) as p:
@@ -419,6 +442,16 @@ def test_local_grid_repeated_stroke_beside_border(qapp):
             p.fillRect(109, y + 8, 1, 32, DARK)
     (grid,) = local_grids(image, QPoint(), image.rect())
     assert set(grid) == set(cells)
+
+
+def test_scan_denoising_does_not_join_open_corners(qapp):
+    image, cells = pdf_table()
+    with QPainter(image) as p:
+        for cell in cells:
+            for x in (cell.left() - 1, cell.right()):
+                for y in (cell.top() - 1, cell.bottom()):
+                    p.fillRect(x - 2, y - 2, 5, 5, WHITE)
+    assert not local_grids(image, QPoint(), image.rect())
 
 
 def test_partial_roi_and_missing_divider(qapp):

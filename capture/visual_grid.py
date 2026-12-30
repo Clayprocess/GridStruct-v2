@@ -249,8 +249,24 @@ def _scan_edges(strokes, lines, cross):
 
 
 def _scanned_grids(pixels, region, cancelled):
+    import cv2
+
     background = np.median(pixels[::12, ::12])
     mask = pixels < background - 36 if background >= 128 else pixels > background + 36
+    grids = _grids_from_mask(mask, region, cancelled)
+    if grids or cancelled():
+        return grids
+    # 淡墨和纸面阴影用附近底色复核。低对比度下不接受两行特例或零星闭合框。
+    paper = cv2.blur(pixels, (17, 17))
+    contrast = cv2.subtract(paper, pixels) if background >= 128 else cv2.subtract(pixels, paper)
+    # 顺着线条降噪，横竖分别处理，避免把细线与两侧的纸面一起抹平。
+    strokes = cv2.max(cv2.blur(contrast, (1, 5)), cv2.blur(contrast, (5, 1)))
+    # 原图也须有墨迹，否则滤波会把未相接的线段延长到交点。
+    faint = _grids_from_mask((strokes >= 7) & (contrast >= 4), region, cancelled)
+    return tuple(grid for grid in faint if len(grid) >= 9 and len({cell.top() for cell in grid}) >= 3)
+
+
+def _grids_from_mask(mask, region, cancelled):
     if not mask.any():
         return ()
     xs, vertical = _scan_lines(mask.view(np.uint8), min(96, max(40, region.height() // 5)), 12)
