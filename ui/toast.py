@@ -37,6 +37,9 @@ def centered_position(rect, area, size):
                   max(area.top(), min(target.top(), area.bottom() + 1 - size.height())))
 
 
+_floating_toasts: set = set()
+
+
 class AppToast(QWidget):
     def __init__(self, text, action=None, *, anchor=None):
         flags = (Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -46,6 +49,12 @@ class AppToast(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_DeleteOnClose)
+        self._action = action
+        self._scrollable = False
+        self._persistent = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.close)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         body = QFrame()
@@ -57,6 +66,10 @@ class AppToast(QWidget):
         message = QLabel(text)
         message.setTextFormat(Qt.PlainText)
         layout.addWidget(message)
+        self._body = body
+        self._layout = layout
+        self._message = message
+        self._action_button = None
         if action is not None:
             label, callback = action
             button = QPushButton(label)
@@ -67,20 +80,13 @@ class AppToast(QWidget):
             button.clicked.connect(callback)
             button.clicked.connect(self.close)
             layout.addWidget(button)
+            self._action_button = button
         area = anchor_geometry(anchor)[1] if anchor else _available_area(QCursor.pos())
         self.ensurePolished()
-        margins = layout.contentsMargins()
-        width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * body.frameWidth()
-        if action is not None:
-            width -= button.sizeHint().width() + layout.spacing()
-        height = message.sizeHint().height()
-        if message.sizeHint().width() > width:
-            message.setWordWrap(True)
-            height = message.heightForWidth(width)
-            message.setFixedSize(width, height)
-        limit = area.height() - 2 * T.SPACE_4 - margins.top() - margins.bottom() - 2 * body.frameWidth()
+        width, height, limit = self._fit_message(text, area)
         if height > limit:
             # 极长的导出异常页码只滚动正文，右侧操作按钮始终留在屏内。
+            self._scrollable = True
             scroll = QScrollArea(body)
             scroll.setFixedSize(width, limit)
             scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
@@ -99,6 +105,45 @@ class AppToast(QWidget):
                       max(area.top(), area.bottom() - self.height() - T.TOAST_BOTTOM))
         else:
             anchor.installEventFilter(self)
+
+    def _fit_message(self, text, area):
+        margins = self._layout.contentsMargins()
+        width = area.width() - 2 * T.SPACE_4 - margins.left() - margins.right() - 2 * self._body.frameWidth()
+        if self._action_button is not None:
+            width -= self._action_button.sizeHint().width() + self._layout.spacing()
+        message = self._message
+        message.setWordWrap(False)
+        message.setMinimumSize(0, 0)
+        message.setMaximumSize(16777215, 16777215)
+        message.setText(text)
+        hint = message.sizeHint()
+        height = hint.height()
+        if hint.width() > width:
+            message.setWordWrap(True)
+            height = message.heightForWidth(width)
+            message.setFixedSize(width, height)
+        limit = area.height() - 2 * T.SPACE_4 - margins.top() - margins.bottom() - 2 * self._body.frameWidth()
+        return width, height, limit
+
+    def _try_reuse(self, text, duration):
+        if (self._action is not None or self._scrollable or not self.isVisible()
+                or self._persistent != (not duration)):
+            return False
+        area = anchor_geometry(self.parentWidget())[1]
+        _, height, limit = self._fit_message(text, area)
+        if height > limit:
+            return False
+        self._layout.invalidate()
+        self.layout().invalidate()
+        self._layout.activate()
+        self.layout().activate()
+        return True
+
+    def _restart_timer(self, duration):
+        if duration:
+            self._timer.start(duration)
+        else:
+            self._timer.stop()
 
     def display(self):
         anchor = self.parentWidget()
@@ -127,6 +172,8 @@ class AppToast(QWidget):
         return result
 
     def closeEvent(self, event):
+        self._timer.stop()
+        _floating_toasts.discard(self)
         # Qt 延迟销毁窗口。在此期间移动锚点，不应让已替换的提示再次出现。
         if anchor := self.parentWidget():
             anchor.removeEventFilter(self)
@@ -143,14 +190,21 @@ class AppToast(QWidget):
 
 def show_toast(text, action=None, *, anchor=None, duration=None):
     """action 为 (按钮文字, 回调)。同一锚点刷新短提示，持续任务可传 duration=0 并在结束时关闭。"""
-    if anchor is not None:
-        for previous in anchor.findChildren(AppToast, options=Qt.FindDirectChildrenOnly):
-            previous.close()
-    toast = AppToast(text, action, anchor=anchor)
-    toast.display()
     if duration is None:
         duration = T.TOAST_MS if action is None else T.TOAST_ACTION_MS
-    if duration:
-        # 无父窗口时闭包持有提示直到超时，提前关闭则由 Qt 取消回调。
-        QTimer.singleShot(duration, toast, lambda: toast.close())
+    if anchor is not None:
+        existing = anchor.findChildren(AppToast, options=Qt.FindDirectChildrenOnly)
+        if action is None and len(existing) == 1 and existing[0]._try_reuse(text, duration):
+            toast = existing[0]
+            toast.display()
+            toast._restart_timer(duration)
+            return toast
+        for previous in existing:
+            previous.close()
+    toast = AppToast(text, action, anchor=anchor)
+    toast._persistent = not duration
+    if anchor is None:
+        _floating_toasts.add(toast)
+    toast.display()
+    toast._restart_timer(duration)
     return toast

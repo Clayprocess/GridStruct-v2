@@ -3,6 +3,8 @@
 动作使用统一图标，色块、线型和端点直接预览画布效果。
 """
 
+from functools import cache
+
 from PySide6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, QTimer, Slot
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
@@ -19,8 +21,20 @@ _COLOR_NAMES = ("红", "黑", "白", "蓝", "绿", "黄")
 _SWATCH = T.ICON_SIZE
 
 
+def _theme_mode():
+    return QApplication.instance().property("theme_mode") or "light"
+
+
 def _theme():
-    return T.THEMES[QApplication.instance().property("theme_mode") or "light"]
+    return T.THEMES[_theme_mode()]
+
+
+_preview_cache: dict = {}
+
+
+@cache
+def _font_families():
+    return tuple(name for name in QFontDatabase.families() if not QFontDatabase.isPrivateFamily(name))
 
 
 _ICON = QSize(_SWATCH, _SWATCH)
@@ -32,13 +46,14 @@ _PREVIEW = QSize(36, 16)
 _SWATCH_BOX = QSize(T.SWATCH_SIZE, T.SWATCH_SIZE)
 
 
-def _ringed(draw):
+def _ringed(draw, ring_color=None):
     """选中时外圈加一道描边环。QSS 的圆角边框不抗锯齿，在 125%/150% 缩放下会发毛、变成方圆。"""
+    color = QColor(_theme()["ring"]) if ring_color is None else ring_color
     icon = painted_icon(_SWATCH_BOX, draw)
 
     def ring(p, r):
         draw(p, r)
-        p.setPen(QPen(QColor(_theme()["ring"]), 1.5))
+        p.setPen(QPen(color, 1.5))
         p.setBrush(Qt.NoBrush)
         radius = T.SWATCH_SIZE / 2 - T.OVERLAY_SPACING
         p.drawEllipse(r.center(), radius, radius)
@@ -49,34 +64,62 @@ def _ringed(draw):
 def _swatch_icon(color, current=False):
     # 色块是数据（颜色值）而非图标。圆形是预设色；方形是"当前颜色"，点开自定义取色，
     # 同 PixPin 调色板里那块最大的当前色。白色色块需要描边才能在浅色面板上看见。
+    c = QColor(color)
+    mode = _theme_mode()
+    key = ("swatch", c.rgba(), current, mode)
+    cached = _preview_cache.get(key)
+    if cached is not None:
+        return cached
+    theme = T.THEMES[mode]
+    swatch_ring = QColor(theme["swatch_ring"])
+    ring_color = QColor(theme["ring"])
+
     def draw(p, r):
         # 深色主题的 border 与面板几乎同色，黑色色块会消失，描边用专门的 swatch_ring。
-        p.setPen(QPen(QColor(_theme()["swatch_ring"]), 1))
-        p.setBrush(QColor(color))
+        p.setPen(QPen(swatch_ring, 1))
+        p.setBrush(c)
         if current:
             p.drawRoundedRect(r.adjusted(2.5, 2.5, -2.5, -2.5), T.RADIUS_SM, T.RADIUS_SM)
         else:
             p.drawEllipse(r.center(), T.SWATCH_FACE / 2, T.SWATCH_FACE / 2)
-    return _ringed(draw)
+
+    icon = _ringed(draw, ring_color)
+    if len(_preview_cache) > 256:
+        _preview_cache.clear()
+    _preview_cache[key] = icon
+    return icon
 
 
-def _two_state(draw, size=_ICON):
+def _two_state(cache_key, draw, size=_ICON):
     """未选中用弱化色、选中用前景色，和分段控件里文字的两态一致。"""
     def render():
-        t = _theme()
+        mode = _theme_mode()
+        key = ("two_state", cache_key, mode)
+        cached = _preview_cache.get(key)
+        if cached is not None:
+            return cached
+        t = T.THEMES[mode]
         icon = QIcon()
-        for state, key in ((QIcon.Off, "muted_foreground"), (QIcon.On, "foreground")):
-            color = QColor(t[key])
+        for state, role in ((QIcon.Off, "muted_foreground"), (QIcon.On, "foreground")):
+            color = QColor(t[role])
             painted_icon(size, lambda p, r, c=color: draw(p, c, r), icon, QIcon.Normal, state)
+        _preview_cache[key] = icon
         return icon
     return render
 
 
 def _symbol(name):
     def render():
-        theme = _theme()
+        mode = _theme_mode()
+        key = ("symbol", name, mode)
+        cached = _preview_cache.get(key)
+        if cached is not None:
+            return cached
+        theme = T.THEMES[mode]
         icon = tinted_icon(name, theme["muted_foreground"], icon=QIcon())
-        return tinted_icon(name, theme["foreground"], icon=icon, state=QIcon.On)
+        icon = tinted_icon(name, theme["foreground"], icon=icon, state=QIcon.On)
+        _preview_cache[key] = icon
+        return icon
     return render
 
 
@@ -84,7 +127,7 @@ def _cap_icon(cap):
     def draw(p, c, r):
         p.setPen(QPen(c, 6, Qt.SolidLine, cap))
         p.drawLine(QPointF(5, r.center().y()), QPointF(r.right() - 5, r.center().y()))
-    return _two_state(draw)
+    return _two_state(("cap", cap), draw)
 
 
 def _join_icon(join):
@@ -92,11 +135,16 @@ def _join_icon(join):
         p.setPen(QPen(c, 4, Qt.SolidLine, Qt.FlatCap, join))
         p.setBrush(Qt.NoBrush)
         p.drawPolyline([QPointF(2.5, 13), QPointF(8, 5), QPointF(13.5, 13)])
-    return _two_state(draw)
+    return _two_state(("join", join), draw)
 
 
 def _endpoint_icon(start, head):
-    color = QColor(_theme()["foreground"])
+    mode = _theme_mode()
+    key = ("endpoint", start, head, mode)
+    cached = _preview_cache.get(key)
+    if cached is not None:
+        return cached
+    color = QColor(T.THEMES[mode]["foreground"])
 
     def draw(p, r):
         # 画布箭头会按线长限制头部，缩到菜单尺寸后开口消失。这里单独放大端点，杆线止于开口前。
@@ -119,7 +167,9 @@ def _endpoint_icon(start, head):
             p.setBrush(color)
         p.drawPath(path)
 
-    return painted_icon(_ICON, draw)
+    icon = painted_icon(_ICON, draw)
+    _preview_cache[key] = icon
+    return icon
 
 
 def _arrow_preview(p, color, r, arrow_type):
@@ -198,7 +248,9 @@ class ToolOptions(QWidget):
         self._controls.addLayout(self._layout)
         self._bindings = []
         self._icons = []
+        self._palette_icons = []
         self._tool_id = ""
+        self._init_palette()
         canvas.optionsChanged.connect(self.sync_tool)
         canvas.textColorChanged.connect(self._sync_color)
         self.setVisible(False)
@@ -211,7 +263,7 @@ class ToolOptions(QWidget):
     @Slot(str)
     def _refresh_icons(self, _mode):
         # 不重放数值与字体绑定，保留尚未提交的输入及焦点。
-        for button, render in self._icons:
+        for button, render in (*self._palette_icons, *self._icons):
             button.setIcon(render())
 
     def sync_tool(self, tool_id):
@@ -230,7 +282,7 @@ class ToolOptions(QWidget):
         # 子布局恢复横排后必须清掉外层缓存，否则重复测量时会在折行与单行之间跳动。
         frame.invalidate()
         frame.activate()
-        if self._palette.count():
+        if not self._palette_row.isHidden():
             first = self._leading if self._leading.count() else self._layout
             separator = first.itemAt(0).widget()
             separator.show()
@@ -243,7 +295,7 @@ class ToolOptions(QWidget):
     def set_tool(self, tool_id):
         # 在已显示的布局里添加控件，Qt 会延迟到下一轮才显示；整行重建后一起显示才能立即量准。
         self.hide()
-        for layout in (self._palette, self._leading, self._layout):
+        for layout in (self._leading, self._layout):
             while layout.count():
                 item = layout.takeAt(0)
                 if item.widget() is not None:
@@ -253,8 +305,10 @@ class ToolOptions(QWidget):
         self._icons.clear()
         self._tool_id = tool_id
         if not tool_id:
+            self._palette_row.hide()
             return
         if tool_id in ("smart", "same", "spotlight"):
+            self._palette_row.hide()
             if tool_id != "spotlight":
                 self._redaction_mode()
                 self._separator()
@@ -270,7 +324,10 @@ class ToolOptions(QWidget):
         more = []
         split = 0
         if tool_id not in ("mosaic", "eraser"):
-            self._colors("color")
+            self._palette_row.show()
+            self._bind("color", self._palette_row, self._refresh_palette)
+        else:
+            self._palette_row.hide()
         if tool_id in ("rect", "ellipse", "arrow", "line", "polyline", "pencil", "highlight", "magnifier"):
             self._separator()
             self._spin("width", 1, 30, "粗细", "mouse")
@@ -351,6 +408,8 @@ class ToolOptions(QWidget):
         self._sync(tool_id)
         # 选项点击结束后把下一条工具命令还给画布；数值输入仍保留到提交为止。
         for button in self.findChildren(QToolButton):
+            if button.parent() is self._palette_row:
+                continue
             if button.objectName() in ("Segment", "MoreOptions", "Swatch"):
                 button.ensurePolished()
                 button.setFixedHeight(T.GEMINI_METRICS["control"])
@@ -384,29 +443,39 @@ class ToolOptions(QWidget):
         layout.setSpacing(T.OVERLAY_SPACING)
         return row
 
-    def _colors(self, key):
+    def _init_palette(self):
+        # 调色盘跨工具常驻，切换工具只改显隐和选中态，避免反复销毁重建 7 个色块。
         row = self._row()
         self._palette.addWidget(row, 0, Qt.AlignLeft)
-        current = self._color_button(key, row)
+        current = self._color_button("color", row)
         current.setToolTip("当前颜色，点击自定义")
         group = QButtonGroup(row)
         buttons = {}
         for name, color in zip(_COLOR_NAMES, T.ANNOTATION_COLORS):
             button = self._swatch_button(row, name)
-            self._bind_icon(button, lambda c=color: _swatch_icon(c))
-            button.clicked.connect(lambda _=False, c=color: self._pick_preset(key, c))
+            render = lambda c=color: _swatch_icon(c)
+            self._palette_icons.append((button, render))
+            button.setIcon(render())
+            button.clicked.connect(lambda _=False, c=color: self._pick_preset("color", c))
             group.addButton(button)
             buttons[color] = button
+        for button in (current, *buttons.values()):
+            button.ensurePolished()
+            button.setFixedSize(T.GEMINI_METRICS["control"], T.GEMINI_METRICS["control"])
+            button.clicked.connect(self._canvas.restore_focus)
+        self._palette_row = row
+        self._palette_current = current
+        self._palette_group = group
+        self._palette_buttons = buttons
+        row.hide()
 
-        def refresh(_):
-            value, mixed = self._canvas.foreground()
-            current.setIcon(_swatch_icon(value, current=True))
-            group.setExclusive(False)
-            for color, button in buttons.items():
-                button.setChecked(not mixed and color == value.name())
-            group.setExclusive(True)
-
-        self._bind(key, row, refresh)
+    def _refresh_palette(self, _):
+        value, mixed = self._canvas.foreground()
+        self._palette_current.setIcon(_swatch_icon(value, current=True))
+        self._palette_group.setExclusive(False)
+        for color, button in self._palette_buttons.items():
+            button.setChecked(not mixed and color == value.name())
+        self._palette_group.setExclusive(True)
 
     def _swatch_button(self, row, tip):
         button = QToolButton()
@@ -424,7 +493,8 @@ class ToolOptions(QWidget):
         button.setIconSize(_SWATCH_BOX)
         button.clicked.connect(lambda: self._choose_color(key))
         (row.layout() if row is not None else self._layout).addWidget(button)
-        self._icons.append((button, lambda: _swatch_icon(self._color(key), current=True)))
+        render = lambda: _swatch_icon(self._color(key), current=True)
+        (self._palette_icons if row is not None else self._icons).append((button, render))
         if row is None:
             self._bind(key, button, lambda value: button.setIcon(_swatch_icon(value, current=True)))
         return button
@@ -556,8 +626,15 @@ class ToolOptions(QWidget):
         items = {}
 
         def render(value, role):
-            color = QColor(_theme()[role])
-            return painted_icon(_PREVIEW, lambda p, r: preview(p, color, r, value))
+            mode = _theme_mode()
+            cache_key = ("picker", preview.__name__, value, role, mode)
+            cached = _preview_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            color = QColor(T.THEMES[mode][role])
+            icon = painted_icon(_PREVIEW, lambda p, r, c=color, v=value: preview(p, c, r, v))
+            _preview_cache[cache_key] = icon
+            return icon
 
         for label, value in values:
             item = QToolButton()
@@ -595,7 +672,7 @@ class ToolOptions(QWidget):
         font.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         font.setMinimumWidth(T.GEMINI_METRICS["comboMin"])
         font.setMaximumWidth(200)
-        families = [name for name in QFontDatabase.families() if not QFontDatabase.isPrivateFamily(name)]
+        families = _font_families()
         font.set_items((name, name) for name in families)
         font.value_changed.connect(lambda name: self._canvas.update_style("font_family", name))
         # 确认原字体也要交还快捷键，等 Qt 完成弹窗收起后再激活画布。

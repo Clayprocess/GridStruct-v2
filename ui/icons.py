@@ -18,22 +18,72 @@ def _svg_bytes(name: str, color: str) -> bytes:
     return tint_svg(icon_source(name), color)
 
 
+# Qt 6.7 的 QIcon.pixmap 已将尺寸乘过 DPR，6.8 起才传逻辑尺寸。
+_LEGACY_SIZE = QLibraryInfo.version().segments()[:2] < [6, 8]
+
+
+class _PaintedEngine(QIconEngine):
+    """按当前请求尺寸与缩放按需绘制，避免创建图标时预绘 7 档 DPI 位图。"""
+
+    def __init__(self, size: QSize, drawers: dict, pixmaps: dict | None = None):
+        super().__init__()
+        self.size = QSize(size)
+        self.drawers = drawers
+        self._pixmaps = {} if pixmaps is None else pixmaps
+
+    def clone(self):
+        return _PaintedEngine(self.size, self.drawers, self._pixmaps)
+
+    def availableSizes(self, mode=QIcon.Normal, state=QIcon.Off):
+        return [QSize(self.size)]
+
+    def _pixmap(self, size, mode, state, scale):
+        if size.isEmpty():
+            return QPixmap()
+        if (mode, state) not in self.drawers and (QIcon.Normal, state) not in self.drawers:
+            state = QIcon.Off
+        source_mode = mode if (mode, state) in self.drawers else QIcon.Normal
+        draw = self.drawers.get((source_mode, state))
+        if draw is None:
+            return QPixmap()
+        pixels = size * scale
+        w, h = max(1, pixels.width()), max(1, pixels.height())
+        key = (source_mode, state, w, h, scale)
+        pm = self._pixmaps.get(key)
+        if pm is None:
+            pm = QPixmap(w, h)
+            pm.fill(Qt.transparent)
+            with QPainter(pm) as p:
+                p.setRenderHint(QPainter.Antialiasing)
+                p.scale(w / self.size.width(), h / self.size.height())
+                draw(p, QRectF(0, 0, self.size.width(), self.size.height()))
+            pm.setDevicePixelRatio(scale)
+            self._pixmaps[key] = pm
+        if mode != source_mode:
+            return QApplication.style().generatedIconPixmap(mode, pm, QStyleOption())
+        return pm
+
+    def pixmap(self, size, mode, state):
+        return self._pixmap(size, mode, state, 1.0)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        return self._pixmap(size / scale if _LEGACY_SIZE else size, mode, state, scale)
+
+    def paint(self, painter, rect, mode, state):
+        scale = painter.device().devicePixelRatioF()
+        pm = self._pixmap(rect.size(), mode, state, scale)
+        painter.drawPixmap(rect.topLeft(), pm)
+
+
 def painted_icon(size: QSize, draw, icon: QIcon | None = None,
                  mode=QIcon.Normal, state=QIcon.Off) -> QIcon:
-    """逐个缩放档位绘制同一图形。draw(painter, rect) 按逻辑像素作画，传入 icon 时追加到它上面。"""
-    if icon is None:
-        icon = QIcon()
-    # 标注色块和样式预览在创建时固定当前画笔状态，动作图标由 _SymbolEngine 按需绘制。
-    for scale in (1, 1.25, 1.5, 1.75, 2, 2.5, 3):
-        pm = QPixmap(size * scale)
-        pm.fill(Qt.transparent)
-        with QPainter(pm) as p:
-            p.setRenderHint(QPainter.Antialiasing)
-            p.scale(pm.width() / size.width(), pm.height() / size.height())
-            draw(p, QRectF(0, 0, size.width(), size.height()))
-        pm.setDevicePixelRatio(scale)
-        icon.addPixmap(pm, mode, state)
-    return icon
+    """按需绘制同一图形。draw(painter, rect) 按逻辑像素作画，传入 icon 时追加到它上面。"""
+    result = QIcon() if icon is None else icon
+    drawers = {} if result.isNull() else result._painted_drawers.copy()
+    drawers[mode, state] = draw
+    result.swap(QIcon(_PaintedEngine(size, drawers)))
+    result._painted_drawers = drawers
+    return result
 
 
 def paint_svg(painter: QPainter, name: str, color: str, rect: QRectF) -> None:
@@ -58,10 +108,6 @@ def _render_icon(name: str, color: str, width: int, height: int) -> QImage:
     with QPainter(image) as painter:
         paint_svg(painter, name, color, QRectF(image.rect()))
     return image
-
-
-# Qt 6.7 的 QIcon.pixmap 已将尺寸乘过 DPR，6.8 起才传逻辑尺寸。
-_LEGACY_SIZE = QLibraryInfo.version().segments()[:2] < [6, 8]
 
 
 class _SymbolEngine(QIconEngine):
