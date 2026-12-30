@@ -24,6 +24,10 @@ on:
       - tools/hooks/**
       - tools/build_guide.py
       - tools/build_portable.py
+      - tools/build_installer.py
+      - tools/installer/**
+      - tools/check_installer_windows.py
+      - tests/test_build_installer.py
       - tools/build_release_manifest.py
       - tools/check_update_flow.py
       - tools/check_release_upgrade.py
@@ -172,6 +176,42 @@ jobs:
         with:
           name: GridStruct-V2-portable
           path: dist/GridStruct-V2-*-portable.zip
+
+      - name: 路线 C 原型：编译单用户安装包并核验 asInvoker
+        if: github.event_name == 'pull_request'
+        run: python tools/build_installer.py
+
+      - uses: actions/upload-artifact@v5
+        if: github.event_name == 'pull_request'
+        with:
+          name: GridStruct-V2-v${{ steps.version.outputs.version }}-Setup
+          path: |
+            dist/installer/GridStruct-V2-v${{ steps.version.outputs.version }}-Setup.exe
+            dist/installer/GridStruct-V2-v${{ steps.version.outputs.version }}-Setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: 普通用户静默安装、覆盖升级与卸载保数
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 15
+        run: |
+          # 托管 runner 默认已提权。用临时标准账户及其独立配置文件，避免误测成管理员安装。
+          $password = ConvertTo-SecureString ("Gs!5" + [guid]::NewGuid()) -AsPlainText -Force
+          $user = New-LocalUser -Name GridStructSmoke -Password $password
+          try {
+            $credential = [pscredential]::new(".\$($user.Name)", $password)
+            # 普通用户不需要访问 runner 的工作区，只给它安装包和独立的验收脚本。
+            $setup = "GridStruct-V2-v$env:VERSION-Setup.exe"
+            Copy-Item tools/check_installer_windows.py, "dist/installer/$setup" -Destination $env:PUBLIC
+            $process = Start-Process (Get-Command python).Source -WorkingDirectory $env:PUBLIC `
+              -ArgumentList "-X utf8 check_installer_windows.py $setup" `
+              -Credential $credential -LoadUserProfile -UseNewEnvironment -Wait -PassThru `
+              -RedirectStandardOutput smoke.out -RedirectStandardError smoke.err
+            Get-Content smoke.out, smoke.err -Encoding utf8
+            if ($process.ExitCode -ne 0) { throw "安装冒烟失败：$($process.ExitCode)" }
+          } finally {
+            Remove-LocalUser -InputObject $user
+          }
 
   upgrade-smoke:
     needs: build
