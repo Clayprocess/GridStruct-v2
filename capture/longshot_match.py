@@ -309,6 +309,10 @@ def _edge_gray(frame, extent):
     return strip
 
 
+_PERIOD_COSINE = .72
+_PERIOD_POINTS = 24
+
+
 def _short_periods(a, b, native=None):
     # 纵向减半会吞掉仅露 8…16 物理行的周期，直接看两帧首尾及纵向笔画。
     old, new = _edge_gray(a, 16), _edge_gray(b, 16)
@@ -318,7 +322,7 @@ def _short_periods(a, b, native=None):
         for i, strip in enumerate((old, new)):
             if cv2.norm(strip[:count], strip[-count:], cv2.NORM_INF) > 68:
                 continue
-            if native and _cosine(native[i][:count], native[i][-count:]) < .72:
+            if native and _cosine(native[i][:count], native[i][-count:]) < _PERIOD_COSINE:
                 continue
             strokes = cv2.absdiff(strip[1:count], strip[:count-1])
             if cv2.countNonZero(cv2.inRange(strokes, 90, 255)) >= 24:
@@ -406,6 +410,33 @@ def _resolve(old, new, x, y, d, periods, phase):
     return _ambiguous(d, remaining, h) if remaining else None
 
 
+def _possible_periods(g, lags, budget):
+    # 逐像素复核必然超额时，点积只读一侧非零的笔画。两侧范数仍覆盖完整交集。
+    h, w = g.shape
+    flat = g.ravel()
+    pos = np.flatnonzero(flat != 0)
+    ends = np.searchsorted(pos, np.arange(h+1)*w)
+    budget -= g.size + sum(ends[h-q] for q in lags)
+    if budget < 0:
+        return [], budget
+    ink = flat[pos]
+    energy = np.r_[0., np.cumsum(ink*ink, dtype=np.float64)][ends]
+    possible = []
+    for q in lags:
+        n = ends[h-q]
+        points = min(n, len(pos)-ends[q])
+        if points < _PERIOD_POINTS:
+            continue
+        norm = np.sqrt(energy[h-q]*(energy[h]-energy[q]))
+        dot = np.einsum('i,i->', ink[:n], flat[pos[:n]+q*w], dtype=np.float64)
+        # 梯度是小整数，双精度点积精确。给原单精度点积的每次非零累加留出误差，
+        # 只排除必定低于阈值的位移，临界值仍交给 _cosine 逐像素核验。
+        rounding = (points+1)*np.finfo(np.float32).eps
+        if dot >= (_PERIOD_COSINE - rounding)*norm:
+            possible.append(q)
+    return possible, budget
+
+
 def _periods(a, b, d, shifts, local, auto, scale, sparse, native, nominated):
     n = len(auto[0])
     h = len(a)
@@ -431,24 +462,32 @@ def _periods(a, b, d, shifts, local, auto, scale, sparse, native, nominated):
         return None
     budget = 12_000_000
     for u, v, lags, cross in ((x, x, peaks, False), (y, y, peaks, False), (x, y, short, True)):
-        for lag in lags:
-            for q in range(int(lag)*scale-scale+1, int(lag)*scale+scale):
-                p = abs(q-d) if cross else abs(q)
-                if not p or p in periods:
-                    continue
-                length = h-abs(q)
-                budget -= length*u.shape[1]
+        steps = [int(lag)*scale+i for lag in lags for i in range(1-scale, scale)]
+        if native is not None and not cross:
+            pending = set(steps) - periods
+            if u.shape[1]*sum(h-q for q in pending) > budget:
+                if u.size > budget:
+                    return None
+                steps, budget = _possible_periods(u, pending, budget)
                 if budget < 0:
                     return None
-                left, right = (u[-length:], v[:length]) if q > 0 else (u[:length], v[-length:])
-                points = min(cv2.countNonZero(left), cv2.countNonZero(right))
-                if points < 24:
-                    continue
-                threshold = .72
-                if not sparse and native is None and abs(q) >= h//2:
-                    threshold = min(.72, .42 + 1.8/np.sqrt(points))
-                if _cosine(left, right) >= threshold:
-                    periods.add(p)
+        for q in steps:
+            p = abs(q-d) if cross else abs(q)
+            if not p or p in periods:
+                continue
+            length = h-abs(q)
+            budget -= length*u.shape[1]
+            if budget < 0:
+                return None
+            left, right = (u[-length:], v[:length]) if q > 0 else (u[:length], v[-length:])
+            points = min(cv2.countNonZero(left), cv2.countNonZero(right))
+            if points < _PERIOD_POINTS:
+                continue
+            threshold = _PERIOD_COSINE
+            if not sparse and native is None and abs(q) >= h//2:
+                threshold = min(_PERIOD_COSINE, .42 + 1.8/np.sqrt(points))
+            if _cosine(left, right) >= threshold:
+                periods.add(p)
     return periods
 
 
