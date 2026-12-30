@@ -396,6 +396,20 @@ def check_flip(app):
     panel = window._toolbar
     assert panel.geometry().bottom() < window.geometry().top(), (panel.geometry(), window.geometry())
     assert panel._ocr_feedback.mapTo(panel, QPoint()).y() < panel._button_row.mapTo(panel, QPoint()).y()
+    # 原文和译文同时展开，上下都放不下时利用左右空位。工作区原点可以为负。
+    with patch("annotate.toolbar.QGuiApplication.screenAt") as screen_at, \
+            patch("translation.is_installed", return_value=False):
+        desktop = QRect(-2200, -120, 2200, 1000)
+        screen_at.return_value.availableGeometry.return_value = desktop
+        panel._translate.click()
+        flush(app)
+        for x in (desktop.left() + 100, desktop.right() - 650):
+            tall = QRect(x, desktop.top() + 150, 550, 700)
+            panel.set_position_near(tall)
+            assert desktop.contains(panel.geometry()) and not panel.geometry().intersects(tall), panel.geometry()
+        panel.set_manual_position(tall.topLeft())
+        panel.set_position_near(tall)
+        assert panel.main_position() == tall.topLeft()
     window.close()
     flush(app)
 
