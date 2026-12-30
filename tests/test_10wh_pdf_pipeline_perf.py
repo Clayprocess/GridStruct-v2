@@ -99,7 +99,7 @@ def test_8pt_zero_size_glyph_reads_directly_without_ocr_fallback(qapp, tmp_path,
     for r in range(55):
         ty = ys[r + 2] + 3.0
         row_vals = (
-            f"Row-{r:03d}",
+            f"Item{r:03d}",
             f"00{r:04d}",
             f"D{r % 7 + 1}",
             *(f"{1234.56 + r * 1.13 + c * 7.25:,.2f}" for c in range(5)),
@@ -131,7 +131,7 @@ def test_8pt_zero_size_glyph_reads_directly_without_ocr_fallback(qapp, tmp_path,
     _, (table,) = analysis.analyze(image, results, structure_recognizer=model)
     doc = build_document(table.tokens, table.suggestion.selected.grid)
     assert (doc.grid.row_count, doc.grid.column_count) == (56, 8)
-    assert doc.rows[1][0] == "Row-000"
+    assert doc.rows[1][0] == "Item000"
     assert doc.rows[1][1] == "000000"
     assert doc.rows[1][3] == "1,234.56"
     assert doc.rows[-1][1] == "000054"
