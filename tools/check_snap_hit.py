@@ -639,6 +639,7 @@ class FakeUiaTree(snap._UiaTree):
     def __init__(self, tree, types=None):
         self.tree, self.fetched, self.closed, self.big_fetch = tree, [], False, False
         self._children, self._empty_at, self._types = {}, {}, dict(types or {})
+        self._dialogs, self.dialogs, self.dialog_reads = {}, set(), []
         self._offscreen = set()
         self._cell_groups = {}
         self._wide = {}
@@ -646,8 +647,11 @@ class FakeUiaTree(snap._UiaTree):
     def _root(self, _hwnd):
         return SimpleNamespace(value="window")
 
-    def _is_dialog(self, node):
-        return False
+    def _call(self, node, index, types, prop, out):
+        assert index == 12 and prop == self._IS_DIALOG
+        self.dialog_reads.append(node.value)
+        out._obj.vt = 11
+        out._obj.value.boolVal = -1 if node.value in self.dialogs else 0
 
     def _fetch(self, node):
         self.fetched.append(node.value)

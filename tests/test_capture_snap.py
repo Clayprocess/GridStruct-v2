@@ -473,7 +473,8 @@ def test_foreground_overlapping_controls(backend, mode):
         "layer": [] if mode == "empty" else [("content", content)],
     }, {"layer": 50032 if mode in ("window", "hidden") else 50033,
         "back": 50020 if mode == "text" else 50000, "content": 50006 if mode == "photo" else 50020})
-    tree._is_dialog = lambda node: mode in ("dialog", "only_dialog", "empty") and node.value == "layer"
+    if mode in ("dialog", "only_dialog", "empty"):
+        tree.dialogs.add("layer")
     if mode == "only_dialog":
         tree.tree["window"] = [("layer", layer)]
     if mode == "hidden":
@@ -487,6 +488,21 @@ def test_foreground_overlapping_controls(backend, mode):
         assert back not in path and provider.control != back
     provider.close()
     assert sorted(provider.released) == sorted(provider.acquired)
+
+
+@pytest.mark.parametrize("back_kind", [50032, 50033], ids=["window", "pane"])
+def test_explicit_dialog_beats_smaller_sibling_and_reuses_properties(back_kind):
+    dialog, image = QRect(50, 60, 400, 350), QRect(85, 110, 135, 80)
+    provider = FakeAccessible({1: (WINDOW, [2]), 2: (image, [])})
+    tree = provider._uia = FakeUiaTree({
+        "window": [("back", QRect(90, 100, 190, 120)), ("dialog", dialog)],
+        "back": [("button", QRect(100, 110, 120, 40))],
+        "dialog": [("image", image)],
+    }, {"back": back_kind, "dialog": 50033, "image": 50006})
+    tree.dialogs.add("dialog")
+    for x in (150, 151):
+        assert provider.hit_path(1, x, 130) == [dialog, image]
+    assert sorted(tree.dialog_reads) == ["back", "dialog"]
 
 
 @pytest.mark.parametrize("visible", ["button", "panel", "pattern"])

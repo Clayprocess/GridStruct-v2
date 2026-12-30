@@ -1421,6 +1421,7 @@ class _UiaTree:
         self._children = {}  # 元素地址 -> [(子元素, 矩形)]
         self._empty_at = {}  # 元素地址 -> 上次取到 0 个子元素的时间
         self._types = {}  # 元素地址 -> 控件类型
+        self._dialogs = {}
         self._offscreen = set()
         self._cell_groups = {}
         self._wide = {}
@@ -1467,16 +1468,19 @@ class _UiaTree:
         inside.sort(key=priority)
         if len(inside) > 1:
             self.overlap = tuple(rect for _, rect in inside)
-        # 有些程序在 UIA 中仅暴露弹层，但 MSAA 仍会命中下层控件。
-        for child, rect in inside:
-            kind = self._types[child.value]
-            if (len(inside) > 1 and kind == self._WINDOW) or (kind in self._CONTAINERS and self._is_dialog(child)):
-                self.foreground = True
-                below, solid = self._best(child, x, y, depth - 1)
-                if not solid:
-                    self._leaf = (node, child)
-                    return [rect], True
-                return [rect] + below, True
+        # 显式弹层优先于普通子窗口，MSAA 仍可能命中下层控件。
+        front = next(((c, r) for c, r in inside
+                      if self._types[c.value] in self._CONTAINERS and self._is_dialog(c)), None)
+        if front is None and len(inside) > 1:
+            front = next(((c, r) for c, r in inside if self._types[c.value] == self._WINDOW), None)
+        if front is not None:
+            child, rect = front
+            self.foreground = True
+            below, solid = self._best(child, x, y, depth - 1)
+            if not solid:
+                self._leaf = (node, child)
+                return [rect], True
+            return [rect] + below, True
         fallback = []
         for child, rect in inside + wrappers:
             if self._budget <= 0 or self.interrupted():
@@ -1579,13 +1583,17 @@ class _UiaTree:
             self._release(found)
 
     def _is_dialog(self, element):
+        if element.value in self._dialogs:
+            return self._dialogs[element.value]
         # GetCachedPropertyValue(12) 返回 VARIANT，未实现的属性也可能持有 COM 引用。
         value = _Variant()
         self._call(element, 12, [ctypes.c_int, ctypes.POINTER(_Variant)], self._IS_DIALOG, ctypes.byref(value))
         if value.vt == 11:  # VT_BOOL
-            return bool(value.value.boolVal)
-        ctypes.windll.oleaut32.VariantClear(ctypes.byref(value))
-        return False
+            self._dialogs[element.value] = bool(value.value.boolVal)
+        else:
+            ctypes.windll.oleaut32.VariantClear(ctypes.byref(value))
+            self._dialogs[element.value] = False
+        return self._dialogs[element.value]
 
     def _cached_int(self, element, index):
         value = ctypes.c_int()
