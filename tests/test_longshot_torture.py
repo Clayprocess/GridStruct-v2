@@ -399,6 +399,42 @@ def test_short_context(alpha):
             assert np.array_equal(pixels(canvas.materialize()), expected)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_repeated_edge_cannot_override_longer_body_with_hover(reverse):
+    page = np.random.default_rng(195).integers(0, 256, (900, 192, 4), np.uint8)
+    page[:, :, 3] = 255
+    # 两张卡片的标题相同。鼠标悬停只破坏长交叠中的一小块，短副本仍像素全等。
+    page[550:640] = page[140:230]
+    a, b = page[:720].copy(), page[140:860].copy()
+    b[240:264, 90:100, :3] = 0
+    if reverse:
+        a, b = b, a
+    match = classify_and_match(a, b, footer_hint=80)
+    assert match.verdict == V.AMBIGUOUS
+    assert match.delta == 0 and not match.competitors
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_sparse_orders_reject_repeated_card_despite_blank_rows(reverse):
+    from capture.longshot_engine import Frame, ScrollSequence, TrackStatus
+
+    page = np.full((900, 480, 4), 255, np.uint8)
+    for i, line in enumerate(range(12, 900, 36)):
+        cv2.putText(page, f'Order {i:06d} - item {379*i}', (10, line),
+                    cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 0, 0, 255), 1, cv2.LINE_AA)
+    page[:, :, 3] = 255
+    page[550:640] = page[140:230]
+    a, b = page[:640], page[140:780].copy()
+    b[240:264, 90:100, :3] = 0
+    if reverse:
+        a, b = b, a
+    seq = ScrollSequence(a)
+    motion = seq.advance(Frame(b))
+    assert motion.verdict == V.AMBIGUOUS and not motion.competitors
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS and seq.stats.total_length == 640
+    assert np.array_equal(pixels(seq.canvas.materialize()), a)
+
+
 def test_edge_and_half_period_cannot_bridge_a_gap():
     page = np.random.default_rng(55).integers(0, 256, (1100, 120, 4), np.uint8)
     page[98:100] = page[10:12]

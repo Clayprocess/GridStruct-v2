@@ -58,7 +58,7 @@ SHORTCUTS = {
         ("cancel", "Esc", "退出截图"),
         ("confirm", "Ctrl+C / Enter", "复制截图"),
         ("typing", "Ctrl+Enter", "文字标注输入中确认整图"),
-        ("pause", "Space", "长截图或录制暂停 / 继续；补尾后撤销补尾"),
+        ("pause", "Space", "长截图或录制暂停 / 继续"),
         ("finish", "Enter / Esc", "长截图完成 / 取消；录制开始或停止 / 取消"),
         ("preview", "Ctrl+C / Ctrl+S / Esc", "录制预览复制文件 / 保存 / 关闭"),
     ]),

@@ -24,7 +24,7 @@ def window(qapp, request):
 def test_button(window, qapp):
     host, colors = window
     shortcut = ["Ctrl+C"]
-    for kind in ("primary", "secondary", "icon"):
+    for kind in ("primary", "secondary", "outline", "icon"):
         button = AppButton("复制", host, kind=kind, icon="copy", shortcut=lambda: shortcut[0])
         button.move(96, 96)
         button.resize(button.sizeHint())
@@ -36,7 +36,8 @@ def test_button(window, qapp):
         else:
             assert button.width() == button.fontMetrics().horizontalAdvance("复制") + 28 + 16 + 6
             shot = button.grab().toImage()
-            assert shot.pixelColor(10, 16) == QColor(colors["copy" if kind == "primary" else "pill"])
+            background = {"primary": "copy", "secondary": "pill", "outline": "hover"}[kind]
+            assert shot.pixelColor(10, 16) == QColor(colors[background])
         assert button.toolTip() == "复制 (Ctrl+C)"
         shortcut[0] = "F8"
         pos = button.rect().center()
@@ -45,7 +46,7 @@ def test_button(window, qapp):
         shortcut[0] = "Ctrl+C"
         button.hide()
     with pytest.raises(ValueError):
-        AppButton("错误", kind="outline")
+        AppButton("错误", kind="unknown")
     for key in ("copy", "copyHover"):
         channels = QColor(colors[key]).getRgbF()[:3]
         brightness = sum(weight * ((c + 0.055) / 1.055) ** 2.4

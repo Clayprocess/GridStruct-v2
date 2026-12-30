@@ -12,7 +12,7 @@ import numpy as np
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QImage, QPixmap, QTransform, QFontDatabase, QPainter, QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox
 from capture.longshot import LongShotBar, LongShotFlow, MAX_STITCH_LENGTH
 from capture.longshot_engine import EngineSnapshot, EngineState, TrackStatus
 from capture.longshot_platform import pixmap_bgra, verify_scroll_target
@@ -20,6 +20,7 @@ from capture import DesktopCapture, ScreenFrame
 from tests.longshot_support import Desktop, Replay, drain, image_of, observe, wait
 from contextlib import contextmanager
 from styles import apply_theme, tokens as T
+from ui import AppButton, AppSegmented, tinted_icon
 
 
 app = QApplication([])
@@ -256,6 +257,8 @@ def check_short_region():
         e = flow.engine
         if horizontal:
             flow._bar.direction.click()
+        # 此处由 tick 逐帧推进。切回手动会重启定时器，不能在 drain 中插入额外帧。
+        e._timer.timeout.disconnect(e._on_timer)
         e._timer.stop()
         drain(e)
         flow._bar.move(100, 100)
@@ -395,6 +398,7 @@ def check_sample_target():
                         patch.object(flow._bar, 'set_preview_image', wraps=flow._bar.set_preview_image) as preview:
                     if target in ('controls', 'resume') and automatic:
                         e.set_mode(False)
+                        e._timer.stop()
                     if target == 'resume':
                         observe(e, pixmap_bgra(page.copy(0, 300, 64, 648).transformed(rotate)))
                         active = owner = 202
@@ -458,7 +462,7 @@ def check_auto_grab_interruption():
                     elif case == 'cancel':
                         flow._bar._cancel.click()
                     else:
-                        flow._bar.mode.click()
+                        flow._bar.manual.click()
                     return pixmap_bgra(initial)
 
                 e.set_direction(horizontal)
@@ -644,23 +648,49 @@ def check_flow():
     print('PASS: loss/rollback/resume, transient loss and final delivery')
 
 
-def check_geometry(bar, narrow=False):
+def check_geometry(bar):
     assert not bar.findChildren(QComboBox)
-    buttons = sorted(bar.findChildren(QPushButton), key=lambda b: (b.y(), b.x()))
-    assert len(buttons) == 5
-    assert [b.text() for b in buttons if b.property("class") == "primary"] == ["完成"]
-    assert len({b.geometry().center().y() for b in buttons}) == (2 if narrow else 1)
-    assert bar.direction.width() == 32 and "向" in bar.direction.toolTip()
+    buttons = [b for b in bar.findChildren(QAbstractButton) if b is not bar.undo]
+    assert not bar.undo.isVisible()
+    assert len(buttons) == 7
+    assert all(isinstance(b, AppButton) for b in buttons)
+    assert [b.text() for b in buttons if b.kind == "primary"] == ["完成"]
+    assert bar._toggle.kind == bar.overview.kind == "outline"
+    assert isinstance(bar.mode.parentWidget(), AppSegmented)
+    assert bar.manual.parentWidget() is bar.mode.parentWidget()
+    assert bar.manual.size() == bar.manual.sizeHint() == bar.mode.size()
+    assert bar.direction.width() == 32 and bar.direction.kind == bar._cancel.kind == "icon"
+    overflow = False
+    if bar._image is not None:
+        w, h = bar._snapshot.size_px
+        preview = bar._preview
+        overflow = not bar._snapshot.horizontal and 0 < preview.height() < round(preview.width()*h/w)
+    assert bar.overview.isVisible() == overflow
+    if not overflow:
+        buttons.remove(bar.overview)
+    rects = [QRect(b.mapTo(bar, QPoint()), b.size()) for b in buttons]
+    assert len({rect.center().y() for rect in rects}) == (3 if overflow else 2)
+    assert bar._cancel.width() == 32 and bar.direction.text() in ("纵向", "横向") and "向" in bar.direction.toolTip()
     for i, button in enumerate(buttons):
         assert button.isVisible() and button.height() == 32
-        assert button.iconSize().width() == 16 and not button.icon().isNull()
-        assert bar.rect().contains(button.geometry())
-        assert not any(button.geometry().intersects(b.geometry()) for b in buttons[:i])
-        if button.text():
-            assert button.width() == 2 * 14 + 16 + 6 + button.fontMetrics().horizontalAdvance(button.text())
+        if button in (bar.manual, bar.mode):
+            assert button.text() in ("手动", "自动")
+        else:
+            assert T.GEMINI_METRICS["iconSize"] == 16 and button._symbol
+            assert not tinted_icon(button._symbol, T.LIGHT["foreground"]).isNull()
+        assert bar.rect().contains(rects[i])
+        assert not any(rects[i].intersects(rect) for rect in rects[:i])
+        assert button.width() >= button.sizeHint().width()
+        if button.kind != "icon" and button._symbol:
+            assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 2 * 14 + 16 + 6
+    assert "取消 (Esc)" == bar._cancel.toolTip()
+    for button in buttons:
         key = {"暂停": "Space", "继续": "Space", "取消": "Esc", "完成": "Enter"}.get(button.text())
         if key:
             assert key in button.toolTip() and button.text() in button.toolTip()
+    if not overflow and bar._toggle.text() != '已停':
+        assert abs(bar._status.geometry().center().y() - bar._size.geometry().center().y()) <= 1
+        assert bar._status.geometry().right() < bar._size.x()
     if bar._size.isVisible():
         assert bar._size.fontMetrics().horizontalAdvance(bar._size.text()) <= bar._size.width()
     assert not bar._status.wordWrap()
@@ -671,11 +701,12 @@ def check_switches():
     flow, delivered = start_flow()
     bar = flow._bar
     check_geometry(bar)
-    assert bar.mode.text() == "自动滚动" and bar._toggle.text() == "暂停"
+    assert bar.mode.text() == "自动" and bar.manual.isChecked() and not bar.mode.isChecked() and bar._toggle.text() == "暂停"
+    assert bar._toggle._symbol == "pause" and bar.direction._symbol == "arrow-down"
     assert "29000" not in bar._status.text()
     QTest.mouseClick(bar.direction, Qt.LeftButton)
     e = flow.engine
-    assert e.snapshot.horizontal and e._span == 160
+    assert e.snapshot.horizontal and e._span == 160 and bar.direction._symbol == "arrow-right"
     bar.direction.click()
     assert not e.snapshot.horizontal and e._span == 400
     e._timer.stop()
@@ -683,15 +714,16 @@ def check_switches():
     assert e.snapshot.size_px[1] == 537 and not bar.direction.isEnabled()
     bar.mode.click()
     drain(e)
-    assert bar.mode.text() == '手动滚动' and e._timer.isActive()
+    assert bar.manual.text() == '手动' and bar.mode.isChecked() and not bar.manual.isChecked() and e._timer.isActive()
     assert e.snapshot.size_px[1] == 537
-    bar.mode.click()
+    bar.manual.click()
     assert e.snapshot.state == EngineState.CAPTURING and not e.snapshot.automatic and not e._step
     e._timer.stop()
     sample(e, frame(90), 120)
     assert e.snapshot.size_px[1] == 490
     QTest.keyClick(bar._finish_button, Qt.Key_Space)
     assert not e._timer.isActive() and bar._toggle.text() == '继续' and not delivered
+    assert bar._toggle._symbol == 'play'
     check_geometry(bar)
     QTest.keyClick(bar.mode, Qt.Key_Space)
     assert e._timer.isActive() and bar._toggle.text() == '暂停' and not bar.mode.isChecked()
@@ -699,7 +731,7 @@ def check_switches():
     with patch('capture.longshot_canvas.MAX_STITCH_LENGTH', 500), patch('capture.longshot_engine.MAX_STITCH_LENGTH', 500):
         sample(e, frame(137))
         assert e.snapshot.size_px[1] == 500 and not e._timer.isActive()
-        assert not any(button.isEnabled() for button in (bar._toggle, bar.mode, bar.direction))
+        assert not any(button.isEnabled() for button in (bar._toggle, bar.mode, bar.manual, bar.direction))
         assert '500' in bar._status.text() and bar._finish_button.isEnabled()
         QTest.keyClick(bar._finish_button, Qt.Key_Space)
         assert not e._timer.isActive()
@@ -731,7 +763,7 @@ def check_interrupted_scroll():
             QTest.keyClick(bar.mode, Qt.Key_Space)
             QTest.keyClick(bar.mode, Qt.Key_Space)
         elif case == 'auto-manual-auto':
-            QTest.mouseClick(bar.mode, Qt.LeftButton)
+            QTest.mouseClick(bar.manual, Qt.LeftButton)
             QTest.mouseClick(bar.mode, Qt.LeftButton)
         wait(lambda: e.snapshot.track != TrackStatus.LOCKED or e.snapshot.size_px[1] == 537)
         assert (e.snapshot.track != TrackStatus.LOCKED) == (case == 'lost')
@@ -759,23 +791,28 @@ def check_settled_geometry():
             e = flow.engine
             QTest.qWait(100)
             bar = flow._bar
-            for button in bar.findChildren(QPushButton):
+            for button in bar.findChildren(QAbstractButton):
+                if button is bar.undo:
+                    assert not button.isVisible()
+                    continue
+                if button is bar.overview and not button.isVisible():
+                    continue
                 rect = QRect(button.mapToGlobal(QPoint()), button.size())
                 assert button.isEnabled() and screen.contains(rect), (mode, screen, button.text(), rect)
                 assert bar.childAt(bar.mapFromGlobal(rect.center())) is button
             assert screen.contains(bar.geometry()), (screen, bar.geometry())
-            check_geometry(bar, narrow=True)
+            check_geometry(bar)
             assert not bar._preview.geometry().intersects(bar._status.geometry())
             sample(e, texture(region.width(), region.height()).transformed(QTransform().rotate(180)))
             flush()
-            check_geometry(bar, narrow=True)
+            check_geometry(bar)
             assert "跳帧" in bar._status.text() and "已保留" in bar._status.toolTip() and "往回慢滚" in bar._status.toolTip()
             assert "滚动条" in bar._status.toolTip()
             flow._screens_changed()
             assert "屏幕已变" in bar._status.toolTip()
             flush()
             assert screen.contains(bar.geometry())
-            check_geometry(bar, narrow=True)
+            check_geometry(bar)
             QTest.mouseClick(bar._cancel, Qt.LeftButton)
             assert not flow.is_active
             flow.deleteLater()
@@ -795,12 +832,13 @@ def check_recovery_controls():
                 bar.place_near(QRect(8, 10, width - 16, 400), QRect(0, 0, width, 640))
                 e = flow.engine
                 e._timer.stop()
-                sample(e, frame(1800))
+                # 此处模拟已经停稳的缺口，避免新滚轮触发暂停时的惯性收尾。
+                observe(e, pixmap_bgra(frame(1800)))
                 for automatic in (False, True):
                     if automatic:
                         bar.mode.click()
                     flush()
-                    check_geometry(bar, narrow=width < bar._wide_width)
+                    check_geometry(bar)
                     assert e.snapshot.state == EngineState.CAPTURING and not e.snapshot.automatic
                     assert bar._toggle.text() == '暂停' and bar._toggle.isEnabled()
                     assert '跳帧' in bar._status.text()
@@ -809,7 +847,7 @@ def check_recovery_controls():
                     assert '自动续滚' not in hint and not bar.mode.isChecked()
                     assert bar.grab().save(str(out / f'recover-{mode}-{horizontal}-{bar.width()}-{automatic}.png'))
                     QTest.mouseClick(bar._toggle, Qt.LeftButton)
-                    assert not e._timer.isActive() and bar._status.text() == '已暂停' and bar._toggle.text() == '继续'
+                    assert not e._timer.isActive() and bar._status.text() == '已暂停，需继续对齐' and bar._toggle.text() == '继续'
                     QTest.keyClick(bar, Qt.Key_Space)
                     assert e.snapshot.track != TrackStatus.LOCKED and e._timer.isActive() and '跳帧' in bar._status.text()
                 bar._finish_button.click()
@@ -831,9 +869,9 @@ def check_limit_controls():
             bar = flow._bar
             assert bar.grab().save(str(out / f"limit-{mode}-{bar.width()}.png"))
             assert available.contains(bar.geometry())
-            check_geometry(bar, narrow=width < bar._wide_width)
+            check_geometry(bar)
             assert bar._status.text() == f"已达 {MAX_STITCH_LENGTH} px 上限，请完成"
-            assert not any(button.isEnabled() for button in (bar._toggle, bar.mode, bar.direction))
+            assert not any(button.isEnabled() for button in (bar._toggle, bar.mode, bar.manual, bar.direction))
             assert bar._toggle.text() == "已停" and "Space" not in bar._toggle.toolTip()
             assert bar._cancel.isEnabled() and bar._finish_button.isEnabled()
             assert bar._size.text() == bar._preview.toolTip() == f"128 × {MAX_STITCH_LENGTH} px"
@@ -884,7 +922,7 @@ def render():
                 for y in (211, 422, 633, 850):
                     observe(e, pixmap_bgra(page.copy(0, y, 1200, 900)))
             elif name == 'recovery':
-                bar.mode.click()
+                bar.manual.click()
                 e._timer.stop()
                 sample(e, texture(1200, 900))
             elif name == 'paused':
@@ -899,6 +937,54 @@ def render():
         flow.deleteLater()
         flush()
     print(f"PASS: light/dark controls rendered to {out}")
+
+
+def check_growth():
+    flow, _ = start_flow(texture(1200, 600))
+    bar = flow._bar
+    anchor = bar._toggle.mapToGlobal(QPoint())
+    initial = bar.height()
+    assert not bar.overview.isVisible()
+    for length in (2200, 12000):
+        bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING, size_px=(1200, length),
+                                          viewport_range=(length-600, length)))
+        bar.set_preview_image(texture(240, length//5).toImage())
+        flush()
+        assert bar.width() == T.LONGSHOT_PANEL_WIDTH and initial < bar.height() <= 810
+        assert bar._toggle.mapToGlobal(QPoint()) == anchor
+        check_geometry(bar)
+    assert bar.height() == 810
+    width = bar._preview.pixmap().width()
+    assert bar.overview.text() == "全图" and bar.overview._symbol == "maximize"
+    assert bar._preview.pixmap().toImage().pixelColor(0, 0).alpha() == 0
+    bar.overview.click()
+    assert bar.overview.text() == "跟随" and bar.overview._symbol == "longshot"
+    assert bar._preview.pixmap().width() < width
+    bar.overview.click()
+    assert bar._preview.pixmap().width() == width
+    bar.overview.click()
+    # 等高时两种预览相同，再增长一行才需要切换。回滚时也不能挪动操作区。
+    limit = bar._max_height
+    assert bar._preview.height() < limit
+    for length in (limit, limit+1, limit-1, limit+1):
+        bar.apply_snapshot(EngineSnapshot(EngineState.CAPTURING, size_px=(bar._preview.width(), length),
+                                          viewport_range=(length-100, length)))
+        bar.set_preview_image(texture(bar._preview.width(), length).toImage())
+        flush()
+        assert bar.overview.isVisible() == (length > limit)
+        assert (bar._preview.height() < length) == (length > limit)
+        assert not bar.overview.isChecked() and bar.overview.text() == "全图"
+        assert bar._toggle.mapToGlobal(QPoint()) == anchor
+        assert bar.height() == 810 + min(0, length-limit)
+    flow.cancel()
+    flow, _ = start_flow()
+    for y in range(150, 901, 150):
+        sample(flow.engine, frame(y))
+    with patch('capture.longshot.ask_confirmation', side_effect=[False, True]) as ask:
+        flow._bar._cancel.click()
+        assert flow.is_active and flow.engine.snapshot.state == EngineState.PAUSED
+        QTest.keyClick(flow._bar, Qt.Key_Escape)
+        assert not flow.is_active and ask.call_count == 2
 
 
 def check_controls():
@@ -918,8 +1004,9 @@ def check_controls():
         check_geometry(flow._bar)
         primary = flow._bar._finish_button
         assert primary.isEnabled() and primary.text() == "完成"
-        cancel = next(b for b in flow._bar.findChildren(QPushButton) if b.text() == "取消")
-        assert cancel.y() == primary.y() and cancel.x() < primary.x()
+        cancel = flow._bar._cancel
+        assert cancel.y() < primary.y() and cancel.x() > primary.x()
+        assert cancel.accessibleName() == "取消"
         control = flow._bar._toggle if state in ("running", "recovering") else flow._bar.mode
         control.setFocus()
         hook = flow.engine._hook
@@ -951,7 +1038,7 @@ def check_controls():
     bar.place_near(strip, available)
     flush()
     assert not bar.geometry().intersects(strip)
-    check_geometry(bar, narrow=True)
+    check_geometry(bar)
     bar.place_near(available, available)
     assert available.contains(bar.geometry()), "全屏区域也要保持控制条可操作"
     narrow = QRect(0, 0, 300, 640)
@@ -961,7 +1048,7 @@ def check_controls():
     bar.set_preview_image(wide.toImage().scaled(*bar.preview_size()[:2], Qt.KeepAspectRatio))
     flush()
     assert narrow.contains(bar.geometry())
-    check_geometry(bar, narrow=True)
+    check_geometry(bar)
     assert bar._preview.pixmap().deviceIndependentSize().width() <= bar._preview.width() + 0.5 < 320
     bar.close()
     flush()
@@ -993,6 +1080,7 @@ with scroll_platform(), patch('capture.longshot.show_message', side_effect=Asser
     check_interrupted_scroll()
     check_interrupted_start()
     check_controls()
+    check_growth()
     check_settled_geometry()
     check_limit_controls()
     check_recovery_controls()

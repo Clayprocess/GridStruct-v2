@@ -121,6 +121,16 @@ class StripCanvas:
         self._append(0, 0, frame)
         return self._stats(0)
 
+    def extend_viewport(self, rows):
+        """只追加已验证的框外像素，避免重建或改写前缀。"""
+        # 旧底栏已在新视口中间。先原样保留，下一次匹配从新底边重新识别固定区域。
+        if len(self._footer_rows):
+            self._append(self._last.end, self._height-len(self._footer_rows), self._footer_rows)
+            self._footer_rows = self._footer_rows[:0]
+        self._append(self.length, self._height, rows)
+        self._height += len(rows)
+        return self._stats(0)
+
     def _append(self, start, screen_y, rows):
         pixels = rows.copy(order='C')
         self._last = _Strip(start, screen_y, pixels, row_keys(pixels), history_gray(pixels), self._last)
@@ -252,10 +262,13 @@ class StripCanvas:
         out[self.length:] = tail
         return image
 
-    def render_preview(self, target_w: int, target_h: int, preview_dpr: float, *,
+    def render_preview(self, target_w: int, target_h: int, preview_dpr: float, vertical_limit: int = 0, *,
                        tail_bgra: np.ndarray | None = None):
         from PySide6.QtGui import QImage
 
+        # 竖版预览保留末端放大所需的分辨率，横向仍限制短边缓存。
+        if vertical_limit and not self._horizontal:
+            target_h = max(target_h, 3*vertical_limit)
         w, h = round(target_w*preview_dpr), round(target_h*preview_dpr)
         if self._horizontal:
             h, w = w, h

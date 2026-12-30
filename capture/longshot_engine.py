@@ -11,7 +11,7 @@ from time import monotonic
 import weakref
 
 import numpy as np
-from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor, QGuiApplication, QImage, QRegion
 
 from . import longshot_platform as platform
@@ -55,10 +55,10 @@ class EngineSnapshot:
     viewport_range: tuple[int, int] = (0, 0)
     can_finish: bool = False
     can_switch_direction: bool = False
-    can_drag_tail: bool = False
     tail_committed: bool = False
     locked_out: bool = False
     extra_rows: int = 0
+    can_resize: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,7 @@ class Frame:
     probe_px: float = 0
     operation: tuple[int, bool] = (0, False)
     backtracking: bool = False
+    final: bool = False
 
 
 class BridgeFrameQueue:
@@ -136,6 +137,22 @@ class ScrollSequence:
     @property
     def inner(self):
         return self.anchor[self.start:self.start+self.span]
+
+    def aligned_tail(self, pixels):
+        return (self.track == TrackStatus.LOCKED and self.stats.viewport_end == self.stats.total_length
+                and verify_tail_seam(self.inner, pixels[:self.span], footer=self.stats.footer,
+                                     canvas_bands=self.canvas.tail_bands(), dpr=self.dpr).accepted)
+
+    def extend(self, sample, start, tail):
+        inner = sample[start:start+self.span+len(tail)]
+        if not self.aligned_tail(inner) or not np.array_equal(inner[self.span:, :, :3], tail[:, :, :3]):
+            return False
+        self.stats = self.canvas.extend_viewport(tail)
+        self.start, self.span = start, len(inner)
+        self.anchor = _opaque_copy(sample)
+        self.previous = self.rivals = self._gap = None
+        self.reset_hold()
+        return True
 
     def _history(self, rows):
         return locate_in_history(self.canvas.history_index(), rows, header=self.stats.header, footer=self.stats.footer)
@@ -235,7 +252,7 @@ class ScrollSequence:
         # 只有近屏周期的边缘副本可能靠微滚消歧。密集重复行、候选溢出或
         # 框外证据冲突无法估计安全步幅，保持原有的立即脱锁行为。
         height = self.span-motion.header-motion.footer
-        if motion.period*4 < 3*height:
+        if frame.final or motion.period*4 < 3*height:
             return False
         now = frame.timestamp or monotonic()
         # 自动回执超时切手动时 generation 不变，也要开始新的暂缓窗口。
@@ -358,6 +375,8 @@ class _Result:
     extra: int = 0
     message: str = ''
     manual_notches: float = 0
+    seq: int = 0
+    point: QPoint | None = None
 
 
 class _Mailbox(QObject):
@@ -412,10 +431,9 @@ class LongShotWorker(Thread):
                 self.queue.push(data)
             else:
                 if kind == 'finish':
-                    # 只保留最新采样；已确认 tail/undo 命令必须按 FIFO 保留。
-                    del self.queue.items[:-1]
+                    # 完成前须保留桥接帧和已确认的调整，未松手的预览不能写入成图。
                     self.commands = [command for command in self.commands if command[0] != 'drag']
-                if kind == 'drag' and self.commands and self.commands[-1][0] == 'drag':
+                if kind in ('drag', 'park') and self.commands and self.commands[-1][0] == kind:
                     self.commands.pop()
                 self.commands.append((kind, data))
             self.condition.notify()
@@ -437,7 +455,7 @@ class LongShotWorker(Thread):
                 if self.stopped:
                     return
                 gen, seed = self.generation, self.seed
-                if self.queue and (not self.commands or self.commands[0][0] == 'finish'):
+                if self.queue and (not self.commands or self.commands[0][0] in ('finish', 'drag', 'tail', 'restore', 'park')):
                     kind, data = 'frame', self.queue.pop()
                 else:
                     kind, data = self.commands.pop(0)
@@ -475,33 +493,42 @@ class LongShotWorker(Thread):
             image.reinterpretAsFormat(QImage.Format_RGB32)
             return sequence, tail, image
         if kind == 'park':
+            seq, *args = data
             try:
-                point = platform.find_quiet_cursor_point(sequence.rows(sequence.inner), *data)
+                point = platform.find_quiet_cursor_point(sequence.rows(sequence.inner), *args)
             except OSError:
                 point = None
-            return sequence, tail, point
+            return sequence, tail, _Result(sequence.stats, sequence.track, seq=seq, point=point)
         message = ''
         motion = None
+        seq = 0
         shown = tail
         if kind == 'frame':
             motion = sequence.advance(data)
         elif kind in ('drag', 'tail'):
+            data, seq = data
             sequence.reset_hold()
             if data is None:
                 shown = None
-            elif verify_tail_seam(sequence.inner, data[:sequence.span], footer=sequence.stats.footer,
-                                  canvas_bands=canvas.tail_bands(), dpr=sequence.dpr).accepted:
-                shown = data[sequence.span:].copy()
+            elif sequence.aligned_tail(data):
+                shown = data[sequence.span:sequence.span+MAX_STITCH_LENGTH-canvas.length].copy()
             else:
-                message = '原框已变化或无法读取，已保留原图'
+                message = '原框未对齐，已保留原图'
             if kind == 'tail':
                 tail = shown
+        elif kind == 'restore':
+            seq, message = data
+        elif kind == 'extend':
+            if sequence.extend(*data, tail):
+                shown = tail = None
+            else:
+                message = '原框已变化，请恢复或撤销调整'
         preview = None
         if not motion or motion.verdict in _ACCEPT:
             preview = canvas.render_preview(*self.preview_size, tail_bgra=shown)
         result = _Result(sequence.stats, sequence.track, motion, preview, monotonic()-started,
                          data.timestamp if motion else 0, 0 if shown is None else len(shown), message,
-                         data.manual_notches if motion else 0)
+                         data.manual_notches if motion else 0, seq)
         return sequence, tail, result
 
 
@@ -524,20 +551,6 @@ class _Step:
     expected_tolerance: float | None = None
 
 
-@dataclass
-class _ManualScroll:
-    """每次实际增长开启新一轮，按采样时间判断停滚，避免把后台积压算作静止。"""
-    still: int = 0
-    since: float = 0
-    bottom_candidate: bool = False
-
-    def observe_still(self, timestamp):
-        if not self.still:
-            self.since = timestamp
-        self.still += 1
-        self.bottom_candidate = self.still >= 3 and timestamp-self.since >= .35
-
-
 class LongShotEngine(QObject):
     snapshotChanged = Signal(object)
     previewUpdated = Signal(QImage)
@@ -549,10 +562,15 @@ class LongShotEngine(QObject):
         self.manager = manager
         self.snapshot = EngineSnapshot()
         self._state = EngineState.IDLE
-        self._manual_scroll = None
         self._generation = 0
+        self._tail_seq = 0
+        self._park_seq = 0
         self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._on_timer)
+        self._settle = QTimer(self, singleShot=True, interval=200)
+        self._settle.timeout.connect(self._last_frame)
+        self._release = QTimer(self, singleShot=True)
+        self._release.timeout.connect(lambda: self._sample_tail(self._extra, True))
         self._worker = self._hook = self._grabber = None
         self._retiring = set()
         self._mailbox = _Mailbox(self)
@@ -573,6 +591,7 @@ class LongShotEngine(QObject):
         if self._state != EngineState.IDLE:
             return
         self.region, self.physical_rect = QRect(region), physical_rect
+        self._original_region = QRect(region)
         self._bar, self._mask, self._controls = bar_rect_fn, mask_hwnd_fn, controls_hwnd_fn
         self._target = 0
         self._automatic = self._locked = False
@@ -585,6 +604,7 @@ class LongShotEngine(QObject):
         self._small = self._backtracks = 0
         self._rates = []
         self._wheel_notches = 0
+        self._last_wheel = -1.
         self._state = EngineState.CAPTURING
         self._seeds = {}
         self.tail_space = 0
@@ -603,6 +623,7 @@ class LongShotEngine(QObject):
             if len(parts) == 1:
                 frame, local, origin = parts[0]
                 self.tail_screen, self.tail_geometry = frame.screen, frame.geometry
+                self._screen_pixels = frame.pixmap.rect().translated(frame.physical_origin)
                 self.tail_origin = local.bottom()+1
                 self.tail_space = frame.pixmap.height()-self.tail_origin
                 if span <= 512:
@@ -639,6 +660,7 @@ class LongShotEngine(QObject):
         self._horizontal = horizontal
         seed, area = self._seeds[horizontal]
         self._worker.seed = seed
+        self._frame_shape = seed[0].shape
         self._span = seed[1]['span']
         width = seed[0].shape[0 if horizontal else 1]
         length = min(self._span, MAX_STITCH_LENGTH)
@@ -665,24 +687,21 @@ class LongShotEngine(QObject):
         enabled = not self._locked and self._state in (EngineState.CAPTURING, EngineState.PAUSED)
         aligned = self._track == TrackStatus.LOCKED
         direction = enabled and aligned and not (self._automatic or self._committed or self._increment)
-        candidate = (self._state == EngineState.CAPTURING and not self._automatic
-                     and self._manual_scroll is not None and self._manual_scroll.bottom_candidate)
-        drag = ((candidate or self._state in (EngineState.PAUSED, EngineState.TAIL_DRAG))
-                and not self._locked and not self._horizontal and aligned
-                and stats.viewport_end == stats.total_length and self.tail_space > 0)
-        if candidate and drag:
-            # 手滚停顿只能确认画面稳定，不能据此推断页面已到末尾。
-            text = hint = '滚动到底后可拖底边补截'
-        elif text == _BOTTOM:
-            text = hint = _BOTTOM if drag else '疑似已到底'
+        direction = direction and self.region == self._original_region
+        resize = (not self._locked and not self._horizontal and aligned and self.tail_space > 0
+                  and stats.viewport_end == stats.total_length and self._state != EngineState.FINISHING)
+        if text == _BOTTOM:
+            text = hint = _BOTTOM if resize else '疑似已到底'
         else:
-            hint = text + ('，可向下拖动底边补截' if drag and not self._extra else '')
+            hint = text + ('，可拖底边调范围，无需到底' if resize and not self._extra else '')
+        if text in ('已拼接', '正在自动滚动') and MAX_STITCH_LENGTH-length < self._span:
+            text = hint = f'剩余 {MAX_STITCH_LENGTH-length} px 即达上限'
         if text == _DETACHED:
             hint += '。已保留当前内容，请往回慢滚或拖动滚动条，看到已对齐后小步滚动；仍无法对齐请扩大选区。'
+        finish = self._state != EngineState.FINISHING and not self._release.isActive() and not self._settle.isActive()
         snapshot = EngineSnapshot(self._state, self._automatic, self._horizontal, self._track, text, hint,
                                   size, (stats.viewport_start, stats.viewport_end+self._extra),
-                                  self._state != EngineState.FINISHING, direction, drag,
-                                  bool(self._committed), self._locked, self._extra)
+                                  finish, direction, bool(self._committed), self._locked, self._extra, resize)
         if snapshot != self.snapshot:
             self.snapshot = snapshot
             self.snapshotChanged.emit(snapshot)
@@ -691,13 +710,11 @@ class LongShotEngine(QObject):
     def _increment(self):
         return self._stats.total_length > self._span
 
-    def _invalidate(self, stop=False):
+    def _reset_scroll(self):
+        self._release.stop()
+        self._last_wheel = -1.
+        self._settle.stop()
         self._timer.stop()
-        self._manual_scroll = None
-        self._generation += 1
-        if self._worker is not None:
-            self._worker.invalidate(self._generation, stop)
-        self._mailbox.generation(self._generation)
         if self._hook is not None:
             self._hook.cancel_scroll()
         self._step = None
@@ -705,6 +722,14 @@ class LongShotEngine(QObject):
         self._next = 1
         self._rates.clear()
         self._wheel_notches = 0
+
+    def _invalidate(self, stop=False):
+        self._reset_scroll()
+        self._tail_seq += 1
+        self._generation += 1
+        if self._worker is not None:
+            self._worker.invalidate(self._generation, stop)
+        self._mailbox.generation(self._generation)
         self._extra = self._committed
 
     def set_direction(self, horizontal):
@@ -721,12 +746,16 @@ class LongShotEngine(QObject):
         self._timer.start(16)
         if self._track != TrackStatus.LOCKED:
             text = _DETACHED
+        if not text and not self._horizontal and self.tail_space and not self._increment:
+            recommended = min(round(500*self.dpr), self._screen_pixels.height()//3)
+            if self._span < recommended:
+                text = '选区较矮，建议慢滚'
         self._publish(text or ('向右' if self._horizontal else '向下') + '滚动开始拼接')
 
     def set_mode(self, automatic):
         if self._state not in (EngineState.CAPTURING, EngineState.PAUSED) or self._locked or self._committed:
             return
-        self._invalidate()
+        self._reset_scroll()
         self._state = EngineState.CAPTURING
         if not automatic or self._track != TrackStatus.LOCKED:
             self._manual()
@@ -734,9 +763,37 @@ class LongShotEngine(QObject):
                 self.snapshotChanged.emit(self.snapshot)
             return
         self._automatic = True
+        self._park_seq += 1
         self._publish('正在准备自动滚动')
-        self._worker.post('park', (self._bounds, self.manager.logical_rect_to_physical(self._bar()),
+        self._worker.post('park', (self._park_seq, self._bounds, self.manager.logical_rect_to_physical(self._bar()),
                                    self._mask(self.region.center())))
+
+    def pause_for_user(self):
+        """按钮按下立即停采，已采集的桥接帧仍按原顺序校验。"""
+        if self._state != EngineState.CAPTURING:
+            return
+        self._timer.stop()
+        if self._step or monotonic()-self._last_wheel < .35:
+            self._settle.start()
+        self._step = None
+        self._hook.cancel_scroll()
+        self._state = EngineState.PAUSED
+        self._publish(self._pause_status())
+
+    def _pause_status(self):
+        if self._worker.queue or self._settle.isActive():
+            return '已暂停，正在整理'
+        return '已暂停' if self._track == TrackStatus.LOCKED else '已暂停，需继续对齐'
+
+    def _last_frame(self):
+        # 只接收点击前已发出的滚动惯性，不再发滚轮事件。新滚轮会取消本次收尾。
+        area = self._grabber.physical_rect or self._bounds
+        pixels = self._read_range(self.region, area)
+        if pixels is not None:
+            self._worker.post('frame', Frame(pixels, not self._automatic and self._reverse,
+                                             timestamp=monotonic(), final=True))
+        elif self._state == EngineState.PAUSED and not self._locked:
+            self._publish(self._pause_status())
 
     def pause(self, reason='已暂停'):
         if self._state != EngineState.CAPTURING:
@@ -746,12 +803,56 @@ class LongShotEngine(QObject):
         self._publish(reason)
 
     def resume(self):
-        if self._state == EngineState.PAUSED:
+        if self._state != EngineState.PAUSED or self._locked:
+            return
+        if not self._committed:
             self.set_mode(self._automatic)
+            return
+        if self._stats.total_length + self._committed >= MAX_STITCH_LENGTH:
+            self._publish('已达长度上限，请撤销调整或完成')
+            return
+        # 继续前重新读取新视口。短选区的参考带只参与定位，不写入成图。
+        rect, bounds, area = self._extended_area()
+        pixels = self._read_range(rect, area)
+        if pixels is None:
+            self._restore_tail()
+            return
+        self._state = EngineState.TAIL_DRAG
+        self._publish('正在核对新范围')
+        self._worker.post('extend', (pixels, bounds.top()-area.top()))
+
+    def _extended_area(self):
+        bounds = self._bounds.adjusted(0, 0, 0, self._committed)
+        margin = min(bounds.height(), 216) if bounds.height() <= 512 else 0
+        area = bounds.adjusted(0, -margin, 0, margin).intersected(self._screen_pixels)
+        return self.tail_region(self._committed), bounds, area
+
+    def _apply_extension(self, stats):
+        rect, bounds, area = self._extended_area()
+        extra = self._committed
+        try:
+            grabber = platform.RegionGrabber(self.manager, rect, area)
+        except OSError:
+            self.on_layout_changed()
+            return
+        self._grabber.close()
+        self._grabber = grabber
+        self._frame_shape = (area.height(), area.width(), 4)
+        self.region, self._bounds, self.physical_rect = rect, bounds, bounds
+        self.tail_origin += extra
+        self.tail_space -= extra
+        self._span += extra
+        self._stats = stats
+        self._committed = self._extra = 0
+        self._worker.accept()
+        self._state = EngineState.PAUSED
+        self.set_mode(self._automatic)
 
     def _limit(self):
         self._locked = True
-        self.pause(f'已达 {MAX_STITCH_LENGTH} px 上限，请完成')
+        self._invalidate()
+        self._state = EngineState.PAUSED
+        self._publish(f'已达 {MAX_STITCH_LENGTH} px 上限，请完成')
 
     def on_layout_changed(self):
         if self._state in (EngineState.IDLE, EngineState.FINISHING):
@@ -809,12 +910,18 @@ class LongShotEngine(QObject):
             self._user_scroll(-delta)
 
     def _user_scroll(self, delta):
-        if self._state != EngineState.CAPTURING or not delta or self.sender() not in (None, self._hook):
+        if not delta or self.sender() not in (None, self._hook):
+            return
+        if self._state != EngineState.CAPTURING:
+            if self._settle.isActive():
+                self._settle.stop()
+                self._publish(self._pause_status() if self._state == EngineState.PAUSED else self.snapshot.status_text)
             return
         cursor = self.manager.cursor_position()
         if self.region.contains(cursor) and not self._bar().contains(cursor):
             if self._automatic:
                 self.set_mode(False)
+            self._last_wheel = monotonic()
             if self._reverse != (delta > 0):
                 self._rates.clear()
                 self._wheel_notches = 0
@@ -849,7 +956,7 @@ class LongShotEngine(QObject):
             if gen != self._generation:
                 return
             self._verify()
-            if frame.shape != self._seeds[self._horizontal][0][0].shape:
+            if frame.shape != self._frame_shape:
                 self.on_layout_changed()
                 return
             self.submit_frame(frame)
@@ -1011,7 +1118,7 @@ class LongShotEngine(QObject):
             else:
                 self.pause('当前位置无法滚动，请手动滚动')
 
-    def _manual_status(self, result, old_track, old_length):
+    def _manual_status(self, result, old_track):
         motion, notches = result.motion, result.manual_notches
         if (old_track != TrackStatus.LOCKED or self._track != TrackStatus.LOCKED
                 or motion.verdict == V.AMBIGUOUS or motion.competitors):
@@ -1021,20 +1128,13 @@ class LongShotEngine(QObject):
                 self._learn(motion.delta, notches)
             else:
                 self._rates.clear()
-        if self._stats.total_length > old_length:
-            self._manual_scroll = _ManualScroll()
-        elif result.motion.verdict not in _STILL:
-            # 回滚裁掉尾部后视口仍在画布末端，不能沿用上一轮的增长证据。
-            self._manual_scroll = None
-        elif self._manual_scroll is not None:
-            self._manual_scroll.observe_still(result.timestamp)
 
         if self._track != TrackStatus.LOCKED:
             return _DETACHED
         if old_track != self._track:
             return '已对齐，可继续滚动'
         if result.motion.delta:
-            return '已裁剪，可继续滚动' if self._stats.trimmed else '已拼接，往回滚动可裁剪'
+            return '已裁剪，可继续滚动' if self._stats.trimmed else '已拼接'
         return self.snapshot.status_text
 
     @Slot(int, str, object)
@@ -1044,6 +1144,11 @@ class LongShotEngine(QObject):
         if kind == 'error':
             self.errorOccurred.emit('无法继续长截图', result)
             return
+        if kind == 'extend' and not result.message and self._state != EngineState.FINISHING:
+            self._apply_extension(result.stats)
+            return
+        # 确认后线程就能取走停靠命令。此前积压的静止帧只参与对齐，不能触发注轮。
+        parking = self._automatic and any(cmd == 'park' for cmd, _ in self._worker.commands)
         self._worker.accept()
         if kind == 'finish':
             rect, physical = self.tail_region(self._committed), self.physical_rect
@@ -1052,20 +1157,27 @@ class LongShotEngine(QObject):
             self.cancel()
             self.finalized.emit(result, rect, physical)
             return
-        if self._state == EngineState.FINISHING and kind not in ('tail',):
+        if self._state == EngineState.FINISHING and kind != 'tail':
             return
         if kind == 'park':
-            self._park(result)
+            if (result.seq == self._park_seq and self._state == EngineState.CAPTURING
+                    and self._automatic and not self._timer.isActive()):
+                self._park(result.point)
             return
-        old_track, old_length = self._track, self._stats.total_length
+        old_track = self._track
         self._stats, self._track = result.stats, result.track
         text = self.snapshot.status_text
-        if kind in ('drag', 'tail'):
+        if kind in ('drag', 'tail', 'restore', 'extend'):
+            # 松手命令按序提交，但只有最后一次拖动能改变当前选择和预览。
+            if kind in ('tail', 'restore'):
+                self._committed = result.extra
+            if kind != 'extend' and result.seq != self._tail_seq:
+                return
             self._extra = result.extra
-            if kind == 'tail':
-                self._committed = self._extra
-                self._state = EngineState.PAUSED
-            text = result.message or ('已补截，可拖动调整' if self._extra else '已暂停')
+            if kind != 'drag':
+                if self._state != EngineState.FINISHING:
+                    self._state = EngineState.PAUSED
+                text = result.message or ('范围已更新' if self._extra else '已暂停')
         elif kind == 'frame':
             interval = min(48, max(16, round(result.elapsed*1000)))
             if self._timer.interval() != interval:
@@ -1073,11 +1185,20 @@ class LongShotEngine(QObject):
             if self._stats.at_limit:
                 self._limit()
                 text = self.snapshot.status_text
+            elif self._state != EngineState.CAPTURING:
+                if self._track != TrackStatus.LOCKED:
+                    self._tail_seq += 1
+                    self._release.stop()
+                    self._extra = self._committed
+                    self._state = EngineState.PAUSED
+                if self._state == EngineState.PAUSED:
+                    text = self._pause_status()
             elif self._automatic:
-                self._drive(result)
-                text = self.snapshot.status_text
+                if not parking or self._track != TrackStatus.LOCKED:
+                    self._drive(result)
+                    text = self.snapshot.status_text
             else:
-                text = self._manual_status(result, old_track, old_length)
+                text = self._manual_status(result, old_track)
         self._publish(text)
         if result.preview is not None:
             self.previewUpdated.emit(result.preview)
@@ -1089,35 +1210,63 @@ class LongShotEngine(QObject):
         return rect
 
     def update_tail_drag(self, extra_rows, final):
-        if not self.snapshot.can_drag_tail:
+        if not self.snapshot.can_resize:
             return
         if self._state == EngineState.CAPTURING:
             # 只在手滚转入补截时作废在途采样，后续拖动和撤销沿用同一命令队列。
             self._invalidate()
+        self._tail_seq += 1
         self._state = EngineState.TAIL_DRAG
         extra = max(0, min(extra_rows, self.tail_space, MAX_STITCH_LENGTH-self._stats.total_length))
+        self._release.stop()
+        if extra and (self._settle.isActive() or self._cursor_over_tail(extra)):
+            # 拖动期间只预览边框。松手后等惯性采样和桌面合成结束，不依赖下一次鼠标移动。
+            self._extra = extra
+            if final:
+                self._release.start(max(0, self._settle.remainingTime()) + 120)
+            self._publish('正在调整范围')
+            return
+        self._sample_tail(extra, final)
+
+    def _cursor_over_tail(self, extra):
+        if not platform.native_windows():
+            return False
+        band = self.tail_region(extra)
+        band.setTop(self.region.bottom())
+        return band.adjusted(-64, -64, 64, 64).contains(self.manager.cursor_position())
+
+    def _sample_tail(self, extra, final):
         data = None
-        gen = self._generation
         if extra:
-            area = self._bounds.adjusted(0, 0, 0, extra)
-            try:
-                self._verify()
-                pm = self.manager.capture_region(self.tail_region(extra), area)
-                if gen != self._generation:
-                    return
-                self._verify()
-                if pm.size() != area.size() or pm.devicePixelRatio() != self.dpr:
-                    raise OSError('原框尺寸改变')
-                data = platform.pixmap_bgra(pm)
-            except (OSError, RuntimeError):
-                if gen == self._generation:
-                    self._invalidate()
-                    self._state = EngineState.PAUSED
-                    self._publish('原框已变化或无法读取，已保留原图')
-                    self._worker.post('preview')
+            data = self._read_range(self.tail_region(extra), self._bounds.adjusted(0, 0, 0, extra))
+            if data is None:
+                self._restore_tail()
                 return
-        self._publish('正在补截')
-        self._worker.post('tail' if final else 'drag', data)
+        self._publish('正在调整范围')
+        self._worker.post('tail' if final else 'drag', (data, self._tail_seq))
+
+    def _read_range(self, rect, area):
+        gen = self._generation
+        try:
+            self._verify()
+            pm = self.manager.capture_region(rect, area)
+            if gen != self._generation:
+                return None
+            self._verify()
+            if pm.size() != area.size() or pm.devicePixelRatio() != self.dpr:
+                raise OSError('原框尺寸改变')
+            return platform.pixmap_bgra(pm)
+        except (OSError, RuntimeError):
+            return None
+
+    def _restore_tail(self):
+        # 抓屏期间的布局变化会同步锁定会话，不能冲掉布局提示。
+        if self._locked or self._state == EngineState.IDLE:
+            return
+        # 前一次松手可能仍在排队，等线程确认实际尾部后才能继续滚动。
+        self._state = EngineState.TAIL_DRAG
+        self._publish('正在核对新范围')
+        self._worker.post('restore', (self._tail_seq, '原框无法读取，已保留原图'))
 
     def undo_tail(self):
         self.update_tail_drag(0, True)

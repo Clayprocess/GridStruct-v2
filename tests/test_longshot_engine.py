@@ -20,7 +20,7 @@ from tests.longshot_support import Desktop, as_pixmap, automatic, drain, observe
 
 @pytest.mark.parametrize('action', ['pause', 'cancel', 'set_mode', 'on_layout_changed'])
 @pytest.mark.parametrize('blocked', ['classify_and_match', 'apply_match', 'render_preview'])
-def test_stale_worker_never_commits(qapp, monkeypatch, action, blocked):
+def test_interrupted_worker_only_commits_on_same_axis_mode_switch(qapp, monkeypatch, action, blocked):
     page = np.random.default_rng(42).integers(0, 256, (1300, 320, 4), np.uint8)
     page[:, :, 3] = 255
     with running(page[:600]) as (e, send, output):
@@ -55,7 +55,8 @@ def test_stale_worker_never_commits(qapp, monkeypatch, action, blocked):
             e.finish()
             e.finish()
             wait(lambda: output)
-            assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:600])
+            end = 980 if action == 'set_mode' else 600
+            assert len(output) == 1 and np.array_equal(pixels(output[0]), page[:end])
 
 
 def test_mailbox_dies_only_on_gui_thread_after_slow_cancel(qapp, monkeypatch):
@@ -166,6 +167,152 @@ def test_no_overlap_never_becomes_positive_context_delta():
         assert context_delta(QPixmap(40, 40), QPixmap(40, 40), 10, 20) == 0
 
 
+@pytest.mark.parametrize('action', ['finish', 'recover', 'resume', 'unreadable', 'automatic'])
+def test_user_pause_preserves_pending_bridges(qapp, monkeypatch, action):
+    page = np.random.default_rng(67).integers(0, 256, (1600, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    entered, release = Event(), Event()
+    advance = engine.ScrollSequence.advance
+
+    def slow(sequence, frame):
+        entered.set()
+        assert release.wait(3)
+        return advance(sequence, frame)
+
+    with running(page[:600]) as (e, send, output), patch.object(platform, 'find_quiet_cursor_point') as park:
+        if action == 'recover':
+            observe(e, page[980:1580])
+            assert e.snapshot.track == TrackStatus.DETACHED_GAP
+        monkeypatch.setattr(engine.ScrollSequence, 'advance', slow)
+        e.submit_frame(page[150:750])
+        assert entered.wait(2)
+        for y in (300, 450, 600, 750, 900):
+            e.submit_frame(page[y:y+600])
+        try:
+            if action in ('resume', 'unreadable', 'automatic'):
+                e._last_wheel = engine.monotonic()
+            e.pause_for_user()
+            assert not e._timer.isActive() and e.snapshot.state == EngineState.PAUSED
+            assert '整理' in e.snapshot.status_text and len(e._worker.queue) == 5
+            if action == 'resume':
+                e.resume()
+                e.submit_frame(page[900:1500])
+            elif action == 'unreadable':
+                with patch.object(e, '_verify', side_effect=OSError('已切窗')) as verify:
+                    wait(lambda: e.snapshot.can_finish)
+                    verify.assert_called_once()
+            elif action == 'automatic':
+                park.return_value = e.region.center()
+                e.set_mode(True)
+                e.set_mode(True)
+            if action != 'automatic':
+                e.finish()
+        finally:
+            release.set()
+        if action == 'automatic':
+            drain(e)
+            park.assert_called_once()
+            assert np.array_equal(park.call_args.args[0], page[900:1500])
+            assert e.snapshot.automatic and e._timer.isActive() and not send.called
+            e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:1500])
+
+
+def test_reenter_automatic_parks_only_after_pending_manual_frames(qapp, monkeypatch):
+    page = np.random.default_rng(69).integers(0, 256, (1500, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    entered, release = Event(), Event()
+    old, current = QPoint(40, 100), QPoint(120, 300)
+
+    def find_point(frame, *args):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(3)
+            return old
+        return current if np.array_equal(frame, page[900:]) else None
+
+    monkeypatch.setattr(platform, 'find_quiet_cursor_point', find_point)
+    with running(page[:600]) as (e, send, output), patch.object(engine.QCursor, 'setPos') as move:
+        e.set_mode(True)
+        assert entered.wait(2)
+        try:
+            e.set_mode(False)
+            for y in range(150, 901, 150):
+                e.submit_frame(page[y:y+600])
+            e.pause_for_user()
+            e.set_mode(True)
+            assert len(e._worker.queue) == 6
+        finally:
+            release.set()
+        drain(e)
+        move.assert_called_once_with(current)
+        assert e.snapshot.automatic and e._timer.isActive() and not send.called
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page)
+
+
+def test_pending_still_frame_cannot_scroll_before_parking(qapp):
+    page = np.random.default_rng(68).integers(0, 256, (600, 320, 4), np.uint8)
+    with running(page) as (e, send, _):
+        e.submit_frame(page)
+        e.set_mode(True)
+        drain(e)
+        assert e.snapshot.automatic and e._timer.isActive() and not send.called
+        observe(e, page)
+        send.assert_called_once()
+
+
+def test_pause_collects_scroll_inertia_before_finish(qapp):
+    page = np.random.default_rng(75).integers(0, 256, (840, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    with running(page[:600]) as (e, _, output):
+        e.manager.capture_region = lambda rect, area: as_pixmap(page[240:])
+        e._last_wheel = engine.monotonic()
+        e.pause_for_user()
+        assert e.snapshot.state == EngineState.PAUSED and not e.snapshot.can_finish
+        wait(lambda: e.snapshot.can_finish)
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page)
+
+
+def test_pause_cannot_hold_an_unresolved_final_frame():
+    page = np.random.default_rng(76).integers(0, 256, (624, 320, 4), np.uint8)
+    page = np.tile(page, (2, 1, 1))
+    seq = engine.ScrollSequence(page[:640])
+    assert seq.advance(engine.Frame(page[14:654])).verdict == engine.V.AMBIGUOUS
+    assert seq.track == TrackStatus.LOCKED
+    seq.advance(engine.Frame(page[14:654], final=True))
+    assert seq.track == TrackStatus.DETACHED_AMBIGUOUS
+    assert seq.canvas.length == 640
+
+
+@pytest.mark.parametrize("move_away", [True, False])
+def test_resize_confirms_after_release_with_or_without_cursor_motion(qapp, monkeypatch, move_away):
+    page = np.random.default_rng(82).integers(0, 256, (800, 320, 4), np.uint8)
+    page[:, :, 3] = 255
+    with running(page, region=QRect(0, 0, 320, 600)) as (e, _, output):
+        e.pause_for_user()
+        monkeypatch.setattr(platform, 'native_windows', lambda: True)
+        monkeypatch.setattr(e, '_verify', lambda: None)
+        monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(160, 630))
+        e.update_tail_drag(30, True)
+        assert e.snapshot.state == EngineState.TAIL_DRAG and not e.snapshot.can_finish
+        assert e.snapshot.extra_rows == 30 and not e.snapshot.tail_committed
+        assert e._worker.tail is None
+        if move_away:
+            monkeypatch.setattr(e.manager, 'cursor_position', lambda: QPoint(400, 630))
+        wait(lambda: e.snapshot.tail_committed)
+        assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_finish
+        assert not e._release.isActive()
+        assert e.snapshot.size_px == (320, 630)
+        e.finish()
+        wait(lambda: output)
+        assert np.array_equal(pixels(output[0]), page[:630])
+
+
 def test_queue_preserves_bridges():
     queue = BridgeFrameQueue()
     for n in (0, 30, 60, 60, 90, 120, 150, 180, 210):
@@ -227,81 +374,61 @@ def manual_scroll(qapp, monkeypatch):
         yield e, sample, page, output
 
 
-def test_manual_bottom_needs_growth_and_stable_samples(manual_scroll):
+def test_manual_resize_does_not_flicker_when_scrolling_stops(manual_scroll):
     e, sample, _, _ = manual_scroll
-    for _ in range(5):
-        sample(0, .2)
-    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+    assert e.snapshot.can_resize and '到底' not in e.snapshot.status_text
     sample(120)
-    for _ in range(5):
-        sample(120)
-    assert not e.snapshot.can_drag_tail
-    for i in range(4):
-        sample(120, .1, blink=i % 2 == 1)
-    assert e.snapshot.can_drag_tail and '拖底边' in e.snapshot.status_text
+    assert e.snapshot.can_resize
+    updates = []
+    e.snapshotChanged.connect(updates.append)
+    for i in range(5):
+        sample(120, .15, blink=i % 2 == 1)
+    assert not updates
+    assert e.snapshot.can_resize and '拖底边' in e.snapshot.status_tooltip
+    assert e.snapshot.status_text == '已拼接'
     assert e.snapshot.state == EngineState.CAPTURING and e._timer.isActive()
     assert not e.snapshot.automatic and e.snapshot.size_px == (320, 720)
 
 
-def settle_manual(sample, offset):
-    sample(offset)
-    for _ in range(4):
-        sample(offset, .15)
-
-
 @pytest.mark.parametrize('horizontal', [False, True], ids=['no-space', 'horizontal'])
-def test_manual_bottom_requires_vertical_tail_space(qapp, monkeypatch, horizontal):
+def test_resize_requires_vertical_tail_space(qapp, horizontal):
     page = np.random.default_rng(674).integers(0, 256, (720, 720, 4), np.uint8)
-    now = 1.
-    monkeypatch.setattr(engine, 'monotonic', lambda: now)
     region = QRect(0, 0, 600, 600)
     with running(page if horizontal else page[:600], region=region, horizontal=horizontal) as (e, _, _):
         frame = page[:600, 100:700] if horizontal else page[100:700, :600]
-        for _ in range(5):
-            now += .2
-            observe(e, frame)
+        observe(e, frame)
         assert e.snapshot.viewport_range == (100, 700)
-        assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
+        assert not e.snapshot.can_resize and '到底' not in e.snapshot.status_text
         e.pause()
-        assert not e.snapshot.can_drag_tail
+        assert not e.snapshot.can_resize
 
 
-def test_manual_bottom_rearms_only_on_new_growth(manual_scroll):
+def test_manual_resize_tracks_aligned_viewport_after_trim_and_recovery(manual_scroll):
     e, sample, _, _ = manual_scroll
-    settle_manual(sample, 120)
-    assert e.snapshot.can_drag_tail
     e._wheel(-120)
     sample(200)
-    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
-    assert e.snapshot.size_px == (320, 800)
-    settle_manual(sample, 200)
-    assert e.snapshot.can_drag_tail
+    assert e.snapshot.can_resize and e.snapshot.size_px == (320, 800)
     e._wheel(120)
     sample(80)
-    assert not e.snapshot.can_drag_tail and '到底' not in e.snapshot.status_text
-    assert e.snapshot.size_px == (320, 680)
-    settle_manual(sample, 80)
-    assert not e.snapshot.can_drag_tail
-    settle_manual(sample, 180)
-    assert e.snapshot.can_drag_tail
+    assert e.snapshot.can_resize and e.snapshot.size_px == (320, 680)
+    sample(180)
     sample(1100)
-    assert e.snapshot.track == TrackStatus.DETACHED_GAP and not e.snapshot.can_drag_tail
+    assert e.snapshot.track == TrackStatus.DETACHED_GAP and not e.snapshot.can_resize
     assert '到底' not in e.snapshot.status_text and e.snapshot.state == EngineState.CAPTURING
-    settle_manual(sample, 180)
-    assert e.snapshot.track == TrackStatus.LOCKED and not e.snapshot.can_drag_tail
-    settle_manual(sample, 230)
-    assert e.snapshot.can_drag_tail and e.snapshot.size_px == (320, 830)
+    sample(180)
+    assert e.snapshot.track == TrackStatus.LOCKED and e.snapshot.can_resize
+    sample(230)
+    assert e.snapshot.can_resize and e.snapshot.size_px == (320, 830)
     e.pause()
-    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_drag_tail
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.can_resize
     e.resume()
-    settle_manual(sample, 230)
-    assert not e.snapshot.can_drag_tail and e.snapshot.state == EngineState.CAPTURING
+    assert e.snapshot.can_resize and e.snapshot.state == EngineState.CAPTURING
 
 
 def test_manual_bottom_drag_discards_pending_frames_and_keeps_tail_fifo(manual_scroll, monkeypatch):
     e, sample, page, output = manual_scroll
-    settle_manual(sample, 120)
-    assert e.snapshot.can_drag_tail
+    sample(120)
+    assert e.snapshot.can_resize
     entered, release = Event(), Event()
     advance = engine.ScrollSequence.advance
 

@@ -1,6 +1,8 @@
 """合成短框、原生像素与被打断的采样，不读取真实桌面。"""
 
+from contextlib import contextmanager
 from threading import Event, get_ident
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -31,12 +33,14 @@ def pixmap(rows, dpr=1):
 
 
 @pytest.fixture
-def session(qapp):
+def session(qapp, request):
+    height = getattr(request, 'param', 216)
     page = texture(1400)
-    shot = pixmap(page[:720], 1.5)
-    desktop = DesktopCapture([ScreenFrame(qapp.primaryScreen(), QRect(0, 0, 160, 480), shot, QPoint())])
-    rect = QRect(0, 120, 160, 144)
-    pixels = QRect(0, 180, 240, 216)
+    shot = pixmap(page[:720 if height == 216 else 1080], 1.5)
+    screen = QRect(0, 0, 160, round(shot.height()/1.5))
+    desktop = DesktopCapture([ScreenFrame(qapp.primaryScreen(), screen, shot, QPoint())])
+    rect = QRect(0, 120, 160, round(height/1.5))
+    pixels = QRect(0, 180, 240, height)
     delivered = []
     flow = LongShotFlow(qapp, delivered.append)
     flow._manager = Desktop(rect)
@@ -266,14 +270,84 @@ def test_tail_fifo_cases(session, qapp, monkeypatch, undo):
     _assert_tail_commit_and_undo_are_fifo_before_finish(session, qapp, monkeypatch, undo)
 
 
-def drag(flow, dy):
+def drag(flow, dy, *, settle=True):
     grip = flow._handle
     start = grip.rect().center()
     finish = grip.mapToGlobal(start) + QPoint(38, dy)
     QTest.mousePress(grip, Qt.LeftButton, pos=start)
     QTest.mouseMove(grip, grip.mapFromGlobal(finish))
     QTest.mouseRelease(grip, Qt.LeftButton, pos=grip.mapFromGlobal(finish))
-    drain(flow.engine)
+    if settle:
+        drain(flow.engine)
+
+
+@contextmanager
+def pending_redrag(flow, first, second):
+    e = flow.engine
+    entered, release = Event(), Event()
+    process = engine.LongShotWorker._process
+
+    def blocked(worker, kind, data, seed):
+        if kind == 'tail':
+            entered.set()
+            assert release.wait(3)
+        return process(worker, kind, data, seed)
+
+    with (patch.object(engine.LongShotWorker, '_process', blocked),
+          patch.object(engine.platform, 'native_windows', return_value=True),
+          patch.object(e, '_verify', return_value=None),
+          patch.object(e.manager, 'cursor_position', lambda: QPoint(80, flow._handle.bottom))):
+        drag(flow, first, settle=False)
+        wait(entered.is_set)
+        try:
+            drag(flow, second, settle=False)
+            assert e._release.isActive()
+            yield
+        finally:
+            release.set()
+        wait(lambda: not e._release.isActive() and e.snapshot.state == EngineState.PAUSED)
+
+
+@pytest.mark.parametrize('session, first, second, expected', [(216, 60, -40, 246), (600, 20, 40, 690)],
+                         indirect=['session'])
+def test_redrag_while_first_release_is_in_flight(session, first, second, expected):
+    flow, page, delivered = session
+    e = flow.engine
+    with pending_redrag(flow, first, second):
+        assert e.snapshot.size_px == (240, expected)
+        updates, previews = [], []
+        e.snapshotChanged.connect(updates.append)
+        e.previewUpdated.connect(previews.append)
+    assert all(s.size_px == (240, expected) and s.state == EngineState.TAIL_DRAG for s in updates[:-1])
+    assert len(previews) == 1
+    flow._bar._finish_button.click()
+    wait(lambda: delivered)
+    assert flow.region_pixels == QRect(0, 180, 240, expected)
+    assert delivered[0].toImage() == pixmap(page[180:180+expected], 1.5).toImage()
+
+
+@pytest.mark.parametrize('session', [600], indirect=True)
+def test_unreadable_redrag_waits_for_committed_tail_before_resume(session):
+    flow, page, delivered = session
+    e, bar = flow.engine, flow._bar
+    with pending_redrag(flow, 20, 40):
+        assert e.snapshot.size_px == (240, 690)
+        with patch.object(e, '_verify', side_effect=OSError('已切窗')) as verify:
+            wait(lambda: not e._release.isActive())
+            verify.assert_called_once()
+        assert e.snapshot.state == EngineState.TAIL_DRAG and not bar._toggle.isEnabled()
+    assert e.snapshot.status_text == '原框无法读取，已保留原图'
+    assert e.snapshot.size_px == (240, 630) and bar.undo.isVisible()
+    bar._toggle.click()
+    drain(e)
+    e._timer.stop()
+    assert e.snapshot.state == EngineState.CAPTURING and e.region.height() == 420
+    observe(e, pixmap_bgra(pixmap(page[280:910], 1.5)))
+    assert e.snapshot.size_px == (240, 730)
+    bar._finish_button.click()
+    wait(lambda: delivered)
+    assert flow.region_pixels == QRect(0, 180, 240, 630)
+    assert delivered[0].toImage() == pixmap(page[180:910], 1.5).toImage()
 
 
 @pytest.mark.parametrize('mode', ['light', 'dark'])
@@ -285,34 +359,56 @@ def test_manual_bottom_handle_tracks_motion_and_drags_without_pause(session, qap
     for offset in (40, 80):
         frame = pixmap_bgra(pixmap(page[offset:offset+612], 1.5))
         observe(flow.engine, frame)
-        assert flow._handle is None and '到底' not in flow._bar._status.text()
+        assert flow._handle.isVisible() and flow.engine.snapshot.can_resize
+        assert '到底' not in flow._bar._status.text()
+        assert flow._bar._status.text() == '已拼接'
         for _ in range(4):
             now += .15
             observe(flow.engine, frame)
-        assert flow._handle.isVisible() and '到底' in flow._bar._status.text()
+        assert flow._handle.isVisible() and '无需到底' in flow._bar._status.toolTip()
+        assert flow.engine.snapshot.can_resize and flow._bar._status.text() == '已拼接'
         assert flow._bar._toggle.text() == '暂停'
     flow._manager.capture_region = lambda r, p: pixmap(page[80:800], 1.5).copy(p)
     drag(flow, 20)
-    assert flow._bar._toggle.text() == '撤销'
+    assert flow._bar.undo.isVisible() and flow._bar._toggle.text() == '继续'
     flow.engine.finish()
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:506]).toImage()
     assert delivered[0].devicePixelRatio() == 1.5
 
 
+def test_drag_before_first_wheel_resumes_with_pointer_on_handle(session, monkeypatch):
+    flow, page, delivered = session
+    e, bar = flow.engine, flow._bar
+    with monkeypatch.context() as patch:
+        patch.setattr(engine.platform, 'native_windows', lambda: True)
+        patch.setattr(e, '_verify', lambda: None)
+        patch.setattr(e.manager, 'cursor_position', lambda: QPoint(80, 304))
+        drag(flow, 40)
+        wait(lambda: e.snapshot.tail_committed)
+    assert bar._toggle.isEnabled() and bar._finish_button.isEnabled()
+    assert bar._status.text() == '范围已更新' and bar._size.text() == '240 × 276 px'
+    bar._toggle.click()
+    drain(e)
+    assert e.snapshot.state == EngineState.CAPTURING and e._bounds == QRect(0, 180, 240, 276)
+    e.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:456]).toImage()
+
+
 @pytest.mark.parametrize('mode', ['light', 'dark'])
 def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     flow, page, delivered = session
     apply_theme(qapp, mode)
-    assert flow._handle is None
+    assert flow._handle.isVisible() and flow.engine.snapshot.can_resize
     flow._toggle()
     assert flow._handle.isVisible()
     drag(flow, 40)
     assert flow._bar._size.text() == '240 × 276 px'
-    assert not flow._bar.mode.isEnabled() and flow._bar._toggle.text() == '撤销'
+    assert not flow._bar.mode.isEnabled() and flow._bar.undo.isVisible() and flow._bar._toggle.text() == '继续'
     drag(flow, -10)
     assert flow._bar._size.text() == '240 × 261 px'
-    flow._bar._toggle.click()
+    flow._bar.undo.click()
     drain(flow.engine)
     assert flow.engine.snapshot.state == EngineState.PAUSED and flow._bar._size.text() == '240 × 216 px'
     assert image_of(flow.engine._worker.sequence.canvas).toImage() == pixmap(page[180:396]).toImage()
@@ -323,13 +419,64 @@ def test_tail_preview_adjust_undo_finish(session, qapp, mode):
     assert delivered[0].devicePixelRatio() == 1.5
 
 
+@pytest.mark.parametrize('automatic', [False, True])
+def test_resize_resume_matches_each_pixel(session, qapp, automatic, monkeypatch):
+    flow, page, delivered = session
+    e = flow.engine
+    monkeypatch.setattr(engine.QCursor, 'setPos', lambda point: None)
+    monkeypatch.setattr(engine.platform, 'focus_scroll_target', lambda *args: 1)
+    monkeypatch.setattr(engine.platform, 'find_quiet_cursor_point', lambda *args: e.region.center())
+    monkeypatch.setattr(engine.platform, 'send_scroll_step', lambda *args: None)
+    if automatic:
+        flow._bar.mode.click()
+        drain(e)
+        assert e.snapshot.automatic
+        e._timer.stop()
+    observe(e, pixmap_bgra(pixmap(page[60:672], 1.5)))
+    flow._manager.capture_region = lambda r, p: pixmap(page[60:780], 1.5).copy(p)
+    drag(flow, 60)
+    wait(lambda: e.snapshot.tail_committed)
+    assert e.snapshot.state == EngineState.PAUSED and e.snapshot.size_px == (240, 366)
+    assert flow._bar.undo.isVisible() and flow._bar._toggle.text() == '继续'
+    flow._bar._toggle.click()
+    drain(e)
+    e._timer.stop()
+    assert e.snapshot.state == EngineState.CAPTURING and e.snapshot.automatic == automatic
+    assert e.region == QRect(0, 120, 160, 204)
+    assert e._bounds == QRect(0, 180, 240, 306)
+    assert not e.snapshot.tail_committed and not flow._bar.undo.isVisible()
+    for offset in (110, 175, 245):
+        area = e._grabber.physical_rect
+        observe(e, pixmap_bgra(pixmap(page[offset:offset+720], 1.5).copy(area)))
+        assert e.snapshot.track == TrackStatus.LOCKED
+        assert image_of(e._worker.sequence.canvas).toImage() == pixmap(page[180:486+offset]).toImage()
+    e.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:731]).toImage()
+    assert flow.region_pixels == QRect(0, 180, 240, 306)
+
+
+def test_resume_rechecks_expanded_anchor(session, qapp):
+    flow, page, delivered = session
+    drag(flow, 40)
+    flow._manager.capture_region = lambda r, p: pixmap(page[2:722], 1.5).copy(p)
+    flow._toggle()
+    drain(flow.engine)
+    assert flow.engine.snapshot.state == EngineState.PAUSED
+    assert flow.engine.snapshot.tail_committed and '原框' in flow.engine.snapshot.status_text
+    flow.engine.finish()
+    wait(lambda: delivered)
+    assert delivered[0].toImage() == pixmap(page[180:456]).toImage()
+
+
 def test_tail_rejects_moved_original_and_preserves_previous_extension(session, qapp):
     flow, page, delivered = session
     flow._toggle()
     drag(flow, 20)
     flow._manager.capture_region = lambda r, p: pixmap(page[1:721], 1.5).copy(p)
     drag(flow, 40)
-    assert '原框' in flow._bar._status.text()
+    assert '原框未对齐' in flow._bar._status.text() and '…' not in flow._bar._status.text()
+    assert '已保留原图' in flow._bar._status.toolTip()
     flow.engine.finish()
     wait(lambda: delivered)
     assert delivered[0].toImage() == pixmap(page[180:426]).toImage()
