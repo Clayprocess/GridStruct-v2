@@ -149,12 +149,21 @@ class _Worker:
         def first_parent(rects):
             self._results.done.emit(_Result(request, rects, parents=True, more_parents=True))
 
-        teams = TeamsProbe(lambda: self._stopped or (self._current is None and interrupted()))
+        def is_teams(hwnd):
+            return isinstance(local, _Accessibility) and local._process(hwnd) in _TEAMS
+
+        def teams_hard_stop():
+            if self._stopped:
+                return True
+            pending = self._pending
+            return pending is not None and not is_teams(pending.key[0])
+
+        teams = TeamsProbe(interrupted, hard_stop=teams_hard_stop)
         if isinstance(local, _Accessibility):
             local.interrupted = interrupted
 
         def for_window(hwnd):
-            if isinstance(local, _Accessibility) and local._process(hwnd) in _TEAMS:
+            if is_teams(hwnd):
                 return teams
             return local
 
@@ -175,7 +184,10 @@ class _Worker:
                 if request is None:
                     try:
                         if local is not None and not interrupted():
-                            for_window(hwnd).warm(hwnd, cursor)
+                            provider = for_window(hwnd)
+                            if provider is not teams:
+                                teams.close()
+                            provider.warm(hwnd, cursor)
                     except OSError as error:
                         print(f"[GridStruct-V2] 预热无障碍对象失败：{error}", flush=True)
                     with self._cond:
@@ -186,6 +198,9 @@ class _Worker:
                 rects, cells, control, weak, siblings = [], (), None, False, ()
                 more = False
                 provider = for_window(hwnd)
+                if provider is not teams:
+                    # 切离 Teams 前立即回收子进程，避免后续非 Teams COM 阻塞时滞留孤儿进程。
+                    teams.close()
                 if provider is not None:
                     try:
                         if isinstance(provider, _Accessibility):

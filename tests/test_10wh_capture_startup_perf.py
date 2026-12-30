@@ -1,4 +1,8 @@
-"""10WH PR #6 回归与性能契约测试：4K 长截图提速、TeamsProbe 零 Qt 隔离与协作取消、托盘 PEP 562 惰性导入。"""
+"""10WH PR #6 回归与性能契约测试：4K 长截图提速、TeamsProbe 零 Qt 隔离与协作取消、托盘 PEP 562 惰性导入。
+
+注意：本模块含 multiprocessing spawn 子进程服务端函数，模块顶层仅保留标准库与 pytest，
+避免 Windows spawn 子进程额外加载 cv2/numpy/PySide6/hypothesis。
+"""
 
 from __future__ import annotations
 
@@ -11,22 +15,14 @@ import threading
 import time
 from unittest.mock import patch
 
-import cv2
-import numpy as np
 import pytest
-from PySide6.QtCore import QRect
-
-from capture import _accessibility, longshot_engine, teams
-from capture.longshot_canvas import StripCanvas
-from capture.longshot_engine import Frame, ScrollSequence
-from capture.longshot_match import MatchVerdict, _key_offsets, locate_in_history, row_keys
-from tests.test_longshot_torture import document, watermark
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _cooperative_teams_server(pipe):
     """支持 interrupted 的模拟 Teams 无障碍服务（供 spawn 子进程导入）。"""
+    from capture import teams
     from capture._accessibility import _Rect
 
     class CooperativeProvider:
@@ -60,7 +56,42 @@ def _cooperative_teams_server(pipe):
         teams._serve(pipe)
 
 
-def _make_4k_page(height: int, width: int = 3840) -> np.ndarray:
+def _blocking_teams_server(pipe):
+    """模拟在途 COM 查询阻塞 450ms（不响应 interrupted）的 Teams 子进程服务。"""
+    from capture import teams
+    from capture._accessibility import _Rect
+
+    class BlockingProvider:
+        control = _Rect(100, 90, 35, 25)
+        weak = False
+        siblings = ()
+        has_parents = False
+        interrupted = staticmethod(lambda: False)
+
+        def warm(self, hwnd, cursor):
+            return None
+
+        def hit_path(self, hwnd, x, y):
+            if x == 999:
+                time.sleep(0.45)
+                return []
+            return [_Rect(100, 90, 35, 25)]
+
+        def ancestors(self, interrupted, first_parent=None):
+            return None
+
+        def close(self):
+            return None
+
+    provider = BlockingProvider()
+    with patch.object(teams, "_load_accessibility", return_value=lambda: provider):
+        teams._serve(pipe)
+
+
+def _make_4k_page(height: int, width: int = 3840):
+    import cv2
+    import numpy as np
+
     rng = np.random.default_rng(106)
     gray = np.full((height, width), 249, np.uint8)
     words = "Invoice Assets Balance Credit Debit Reference Account Summary Monthly Tax".split()
@@ -80,6 +111,12 @@ def _make_4k_page(height: int, width: int = 3840) -> np.ndarray:
 
 
 def test_exact_match_skips_plan_overlay_patches_and_tolerant_keeps_it():
+    import cv2
+    from capture import longshot_engine
+    from capture.longshot_engine import Frame, ScrollSequence
+    from capture.longshot_match import MatchVerdict
+    from tests.test_longshot_torture import document, watermark
+
     page = document(75, 960)
     exact_a = cv2.cvtColor(page[:640], cv2.COLOR_GRAY2BGRA)
     exact_b = cv2.cvtColor(page[153:793], cv2.COLOR_GRAY2BGRA)
@@ -100,6 +137,11 @@ def test_exact_match_skips_plan_overlay_patches_and_tolerant_keeps_it():
 
 
 def test_render_preview_4k_fast_path_preserves_materialize_pixels():
+    import cv2
+    import numpy as np
+    from capture.longshot_engine import Frame, ScrollSequence
+    from capture.longshot_match import MatchVerdict
+
     h, w, step = 2160, 3840, 340
     gray = _make_4k_page(h + 3 * step, w)
     bgra = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA)
@@ -118,7 +160,33 @@ def test_render_preview_4k_fast_path_preserves_materialize_pixels():
     assert np.array_equal(actual, bgra[:h + 3 * step])
 
 
+def test_render_preview_4k_thin_lines_shift_invariant_no_aliasing():
+    """4K 每 10 行一细线平移 1px 时，面积平均预览不得消失或剧烈跳变。"""
+    import numpy as np
+    from capture.longshot_canvas import StripCanvas
+
+    means, mins = [], []
+    for phase in (0, 1):
+        frame = np.full((2160, 3840, 4), 255, np.uint8)
+        frame[phase::10, :, :3] = 0
+        canvas = StripCanvas()
+        canvas.seed(frame)
+        img = canvas.render_preview(384, 216, 1.0)
+        arr = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.width(), 4)
+        means.append(float(arr[:, :, 0].mean()))
+        mins.append(int(arr[:, :, 0].min()))
+    assert max(mins) < 245, f"thin lines vanished in 4K preview: mins={mins}"
+    assert abs(means[0] - means[1]) <= 2.0, f"4K preview aliased across 1px shift: means={means}"
+
+
 def test_locate_in_history_4k_coarse_to_fine_unique_periodic_and_conflict():
+    import cv2
+    import numpy as np
+    from capture.longshot_canvas import StripCanvas
+    from capture.longshot_engine import Frame, ScrollSequence
+    from capture.longshot_match import MatchVerdict, locate_in_history
+    from tests.test_longshot_torture import watermark
+
     h, w, step = 2160, 3840, 340
     gray = _make_4k_page(h + 5 * step, w)
     wm = watermark((h, w), True, 0.25)
@@ -154,7 +222,33 @@ def test_locate_in_history_4k_coarse_to_fine_unique_periodic_and_conflict():
     assert ambiguous.verdict == MatchVerdict.AMBIGUOUS
 
 
+def test_locate_in_history_4k_odd_phase_competing_copy_never_trims_history():
+    """P0 回归：偶位置 [100:2260] 与奇位置 [3561:5721] 同内容竞争时，必须判 AMBIGUOUS 且不得静默裁尾。"""
+    import numpy as np
+    from capture.longshot_engine import Frame, ScrollSequence
+    from capture.longshot_match import MatchVerdict
+    from tests.test_longshot_torture import document, frame
+
+    page = np.vstack([document(seed, 3840) for seed in (75, 76, 77)])
+    rng = np.random.default_rng(75)
+    page[:, 2400:] = rng.integers(0, 256, (len(page), 3840 - 2400), dtype=np.uint8)
+    page[3561:5721] = page[100:2260]
+
+    seq = ScrollSequence(frame(page, 0, height=2160, alpha=.25))
+    for pos in range(340, 6801, 340):
+        res = seq.advance(Frame(frame(page, pos, height=2160, alpha=.25)))
+        assert res.verdict in (MatchVerdict.EXACT, MatchVerdict.TOLERANT)
+    assert seq.canvas.length == 8960
+
+    rev = seq.advance(Frame(frame(page, 3561, height=2160, alpha=.25), reverse=True))
+    assert rev.verdict == MatchVerdict.AMBIGUOUS
+    assert seq.canvas.length == 8960
+
+
 def test_key_offsets_anchor_filter_preserves_exact_and_two_row_duplicates():
+    import numpy as np
+    from capture.longshot_match import _key_offsets, row_keys
+
     # 大量纯白页边距行 + 末尾 2 行孤立副本：高方差锚点过滤不得漏掉任何真实偏移
     page = np.full((140, 120, 4), 255, np.uint8)
     rng = np.random.default_rng(55)
@@ -197,6 +291,9 @@ print(json.dumps({{
 
 
 def test_accessibility_rect_and_wide_index_match_qrect_contract():
+    from PySide6.QtCore import QRect
+    from capture import _accessibility
+
     r = _accessibility._Rect(10, 20, 100, 50)
     q = QRect(10, 20, 100, 50)
     assert r.getRect() == q.getRect()
@@ -216,6 +313,9 @@ def test_accessibility_rect_and_wide_index_match_qrect_contract():
 
 
 def test_teams_probe_cooperative_cancel_reuses_process_and_restores_qrect(monkeypatch):
+    from PySide6.QtCore import QRect
+    from capture import teams
+
     monkeypatch.setattr(teams, "_serve", _cooperative_teams_server)
     stopped = threading.Event()
     probe = teams.TeamsProbe(stopped.is_set)
@@ -241,6 +341,112 @@ def test_teams_probe_cooperative_cancel_reuses_process_and_restores_qrect(monkey
             assert probe.hit_path(1, 10, 10) == [QRect(100, 90, 35, 25)]
     finally:
         probe.close()
+
+
+def test_teams_worker_closes_child_before_non_teams_block_and_on_stop(monkeypatch):
+    """P1 回归：Teams 协作取消后切非 Teams 且本地 COM 阻塞再 stop()，不得遗留活子进程。"""
+    from multiprocessing import active_children
+    from unittest.mock import Mock
+    from PySide6.QtCore import QRect
+    from capture import snap, teams
+    from tools.check_snap_hit import FakeAccessible, WINDOW
+
+    monkeypatch.setattr(teams, "_serve", _cooperative_teams_server)
+    local_entered = threading.Event()
+    local_release = threading.Event()
+    teams_done = threading.Event()
+    results = Mock()
+
+    def on_emit(result):
+        if result.request.key[0] == 1:
+            teams_done.set()
+
+    results.done.emit.side_effect = on_emit
+
+    provider = FakeAccessible({2: (WINDOW, [])})
+    provider.processes[1] = "ms-teams.exe"
+    provider.processes[2] = "notepad.exe"
+    provider.cells, provider.control, provider.weak, provider.siblings, provider.one_off = (), None, False, (), False
+
+    def blocked_local_hit(hwnd, x, y):
+        local_entered.set()
+        local_release.wait(4)
+        return [QRect(10, 10, 50, 50)]
+
+    provider.hit_path = blocked_local_hit
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+
+    before_pids = {c.pid for c in active_children()}
+    worker = snap._Worker(results)
+    try:
+        token = object()
+        worker.submit(snap._Request(token, (1, WINDOW.getRect()), (10, 10), 1))
+        assert teams_done.wait(3.0)
+        teams_pids = {c.pid for c in active_children()} - before_pids
+        assert len(teams_pids) == 1
+        # 发起 Teams 在途查询后用 submit(None) 协作取消，再切换至阻塞的非 Teams 窗口。
+        worker.submit(snap._Request(token, (1, WINDOW.getRect()), (999, 10), 2))
+        time.sleep(0.015)
+        worker.submit(None)
+        worker.submit(snap._Request(token, (2, WINDOW.getRect()), (20, 20), 3))
+        assert local_entered.wait(2.0)
+        worker.stop()
+        # 此时非 Teams COM 仍阻塞，但 Teams 子进程必须已被彻底回收，零残留。
+        assert not (teams_pids & {c.pid for c in active_children()})
+    finally:
+        local_release.set()
+        worker.stop()
+
+
+def test_teams_worker_cross_app_submit_aborts_blocked_teams_immediately(monkeypatch):
+    """P1 回归：Teams 命中阻塞 450ms 时直接跨应用 submit(new)，应立即中断并转查新应用，不白等 400ms+。"""
+    from multiprocessing import active_children
+    from unittest.mock import Mock
+    from PySide6.QtCore import QRect
+    from capture import snap, teams
+    from tools.check_snap_hit import FakeAccessible, WINDOW
+
+    monkeypatch.setattr(teams, "_serve", _blocking_teams_server)
+    teams_ready = threading.Event()
+    other_done = threading.Event()
+    results = Mock()
+
+    def on_emit(result):
+        if result.request.key[0] == 1:
+            teams_ready.set()
+        elif result.request.key[0] == 2:
+            other_done.set()
+
+    results.done.emit.side_effect = on_emit
+
+    provider = FakeAccessible({2: (WINDOW, [])})
+    provider.processes[1] = "ms-teams.exe"
+    provider.processes[2] = "notepad.exe"
+    provider.cells, provider.control, provider.weak, provider.siblings, provider.one_off = (), None, False, (), False
+    provider.hit_path = lambda hwnd, x, y: [QRect(20, 20, 60, 40)]
+    monkeypatch.setattr(snap, "_try_init_msaa", lambda: provider)
+
+    before_pids = {c.pid for c in active_children()}
+    worker = snap._Worker(results)
+    try:
+        token = object()
+        # 先预热一次正常 Teams 命中，让子进程已就绪。
+        worker.submit(snap._Request(token, (1, WINDOW.getRect()), (10, 10), 1))
+        assert teams_ready.wait(3.0)
+        teams_pids = {c.pid for c in active_children()} - before_pids
+        assert len(teams_pids) == 1
+
+        # 触发 450ms 阻塞的 Teams 命中，15ms 后直接跨应用切到 notepad.exe。
+        worker.submit(snap._Request(token, (1, WINDOW.getRect()), (999, 10), 2))
+        time.sleep(0.015)
+        t0 = time.perf_counter()
+        worker.submit(snap._Request(token, (2, WINDOW.getRect()), (20, 20), 3))
+        assert other_done.wait(1.0)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        assert elapsed_ms < 200, f"cross-app switch waited {elapsed_ms:.1f}ms for blocked Teams hit"
+        assert not (teams_pids & {c.pid for c in active_children()})
+    finally:
+        worker.stop()
 
 
 # ---------- 3. 托盘冷启 PEP 562 惰性导入 ----------

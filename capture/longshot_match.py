@@ -988,31 +988,27 @@ def locate_in_history(history_index: HistoryIndex, frame_bgra: np.ndarray, *,
     if not hits and allow_tolerant:
         verdict = MatchVerdict.TOLERANT
         gray = history_gray(frame_bgra)
-        # 宽历史先在 (120, H//2) 粗尺度提名 Top-K 峰，再在原分辨率 ±4 行精确核验，避开全高宽模板匹配。
+        # 宽历史保留完整纵向分辨率（零奇偶相位偏置），先做整数倍横向面积平均粗筛再在原宽 ±4 行精核。
         if index.gray.shape[1] > 120 and size >= 64 and len(index.gray) >= size + 4:
             target = _gradient(gray)
             probe = target[header:end]
-            coarse_w = 120
-            nh, np_h = len(index.gray) // 2, size // 2
-            src_c = cv2.resize(index.gray[:2 * nh:2], (coarse_w, nh), interpolation=cv2.INTER_LINEAR)
-            tgt_c = cv2.resize(gray, (coarse_w, len(gray)), interpolation=cv2.INTER_LINEAR)
-            # 奇偶行各自按隔行步长求梯度，使静态水印在 (120, H//2) 粗尺度与 src_c 相位严格一致。
-            tgt_g = np.empty(tgt_c.shape, dtype=np.float32)
-            tgt_g[0::2] = _gradient(tgt_c[0::2])
-            tgt_g[1::2] = _gradient(tgt_c[1::2])
-            src_g = _gradient(src_c)
-            src_g[cv2.absdiff(src_g, tgt_g[index.screen_rows[:2 * nh:2]]) < 6] = 0
-            probe_c = tgt_g[header:header + 2 * np_h:2]
-            coarse_scores = cv2.matchTemplate(src_g, probe_c, cv2.TM_CCORR_NORMED).ravel()
-            best_c = float(coarse_scores.max(initial=0.0))
-            threshold = max(.40, best_c * .50) if best_c >= .45 else float(np.clip(best_c, .18, .40))
+            factor = max(2, index.gray.shape[1] // 80)
+            coarse_w = index.gray.shape[1] // factor
+            trimmed = coarse_w * factor
+            src_c = cv2.resize(index.gray[:, :trimmed], (coarse_w, len(index.gray)), interpolation=cv2.INTER_AREA)
+            tgt_c = cv2.resize(gray[:, :trimmed], (coarse_w, len(gray)), interpolation=cv2.INTER_AREA)
+            src_g, tgt_g = _gradient(src_c), _gradient(tgt_c)
+            src_g[cv2.absdiff(src_g, tgt_g[index.screen_rows]) < 6] = 0
+            coarse_scores = cv2.matchTemplate(src_g, tgt_g[header:end], cv2.TM_CCORR_NORMED).ravel()
+            # 粗筛阈值上限保持 ≤0.40，绝不因主峰更高而漏掉同强度或略弱的竞争峰。
+            threshold = float(np.clip(coarse_scores.max(initial=0.0), .18, .40))
             coarse_peaks = _peaks(coarse_scores, threshold)
-            coarse_peaks = coarse_peaks[np.argsort(-coarse_scores[coarse_peaks])[:8]]
+            coarse_peaks = coarse_peaks[np.argsort(-coarse_scores[coarse_peaks])[:16]]
             probe_norm = cv2.norm(probe)
             conflict = False
             seen = set()
             for peak in coarse_peaks:
-                cand = int(peak) * 2
+                cand = int(peak)
                 if cand + 4 < header:
                     continue
                 lo = max(header, cand - 4)

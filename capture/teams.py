@@ -5,6 +5,7 @@ import sys
 from time import monotonic
 
 _CANCEL_GRACE_S = 0.1
+_STARTUP_TIMEOUT_S = 5.0
 
 
 def _load_accessibility():
@@ -43,6 +44,7 @@ def _serve(pipe):
     provider.interrupted = pipe.poll
     try:
         with pipe:
+            pipe.send((0, "ready"))
             while True:
                 req_id, action, args = pipe.recv()
                 if action == "cancel":
@@ -71,9 +73,11 @@ class TeamsProbe:
     cells = ()
     one_off = True  # 启动进程和 WebView2 建树可能超过慢窗口阈值，另有硬超时。
 
-    def __init__(self, stopped):
+    def __init__(self, stopped, *, hard_stop=None):
         self._stopped = stopped
+        self._hard_stop = hard_stop
         self._process = None
+        self._ready = False
         self._req_id = 0
 
     def _start(self):
@@ -83,11 +87,24 @@ class TeamsProbe:
         try:
             process.start()
             self._process = process
+            self._ready = False
         except OSError:
             self._pipe.close()
             raise
         finally:
             child.close()
+
+    def _wait_ready(self, is_stopped, is_hard_stop):
+        # Windows 首次 spawn 子进程的时间不计入单次查询 1.5s 超时，但随时响应停止/切换。
+        deadline = monotonic() + _STARTUP_TIMEOUT_S
+        while not self._ready:
+            if is_hard_stop() or is_stopped() or monotonic() >= deadline:
+                return False
+            if self._pipe.poll(.005):
+                reply_id, payload = self._pipe.recv()
+                if reply_id == 0 and payload == "ready":
+                    self._ready = True
+        return True
 
     def warm(self, hwnd, cursor):
         self._query("warm", hwnd, cursor)
@@ -105,16 +122,20 @@ class TeamsProbe:
             return self._query("ancestors", first_parent=first_parent, stopped=interrupted)
 
     def _query(self, action, *args, first_parent=None, stopped=None):
+        is_stopped = (lambda: self._stopped() or stopped()) if stopped else self._stopped
+        is_hard_stop = self._hard_stop or (lambda: False)
         if self._process is None:
             self._start()
-        if action != "ancestors":
-            self._deadline = monotonic() + 1.5
-        self._req_id += 1
-        req_id = self._req_id
-        is_stopped = (lambda: self._stopped() or stopped()) if stopped else self._stopped
         try:
+            if not self._ready and not self._wait_ready(is_stopped, is_hard_stop):
+                self.close(force=True)
+                return None
+            if action != "ancestors":
+                self._deadline = monotonic() + 1.5
+            self._req_id += 1
+            req_id = self._req_id
             self._pipe.send((req_id, action, args))
-            while not is_stopped() and monotonic() < self._deadline:
+            while not is_stopped() and not is_hard_stop() and monotonic() < self._deadline:
                 if self._pipe.poll(.005):
                     reply_id, result = self._pipe.recv()
                     if reply_id != req_id:
@@ -126,11 +147,12 @@ class TeamsProbe:
                         return _restore_rects(rects)
                     if first_parent:
                         first_parent(_restore_rects(rects))
-            if is_stopped():
-                # 鼠标移动等中断先发协作取消并给短宽限排空过期回包，仅真正挂死超时才强杀重生。
+            # 会话退出或跨应用切换时不再等待宽限，立即强杀挂起子进程。
+            if is_stopped() and not is_hard_stop():
+                # 仅同窗口/同会话的移动取消先发协作取消并给短宽限排空过期回包以复用暖进程。
                 self._pipe.send((req_id, "cancel", ()))
                 grace = min(self._deadline, monotonic() + _CANCEL_GRACE_S)
-                while monotonic() < grace:
+                while not is_hard_stop() and monotonic() < grace:
                     remaining = grace - monotonic()
                     if remaining <= 0:
                         break
@@ -142,14 +164,16 @@ class TeamsProbe:
                             return None
         except (EOFError, OSError) as error:
             print(f"[GridStruct-V2] Teams 无障碍查询进程已退出：{error}", flush=True)
-        self.close()
+        self.close(force=True)
 
-    def close(self):
+    def close(self, *, force=False):
         if self._process is not None:
             self._pipe.close()
-            self._process.join(.05)
+            if not force:
+                self._process.join(.05)
             if self._process.is_alive():
                 self._process.kill()
                 self._process.join()
             self._process.close()
             self._process = None
+            self._ready = False

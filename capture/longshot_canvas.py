@@ -282,16 +282,25 @@ class StripCanvas:
             self._preview = np.empty((pos(MAX_STITCH_LENGTH)+1, width, 4), np.uint8)
             self._dirty = 0
 
+        def area_resize(src, dst_w, dst_h, dst=None):
+            # 级联 4×/2× 整数倍 INTER_AREA（命中 OpenCV 2×/4× SIMD 盒滤快路径且零跳行混叠），
+            # 再做最终 INTER_AREA 缩放；仅影响预览缩略图，materialize 原图逐像素不变。
+            cur = src
+            while cur.shape[0] >= 4 * dst_h and cur.shape[1] >= 4 * dst_w:
+                bh, bw = cur.shape[0] // 4, cur.shape[1] // 4
+                cur = cv2.resize(cur[:bh * 4, :bw * 4], (bw, bh), interpolation=cv2.INTER_AREA)
+            while cur.shape[0] >= 2 * dst_h and cur.shape[1] >= 2 * dst_w:
+                bh, bw = cur.shape[0] // 2, cur.shape[1] // 2
+                cur = cv2.resize(cur[:bh * 2, :bw * 2], (bw, bh), interpolation=cv2.INTER_AREA)
+            return cv2.resize(cur, (dst_w, dst_h), dst=dst, interpolation=cv2.INTER_AREA)
+
         fast_preview = self._width > 1920
 
         def update(start, rows):
             top, bottom = pos(start), pos(start+len(rows))
             if top < bottom:
                 if fast_preview:
-                    # 4K 宽条带先按 ≥2× 目标采样率整数步长零拷贝切片再线性缩放；仅影响预览，不改原图。
-                    step = max(1, len(rows) // (2 * (bottom - top)))
-                    src = rows[::step] if step > 1 else rows
-                    cv2.resize(src, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_LINEAR)
+                    area_resize(rows, width, bottom-top, dst=self._preview[top:bottom])
                 else:
                     cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
 
@@ -309,10 +318,7 @@ class StripCanvas:
         dst_h = max(1, round(ratio*length))
         preview_src = self._preview[:pos(length)]
         if fast_preview:
-            step = max(1, len(preview_src) // (2 * dst_h))
-            if step > 1:
-                preview_src = preview_src[::step]
-            pixels = cv2.resize(preview_src, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+            pixels = area_resize(preview_src, dst_w, dst_h)
         else:
             pixels = cv2.resize(preview_src, (dst_w, dst_h), interpolation=cv2.INTER_AREA)
         pixels = np.ascontiguousarray(self._rows(pixels))
