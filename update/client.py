@@ -3,9 +3,11 @@
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from contextlib import suppress
 from dataclasses import dataclass, replace
+import errno
 from functools import partial
 import hashlib
 from http.client import BadStatusLine, HTTPException, HTTPSConnection, IncompleteRead, RemoteDisconnected
+import io
 import json
 import logging
 import re
@@ -15,8 +17,10 @@ import shutil
 import socket
 import ssl
 import stat
+import sys
 import tempfile
 from threading import Event, Lock, Thread
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from zipfile import ZipFile
@@ -39,6 +43,7 @@ CHUNK_SIZE = 4 * 1024 * 1024
 FALLBACK_CHUNK_SIZE = 512 * 1024
 DOWNLOAD_WORKERS = 6
 CHUNK_TIMEOUT = 20
+RETRY_BACKOFF = 0.5
 
 
 class UpdateChanged(ValueError):
@@ -123,17 +128,192 @@ class _Redirect(HTTPRedirectHandler):
         return redirected
 
 
+_ORIG_HTTPS_CONNECT = HTTPSConnection.connect
+_ORIG_CREATE_CONNECTION = socket.create_connection
+_POLL_SLICE = 0.05
+
+
+def _abort_socket(sock):
+    """中断阻塞中的 TCP/TLS socket。POSIX 已连 socket 只 shutdown 避免 XNU close() 吞掉 poll() 唤醒；Windows 同步关闭句柄。"""
+    unconnected = False
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError as err:
+        unconnected = err.errno == errno.ENOTCONN
+    if os.name == "nt":
+        with suppress(OSError):
+            sock.close()
+        with suppress(OSError):
+            if sock.fileno() != -1:
+                socket.socket._real_close(sock)
+    elif unconnected:
+        with suppress(OSError):
+            sock.close()
+
+
+def _handshake(tls_sock, session, timeout):
+    """带 50ms 取消轮询切片的 TLS 握手，防止跨平台阻塞在 poll/select 上。"""
+    deadline = None if timeout in (None, socket._GLOBAL_DEFAULT_TIMEOUT) else monotonic() + timeout
+    while True:
+        session.check_open()
+        if deadline is None:
+            tls_sock.settimeout(_POLL_SLICE)
+        else:
+            left = deadline - monotonic()
+            if left <= 0:
+                raise TimeoutError("timed out")
+            tls_sock.settimeout(min(_POLL_SLICE, left))
+        try:
+            tls_sock.do_handshake()
+            return
+        except TimeoutError:
+            session.check_open()
+
+
+class _CancelSocket:
+    """为同步 urllib socket 加上 50ms 取消轮询切片，确保 Windows/macOS 阻塞读写均可即时中断。"""
+
+    def __init__(self, sock, session, timeout):
+        self._sock = sock
+        self._session = session
+        self._timeout = None if timeout is socket._GLOBAL_DEFAULT_TIMEOUT else timeout
+
+    def settimeout(self, timeout):
+        self._timeout = None if timeout is socket._GLOBAL_DEFAULT_TIMEOUT else timeout
+
+    def _deadline(self):
+        return None if self._timeout is None else monotonic() + self._timeout
+
+    def _slice(self, deadline):
+        if deadline is None:
+            return _POLL_SLICE
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        return min(_POLL_SLICE, left)
+
+    def sendall(self, data):
+        view = memoryview(data)
+        deadline = self._deadline()
+        while view:
+            self._session.check_open()
+            self._sock.settimeout(self._slice(deadline))
+            try:
+                sent = self._sock.send(view)
+            except TimeoutError:
+                self._session.check_open()
+                continue
+            except OSError:
+                self._session.check_open()
+                raise
+            if not sent:
+                raise ConnectionError
+            view = view[sent:]
+
+    def makefile(self, mode, buffering=None):
+        raw = self._sock.makefile(mode, buffering=0)
+        sock = self._sock
+        session = self._session
+
+        def readinto(buffer):
+            deadline = self._deadline()
+            while True:
+                session.check_open()
+                sock.settimeout(self._slice(deadline))
+                try:
+                    return sock.recv_into(buffer)
+                except TimeoutError:
+                    session.check_open()
+                except OSError:
+                    session.check_open()
+                    raise
+
+        raw.readinto = readinto
+        return io.BufferedReader(raw)
+
+    def shutdown(self, how):
+        self._sock.shutdown(how)
+
+    def close(self):
+        self._sock.close()
+
+
 class _TrackedHTTPSConnection(HTTPSConnection):
-    """把每次建连产出的底层 socket 注册到传输会话，便于取消时即时 shutdown 中断阻塞 I/O。"""
+    """在建连、代理隧道与 TLS 握手前即登记原始/TLS socket，取消时可毫秒级中断全部阻塞阶段。"""
 
     def __init__(self, *args, session, **kwargs):
         super().__init__(*args, **kwargs)
         self._session = session
 
+    def _connect_tcp(self):
+        if self._create_connection is not _ORIG_CREATE_CONNECTION:
+            sock = self._create_connection((self.host, self.port), self.timeout, self.source_address)
+            self._session.register_socket(sock)
+            return sock
+        err = None
+        for af, socktype, proto, _, sa in socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM):
+            self._session.check_open()
+            sock = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
+                self._session.register_socket(sock)
+                sock.connect(sa)
+                return sock
+            except OSError as exc:
+                err = exc
+                if sock is not None:
+                    self._session.untrack_socket(sock)
+                    with suppress(OSError):
+                        sock.close()
+                self._session.check_open()
+        if err is not None:
+            raise err
+        raise OSError("getaddrinfo returns an empty list")
+
     def connect(self):
         self._session.check_open()
-        super().connect()
-        self._session.register_socket(self.sock)
+        if HTTPSConnection.connect is not _ORIG_HTTPS_CONNECT:
+            HTTPSConnection.connect(self)
+            self._session.register_socket(self.sock)
+            return
+        sys.audit("http.client.connect", self, self.host, self.port)
+        raw_sock = self._connect_tcp()
+        self.sock = raw_sock
+        try:
+            try:
+                raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError as err:
+                if err.errno != errno.ENOPROTOOPT:
+                    raise
+            if self._tunnel_host:
+                self.sock = _CancelSocket(raw_sock, self._session, self.timeout)
+                self._tunnel()
+                self.sock = raw_sock
+            server_hostname = self._tunnel_host if self._tunnel_host else self.host
+            # 先 wrap_socket(do_handshake_on_connect=False) 接管 fd 并登记，再握手，
+            # 防止 wrap_socket 内部 detach raw_sock 后在 do_handshake() 期间无法中断。
+            tls_sock = self._context.wrap_socket(
+                raw_sock, server_hostname=server_hostname, do_handshake_on_connect=False
+            )
+            self._session.untrack_socket(raw_sock)
+            self.sock = tls_sock
+            self._session.register_socket(tls_sock)
+            _handshake(tls_sock, self._session, self.timeout)
+            self.sock = _CancelSocket(tls_sock, self._session, self.timeout)
+        except BaseException:
+            sock = getattr(self.sock, "_sock", self.sock)
+            self.sock = None
+            self._session.untrack_socket(raw_sock)
+            self._session.untrack_socket(sock)
+            with suppress(OSError):
+                if sock is not None:
+                    sock.close()
+            self._session.check_open()
+            raise
 
 
 class _TransferSession:
@@ -173,10 +353,7 @@ class _TransferSession:
                 self._sockets.add(sock)
                 aborted = False
         if aborted:
-            with suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
-            with suppress(OSError):
-                sock.close()
+            _abort_socket(sock)
             raise CancelledError
 
     def untrack_socket(self, sock):
@@ -230,7 +407,7 @@ class _TransferSession:
     def release(self, key, conn):
         with self._lock:
             if self._aborted or self._closed or conn.sock is None:
-                self._sockets.discard(conn.sock)
+                self._sockets.discard(getattr(conn.sock, "_sock", conn.sock))
                 close = True
             else:
                 self._idle.setdefault(key, []).append(conn)
@@ -245,9 +422,9 @@ class _TransferSession:
             idle = [conn for pool in self._idle.values() for conn in pool]
             self._idle.clear()
             sockets = list(self._sockets)
+            self._sockets.clear()
         for sock in sockets:
-            with suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
+            _abort_socket(sock)
         for conn in idle:
             with suppress(OSError):
                 conn.close()
@@ -323,7 +500,7 @@ class _KeepAliveHTTPSHandler(HTTPSHandler):
                 response = conn.getresponse()
                 break
             except (URLError, HTTPException, OSError) as err:
-                raw_sock = conn.sock
+                raw_sock = getattr(conn.sock, "_sock", conn.sock)
                 conn.close()
                 self._session.untrack_socket(raw_sock)
                 _check_cancelled(self._events)
@@ -335,14 +512,14 @@ class _KeepAliveHTTPSHandler(HTTPSHandler):
                     continue
                 raise
             except BaseException:
-                raw_sock = conn.sock
+                raw_sock = getattr(conn.sock, "_sock", conn.sock)
                 conn.close()
                 self._session.untrack_socket(raw_sock)
                 raise
 
         response.url = req.get_full_url()
         response.msg = response.reason
-        raw_sock = conn.sock
+        raw_sock = getattr(conn.sock, "_sock", conn.sock)
         session = self._session
         close_response = response.close
         if response.status != 206 or response.will_close:
@@ -445,7 +622,7 @@ def _retry(action, attempts, events):
             if attempt + 1 >= attempts or not _retryable(error):
                 raise
             # 分块在本轮结束时也须唤醒，不能只等待用户取消。
-            events[-1].wait(0.5 * (attempt + 1))
+            events[-1].wait(RETRY_BACKOFF * (attempt + 1))
 
 
 def _read_range(url, start, end, size, events, session=None):
@@ -514,7 +691,7 @@ def _fetch_chunk(url, start, end, size, events, session=None):
                 return _fetch_subchunks(url, start, end, size, events, session, step)
             if attempt + 1 >= 3 or not _retryable(error):
                 raise
-            events[-1].wait(0.5 * (attempt + 1))
+            events[-1].wait(RETRY_BACKOFF * (attempt + 1))
 
 
 def _download_ranges(layer, dest, start, report, cancelled, session):

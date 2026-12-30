@@ -513,7 +513,7 @@ def test_chunk_retry_no_nested_amplification(tmp_path, monkeypatch):
     archive = tmp_path / "layer.zip"
     monkeypatch.setattr(client, "CHUNK_SIZE", 4)
     monkeypatch.setattr(client, "DOWNLOAD_WORKERS", 2)
-    monkeypatch.setattr(client.Event, "wait", lambda self, timeout=None: False)
+    monkeypatch.setattr(client, "RETRY_BACKOFF", 0)
     attempts = []
 
     def fetch(self, request, **kwargs):

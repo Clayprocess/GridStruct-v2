@@ -269,7 +269,7 @@ def _run_update(tmp_path, cert, srv, body, digest, url, *, timeout=None):
         stack.enter_context(patch("ssl.create_default_context", side_effect=fake_ctx))
         stack.enter_context(patch("http.client._create_https_context", side_effect=fake_ctx))
         stack.enter_context(patch("socket.create_connection", side_effect=fake_conn))
-        stack.enter_context(patch.object(up_client.Event, "wait", lambda self, t=None: False))
+        stack.enter_context(patch.object(up_client, "RETRY_BACKOFF", 0))
         if timeout is not None:
             stack.enter_context(patch.object(up_client, "CHUNK_TIMEOUT", timeout))
         up_client._fetch_archive(layer, archive, None)
@@ -686,6 +686,210 @@ def test_update_cancel_reaps_all_workers_during_parallel_download(tmp_path, tls_
         assert elapsed < 0.5, f"取消并发下载耗时过长: {elapsed:.3f}s"
         assert not alive, f"取消后仍残留 worker 线程: {alive}"
         assert not archive.exists()
+
+
+def test_update_cancel_interrupts_tls_handshake_first_chunk(tmp_path):
+    """P1-②d：首块 TLS ClientHello 后对端停顿 700ms，30ms 后取消应在 <350ms 内中断且零活跃 worker。"""
+    from concurrent.futures import CancelledError
+
+    client_hello = threading.Event()
+    stop_srv = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.05)
+    port = listener.getsockname()[1]
+
+    def accept_loop():
+        while not stop_srv.is_set():
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+            def handle(sock):
+                try:
+                    sock.settimeout(2.0)
+                    if sock.recv(4096):
+                        client_hello.set()
+                        stop_srv.wait(0.7)
+                except OSError:
+                    pass
+                finally:
+                    sock.close()
+
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+    srv_thread = threading.Thread(target=accept_loop, daemon=True)
+    srv_thread.start()
+
+    cancelled = threading.Event()
+    real_conn = socket.create_connection
+
+    def cancel_after_hello():
+        if client_hello.wait(2.0):
+            time.sleep(0.03)
+            cancelled.set()
+
+    trigger = threading.Thread(target=cancel_after_hello, daemon=True)
+    trigger.start()
+    archive = tmp_path / "layer.zip"
+    layer = {"url": "https://downloads.clayclay.cc/stable/layer.zip", "size": 128 * 1024, "sha256": "0" * 64}
+    t0 = time.monotonic()
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch("urllib.request.getproxies", return_value={}))
+            stack.enter_context(
+                patch("socket.create_connection", side_effect=lambda a, *ar, **kw: real_conn(("127.0.0.1", port), *ar, **kw))
+            )
+            with pytest.raises(CancelledError):
+                up_client._fetch_archive(layer, archive, None, cancelled)
+        elapsed = time.monotonic() - t0
+        alive = [t for t in threading.enumerate() if t.name.startswith("update-download")]
+        assert client_hello.is_set()
+        assert elapsed < 0.35, f"TLS 握手首块取消耗时过长: {elapsed:.3f}s"
+        assert not alive, f"取消后仍残留 worker 线程: {alive}"
+        assert not archive.exists()
+    finally:
+        stop_srv.set()
+        listener.close()
+        trigger.join(1.0)
+        srv_thread.join(1.0)
+
+
+def test_update_cancel_interrupts_tls_handshake_parallel_workers(tmp_path, tls_cert):
+    """P1-②e：6 路并发全部卡在 TLS ClientHello 后停顿 700ms，30ms 后取消应在 <350ms 返回且零活跃 worker。"""
+    from concurrent.futures import CancelledError
+
+    cert, key = tls_cert
+    body = os.urandom(32 * 1024 * 1024)
+    digest = sha256(body).hexdigest()
+
+    class FirstChunkOnlyHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "bytes=0-"))
+            start, end = int(match[1]), int(match[2])
+            data = body[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+            self.send_header("Content-Length", str(len(data)))
+            # 首块主动关闭连接，迫使后续 6 个并发 worker 全部执行全新 TLS 握手。
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            self.wfile.flush()
+            self.close_connection = True
+
+    class TLSServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    first_srv = TLSServer(("127.0.0.1", 0), FirstChunkOnlyHandler)
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.load_cert_chain(cert, key)
+    first_srv.socket = sctx.wrap_socket(first_srv.socket, server_side=True)
+    threading.Thread(target=first_srv.serve_forever, args=(0.01,), daemon=True).start()
+
+    hello_lock = threading.Lock()
+    hello_count = 0
+    hellos_ready = threading.Event()
+    stop_stall = threading.Event()
+    stall_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    stall_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    stall_listener.bind(("127.0.0.1", 0))
+    stall_listener.listen(16)
+    stall_listener.settimeout(0.05)
+    stall_port = stall_listener.getsockname()[1]
+
+    def stall_accept():
+        nonlocal hello_count
+        while not stop_stall.is_set():
+            try:
+                conn, _ = stall_listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+            def handle(sock):
+                nonlocal hello_count
+                try:
+                    sock.settimeout(2.0)
+                    if sock.recv(4096):
+                        with hello_lock:
+                            hello_count += 1
+                            if hello_count >= up_client.DOWNLOAD_WORKERS:
+                                hellos_ready.set()
+                        stop_stall.wait(0.7)
+                except OSError:
+                    pass
+                finally:
+                    sock.close()
+
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+    stall_thread = threading.Thread(target=stall_accept, daemon=True)
+    stall_thread.start()
+
+    cancelled = threading.Event()
+    cancel_t0 = []
+    real_ctx = ssl.create_default_context
+    real_conn = socket.create_connection
+    conn_lock = threading.Lock()
+    conn_seq = 0
+
+    def route_conn(address, *args, **kwargs):
+        nonlocal conn_seq
+        with conn_lock:
+            conn_seq += 1
+            seq = conn_seq
+        port = first_srv.server_port if seq == 1 else stall_port
+        return real_conn(("127.0.0.1", port), *args, **kwargs)
+
+    def cancel_after_hellos():
+        if hellos_ready.wait(3.0):
+            time.sleep(0.03)
+            cancel_t0.append(time.monotonic())
+            cancelled.set()
+
+    trigger = threading.Thread(target=cancel_after_hellos, daemon=True)
+    trigger.start()
+    archive = tmp_path / "layer.zip"
+    layer = {"url": "https://downloads.clayclay.cc/stable/layer.zip", "size": len(body), "sha256": digest}
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch("urllib.request.getproxies", return_value={}))
+            stack.enter_context(
+                patch("ssl.create_default_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(
+                patch("http.client._create_https_context", side_effect=lambda *a, **kw: real_ctx(cafile=str(cert)))
+            )
+            stack.enter_context(patch("socket.create_connection", side_effect=route_conn))
+            with pytest.raises(CancelledError):
+                up_client._fetch_archive(layer, archive, None, cancelled)
+        elapsed = time.monotonic() - cancel_t0[0]
+        alive = [t for t in threading.enumerate() if t.name.startswith("update-download")]
+        assert hellos_ready.is_set()
+        assert elapsed < 0.35, f"6 路 TLS 握手取消耗时过长: {elapsed:.3f}s"
+        assert not alive, f"取消后仍残留 worker 线程: {alive}"
+        assert not archive.exists()
+    finally:
+        stop_stall.set()
+        stall_listener.close()
+        first_srv.shutdown()
+        first_srv.server_close()
+        trigger.join(1.0)
+        stall_thread.join(1.0)
 
 
 def test_update_416_terminal_error_closes_response_fd(tmp_path, tls_cert):
