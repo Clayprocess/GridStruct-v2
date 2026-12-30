@@ -47,6 +47,26 @@ def test_single_user_contract():
     assert "postinstall skipifsilent" in script and "unchecked" not in script
 
 
+def test_existing_pixshot_run_value_only_moves_with_the_app():
+    script = installer.SCRIPT.read_text(encoding="utf-8")
+    settings = (installer.ROOT / "settings/dialog.py").read_text(encoding="utf-8")
+    key = re.search(r'^_RUN_KEY = r"(.+)"$', settings, re.MULTILINE)[1]
+    name = re.search(r'^_AUTOSTART_VALUE = "(.+)"$', settings, re.MULTILINE)[1]
+    assert name == "PixShot" and f"RunKey = '{key}';" in script
+    assert "[Registry]" not in script
+    assert script.count("RegWriteStringValue(") == script.count("RegDeleteValue(") == 1
+    read, steps = script.split("procedure CurStepChanged")
+    install, uninstall = steps.split("procedure CurUninstallStepChanged")
+    assert "Result := '';" in read and "if not RegQueryStringValue(HKCU, RunKey, 'PixShot', Command) then" in read
+    assert "StringSplitEx(Command," in read and "RemoveQuotes(Args[0])" in read
+    assert "ssPostInstall" in install and "SameText(ExtractFileName(AutostartTarget), 'GridStruct-V2.exe')" in install
+    assert "RegWriteStringValue(HKCU, RunKey, 'PixShot'," in install
+    assert r'''ExpandConstant('"{app}\GridStruct-V2.exe"')''' in install
+    assert "usPostUninstall" in uninstall
+    assert r"SameText(AutostartTarget, ExpandConstant('{app}\GridStruct-V2.exe'))" in uninstall
+    assert "RegDeleteValue(HKCU, RunKey, 'PixShot')" in uninstall
+
+
 @pytest.mark.parametrize("override", [None, "1.2.3-rc.4"])
 def test_dry_run_renders_actual_script_without_compiler(bundle, tmp_path, monkeypatch, override):
     monkeypatch.setenv("ISCC_PATH", str(tmp_path / "missing.exe"))
