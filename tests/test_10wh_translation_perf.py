@@ -10,6 +10,7 @@ import json
 from multiprocessing import Pipe
 import os
 from pathlib import Path
+import sys
 from threading import Event, Lock, Thread
 import time
 from unittest.mock import patch
@@ -106,17 +107,17 @@ class _InProcessDummy:
     def __init__(self, httpd: ThreadingHTTPServer):
         self.pid = os.getpid()
         self._httpd = httpd
-        self._stopped = False
+        self._stopped = Event()
 
     def poll(self):
-        return 0 if self._stopped else None
+        return 0 if self._stopped.is_set() else None
 
     def terminate(self):
-        self._stopped = True
+        self._stopped.set()
         self._httpd.shutdown()
 
     def wait(self, timeout=None):
-        self._stopped = True
+        self._stopped.wait(timeout)
         return 0
 
     def kill(self):
@@ -313,6 +314,36 @@ def test_monitor_sleeps_remaining_idle_without_polling(tmp_path):
     assert waits[0] > 100
 
 
+def test_idle_subprocess_crash_releases_install_lease_immediately(tmp_path):
+    from tools import check_translation_service as cts
+
+    manifest = _prepare_package(tmp_path)
+    original_cmd = server._command
+
+    def command(*args):
+        _, *flags = original_cmd(*args)
+        return [sys._base_executable, str(Path(cts.__file__).resolve()), "--fake", *flags]
+
+    with patch.object(package, "MANIFEST_SHA256", manifest), patch.object(server, "_command", command):
+        service = tr.TranslationService(tmp_path, idle_seconds=300)
+        try:
+            assert service.translate("hello", "en", "zh") == "译文"
+            child = service._server.process
+            with pytest.raises(tr.TranslationError, match="正在安装或使用"):
+                tr.uninstall_package(tmp_path)
+
+            killed_at = time.monotonic()
+            child.kill()
+            deadline = killed_at + 0.5
+            while service._server is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert service._server is None
+            assert time.monotonic() - killed_at < 0.5
+            tr.uninstall_package(tmp_path)
+        finally:
+            service.shutdown()
+
+
 def test_large_glossary_cache_short_circuit_and_settings_refresh(qapp, tmp_path, monkeypatch):
     gdir = tmp_path / "translation" / "glossary"
     gdir.mkdir(parents=True)
@@ -340,7 +371,7 @@ def test_large_glossary_cache_short_circuit_and_settings_refresh(qapp, tmp_path,
     for _ in range(10):
         page_glossary = glossary_mod.load_glossary(settings=cfg, directory=gdir)
         page_glossary.ensure_current()
-        assert page_glossary is first
+        assert page_glossary.entries is first.entries
     assert read_calls == 1
     assert first.lookup("Financial Term 09999:") == "财务术语09999："
 
