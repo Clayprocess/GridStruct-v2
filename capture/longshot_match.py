@@ -117,7 +117,7 @@ def _ambiguous(d, periods, h):
 
 def _has_body_rival(a, b, ka, kb, delta):
     # 卡片边缘可能完全重复，正文长交叠却被悬停破坏。只用两帧各自唯一的行提名，
-    # 原始像素相同的行数超过整段短交叠才否决，不据此选择另一个位移。
+    # 唯一行票数只与短边的不同内容行数比较，避免留白替重复卡片加票。
     def unique(keys):
         values, rows, count = np.unique(keys[:, 1], return_index=True, return_counts=True)
         return values[count == 1], rows[count == 1]
@@ -128,13 +128,17 @@ def _has_body_rival(a, b, ka, kb, delta):
     x, y = x[i], y[j]
     shifts = x-y
     offsets, counts = np.unique(shifts, return_counts=True)
-    overlap = len(a)-abs(delta)
-    for d in offsets[(counts > overlap) & (offsets != 0)]:
+    short_keys = ka[delta:] if delta > 0 else ka[:delta]
+    short_distinct = len(np.unique(short_keys[:, 1]))
+    candidates = (counts > short_distinct) & (offsets != 0)
+    order = np.argsort(-counts[candidates])[:4]
+    for d in offsets[candidates][order]:
         # 近屏周期之间可能夹着独有的新行。整行像素都矛盾时，长交叠不能用局部悬停解释。
         diff = cv2.absdiff(*_aligned(a, b, d))
         same = cv2.inRange(diff, (0,)*4, (0, 0, 0, 255))
         rows = x[shifts == d]-max(0, d)
-        if same.any(1).all() and same[rows].all(1).sum() > overlap:
+        equal = same.all(1)
+        if same.any(1).all() and equal.sum() > len(short_keys) and equal[rows].sum() > short_distinct:
             return True
     return False
 
