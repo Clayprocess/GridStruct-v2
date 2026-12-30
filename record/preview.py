@@ -69,6 +69,7 @@ class Preview(Card):
     def __init__(self, path, size, duration):
         super().__init__("录制预览")
         self.path = path
+        self._export_dir = Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation))
         self.copied = False
         self.job = None
         self.video = frames(path)
@@ -141,8 +142,7 @@ class Preview(Card):
         target = None
         if not copy:
             ext = source.suffix
-            directory = QStandardPaths.writableLocation(QStandardPaths.MoviesLocation)
-            name, _ = QFileDialog.getSaveFileName(self, "保存录制", str(Path(directory) / source.name),
+            name, _ = QFileDialog.getSaveFileName(self, "保存录制", str(self._export_dir / source.name),
                                                   f"{ext[1:].upper()} (*{ext})")
             if not name:
                 return
@@ -182,6 +182,7 @@ class Preview(Card):
                 show_toast("已复制文件")
             else:
                 save_file(source, target)
+                self._export_dir = target.parent
                 show_toast("录制已保存", ("复制路径", lambda: QApplication.clipboard().setText(str(target))))
         except OSError as exc:
             show_message(self, "无法导出录制", str(exc))

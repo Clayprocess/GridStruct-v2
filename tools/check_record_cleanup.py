@@ -76,7 +76,8 @@ def main():
                 QTest.qWait(250)
                 assert preview.picture.pixmap() and not preview.picture.pixmap().isNull()
                 assert preview.grab().save(str(OUT / f"{mode}-offscreen-preview.png"))
-                target = Path(temp) / "copy.mp4"
+                target = Path(temp) / "exports" / "copy.mp4"
+                target.parent.mkdir()
                 with patch("record.preview.QFileDialog.getSaveFileName", return_value=(str(target), "")) as choose, \
                         patch("record.preview.show_toast") as toast:
                     app.clipboard().setText("保留原内容")
@@ -89,7 +90,16 @@ def main():
                     assert label == "复制路径"
                     copy_path()
                     assert app.clipboard().text() == str(target)
-                preview.gif.click()
+                    choose.return_value = (str(Path(temp) / "failed.mp4"), "")
+                    with patch("record.preview.save_file", side_effect=OSError("模拟写入失败")), \
+                            patch("record.preview.show_message") as error:
+                        preview.save.click()
+                        error.assert_called_once()
+                    preview.gif.click()
+                    choose.return_value = ("", "")
+                    preview.save.click()
+                    assert Path(choose.call_args.args[2]) == target.parent / "loop.gif"
+                    assert not preview.job and toast.call_count == 1
                 preview.copy.click()
                 QTest.keyClick(preview, Qt.Key_Escape)
                 assert not preview.job and not preview.isVisible()
