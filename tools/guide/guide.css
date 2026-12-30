@@ -2,8 +2,7 @@
 main { width: var(--wide); margin-inline: auto; overflow-wrap: anywhere }
 p, li { max-width: 66ch }
 .intro { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 36px; padding-block: clamp(44px,4.6vw,82px); border-bottom: 1px solid var(--line) }
-.intro h1 { font-size: clamp(30px,2.7vw,40px); display: inline-block; margin-right: 14px }
-.version { vertical-align: top; display: inline-block; margin-top: .35em; font-size: var(--fs-note) }
+.intro h1 { font-size: clamp(30px,2.7vw,40px) }
 .intro p { margin: 18px 0 12px; font-size: var(--fs-lead) }
 .intro p a { color: var(--active); margin-left: .3em }
 .intro > div:last-child { text-align: center; max-width: 48vw }
@@ -23,7 +22,6 @@ section + section { border-top: 1px solid var(--line); padding-top: 56px; margin
 .heading { display: flex; justify-content: space-between; gap: 20px; align-items: center; margin-bottom: 8px }
 .heading a { flex: none; color: var(--text) }
 .heading a:hover { color: var(--active) }
-.heading .icon { width: 1.1em; height: 1.1em }
 section > * { grid-column: 2 }
 .heading, .heading + p, .heading + p + p, .sheet, .filters, #empty { grid-column: 1/-1 }
 .heading + p { text-wrap: balance }
@@ -76,7 +74,7 @@ article p a { color: var(--active) }
   #chapters { grid-template-columns: 1fr 1fr; font-size: var(--fs-sm) }
   #chapters a { padding-block: 5px }
   .intro { padding-block: 36px; gap: 20px }
-  .intro h1 { font-size: clamp(23px,6.6vw,30px); margin-right: 10px }
+  .intro h1 { font-size: clamp(23px,6.6vw,30px) }
   .intro p { margin: 14px 0 8px }
   .heading { gap: 10px; align-items: baseline; flex-wrap: wrap }
   section { grid-template-columns: minmax(0,1fr); row-gap: 12px }

@@ -1,8 +1,8 @@
-"""官网只讲产品与演示，操作细节从对应章节进入手册。"""
+"""项目主页只讲产品与演示，操作细节从对应章节进入手册。"""
 
 from xml.etree import ElementTree
 
-from .common import page_href
+from .common import BADGE, icon, page_href
 from .stages import stage
 
 
@@ -26,13 +26,13 @@ def hero(edition, tiles, guide):
     return f'''<section class="hero" aria-label="GridStruct">
 <div class="intro">
 <div class="aperture" aria-hidden="true"><div class="matrix">{tiles}</div></div>
-<div class="wordmark"><h1>GridStruct</h1><span class="version">v{edition.version}</span></div>
+<h1>GridStruct</h1><span class="platform">{BADGE}</span>
 <p>专为 Windows 办公与财审工作流打造的端侧工具——随手截图、贴图核数、离线识字译表，把复杂的 PDF 与扫描件逐格校平后安全送进 Excel。所有识别与翻译都在本机完成，文档一行不离手。</p>
 {edition.download()}</div>
 <nav class="directory" aria-label="按场景阅读">
 <a href="#capture">极速层<span>截图、贴图与划词</span></a>
 <a href="#workbench">专业工作台<span>PDF、核验与导出</span></a>
-<a href="{guide}">完整使用说明<span>快捷键、设置与卸载</span></a>
+<a href="{guide}">{icon("description")}完整使用说明<span>快捷键、设置与卸载</span></a>
 </nav></section>'''
 
 
@@ -91,13 +91,13 @@ def closing(edition, guide):
 <div><h3>逐格复核，保留原值</h3><p>对照原图改字，导出时保住长账号和负号。原件合计不符，工作簿里仍有批注。</p></div>
 <div><h3>自有代码 MIT 开源</h3><p>可以查阅、修改和分发自有代码。第三方模型与运行库按各自许可使用。</p></div>
 </div>
-<div class="actions">{edition.primary()}<a href="{guide}">阅读完整使用说明 →</a></div>
+<div class="actions">{edition.primary()}<a href="{guide}">{icon("description")}阅读完整使用说明 →</a></div>
 </div></section>'''
 
 
 def render_home(edition, guide_href):
     guide = page_href(guide_href)
-    manual = (guide, '使用说明')
+    manual = (guide, icon('description') + '使用说明')
     nav = [('#capture', '极速层'), ('#workbench', '工作台'), ('#excel', '数值诚实'), ('#settings', '离线与更新'), manual]
     tiles, geometry = matrix(edition.mark)
     chapters = (
@@ -109,7 +109,8 @@ def render_home(edition, guide_href):
     )
     sections = []
     for key, render, label in chapters:
-        sections.append(f'<section id="{key}">{render()}<a class="more" href="{guide}#{key}">{label} →</a></section>')
+        more = f'<a class="more" href="{guide}#{key}">{icon("description")}{label} →</a>'
+        sections.append(f'<section id="{key}">{render()}{more}</section>')
         if key == 'excel':
             sections.append('<p class="statement">该算的数，导出就能直接求和；<span>该留的痕迹，绝不替原件掩饰。</span></p>')
     main = f'{hero(edition, tiles, guide)}<article>{"".join(sections)}</article>{closing(edition, guide)}'

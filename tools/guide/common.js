@@ -37,8 +37,8 @@ function navigation() {
 }
 
 function download() {
-  const copy = document.getElementById('copy-resume');
-  const code = document.getElementById('resume-cmd');
+  const copy = document.getElementById('copy-command');
+  const code = document.getElementById('download-cmd');
   let timer;
   copy.onclick = async () => {
     let copied;

@@ -345,15 +345,21 @@ def _upload_guide(r2, base, raw):
 
 def publish_guide(guide, version=None, base_url=BASE_URL, channel="stable"):
     base = channel_base(base_url, channel)
-    stable = public_manifest(f"{base}/{MANIFEST}")["version"]
+    manifest = public_manifest(f"{base}/{MANIFEST}")
+    stable = manifest["version"]
     if version is not None and version != stable:
         raise ValueError(f"指定版本 {version} 与线上稳定版本 {stable} 不符")
     raw = guide.read_bytes()
-    # 不仅检查命令行版本，也防止误选其他构建留下的 dist/guide.html。
+    # 手册不再携带版本，仍逐字节核对当前模板，拒绝旧下载地址或相对回链。
     if raw.replace(b"\r\n", b"\n") != render_guide(stable, base).encode():
-        raise ValueError(f"请按线上稳定版本 {stable} 和下载源 {base} 重新生成指南")
+        raise ValueError("请使用当前模板和默认项目主页回链重新生成指南")
+    url = f"{base}/{portable_name(stable)}"
+    if "portable" not in manifest:
+        print("::warning::旧清单缺少 portable.url，项目主页的 /download 暂时不可用")
+    elif not isinstance(manifest["portable"], dict) or manifest["portable"].get("url") != url:
+        raise ValueError("清单中的便携包地址与线上版本不符")
     # open_update_url 仅接受 HTTP 200，重定向也保留 HEAD，不下载整包。
-    with open_update_url(f"{base}/{portable_name(stable)}", head=True):
+    with open_update_url(url, head=True):
         print(f"已确认 v{stable} 便携整包可下载")
     _upload_guide(R2(channel), base, raw)
 
@@ -466,6 +472,11 @@ def publish(bundle, version, notes, base_url=BASE_URL, translation_zip=None, por
         previous, condition = r2.current(url)
         if previous and version_key(previous["version"]) > version_key(version):
             raise ValueError(f"禁止回退 {channel} 版本")
+        # /download 只读取稳定清单中的版本化地址。同版重跑时不能把已发布入口抹掉。
+        if channel == "stable" and (portable_zip or (previous and "portable" in previous)):
+            if not portable_zip and previous["version"] != version:
+                raise ValueError("发布新稳定版本需要同时提供 --portable-zip")
+            data["portable"] = {"url": f"{base}/{portable_name(version)}"}
         if translation_zip:
             # 即使新旧翻译包本地同名，也不能让旧清单读到新内容。
             translation = data["translation"]

@@ -5,6 +5,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_release_and_guide_workflows_keep_versioned_package_checks():
+    release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    guide = (ROOT / ".github/workflows/publish-guide.yml").read_text(encoding="utf-8")
+    assert 'gh release create $env:TAG "dist/GridStruct-V2-$env:TAG-portable.zip" @flags' in release
+    assert '--portable-zip $zip --guide dist/guide.html --channel $env:CHANNEL' in release
+    assert "public_manifest()['version']" in guide
+    assert "tools/build_guide.py dist/guide.html --version $version" in guide
+    assert "tools/publish_r2.py --guide-only --guide dist/guide.html --version $env:VERSION" in guide
+
+
 def test_release_workflow_matches_prerelease_exactly_and_routes_beta_channel():
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert "$version -ne $source" in workflow
