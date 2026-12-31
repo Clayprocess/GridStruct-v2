@@ -1,6 +1,5 @@
 """按主色通道还原彩章下的纸面、文字和表格线。"""
 
-import numpy as np
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QImage
 
@@ -8,6 +7,7 @@ from PySide6.QtGui import QImage
 def stamp_regions(image):
     """在缩略图上找局部彩章，返回原图物理像素矩形。"""
     import cv2
+    import numpy as np
 
     if image.isGrayscale() or min(image.width(), image.height()) < 24:
         return ()
@@ -89,6 +89,7 @@ def remove_stamps(image, regions=None):
     """手动全图过滤或仅修改命中的局部，保留原图及区域外像素。"""
     if regions == () or image.isGrayscale():
         return image
+    import numpy as np
     result = image.convertToFormat(QImage.Format_RGBA8888)
     pixels = np.frombuffer(result.bits(), np.uint8).reshape(image.height(), image.width(), 4)
     for rect in regions or (image.rect(),):
@@ -101,6 +102,7 @@ def remove_stamps(image, regions=None):
 
 def _clean(pixels):
     import cv2
+    import numpy as np
 
     red, green, blue, alpha = cv2.split(pixels)
     # 红、蓝必须有一方明显占优，排除灰阶、紫色和绿色。允许朱红和青蓝的绿分量接近主色。

@@ -282,10 +282,29 @@ class StripCanvas:
             self._preview = np.empty((pos(MAX_STITCH_LENGTH)+1, width, 4), np.uint8)
             self._dirty = 0
 
+        def area_resize(src, dst_w, dst_h, dst=None):
+            # 级联 4×/2× 整数倍 INTER_AREA（命中 OpenCV 2×/4× SIMD 盒滤快路径且零跳行混叠）；
+            # 非整除边用 BORDER_REPLICATE 补齐 0..3 px，避免裁边丢弃奇宽/奇高末行末列细线；原图不变。
+            cur = src
+            for factor in (4, 2):
+                while cur.shape[0] >= factor * dst_h and cur.shape[1] >= factor * dst_w:
+                    pad_h = (-cur.shape[0]) % factor
+                    pad_w = (-cur.shape[1]) % factor
+                    if pad_h or pad_w:
+                        cur = cv2.copyMakeBorder(cur, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
+                    cur = cv2.resize(cur, (cur.shape[1] // factor, cur.shape[0] // factor),
+                                     interpolation=cv2.INTER_AREA)
+            return cv2.resize(cur, (dst_w, dst_h), dst=dst, interpolation=cv2.INTER_AREA)
+
+        fast_preview = self._width > 1920
+
         def update(start, rows):
             top, bottom = pos(start), pos(start+len(rows))
             if top < bottom:
-                cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
+                if fast_preview:
+                    area_resize(rows, width, bottom-top, dst=self._preview[top:bottom])
+                else:
+                    cv2.resize(rows, (width, bottom-top), dst=self._preview[top:bottom], interpolation=cv2.INTER_AREA)
 
         for strip in self._backwards():
             if strip.end <= self._dirty:
@@ -297,9 +316,13 @@ class StripCanvas:
         update(self.length, tail)
         length = self.length+len(tail)
         ratio = min(scale, h/length)
-        pixels = cv2.resize(self._preview[:pos(length)],
-                            (max(1, round(ratio*self._width)), max(1, round(ratio*length))),
-                            interpolation=cv2.INTER_AREA)
+        dst_w = max(1, round(ratio*self._width))
+        dst_h = max(1, round(ratio*length))
+        preview_src = self._preview[:pos(length)]
+        if fast_preview:
+            pixels = area_resize(preview_src, dst_w, dst_h)
+        else:
+            pixels = cv2.resize(preview_src, (dst_w, dst_h), interpolation=cv2.INTER_AREA)
         pixels = np.ascontiguousarray(self._rows(pixels))
         image = QImage(pixels.data, pixels.shape[1], len(pixels), pixels.strides[0], QImage.Format_ARGB32)
         image.setDevicePixelRatio(preview_dpr)

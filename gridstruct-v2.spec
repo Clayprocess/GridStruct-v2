@@ -40,9 +40,8 @@ hiddenimports = collect_submodules(
 )
 
 # 两个入口独立生成 PYZ。PEP 562 导出（尤其是 table._EXPORTS 拼出的模块名）不能靠静态分析收齐。
-hiddenimports += collect_submodules("table", on_error="raise")
-hiddenimports += collect_submodules("selection", on_error="raise")
-hiddenimports += collect_submodules("translation", on_error="raise")
+for _lazy_pkg in ("annotate", "capture", "ocr", "record", "selection", "settings", "table", "translation", "tray"):
+    hiddenimports += collect_submodules(_lazy_pkg, on_error="raise")
 hiddenimports += ["PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.QtQuickControls2"]
 
 
