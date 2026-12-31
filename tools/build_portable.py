@@ -377,6 +377,63 @@ def verify_archive(archive, bundle, resource_hashes):
     print(f"ZIP 内容核验通过：{len(EXECUTABLES)} 个 EXE、{len(MODELS)} 个模型、{len(notices)} 份许可与声明。")
 
 
+def write_readme(bundle):
+    (bundle / "使用说明.txt").write_text(
+        r"""GridStruct V2 使用说明
+
+首次使用
+
+便携版请先将压缩包完整解压到可写的文件夹（如 D:\GridStruct），
+避开 OneDrive 等同步目录。如需换位置，请移动整个文件夹。
+
+如果想省去手动解压，可在项目主页下载并运行 Windows 安装包。
+安装程序会自动创建开始菜单快捷方式。
+
+启动程序
+
+双击 GridStruct-V2.exe，程序会常驻系统托盘。
+单击托盘图标即可截图，右键点击可打开设置或退出程序。
+
+双击 GridStruct-Doc.exe，直接打开文档识别工作台。
+可以选择图片或 PDF，也可以把文件拖到这个程序图标上。
+
+常用快捷键（默认）
+
+托盘程序运行时
+  Alt+1    截图
+  Alt+2    将剪贴板里的图片或文字贴到桌面
+  Alt+4    录制选定区域的屏幕画面
+  Alt+T    划词翻译（先在其他软件中选中文字）
+
+截图框选后
+  O        快捷识别选区内的文字
+  T        将截图送到识别工作台
+
+个人数据与更新
+
+个人设置、贴图记录、自定义术语表和离线翻译扩展包都保存在
+程序目录下的 user-data 文件夹中。
+在「设置 → 关于」中点击「检查更新」，按提示在线更新。
+更新会保留 user-data 中的个人数据。
+
+卸载
+
+如果启用了开机自启，请先在「设置 → 常规」中关闭。
+保存工作，关闭文档窗口，再右键点击托盘图标，选择「退出」。
+
+便携版：直接删除整个 GridStruct-V2 文件夹即可卸载。
+如需保留个人数据，请在删除前将 user-data 移到程序文件夹外。
+安装版：在 Windows「设置 → 应用」中卸载 GridStruct V2。
+
+更多帮助
+
+项目主页      https://gridstruct.clayclay.cc/
+完整使用说明  https://gridstruct.clayclay.cc/guide
+""",
+        encoding="utf-8-sig",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="仅检查构建依赖和本地资源")
@@ -435,16 +492,7 @@ def main():
         "runtime_verified": False,
     }
     (bundle / "build-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    (bundle / "使用说明.txt").write_text(
-        "解压整个 GridStruct-V2 文件夹到可写目录，双击 GridStruct-V2.exe。\n"
-        "应用常驻系统托盘；新装默认 Alt+1 截图，Alt+2 剪贴板贴图。\n"
-        "“GridStruct-Doc.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
-        "更新中断且主程序无法启动时，关闭所有入口，在本目录运行 .\\GridStruct-Updater.exe --recover . 离线恢复。\n"
-        "_internal 目录包含程序依赖、图标与本地 OCR 模型，请勿单独移动 EXE。\n"
-        "配置和历史保存于同目录 user-data；移动整个文件夹可一并迁移。\n"
-        "本包已检查资源完整性，尚需在目标 Windows 电脑验证截图、OCR 和贴图。\n",
-        encoding="utf-8-sig",
-    )
+    write_readme(bundle)
     archive = output / "GridStruct-V2-portable.zip"
     with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=6) as zipped:
         for file in sorted(bundle.rglob("*")):
