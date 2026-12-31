@@ -407,7 +407,7 @@ class SettingsDialog(BaseDialog):
         self._channel = self._item("updateChannel")
         self._display_source(self._s.value("update/url", update.manifest_url(), type=str))
         self._channel.currentIndexChanged.connect(self._change_channel)
-        self._source.editingFinished.connect(self._save_source)
+        self._source.editingFinished.connect(self._finish_source)
         self._source.textChanged.connect(self._interrupt_modal)
         self._source.textChanged.connect(self._reset_update)
         self._item("update").clicked.connect(self._update_action)
@@ -724,6 +724,13 @@ class SettingsDialog(BaseDialog):
             return False
         self._root.setProperty("sourceError", "")
         return True
+
+    def _finish_source(self):
+        # 关掉动效时，从自定义切到稳定/测试版会同步隐藏输入框并触发失焦；
+        # 此时通道已切换，不能把旧地址写回或把通道拉回自定义。
+        if self.isVisible() and not self._source.isVisible() and self._channel.currentData() != "custom":
+            return
+        self._save_source()
 
     def _save_source(self):
         source = self._source.property("text").strip()

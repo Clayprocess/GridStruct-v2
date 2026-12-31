@@ -186,16 +186,15 @@ def check_narrow_pages(app, output):
     pages = ("theme autostart", "snapOnly guides sameColor confirmExit", "directory browse format",
              "ocrCopy ocrPin", "screenshot pin toggle_pins record document selection reset shortcutGuide",
              "selectionAuto selectionClipboard download importZip discard warmup release uninstall",
-             "copyVersion update advanced updateChannel restoreSource updateSource help dataFolder teams maintainer project license notices")
+             "copyVersion update updateChannel updateSource help dataFolder teams maintainer project license notices")
     for mode in ("light", "dark"):
         apply_theme(app, mode)
         for index, names in enumerate(pages):
             root.navigate(index)
             QTest.qWait(40)
             if index == 6:
-                dialog._root.setProperty("advancedOpen", True)
                 dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
-                QTest.qWait(40)
+                QTest.qWait(T.MOTION_BASE + 60)
             controls = [dialog._item(name) for name in names.split()]
             if index == 4:
                 clear = [c for c in scroll.findChildren(QQuickItem) if c.property("text") == "清除"
@@ -429,18 +428,17 @@ def check_about_motion(app):
             assert abs(actual * 256 / icon.width() - float(rect.get(key))) < 0.001
         assert cell.scale() == cell.opacity() == 1 and cell.property("color") == foreground
 
-    row = dialog._item("advancedRow")
-    arrow = dialog._item("advancedChevron")
-    point = bounds(dialog, row).center().toPoint()
-    point.setX(round(bounds(dialog, row).left()) + 2)
-    QTest.mouseClick(dialog._view, Qt.LeftButton, pos=point)
+    assert dialog._item("advancedRow") is None and dialog._item("restoreSource") is None
+    disclosure = dialog._item("sourceDisclosure")
+    assert dialog._channel.isVisible() and not dialog._source.isVisible() and disclosure.height() == 0
+    dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
     QTest.qWait(60)
-    assert dialog._channel.isVisible() and not dialog._source.isVisible() and 0 < arrow.rotation() < 180
+    assert dialog._source.isVisible() and 0 < disclosure.height() < disclosure.property("expandedHeight")
     QTest.qWait(T.MOTION_BASE)
-    assert arrow.rotation() == 180
-    click(dialog, arrow)
-    QTest.qWait(T.MOTION_BASE)
-    assert not dialog._channel.isVisible() and arrow.rotation() == 0
+    assert disclosure.height() == disclosure.property("expandedHeight")
+    dialog._channel.setCurrentIndex(dialog._channel.findData("stable"))
+    QTest.qWait(T.MOTION_BASE + 60)
+    assert not dialog._source.isVisible() and disclosure.height() == 0
 
     other = QDialog()
     other.show()
@@ -750,8 +748,8 @@ def check_text_save_error(app, config, trigger):
         dialog._root.navigate(page)
         QTest.qWait(40)
         if page == 6:
-            dialog._item("advanced").click()
-            QTest.qWait(40)
+            dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
+            QTest.qWait(T.MOTION_BASE + 60)
         edit = dialog._item(name)
         edit.forceActiveFocus()
         edit.selectAll()
@@ -862,11 +860,10 @@ def check_app_updates(app, config):
         address = dialog._item("updateSource")
         row = dialog._item("updateRow")
         assert not address.isVisible() and not requests
-        assert dialog._item("advancedRow").property("hint") == "稳定版（默认）"
-        dialog._item("advanced").click()
-        QTest.qWait(50)
+        assert dialog._item("advancedRow") is None and dialog._item("restoreSource") is None
         channel = dialog._item("updateChannel")
         assert channel.isVisible() and not address.isVisible() and channel.height() == action.height() == 32
+        assert channel.property("model") == ["稳定版", "测试版", "自定义"]
         channel_width = channel.width()
         assert VERSION in dialog._item("identityVersion").property("text") and not requests
         assert dialog._item("identityVersion").property("text") == f"v{VERSION} · 源码运行"
@@ -893,11 +890,12 @@ def check_app_updates(app, config):
         QTest.keyClick(dialog._view, Qt.Key_Return)
         assert config.value("update/url") == "https://downloads.clayclay.cc/beta/manifest.json"
         assert not address.isVisible() and not requests
-        assert channel.width() >= channel_width  # 选中短名称后，弹层仍须容得下「稳定版（默认）」。
+        assert channel.width() >= channel_width
         capture("beta")
         click_setting(dialog, channel)
         QTest.keyClick(dialog._view, Qt.Key_Down)
         QTest.keyClick(dialog._view, Qt.Key_Return)
+        QTest.qWait(T.MOTION_BASE + 60)
         assert address.isVisible() and address.height() == action.height()
         capture("custom")
         address.setProperty("text", "http://dl.example.com/manifest.json")

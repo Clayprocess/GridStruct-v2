@@ -79,7 +79,7 @@ def main():
                     app.processEvents()
                     assert not dialog.grab().isNull()
                     dialog._root.navigate(6)
-                    controls = ["copyVersion", "update", "advanced", "help", "dataFolder",
+                    controls = ["copyVersion", "update", "updateChannel", "help", "dataFolder",
                                 "teams" if teams.isVisible() else "copy", "maintainer", "project", "license", "notices"]
                     for control in map(dialog._item, controls):
                         QTest.keyClick(dialog._view, Qt.Key_Tab)
