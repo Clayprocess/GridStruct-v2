@@ -37,12 +37,14 @@ for (const method of ['GET', 'HEAD']) {
   for (const suffix of ['', '/', '?source=guide']) {
     for (const status of [200, 404]) {
       upstream = url => url === manifest ? new Response(current) : new Response(null, {status});
-      await check(method, '/download' + suffix, 302, status === 200 ? setup : zip, setup);
+      await check(method, '/download' + suffix, 302, zip);
       await check(method, '/download/portable' + suffix, 302, zip);
+      await check(method, '/download/installer' + suffix, 302, status === 200 ? setup : zip, setup);
     }
   }
 }
-for (const path of ['/download', '/download/', '/download/portable', '/download/portable/']) {
+for (const path of ['/download', '/download/', '/download/installer', '/download/installer/',
+                    '/download/portable', '/download/portable/']) {
   await check('POST', path, 405);
   await check('OPTIONS', path, 405);
   for (const body of ['{}', 'null', '{', JSON.stringify({portable: {url: zip}})]) {
@@ -58,28 +60,33 @@ for (const path of ['/download', '/download/', '/download/portable', '/download/
 }
 for (const status of [204, 206, 301, 403, 500, null]) {
   upstream = url => url === manifest ? new Response(current) : status ? new Response(null, {status}) : offline();
-  await check('GET', '/download', 503, null, setup);
+  await check('GET', '/download', 302, zip);
   await check('HEAD', '/download/portable/', 302, zip);
+  await check('GET', '/download/installer', 503, null, setup);
 }
 for (const version of [null, 1, ['0.5.4'], '', '1', '1.2', '1.2.3.4', 'v0.5.4', '0.5.4-rc.3',
                        '0.5.4-beta.1', ' 0.5.4', '0.5.4\n', '０.５.４', '../0.5.4', '0.5.4?x=1']) {
   upstream = () => new Response(JSON.stringify({version}));
   await check('GET', '/download', 503);
+  await check('GET', '/download/installer', 503);
   await check('HEAD', '/download/portable', 503);
 }
 // 只用版本号拼出固定自有域名，不接受清单或请求提供的跳转目标。
 for (const url of ['https://github.com/sample.zip', 'https://downloads.clayclay.cc.evil.example/stable/a.zip',
                    stable + '../a.zip', stable + 'other.zip']) {
   upstream = () => new Response(JSON.stringify({version: '1.2.3', portable: {url}, installer: {url}}));
-  await check('GET', '/download?url=' + url, 302, setup, setup);
+  await check('GET', '/download?url=' + url, 302, zip);
   await check('GET', '/download/portable', 302, zip);
+  await check('GET', '/download/installer?url=' + url, 302, setup, setup);
 }
 const previous = stable + 'GridStruct-V2-v0.5.4-';
 upstream = url => url === manifest ? new Response('{"version":"0.5.4"}') : new Response(null, {status: 404});
-await check('GET', '/download', 302, previous + 'portable.zip', previous + 'Setup.exe');
+await check('GET', '/download', 302, previous + 'portable.zip');
+await check('GET', '/download/installer', 302, previous + 'portable.zip', previous + 'Setup.exe');
 
 calls.length = 0;
-for (const path of ['/', '/guide', '/favicon.ico', '/download/other', '/download/portable/more', '/downloads']) {
+for (const path of ['/', '/guide', '/favicon.ico', '/download/other', '/download/installer/more',
+                    '/download/portable/more', '/downloads']) {
   const request = new Request(host + path);
   const asset = new Response('static');
   const env = {ASSETS: {fetch(input) { assert.equal(input, request); return asset; }}};

@@ -5,8 +5,11 @@ const upstream = {redirect: 'error', cf: {cacheTtl: 0, cacheEverything: false}};
 export default {
   async fetch(request, env) {
     const {pathname} = new URL(request.url);
+    const installer = pathname === '/download/installer' || pathname === '/download/installer/';
     const portable = pathname === '/download/portable' || pathname === '/download/portable/';
-    if (!portable && pathname !== '/download' && pathname !== '/download/') return env.ASSETS.fetch(request);
+    if (!installer && !portable && pathname !== '/download' && pathname !== '/download/') {
+      return env.ASSETS.fetch(request);
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, {status: 405, headers: {...headers, Allow: 'GET, HEAD'}});
     }
@@ -17,7 +20,7 @@ export default {
       if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('无效的稳定版本');
       const prefix = `${stable}GridStruct-V2-v${version}-`;
       let location = prefix + 'portable.zip';
-      if (!portable) {
+      if (installer) {
         // 旧版本只有 ZIP。仅在明确缺少安装包时回退，不把网络故障当作缺包。
         const setup = prefix + 'Setup.exe';
         const probe = await fetch(setup, {...upstream, method: 'HEAD'});

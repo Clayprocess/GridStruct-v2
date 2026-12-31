@@ -16,6 +16,7 @@ from tools.build_guide import BASE_URL, ROOT, build_guide, default_version, port
 from tools.build_site import build_site
 
 DOWNLOAD = "https://gridstruct.clayclay.cc/download"
+INSTALLER = DOWNLOAD + "/installer"
 PORTABLE = DOWNLOAD + "/portable"
 PROJECT = "https://github.com/Clayprocess/GridStruct-v2"
 POLICY = f"{PROJECT}/blob/master/docs/CODE_SIGNING_POLICY.md"
@@ -83,15 +84,15 @@ def site(tmp_path_factory):
 def assert_download(page, count=1):
     links = [a for a in page.iter("a") if "download" in a.attrib or ".zip" in a.get("href")
              or "/download" in a.get("href") or text(a).startswith("下载")]
-    assert [a.get("href") for a in links] == [DOWNLOAD, DOWNLOAD, PORTABLE] + [DOWNLOAD] * (count - 1)
+    assert [a.get("href") for a in links] == [DOWNLOAD, DOWNLOAD, INSTALLER] + [DOWNLOAD] * (count - 1)
     assert all("download" in link.attrib for link in links)
     assert links[0] in page.find("body/header").iter("a") and text(links[0]) == "下载"
-    assert all(text(link) == "下载 Windows 安装版（推荐）" and link.get('class') == 'primary'
+    assert all(text(link) == "下载便携版（ZIP）" and link.get('class') == 'primary'
                for link in links[1:] if link.get('href') == DOWNLOAD)
-    assert text(links[2]) == "便携免安装版（ZIP）"
+    assert text(links[2]) == "Windows 安装包（免管理员）"
     box = page.find('.//*[@id="download"]')
     assert list(box.iter("a"))[:2] == links[1:3]
-    assert all(word in text(box) for word in ("无需管理员权限", "OneDrive", "U 盘"))
+    assert all(word in text(box) for word in ("免管理员", "OneDrive", "开始菜单"))
     details = box.find("details")
     assert "open" not in details.attrib
     assert text(details.find("summary")) == "命令行直下最新便携包"
@@ -130,7 +131,7 @@ def test_link_icons_and_origins(page, site):
     for doc, cross, glyph, count in [(page, 'https://gridstruct.clayclay.cc/', 'gridstruct', 8),
                                      (site[0], './guide.html', 'description', 9),
                                      (site[1], './index.html', 'gridstruct', 8)]:
-        expected = {PROJECT: 'github', POLICY: 'github', DOWNLOAD: 'download', PORTABLE: 'folder-open',
+        expected = {PROJECT: 'github', POLICY: 'github', DOWNLOAD: 'download', INSTALLER: 'download',
                     'https://clayclay.cc/': 'home', cross: glyph}
         css = text(doc.find('head/style'))
         seen = []
