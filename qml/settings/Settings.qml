@@ -664,7 +664,7 @@ Rectangle {
                 }
                 Section {
                     category: 6
-                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 更新通道 稳定版 测试版 自定义 更新源 更新源地址 HTTPS manifest.json Cloudflare"
+                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 更新通道 稳定版 测试版 测试通道 自定义 自定义更新源 更新源 更新源地址 HTTPS manifest.json Cloudflare"
                     GeminiRow {
                         id: updateRow
                         objectName: "updateRow"
@@ -723,6 +723,7 @@ Rectangle {
                         readonly property bool activeGroup: parent.activeGroup
                         readonly property bool matches: channelRow.matches
                         readonly property bool custom: channel.currentData() === "custom"
+                        onCustomChanged: if (!custom && source.activeFocus) channel.forceActiveFocus()
                         readonly property real expandedHeight: sourceRow.implicitHeight
                         visible: matches && (custom || height > 0)
                         width: parent.width
@@ -752,7 +753,7 @@ Rectangle {
                             TextField {
                                 id: source
                                 objectName: "updateSource"
-                                activeFocusOnTab: sourceDisclosure.custom || activeFocus
+                                enabled: sourceDisclosure.custom
                                 onTextChanged: root.sourceError = ""
                                 Accessible.name: sourceRow.title
                                 placeholderText: "https://…"

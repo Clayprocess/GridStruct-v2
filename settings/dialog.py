@@ -542,7 +542,7 @@ class SettingsDialog(BaseDialog):
 
     def done(self, result):
         # 点标题栏关闭时，QQuickWidget 可能直到隐藏后才失焦。
-        if self._source.hasActiveFocus() and not self._save_source():
+        if self._source.hasActiveFocus() and self._channel.currentData() == "custom" and not self._save_source():
             show_toast("更新源地址未保存，仍使用原设置")
         elif self._shot_dir.hasActiveFocus() and not self._save_directory():
             show_toast("新目录未保存，仍使用原目录")
@@ -726,9 +726,8 @@ class SettingsDialog(BaseDialog):
         return True
 
     def _finish_source(self):
-        # 关掉动效时，从自定义切到稳定/测试版会同步隐藏输入框并触发失焦；
-        # 此时通道已切换，不能把旧地址写回或把通道拉回自定义。
-        if self.isVisible() and not self._source.isVisible() and self._channel.currentData() != "custom":
+        # 离开自定义通道时输入框会先失焦禁用或隐藏；此时通道已切换，不能把旧地址写回或拉回自定义。
+        if self.isVisible() and self._channel.currentData() != "custom":
             return
         self._save_source()
 

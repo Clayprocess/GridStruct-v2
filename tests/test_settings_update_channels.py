@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 
 from settings import SettingsDialog
@@ -96,6 +96,40 @@ def test_switch_from_focused_custom_to_stable(qapp, tmp_path, monkeypatch, motio
         dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
         QTest.qWait(T.MOTION_BASE + 60)
         assert dialog._source.isVisible()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("motion", [True, False])
+@pytest.mark.parametrize(("url", "expected_channel"), [
+    ("https://downloads.clayclay.cc/beta", "beta"),
+    ("https://downloads.clayclay.cc/stable", "stable"),
+])
+def test_auto_switch_releases_focus_before_backspace_and_esc(qapp, tmp_path, monkeypatch, motion, url, expected_channel):
+    config = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+    config.setValue("update/url", "")
+    monkeypatch.delenv("GRIDSTRUCT_UPDATE_URL", raising=False)
+    with patch("ui.motion.motion_enabled", return_value=motion), patch("settings.dialog.get_settings", return_value=config):
+        dialog = SettingsDialog()
+    dialog.show()
+    try:
+        dialog._root.navigate(6)
+        QTest.qWait(50)
+        assert dialog._source.isVisible()
+        dialog._source.forceActiveFocus()
+        QTest.keyClicks(dialog._view, url)
+        QTest.keyClick(dialog._view, Qt.Key_Return)
+        QTest.qWait(T.MOTION_BASE + 60)
+        assert dialog._channel.currentData() == expected_channel
+        assert not dialog._source.isVisible()
+        assert not dialog._source.hasActiveFocus()
+        QTest.keyClick(dialog._view, Qt.Key_Backspace)
+        QTest.keyClick(dialog._view, Qt.Key_Escape)
+        QTest.qWait(40)
+        assert not dialog.isVisible()
+        assert config.value("update/url") == url
+        assert dialog._source.property("text") == url
     finally:
         dialog.close()
         dialog.deleteLater()

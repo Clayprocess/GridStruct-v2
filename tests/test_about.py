@@ -217,7 +217,8 @@ def test_about_source_and_search(qapp, tmp_path, monkeypatch):
         for query, name in (("更新", "update"), ("关于", "maintainer"), ("反馈", "feedbackRow"),
                             ("版本号", "copyVersion"), ("更新通道", "updateChannel"),
                             ("稳定版", "updateChannel"), ("测试版", "updateChannel"),
-                            ("自定义", "updateChannel"), ("更新源", "updateChannel"),
+                            ("自定义", "updateChannel"), ("自定义更新源", "updateChannel"),
+                            ("测试通道", "updateChannel"), ("更新源", "updateChannel"),
                             ("HTTPS", "updateChannel")):
             window._item("search").setProperty("text", query)
             assert window._item(name).isVisible(), query
