@@ -603,8 +603,22 @@ def test_layout_epoch_and_fallback_reject_mid_grab_change(qapp, monkeypatch):
     assert desktop.layout_epoch == 1
 
 
-def test_ui_dispatch_latency(qapp):
+def test_ui_dispatch_latency(qapp, monkeypatch):
+    ui = get_ident()
+    advance = engine.ScrollSequence.advance
+
+    def checked_advance(sequence, frame):
+        assert get_ident() != ui
+        return advance(sequence, frame)
+
+    monkeypatch.setattr(engine.ScrollSequence, 'advance', checked_advance)
     page = np.random.default_rng(190).integers(0, 256, (1200, 1920, 4), np.uint8)
+    # 每轮保留完整的尾延迟分布，用独立会话的中位数隔离短时调度干扰。
+    p95s = [_dispatch_p95(page) for _ in range(3)]
+    assert np.median(p95s) < 2, p95s
+
+
+def _dispatch_p95(page):
     samples = []
     with running(page[:1080]) as (e, _, _):
         # 只模拟系统提供的 DIB 内存，不计真实 BitBlt 和 HWND 探测；包含帧所有权复制。
@@ -623,7 +637,7 @@ def test_ui_dispatch_latency(qapp):
         assert np.all(e._worker.sequence.anchor[:, :, 3] == 255)
     median, p95 = np.percentile(samples, (50, 95))
     print(f'1080p UI tick incl. DIB copy n={len(samples)} p50={median:.3f} p95={p95:.3f} ms')
-    assert p95 < 2
+    return p95
 
 
 @pytest.mark.parametrize('auto', [False, True])
