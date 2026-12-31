@@ -71,23 +71,20 @@ def stylesheet(page, body, geometry):
 
 class Edition:
     def __init__(self, version, base_url):
-        self.portable = portable_url(default_version() if version is None else version, base_url)
+        portable_url(default_version() if version is None else version, base_url)
+        self.installer = DOWNLOAD_URL + '/installer'
         self.mark = (ROOT / 'assets/app/gridstruct.svg').read_text(encoding='utf-8').strip()
         # 标签栏不一定跟随网页配色，沿用 Windows EXE 的深浅通用色。
         self.favicon = quote(self.mark.replace('currentColor', TOKENS['APP_EXE_ICON_COLOR']))
 
-    def primary(self):
-        return f'<a href="{DOWNLOAD_URL}" class="primary" download>{icon("download")}下载 Windows 安装版（推荐）</a>'
+    def buttons(self):
+        return (f'<a href="{DOWNLOAD_URL}" class="primary" download>{icon("download")}下载便携版（ZIP）</a>\n'
+                f'<a href="{self.installer}" class="primary" download>{icon("download")}下载安装包（免管理员）</a>')
 
     def download(self):
         return f'''<div id="download">
-<div class="packages">{self.primary()}
-<a href="{self.portable}" download>{icon("folder-open")}便携免安装版（ZIP）</a></div>
-<small>无需管理员权限，一键安装到本机目录，避开 OneDrive 同步。<br>若要放在 U 盘或自选目录，请下载 ZIP。</small>
-<details class="cli"><summary>命令行直下最新便携包{icon("chevron-down")}</summary>
-<div class="command"><code id="download-cmd">curl.exe -L -o GridStruct-V2-portable.zip {self.portable}</code>
-<button id="copy-command" type="button" aria-live="polite">复制命令</button></div>
-<p>在下载目录打开 PowerShell，粘贴命令并按回车。重新运行会覆盖同名文件。</p></details>
+<div class="packages">{self.buttons()}</div>
+<small>便携版（ZIP）：解压到非 OneDrive 本地目录即可用，办公受限网络与 U 盘兼容性最好。<br>Windows 安装包（免管理员）：一键装入本机目录并建开始菜单，省去手动解压。</small>
 <a class="policy" href="{POLICY}">{icon("github")}代码签名、隐私与卸载政策</a></div>'''
 
     def document(self, page, brand, links, footer_link, main, geometry=''):

@@ -23,8 +23,8 @@ def start():
         ("updater", "<code>GridStruct-Updater.exe</code>", "更新时由程序自动调用，负责替换文件和重启。它没有工作界面，平时不用打开。"),
     ))
     menu = ' ｜ '.join(' → '.join(tagged('tray', action, label) for action, label in group) for group in TRAY)
-    return f'''<p><strong>推荐安装版。</strong>运行下载的 <code>Setup.exe</code>，无需管理员权限，默认只为当前用户安装到 <code>%LOCALAPPDATA%\\GridStruct-V2\\</code>，避开 OneDrive 同步。开始菜单里的「GridStruct V2」用于截图，「GridStruct 文档识别」用于直接打开文件。</p>
-<p><strong>便携免安装版（ZIP）</strong>适合 U 盘或自定义目录。请避开 OneDrive 等同步目录，把 ZIP <strong>完整解压到可写目录</strong>。托盘版和文档版共用 <code>_internal</code> 和用户数据，不能只拷走一个 EXE。</p>
+    return f'''<p><strong>便携版（ZIP）</strong>：解压到非 OneDrive 等同步目录的可写本地目录即可使用，办公受限网络与 U 盘兼容性最好。请<strong>完整解压到可写目录</strong>，托盘版和文档版共用 <code>_internal</code> 和用户数据，不能只拷走一个 EXE。</p>
+<p><strong>Windows 安装包（免管理员）</strong>：运行下载的 <code>Setup.exe</code>，无需管理员权限，一键装入 <code>%LOCALAPPDATA%\\GridStruct-V2\\</code>（避开 OneDrive 同步）并自动建好开始菜单快捷方式（「GridStruct V2」用于截图，「GridStruct 文档识别」用于直接打开文件），省去手动解压。若网络环境限制直接下载 <code>.exe</code>，则选便携版 ZIP。</p>
 {entries}
 <h3>右键点托盘图标，能做什么？</h3><p>{menu}</p>
 <p>已经注册的快捷键就写在菜单项旁边。隐藏贴图后，原来的菜单项会变成「显示全部贴图」。想截长图，请先截图，划好选区再按 L。</p>

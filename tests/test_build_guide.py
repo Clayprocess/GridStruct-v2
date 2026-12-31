@@ -16,7 +16,7 @@ from tools.build_guide import BASE_URL, ROOT, build_guide, default_version, port
 from tools.build_site import build_site
 
 DOWNLOAD = "https://gridstruct.clayclay.cc/download"
-PORTABLE = DOWNLOAD + "/portable"
+INSTALLER = DOWNLOAD + "/installer"
 PROJECT = "https://github.com/Clayprocess/GridStruct-v2"
 POLICY = f"{PROJECT}/blob/master/docs/CODE_SIGNING_POLICY.md"
 
@@ -68,7 +68,6 @@ def page(tmp_path_factory):
     build_guide(output)
     html = output.read_text(encoding="utf-8")
     assert "innerHTML" not in html
-    assert "已复制" in html and "1800" in html
     assert all(word in html for word in ("Alt+1", "Alt+2", "Alt+4", "Alt+T", "离线翻译", "增量更新", "识别文档", "卸载"))
     return parse(html)
 
@@ -83,22 +82,20 @@ def site(tmp_path_factory):
 def assert_download(page, count=1):
     links = [a for a in page.iter("a") if "download" in a.attrib or ".zip" in a.get("href")
              or "/download" in a.get("href") or text(a).startswith("下载")]
-    assert [a.get("href") for a in links] == [DOWNLOAD, DOWNLOAD, PORTABLE] + [DOWNLOAD] * (count - 1)
+    assert [a.get("href") for a in links] == [DOWNLOAD, *([DOWNLOAD, INSTALLER] * count)]
     assert all("download" in link.attrib for link in links)
     assert links[0] in page.find("body/header").iter("a") and text(links[0]) == "下载"
-    assert all(text(link) == "下载 Windows 安装版（推荐）" and link.get('class') == 'primary'
-               for link in links[1:] if link.get('href') == DOWNLOAD)
-    assert text(links[2]) == "便携免安装版（ZIP）"
+    for i in range(1, len(links), 2):
+        portable, installer = links[i], links[i + 1]
+        assert text(portable) == "下载便携版（ZIP）" and portable.get('class') == 'primary'
+        assert text(installer) == "下载安装包（免管理员）" and installer.get('class') == 'primary'
     box = page.find('.//*[@id="download"]')
     assert list(box.iter("a"))[:2] == links[1:3]
-    assert all(word in text(box) for word in ("无需管理员权限", "OneDrive", "U 盘"))
-    details = box.find("details")
-    assert "open" not in details.attrib
-    assert text(details.find("summary")) == "命令行直下最新便携包"
-    assert details.find('.//code[@id="download-cmd"]').text == f"curl.exe -L -o GridStruct-V2-portable.zip {PORTABLE}"
-    assert details.find('.//button[@id="copy-command"]').text == "复制命令"
-    assert "重新运行会覆盖同名文件" in text(details)
-    assert "断点续传" not in text(details)
+    assert all(word in text(box) for word in ("便携版（ZIP）", "免管理员", "OneDrive", "开始菜单"))
+    assert "推荐" not in text(box) and "优先选" not in text(box)
+    assert box.find("details") is None
+    assert page.find('.//*[@id="download-cmd"]') is None
+    assert page.find('.//*[@id="copy-command"]') is None
 
 
 def test_unversioned_site(tmp_path):
@@ -130,7 +127,7 @@ def test_link_icons_and_origins(page, site):
     for doc, cross, glyph, count in [(page, 'https://gridstruct.clayclay.cc/', 'gridstruct', 8),
                                      (site[0], './guide.html', 'description', 9),
                                      (site[1], './index.html', 'gridstruct', 8)]:
-        expected = {PROJECT: 'github', POLICY: 'github', DOWNLOAD: 'download', PORTABLE: 'folder-open',
+        expected = {PROJECT: 'github', POLICY: 'github', DOWNLOAD: 'download', INSTALLER: 'download',
                     'https://clayclay.cc/': 'home', cross: glyph}
         css = text(doc.find('head/style'))
         seen = []
@@ -193,7 +190,7 @@ def assert_shell(page):
     assert len(page.findall(".//script")) == 1
     assert not any(key.startswith("on") for node in page.iter() for key in node.attrib)
     script = text(page.find('body/script'))
-    assert 'innerHTML' not in script and '已复制' in script and '1800' in script
+    assert 'innerHTML' not in script and 'copy-command' not in script and 'download-cmd' not in script
     assert page.find(f'.//a[@href="{POLICY}"]') is not None
     assert page.find('.//meta[@name="color-scheme"]').get("content") == "light"
     assert "prefers-color-scheme" not in text(page.find("head/style"))
@@ -241,7 +238,7 @@ def test_official_favicon(page, site):
 
 
 def test_readable_manual(page):
-    assert [node.get('class') for node in page.iter('details')] == ['cli', 'processes']
+    assert [node.get('class') for node in page.iter('details')] == ['processes']
     processes = page.find('.//article//details')
     assert 'windowsterminal' in text(processes) and 'gridstruct*' in text(processes)
     assert not processes.findall('.//*[@data-action]')
@@ -255,11 +252,14 @@ def test_offline_demos(site):
     page, _ = site
     assert_shell(page)
     assert_download(page, count=2)
-    assert [node.get('class') for node in page.iter('details')] == ['cli']
+    assert not page.findall('.//details')
     assert not page.findall('.//*[@data-scope]') and not page.findall('.//*[@class="sheet keys"]')
     assert 'shortcuts()' not in text(page.find('body/script'))
     assert '显存' not in text(page.find('body')) and 'Alt+3' not in text(page.find('body'))
     assert len(page.findall('.//*[@class="facts"]/div')) == 4
+    closing_text = text(page.find('.//*[@class="closing"]'))
+    assert "原地更新保留个人数据" in closing_text and "user-data/" in closing_text
+    assert "推荐" not in closing_text and "优先选" not in closing_text
     assert page.find('.//canvas[@class="waves"]') is None
     tiles = page.findall('.//*[@class="aperture"]/*[@class="matrix"]/i')
     assert [tile.get('style') for tile in tiles] == [
@@ -354,7 +354,7 @@ def test_build_guide_cli_with_explicit_version_and_base_url(tmp_path):
     html = output.read_text(encoding="utf-8")
     assert_download(parse(html))
     assert base not in html and "1.2.3" not in html
-    assert html.count("GridStruct-V2-portable.zip") == 1
+    assert "download-cmd" not in html and "curl.exe" not in html
 
 
 @pytest.mark.parametrize("version", ["1-alpha", "1.2-alpha.1", "1.2.3-preview.1.2", "1.2.3-beta.1", "1.2.3-rc.2"])
