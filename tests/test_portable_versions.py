@@ -120,9 +120,10 @@ def test_portable_readme(tmp_path):
     from tools.guide.shortcuts import HOTKEYS
 
     portable.write_readme(tmp_path)
-    data = (tmp_path / "使用说明.txt").read_bytes()
+    path = tmp_path / "使用说明.txt"
+    data = path.read_bytes()
     assert data.startswith(b"\xef\xbb\xbf")
-    text = data.decode("utf-8-sig")
+    text = path.read_text(encoding="utf-8-sig")
     for entry in (*NAMES[:2], "OneDrive", "user-data", "设置 → 关于", "检查更新",
                   "项目主页", "https://gridstruct.clayclay.cc/\n", "https://gridstruct.clayclay.cc/guide"):
         assert entry in text

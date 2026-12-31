@@ -424,6 +424,7 @@ def write_readme(bundle):
 便携版：直接删除整个 GridStruct-V2 文件夹即可卸载。
 如需保留个人数据，请在删除前将 user-data 移到程序文件夹外。
 安装版：在 Windows「设置 → 应用」中卸载 GridStruct V2。
+卸载默认保留 user-data 中的个人数据。
 
 更多帮助
 
