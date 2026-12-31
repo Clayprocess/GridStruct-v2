@@ -1,6 +1,7 @@
 """跨页续表按当前工作表的首段定列，后续页不得改变已有列的含义。"""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 import re
 from statistics import median
 from unicodedata import normalize
@@ -80,6 +81,14 @@ def format_conflict_summary(alignment: Alignment, prev_label: str = "上一页")
     return f"无法接{prev_label}：{alignment.conflict}", alignment.conflict
 
 
+@dataclass(frozen=True, slots=True)
+class PageFeatures:
+    """单页只读特征缓存：仅随页面 tokens 与 page_height 变化，供跨页续表复用。"""
+    line_height: float
+    band_positions: dict[tuple[str, str], tuple[float, ...]]
+    band_tokens: tuple[tuple[int, str, str, float], ...]
+
+
 @dataclass(frozen=True)
 class PageContext:
     """自动续表判定所需的单页表与页面文字证据。"""
@@ -87,6 +96,15 @@ class PageContext:
     tokens: tuple = ()
     rect: Rect | None = None
     page_height: int = 0
+    features: PageFeatures | None = field(default=None, repr=False, compare=False)
+
+    @cached_property
+    def _nearby(self) -> tuple:
+        return tuple(_compute_nearby_tokens(self))
+
+    @cached_property
+    def _amount_meta(self) -> AmountMeta:
+        return _compute_amount_meta(self)
 
 
 _BAND_RATIO = 0.12
@@ -257,23 +275,29 @@ _HEADER_CURRENCY_UNIT_RE = re.compile(
 )
 
 
+_WS_RE = re.compile(r"\s+")
+_DIGIT_RE = re.compile(r"\d+")
+_ALPHA3_RE = re.compile(r"[a-z]{3}")
+_HEADER_SPLIT_RE = re.compile(r"[/,;:、\s]+")
+
+
 def _currency_label(code: str) -> str:
     return _CURRENCY_LABELS.get(code, code)
 
 
 def _normalize_currency(raw: str) -> str:
-    cleaned = re.sub(r"\s+", "", normalize("NFKC", raw)).casefold()
+    cleaned = _WS_RE.sub("", normalize("NFKC", raw)).casefold()
     if not cleaned:
         return ""
     if cleaned in _CURRENCY_ALIASES:
         return _CURRENCY_ALIASES[cleaned]
-    if re.fullmatch(r"[a-z]{3}", cleaned):
+    if _ALPHA3_RE.fullmatch(cleaned):
         return cleaned.upper()
     return ""
 
 
 def _normalize_unit(raw: str) -> str:
-    cleaned = re.sub(r"\s+", "", normalize("NFKC", raw))
+    cleaned = _WS_RE.sub("", normalize("NFKC", raw))
     return _UNIT_ALIASES.get(cleaned, "")
 
 
@@ -349,7 +373,7 @@ def header_amount_meta(document: TableDocument) -> AmountMeta:
         if not _HEADER_AMOUNT_COL_RE.search(label):
             continue
         for match in _HEADER_PAREN_RE.finditer(label):
-            for part in re.split(r"[/,;:、\s]+", match.group(1).strip()):
+            for part in _HEADER_SPLIT_RE.split(match.group(1).strip()):
                 pair = _HEADER_CURRENCY_UNIT_RE.fullmatch(part)
                 if not pair:
                     continue
@@ -383,7 +407,7 @@ def _meta_conflict_alignment(conflict: MetaConflict) -> Alignment:
     )
 
 
-def _nearby_tokens(context: PageContext) -> list:
+def _compute_nearby_tokens(context: PageContext) -> list:
     if not context.tokens or context.rect is None:
         return []
     line_h = _line_height(context)
@@ -400,7 +424,11 @@ def _nearby_tokens(context: PageContext) -> list:
     ]
 
 
-def extract_amount_meta(context: PageContext) -> AmountMeta:
+def _nearby_tokens(context: PageContext) -> tuple:
+    return context._nearby
+
+
+def _compute_amount_meta(context: PageContext) -> AmountMeta:
     """提取紧邻表上方的币种/单位元信息，保留页眉重复标注以免丢失真实量纲。"""
     currency = ""
     unit = ""
@@ -421,6 +449,11 @@ def extract_amount_meta(context: PageContext) -> AmountMeta:
                 return AmountMeta(currency, unit)
     header = header_amount_meta(context.document)
     return AmountMeta(currency or header.currency, unit or header.unit)
+
+
+def extract_amount_meta(context: PageContext) -> AmountMeta:
+    """提取紧邻表上方的币种/单位元信息，保留页眉重复标注以免丢失真实量纲。"""
+    return context._amount_meta
 
 
 def assess(first: TableDocument, page: TableDocument, *,
@@ -497,45 +530,58 @@ def _assess_columns(first: TableDocument, page: TableDocument) -> Alignment:
 
 
 def _normalized_for_repeat(text: str) -> str:
-    return re.sub(r"\s+", "", re.sub(r"\d+", "#", normalize("NFKC", text))).casefold()
+    return _WS_RE.sub("", _DIGIT_RE.sub("#", normalize("NFKC", text))).casefold()
 
 
-def _in_band(token, page_height: int) -> str:
-    if page_height <= 0:
-        return ""
-    cy = token.box.center_y
-    if cy <= page_height * _BAND_RATIO:
-        return "top"
-    if cy >= page_height * (1 - _BAND_RATIO):
-        return "bottom"
-    return ""
+def page_features(tokens: tuple, page_height: int) -> PageFeatures:
+    """一次扫描提取单页行高与页眉/页脚归一化特征，避免多页同步重复遍历整页 tokens。"""
+    heights = [token.box.height for token in tokens if token.box.height > 0]
+    line_h = max(12.0, float(median(heights))) if heights else 20.0
+    if not tokens or page_height <= 0:
+        return PageFeatures(line_h, {}, ())
+    top_limit = page_height * _BAND_RATIO
+    bottom_limit = page_height * (1 - _BAND_RATIO)
+    positions: dict[tuple[str, str], list[float]] = {}
+    entries: list[tuple[int, str, str, float]] = []
+    for token in tokens:
+        cy = token.box.center_y
+        if cy <= top_limit:
+            band = "top"
+        elif cy >= bottom_limit:
+            band = "bottom"
+        else:
+            continue
+        if not token.text.strip():
+            continue
+        norm = _normalized_for_repeat(token.text)
+        ratio = cy / page_height
+        positions.setdefault((band, norm), []).append(ratio)
+        entries.append((id(token), band, norm, ratio))
+    return PageFeatures(line_h, {k: tuple(v) for k, v in positions.items()}, tuple(entries))
+
+
+def _features(context: PageContext) -> PageFeatures:
+    if context.features is None:
+        object.__setattr__(context, "features", page_features(context.tokens, context.page_height))
+    return context.features
 
 
 def _header_footer_ids(context: PageContext, other: PageContext) -> set[int]:
     if not context.tokens or not other.tokens or context.page_height <= 0 or other.page_height <= 0:
         return set()
-    other_band = {}
-    for token in other.tokens:
-        band = _in_band(token, other.page_height)
-        if band and token.text.strip():
-            key = (band, _normalized_for_repeat(token.text))
-            other_band.setdefault(key, []).append(token.box.center_y / other.page_height)
+    other_band = _features(other).band_positions
+    if not other_band:
+        return set()
     ignored = set()
-    for token in context.tokens:
-        band = _in_band(token, context.page_height)
-        if not band or not token.text.strip():
-            continue
-        positions = other_band.get((band, _normalized_for_repeat(token.text)))
-        if positions:
-            ratio = token.box.center_y / context.page_height
-            if any(abs(ratio - pos) <= _BAND_POSITION_TOLERANCE for pos in positions):
-                ignored.add(id(token))
+    for token_id, band, norm, ratio in _features(context).band_tokens:
+        positions = other_band.get((band, norm))
+        if positions and any(abs(ratio - pos) <= _BAND_POSITION_TOLERANCE for pos in positions):
+            ignored.add(token_id)
     return ignored
 
 
 def _line_height(context: PageContext) -> float:
-    heights = [token.box.height for token in context.tokens if token.box.height > 0]
-    return max(12.0, float(median(heights))) if heights else 20.0
+    return _features(context).line_height
 
 
 def _visual_line_tokens(tokens, line_h: float):
@@ -567,7 +613,7 @@ def _normalize_title(text: str) -> str:
     cleaned = normalize("NFKC", text).strip()
     cleaned = _LEADING_CONTINUATION.sub("", cleaned)
     cleaned = _TRAILING_CONTINUATION.sub("", cleaned)
-    cleaned = re.sub(r"\s+", "", cleaned).rstrip(":")
+    cleaned = _WS_RE.sub("", cleaned).rstrip(":")
     return cleaned.casefold()
 
 
@@ -636,11 +682,12 @@ def _has_new_table_title(current_titles: tuple[str, ...], previous_titles: tuple
 
 
 def should_auto_join(first_doc: TableDocument, previous: PageContext, current: PageContext, *,
-                     group_meta: AmountMeta | None = None, ignore_meta: bool = False) -> bool:
+                     group_meta: AmountMeta | None = None, page_meta: AmountMeta | None = None,
+                     ignore_meta: bool = False) -> bool:
     """在既有安全列对齐规则基础上叠加币种/单位冲突、表尾合计与新表标题否决阀。"""
     first_meta = None if ignore_meta else (extract_amount_meta(previous) if group_meta is None else group_meta)
-    page_meta = None if ignore_meta else extract_amount_meta(current)
-    alignment = assess(first_doc, current.document, first_meta=first_meta, page_meta=page_meta)
+    current_meta = None if ignore_meta else (extract_amount_meta(current) if page_meta is None else page_meta)
+    alignment = assess(first_doc, current.document, first_meta=first_meta, page_meta=current_meta)
     if alignment.conflict or not alignment.columns:
         return False
     current_titles, has_cue = _title_evidence(current, previous)

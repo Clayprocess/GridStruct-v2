@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from .layout import ColumnGroup, TextBlock
@@ -20,6 +21,29 @@ ET.register_namespace("w", _W[1:-1])
 _MARGIN = 1134
 _WIDTH = 11906 - 2 * _MARGIN
 _ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_TEXT_SPLIT = re.compile(r"(\r\n|[\r\n\t])")
+_SPECIAL_TEXT = re.compile(r"[\r\n\t\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_TOO_MANY_CELLS = "Word 表格每行最多支持 63 个单元格，请合并单元格或拆分表格后再导出。"
+
+_DOC_HEADER = (
+    "<?xml version='1.0' encoding='utf-8'?>\n"
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+)
+_DOC_FOOTER = "</w:body></w:document>"
+_DOC_PREFIX = _DOC_HEADER.encode("utf-8")
+_DOC_SUFFIX = ("</w:sectPr>" + _DOC_FOOTER).encode("utf-8")
+_BORDERS_SINGLE = (
+    "<w:tblBorders>"
+    '<w:top w:val="single"/><w:left w:val="single"/><w:bottom w:val="single"/>'
+    '<w:right w:val="single"/><w:insideH w:val="single"/><w:insideV w:val="single"/>'
+    "</w:tblBorders>"
+)
+_BORDERS_NIL = (
+    "<w:tblBorders>"
+    '<w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/>'
+    '<w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/>'
+    "</w:tblBorders>"
+)
 
 
 def _w(parent, tag, **attrs):
@@ -43,20 +67,29 @@ def _styles():
     return root
 
 
-def _paragraph(parent, text, role="body"):
-    paragraph = _w(parent, "p")
-    if role == "heading":
-        _w(_w(paragraph, "pPr"), "pStyle", val="Heading1")
-    run = _w(paragraph, "r")
-    for part in re.split(r"(\r\n|[\r\n\t])", _ILLEGAL.sub("", text)):
-        if part == "\t":
-            _w(run, "tab")
-        elif part in ("\n", "\r", "\r\n"):
-            _w(run, "br")
-        elif part:
-            node = _w(run, "t")
-            node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-            node.text = part
+def _relationship(kind, target):
+    root = ET.Element("Relationships", xmlns=_PACKAGE + "relationships")
+    ET.SubElement(root, "Relationship", Id="rId1", Type=_REL + kind, Target=target)
+    return root
+
+
+def _build_static_parts():
+    types = ET.Element("Types", xmlns=_PACKAGE + "content-types")
+    ET.SubElement(types, "Default", Extension="rels",
+                  ContentType="application/vnd.openxmlformats-package.relationships+xml")
+    ET.SubElement(types, "Default", Extension="xml", ContentType="application/xml")
+    ET.SubElement(types, "Override", PartName="/word/document.xml", ContentType=_MIME + "document.main+xml")
+    ET.SubElement(types, "Override", PartName="/word/styles.xml", ContentType=_MIME + "styles+xml")
+    roots = {
+        "[Content_Types].xml": types,
+        "_rels/.rels": _relationship("officeDocument", "word/document.xml"),
+        "word/_rels/document.xml.rels": _relationship("styles", "styles.xml"),
+        "word/styles.xml": _styles(),
+    }
+    return {name: ET.tostring(root, encoding="utf-8", xml_declaration=True) for name, root in roots.items()}
+
+
+_STATIC_PARTS = _build_static_parts()
 
 
 def _widths(weights, total):
@@ -68,82 +101,138 @@ def _widths(weights, total):
     return [b - a + 1 for a, b in pairwise(edges)]
 
 
-def _table(body, widths, *, borders):
+def _append_runs(out, text):
+    if not text:
+        return
+    if not _SPECIAL_TEXT.search(text):
+        out.append(f'<w:t xml:space="preserve">{escape(text)}</w:t>')
+        return
+    for part in _TEXT_SPLIT.split(_ILLEGAL.sub("", text)):
+        if part == "\t":
+            out.append("<w:tab/>")
+        elif part in ("\n", "\r", "\r\n"):
+            out.append("<w:br/>")
+        elif part:
+            out.append(f'<w:t xml:space="preserve">{escape(part)}</w:t>')
+
+
+def _append_paragraph(out, text, role="body"):
+    out.append('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r>' if role == "heading" else "<w:p><w:r>")
+    _append_runs(out, text)
+    out.append("</w:r></w:p>")
+
+
+def _append_section(out, widths=(_WIDTH,), gap=0):
+    equal = int(len(widths) == 1)
+    out.append(
+        f'<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>'
+        f'<w:pgMar w:top="{_MARGIN}" w:right="{_MARGIN}" w:bottom="{_MARGIN}" w:left="{_MARGIN}" '
+        f'w:header="0" w:footer="0" w:gutter="0"/>'
+        f'<w:cols w:num="{len(widths)}" w:equalWidth="{equal}"'
+    )
+    if len(widths) > 1:
+        out.append(">")
+        last = len(widths) - 1
+        for i, width in enumerate(widths):
+            out.append(f'<w:col w:w="{width}" w:space="{0 if i == last else gap}"/>')
+        out.append("</w:cols></w:sectPr>")
+    else:
+        out.append("/></w:sectPr>")
+
+
+def _append_table_open(out, widths, *, borders, state):
     # Word 会把没有段落分隔的相邻表格合并，抬头布局表也一样。
-    if len(body) and body[-1].tag == _W + "tbl":
-        _w(body, "p")
-    table = _w(body, "tbl")
-    props = _w(table, "tblPr")
-    _w(props, "tblW", w=sum(widths), type="dxa")
-    lines = _w(props, "tblBorders")
-    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
-        _w(lines, side, val="single" if borders else "nil")
-    _w(props, "tblLayout", type="fixed")
-    grid = _w(table, "tblGrid")
-    for width in widths:
-        _w(grid, "gridCol", w=width)
-    return table
+    if state[0]:
+        out.append("<w:p/>")
+    out.append(
+        f'<w:tbl><w:tblPr><w:tblW w:w="{sum(widths)}" w:type="dxa"/>'
+        f'{_BORDERS_SINGLE if borders else _BORDERS_NIL}'
+        f'<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>'
+    )
+    out.extend(f'<w:gridCol w:w="{w}"/>' for w in widths)
+    out.append("</w:tblGrid>")
 
 
-def _cell(row, width, span=1, vertical=None):
-    cell = _w(row, "tc")
-    props = _w(cell, "tcPr")
-    _w(props, "tcW", w=width, type="dxa")
-    if span > 1:
-        _w(props, "gridSpan", val=span)
-    if vertical:
-        _w(props, "vMerge", val=vertical)
-    return cell
-
-
-def _data_table(body, document, width):
+def _append_data_table(out, document, width, state):
     grid = document.grid
     widths = _widths([b - a for a, b in pairwise(grid.vertical_lines)], width)
-    table = _table(body, widths, borders=True)
-    for r, cells in enumerate(document.cells):
-        row = _w(table, "tr")
-        for c, value in enumerate(cells):
-            merge = grid.merge_at(r, c)
-            if merge and c != merge.left:
-                continue
-            right = merge.right if merge else c + 1
-            vertical = None
-            # 纵向续格仍占相同列宽，保留空段落，不重复锚点文字。
-            if merge and merge.bottom - merge.top > 1:
-                vertical = "restart" if r == merge.top else "continue"
-            cell = _cell(row, sum(widths[c:right]), right - c, vertical)
-            _paragraph(cell, "" if vertical == "continue" else value.text)
-
-
-def _section(parent, widths=(_WIDTH,), gap=0):
-    props = _w(parent, "sectPr")
-    _w(props, "type", val="continuous")
-    _w(props, "pgSz", w=11906, h=16838)
-    _w(props, "pgMar", top=_MARGIN, right=_MARGIN, bottom=_MARGIN, left=_MARGIN,
-       header=0, footer=0, gutter=0)
-    cols = _w(props, "cols", num=len(widths), equalWidth=int(len(widths) == 1))
-    if len(widths) > 1:
-        for i, width in enumerate(widths):
-            _w(cols, "col", w=width, space=0 if i == len(widths) - 1 else gap)
-
-
-def _block(body, block, width):
-    if isinstance(block, TextBlock):
-        _paragraph(body, block.text, block.role)
+    _append_table_open(out, widths, borders=True, state=state)
+    append = out.append
+    if not grid.merges:
+        if len(widths) > 63:
+            raise ValueError(_TOO_MANY_CELLS)
+        prefixes = [f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/></w:tcPr><w:p><w:r>' for w in widths]
+        for cells in document.cells:
+            append("<w:tr>")
+            for prefix, value in zip(prefixes, cells):
+                append(prefix)
+                text = value.text
+                if text:
+                    if not _SPECIAL_TEXT.search(text):
+                        append(f'<w:t xml:space="preserve">{escape(text)}</w:t>')
+                    else:
+                        _append_runs(out, text)
+                append("</w:r></w:p></w:tc>")
+            append("</w:tr>")
     else:
-        _data_table(body, block.document, width)
+        for r, cells in enumerate(document.cells):
+            append("<w:tr>")
+            row_cells = 0
+            for c, value in enumerate(cells):
+                merge = grid.merge_at(r, c)
+                if merge and c != merge.left:
+                    continue
+                # 跨列合并只占一个实际单元格，就地按每行实际单元格数校验 63 列上限。
+                row_cells += 1
+                if row_cells > 63:
+                    raise ValueError(_TOO_MANY_CELLS)
+                right = merge.right if merge else c + 1
+                span = right - c
+                vertical = None
+                # 纵向续格仍占相同列宽，保留空段落，不重复锚点文字。
+                if merge and merge.bottom - merge.top > 1:
+                    vertical = "restart" if r == merge.top else "continue"
+                cell_w = widths[c] if span == 1 else sum(widths[c:right])
+                append(f'<w:tc><w:tcPr><w:tcW w:w="{cell_w}" w:type="dxa"/>')
+                if span > 1:
+                    append(f'<w:gridSpan w:val="{span}"/>')
+                if vertical:
+                    append(f'<w:vMerge w:val="{vertical}"/>')
+                append("</w:tcPr><w:p><w:r>")
+                if vertical != "continue":
+                    _append_runs(out, value.text)
+                append("</w:r></w:p></w:tc>")
+            append("</w:tr>")
+    append("</w:tbl>")
+    state[0] = True
 
 
-def _columns(body, group):
+def _append_block(out, block, width, state):
+    if isinstance(block, TextBlock):
+        _append_paragraph(out, block.text, block.role)
+        state[0] = False
+    else:
+        _append_data_table(out, block.document, width, state)
+
+
+def _append_columns(out, group, state):
     weights = [col.width for col in group.columns]
     if all(isinstance(b, TextBlock) and b.role in ("heading", "address", "aside")
            for col in group.columns for b in col.blocks):
+        if len(weights) > 63:
+            raise ValueError(_TOO_MANY_CELLS)
         widths = _widths(weights, _WIDTH)
-        row = _w(_table(body, widths, borders=False), "tr")
+        _append_table_open(out, widths, borders=False, state=state)
+        out.append("<w:tr>")
         for col, width in zip(group.columns, widths):
-            cell = _cell(row, width)
+            if not col.blocks:
+                raise ValueError("Word 正文结构不完整。")
+            out.append(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>')
             for block in col.blocks:
-                _paragraph(cell, block.text, block.role)
+                _append_paragraph(out, block.text, block.role)
+            out.append("</w:tc>")
+        out.append("</w:tr></w:tbl>")
+        state[0] = True
         return
 
     if len(weights) > 45:
@@ -151,50 +240,41 @@ def _columns(body, group):
     gap = min(240, _WIDTH // (2 * len(weights)))
     widths = _widths(weights, _WIDTH - gap * (len(weights) - 1))
     # 段落的 sectPr 描述到该段为止的节。分栏前结束单栏，分栏后恢复通栏。
-    _section(_w(_w(body, "p"), "pPr"))
+    out.append("<w:p><w:pPr>")
+    _append_section(out)
+    out.append("</w:pPr></w:p>")
+    state[0] = False
     for i, (col, width) in enumerate(zip(group.columns, widths)):
         if i:
-            _w(_w(_w(body, "p"), "r"), "br", type="column")
+            out.append('<w:p><w:r><w:br w:type="column"/></w:r></w:p>')
+            state[0] = False
         for block in col.blocks:
-            _block(body, block, width)
-    _section(_w(_w(body, "p"), "pPr"), widths, gap)
+            _append_block(out, block, width, state)
+    out.append("<w:p><w:pPr>")
+    _append_section(out, widths, gap)
+    out.append("</w:pPr></w:p>")
+    state[0] = False
 
 
-def _document(pages):
-    root = ET.Element(_W + "document")
-    body = _w(root, "body")
+def _document_xml(pages):
+    out = [_DOC_HEADER]
+    state = [False]
     for i, page in enumerate(pages):
         if i:
-            _w(_w(_w(body, "p"), "r"), "br", type="page")
+            out.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+            state[0] = False
         for block in page.blocks:
             if isinstance(block, ColumnGroup):
-                _columns(body, block)
+                _append_columns(out, block, state)
             else:
-                _block(body, block, _WIDTH)
-    _section(body)
-    return root
-
-
-def _relationship(kind, target):
-    root = ET.Element("Relationships", xmlns=_PACKAGE + "relationships")
-    ET.SubElement(root, "Relationship", Id="rId1", Type=_REL + kind, Target=target)
-    return root
+                _append_block(out, block, _WIDTH, state)
+    _append_section(out)
+    out.append(_DOC_FOOTER)
+    return "".join(out).encode("utf-8")
 
 
 def _parts(pages):
-    types = ET.Element("Types", xmlns=_PACKAGE + "content-types")
-    ET.SubElement(types, "Default", Extension="rels",
-                  ContentType="application/vnd.openxmlformats-package.relationships+xml")
-    ET.SubElement(types, "Default", Extension="xml", ContentType="application/xml")
-    ET.SubElement(types, "Override", PartName="/word/document.xml", ContentType=_MIME + "document.main+xml")
-    ET.SubElement(types, "Override", PartName="/word/styles.xml", ContentType=_MIME + "styles+xml")
-    return {
-        "[Content_Types].xml": types,
-        "_rels/.rels": _relationship("officeDocument", "word/document.xml"),
-        "word/_rels/document.xml.rels": _relationship("styles", "styles.xml"),
-        "word/styles.xml": _styles(),
-        "word/document.xml": _document(pages),
-    }
+    return {**_STATIC_PARTS, "word/document.xml": _document_xml(pages)}
 
 
 def _verify(path, parts):
@@ -206,24 +286,21 @@ def _verify(path, parts):
             data = archive.read(name)
             if data != expected:
                 raise ValueError("Word 文件写入内容不一致。")
-            roots[name] = ET.fromstring(data)
+            # 正文已在流式生成期校验每行 ≤63 列与完整结构，这里回读核对字节与首尾边界，避免二次 DOM 解析大文件。
+            if name == "word/document.xml":
+                if not data.startswith(_DOC_PREFIX) or not data.endswith(_DOC_SUFFIX):
+                    raise ValueError("Word 正文结构不完整。")
+            else:
+                roots[name] = ET.fromstring(data)
     for name, target in (("_rels/.rels", "word/document.xml"), ("word/_rels/document.xml.rels", "styles.xml")):
         if len(roots[name]) != 1 or roots[name][0].get("Target") != target:
             raise ValueError("Word 文件部件关系错误。")
-    body = roots["word/document.xml"].find(_W + "body")
-    if body is None or not len(body) or body[-1].tag != _W + "sectPr" or any(
-            not len(cell) or cell[-1].tag != _W + "p" for cell in body.iter(_W + "tc")):
-        raise ValueError("Word 正文结构不完整。")
-    # 跨列合并只占一个实际单元格，不能按 tblGrid 的列数判断。
-    if any(len(row.findall(_W + "tc")) > 63 for row in body.iter(_W + "tr")):
-        raise ValueError("Word 表格每行最多支持 63 个单元格，请合并单元格或拆分表格后再导出。")
 
 
 def save(pages, path):
     """完成全部页写入并回读后才替换原件。"""
     path = Path(path)
-    parts = {name: ET.tostring(root, encoding="utf-8", xml_declaration=True)
-             for name, root in _parts(pages).items()}
+    parts = _parts(pages)
     temp = NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False)
     try:
         with temp, ZipFile(temp, "w", ZIP_DEFLATED) as archive:

@@ -9,7 +9,7 @@ from unicodedata import east_asian_width
 
 from styles import tokens as T
 from .amounts import clean_excel_amount
-from .excel import column_types, excel_cell, output_type
+from .excel import excel_cell, output_type
 from .continuation import stack as stack
 from .review import join_lines
 from .session import SHEET_NAME as SHEET_NAME
@@ -46,7 +46,7 @@ def selection_document(document, selected, *, clean=False, flatten=True, types=N
             spans.append(CellMerge(merge.top - top, merge.left - left, merge.bottom - top, merge.right - left))
     cells = [[TableCell()] * (right - left) for _ in range(bottom - top)]
     # 截取后可能只剩一格，必须先按原列判定，再携带结果。
-    types = types or column_types(document)
+    types = types or document.column_types
     for r, c in selected:
         cell = document.cell(r, c)
         text = single_line(cell.text) if flatten else cell.text
@@ -82,7 +82,7 @@ def to_tsv(document, *, excel_clipboard=True):
     """剪贴板防公式执行，文档草稿投影仍保留原文。"""
     if not excel_clipboard:
         return _delimited(document.rows, "\t")
-    types = column_types(document)
+    types = document.column_types
     # TSV 没有类型字段，保留原文和小数位；只给有执行风险的文本加引号。
     rows = ([spreadsheet_text(cell.text) if excel_cell(cell, types[c])[1] == "@" else cell.text
              for c, cell in enumerate(row)] for row in document.cells)
@@ -109,7 +109,7 @@ def _excel_attributes(cell, column_type):
 def to_html(document, *, excel_clipboard=False):
     """合并格保留行列跨度；Excel 文本标记只用于剪贴板，不写入网页导出。"""
     grid, rows = document.grid, []
-    types = column_types(document) if excel_clipboard else ()
+    types = document.column_types if excel_clipboard else ()
     for row, values in enumerate(document.cells):
         cells = []
         for column, cell in enumerate(values):
@@ -204,12 +204,14 @@ def _audit_note(cell, page):
 
 def _write_sheet(sheet, document, style, audit, sources):
     grid = document.grid
-    widths = _column_widths(document)
+    has_merges = bool(grid.merges)
+    widths, heights = _sheet_dimensions(document)
     for column, width in enumerate(widths):
         sheet.set_column(column, column, width)
-    for row, height in enumerate(_row_heights(document, widths)):
+    for row, height in enumerate(heights):
         sheet.set_row(row, height)
-    types = column_types(document)
+    types = document.column_types
+    findings = document.findings
     starts = [0, *(row for row, _ in document.page_starts)]
     if not sources:
         sources = range(1, len(starts) + 1)
@@ -218,12 +220,12 @@ def _write_sheet(sheet, document, style, audit, sources):
     for row, values in enumerate(document.cells):
         page = page_at.get(row, page)
         for column, cell in enumerate(values):
-            if grid.is_covered(row, column):
+            merge = grid.merge_at(row, column) if has_merges else None
+            if merge is not None and (merge.top, merge.left) != (row, column):
                 continue
-            items = [item for item in document.findings.get((row, column), ()) if item.exportable]
+            items = [item for item in findings.get((row, column), ()) if item.exportable]
             value, pattern = excel_cell(cell, types[column])
             fmt = style(pattern, severity(items) if items else None)
-            merge = grid.merge_at(row, column)
             if merge is not None:
                 sheet.merge_range(merge.top, merge.left, merge.bottom - 1, merge.right - 1, "", fmt)
             if pattern == "@":
@@ -240,40 +242,68 @@ def _write_sheet(sheet, document, style, audit, sources):
                                      "height": 55 * len(notes)})
 
 
-def _spans(document, row, column):
-    merge = document.grid.merge_at(row, column)
-    return (1, 1) if merge is None else (merge.bottom - merge.top, merge.right - merge.left)
+def _line_width(line):
+    """全角字符按 2 个字符宽度估算单行显示宽度，纯 ASCII 走快路径。"""
+    if line.isascii():
+        return len(line) + 3 * line.count("\t") if "\t" in line else len(line)
+    return sum(4 if c == "\t" else 2 if east_asian_width(c) in ("F", "W") else 1 for c in line)
 
 
-def _column_widths(document):
-    widths = [MINIMUM_COLUMN_WIDTH] * document.grid.column_count
-    for row, values in enumerate(document.rows):
-        for column, value in enumerate(values):
-            if document.grid.is_covered(row, column):
-                continue
-            span = _spans(document, row, column)[1]
-            preferred = min(MAXIMUM_COLUMN_WIDTH, max(MINIMUM_COLUMN_WIDTH, (_display_width(value) + 2) / span))
-            for index in range(column, column + span):
-                widths[index] = max(widths[index], preferred)
-    return widths
-
-
-def _row_heights(document, widths):
-    heights = [DEFAULT_ROW_HEIGHT] * document.grid.row_count
-    for row, values in enumerate(document.rows):
-        for column, value in enumerate(values):
-            if document.grid.is_covered(row, column):
-                continue
-            row_span, column_span = _spans(document, row, column)
-            available = sum(widths[column:column + column_span])
-            lines = sum(max(1, ceil(_display_width(line) / max(1, int(available) - 1))) for line in value.split("\n"))
-            total = min(MAXIMUM_ROW_HEIGHT * row_span, max(DEFAULT_ROW_HEIGHT * row_span, 17.0 * lines + 5.0))
-            for index in range(row, row + row_span):
-                heights[index] = max(heights[index], total / row_span)
-    return heights
+def _sheet_dimensions(document):
+    """单遍扫描 cells 同时估算列宽与行高，只对可能折行或多行的格复算行高。"""
+    grid = document.grid
+    has_merges = bool(grid.merges)
+    widths = [MINIMUM_COLUMN_WIDTH] * grid.column_count
+    heights = [DEFAULT_ROW_HEIGHT] * grid.row_count
+    wrapped = []
+    wrap_limit = MAXIMUM_COLUMN_WIDTH - 2
+    for row, values in enumerate(document.cells):
+        for column, cell in enumerate(values):
+            if has_merges:
+                merge = grid.merge_at(row, column)
+                if merge is not None:
+                    if (merge.top, merge.left) != (row, column):
+                        continue
+                    row_span = merge.bottom - merge.top
+                    column_span = merge.right - merge.left
+                else:
+                    row_span = column_span = 1
+            else:
+                row_span = column_span = 1
+            value = cell.text
+            if "\n" not in value:
+                width = _line_width(value)
+                preferred = min(MAXIMUM_COLUMN_WIDTH, max(MINIMUM_COLUMN_WIDTH, (width + 2) / column_span))
+                if column_span == 1:
+                    if preferred > widths[column]:
+                        widths[column] = preferred
+                    if width > wrap_limit:
+                        wrapped.append((row, column, row_span, 1, (width,)))
+                else:
+                    for index in range(column, column + column_span):
+                        if preferred > widths[index]:
+                            widths[index] = preferred
+                    wrapped.append((row, column, row_span, column_span, (width,)))
+            else:
+                line_widths = tuple(_line_width(line) for line in value.split("\n"))
+                width = max(line_widths, default=0)
+                preferred = min(MAXIMUM_COLUMN_WIDTH, max(MINIMUM_COLUMN_WIDTH, (width + 2) / column_span))
+                for index in range(column, column + column_span):
+                    if preferred > widths[index]:
+                        widths[index] = preferred
+                wrapped.append((row, column, row_span, column_span, line_widths))
+    for row, column, row_span, column_span, line_widths in wrapped:
+        available = widths[column] if column_span == 1 else sum(widths[column:column + column_span])
+        divisor = max(1, int(available) - 1)
+        lines = sum(max(1, ceil(w / divisor)) for w in line_widths)
+        total = min(MAXIMUM_ROW_HEIGHT * row_span, max(DEFAULT_ROW_HEIGHT * row_span, 17.0 * lines + 5.0))
+        per_row = total / row_span
+        for index in range(row, row + row_span):
+            if per_row > heights[index]:
+                heights[index] = per_row
+    return widths, heights
 
 
 def _display_width(value):
     """全角字符按 2 个字符宽度估算 Excel 列宽。"""
-    return max((sum(4 if c == "\t" else 2 if east_asian_width(c) in {"F", "W"} else 1 for c in line)
-                for line in value.split("\n")), default=0)
+    return max((_line_width(line) for line in value.split("\n")), default=0)

@@ -4,8 +4,10 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
 
-from .continuation import AmountMeta, PageContext, assess, extract_amount_meta, merge_amount_meta, should_auto_join, stack
-from .excel import column_types
+from .continuation import (
+    AmountMeta, PageContext, PageFeatures, assess, extract_amount_meta, merge_amount_meta, page_features,
+    should_auto_join, stack,
+)
 from .export_plan import previous_ready, sheet_groups
 from .model import Rect
 from .review import TableReview
@@ -60,6 +62,7 @@ class TableState:
     joined: bool = False  # 实际是否接上上一页（按钮选中态的唯一真值）
     join_mode: str = "auto"  # "auto" | "manual_on" | "manual_off"
     auto_joined: bool = False
+    _context_cache: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if self.joined and self.join_mode == "auto":
@@ -83,6 +86,15 @@ class PageState:
     fallback_deferred: bool = False
     engine_id: str | None = None
     model_id: str | None = None
+    _features_cache: tuple[object, int, PageFeatures] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def page_features(self, tokens: tuple) -> PageFeatures:
+        cached = self._features_cache
+        if cached is not None and cached[0] is tokens and cached[1] == self.page_height:
+            return cached[2]
+        features = page_features(tokens, self.page_height)
+        self._features_cache = (tokens, self.page_height, features)
+        return features
 
     @property
     def table(self) -> TableState | None:
@@ -171,6 +183,8 @@ class WorkbenchSession:
         self.stamp_alternates: dict[int, tuple[object, PageState]] = {}
         self.dismissed_conflicts: set[tuple] = set()
         self.translation_cache = TranslationCache(maxsize=cache_size)
+        self._join_tail: list[tuple[object, AmountMeta, int] | None] = [None] * page_count
+        self._join_stamps: list[tuple | None] = [None] * page_count
 
     @property
     def current_state(self) -> PageState:
@@ -185,6 +199,8 @@ class WorkbenchSession:
         self.index = 0
         self.stamp_alternates.clear()
         self.dismissed_conflicts.clear()
+        self._join_tail = [None] * page_count
+        self._join_stamps = [None] * page_count
 
     def page_request(self, index: int) -> tuple[tuple | None, list[Rect] | None]:
         """后台分析这一页要用的 (已有文字框, 框选区域)；首次分析两者都是 None。"""
@@ -236,7 +252,7 @@ class WorkbenchSession:
             state.page_height = page_height
         state.text_source = tables[0].text_source if tables else text_source(tokens)
         state.error = ""
-        self.sync_auto_joins()
+        self.sync_auto_joins(index)
         return index, keep_view
 
     def show_error(self, message: str, page: int | None = None) -> tuple[int, bool, bool]:
@@ -257,7 +273,7 @@ class WorkbenchSession:
             # 当前表在恢复后的列表里位置可能变了，按对象找回。
             state.current = next((number for number, table in enumerate(state.tables) if table is current), 0)
             state.regions = state.restore = None
-        self.sync_auto_joins()
+        self.sync_auto_joins(index)
         return index, rolled_back, keep_view
 
     def apply_regions(self, edits: list[tuple[Rect, int | None]]) -> bool:
@@ -283,7 +299,7 @@ class WorkbenchSession:
             state.queued = False
             state.fallback_deferred = False
             state.stage = STAGES["structure"]
-        self.sync_auto_joins()
+        self.sync_auto_joins(self.index)
         return bool(pending)
 
     def retry_page(self, index: int | None = None, *, has_results: bool = False) -> bool:
@@ -313,24 +329,100 @@ class WorkbenchSession:
         complete = state.analyzed and state.regions is None and not edited
         self.stamp_alternates[self.index] = (results, state if complete else PageState())
         next_results, self.states[self.index] = alternate
-        self.sync_auto_joins()
+        self.sync_auto_joins(self.index)
         return next_results
 
     def reset_page(self, index: int | None = None) -> None:
         target = self.index if index is None else index
         self.stamp_alternates.pop(target, None)
         self.states[target] = PageState()
-        self.sync_auto_joins()
+        self.sync_auto_joins(target)
 
     def page_context(self, page_index: int, table: TableState) -> PageContext:
         state = self.states[page_index]
-        return PageContext(table.review.document, state.tokens or (), table.rect, state.page_height)
+        tokens = state.tokens or ()
+        doc = table.review.document
+        cached = table._context_cache
+        if (cached is not None and cached[0] is doc and cached[1] is tokens
+                and cached[2] == table.rect and cached[3] == state.page_height):
+            return cached[4]
+        ctx = PageContext(doc, tokens, table.rect, state.page_height, features=state.page_features(tokens))
+        table._context_cache = (doc, tokens, table.rect, state.page_height, ctx)
+        return ctx
 
-    def sync_auto_joins(self) -> None:
-        group_first = None
-        group_meta = AmountMeta()
-        group_end_page = -1
-        for page, state in enumerate(self.states):
+    @staticmethod
+    def _page_stamp(state: PageState) -> tuple:
+        ready = state.analyzed and not state.error and state.regions is None
+        count = len(state.tables)
+        if not count:
+            return (ready, 0, state.page_height, state.tokens)
+        first = state.tables[0]
+        last = state.tables[-1]
+        first_doc = first.review.document if first.review is not None else None
+        last_doc = last.review.document if last.review is not None else None
+        return (
+            ready,
+            count,
+            state.page_height,
+            state.tokens,
+            first.rect,
+            first.join_mode,
+            first.joined,
+            first.auto_joined,
+            first_doc,
+            last.rect,
+            last_doc,
+        )
+
+    @staticmethod
+    def _same_stamp(a: tuple | None, b: tuple) -> bool:
+        if a is None or a[0] != b[0] or a[1] != b[1] or a[2] != b[2] or a[3] is not b[3]:
+            return False
+        if not a[1]:
+            return True
+        return (
+            a[8] is b[8]
+            and a[10] is b[10]
+            and a[5] == b[5]
+            and a[6] == b[6]
+            and a[7] == b[7]
+            and a[4] == b[4]
+            and a[9] == b[9]
+        )
+
+    def sync_auto_joins(self, start_page: int | None = None) -> None:
+        total = len(self.states)
+        if not total:
+            return
+        if len(self._join_tail) != total or len(self._join_stamps) != total:
+            self._join_tail = [None] * total
+            self._join_stamps = [None] * total
+        incremental = start_page is not None
+        if incremental:
+            stamps = [self._page_stamp(state) for state in self.states]
+            dirty_first = total
+            dirty_last = -1
+            for p in range(total):
+                if self._join_tail[p] is None or not self._same_stamp(self._join_stamps[p], stamps[p]):
+                    if dirty_first == total:
+                        dirty_first = p
+                    dirty_last = p
+            clamped = max(0, min(start_page, total - 1))
+            begin = min(dirty_first, clamped)
+            dirty_last = max(dirty_last, clamped)
+        else:
+            begin = 0
+            dirty_last = total - 1
+        if begin > 0 and self._join_tail[begin - 1] is not None:
+            group_first, group_meta, group_end_page = self._join_tail[begin - 1]
+        else:
+            begin = 0
+            group_first = None
+            group_meta = AmountMeta()
+            group_end_page = -1
+        for page in range(begin, total):
+            state = self.states[page]
+            old_tail = self._join_tail[page]
             ready_page = state.analyzed and not state.error and state.regions is None and bool(state.tables)
             if not ready_page or state.tables[0].review is None:
                 if state.tables and state.tables[0].join_mode == "auto":
@@ -339,49 +431,57 @@ class WorkbenchSession:
                 group_first = None
                 group_meta = AmountMeta()
                 group_end_page = -1
-                continue
-            first_table = state.tables[0]
-            first_ctx = self.page_context(page, first_table)
-            first_meta = extract_amount_meta(first_ctx)
-            if page > 0:
-                prev_ok = previous_ready(self.states, page) and group_end_page == page - 1 and group_first is not None
-                if first_table.join_mode == "auto":
-                    if prev_ok:
-                        prev_table = self.states[page - 1].tables[-1]
-                        joined = should_auto_join(
-                            group_first,
-                            self.page_context(page - 1, prev_table),
-                            first_ctx,
-                            group_meta=group_meta,
-                        )
+            else:
+                first_table = state.tables[0]
+                first_ctx = self.page_context(page, first_table)
+                first_meta = extract_amount_meta(first_ctx)
+                if page > 0:
+                    prev_ok = (previous_ready(self.states, page)
+                               and group_end_page == page - 1 and group_first is not None)
+                    if first_table.join_mode == "auto":
+                        if prev_ok:
+                            prev_table = self.states[page - 1].tables[-1]
+                            joined = should_auto_join(
+                                group_first,
+                                self.page_context(page - 1, prev_table),
+                                first_ctx,
+                                group_meta=group_meta,
+                                page_meta=first_meta,
+                            )
+                        else:
+                            joined = False
+                        first_table.joined = joined
+                        first_table.auto_joined = joined
+                    elif first_table.join_mode == "manual_off":
+                        first_table.joined = False
+                        first_table.auto_joined = False
                     else:
-                        joined = False
-                    first_table.joined = joined
-                    first_table.auto_joined = joined
-                elif first_table.join_mode == "manual_off":
+                        first_table.auto_joined = False
+                else:
                     first_table.joined = False
                     first_table.auto_joined = False
+                    prev_ok = False
+                last_table = state.tables[-1]
+                if last_table.review is None:
+                    group_first = None
+                    group_meta = AmountMeta()
+                    group_end_page = -1
+                elif (len(state.tables) == 1 and prev_ok and first_table.joined
+                      and not assess(group_first, first_table.review.document,
+                                     first_meta=group_meta, page_meta=first_meta).conflict):
+                    group_meta = merge_amount_meta(group_meta, first_meta)
+                    group_end_page = page
                 else:
-                    first_table.auto_joined = False
-            else:
-                first_table.joined = False
-                first_table.auto_joined = False
-                prev_ok = False
-            last_table = state.tables[-1]
-            if last_table.review is None:
-                group_first = None
-                group_meta = AmountMeta()
-                group_end_page = -1
-            elif (len(state.tables) == 1 and prev_ok and first_table.joined
-                  and not assess(group_first, first_table.review.document,
-                                 first_meta=group_meta, page_meta=first_meta).conflict):
-                group_meta = merge_amount_meta(group_meta, first_meta)
-                group_end_page = page
-            else:
-                group_first = last_table.review.document
-                last_ctx = first_ctx if len(state.tables) == 1 else self.page_context(page, last_table)
-                group_meta = first_meta if len(state.tables) == 1 else extract_amount_meta(last_ctx)
-                group_end_page = page
+                    group_first = last_table.review.document
+                    last_ctx = first_ctx if len(state.tables) == 1 else self.page_context(page, last_table)
+                    group_meta = first_meta if len(state.tables) == 1 else extract_amount_meta(last_ctx)
+                    group_end_page = page
+            self._join_tail[page] = (group_first, group_meta, group_end_page)
+            self._join_stamps[page] = self._page_stamp(state)
+            # 增量同步时，所有脏页及最晚脏页的下一页都须重算；其后出口分组状态与上次一致即可提前停止。
+            if (incremental and page > dirty_last and old_tail is not None
+                    and old_tail[0] is group_first and old_tail[1] == group_meta and old_tail[2] == group_end_page):
+                break
 
     def toggle_join(self, checked: bool) -> bool:
         table = self.current_table
@@ -392,7 +492,7 @@ class WorkbenchSession:
         table.join_mode = "manual_on" if checked else "manual_off"
         table.joined = checked
         table.auto_joined = False
-        self.sync_auto_joins()
+        self.sync_auto_joins(self.index)
         return True
 
     @staticmethod
@@ -452,12 +552,22 @@ class WorkbenchSession:
 
     def selection_types(self, page_index: int, table_index: int, document) -> tuple | None:
         """续表选区复制时对齐整表组表后的列语义。"""
+        state = self.states[page_index]
+        can_join_prev = table_index == 0 and page_index > 0 and state.tables[0].joined
+        can_join_next = (
+            table_index == len(state.tables) - 1
+            and page_index + 1 < len(self.states)
+            and bool(self.states[page_index + 1].tables)
+            and self.states[page_index + 1].tables[0].joined
+        )
+        if not can_join_prev and not can_join_next:
+            return document.column_types
         position = (page_index, table_index)
         group = next(m for m in sheet_groups(self.states)[0] if position in m)
         if len(group) <= 1:
-            return None
+            return document.column_types
         documents = [self.states[p].tables[i].review.document for p, i in group]
-        combined = column_types(stack(documents, True))
+        combined = stack(documents, True).column_types
         return tuple(combined[c] for c in assess(documents[0], document).columns)
 
     @staticmethod
