@@ -11,7 +11,7 @@ import logging
 import os
 import re
 import ssl
-from threading import Event
+from threading import Event, Lock
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
 
@@ -28,9 +28,10 @@ _URL = f"{GITHUB_RELEASES}/download/translation-pack-v2/{PACKAGE_ID}.zip"
 
 _CONNECT_TIMEOUT = 20
 _READ_TIMEOUT = 20
-# 与应用更新相同，限制企业代理在返回首字节前需要扫描的数据量。
-_CHUNK = 512 * 1024
-_WORKERS = 4
+# 默认 4 MiB 分块配合长连接摊薄高延迟握手与 cache.verify 开销；遇代理超时自动降级回 512 KiB。
+_CHUNK = 4 * 1024 * 1024
+_FALLBACK_CHUNK = 512 * 1024
+_WORKERS = 6
 _WINDOW = 2 * _WORKERS
 _ATTEMPTS = 3
 _BACKOFF = .5
@@ -116,6 +117,10 @@ class _Interrupted(TranslationError):
     """只有临时网络故障可以留下受验证器约束的残件。"""
 
 
+class _TimedOut(_Interrupted):
+    """单块连接或读取超时，用于触发分片尺寸自适应降级。"""
+
+
 class _StreamInterrupted(_Interrupted):
     """顺序流已落盘，不在首段重试里重复下载整包。"""
 
@@ -140,12 +145,13 @@ def _pause(cancel, seconds):
     _check(cancel)
 
 
-def _retry(action, cancel, statuses=_RETRY_STATUS):
-    for attempt in range(_ATTEMPTS):
+def _retry(action, cancel, statuses=_RETRY_STATUS, *, attempts=None):
+    total = _ATTEMPTS if attempts is None else attempts
+    for attempt in range(total):
         try:
             return action(attempt)
         except _Interrupted as exc:
-            if (attempt + 1 == _ATTEMPTS or isinstance(exc, _StreamInterrupted)
+            if (attempt + 1 == total or isinstance(exc, _StreamInterrupted)
                     or isinstance(exc, _Unavailable) and exc.status not in statuses):
                 raise
         _pause(cancel, _BACKOFF * (attempt + 1))
@@ -161,7 +167,8 @@ def _network(cancel, interrupted=_Interrupted, *, stage="读取响应"):
         if isinstance(exc, ssl.SSLError) and not isinstance(exc, ssl.SSLEOFError):
             raise TranslationError("网络连接或证书验证失败，请检查网络和代理设置后重试。") from exc
         cause = package._Diagnostic(f"{stage}：{type(exc).__name__}")
-        raise interrupted("下载中断或超时，请检查网络后重试。") from cause
+        err_cls = _TimedOut if isinstance(exc, TimeoutError) and interrupted is _Interrupted else interrupted
+        raise err_cls("下载中断或超时，请检查网络后重试。") from cause
     except (HTTPException, ValueError) as exc:
         raise TranslationError(_UNAVAILABLE + "下载地址或响应未通过安全校验。") from exc
 
@@ -210,8 +217,44 @@ def _source(url, cancel):
         return extension["url"], {host}
 
 
+class _TransferState:
+    """单次下载共享的已校验重定向目标与自适应分片尺寸。"""
+
+    def __init__(self, source):
+        self.origin_url, self.hosts = source
+        self._lock = Lock()
+        self._resolved_url = None
+        self._chunk_size = _CHUNK
+        self.fallback_chunk = min(_CHUNK, _FALLBACK_CHUNK)
+
+    @property
+    def chunk_size(self):
+        return self._chunk_size
+
+    def downgrade_chunk(self):
+        with self._lock:
+            if self._chunk_size > self.fallback_chunk:
+                self._chunk_size = self.fallback_chunk
+            return self._chunk_size
+
+    def cached_url(self):
+        with self._lock:
+            return self._resolved_url
+
+    def cache_url(self, final_url):
+        if not final_url or final_url == self.origin_url:
+            return
+        with self._lock:
+            self._resolved_url = final_url
+
+    def invalidate_url(self, stale_url):
+        with self._lock:
+            if self._resolved_url == stale_url:
+                self._resolved_url = None
+
+
 @contextmanager
-def _request(cancel, source, offset=0, tag=None, end=None):
+def _request(cancel, source, offset=0, tag=None, end=None, resolved=None):
     # Cloudflare 会拦截没有应用标识的自动化请求（1010），与主更新使用同一 UA。
     headers = {"Accept-Encoding": "identity", "User-Agent": "GridStruct-V2"}
     if end is not None:
@@ -240,6 +283,8 @@ def _request(cancel, source, offset=0, tag=None, end=None):
                         raise TranslationError(_UNAVAILABLE) from ValueError("下载重定向缺少目标。")
                     url = urljoin(url, location)
                     continue
+            if resolved is not None:
+                resolved.append(url)
             yield response
             return
     raise TranslationError(_UNAVAILABLE) from ValueError("下载重定向超过 5 次。")
@@ -347,16 +392,67 @@ def _chunk(response, start, end, tag, cancel, *, first=False):
     with _network(cancel):
         if response.read1(1):
             raise _Interrupted(_INVALID) from ValueError("分块响应超出请求范围。")
+    transport.mark_reusable(response)
     return data
 
 
-def _fetch(source, start, end, tag, cancel, _attempt):
+def _fetch(source, start, end, tag, cancel, _attempt, state=None):
     # 自有源和企业网关可能只放行无参数的固定路径：重试始终用原地址，只靠 Range 头定位。
-    with _request(cancel, source, start, end=end) as response:
-        return _chunk(response, start, end, tag, cancel)
+    cached = state.cached_url() if state is not None else None
+    if cached is not None:
+        try:
+            with _request(cancel, (cached, {origin(cached)}), start, end=end) as response:
+                return _chunk(response, start, end, tag, cancel)
+        except _Unavailable as exc:
+            # 缓存的签名 CDN 地址过期（403/410）时清缓存，回退原始地址重过完整白名单。
+            if exc.status not in (403, 410):
+                raise
+            state.invalidate_url(cached)
+    resolved = []
+    with _request(cancel, source, start, end=end, resolved=resolved) as response:
+        data = _chunk(response, start, end, tag, cancel)
+        if state is not None and resolved:
+            state.cache_url(resolved[-1])
+        return data
 
 
-def _ranges(cache, offset, tag, cancel, report, source):
+def _fetch_subchunks(source, start, end, tag, cancel, state, step):
+    parts = []
+    for sub_start in range(start, end + 1, step):
+        sub_end = min(end, sub_start + step - 1)
+        parts.append(_retry(
+            partial(_fetch, source, sub_start, sub_end, tag, cancel, state=state),
+            cancel,
+        ))
+    return b"".join(parts)
+
+
+def _fetch_chunk(source, start, end, tag, cancel, state):
+    if end - start + 1 <= state.fallback_chunk:
+        return _retry(partial(_fetch, source, start, end, tag, cancel, state=state), cancel)
+
+    for attempt in range(_ATTEMPTS):
+        if state.chunk_size < end - start + 1:
+            return _fetch_subchunks(source, start, end, tag, cancel, state, state.chunk_size)
+        try:
+            return _fetch(source, start, end, tag, cancel, attempt, state=state)
+        except _TimedOut:
+            # 任意一次重试遇代理扫描超时均立即降级回 512 KiB 拆分子块，不再重复超时大块。
+            step = state.downgrade_chunk()
+            return _fetch_subchunks(source, start, end, tag, cancel, state, step)
+        except _Interrupted as exc:
+            if (attempt + 1 == _ATTEMPTS or isinstance(exc, _StreamInterrupted)
+                    or isinstance(exc, _Unavailable) and exc.status not in _RETRY_STATUS):
+                raise
+        _pause(cancel, _BACKOFF * (attempt + 1))
+
+
+def _worker_fetch(source, start, end, tag, cancel, state, session):
+    with session.bind():
+        return _fetch_chunk(source, start, end, tag, cancel, state)
+
+
+def _ranges(cache, offset, tag, cancel, report, source, state, session):
     """并发取块、按偏移顺序追加。残件始终是连续前缀，中断后可按原验证器续传。"""
     total = package.ARCHIVE_BYTES
     stop = Event()
@@ -364,19 +460,22 @@ def _ranges(cache, offset, tag, cancel, report, source):
     def halted():
         return stop.is_set() or bool(cancel and cancel())
 
-    starts = iter(range(offset, total, _CHUNK))
+    next_offset = offset
     pending = deque()
     pool = ThreadPoolExecutor(_WORKERS, thread_name_prefix="translation-download")
     try:
         while True:
-            while len(pending) < _WINDOW and (start := next(starts, None)) is not None:
-                end = min(start + _CHUNK, total) - 1
-                pending.append(pool.submit(_retry, partial(_fetch, source, start, end, tag, halted), halted))
+            while len(pending) < _WINDOW and next_offset < total:
+                start = next_offset
+                end = min(start + state.chunk_size, total) - 1
+                next_offset = end + 1
+                pending.append(pool.submit(_worker_fetch, source, start, end, tag, halted, state, session))
             if not pending:
                 return
             wait([pending[0]], timeout=.05)
             _check(cancel)
-            if pending[0].done():
+            while pending and pending[0].done():
+                _check(cancel)
                 data = pending.popleft().result()
                 cache.write(PART, data)
                 offset += len(data)
@@ -403,37 +502,57 @@ def _transfer(cache, cancel, on_stage, source, label):
     if offset == total:
         return  # 已写完但上次未发布，仍须完整安装校验。
     report = _reporter(on_stage)
+    state = _TransferState(source)
 
-    def first(_attempt):
-        nonlocal offset, tag
-        end = min(offset + _CHUNK, total) - 1
-        with _request(cancel, source, offset, tag, end) as response:
-            if response.status == 416 and offset:
-                # 残件不再适用，下一次尝试也从零开始请求有界首段。
-                cache.clear()
-                offset, tag = 0, None
-                raise _Interrupted(_UNAVAILABLE) from package._Diagnostic("HTTP 416")
-            if response.status == 200:
-                offset, tag = 0, None
-                _stream(response, cache, cancel, report, source_id)
-                return total
-            data = _chunk(response, offset, end, tag, cancel, first=True)
-            if not offset:
-                tag = _reset(cache, response.headers, source_id)
-            cache.write(PART, data)
-            report(end + 1)
-            return end + 1
+    with transport.Session() as session:
+        downgraded = False
 
-    with _diagnose(label + ("续传" if offset else "首段")):
-        offset = _retry(first, cancel)
-    if offset < total:
-        with _diagnose(label + "分块"):
+        def first(_attempt):
+            nonlocal offset, tag, downgraded
+            end = min(offset + state.chunk_size, total) - 1
+            resolved = []
             try:
-                _ranges(cache, offset, tag, cancel, report, source)
-            except _RangeIgnored:
-                cache.clear()
-                with _request(cancel, source) as response:
-                    _stream(response, cache, cancel, report, source_id)
+                with _request(cancel, source, offset, tag, end, resolved=resolved) as response:
+                    if response.status == 416 and offset:
+                        # 残件不再适用，下一次尝试也从零开始请求有界首段。
+                        cache.clear()
+                        offset, tag = 0, None
+                        raise _Interrupted(_UNAVAILABLE) from package._Diagnostic("HTTP 416")
+                    if response.status == 200:
+                        offset, tag = 0, None
+                        _stream(response, cache, cancel, report, source_id)
+                        return total
+                    data = _chunk(response, offset, end, tag, cancel, first=True)
+                    if resolved:
+                        state.cache_url(resolved[-1])
+                    if not offset:
+                        tag = _reset(cache, response.headers, source_id)
+                    cache.write(PART, data)
+                    report(end + 1)
+                    return end + 1
+            except _TimedOut:
+                if end - offset + 1 > state.fallback_chunk:
+                    state.downgrade_chunk()
+                    downgraded = True
+                raise
+
+        with _diagnose(label + ("续传" if offset else "首段")):
+            try:
+                offset = _retry(first, cancel)
+            except _TimedOut:
+                # 即便前两次遇断连、最后一次才遇大块超时，也给降级后的 512 KiB 重试机会。
+                if not downgraded:
+                    raise
+                downgraded = False
+                offset = _retry(first, cancel)
+        if offset < total:
+            with _diagnose(label + "分块"):
+                try:
+                    _ranges(cache, offset, tag, cancel, report, source, state, session)
+                except _RangeIgnored:
+                    cache.clear()
+                    with _request(cancel, source) as response:
+                        _stream(response, cache, cancel, report, source_id)
 
 
 def _download(cache, cancel, on_stage, url):

@@ -481,7 +481,7 @@ def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
     def fetch(self, request, **kwargs):
         start = int(request.headers["Range"].split("=")[1].split("-")[0])
         requests.append((start, request.full_url))
-        if start == 1 and [s for s, _ in requests].count(1) < 4:
+        if start == 1 and [s for s, _ in requests].count(1) < 3:
             raise TimeoutError
         response = BytesIO(b"x" if corrupt and start == 2 else body[start:start + 1])
         response.status = 206
@@ -498,8 +498,39 @@ def test_chunk_window_and_outer_retry(tmp_path, monkeypatch, corrupt):
         client._fetch_archive(layer, archive, progress)
         assert archive.read_bytes() == body
     assert 1 <= peak <= 4
-    assert sorted(start for start, _ in requests) == sorted([*range(64), 1, 1, 1])
+    assert sorted(start for start, _ in requests) == sorted([*range(64), 1, 1])
     assert {url for _, url in requests} == {layer["url"]}
+
+
+def test_chunk_retry_no_nested_amplification(tmp_path, monkeypatch):
+    """移除重复外层重试后，单块持续失败只重试 3 次，不再放大到 3×3=9 次。"""
+    from io import BytesIO
+    from urllib.request import OpenerDirector
+    from update import client
+
+    body = bytes(range(16))
+    layer = dict(size=len(body), sha256=hashlib.sha256(body).hexdigest(), url=BASE + "/app.zip")
+    archive = tmp_path / "layer.zip"
+    monkeypatch.setattr(client, "CHUNK_SIZE", 4)
+    monkeypatch.setattr(client, "DOWNLOAD_WORKERS", 2)
+    monkeypatch.setattr(client, "RETRY_BACKOFF", 0)
+    attempts = []
+
+    def fetch(self, request, **kwargs):
+        start = int(request.headers["Range"].split("=")[1].split("-")[0])
+        if start == 4:
+            attempts.append(request.full_url)
+            raise TimeoutError
+        response = BytesIO(body[start:start + 4])
+        response.status = 206
+        response.headers = {"Content-Range": f"bytes {start}-{start + 3}/{len(body)}"}
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fetch)
+    with pytest.raises(TimeoutError):
+        client._fetch_archive(layer, archive, None)
+    assert attempts == [layer["url"]] * 3
+    assert not archive.exists()
 
 
 def test_cancel_before_retry(bundle, site):
