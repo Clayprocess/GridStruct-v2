@@ -323,13 +323,12 @@ def _mosaic(source: QPixmap, mode, strength) -> QPixmap:
     """像素化或模糊一块截图（物理像素）。"""
     w, h = source.width(), source.height()
     if mode == "blur":
+        import cv2
         import numpy as np
         image = source.toImage().convertToFormat(QImage.Format_RGBA8888)
         pixels = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(h, image.bytesPerLine())[:, :w * 4].reshape(h, w, 4)
-        padded = np.pad(pixels.astype(np.float64), ((strength, strength), (strength, strength), (0, 0)), mode="edge")
-        integral = np.pad(padded, ((1, 0), (1, 0), (0, 0))).cumsum(0).cumsum(1)
         size = strength * 2 + 1
-        blurred = ((integral[size:, size:] - integral[:-size, size:] - integral[size:, :-size] + integral[:-size, :-size]) / (size * size)).astype(np.uint8)
+        blurred = cv2.blur(pixels, (size, size), borderType=cv2.BORDER_REPLICATE)
         return QPixmap.fromImage(QImage(blurred.data, w, h, w * 4, QImage.Format_RGBA8888).copy())
     small = source.scaled(max(1, w // strength), max(1, h // strength), Qt.IgnoreAspectRatio, Qt.FastTransformation)
     return small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.FastTransformation)

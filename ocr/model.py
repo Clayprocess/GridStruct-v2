@@ -31,8 +31,8 @@ class OCRResult:
 def _image_key(image):
     if image.isNull():
         return "no-image"
-    pixels = image.convertToFormat(QImage.Format_RGBA8888)
-    content = sha256(bytes(pixels.constBits())).hexdigest()
+    pixels = image if image.format() == QImage.Format_RGBA8888 else image.convertToFormat(QImage.Format_RGBA8888)
+    content = sha256(pixels.constBits()).hexdigest()
     return f"{image.width()}x{image.height()}@{image.devicePixelRatio():.17g}:{content}"
 
 
@@ -44,10 +44,16 @@ class OCRDocument(QObject):
     changed = Signal()
     focused = Signal(object)
 
-    def __init__(self, results, image=None, *, capture=None):
+    def __init__(self, results, image=None, *, capture=None, image_key=None, _owned=False):
         super().__init__()
-        self._image = image.toImage().copy() if isinstance(image, QPixmap) else image.copy() if image is not None else QImage()
-        self.image_key = _image_key(self._image)
+        if image is None:
+            self._image = QImage()
+        elif _owned:
+            self._image = image
+        else:
+            # 独占像素快照，防止调用方经预取的 QImage.bits / NumPy 视图原地改写造成摘要错位。
+            self._image = image.toImage().copy() if isinstance(image, QPixmap) else image.copy()
+        self.image_key = _image_key(self._image) if image_key is None else image_key
         self._raw = tuple(replace(item, box=QRect(item.box)) for item in results)
         self._capture = capture
         self._layout = self._arrange() if capture is None else capture.ordered
@@ -55,6 +61,8 @@ class OCRDocument(QObject):
         self._draft = None
         # 改过的全文里每条识别文字的位置；None 表示还没算（读回的会话数据），用时按文字比对补上。
         self._spans = None
+        self._recognized_text = None
+        self._base_spans = None
         self.focused_ids = ()
 
     @property
@@ -110,7 +118,15 @@ class OCRDocument(QObject):
 
     def recognized_text(self):
         """按当前排版整理的识别结果，即没改过时的全文。"""
-        return format_text(self._layout, self._text_layout)
+        if self._recognized_text is None:
+            self._recognized_text = format_text(self._layout, self._text_layout)
+        return self._recognized_text
+
+    def _cached_base_spans(self):
+        if self._base_spans is None:
+            original = self.recognized_text()
+            self._base_spans = map_spans(original, original, self._layout)
+        return self._base_spans
 
     def text(self):
         """复制、贴出去的文字：改过就是改过的全文，否则按当前排版整理识别结果。"""
@@ -138,9 +154,9 @@ class OCRDocument(QObject):
     def spans(self):
         """每条识别文字在当前全文里的位置 [(起, 止, 条目)]（Python 下标）；改过、删掉的那条不在里面。"""
         if self._draft is None:
-            return map_spans(self.recognized_text(), self.recognized_text(), self.results)
+            return list(self._cached_base_spans())
         if self._spans is None:
-            self._spans = map_spans(self._draft, self.recognized_text(), self.results)
+            self._spans = map_spans(self._draft, self.recognized_text(), self._layout)
         return list(self._spans)
 
     def set_layout(self, mode):
@@ -152,6 +168,8 @@ class OCRDocument(QObject):
             raise ValueError("未知排版")
         if mode != self._mode or self._draft is not None:
             self._mode, self._draft, self._spans = mode, None, None
+            self._recognized_text = None
+            self._base_spans = None
             self.changed.emit()
 
     def set_draft(self, text, edit=None):
@@ -163,11 +181,15 @@ class OCRDocument(QObject):
         """
         if not isinstance(text, str):
             raise ValueError("全文必须是文字")
+        original = self.recognized_text()
         # 改回和排版结果一模一样，就等于没改过。
-        draft = None if text == self.recognized_text() else text
+        draft = None if text == original else text
         if draft == self._draft:
             return
-        old, spans = self.text(), self.spans()
+        old = self._draft if self._draft is not None else original
+        spans = self._cached_base_spans() if self._draft is None else (
+            self._spans if self._spans is not None else self.spans()
+        )
         self._mode = self._text_layout
         self._draft, self._spans = draft, None
         if draft is not None and edit is not None:
@@ -177,8 +199,7 @@ class OCRDocument(QObject):
                 shift = added - removed
                 kept = [(begin, end, item) if end <= start else (begin + shift, end + shift, item)
                         for begin, end, item in spans if end <= start or begin >= start + removed]
-                original = self.recognized_text()
-                self._spans = restore_spans(text, original, map_spans(original, original, self.results), kept)
+                self._spans = restore_spans(text, original, self._cached_base_spans(), kept)
         self.changed.emit()
 
     def to_payload(self):
@@ -199,8 +220,9 @@ class OCRDocument(QObject):
         """持久化边界严格校验；失败由贴图恢复保留原记录并告知用户。"""
         if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] not in (1, 2):
             raise ValueError("不支持的 OCR 数据版本")
-        image = image.toImage() if isinstance(image, QPixmap) else image
-        if image.isNull() or payload.get("image_key") != _image_key(image):
+        snapshot = image.toImage().copy() if isinstance(image, QPixmap) else image.copy()
+        key = _image_key(snapshot)
+        if snapshot.isNull() or payload.get("image_key") != key:
             raise ValueError("OCR 结果对应的图像内容或缩放比例不一致")
         raw, layout = payload.get("raw"), payload.get("layout")
         if not isinstance(raw, list) or not isinstance(layout, list):
@@ -235,7 +257,7 @@ class OCRDocument(QObject):
             records.append(OCRResult(QRect(*box), text, score, item_id=identifier,
                                      polygon=tuple(tuple(point) for point in polygon), raw_index=raw_index,
                                      chars=tuple((item[0], float(item[1]), float(item[2])) for item in chars)))
-        document = cls(records, image)
+        document = cls(records, snapshot, image_key=key, _owned=True)
         by_id = {item.item_id: item for item in document._raw}
         arranged, used = [], set()
         for entry in layout:
@@ -280,6 +302,8 @@ class OCRDocument(QObject):
                     last, previous = end, order[identifier]
                 document._spans = restored
         document._draft = draft
+        document._recognized_text = None
+        document._base_spans = None
         return document
 
 

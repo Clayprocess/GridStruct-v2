@@ -27,6 +27,10 @@ _restoring = False
 _shutting_down = False
 _restore_failed = False
 _save_error = None
+# 仅在首次扫描目录、有关闭或换 ID 替换时触发孤儿图清理，避免拖拽期间反复读取备份。
+_prune_needed = False
+_last_prune_dir = None
+_last_saved_ids: set[str] = set()
 
 
 def _schedule_save():
@@ -43,10 +47,12 @@ def _schedule_save():
 
 
 def _closed(window):
+    global _prune_needed
     _hidden_pins.discard(window)
     if not _shutting_down:
         _open_pins.remove(window)
-        save_pins()
+        _prune_needed = True
+        _schedule_save()
 
 
 def _auto_recognize(window):
@@ -164,7 +170,7 @@ def disable_click_through():
 
 def save_pins() -> bool:
     """原子保存当前会话，成功后清理已关闭贴图的图片；失败会保留上次 JSON 和图片并提示。"""
-    global _save_error
+    global _save_error, _prune_needed, _last_prune_dir, _last_saved_ids
     if _shutting_down:
         return True
     if _restore_failed:
@@ -179,6 +185,7 @@ def save_pins() -> bool:
             state = window.state()
             if window.kind == "image":
                 image_path = directory / f"{window.pin_id}.png"
+                # 每次保存都核实目标 PNG 存在：文件被外部删移时立即补写，确保重启不丢图。
                 if not image_path.exists():
                     image_file = QSaveFile(str(image_path))
                     if not image_file.open(QIODevice.WriteOnly):
@@ -189,7 +196,7 @@ def save_pins() -> bool:
                     if not image_file.commit():
                         raise OSError(image_file.errorString())
             states.append(state)
-        data = json.dumps({"version": 1, "pins": states}, ensure_ascii=False, indent=2).encode("utf-8")
+        data = json.dumps({"version": 1, "pins": states}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         session = QSaveFile(str(directory / "session.json"))
         if not session.open(QIODevice.WriteOnly):
             raise OSError(session.errorString())
@@ -198,7 +205,13 @@ def save_pins() -> bool:
             raise OSError(session.errorString())
         if not session.commit():
             raise OSError(session.errorString())
-        _prune_images(directory, {state["id"] for state in states})
+        current_ids = {state["id"] for state in states}
+        # 仅在首次扫描目录、有关闭或换 ID 替换时触发清理，避免拖拽期间反复遍历备份与目录。
+        if _prune_needed or directory != _last_prune_dir or (_last_saved_ids - current_ids):
+            _prune_images(directory, set(current_ids))
+            _prune_needed = False
+            _last_prune_dir = directory
+        _last_saved_ids = current_ids
     except OSError as error:
         message = str(error)
         if message != _save_error:
@@ -212,6 +225,7 @@ def save_pins() -> bool:
 
 def _prune_images(directory, keep):
     """删除已关闭贴图留下的图片。会话备份引用的图片保留，备份读不了时一张都不删。"""
+    # 删除孤儿文件不可逆，每次执行清理前直接读取全部备份清单，不缓存删除决策。
     for backup in directory.glob("session-backup-*.json"):
         try:
             data = json.loads(backup.read_text(encoding="utf-8"))
@@ -325,7 +339,8 @@ def _offer_continue(path, problems):
 
 def restore_pins() -> bool:
     """启动时恢复未关闭贴图。坏记录单独隔离，正常贴图照常恢复；全部完好时返回 True。"""
-    global _restoring, _restore_failed
+    global _restoring, _restore_failed, _last_prune_dir
+    _last_prune_dir = None
     try:
         directory = data_directory() / "pins"
     except OSError:
@@ -346,7 +361,8 @@ def restore_pins() -> bool:
                 document = OCRDocument.from_payload(state["ocr"], pixmap.toImage())
             except (ValueError, TypeError, KeyError) as error:
                 problems.append(f"贴图 {state['id'][:8]} 的 OCR 校正无法恢复（图片已恢复）：{error}")
-        window = PinWindow(pixmap, document=document) if state["kind"] == "image" else PinTextWindow(state["text"])
+        window = (PinWindow(pixmap, document=document, defer_scans=True)
+                  if state["kind"] == "image" else PinTextWindow(state["text"]))
         window.restore_state(state)
         _register(window)
         if state["kind"] == "image" and "ocr" in state and document is None:

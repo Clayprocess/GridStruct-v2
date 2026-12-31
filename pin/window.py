@@ -243,11 +243,24 @@ class _PinBase(QWidget):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(Qt.NoPen)
-            for inset, alpha in enumerate(T.PIN_SHADOW_ALPHAS):
-                spread = (_SHADOW - inset) / (1 if self._radius else d)
-                p.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
-                p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
-                                  self._radius + spread, self._radius + spread)
+            if not self._radius:
+                # 内部不透明图像区完全盖住底色，阴影段按物理像素外环裁剪避免 6 层整图混合。
+                p.save()
+                p.scale(1 / d, 1 / d)
+                inner = _qrect(r)
+                outer = inner.adjusted(-_SHADOW - 1, -_SHADOW - 1, _SHADOW + 1, _SHADOW + 1)
+                p.setClipRegion(QRegion(outer) - QRegion(inner))
+                for inset, alpha in enumerate(T.PIN_SHADOW_ALPHAS):
+                    spread = _SHADOW - inset
+                    p.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
+                    p.drawRoundedRect(QRectF(inner.adjusted(-spread, -spread, spread, spread)), spread, spread)
+                p.restore()
+            else:
+                for inset, alpha in enumerate(T.PIN_SHADOW_ALPHAS):
+                    spread = _SHADOW - inset
+                    p.setBrush(QColor(*T.CAPTURE_BACKGROUND, alpha))
+                    p.drawRoundedRect(card.adjusted(-spread, -spread, spread, spread),
+                                      self._radius + spread, self._radius + spread)
             if self._guides:
                 # 画在阴影留白里，避免覆盖图片、文字和 OCR 选区。
                 color = QColor(_theme()["ring"])
@@ -869,6 +882,7 @@ class _PinImageView(QGraphicsView):
 
     def mousePressEvent(self, event):
         pin = self.parentWidget()
+        pin._ensure_scans()
         if event.button() == Qt.MiddleButton:
             pin.mousePressEvent(event)
         elif event.button() == Qt.LeftButton:
@@ -1017,11 +1031,14 @@ class PinWindow(_PinBase):
     _HINT = "逆时针旋转 90° (1) · 顺时针旋转 90° (2)"
     annotateRequested = Signal(object)
 
-    def __init__(self, pixmap: QPixmap, document=None):
+    def __init__(self, pixmap: QPixmap, document=None, *, defer_scans=False):
         super().__init__()
         self.setWindowTitle("图片贴图")
         self._base = QPixmap(pixmap)
         self._table_scan = None
+        self._defer_scans = defer_scans
+        self._pending_qr = defer_scans
+        self._pending_table_scan = False
         self._summary = None
         self._qr_text = ""
         self._qr_transform = QTransform()
@@ -1038,8 +1055,28 @@ class PinWindow(_PinBase):
         if document is not None:
             self._ensure_ocr_controller()
             self._ocr_controller.adopt_document(document, self._base)
+        self._defer_scans = False
+        if not self._pending_qr:
+            scan_qr(self._base.toImage(), self._set_qr_text)
 
-        scan_qr(self._base.toImage(), self._set_qr_text)
+    def _ensure_scans(self):
+        if self._closing or self._closed:
+            return
+        if self._pending_qr:
+            self._pending_qr = False
+            scan_qr(self._base.toImage(), self._set_qr_text)
+        if self._pending_table_scan:
+            self._pending_table_scan = False
+            if self._document is not None and len(self._document) >= 2 and self._document.capture is None:
+                self._table_scan = scan_tables(self._document, self._tables_ready)
+
+    def enterEvent(self, event):
+        self._ensure_scans()
+        super().enterEvent(event)
+
+    def _show_menu(self, pos):
+        self._ensure_scans()
+        super()._show_menu(pos)
 
     @Slot(int, str, QRect)
     def _set_qr_text(self, _revision, text, bounds):
@@ -1140,6 +1177,7 @@ class PinWindow(_PinBase):
             self._content.cells.press = None
 
     def mousePressEvent(self, event):
+        self._ensure_scans()
         if event.button() == Qt.LeftButton:
             self._content.clear_cells()
         super().mousePressEvent(event)
@@ -1343,8 +1381,9 @@ class PinWindow(_PinBase):
     def _start_manual_ocr(self):
         if self._rotation:
             # 扫码始终返回初始底图的像素坐标，累计底图变换也适用于尚未返回的结果。
-            self._qr_transform *= QPixmap.trueMatrix(
-                QTransform().rotate(self._rotation), self._base.width(), self._base.height())
+            if not self._pending_qr:
+                self._qr_transform *= QPixmap.trueMatrix(
+                    QTransform().rotate(self._rotation), self._base.width(), self._base.height())
             self._base = self.image()
             self._rotation = 0
             # 会话只为新 ID 写 PNG，旧图保留到新会话成功提交。
@@ -1427,6 +1466,7 @@ class PinWindow(_PinBase):
             self._content.tables = blocks
 
     def _reset_tables(self):
+        self._pending_table_scan = False
         if self._table_scan is not None:
             self._table_scan.set()
             self._table_scan = None
@@ -1459,7 +1499,10 @@ class PinWindow(_PinBase):
             if document.capture is not None:
                 self._content.tables = document.capture.tables
             elif len(document) >= 2:
-                self._table_scan = scan_tables(document, self._tables_ready)
+                if self._defer_scans:
+                    self._pending_table_scan = True
+                else:
+                    self._table_scan = scan_tables(document, self._tables_ready)
         self._content.setFocus()
         self.stateChanged.emit()
 

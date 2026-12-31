@@ -5,6 +5,9 @@
 低置信度的文字标波浪线，F8 逐处跳转。定位靠在全文里依次找回每条识别文字，改过的那条找不到就不再定位、不再标记。
 """
 
+from bisect import bisect_right
+from operator import itemgetter
+
 from PySide6.QtCore import QSignalBlocker, Signal, Slot
 from PySide6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextLayout
 from PySide6.QtWidgets import QTextEdit
@@ -17,10 +20,18 @@ from .model import map_spans
 PENDING_SCORE = .8
 
 
+def _is_bmp(text):
+    return not text or max(text) <= "\uffff"
+
+
+def _identity(index):
+    return index
+
+
 def _utf16(text):
     """Python 下标转 QTextDocument 位置：后者按 UTF-16 计数，生僻字（扩展区）占两位。"""
-    if all(ord(ch) <= 0xFFFF for ch in text):
-        return lambda index: index
+    if _is_bmp(text):
+        return _identity
     offsets, total = [], 0
     for ch in text:
         offsets.append(total)
@@ -31,6 +42,8 @@ def _utf16(text):
 
 def _index(text, unit):
     """QTextDocument 位置（UTF-16）转回 Python 下标，超出末尾按末尾算。"""
+    if _is_bmp(text):
+        return min(unit, len(text))
     total = 0
     for index, ch in enumerate(text):
         if total >= unit:
@@ -41,14 +54,24 @@ def _index(text, unit):
 
 def find_spans(text, original, results):
     """按文字比对得到的位置换成 QTextDocument 位置；编辑框平时用文档跟着改动维护的位置。"""
+    mapped = map_spans(text, original, results)
+    if _is_bmp(text):
+        return mapped
     position = _utf16(text)
-    return [(position(begin), position(end), item) for begin, end, item in map_spans(text, original, results)]
+    return [(position(begin), position(end), item) for begin, end, item in mapped]
+
+
+_span_start = itemgetter(0)
 
 
 def span_at(spans, position):
     """光标所在的条目：中文合行时前一条的终点就是下一条的起点，起点优先归下一条。"""
-    return next((span for span in spans if span[0] <= position < span[1]), None) \
-        or next((span for span in spans if span[1] == position), None)
+    index = bisect_right(spans, position, key=_span_start)
+    if index > 0:
+        span = spans[index - 1]
+        if span[0] <= position <= span[1]:
+            return span
+    return None
 
 
 class OCRTextEdit(QTextEdit):
@@ -64,6 +87,12 @@ class OCRTextEdit(QTextEdit):
         self._document = None
         self._height_key = None
         self.spans = []
+        self._span_by_id = {}
+        self._pending_selections = []
+        self._pending_mode = None
+        self._pending_entries = {}
+        self._focused_format = QTextCharFormat()
+        self._focused_format.setBackground(QColor(*T.OCR_HOVER))
         # 两边互相定位时，别让对方的回应再反过来挪自己。
         self._syncing = False
         # 从文档整篇重设文字时，中途清空、插入的那几下不是用户在改字。
@@ -84,11 +113,15 @@ class OCRTextEdit(QTextEdit):
         self._document = document
         if document is None:
             self.spans = []
+            self._span_by_id = {}
+            self._pending_selections = []
+            self._pending_entries = {}
             with QSignalBlocker(self):
                 self.clear()
             self.setExtraSelections([])
             self.marksChanged.emit()
             return
+        self._pending_entries = {}
         if document.draft is None and restore_layout:
             from settings import get_settings
             document.set_layout(saved_layout(get_settings()))
@@ -99,6 +132,7 @@ class OCRTextEdit(QTextEdit):
     def set_mode(self, mode):
         self._mode = mode
         if self._document is not None:
+            self._rebuild_pending_selections()
             self._paint_marks()
 
     def choose_layout(self, mode):
@@ -177,6 +211,7 @@ class OCRTextEdit(QTextEdit):
         if self.toPlainText() != text:
             position = self.textCursor().position()
             self._loading = True
+            self._pending_entries = {}
             with QSignalBlocker(self):
                 self.setPlainText(text)
                 self._format_blocks()
@@ -205,8 +240,12 @@ class OCRTextEdit(QTextEdit):
         # 换排版、别的窗口改字时整篇重设，以及只改段落格式，文字都和文档一致，不算一次修改。
         if text == old:
             return
-        start = _index(old, position)
-        before, after = old[start:_index(old, position + removed)], text[start:_index(text, position + added)]
+        if _is_bmp(old):
+            start, old_end = min(position, len(old)), min(position + removed, len(old))
+        else:
+            start, old_end = _index(old, position), _index(old, position + removed)
+        text_end = min(position + added, len(text)) if _is_bmp(text) else _index(text, position + added)
+        before, after = old[start:old_end], text[start:text_end]
         self._apply_edit(text, start, before, after)
 
     def _apply_edit(self, text, start, before, after):
@@ -220,31 +259,69 @@ class OCRTextEdit(QTextEdit):
         self._document.set_draft(text, (start + head, len(before) - head - tail, len(after) - head - tail))
 
     def _update_marks(self):
-        position = _utf16(self.toPlainText())
-        self.spans = [(position(begin), position(end), item) for begin, end, item in self._document.spans()]
+        text = self._document.text()
+        raw = self._document.spans()
+        if _is_bmp(text):
+            self.spans = raw
+        else:
+            position = _utf16(text)
+            self.spans = [(position(begin), position(end), item) for begin, end, item in raw]
+        self._span_by_id = {item.item_id: span for span in self.spans for item in (span[2],)}
+        self._rebuild_pending_selections()
         self._paint_marks()
         self.marksChanged.emit()
 
-    def _paint_marks(self):
+    def _rebuild_pending_selections(self):
         theme = T.THEMES[self._mode]
+        mode_changed = self._pending_mode != self._mode
+        self._pending_mode = self._mode
         pending = QTextCharFormat()
         pending.setBackground(QColor(theme["pending"]))
         pending.setUnderlineStyle(QTextCharFormat.WaveUnderline)
         pending.setUnderlineColor(QColor(theme["pending_line"]))
-        focused = QTextCharFormat()
-        focused.setBackground(QColor(*T.OCR_HOVER))
-        wanted = set(self._document.focused_ids)
+        previous = {} if mode_changed else self._pending_entries
+        entries = {}
         selections = []
+        document = self.document()
         for start, end, item in self.spans:
-            for style, show in ((pending, item.score < PENDING_SCORE), (focused, item.item_id in wanted)):
-                if show:
-                    selection = QTextEdit.ExtraSelection()
-                    selection.cursor = QTextCursor(self.document())
-                    selection.cursor.setPosition(start)
-                    selection.cursor.setPosition(end, QTextCursor.KeepAnchor)
-                    selection.format = style
-                    selections.append(selection)
-        self.setExtraSelections(selections)
+            if item.score >= PENDING_SCORE:
+                continue
+            cached = previous.get(item.item_id)
+            # 校验活 QTextCursor 实际起止位：Qt 编辑或重设文本可能拉伸或塌缩已有光标。
+            if (cached is not None
+                    and cached.cursor.anchor() == start
+                    and cached.cursor.position() == end):
+                selection = cached
+            else:
+                selection = QTextEdit.ExtraSelection()
+                cursor = QTextCursor(document)
+                cursor.setPosition(start)
+                cursor.setPosition(end, QTextCursor.KeepAnchor)
+                selection.cursor = cursor
+                selection.format = pending
+            entries[item.item_id] = selection
+            selections.append(selection)
+        self._pending_entries = entries
+        self._pending_selections = selections
+
+    def _paint_marks(self):
+        focused_selections = []
+        document = self.document()
+        for item_id in self._document.focused_ids:
+            span = self._span_by_id.get(item_id)
+            if span is None:
+                continue
+            selection = QTextEdit.ExtraSelection()
+            cursor = QTextCursor(document)
+            cursor.setPosition(span[0])
+            cursor.setPosition(span[1], QTextCursor.KeepAnchor)
+            selection.cursor = cursor
+            selection.format = self._focused_format
+            focused_selections.append(selection)
+        if focused_selections:
+            self.setExtraSelections(self._pending_selections + focused_selections)
+        else:
+            self.setExtraSelections(self._pending_selections)
 
     # ---- 联动 ----
 
@@ -260,7 +337,7 @@ class OCRTextEdit(QTextEdit):
     @Slot(object)
     def _focused(self, ids):
         self._paint_marks()
-        span = next((span for span in self.spans if span[2].item_id in set(ids)), None)
+        span = next((self._span_by_id[item_id] for item_id in ids if item_id in self._span_by_id), None)
         # 从原图点过来的：光标挪到全文里那处，不抢键盘焦点。
         if span is not None and not self._syncing:
             self._syncing = True
