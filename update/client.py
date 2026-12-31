@@ -38,11 +38,11 @@ NETWORK_ERRORS = (URLError, TimeoutError, ConnectionError, IncompleteRead)
 RETRY_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 CHECK_ATTEMPTS = 3
 MANIFEST_TIMEOUT = 12
-# 默认 4 MiB 分块配合长连接摊薄高延迟握手；遇企业代理首字节超时自动降级回 512 KiB。
-CHUNK_SIZE = 4 * 1024 * 1024
+# 默认 2 MiB 分块配 8 并发与 30s 超时，兼顾高延迟长连接复用与企业代理首字节扫描；遇超时自动降级回 512 KiB。
+CHUNK_SIZE = 2 * 1024 * 1024
 FALLBACK_CHUNK_SIZE = 512 * 1024
-DOWNLOAD_WORKERS = 6
-CHUNK_TIMEOUT = 20
+DOWNLOAD_WORKERS = 8
+CHUNK_TIMEOUT = 30
 RETRY_BACKOFF = 0.5
 
 

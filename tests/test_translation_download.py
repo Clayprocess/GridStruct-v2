@@ -433,7 +433,7 @@ def test_github_redirect_cache_expiry_refreshes_through_whitelist(site, expired_
 
 
 def test_memory_stays_bounded(tmp_path, monkeypatch):
-    # 真实 4 MiB 分块参数下合成 64 MiB 包（16 块 > 窗口 12）：内存只随在途窗口增长，与文件大小无关。
+    # 真实 2 MiB 分块参数下合成 64 MiB 包（32 块 > 窗口 16）：内存只随在途窗口增长，与文件大小无关。
     size = 64 * 1024 * 1024
     body = bytes(range(256)) * (size // 256)
     monkeypatch.setattr(package, "ARCHIVE_BYTES", size)
@@ -461,5 +461,5 @@ def test_memory_stays_bounded(tmp_path, monkeypatch):
         tracemalloc.stop()
     assert digests == [package.ARCHIVE_SHA256]
     calls = site.requests("release-assets.githubusercontent.com")
-    assert len(calls) == 16 and calls[0][2]["Range"] == f"bytes=0-{download._CHUNK - 1}"
+    assert len(calls) == 32 and calls[0][2]["Range"] == f"bytes=0-{download._CHUNK - 1}"
     assert peak < (download._WINDOW + 3) * download._CHUNK, peak

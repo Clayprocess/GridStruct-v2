@@ -26,12 +26,12 @@ from .package import PACKAGE_ID, TranslationError
 
 _URL = f"{GITHUB_RELEASES}/download/translation-pack-v2/{PACKAGE_ID}.zip"
 
-_CONNECT_TIMEOUT = 20
-_READ_TIMEOUT = 20
-# 默认 4 MiB 分块配合长连接摊薄高延迟握手与 cache.verify 开销；遇代理超时自动降级回 512 KiB。
-_CHUNK = 4 * 1024 * 1024
+_CONNECT_TIMEOUT = 30
+_READ_TIMEOUT = 30
+# 默认 2 MiB 分块配 8 并发、16 块窗口与 30s 超时，兼顾长连接复用与企业代理首字节扫描；遇超时自动降级回 512 KiB。
+_CHUNK = 2 * 1024 * 1024
 _FALLBACK_CHUNK = 512 * 1024
-_WORKERS = 6
+_WORKERS = 8
 _WINDOW = 2 * _WORKERS
 _ATTEMPTS = 3
 _BACKOFF = .5

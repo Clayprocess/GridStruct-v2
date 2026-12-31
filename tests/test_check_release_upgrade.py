@@ -87,7 +87,7 @@ def test_build_new_site_and_stage_ranges(tmp_path):
     for path in (*EXES, DLL, *MODELS):
         write(candidate, path, path.encode())
     installed = copytree(candidate, tmp_path / "installed")
-    # 不易压缩的合成数据，确保实际 ZIP 跨过默认 4 MiB 分块边界触发多分块 Range 下载。
+    # 不易压缩的合成数据，确保实际 ZIP 跨过默认 2 MiB 分块边界触发多分块 Range 下载。
     payload = Random(0).randbytes(CHUNK_SIZE + 512 * 1024)
     write(candidate, EXES[0], payload)
     with smoke.local_site(candidate, "0.5.2", tmp_path):
