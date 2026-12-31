@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 from .package import TranslationCancelled, TranslationError
 
-_HEADER_TIMEOUT = 20
+_HEADER_TIMEOUT = 30
 _SESSION = ContextVar("_transport_session", default=None)
 
 

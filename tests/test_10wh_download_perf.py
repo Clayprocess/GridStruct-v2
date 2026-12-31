@@ -80,6 +80,7 @@ class _MockTLSServer:
         self.github_reqs = 0
         self.data_reqs = 0
         self.faults = 0
+        self.faulted_offsets = set()
         self.expired_once = False
         self.stalled_once = False
         self.stall_entered = threading.Event()
@@ -175,43 +176,47 @@ class _MockTLSServer:
                             srv.stall_active = False
 
                 if srv.fault_period and data_idx % srv.fault_period == 0:
+                    fnum = 0
                     with srv.lock:
-                        srv.faults += 1
-                        fnum = srv.faults
-                    if fnum % 3 == 1:
-                        self._record("503")
-                        self.send_response(503)
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                    if fnum % 3 == 2:
-                        self._record("range-mismatch")
+                        if start not in srv.faulted_offsets:
+                            srv.faulted_offsets.add(start)
+                            srv.faults += 1
+                            fnum = srv.faults
+                    if fnum:
+                        if fnum % 3 == 1:
+                            self._record("503")
+                            self.send_response(503)
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        if fnum % 3 == 2:
+                            self._record("range-mismatch")
+                            self.send_response(206)
+                            self.send_header("Content-Type", "application/zip")
+                            self.send_header("ETag", '"v1"')
+                            self.send_header("Content-Range", f"bytes {start + 1}-{end + 1}/{len(srv.body)}")
+                            self.send_header("Content-Length", str(length))
+                            self.end_headers()
+                            try:
+                                self.wfile.write(srv.body[start:end + 1])
+                                self.wfile.flush()
+                            except OSError:
+                                pass
+                            return
+                        self._record("eof")
                         self.send_response(206)
                         self.send_header("Content-Type", "application/zip")
                         self.send_header("ETag", '"v1"')
-                        self.send_header("Content-Range", f"bytes {start + 1}-{end + 1}/{len(srv.body)}")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{len(srv.body)}")
                         self.send_header("Content-Length", str(length))
                         self.end_headers()
                         try:
-                            self.wfile.write(srv.body[start:end + 1])
+                            self.wfile.write(srv.body[start:start + min(1024, length // 2)])
                             self.wfile.flush()
                         except OSError:
                             pass
+                        self.close_connection = True
                         return
-                    self._record("eof")
-                    self.send_response(206)
-                    self.send_header("Content-Type", "application/zip")
-                    self.send_header("ETag", '"v1"')
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(srv.body)}")
-                    self.send_header("Content-Length", str(length))
-                    self.end_headers()
-                    try:
-                        self.wfile.write(srv.body[start:start + min(1024, length // 2)])
-                        self.wfile.flush()
-                    except OSError:
-                        pass
-                    self.close_connection = True
-                    return
 
                 data = srv.body[start:end + 1]
                 self._record("206")
@@ -317,9 +322,24 @@ def _run_translation(tmp_path, cert, srv, body, digest, url, hosts, *, timeout=N
     return (ctx_count, verify_calls) if count_verify else ctx_count
 
 
+def test_default_zscaler_tuned_parameters():
+    """主更新与离线翻译包统一采用 2 MiB 分片、8 并发、16 块窗口、30s 超时与 512 KiB 降级底线。"""
+    assert up_client.CHUNK_SIZE == 2 * 1024 * 1024
+    assert up_client.FALLBACK_CHUNK_SIZE == 512 * 1024
+    assert up_client.DOWNLOAD_WORKERS == 8
+    assert up_client.CHUNK_TIMEOUT == 30
+    assert tr_download._CHUNK == 2 * 1024 * 1024
+    assert tr_download._FALLBACK_CHUNK == 512 * 1024
+    assert tr_download._WORKERS == 8
+    assert tr_download._WINDOW == 16
+    assert tr_download._CONNECT_TIMEOUT == 30
+    assert tr_download._READ_TIMEOUT == 30
+    assert tr_transport._HEADER_TIMEOUT == 30
+
+
 @pytest.mark.parametrize("engine", ["update", "translation"])
 def test_tls_keepalive_reuse_and_shared_ssl_context(tmp_path, tls_cert, engine):
-    """32 MiB（8×4 MiB）仅创建 1 次 SSLContext 并复用 ≤6 条 Keep-Alive 连接。"""
+    """32 MiB（16×2 MiB）仅创建 1 次 SSLContext 并复用 ≤8 条 Keep-Alive 连接。"""
     cert, key = tls_cert
     body = os.urandom(32 * 1024 * 1024)
     digest = sha256(body).hexdigest()
@@ -330,8 +350,8 @@ def test_tls_keepalive_reuse_and_shared_ssl_context(tmp_path, tls_cert, engine):
         else:
             ctx_count = _run_translation(tmp_path, cert, srv, body, digest, url, {"downloads.clayclay.cc"})
         assert ctx_count == 1
-        assert srv.reqs == 8
-        assert srv.conns <= 6
+        assert srv.reqs == 16
+        assert srv.conns <= 8
         assert any(len(events) >= 2 for events in srv.conn_events.values())
 
 
@@ -396,7 +416,7 @@ def test_tls_faults_never_reuse_dirty_connection(tmp_path, tls_cert, engine):
         else:
             ctx_count = _run_translation(tmp_path, cert, srv, body, digest, url, {"downloads.clayclay.cc"})
         assert ctx_count == 1
-        assert srv.faults >= 2
+        assert srv.faults >= 3
         for events in srv.conn_events.values():
             for idx, event in enumerate(events):
                 if event in ("503", "range-mismatch", "eof"):
@@ -406,12 +426,12 @@ def test_tls_faults_never_reuse_dirty_connection(tmp_path, tls_cert, engine):
 @pytest.mark.parametrize("engine", ["update", "translation"])
 @pytest.mark.parametrize("trigger", ["first_chunk", "mid_chunk"])
 def test_tls_proxy_timeout_downgrades_to_512kib(tmp_path, tls_cert, engine, trigger):
-    """严格代理扫描 4 MiB 超时时，无论首块还是中途块均自动降级为 512 KiB 并完成 SHA-256 校验。"""
+    """严格代理扫描 2 MiB 超时时，无论首块还是中途块均自动降级为 512 KiB 并完成 SHA-256 校验。"""
     cert, key = tls_cert
     body = os.urandom(8 * 1024 * 1024)
     digest = sha256(body).hexdigest()
     url = "https://downloads.clayclay.cc/stable/layer.zip"
-    after = 0 if trigger == "first_chunk" else 4 * 1024 * 1024
+    after = 0 if trigger == "first_chunk" else 2 * 1024 * 1024
     with _MockTLSServer(
         cert, key, body, timeout_over=512 * 1024, timeout_after_offset=after,
     ) as srv:
@@ -422,28 +442,28 @@ def test_tls_proxy_timeout_downgrades_to_512kib(tmp_path, tls_cert, engine, trig
                 tmp_path, cert, srv, body, digest, url, {"downloads.clayclay.cc"}, timeout=0.2
             )
         assert ctx_count == 1
-        assert 4 * 1024 * 1024 in srv.range_lengths
+        assert 2 * 1024 * 1024 in srv.range_lengths
         assert 512 * 1024 in srv.range_lengths
         # 降级后的尾部请求长度全部不超过 512 KiB。
         assert all(length <= 512 * 1024 for length in srv.range_lengths[-8:])
 
 
 def test_tls_hol_window_and_cache_verify_reduction(tmp_path, tls_cert):
-    """单块卡顿时扩大后的滑动窗口允许其余工作线程继续并发拉取，且 4 MiB 分片将 cache.verify 降 8×。"""
+    """单块卡顿时 16 块滑动窗口允许其余工作线程继续并发拉取，且 2 MiB 分片显著降低 cache.verify 次数。"""
     cert, key = tls_cert
     body = os.urandom(32 * 1024 * 1024)
     digest = sha256(body).hexdigest()
     url = "https://downloads.clayclay.cc/stable/layer.zip"
-    with _MockTLSServer(cert, key, body, stall_offset=4 * 1024 * 1024, stall_s=0.4) as srv:
+    with _MockTLSServer(cert, key, body, stall_offset=2 * 1024 * 1024, stall_s=0.4) as srv:
         ctx_count, verify_calls = _run_translation(
             tmp_path, cert, srv, body, digest, url, {"downloads.clayclay.cc"}, count_verify=True
         )
         assert ctx_count == 1
         assert srv.stall_entered.is_set()
         # 卡顿期间其余工作线程持续拉取后续分块，未发生队头阻塞。
-        assert srv.requests_during_stall >= 4
-        # 32 MiB 按 4 MiB 分片仅 8 块写入（原 512 KiB 为 64 块写入），verify 次数同步降 8×。
-        assert verify_calls <= 15
+        assert srv.requests_during_stall >= 6
+        # 32 MiB 按 2 MiB 分片仅 16 块写入（原 512 KiB 为 64 块写入），verify 次数同步降 4×。
+        assert verify_calls <= 24
 
 
 def test_tls_security_and_system_cert_store_invariants(tmp_path, tls_cert):
@@ -646,14 +666,14 @@ def test_update_cancel_interrupts_stalled_first_chunk_immediately(tmp_path, tls_
 
 
 def test_update_cancel_reaps_all_workers_during_parallel_download(tmp_path, tls_cert):
-    """P1-②b：6 并发分块下载中途取消时，必须中断在途 I/O 并彻底回收全部 worker 线程。"""
+    """P1-②b：8 并发分块下载中途取消时，必须中断在途 I/O 并彻底回收全部 worker 线程。"""
     from concurrent.futures import CancelledError
 
     cert, key = tls_cert
     body = os.urandom(32 * 1024 * 1024)
     digest = sha256(body).hexdigest()
     url = "https://downloads.clayclay.cc/stable/layer.zip"
-    with _MockTLSServer(cert, key, body, stall_offset=4 * 1024 * 1024, stall_s=1.0) as srv:
+    with _MockTLSServer(cert, key, body, stall_offset=2 * 1024 * 1024, stall_s=1.0) as srv:
         cancelled = threading.Event()
         real_ctx = ssl.create_default_context
         real_conn = socket.create_connection
@@ -761,7 +781,7 @@ def test_update_cancel_interrupts_tls_handshake_first_chunk(tmp_path):
 
 
 def test_update_cancel_interrupts_tls_handshake_parallel_workers(tmp_path, tls_cert):
-    """P1-②e：6 路并发全部卡在 TLS ClientHello 后停顿 700ms，30ms 后取消应在 <350ms 返回且零活跃 worker。"""
+    """P1-②e：8 路并发全部卡在 TLS ClientHello 后停顿 700ms，30ms 后取消应在 <350ms 返回且零活跃 worker。"""
     from concurrent.futures import CancelledError
 
     cert, key = tls_cert
@@ -782,7 +802,7 @@ def test_update_cancel_interrupts_tls_handshake_parallel_workers(tmp_path, tls_c
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
             self.send_header("Content-Length", str(len(data)))
-            # 首块主动关闭连接，迫使后续 6 个并发 worker 全部执行全新 TLS 握手。
+            # 首块主动关闭连接，迫使后续 8 个并发 worker 全部执行全新 TLS 握手。
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
@@ -880,7 +900,7 @@ def test_update_cancel_interrupts_tls_handshake_parallel_workers(tmp_path, tls_c
         elapsed = time.monotonic() - cancel_t0[0]
         alive = [t for t in threading.enumerate() if t.name.startswith("update-download")]
         assert hellos_ready.is_set()
-        assert elapsed < 0.35, f"6 路 TLS 握手取消耗时过长: {elapsed:.3f}s"
+        assert elapsed < 0.35, f"8 路 TLS 握手取消耗时过长: {elapsed:.3f}s"
         assert not alive, f"取消后仍残留 worker 线程: {alive}"
         assert not archive.exists()
     finally:
@@ -948,9 +968,9 @@ def test_update_416_terminal_error_closes_response_fd(tmp_path, tls_cert):
 
 
 @pytest.mark.parametrize("engine", ["update", "translation"])
-@pytest.mark.parametrize("target_offset", [0, 4 * 1024 * 1024])
+@pytest.mark.parametrize("target_offset", [0, 2 * 1024 * 1024])
 def test_disconnect_then_timeout_downgrades_to_512kib(tmp_path, tls_cert, engine, target_offset):
-    """P1-③：4 MiB 分块首次遇断连、随后重试再遇超时时，仍自动降级为 512 KiB 并全量通过 SHA-256。"""
+    """P1-③：2 MiB 分块首次遇断连、随后重试再遇超时时，仍自动降级为 512 KiB 并全量通过 SHA-256。"""
     cert, key = tls_cert
     body = os.urandom(8 * 1024 * 1024)
     digest = sha256(body).hexdigest()
@@ -1028,7 +1048,7 @@ def test_disconnect_then_timeout_downgrades_to_512kib(tmp_path, tls_cert, engine
             _run_translation(tmp_path, cert, _PortRef(), body, digest, url, {"downloads.clayclay.cc"}, timeout=0.2)
         assert big_attempts == 2
         assert 512 * 1024 in lengths
-        assert all(n <= 512 * 1024 for n in lengths[-8:])
+        assert all(n <= 512 * 1024 for n in lengths[-4:])
     finally:
         srv.shutdown()
         srv.server_close()
