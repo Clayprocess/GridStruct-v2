@@ -43,6 +43,8 @@ Click the folder icon at the top left, press `Ctrl+O` or drop files onto the wor
 
 [GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) also provides the installer, its `.sha256` checksum and the portable ZIP.
 
+If a corporate security proxy such as Zscaler intercepts `.exe` downloads, command-line tools may receive no bytes even though `HEAD` requests succeed; downloading in a browser usually completes. For internal distribution, use a trusted share or ask IT to allow `downloads.clayclay.cc`, and verify the `.sha256` checksum from GitHub Releases. Avoid repeated short-timeout `curl` retries on affected machines.
+
 | Executable | Purpose |
 | --- | --- |
 | `GridStruct-V2.exe` | Runs in the system tray and handles global shortcuts, captures and pins. |
@@ -90,6 +92,8 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 - **[便携免安装版（ZIP）](https://gridstruct.clayclay.cc/download/portable)**　适合 U 盘或自定义目录。避开 OneDrive 等同步目录，完整解压到可写目录，保留同级的 `_internal/`。两个版本都无需另装 Python。
 
 [GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) 同时提供安装包、对应的 `.sha256` 校验文件与便携 ZIP。
+
+如果公司网络的安全代理（如 Zscaler）会审查 `.exe` 下载，命令行工具可能检测成功却一直停在 0 字节，改用浏览器通常可以下载完成。内部分发建议走内网共享或企业云盘，或请 IT 放行 `downloads.clayclay.cc`，并核对 GitHub Releases 提供的 `.sha256` 校验文件；受影响的电脑不要用 curl 短超时反复重试。
 
 | 程序 | 使用场景 |
 | --- | --- |

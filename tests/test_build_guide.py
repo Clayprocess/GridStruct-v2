@@ -99,6 +99,7 @@ def assert_download(page, count=1):
     assert details.find('.//button[@id="copy-command"]').text == "复制命令"
     assert "重新运行会覆盖同名文件" in text(details)
     assert "断点续传" not in text(details)
+    assert "Zscaler" in text(details) and "0 字节" in text(details)
 
 
 def test_unversioned_site(tmp_path):
@@ -517,6 +518,7 @@ def test_update_sources_and_distribution(page, monkeypatch):
     start = text(page.find('.//*[@id="start"]'))
     assert "%LOCALAPPDATA%\\GridStruct-V2\\" in start and "原地升级保留 user-data/" in start
     assert "避开 OneDrive" in start and "完整解压到可写目录" in start
+    assert "Zscaler" in start and "0 字节" in start and "downloads.clayclay.cc" in start
     assert "保留 user-data/" in text(page.find('.//*[@id="privacy"]'))
     assert "无法从 GitHub 增量更新，也不会自动改下整包" in updates
     assert "translation-pack-v2" in updates

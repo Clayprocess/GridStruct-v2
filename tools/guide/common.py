@@ -87,7 +87,8 @@ class Edition:
 <details class="cli"><summary>命令行直下最新便携包{icon("chevron-down")}</summary>
 <div class="command"><code id="download-cmd">curl.exe -L -o GridStruct-V2-portable.zip {self.portable}</code>
 <button id="copy-command" type="button" aria-live="polite">复制命令</button></div>
-<p>在下载目录打开 PowerShell，粘贴命令并按回车。重新运行会覆盖同名文件。</p></details>
+<p>在下载目录打开 PowerShell，粘贴命令并按回车。重新运行会覆盖同名文件。</p>
+<p>若公司网络的安全代理（如 Zscaler）审查 <code>.exe</code>，命令行下载可能一直停在 0 字节，浏览器通常仍可完成。请改用浏览器下载安装包，或联系 IT 放行下载站点；不要在受影响的电脑上反复用 curl 短超时重试。</p></details>
 <a class="policy" href="{POLICY}">{icon("github")}代码签名、隐私与卸载政策</a></div>'''
 
     def document(self, page, brand, links, footer_link, main, geometry=''):
