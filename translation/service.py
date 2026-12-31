@@ -8,7 +8,9 @@ from time import monotonic
 
 from . import package
 from .package import TranslationCancelled, TranslationError
-from .server import Server
+from .server import Server, _stop
+
+_THINK_RE = re.compile(r"</?think\b", re.I)
 
 
 def prompt_for(text, source, target):
@@ -66,17 +68,35 @@ class TranslationService:
         self._active = None
         self._foreground = None
         self._server = None
+        self._watch_done = None
         self._resources = ExitStack()
         self._idle_until = 0
 
     def _drop(self):
+        server, watch_done = self._server, self._watch_done
+        self._watch_done = None
         try:
-            self._resources.close()
+            # 先停止子进程并等退出监听结束，避免关闭 Windows 进程句柄时与 wait() 并发。
+            if server is not None and watch_done is not None:
+                _stop(server.process)
+                watch_done.wait()
         finally:
-            self._server = None
+            try:
+                self._resources.close()
+            finally:
+                self._server = None
+
+    def _watch_exit(self, server, exited):
+        # 阻塞等待子进程退出，替代 250ms 轮询；空闲期间崩溃可立即唤醒释放安装锁。
+        try:
+            server.process.wait()
+        finally:
+            exited.set()
+        with self._state:
+            if self._server is server:
+                self._state.notify_all()
 
     def _monitor(self, server):
-        # 空闲时子进程也可能崩溃，不能等下次使用才归还租约。
         with self._state:
             while self._server is server:
                 if self._active or self._foreground:
@@ -86,7 +106,7 @@ class TranslationService:
                 if left <= 0 or server.process.poll() is not None:
                     self._drop()
                     return
-                self._state.wait(min(left, 0.25))
+                self._state.wait(left)
 
     def release(self):
         # 清理子进程时会长时间占用状态锁，入场检查不能在这把锁外排队等到释放结束。
@@ -122,8 +142,11 @@ class TranslationService:
         request.check()
         server = Server(metadata, self._resources)
         server.ready(request)
+        exited = Event()
         with self._state:
             self._server = server
+            self._watch_done = exited
+        Thread(target=self._watch_exit, args=(server, exited), daemon=True).start()
         Thread(target=self._monitor, args=(server,), daemon=True).start()
         return server
 
@@ -191,8 +214,10 @@ class TranslationService:
             for delta in server.stream(prompt, request):
                 request.check()
                 # 一次请求对应一段。首尾空白与完稿同样去掉，避免选中的文字在收尾时移位。
-                result += delta if result else delta.lstrip()
-                if re.search(r"</?think\b", result, re.I):
+                piece = delta if result else delta.lstrip()
+                tail = result[-16:]
+                result += piece
+                if piece and ("<" in piece or "<" in tail) and _THINK_RE.search(tail + piece):
                     raise TranslationError("翻译结果异常，已自动停止，请重试。") from ValueError("模型返回了思考块，翻译已停止。")
                 request.stage = "生成停滞"
                 request.progress_deadline = monotonic() + self.stall_timeout

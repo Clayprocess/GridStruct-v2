@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 import csv
 from dataclasses import dataclass
 import hashlib
-import io
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
+from threading import Lock
+from types import MappingProxyType
 import unicodedata
-from typing import Iterable
 
 
 _ALLOWED_SUFFIXES = {".tsv", ".csv", ".txt"}
@@ -27,19 +30,27 @@ _VALUE_RE = re.compile(
 )
 _DATE_RE = re.compile(r"^[\s]*(?:\d{4}年\d{1,2}月\d{1,2}日|\d{2,4}([./-]\d{1,2}){1,2})[\s]*$")
 _FORMULA_RE = re.compile(r"^\s*=")
-_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_WS_RE = re.compile(r"\s+")
+_NON_WORD_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+_PURE_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 
 
 def normalize_glossary_key(text: str) -> str:
     """将术语键规范化，保持大小写和全角标点差异不影响整格匹配。"""
     if not isinstance(text, str):
         raise TypeError("术语键必须是字符串")
+    if text.isascii():
+        return " ".join(text.split()).lower()
     text = unicodedata.normalize("NFKC", text).strip().translate(_PUNCTUATION)
-    return re.sub(r"\s+", " ", text).casefold()
+    return _WS_RE.sub(" ", text).casefold()
 
 
 def _header_key(text: str) -> str:
-    return re.sub(r"\s+", "", text.strip().casefold())
+    return _WS_RE.sub("", text.strip().casefold())
+
+
+_SOURCE_HEADER_KEYS = frozenset(_header_key(alias) for alias in _SOURCE_ALIASES)
+_TARGET_HEADER_KEYS = frozenset(_header_key(alias) for alias in _TARGET_ALIASES)
 
 
 def _is_protected_value(text: str) -> bool:
@@ -47,18 +58,12 @@ def _is_protected_value(text: str) -> bool:
 
 
 def _is_pure_chinese(text: str) -> bool:
-    compact = re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE)
-    return bool(compact) and all(_CJK_RE.fullmatch(char) for char in compact)
+    if text.isascii():
+        return False
+    return bool(_PURE_CJK_RE.fullmatch(_NON_WORD_RE.sub("", text)))
 
 
-def _decode(path: Path) -> str:
-    raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "gb18030"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    raise UnicodeDecodeError("glossary", raw, 0, len(raw), "无法按 UTF-8 或 GB18030 解码")
+_EMPTY_ENTRIES: Mapping[str, str] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -67,6 +72,14 @@ class GlossaryFile:
     entries: int
     enabled: bool
     error: str = ""
+
+
+@dataclass(frozen=True)
+class _GlossarySnapshot:
+    signature: tuple | None
+    entries: Mapping[str, str]
+    files: tuple[GlossaryFile, ...]
+    fingerprint: str
 
 
 class Glossary:
@@ -78,20 +91,29 @@ class Glossary:
         self.enabled = bool(enabled)
         self.builtin_finance = bool(builtin_finance)
         self.disabled_files = {str(name) for name in disabled_files}
-        self.entries: dict[str, str] = {}
+        self.entries: Mapping[str, str] = _EMPTY_ENTRIES
         self.files: tuple[GlossaryFile, ...] = ()
         self.fingerprint = ""
-        self._directory_signature: tuple[tuple[str, int, int], ...] | None = None
+        self._source_signature: tuple | None = None
         self.reload()
 
     @classmethod
+    def _from_snapshot(cls, directory: Path, *, enabled: bool, disabled_files: Iterable[str],
+                       builtin_finance: bool, snapshot: _GlossarySnapshot) -> "Glossary":
+        instance = cls.__new__(cls)
+        instance.directory = directory
+        instance.enabled = bool(enabled)
+        instance.builtin_finance = bool(builtin_finance)
+        instance.disabled_files = {str(name) for name in disabled_files}
+        instance.entries = snapshot.entries
+        instance.files = snapshot.files
+        instance.fingerprint = snapshot.fingerprint
+        instance._source_signature = snapshot.signature
+        return instance
+
+    @classmethod
     def from_settings(cls, settings=None, directory: str | Path | None = None) -> "Glossary":
-        if settings is None:
-            try:
-                from settings import get_settings
-                settings = get_settings()
-            except (ImportError, OSError):
-                settings = None
+        settings = _resolve_settings(settings)
         enabled = _setting_bool(settings, "translation/glossary_enabled", False)
         builtin_finance = _setting_bool(settings, "translation/glossary_builtin_finance", False)
         disabled = _setting_list(settings, "translation/glossary_disabled_files")
@@ -105,44 +127,27 @@ class Glossary:
             self.disabled_files = {str(name) for name in disabled_files}
         if builtin_finance is not None:
             self.builtin_finance = bool(builtin_finance)
-        entries: dict[str, str] = {}
-        summaries: list[GlossaryFile] = []
-        if not self.directory.is_dir():
-            if self.enabled and self.builtin_finance:
-                entries.update(_builtin_entries())
-            self.entries = entries
+        if not self.enabled:
+            self.entries = _EMPTY_ENTRIES
             self.files = ()
-            self._directory_signature = _directory_signature(self.directory)
-            self._update_fingerprint()
+            self._source_signature = None
+            self.fingerprint = ""
             return self
-        if self.enabled and self.builtin_finance:
-            entries.update(_builtin_entries())
-        for path in sorted((p for p in self.directory.iterdir() if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES),
-                           key=lambda item: (item.name.casefold(), item.name)):
-            file_entries, error = _read_file(path)
-            file_enabled = path.name not in self.disabled_files
-            if file_enabled:
-                entries.update(file_entries)
-            summaries.append(GlossaryFile(path.name, len(file_entries), file_enabled, error))
-        self.entries = entries
-        self.files = tuple(summaries)
-        self._directory_signature = _directory_signature(self.directory)
-        self._update_fingerprint()
+        snapshot = _build_snapshot(self.directory, self.builtin_finance, frozenset(self.disabled_files))
+        self.entries = snapshot.entries
+        self.files = snapshot.files
+        self._source_signature = snapshot.signature
+        self.fingerprint = snapshot.fingerprint
         return self
 
     def ensure_current(self) -> "Glossary":
-        """目录文件签名未变化时 O(1) 返回，变化后立即重载。"""
-        signature = _directory_signature(self.directory)
-        if signature != self._directory_signature:
+        """目录与内置词表签名未变化时 O(1) 返回，变化后立即重载。"""
+        if not self.enabled:
+            return self
+        signature = _source_signature(self.directory, self.builtin_finance)
+        if signature != self._source_signature:
             self.reload()
         return self
-
-    def _update_fingerprint(self):
-        if self.enabled and self.entries:
-            canonical = "\n".join(f"{key}\t{self.entries[key]}" for key in sorted(self.entries))
-            self.fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
-        else:
-            self.fingerprint = ""
 
     @property
     def total_entries(self) -> int:
@@ -229,14 +234,38 @@ def glossary_directory() -> Path:
         return root / "user-data" / "translation" / "glossary"
 
 
-def _directory_signature(directory: Path) -> tuple[tuple[str, int, int], ...]:
-    if not directory.is_dir():
+def _directory_signature(directory: Path) -> tuple[tuple[str, int, int, int], ...]:
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
         return ()
-    return tuple(sorted(
-        ((path.name, path.stat().st_mtime_ns, path.stat().st_size)
-         for path in directory.iterdir()
-         if path.is_file() and path.suffix.lower() in _ALLOWED_SUFFIXES),
-        key=lambda item: (item[0].casefold(), item[0])))
+    items: list[tuple[str, int, int, int]] = []
+    for entry in entries:
+        if Path(entry.name).suffix.lower() not in _ALLOWED_SUFFIXES:
+            continue
+        try:
+            st = entry.stat(follow_symlinks=True)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            items.append((entry.name, st.st_mtime_ns, st.st_size, st.st_ino))
+    items.sort(key=lambda item: (item[0].casefold(), item[0]))
+    return tuple(items)
+
+
+def _builtin_signature() -> tuple[Path, int, int, int] | None:
+    path = _builtin_path()
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (path.resolve(), st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _source_signature(directory: Path, builtin_finance: bool) -> tuple:
+    return (_directory_signature(directory), _builtin_signature() if builtin_finance else None)
 
 
 def builtin_finance_path(directory: str | Path | None = None) -> Path:
@@ -291,24 +320,114 @@ def _builtin_path() -> Path:
     return root / "assets" / "app" / "glossary" / "builtin_finance_glossary.tsv"
 
 
-def _builtin_entries() -> dict[str, str]:
+_BUILTIN_CACHE: tuple[tuple[Path, int, int, int], Mapping[str, str]] | None = None
+_GLOSSARY_CACHE: dict[tuple[Path, bool, frozenset[str]], _GlossarySnapshot] = {}
+_GLOSSARY_LOCK = Lock()
+
+
+def _resolve_settings(settings):
+    if settings is None:
+        try:
+            from settings import get_settings
+            return get_settings()
+        except (ImportError, OSError):
+            return None
+    return settings
+
+
+def _compute_fingerprint(entries: Mapping[str, str]) -> str:
+    if not entries:
+        return ""
+    canonical = "\n".join(f"{key}\t{entries[key]}" for key in sorted(entries))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _builtin_entries() -> Mapping[str, str]:
+    global _BUILTIN_CACHE
     path = _builtin_path()
-    if not path.is_file():
-        return {}
-    entries, _ = _read_file(path)
-    return entries
+    entries: dict[str, str] = {}
+    for _ in range(2):
+        before = _builtin_signature()
+        if before is None:
+            return _EMPTY_ENTRIES
+        with _GLOSSARY_LOCK:
+            cached = _BUILTIN_CACHE
+            if cached is not None and cached[0] == before:
+                return cached[1]
+        entries, _ = _read_file(path)
+        after = _builtin_signature()
+        if before == after:
+            frozen = MappingProxyType(entries)
+            with _GLOSSARY_LOCK:
+                _BUILTIN_CACHE = (after, frozen)
+            return frozen
+    return MappingProxyType(entries)
+
+
+def _parse_sources(directory: Path, builtin_finance: bool,
+                   disabled_files: frozenset[str]) -> tuple[dict[str, str], tuple[GlossaryFile, ...]]:
+    entries: dict[str, str] = {}
+    if builtin_finance:
+        entries.update(_builtin_entries())
+    if not directory.is_dir():
+        return entries, ()
+    summaries: list[GlossaryFile] = []
+    for path in sorted((p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES),
+                       key=lambda item: (item.name.casefold(), item.name)):
+        file_entries, error = _read_file(path)
+        file_enabled = path.name not in disabled_files
+        if file_enabled:
+            entries.update(file_entries)
+        summaries.append(GlossaryFile(path.name, len(file_entries), file_enabled, error))
+    return entries, tuple(summaries)
+
+
+def _build_snapshot(directory: Path, builtin_finance: bool,
+                    disabled_files: frozenset[str]) -> _GlossarySnapshot:
+    # 读写间隙若文件变化，重读一次；仍不稳定则不写签名，禁止把陈旧快照放入缓存。
+    signature: tuple | None = None
+    entries: dict[str, str] = {}
+    files: tuple[GlossaryFile, ...] = ()
+    for _ in range(2):
+        before = _source_signature(directory, builtin_finance)
+        entries, files = _parse_sources(directory, builtin_finance, disabled_files)
+        after = _source_signature(directory, builtin_finance)
+        if before == after:
+            signature = after
+            break
+    return _GlossarySnapshot(signature, MappingProxyType(entries), files, _compute_fingerprint(entries))
 
 
 def load_glossary(settings=None, directory: str | Path | None = None) -> Glossary:
-    return Glossary.from_settings(settings=settings, directory=directory)
+    resolved = _resolve_settings(settings)
+    enabled = _setting_bool(resolved, "translation/glossary_enabled", False)
+    builtin_finance = _setting_bool(resolved, "translation/glossary_builtin_finance", False)
+    disabled = _setting_list(resolved, "translation/glossary_disabled_files")
+    target_dir = Path(directory) if directory is not None else glossary_directory()
+    if not enabled:
+        return Glossary(target_dir, enabled=False, disabled_files=disabled, builtin_finance=builtin_finance)
+    disabled_key = frozenset(disabled)
+    key = (target_dir.resolve(), builtin_finance, disabled_key)
+    current_signature = _source_signature(target_dir, builtin_finance)
+    with _GLOSSARY_LOCK:
+        snapshot = _GLOSSARY_CACHE.get(key)
+    if snapshot is None or snapshot.signature != current_signature:
+        snapshot = _build_snapshot(target_dir, builtin_finance, disabled_key)
+        if snapshot.signature is not None:
+            with _GLOSSARY_LOCK:
+                if len(_GLOSSARY_CACHE) >= 16 and key not in _GLOSSARY_CACHE:
+                    _GLOSSARY_CACHE.pop(next(iter(_GLOSSARY_CACHE)))
+                _GLOSSARY_CACHE[key] = snapshot
+    return Glossary._from_snapshot(target_dir, enabled=True, disabled_files=disabled,
+                                   builtin_finance=builtin_finance, snapshot=snapshot)
 
 
 def import_glossary_file(src_path: str | Path, settings=None, directory: str | Path | None = None) -> Path:
-    return load_glossary(settings=settings, directory=directory).import_glossary_file(src_path)
+    return Glossary.from_settings(settings=settings, directory=directory).import_glossary_file(src_path)
 
 
 def delete_glossary_file(filename: str, settings=None, directory: str | Path | None = None) -> None:
-    load_glossary(settings=settings, directory=directory).delete_glossary_file(filename)
+    Glossary.from_settings(settings=settings, directory=directory).delete_glossary_file(filename)
 
 
 def open_glossary_dir(settings=None, directory: str | Path | None = None) -> Path:
@@ -333,30 +452,54 @@ def _setting_list(settings, key: str) -> list[str]:
     return [str(item) for item in (value or [])]
 
 
-def _read_file(path: Path) -> tuple[dict[str, str], str]:
-    try:
-        text = _decode(path)
-        first_line = next((line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")), "")
-        delimiter = "\t" if path.suffix.lower() == ".tsv" or "\t" in first_line else ","
-        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
-    except (OSError, UnicodeError, csv.Error, IndexError) as exc:
-        return {}, f"无法读取：{exc}"
-    rows = [row for row in rows if row and not (row[0].strip().startswith("#")) and any(cell.strip() for cell in row)]
-    if not rows:
-        return {}, ""
+def _detect_delimiter(path: Path, stream) -> str:
+    if path.suffix.lower() == ".tsv":
+        return "\t"
+    for line in stream:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            return "\t" if "\t" in line else ","
+    return ","
+
+
+def _read_stream(path: Path, stream) -> dict[str, str]:
+    delimiter = _detect_delimiter(path, stream)
+    if path.suffix.lower() != ".tsv":
+        stream.seek(0)
     source_index, target_index = 0, 1
-    start = 0
-    header = rows[0]
-    source_header = next((i for i, cell in enumerate(header) if _header_key(cell) in {_header_key(a) for a in _SOURCE_ALIASES}), None)
-    target_header = next((i for i, cell in enumerate(header) if _header_key(cell) in {_header_key(a) for a in _TARGET_ALIASES}), None)
-    if source_header is not None and target_header is not None:
-        source_index, target_index, start = source_header, target_header, 1
+    required = 1
+    checked_header = False
     entries: dict[str, str] = {}
-    for row in rows[start:]:
-        if max(source_index, target_index) >= len(row):
+    for row in csv.reader(stream, delimiter=delimiter):
+        if not row or row[0].lstrip().startswith("#"):
+            continue
+        if not checked_header:
+            if not any(cell.strip() for cell in row):
+                continue
+            checked_header = True
+            source_header = next((i for i, cell in enumerate(row) if _header_key(cell) in _SOURCE_HEADER_KEYS), None)
+            target_header = next((i for i, cell in enumerate(row) if _header_key(cell) in _TARGET_HEADER_KEYS), None)
+            if source_header is not None and target_header is not None:
+                source_index, target_index = source_header, target_header
+                required = max(source_index, target_index)
+                continue
+        if required >= len(row):
             continue
         source, target = row[source_index].strip(), row[target_index].strip()
-        if not source or not target:
+        if source and target:
+            entries[normalize_glossary_key(source)] = target
+    return entries
+
+
+def _read_file(path: Path) -> tuple[dict[str, str], str]:
+    last_decode_error: UnicodeDecodeError | None = None
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            with path.open("r", encoding=encoding, newline="") as stream:
+                return _read_stream(path, stream), ""
+        except UnicodeDecodeError as exc:
+            last_decode_error = exc
             continue
-        entries[normalize_glossary_key(source)] = target
-    return entries, ""
+        except (OSError, UnicodeError, csv.Error, IndexError) as exc:
+            return {}, f"无法读取：{exc}"
+    return {}, f"无法读取：{last_decode_error or '无法按 UTF-8 或 GB18030 解码'}"
