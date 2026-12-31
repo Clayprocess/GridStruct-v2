@@ -520,8 +520,8 @@ def test_update_sources_and_distribution(page, monkeypatch):
     assert "保留 user-data/" in text(page.find('.//*[@id="privacy"]'))
     assert "无法从 GitHub 增量更新，也不会自动改下整包" in updates
     assert "translation-pack-v2" in updates
-    assert "设置 → 关于 → 高级更新设置" in updates
-    assert "更新通道" in updates and "稳定版（默认）、测试版或自定义更新源" in updates
+    assert "设置 → 关于 → 更新通道" in updates
+    assert "可选稳定版、测试版或自定义" in updates
     assert "任意合法的 https:// 子路径" in updates
     assert re.search(r"≥12 位整数保留为文本.*12–15 位整数仍可.*超过 15 个数字字符", text(page.find('.//*[@id="excel"]')), re.S)
     assert page.find('.//*[@id="privacy"]//a[.="Clay Bai"]').get("href") == "https://clayclay.cc/"

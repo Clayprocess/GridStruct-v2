@@ -11,9 +11,7 @@ Rectangle {
     property int scrollExtent
     property int scrollMin
     property string hotkeyField
-    property bool advancedOpen: false
     property string sourceError
-    onSourceErrorChanged: if (sourceError) advancedOpen = true
     property bool tray: false
     property bool windows: false
     property bool feedback: false
@@ -666,7 +664,7 @@ Rectangle {
                 }
                 Section {
                     category: 6
-                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 高级更新设置 更新通道 稳定版 测试版 自定义更新源 更新源地址 HTTPS manifest.json Cloudflare"
+                    keywords: "关于 GridStruct-V2 应用更新 版本更新 检查更新 更新通道 稳定版 测试版 测试通道 自定义 自定义更新源 更新源 更新源地址 HTTPS manifest.json Cloudflare"
                     GeminiRow {
                         id: updateRow
                         objectName: "updateRow"
@@ -704,149 +702,58 @@ Rectangle {
                             }
                         }
                     }
-                    Item {
-                        id: advancedRow
-                        objectName: "advancedRow"
-                        readonly property string title: "高级更新设置"
-                        readonly property string hint: channel.displayText
-                        readonly property string keywords: "展开 收起 更新源地址 自定义更新源"
-                        readonly property bool matches: parent.filterText
-                            ? [parent.groupText, title, hint, keywords].join(" ").toLowerCase().includes(parent.filterText)
-                            : parent.activeGroup
-                        visible: matches
-                        width: parent.width
-                        readonly property real inset: width < 2 * g.comboMin ? g.medium : g.inset
-                        readonly property real available: width - 2 * inset
-                        implicitHeight: Math.max(g.rowHeight, advancedCopy.implicitHeight + g.rowPadding * 2)
-
-                        Rectangle {
-                            visible: advancedRow.y > 0
-                            x: advancedRow.inset
-                            width: advancedRow.available
-                            height: 1
-                            color: g.line
-                        }
-                        AbstractButton {
-                            id: advanced
-                            objectName: "advanced"
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            Accessible.name: (root.sourceError ? "修改" : root.advancedOpen ? "收起" : "展开") + advancedRow.title
-                            Keys.onReturnPressed: clicked()
-                            Keys.onEnterPressed: clicked()
-                            onClicked: {
-                                if (root.sourceError)
-                                    source.forceActiveFocus()
-                                else
-                                    root.advancedOpen = !root.advancedOpen
-                            }
-                            background: Rectangle {
-                                anchors.fill: parent
-                                anchors.margins: g.tiny
-                                radius: g.navRadius
-                                property real highlight: advanced.down ? 1.5 : advanced.hovered ? 1 : 0
-                                Behavior on highlight { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
-                                color: highlight <= 1
-                                    ? Qt.tint(g.card, Qt.alpha(g.hover, highlight))
-                                    : Qt.tint(g.hover, Qt.alpha(g.selected, highlight - 1))
-                            }
-                            contentItem: Item {
-                                Column {
-                                    id: advancedCopy
-                                    x: advancedRow.inset
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.max(0, advancedTrailing.x - x - g.medium)
-                                    spacing: g.tiny
-                                    GeminiText { text: advancedRow.title; width: parent.width }
-                                    GeminiText { text: advancedRow.hint; visible: !root.advancedOpen; note: true; width: parent.width }
-                                }
-                                Row {
-                                    id: advancedTrailing
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: advancedRow.inset
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: g.small
-                                    GeminiText {
-                                        visible: !!root.sourceError
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: "需修改"
-                                        note: true
-                                        color: g.error
-                                    }
-                                    Rectangle {
-                                        width: g.iconSize + g.medium
-                                        height: width
-                                        radius: width / 2
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        property real activeLevel: advanced.hovered || root.advancedOpen ? 1 : 0
-                                        Behavior on activeLevel { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
-                                        color: Qt.alpha(g.selected, activeLevel * (g.mode === "dark" ? 0.55 : 0.45))
-                                        GeminiIcon {
-                                            objectName: "advancedChevron"
-                                            anchors.centerIn: parent
-                                            width: g.iconSize + 2
-                                            height: g.iconSize + 2
-                                            name: "chevron-down"
-                                            role: advanced.hovered || root.advancedOpen ? "text" : "note"
-                                            rotation: root.advancedOpen ? 180 : 0
-                                            Behavior on rotation { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
-                                        }
-                                    }
-                                }
-                            }
-                            GeminiFocus { radius: g.navRadius + g.ring; anchors.margins: g.ring }
+                    GeminiRow {
+                        id: channelRow
+                        objectName: "channelRow"
+                        title: "更新通道"
+                        keywords: "稳定版 测试版 自定义 更新源 更新源地址 HTTPS"
+                        GeminiPillCombo {
+                            id: channel
+                            objectName: "updateChannel"
+                            Accessible.name: channelRow.title
+                            model: ["稳定版", "测试版", "自定义"]
+                            values: ["stable", "beta", "custom"]
                         }
                     }
                     Item {
                         id: sourceDisclosure
+                        objectName: "sourceDisclosure"
                         readonly property string filterText: parent.filterText
                         readonly property string groupText: parent.groupText
                         readonly property bool activeGroup: parent.activeGroup
-                        readonly property bool matches: advancedRow.matches
+                        readonly property bool matches: channelRow.matches
                         readonly property bool custom: channel.currentData() === "custom"
-                        readonly property real expandedHeight: channelRow.height + (custom ? sourceRow.height : 0)
-                        visible: matches && (root.advancedOpen || height > 0)
+                        onCustomChanged: if (!custom && source.activeFocus) channel.forceActiveFocus()
+                        readonly property real expandedHeight: sourceRow.implicitHeight
+                        visible: matches && (custom || height > 0)
                         width: parent.width
-                        height: root.advancedOpen && matches ? expandedHeight : 0
+                        height: custom ? expandedHeight : 0
                         clip: height < expandedHeight
-                        Behavior on height { NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic } }
+                        // 切页或初始化时直接落到终态，仅在当前页切换通道时做展开/收起过渡。
+                        Behavior on height {
+                            enabled: sourceDisclosure.activeGroup || !!root.query
+                            NumberAnimation { duration: g.duration; easing.type: Easing.OutCubic }
+                        }
                         Rectangle {
-                            visible: root.advancedOpen
                             x: sourceRow.inset
                             width: sourceRow.available
                             height: 1
                             color: g.line
-                            opacity: 0.65
-                        }
-                        GeminiRow {
-                            id: channelRow
-                            visible: root.advancedOpen
-                            title: "更新通道"
-                            GeminiPillCombo {
-                                id: channel
-                                objectName: "updateChannel"
-                                Accessible.name: channelRow.title
-                                width: Math.min(channelRow.available, Math.max(implicitWidth, g.comboMin + g.control + g.small))
-                                model: ["稳定版（默认）", "测试版", "自定义更新源"]
-                                values: ["stable", "beta", "custom"]
-                            }
-                            GeminiPillButton {
-                                objectName: "restoreSource"
-                                text: "恢复默认"
-                                visible: channel.currentIndex !== 0
-                                onClicked: channel.currentIndex = 0
-                            }
                         }
                         GeminiRow {
                             id: sourceRow
-                            y: channelRow.height
-                            visible: root.advancedOpen && sourceDisclosure.custom
+                            objectName: "sourceRow"
+                            readonly property string filterText: sourceDisclosure.filterText
+                            readonly property string groupText: sourceDisclosure.groupText
+                            readonly property bool activeGroup: sourceDisclosure.activeGroup
+                            visible: sourceDisclosure.custom || sourceDisclosure.height > 0
                             title: "更新源地址"
                             hint: root.sourceError || "填写 HTTPS 目录或清单地址。清空或连接失败时使用 GitHub。"
                             stacked: true
                             TextField {
                                 id: source
                                 objectName: "updateSource"
+                                enabled: sourceDisclosure.custom
                                 onTextChanged: root.sourceError = ""
                                 Accessible.name: sourceRow.title
                                 placeholderText: "https://…"

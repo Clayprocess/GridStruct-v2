@@ -407,7 +407,7 @@ class SettingsDialog(BaseDialog):
         self._channel = self._item("updateChannel")
         self._display_source(self._s.value("update/url", update.manifest_url(), type=str))
         self._channel.currentIndexChanged.connect(self._change_channel)
-        self._source.editingFinished.connect(self._save_source)
+        self._source.editingFinished.connect(self._finish_source)
         self._source.textChanged.connect(self._interrupt_modal)
         self._source.textChanged.connect(self._reset_update)
         self._item("update").clicked.connect(self._update_action)
@@ -542,7 +542,7 @@ class SettingsDialog(BaseDialog):
 
     def done(self, result):
         # 点标题栏关闭时，QQuickWidget 可能直到隐藏后才失焦。
-        if self._source.hasActiveFocus() and not self._save_source():
+        if self._source.hasActiveFocus() and self._channel.currentData() == "custom" and not self._save_source():
             show_toast("更新源地址未保存，仍使用原设置")
         elif self._shot_dir.hasActiveFocus() and not self._save_directory():
             show_toast("新目录未保存，仍使用原目录")
@@ -724,6 +724,12 @@ class SettingsDialog(BaseDialog):
             return False
         self._root.setProperty("sourceError", "")
         return True
+
+    def _finish_source(self):
+        # 离开自定义通道时输入框会先失焦禁用或隐藏；此时通道已切换，不能把旧地址写回或拉回自定义。
+        if self.isVisible() and self._channel.currentData() != "custom":
+            return
+        self._save_source()
 
     def _save_source(self):
         source = self._source.property("text").strip()

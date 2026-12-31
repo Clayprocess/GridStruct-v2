@@ -347,7 +347,6 @@ def check_immediate(app, folder):
             assert dialog._guides.isChecked() and config.value("capture_guides", type=bool)
         assert warning.call_count == 2
         dialog._root.navigate(6)
-        dialog._item("advanced").click()
         dialog._channel.setCurrentIndex(dialog._channel.findData("custom"))
         dialog._source.forceActiveFocus()
         dialog._source.selectAll()
@@ -377,7 +376,6 @@ def check_immediate(app, folder):
         assert {name: reopened._item(name).isChecked() for name in toggles} == toggles
         reopened.show()
         reopened._root.navigate(6)
-        reopened._item("advanced").click()
         QTest.qWait(30)
         reopened._source.forceActiveFocus()
         reopened._source.setProperty("text", "http://unsafe.invalid")

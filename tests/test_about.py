@@ -57,7 +57,6 @@ def test_about_actions(qapp, tmp_path, monkeypatch):
         assert window._source.property("text") == "https://downloads.clayclay.cc/stable/manifest.json"
         assert not config.contains("update/url")
         assert not window._source.isVisible()
-        window._item("advanced").click()
         channel = window._item("updateChannel")
         assert channel.isVisible() and channel.currentData() == "stable" and not window._source.isVisible()
         channel.setCurrentIndex(channel.findData("custom"))
@@ -216,15 +215,18 @@ def test_about_source_and_search(qapp, tmp_path, monkeypatch):
         window._root.navigate(6)
         QTest.qWait(40)
         for query, name in (("更新", "update"), ("关于", "maintainer"), ("反馈", "feedbackRow"),
-                            ("版本号", "copyVersion"), ("更新源", "advanced")):
+                            ("版本号", "copyVersion"), ("更新通道", "updateChannel"),
+                            ("稳定版", "updateChannel"), ("测试版", "updateChannel"),
+                            ("自定义", "updateChannel"), ("自定义更新源", "updateChannel"),
+                            ("测试通道", "updateChannel"), ("更新源", "updateChannel"),
+                            ("HTTPS", "updateChannel")):
             window._item("search").setProperty("text", query)
-            assert window._item(name).isVisible()
+            assert window._item(name).isVisible(), query
         window._root.navigate(6)
-        advanced = window._item("advanced")
-        status = window._item("advancedRow")
-        assert not window._source.isVisible() and status.property("hint") == "稳定版（默认）"
-        advanced.click()
         channel = window._item("updateChannel")
+        assert channel.isVisible() and not window._source.isVisible() and channel.currentData() == "stable"
+        assert channel.property("model") == ["稳定版", "测试版", "自定义"]
+        assert window._item("advancedRow") is None and window._item("restoreSource") is None
         channel.setCurrentIndex(channel.findData("custom"))
         for key, url in ((Qt.Key_Return, "https://example.invalid/one"), (Qt.Key_Tab, "https://example.invalid/two")):
             window._source.forceActiveFocus()
@@ -232,18 +234,21 @@ def test_about_source_and_search(qapp, tmp_path, monkeypatch):
             QTest.keyClicks(window._view, url)
             QTest.keyClick(window._view, key)
             assert config.value("update/url") == url
-        advanced.click()
-        assert not window._source.isVisible() and status.property("hint") == "自定义更新源"
-        advanced.click()
+        channel.setCurrentIndex(channel.findData("beta"))
+        QTest.qWait(240)
+        assert not window._source.isVisible() and channel.currentData() == "beta"
+        channel.setCurrentIndex(channel.findData("custom"))
+        QTest.qWait(240)
         window._source.forceActiveFocus()
         window._source.setProperty("text", "http://example.invalid/")
         QTest.keyClick(window._view, Qt.Key_Return)
-        assert window._root.property("sourceError") and config.value("update/url") == url
-        advanced.click()
-        assert window._source.hasActiveFocus() and window._source.isVisible()
-        window._item("restoreSource").click()
+        assert window._root.property("sourceError") and config.value("update/url") == ""
+        assert window._source.isVisible()
+        channel.setCurrentIndex(channel.findData("stable"))
+        QTest.qWait(240)
         assert config.value("update/url") == update.manifest_url() == window._source.property("text")
-        assert status.property("hint") == "稳定版（默认）" and not window._source.isVisible()
+        assert channel.currentData() == "stable" and not window._source.isVisible()
+        assert not window._root.property("sourceError")
         window.close()
         window.deleteLater()
         check.assert_not_called()
