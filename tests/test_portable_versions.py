@@ -114,3 +114,24 @@ def test_executables_before_resources(tmp_path, missing):
         with pytest.raises(RuntimeError, match="supportedOS"):
             portable.verify_executables(tmp_path, "1.2.3")
         versions.assert_called_once_with(tmp_path, "1.2.3")
+
+
+def test_portable_readme(tmp_path):
+    from tools.guide.shortcuts import HOTKEYS
+
+    portable.write_readme(tmp_path)
+    path = tmp_path / "使用说明.txt"
+    data = path.read_bytes()
+    assert data.startswith(b"\xef\xbb\xbf")
+    text = path.read_text(encoding="utf-8-sig")
+    for entry in (*NAMES[:2], "D:\\GridStruct", "OneDrive", "Windows 安装包", "开始菜单快捷方式",
+                  "划词查词与翻译", "提取表格", "全局快捷键", "设置 → 快捷键",
+                  "user-data", "自定义术语表", "离线翻译扩展包",
+                  "设置 → 关于", "检查更新", "设置 → 常规", "开机自启", "设置 → 应用",
+                  "默认会保留 user-data 里的个人数据", "项目主页",
+                  "https://gridstruct.clayclay.cc/\n", "https://gridstruct.clayclay.cc/guide"):
+        assert entry in text
+    assert [line.split()[0] for line in text.splitlines() if line.startswith("  ")] == [
+        HOTKEYS["screenshot"], HOTKEYS["pin"], HOTKEYS["record"], HOTKEYS["selection"], "O", "T"]
+    for phrase in ("尚需", "尚未", "未验证", "不保证", "免责", "仅供", "自行承担", "官网"):
+        assert phrase not in text

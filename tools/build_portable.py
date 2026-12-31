@@ -377,6 +377,81 @@ def verify_archive(archive, bundle, resource_hashes):
     print(f"ZIP 内容核验通过：{len(EXECUTABLES)} 个 EXE、{len(MODELS)} 个模型、{len(notices)} 份许可与声明。")
 
 
+def write_readme(bundle):
+    (bundle / "使用说明.txt").write_text(
+        r"""GridStruct V2 上手小指南
+
+感谢使用 GridStruct V2。日常功能大多集中在快捷键和系统托盘里，
+花一分钟看完下面几条，很快就能顺手用起来。
+
+
+一、解压与放置
+
+便携版请完整解压到可写的本地目录（如 D:\GridStruct），
+避开 OneDrive 等同步文件夹；以后换位置时，整个文件夹一起移动。
+
+如果想省去手动解压，可在项目主页下载 Windows 安装包，
+安装完成后会自动建好开始菜单快捷方式。
+
+
+二、两个启动入口
+
+GridStruct-V2.exe
+日常从这里启动，程序会常驻系统托盘。
+单击托盘图标即可截图，右键打开设置或退出。
+
+GridStruct-Doc.exe
+直接进入文档识别工作台，方便处理图片或 PDF。
+打开后选文件，或者直接把文件拖到图标上都可以。
+
+
+三、默认快捷键
+
+托盘程序运行时
+
+  Alt+1    截图标注
+  Alt+2    贴图到桌面（剪贴板图片或文字）
+  Alt+4    区域录屏
+  Alt+T    划词查词与翻译（先在其他软件中选中文字）
+
+截图框选后
+
+  O        快捷识字
+  T        送入识别工作台提取表格
+
+全局快捷键如果想换个按法，右键托盘图标打开「设置 → 快捷键」就能调整。
+
+
+四、数据保存与更新
+
+设置、贴图记录、自定义术语表和离线翻译扩展包，
+都存放在同目录的 user-data 文件夹里。
+
+在「设置 → 关于」可一键检查更新，按提示升级，
+全部个人数据都会原样保留。
+
+
+五、卸载方式
+
+如果开启过开机自启，先在「设置 → 常规」里关闭，
+保存好手头内容并关掉文档窗口，再右键托盘图标选择「退出」。
+
+便携版：直接删除整个文件夹即可；
+想保留个人数据，先将 user-data 移出文件夹。
+
+安装版：在 Windows「设置 → 应用」中卸载 GridStruct V2，
+默认会保留 user-data 里的个人数据。
+
+
+六、更多帮助
+
+项目主页      https://gridstruct.clayclay.cc/
+完整使用说明  https://gridstruct.clayclay.cc/guide
+""",
+        encoding="utf-8-sig",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="仅检查构建依赖和本地资源")
@@ -435,16 +510,7 @@ def main():
         "runtime_verified": False,
     }
     (bundle / "build-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    (bundle / "使用说明.txt").write_text(
-        "解压整个 GridStruct-V2 文件夹到可写目录，双击 GridStruct-V2.exe。\n"
-        "应用常驻系统托盘；新装默认 Alt+1 截图，Alt+2 剪贴板贴图。\n"
-        "“GridStruct-Doc.exe”是独立的识别文档入口：直接选图片或 PDF 识别表格，也可以把文件拖到它上面。\n"
-        "更新中断且主程序无法启动时，关闭所有入口，在本目录运行 .\\GridStruct-Updater.exe --recover . 离线恢复。\n"
-        "_internal 目录包含程序依赖、图标与本地 OCR 模型，请勿单独移动 EXE。\n"
-        "配置和历史保存于同目录 user-data；移动整个文件夹可一并迁移。\n"
-        "本包已检查资源完整性，尚需在目标 Windows 电脑验证截图、OCR 和贴图。\n",
-        encoding="utf-8-sig",
-    )
+    write_readme(bundle)
     archive = output / "GridStruct-V2-portable.zip"
     with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=6) as zipped:
         for file in sorted(bundle.rglob("*")):
