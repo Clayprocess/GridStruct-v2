@@ -87,11 +87,11 @@ def closing(edition, guide):
 <p>零授权费、零云端。GridStruct 是独立的「入 Excel 前」提数与核验工具。</p>
 <div class="facts">
 <div><h3>全在本机</h3><p>截图识字、表格识别和翻译在本机完成，装好所需翻译包即可断网使用。</p></div>
-<div><h3>解压即用，也可一键安装</h3><p>便携版解压到本机目录即可启动，升级与迁移都不动个人数据；也可选择免管理员安装版。</p></div>
+<div><h3>两种获取方式，同样免管理员</h3><p>便携版解压即用，安装包自动建开始菜单；原地更新保留个人数据，换目录或改用安装版时一并带上 <code>user-data/</code>。</p></div>
 <div><h3>逐格复核，保留原值</h3><p>对照原图改字，导出时保住长账号和负号。原件合计不符，工作簿里仍有批注。</p></div>
 <div><h3>自有代码 MIT 开源</h3><p>可以查阅、修改和分发自有代码。第三方模型与运行库按各自许可使用。</p></div>
 </div>
-<div class="actions">{edition.primary()}<a href="{guide}">{icon("description")}阅读完整使用说明 →</a></div>
+<div class="actions"><div class="packages">{edition.buttons()}</div><a href="{guide}">{icon("description")}阅读完整使用说明 →</a></div>
 </div></section>'''
 
 

@@ -136,7 +136,8 @@ a.more { display: flex; margin-top: 28px; padding-top: 16px; border-top: 1px sol
 .facts div { padding: 32px clamp(24px,2.5vw,48px) 32px 0 }
 .facts div + div { border-left: 1px solid var(--line); padding-left: clamp(24px,2.5vw,48px) }
 .facts p { margin-top: 12px; font-size: var(--fs-note) }
-.actions { display: flex; align-items: center; gap: 32px; font-size: var(--fs-note) }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 28px; font-size: var(--fs-note) }
+.actions .packages { margin-bottom: 0 }
 
 /* 以舞台而非视口为容器，嵌在分栏内的合成样张也保持清晰字号。 */
 .cinema {

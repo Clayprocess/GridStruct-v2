@@ -84,15 +84,17 @@ def site(tmp_path_factory):
 def assert_download(page, count=1):
     links = [a for a in page.iter("a") if "download" in a.attrib or ".zip" in a.get("href")
              or "/download" in a.get("href") or text(a).startswith("下载")]
-    assert [a.get("href") for a in links] == [DOWNLOAD, DOWNLOAD, INSTALLER] + [DOWNLOAD] * (count - 1)
+    assert [a.get("href") for a in links] == [DOWNLOAD, *([DOWNLOAD, INSTALLER] * count)]
     assert all("download" in link.attrib for link in links)
     assert links[0] in page.find("body/header").iter("a") and text(links[0]) == "下载"
-    assert all(text(link) == "下载便携版（ZIP）" and link.get('class') == 'primary'
-               for link in links[1:] if link.get('href') == DOWNLOAD)
-    assert text(links[2]) == "Windows 安装包（免管理员）"
+    for i in range(1, len(links), 2):
+        portable, installer = links[i], links[i + 1]
+        assert text(portable) == "下载便携版（ZIP）" and portable.get('class') == 'primary'
+        assert text(installer) == "下载安装包（免管理员）" and installer.get('class') == 'primary'
     box = page.find('.//*[@id="download"]')
     assert list(box.iter("a"))[:2] == links[1:3]
-    assert all(word in text(box) for word in ("免管理员", "OneDrive", "开始菜单"))
+    assert all(word in text(box) for word in ("便携版（ZIP）", "免管理员", "OneDrive", "开始菜单"))
+    assert "推荐" not in text(box) and "优先选" not in text(box)
     details = box.find("details")
     assert "open" not in details.attrib
     assert text(details.find("summary")) == "命令行直下最新便携包"
@@ -261,6 +263,9 @@ def test_offline_demos(site):
     assert 'shortcuts()' not in text(page.find('body/script'))
     assert '显存' not in text(page.find('body')) and 'Alt+3' not in text(page.find('body'))
     assert len(page.findall('.//*[@class="facts"]/div')) == 4
+    closing_text = text(page.find('.//*[@class="closing"]'))
+    assert "原地更新保留个人数据" in closing_text and "user-data/" in closing_text
+    assert "推荐" not in closing_text and "优先选" not in closing_text
     assert page.find('.//canvas[@class="waves"]') is None
     tiles = page.findall('.//*[@class="aperture"]/*[@class="matrix"]/i')
     assert [tile.get('style') for tile in tiles] == [

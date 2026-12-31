@@ -38,8 +38,8 @@ Click the folder icon at the top left, press `Ctrl+O` or drop files onto the wor
 
 ### Windows installation and three entry points
 
-- **[Portable ZIP (recommended)](https://gridstruct.clayclay.cc/download)** — Extract the entire ZIP into a writable local folder outside OneDrive and run it right away; works reliably across office computers and USB drives. Keep `_internal/` alongside the executables. (Legacy link `/download/portable` points to the same package.)
-- **[Windows installer (no admin required)](https://gridstruct.clayclay.cc/download/installer)** — Run `Setup.exe` to install for your account only into `%LOCALAPPDATA%\GridStruct-V2\`, skipping manual extraction and adding Start menu shortcuts. Run a newer installer in place to upgrade without replacing `user-data/`. Both editions include Python.
+- **[Portable ZIP](https://gridstruct.clayclay.cc/download)** — Extract the entire ZIP into a writable local folder outside OneDrive and run it right away; works best on restricted office networks and USB drives. Keep `_internal/` alongside the executables. (Legacy link `/download/portable` points to the same package.)
+- **[Windows installer (no admin required)](https://gridstruct.clayclay.cc/download/installer)** — Run `Setup.exe` to install for your account only into `%LOCALAPPDATA%\GridStruct-V2\` with Start menu shortcuts, skipping manual extraction. If direct `.exe` downloads are restricted on your network, use the portable ZIP. In-place upgrades keep `user-data/`. Both editions include Python.
 
 [GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) also provides the installer, its `.sha256` checksum and the portable ZIP.
 
@@ -86,8 +86,8 @@ The [MIT license](LICENSE) covers project code. Libraries, icons and OCR models 
 
 ### 安装与增量更新
 
-- **[下载便携版（ZIP）](https://gridstruct.clayclay.cc/download)**　避开 OneDrive 等同步目录，完整解压到可写本地目录即可使用，办公电脑兼容性最好，也适合 U 盘或自定义位置。保留同级的 `_internal/`。（旧链接 `/download/portable` 仍指向同一便携包。）
-- **[Windows 安装包（免管理员）](https://gridstruct.clayclay.cc/download/installer)**　想省去手动解压可选安装包。运行后无需管理员权限，默认只为当前用户安装到 `%LOCALAPPDATA%\GridStruct-V2\` 并自动创建开始菜单快捷方式，运行新版安装包即可原地升级，保留 `user-data/`。两个版本都无需另装 Python。
+- **[下载便携版（ZIP）](https://gridstruct.clayclay.cc/download)**　避开 OneDrive 等同步目录，完整解压到可写本地目录即可使用，办公受限网络与 U 盘兼容性最好。保留同级的 `_internal/`。（旧链接 `/download/portable` 仍指向同一便携包。）
+- **[下载安装包（免管理员）](https://gridstruct.clayclay.cc/download/installer)**　运行 `Setup.exe`，无需管理员权限，一键装入 `%LOCALAPPDATA%\GridStruct-V2\` 并自动创建开始菜单快捷方式，省去手动解压（若网络限制直接下载 `.exe` 则选便携版 ZIP）。原地升级保留 `user-data/`。两个版本都无需另装 Python。
 
 [GitHub Releases](https://github.com/Clayprocess/GridStruct-v2/releases) 同时提供安装包、对应的 `.sha256` 校验文件与便携 ZIP。
 
