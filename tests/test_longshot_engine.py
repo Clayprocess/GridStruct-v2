@@ -603,7 +603,49 @@ def test_layout_epoch_and_fallback_reject_mid_grab_change(qapp, monkeypatch):
     assert desktop.layout_epoch == 1
 
 
-def test_ui_dispatch_latency(qapp):
+def test_dib_copy_reuses_idle_storage_without_overwriting_pending_frames(qapp, monkeypatch):
+    page = np.random.default_rng(190).integers(0, 256, (640, 320, 4), np.uint8)
+    dib = page[:600].copy()
+    entered, release = Event(), Event()
+    advance = engine.ScrollSequence.advance
+    seen = []
+
+    def blocked(sequence, frame):
+        seen.append(frame.pixels)
+        if len(seen) == 2:
+            entered.set()
+            assert release.wait(3)
+        assert np.array_equal(frame.pixels, page[len(seen):len(seen)+600])
+        return advance(sequence, frame)
+
+    with running(dib) as (e, _, _):
+        monkeypatch.setattr(engine.ScrollSequence, 'advance', blocked)
+        monkeypatch.setattr(e._grabber, 'grab_bgra', lambda: dib.view())
+        try:
+            for y in range(1, 5):
+                dib[:] = page[y:y+600]
+                e.capture_tick()
+                if y == 1:
+                    drain(e)
+                if y == 2:
+                    assert entered.wait(2)
+        finally:
+            release.set()
+        drain(e)
+        assert len(seen) == 4
+        assert seen[0] is seen[1]
+        assert e.snapshot.size_px == (320, 604)
+
+
+def test_ui_dispatch_latency(qapp, monkeypatch):
+    ui = get_ident()
+    advance = engine.ScrollSequence.advance
+
+    def checked_advance(sequence, frame):
+        assert get_ident() != ui
+        return advance(sequence, frame)
+
+    monkeypatch.setattr(engine.ScrollSequence, 'advance', checked_advance)
     page = np.random.default_rng(190).integers(0, 256, (1200, 1920, 4), np.uint8)
     samples = []
     with running(page[:1080]) as (e, _, _):
@@ -623,7 +665,7 @@ def test_ui_dispatch_latency(qapp):
         assert np.all(e._worker.sequence.anchor[:, :, 3] == 255)
     median, p95 = np.percentile(samples, (50, 95))
     print(f'1080p UI tick incl. DIB copy n={len(samples)} p50={median:.3f} p95={p95:.3f} ms')
-    assert p95 < 2
+    assert p95 < 2.0
 
 
 @pytest.mark.parametrize('auto', [False, True])

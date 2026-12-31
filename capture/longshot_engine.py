@@ -411,6 +411,7 @@ class LongShotWorker(Thread):
         self.mail_ref = weakref.ref(mailbox)
         self.condition = Condition()
         self.queue = BridgeFrameQueue()
+        self._capture_buffer = None
         self.commands = []
         self.stopped = False
         self.busy = self.accepted = False
@@ -426,6 +427,17 @@ class LongShotWorker(Thread):
             self.commands.clear()
             self.queue.items.clear()
             self.condition.notify()
+
+    def copy_capture(self, pixels):
+        # 只有 GUI 入队。出队与 busy 置位在同一把锁下，空闲后才可覆盖上一帧。
+        with self.condition:
+            pending = self.busy or bool(self.queue)
+        if pending:
+            return pixels.copy(order='C')
+        if self._capture_buffer is None or self._capture_buffer.shape != pixels.shape:
+            self._capture_buffer = np.empty_like(pixels, order='C')
+        np.copyto(self._capture_buffer, pixels)
+        return self._capture_buffer
 
     def post(self, kind, data=None):
         with self.condition:
@@ -952,15 +964,14 @@ class LongShotEngine(QObject):
             # Win32 DIB 只借出可复用视图；非 DIB 后端维持既有 grab_bgra 契约。
             frame = (self._grabber.grab_bgra(normalize=False) if self._grabber.dib
                      else self._grabber.grab_bgra())
-            # DIB 缓冲会被下一次 BitBlt 复用，GUI 只做一次连续所有权复制。
-            if not frame.flags.owndata or not frame.flags.c_contiguous:
-                frame = frame.copy(order='C')
             if gen != self._generation:
                 return
             self._verify()
             if frame.shape != self._frame_shape:
                 self.on_layout_changed()
                 return
+            if not frame.flags.owndata or not frame.flags.c_contiguous:
+                frame = self._worker.copy_capture(frame)
             self.submit_frame(frame)
         except platform.LayoutChangedError:
             if gen == self._generation:

@@ -434,7 +434,8 @@ print(json.dumps({{
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
     out = subprocess.check_output([sys.executable, "-c", code], text=True, env=env)
     info = json.loads(out.strip())
-    assert info["version"] == "0.5.4"
+    from settings.dialog import _VERSION
+    assert info["version"] == _VERSION
     for key in ("numpy", "cv2", "qtquick", "settings_dialog", "annotate_window",
                 "ocr_engine", "pin", "record_flow", "longshot"):
         assert not info[key], f"{entry_module} eagerly imported {key}"
@@ -465,7 +466,8 @@ print(json.dumps(before))
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
     out = subprocess.check_output([sys.executable, "-c", code], text=True, env=env)
     info = json.loads(out.strip())
-    assert info["version"] == "0.5.4" and info["has_hotkeys"]
+    from settings.dialog import _VERSION
+    assert info["version"] == _VERSION and info["has_hotkeys"]
     assert not info["stamps_numpy"] and not info["stamps_cv2"]
     assert not info["tray_tray"] and not info["settings_dialog"]
 
