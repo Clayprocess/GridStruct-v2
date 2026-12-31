@@ -2,6 +2,7 @@
 
 from ctypes import c_int
 from dataclasses import replace
+from math import ceil, floor
 from statistics import median
 from threading import Lock
 from unicodedata import category, east_asian_width, normalize
@@ -19,6 +20,8 @@ from .session import AnalysisYielded
 
 # 扫描页判别在提交线程，逐字取框在分析线程。PDFium 不支持跨线程同时调用。
 _pdf_lock = Lock()
+# 仅允许在 72 DPI 取整下可能坍缩为 0x0 的微小标点（需同基线正常字形上下文），绝不扩张隐藏数字/字母。
+_TINY_ZERO_BOX_CHARS = frozenset(".,-·'`:;，。、﹣‐‑−﹒﹐")
 
 
 def is_scan(path, index):
@@ -89,6 +92,7 @@ def _glyphs(pdf, index, selection, image, path):
     boxes = None if individual else _page_boxes(path, index, text, size)
     bound_index = 0
     glyphs = []
+    zero_expanded = []
     for pos, ch in enumerate(text):
         if ch.isspace():
             continue
@@ -108,10 +112,17 @@ def _glyphs(pdf, index, selection, image, path):
                 return ()
             rect = part.boundingRectangle()
         # QtPdf 把两侧取整到同一点时，只恢复这一个点的取整范围，仍须逐字核实笔画。
+        expanded_zero = False
         if rect.width() == 0 and rect.height() > 0:
             rect = rect.adjusted(-.5, 0, .5, 0)
         elif rect.height() == 0 and rect.width() > 0:
             rect = rect.adjusted(0, -.5, 0, .5)
+        elif (rect.width() == 0 and rect.height() == 0
+              and ch in _TINY_ZERO_BOX_CHARS
+              and (rect.x() != 0 or rect.y() != 0)
+              and 0 <= rect.x() < size.width() and 0 <= rect.y() < size.height()):
+            rect = rect.adjusted(-.5, -.5, .5, .5)
+            expanded_zero = True
         # intersected 会把倒置字框转为正宽高，必须先拒绝，否则按横坐标排序会倒读金额。
         if rect.isEmpty():
             return ()
@@ -119,7 +130,27 @@ def _glyphs(pdf, index, selection, image, path):
         box = box.intersected(QRectF(image.rect()))
         if box.isEmpty():
             return ()
+        if expanded_zero:
+            zero_expanded.append(len(glyphs))
         glyphs.append((ch, box, pos))
+    if zero_expanded:
+        zero_set = set(zero_expanded)
+        normal = [glyphs[i][1] for i in range(len(glyphs)) if i not in zero_set]
+        if not normal:
+            return ()
+
+        def _same_baseline_neighbor(box, nbox):
+            unit = nbox.height()
+            return (abs(box.center().y() - nbox.center().y()) <= 1.2 * unit
+                    and max(0.0, nbox.left() - box.right(), box.left() - nbox.right()) <= 3.0 * unit)
+
+        for idx in zero_expanded:
+            box = glyphs[idx][1]
+            near = (glyphs[j][1] for j in (idx - 1, idx + 1)
+                    if 0 <= j < len(glyphs) and j not in zero_set)
+            if not any(_same_baseline_neighbor(box, nbox) for nbox in near) and not any(
+                    _same_baseline_neighbor(box, nbox) for nbox in normal):
+                return ()
     return glyphs
 
 
@@ -221,26 +252,88 @@ def _result(rect, text, chars, index):
 
 def _trusted_text(gray, glyphs):
     """重叠、纯色遮盖或深底反白的行，只能从最终像素读取。"""
-    rows = np.zeros(gray.shape[0], dtype=bool)
-    boxes = [box.toAlignedRect() for _, box, _ in glyphs]
-    active = []
-    for box in sorted(boxes, key=QRect.top):
-        x, y, w, h = box.getRect()
-        # 反白位图没有上层字框，却能给被遮住的字制造反差。只在框外一圈判断底色。
-        glyph = gray[y:y+h, x:x+w]
-        pad = max(2, h // 8)
-        patch = gray[max(0, y-pad):y+h+pad, max(0, x-pad):x+w+pad]
-        if np.ptp(glyph) < 6 or patch.sum() - glyph.sum() < 150 * (patch.size - glyph.size):
-            rows[y:y+h] = True
-        # 只比较纵向仍相交的字框。按较小字框算占比，避免窄数字藏在宽字中。
-        active = [other for other in active if other.bottom() >= y]
-        for other in active:
-            overlap = box.intersected(other)
-            if (overlap.width() > .35 * min(w, other.width())
-                    and overlap.height() > .4 * min(h, other.height())):
-                rows[other.top():max(y + h, other.bottom() + 1)] = True
-        active.append(box)
-    visible = [glyph for glyph, box in zip(glyphs, boxes) if not rows[box.top():box.bottom() + 1].any()]
+    import cv2
+
+    img_h, img_w = gray.shape
+    rows = np.zeros(img_h, dtype=bool)
+    if not glyphs:
+        return [], rows
+    rects = []
+    for _, box, _ in glyphs:
+        x = max(0, min(img_w - 1, floor(box.left())))
+        y = max(0, min(img_h - 1, floor(box.top())))
+        xr = max(x + 1, min(img_w, ceil(box.right())))
+        yb = max(y + 1, min(img_h, ceil(box.bottom())))
+        rects.append((x, y, xr, yb))
+
+    coords = np.asarray(rects, dtype=np.intp)
+    xs, ys, xrs, ybs = coords[:, 0], coords[:, 1], coords[:, 2], coords[:, 3]
+    ws, hs = xrs - xs, ybs - ys
+
+    # 64 位积分图精确求外圈均亮与格内方差，与逐字切片 sum/ptp 保持严格等价。
+    integral, integral_sq = cv2.integral2(gray, sdepth=cv2.CV_64F, sqdepth=cv2.CV_64F)
+    pads = np.maximum(2, hs // 8)
+    px0 = np.maximum(0, xs - pads)
+    py0 = np.maximum(0, ys - pads)
+    px1 = np.minimum(img_w, xrs + pads)
+    py1 = np.minimum(img_h, ybs + pads)
+
+    g_sum = integral[ybs, xrs] - integral[ys, xrs] - integral[ybs, xs] + integral[ys, xs]
+    g_sq = integral_sq[ybs, xrs] - integral_sq[ys, xrs] - integral_sq[ybs, xs] + integral_sq[ys, xs]
+    p_sum = integral[py1, px1] - integral[py0, px1] - integral[py1, px0] + integral[py0, px0]
+
+    g_size = (ws * hs).astype(np.float64)
+    p_size = ((px1 - px0) * (py1 - py0)).astype(np.float64)
+    # 反白位图没有上层字框，却能给被遮住的字制造反差。只在框外一圈判断底色。
+    dark_bg = (p_sum - g_sum) < 150.0 * (p_size - g_size)
+
+    # Popoviciu 上界：ptp <= 5 时方差必 <= 6.25；只对低方差候选精算 ptp，结果严格等价。
+    low_var = (g_sq / g_size) - (g_sum / g_size) ** 2 <= 7.0
+    flat = np.zeros(len(glyphs), dtype=bool)
+    for idx in np.flatnonzero(low_var):
+        x, y, xr, yb = rects[idx]
+        if int(np.ptp(gray[y:yb, x:xr])) < 6:
+            flat[idx] = True
+
+    for idx in np.flatnonzero(flat | dark_bg):
+        rows[ys[idx]:ybs[idx]] = True
+
+    # 只比较纵向与横向均可能相交的字框：64px 横向分桶 + 纵向扫描线，避免百万次 QRect 绑定调用。
+    ordered = sorted(
+        ((y, x, xr, yb, xr - x, yb - y) for x, y, xr, yb in rects),
+        key=lambda item: item[0],
+    )
+    buckets = {}
+    for item in ordered:
+        y, x, xr, yb, w, h = item
+        for b in range(x >> 6, ((xr - 1) >> 6) + 1):
+            active = buckets.get(b)
+            if active:
+                kept = []
+                for other in active:
+                    if other[3] <= y:
+                        continue
+                    kept.append(other)
+                    oy, ox, oxr, oyb, ow, oh = other
+                    if ox < xr and x < oxr:
+                        iw = (xr if xr < oxr else oxr) - (x if x > ox else ox)
+                        if iw > .35 * (w if w < ow else ow):
+                            ih = (yb if yb < oyb else oyb) - (y if y > oy else oy)
+                            if ih > .4 * (h if h < oh else oh):
+                                rows[oy:yb if yb > oyb else oyb] = True
+                kept.append(item)
+                buckets[b] = kept
+            else:
+                buckets[b] = [item]
+
+    # 细负号/短横只覆盖行中段几像素，把直接命中它的同基线字形整高并入 rows，避免低位小数点或逗号漏网。
+    if rows.any():
+        seed = rows.copy()
+        for _, y, _, yb in rects:
+            if seed[y:yb].any():
+                rows[y:yb] = True
+
+    visible = [glyph for glyph, (_, y, _, yb) in zip(glyphs, rects) if not rows[y:yb].any()]
     return visible, rows
 
 
