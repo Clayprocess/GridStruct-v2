@@ -36,27 +36,4 @@ function navigation() {
   highlight();
 }
 
-function download() {
-  const copy = document.getElementById('copy-command');
-  const code = document.getElementById('download-cmd');
-  let timer;
-  copy.onclick = async () => {
-    let copied;
-    try {
-      await navigator.clipboard.writeText(code.textContent);
-      copied = true;
-    } catch {
-      // 本地文件或公司策略可能禁止剪贴板 API；失败时留下选区供手动复制。
-      const selection = window.getSelection();
-      selection.selectAllChildren(code);
-      copied = document.execCommand('copy');
-      if (copied) selection.removeAllRanges();
-    }
-    copy.textContent = copied ? '已复制' : '请按 Ctrl+C';
-    clearTimeout(timer);
-    timer = setTimeout(() => { copy.textContent = '复制命令'; }, 1800);
-  };
-}
-
 navigation();
-download();
