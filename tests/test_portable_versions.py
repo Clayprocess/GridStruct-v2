@@ -125,7 +125,8 @@ def test_portable_readme(tmp_path):
     assert data.startswith(b"\xef\xbb\xbf")
     text = path.read_text(encoding="utf-8-sig")
     for entry in (*NAMES[:2], "D:\\GridStruct", "OneDrive", "Windows 安装包", "开始菜单快捷方式",
-                  "划词查词与翻译", "提取表格", "user-data", "自定义术语表", "离线翻译扩展包",
+                  "划词查词与翻译", "提取表格", "全局快捷键", "设置 → 快捷键",
+                  "user-data", "自定义术语表", "离线翻译扩展包",
                   "设置 → 关于", "检查更新", "设置 → 常规", "开机自启", "设置 → 应用",
                   "默认会保留 user-data 里的个人数据", "项目主页",
                   "https://gridstruct.clayclay.cc/\n", "https://gridstruct.clayclay.cc/guide"):
