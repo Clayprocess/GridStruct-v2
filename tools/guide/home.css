@@ -123,7 +123,7 @@ html { background: var(--m-night) }
 .act-theater .steps h2 { font-size: var(--m-fs-h2-split); margin-bottom: 12px }
 .act-theater .steps > p { font-size: var(--m-fs-body); line-height: 1.8; color: var(--m-t-text); max-width: 36ch }
 .act-theater .modes { margin-top: 32px }
-.act-theater .sequence { height: clamp(460px, 35vw, 570px) }
+.act-theater { --stage-h: clamp(476px, 35vw, 570px) }
 
 .inline-more {
   display: inline-flex; align-items: center; gap: 6px; margin-top: 24px;
@@ -145,11 +145,10 @@ html { background: var(--m-night) }
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: clamp(28px, 3vw, 48px) clamp(24px, 2.6vw, 42px);
 }
-.checker-card { min-width: 0; display: flex; flex-direction: column }
+.checker-card { min-width: 0; display: flex; flex-direction: column; --stage-h: clamp(416px, 29.5vw, 488px) }
 .checker-card .cinema { border-radius: 20px; border: 0; box-shadow: none }
-.checker-card .sequence { height: clamp(396px, 28.5vw, 488px) }
-.checker-card .art { inset: 34px 28px 62px; font-size: clamp(11px, 1.68cqw, 13px) }
-.checker-card [data-stage=words] .art { inset: 52px 28px 58px }
+.checker-card .art { inset: 32px 28px 66px; font-size: clamp(11px, 1.68cqw, 13px) }
+.checker-card [data-stage=words] .art { inset: 52px 28px 64px }
 
 .checker-card--dark .cinema {
   background: radial-gradient(ellipse 76% 64% at 50% 44%, var(--m-night-card-hi) 0%, var(--m-night-card) 58%, var(--m-night-card-lo) 100%);
@@ -183,7 +182,7 @@ html { background: var(--m-night) }
 }
 #excel .steps { grid-column: 2; grid-row: 1 }
 #excel .cinema { grid-column: 1; grid-row: 1 }
-#excel .sequence { height: clamp(430px, 31vw, 536px) }
+#excel { --stage-h: clamp(464px, 32vw, 536px) }
 #excel .steps h2 { font-size: var(--m-fs-h2-split); margin-bottom: 12px }
 #excel .steps > p { font-size: var(--m-fs-body); line-height: 1.8; color: var(--m-t-text); max-width: 38ch }
 #excel .modes { margin-top: 32px }
@@ -211,8 +210,7 @@ html { background: var(--m-night) }
 .security-section { padding-top: clamp(52px, 4.8vw, 78px); border-top: 1px solid var(--m-t-line) }
 .security-section .section-head h2 { font-size: var(--m-fs-h2-split) }
 .security-demos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(26px, 2.8vw, 44px) }
-.optical-item { min-width: 0; display: flex; flex-direction: column }
-.optical-item .sequence { height: clamp(380px, 26.5vw, 456px) }
+.optical-item { min-width: 0; display: flex; flex-direction: column; --stage-h: clamp(412px, 27.5vw, 464px) }
 .optical-meta { margin-top: 20px; padding-inline: 2px }
 .optical-meta h3 { font-size: 15.5px; font-weight: 500; color: var(--m-t-ink); margin-bottom: 6px }
 .optical-meta p { font-size: 13.5px; line-height: 1.78; color: var(--m-t-text); max-width: 48ch }
@@ -255,9 +253,9 @@ html { background: var(--m-night) }
   .glass-dock { grid-template-columns: 1fr; border-radius: 22px; padding: 5px; gap: 5px }
   .hero-footnote { margin-top: 18px }
   .hero-footnote > span { border-radius: 14px; padding: 7px 12px; font-size: 11.5px }
-  .act-theater .art { inset: 16px 12px 58px }
-  .checker-card .art { inset: 22px 14px 60px }
-  .checker-card [data-stage=words] .art { inset: 50px 14px 58px }
+  .act-theater .art { inset: 16px 12px 66px }
+  .checker-card .art { inset: 22px 14px 66px }
+  .checker-card [data-stage=words] .art { inset: 50px 14px 64px }
   .dl-card { padding: 26px 20px }
   .dl-card .dl-btn { width: 100% }
 }

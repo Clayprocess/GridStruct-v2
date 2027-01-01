@@ -46,6 +46,8 @@
 }
 
 .sequence { animation: scene-in .38s var(--m-ease); user-select: none; pointer-events: none; position: relative; z-index: 2 }
+/* 非工作台舞台统一由自定义属性控制高度，避免外层容器与单舞台选择器优先级打架。 */
+.stage:not([data-stage=workbench]) .sequence { height: var(--stage-h, 460px) }
 @keyframes scene-in { from { opacity: 0 } to { opacity: 1 } }
 
 /* 以舞台而非视口为容器，嵌在分栏或说明正文里的合成样张保持清晰字号。 */
@@ -60,7 +62,7 @@
 }
 .depth { position: absolute; inset: 0; opacity: 0; pointer-events: none }
 
-.art { position: absolute; inset: 0 0 54px; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; font-size: 13.5px; line-height: 1.5; font-variant-numeric: tabular-nums; filter: blur(0) }
+.art { position: absolute; inset: 18px 22px 66px; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; font-size: 13.5px; line-height: 1.5; font-variant-numeric: tabular-nums; filter: blur(0) }
 .art > * { grid-area: 1/1 }
 .pointer { opacity: 0; position: absolute; top: -1px; left: -1px; width: 20px; height: 26px; transform-origin: 1px 1px; filter: drop-shadow(0 1px 1px var(--m-dim)); z-index: 4 }
 .pointer::before, .pointer::after { content: ''; position: absolute; inset: 0; background: var(--m-white); clip-path: polygon(0 0,100% 61%,56% 65%,32% 100%) }
@@ -107,7 +109,7 @@
   background: radial-gradient(ellipse 84% 76% at 50% 46%, var(--m-night-stage-hi) 0%, var(--m-night-stage-mid) 62%, var(--m-night-stage-lo) 100%);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--m-white) 4.8%, transparent);
 }
-[data-stage=capture] .art { inset: 24px 30px 62px }
+[data-stage=capture] .art { inset: 22px 28px 66px }
 [data-stage=capture] .captions, [data-stage=capture] .restart { color: color-mix(in srgb, var(--m-ivory) 78%, transparent) }
 [data-stage=capture] .restart:hover { color: var(--m-dark-ink) }
 [data-stage=capture] [data-mode=crop] .report {
@@ -298,12 +300,13 @@
   border-radius: 22px;
   background: radial-gradient(ellipse 72% 72% at 50% 48%, var(--m-light-stage-hi) 0%, var(--m-light-stage-mid) 68%, var(--m-light-stage-lo) 100%);
 }
-.comparison { width: min(76%, 560px); display: grid; justify-items: center; font-size: clamp(12px, 1.85cqw, 16px) }
-.comparison .report { width: 91%; padding: 1.25em 1.6em 2.1em; font-size: inherit; border-radius: 8px }
-.comparison .field { padding-block: .8em; border: 0 }
-.comparison .field span { font-size: 1.26em }
-.book { position: relative; width: 100%; margin-top: -1.45em; border-radius: 10px }
-.book .bar { font-size: .88em; padding: .95em 1.15em; color: var(--m-excel) }
+.comparison { width: min(76%, 550px); display: grid; justify-items: center; font-size: clamp(11.5px, 1.72cqw, 15px) }
+.comparison .report { width: 91%; padding: 1.05em 1.5em 1.85em; font-size: inherit; border-radius: 8px }
+.comparison .field { padding-block: .65em; border: 0 }
+.comparison .field span { font-size: 1.22em }
+.book { position: relative; width: 100%; margin-top: -1.35em; border-radius: 10px }
+.book .bar { font-size: .88em; padding: .82em 1.1em; color: var(--m-excel) }
+.book .exported td { height: 2.25em }
 .book .exported td:nth-child(2) { width: 22% }
 .book .exported td:nth-child(3) { width: 48% }
 .book .exported td:last-child { text-align: center; color: var(--c-text); font-size: .88em }
@@ -312,7 +315,7 @@
 [data-mode=account] .exported tr:nth-child(3) td:nth-child(3), [data-mode=notes] .exported tr:nth-child(3) td:nth-child(3) { text-align: left }
 [data-mode=notes] .exported tr:last-child td:not(:first-child) { color: var(--m-error); background: var(--m-error-bg) }
 [data-mode=notes] .exported tr:last-child td:last-child::after { content: ''; position: absolute; right: 0; top: 0; border: 5px solid transparent; border-top-color: var(--m-error); border-right-color: var(--m-error) }
-.comment { display: none; position: absolute; top: calc(100% + 6px); right: 0; padding: 10px 14px; font-size: 11.5px; color: var(--c-text); border-radius: 8px }
+.comment { display: none; position: absolute; top: calc(100% + 6px); right: 0; padding: 8px 13px; font-size: 11.5px; color: var(--c-text); border-radius: 8px }
 [data-mode=notes] .comment { display: block }
 [data-mode=notes] .comparison { padding-bottom: 44px }
 
@@ -399,7 +402,7 @@
   .pane .bar { height: 3em }
 }
 @container (max-width: 600px) {
-  .art { font-size: 12px }
+  .art { inset: 14px 12px 66px; font-size: 12px }
   .js .playback { bottom: 12px; left: 10px; gap: 2px }
   .js .captions { inset: auto 12px 12px 94px; font-size: 11.5px; text-align: left; justify-items: start }
   .report, [data-stage=capture] [data-mode=crop] .report, .redaction, .roll { width: 92% }

@@ -82,10 +82,11 @@ article p a { color: var(--m-indigo) }
 article p a:hover { text-decoration: underline; text-underline-offset: 4px }
 strong { color: var(--m-t-ink); font-weight: 560 }
 
-/* 内嵌交互演示舞台：穿插在正文之间，14 寸本克制尺寸，不撑破阅读栏。 */
+/* 内嵌交互演示舞台：通过 --stage-h 按舞台独立定高并预留底栏字幕安全区，避免覆盖单舞台规则。 */
 .guide-demo {
   margin: 18px 0 12px;
   overflow-wrap: normal;
+  --stage-h: clamp(418px, 31vw, 456px);
 }
 .guide-demo figcaption {
   margin-top: 10px;
@@ -93,14 +94,13 @@ strong { color: var(--m-t-ink); font-weight: 560 }
 }
 .guide-demo .stage > .modes { gap: 24px; margin-bottom: 14px; font-size: 12.5px }
 .guide-demo .cinema { width: min(100%, 840px); margin-inline: auto }
-.guide-demo .stage:not([data-stage=workbench]) .sequence { height: clamp(356px, 27vw, 430px) }
-.guide-demo .art { inset: 22px 24px 58px; font-size: clamp(11px, 1.58cqw, 13px) }
-.guide-demo [data-stage=capture] .sequence { height: clamp(390px, 30vw, 468px) }
-.guide-demo [data-stage=words] .art { inset: 20px 24px 58px }
+.guide-demo .art { inset: 22px 24px 68px; font-size: clamp(11px, 1.58cqw, 13px) }
+.guide-demo [data-stage=capture] { --stage-h: clamp(476px, 35vw, 516px) }
+.guide-demo [data-stage=words] .art { inset: 20px 24px 66px }
 .guide-demo [data-stage=workbench] .cinema { width: min(100%, 880px) }
-.guide-demo [data-stage=excel] .sequence { height: clamp(370px, 28vw, 444px) }
-.guide-demo [data-stage=memory] .sequence,
-.guide-demo [data-stage=update] .sequence { height: clamp(360px, 26.5vw, 424px) }
+.guide-demo [data-stage=excel] { --stage-h: clamp(468px, 34vw, 504px) }
+.guide-demo [data-stage=memory],
+.guide-demo [data-stage=update] { --stage-h: clamp(430px, 31vw, 464px) }
 .guide-demo [data-stage=pin] .cinema {
   background: radial-gradient(ellipse 76% 64% at 50% 44%, var(--m-night-card-hi) 0%, var(--m-night-card) 58%, var(--m-night-card-lo) 100%);
 }
@@ -168,7 +168,7 @@ strong { color: var(--m-t-ink); font-weight: 560 }
   section > * { grid-column: 1 }
   section > h3 { margin-top: 16px }
   section > h3 + * { margin-top: 0 }
-  .guide-demo .art { inset: 14px 12px 54px }
+  .guide-demo .art { inset: 14px 12px 68px }
   .sheet:not(.keys) tr { display: block; padding-block: 14px; border-top: 1px solid var(--m-t-line) }
   .sheet:not(.keys) tr > * { display: block; width: 100%; padding: 0; border: 0 }
   .sheet:not(.keys) th { margin-bottom: 6px }

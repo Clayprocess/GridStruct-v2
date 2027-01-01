@@ -183,48 +183,77 @@ def test_download_worker(tmp_path):
     subprocess.run(['node', ROOT / 'tests/check_download_worker.mjs', tmp_path / '_worker.js'], check=True)
 
 
+ALLOWED_EXTERNAL_ICONS = {
+    PROJECT: 'github',
+    POLICY: 'lock',
+    DOWNLOAD: 'download',
+    INSTALLER: 'download',
+    'https://clayclay.cc/': 'home',
+}
+
+
+def assert_link_icons_and_origins(doc, cross, is_home):
+    css = text(doc.find('head/style'))
+    seen = []
+    for link in doc.iter('a'):
+        href = link.get('href')
+        assert href, '链接缺少 href 属性'
+        path = href.partition('#')[0]
+        if link.get('class') == 'brand':
+            assert href == '#top' and not link.text
+            assert link[0].get('aria-hidden') == 'true' and link[0].find('svg') is not None
+            continue
+        if path:
+            assert path in ALLOWED_EXTERNAL_ICONS or path == cross, f'发现未授权外链或跨页地址：{href!r}'
+        else:
+            assert href.startswith('#'), f'非锚点链接路径为空：{href!r}'
+        icons = [child for child in link if child.tag == 'i' and (child.get('class') or '').startswith('icon ')]
+        if not icons:
+            # 顶栏节内导航与页脚功能导览文字链无前置图标，且只能指向本页锚点。
+            assert not path and href.startswith('#'), f'无图标链接不得指向外链或跨页：{href!r}'
+            continue
+        assert len(icons) == 1 and not link.text and text(link)
+        icon_node = icons[0]
+        assert icon_node.get('aria-hidden') == 'true' and not text(icon_node) and not len(icon_node)
+        name = icon_node.get('class').removeprefix('icon ')
+        if path in ALLOWED_EXTERNAL_ICONS:
+            assert name == ALLOWED_EXTERNAL_ICONS[path], f'外链 {href!r} 图标不匹配：{name!r}'
+        elif path == cross:
+            assert name in (('description', 'keyboard') if is_home else ('gridstruct',)), f'跨页链接 {href!r} 图标不匹配：{name!r}'
+        elif href == '#top':
+            assert name in ('arrow-right', 'gridstruct')
+        seen.append(name)
+        folder = 'app' if name == 'gridstruct' else 'icons'
+        svg = (ROOT / f'assets/{folder}/{name}.svg').read_text(encoding='utf-8')
+        data = b64encode(svg.encode()).decode()
+        assert f'.icon.{name} {{ mask-image: url(data:image/svg+xml;base64,{data});' in css
+    assert seen.count('github') == 2
+    assert seen.count('home') == (1 if is_home else 2)
+    assert seen.count('arrow-right') == 1 and '.footer-bottom .arrow-right { rotate: -90deg }' in css
+    assert seen.count('download') == (7 if is_home else 5)
+    assert seen.count('gridstruct') == (1 if is_home else 2)
+
+
 def test_link_icons_and_origins(page, site):
     for doc, cross, is_home in [(page, 'https://gridstruct.clayclay.cc/', False),
                                 (site[0], './guide.html', True),
                                 (site[1], './index.html', False)]:
-        expected = {
-            PROJECT: 'github', POLICY: 'lock', DOWNLOAD: 'download', INSTALLER: 'download',
-            'https://clayclay.cc/': 'home',
-        }
-        css = text(doc.find('head/style'))
-        seen = []
-        for link in doc.iter('a'):
-            href = link.get('href')
-            path = href.partition('#')[0]
-            if link.get('class') == 'brand':
-                assert href == '#top' and not link.text
-                assert link[0].get('aria-hidden') == 'true' and link[0].find('svg') is not None
-                continue
-            icons = [child for child in link if child.tag == 'i' and (child.get('class') or '').startswith('icon ')]
-            if not icons:
-                # 顶栏节内导航与页脚功能导览文字链无前置图标，且只能指向本页锚点。
-                assert href.startswith('#')
-                continue
-            assert len(icons) == 1 and not link.text and text(link)
-            icon_node = icons[0]
-            assert icon_node.get('aria-hidden') == 'true' and not text(icon_node) and not len(icon_node)
-            name = icon_node.get('class').removeprefix('icon ')
-            if path in expected:
-                assert name == expected[path]
-            elif path == cross:
-                assert name in (('description', 'keyboard') if is_home else ('gridstruct',))
-            elif href == '#top':
-                assert name in ('arrow-right', 'gridstruct')
-            seen.append(name)
-            folder = 'app' if name == 'gridstruct' else 'icons'
-            svg = (ROOT / f'assets/{folder}/{name}.svg').read_text(encoding='utf-8')
-            data = b64encode(svg.encode()).decode()
-            assert f'.icon.{name} {{ mask-image: url(data:image/svg+xml;base64,{data});' in css
-        assert seen.count('github') == 2
-        assert seen.count('home') == (1 if is_home else 2)
-        assert seen.count('arrow-right') == 1 and '.footer-bottom .arrow-right { rotate: -90deg }' in css
-        assert seen.count('download') == (7 if is_home else 5)
-        assert seen.count('gridstruct') == (1 if is_home else 2)
+        assert_link_icons_and_origins(doc, cross, is_home)
+
+
+def test_unknown_external_link_rejected(tmp_path):
+    build_site(tmp_path)
+    home_html = (tmp_path / 'index.html').read_text(encoding='utf-8')
+    guide_html = (tmp_path / 'guide.html').read_text(encoding='utf-8')
+    # 替换为未知外链主机时，白名单门禁必须立即失败，不能静默放行。
+    tampered_home = home_html.replace(f'href="{PROJECT}"', 'href="https://unexpected.example.org/"', 1)
+    with pytest.raises(AssertionError, match='未授权外链'):
+        assert_link_icons_and_origins(parse(tampered_home), './guide.html', True)
+    with pytest.raises(AssertionError, match='未授权外链'):
+        assert_home_to_guide_links(parse(tampered_home), parse(guide_html), './guide.html')
+    tampered_guide = guide_html.replace('href="#start"', 'href="https://unexpected.example.org/"', 1)
+    with pytest.raises(AssertionError, match='未授权外链'):
+        assert_link_icons_and_origins(parse(tampered_guide), './index.html', False)
 
 
 def test_version_download_and_help(page):
@@ -376,10 +405,11 @@ def assert_home_to_guide_links(home, guide, guide_href):
     ids = {node.get('id') for node in guide.findall('.//*[@id]')}
     fragments = set()
     for anchor in home.iter('a'):
-        path, _, fragment = anchor.get('href').partition('#')
-        if not path or (path.startswith('https://') and not fragment):
+        href = anchor.get('href')
+        path, _, fragment = href.partition('#')
+        if not path or (path in ALLOWED_EXTERNAL_ICONS and not fragment):
             continue
-        assert path == guide_href
+        assert path == guide_href, f'发现未授权外链或非预期跨页地址：{href!r}'
         if fragment:
             assert fragment in ids
         fragments.add(fragment)
