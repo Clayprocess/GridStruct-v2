@@ -510,7 +510,7 @@ def test_guide(site, tmp_path):
     html = objects["guide.html"].decode()
     assert 'href="https://github.com/Clayprocess/GridStruct-v2/blob/master/docs/CODE_SIGNING_POLICY.md"' in html
     assert html.count('href="https://gridstruct.clayclay.cc/download"') == 2
-    assert html.count('href="https://gridstruct.clayclay.cc/download/installer"') == 1
+    assert html.count('href="https://gridstruct.clayclay.cc/download/installer"') == 2
     assert "download-cmd" not in html and "curl.exe" not in html
     assert "GridStruct-V2-v" not in html and "-C -" not in html
     assert "<details " in html and "<details open" not in html

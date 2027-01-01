@@ -1,4 +1,6 @@
-"""项目主页中的合成样张。纸面、识别结果和对照译表共用同一份明细。"""
+"""项目主页与使用说明共用的合成样张与交互舞台。"""
+
+from .common import icon
 
 
 def icons(names):
@@ -191,8 +193,8 @@ def memory():
 
 
 def update():
-    layers = ''.join(f'<div class="layer bar lift">{icons(icon)}<div>{name}<small>{title}</small></div>'
-                     f'<span>{state}</span></div>' for icon, name, title, state in (
+    layers = ''.join(f'<div class="layer bar lift">{icons(glyph)}<div>{name}<small>{title}</small></div>'
+                     f'<span>{state}</span></div>' for glyph, name, title, state in (
                          ('table', 'app', '程序与界面', '<i class="progress"></i><i class="icon check"></i>'),
                          ('scan-text', 'models', '识别模型', '未变动'), ('settings', 'runtime', '共享运行库', '未变动')))
     return f'''<div class="package">{layers}<div class="safe bar">{icons('lock')} user-data　/　离线翻译包</div>
@@ -225,16 +227,17 @@ STAGES = {
             (0, '在其他软件里选中这句英文'), (2400, '按 Alt+T，或点已启用的翻译图标'),
             (4900, '复制译文前，核对一下增长率'))),
     ),
+    # 逐格核对是工作台最高频核心流程，排首位并默认激活；去红蓝章与纠偏放末位。
     'workbench': (
-        ('scan', '去红蓝章与纠偏', scan, 3700, (
-            (0, '先看扫描页有没有歪斜、盖章'), (2400, '按 Ctrl+Alt+D，自动估算角度并扶正'),
-            (4600, '局部去章后，再核对红字负数和彩色表头'))),
         ('review', 'F8 / Ctrl+Enter 逐格核对', desk, 2900, (
             (0, '按 F8，跳到这张表的下一处待核格'), (2100, '对照原图，把 9G.00 改成 96.00'),
             (4750, '按 Ctrl+Enter 提交，这张表的金额对上了'), (7150, '本表核完，接着核对下一页的金额'))),
         ('join', '跨页续表与对照译表', lambda: desk(True), 8780, (
             (0, '两页逐列对齐，重复的表头只留一行'), (3200, '遇到新增列或对不上的表头，分表保留'),
             (5100, '按 Ctrl+3，展开译表对照品名和金额'))),
+        ('scan', '去红蓝章与纠偏', scan, 3700, (
+            (0, '先看扫描页有没有歪斜、盖章'), (2400, '按 Ctrl+Alt+D，自动估算角度并扶正'),
+            (4600, '局部去章后，再核对红字负数和彩色表头'))),
     ),
     'grid': (
         ('grid', '调整网格', adjust, 5340, (
@@ -275,12 +278,12 @@ STEPS = {
 }
 
 
-def stage(chapter, heading='', intro=''):
+def stage(chapter, heading='', intro='', more_href='', more_label=''):
     buttons, scenes = [], []
     for i, (name, title, render, poster, cues) in enumerate(STAGES[chapter]):
-        button = f'<button aria-pressed="{str(i == 0).lower()}" aria-controls="scene-{name}">{title}</button>'
+        button = f'<button type="button" aria-pressed="{str(i == 0).lower()}" aria-controls="scene-{name}">{title}</button>'
         if heading:
-            button = f'<div class="step">{button}<div><p>{STEPS[name]}</p></div></div>'
+            button = f'<div class="step"><span class="step-track" aria-hidden="true"><i></i></span>{button}<div><p>{STEPS[name]}</p></div></div>'
         buttons.append(button)
         captions = ''.join(f'<span data-at="{at}">{caption}</span>' for at, caption in cues)
         description = '。'.join(caption for _, caption in cues)
@@ -291,9 +294,10 @@ role="img" aria-label="{description}"{' hidden' if i else ''}>
     modes = f'<div class="modes">{"".join(buttons)}</div>' if len(buttons) > 1 else ''
     label = heading or '、'.join(scene[1] for scene in STAGES[chapter])
     if heading:
-        modes = f'<div class="steps"><h2>{heading}</h2><p>{intro}</p>{modes}</div>'
+        more = f'<a class="inline-more" href="{more_href}">{icon("description")}{more_label} →</a>' if more_href else ''
+        modes = f'<div class="steps"><h2>{heading}</h2><p>{intro}</p>{modes}{more}</div>'
     return f'''<div class="stage" data-stage="{chapter}" role="group" aria-label="{label}演示">
 {modes}<div class="cinema"><div class="depth" aria-hidden="true"></div>{''.join(scenes)}
-<div class="playback"><button class="transport" aria-label="暂停">
+<div class="playback"><button type="button" class="transport" aria-label="暂停">
 <svg class="ring" aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" pathLength="100"/></svg></button>
-<button class="restart" aria-label="重播">{icons('rotate-ccw')}</button></div></div></div>'''
+<button type="button" class="restart" aria-label="重播">{icons('rotate-ccw')}</button></div></div></div>'''

@@ -1,4 +1,4 @@
-"""独立生成 GridStruct 使用说明，默认回链项目主页，供 Windows 安装版和便携版共用。"""
+"""独立生成 GridStruct 使用说明，默认回链项目主页，供安装版和便携版共用。"""
 
 import argparse
 from pathlib import Path
@@ -25,23 +25,30 @@ def render_manual(edition, home_href):
         ('privacy', '隐私与卸载', '隐私与卸载', reference.privacy()),
         ('shortcuts', '快捷键', '快捷键全景速查', reference.shortcuts()),
     )
-    back = (home, icon('gridstruct') + '返回项目主页')
-    nav = [back, *((f'#{key}', icon(CHAPTER_ICONS[key]) + short) for key, short, _, _ in chapters if key != 'privacy')]
+    nav = [
+        (home, f'{icon("gridstruct")}返回项目主页'),
+        *((f'#{key}', short) for key, short, _, _ in chapters if key != 'privacy'),
+    ]
     toc = ''.join(f'<a href="#{key}">{icon(CHAPTER_ICONS[key])}{title}</a>' for key, _, title, _ in chapters)
-    sections = []
-    for key, _, title, content in chapters:
-        demo = ''
-        if key in ('capture', 'desktop', 'workbench', 'excel', 'settings'):
-            demo = f'<a href="{home}#{key}">{icon("gridstruct")}看动图演示</a>'
-        sections.append(f'<section id="{key}"><div class="heading"><h2>{title}</h2>{demo}</div>\n{content}</section>')
-    main = f'''<div class="intro">
-<div><h1>GridStruct-V2 使用说明</h1><span class="platform">{BADGE}</span>
-<p>从第一张截图到核对整份报表，按手头的任务查找操作。<br>按 <kbd>Ctrl+F</kbd> 搜全文，或直接查<a href="#shortcuts">{icon('keyboard')}快捷键</a>。</p>
-<a class="tour" href="{home}">{icon("gridstruct")}查看项目主页动态演示 →</a></div>
-<div>{edition.download()}</div></div>
-<div class="manual"><nav id="chapters" aria-label="使用说明目录">{toc}</nav>
-<article>{''.join(sections)}</article></div>'''
-    return edition.document('guide', 'GridStruct 使用说明', nav, back, main)
+    sections = [
+        f'<section id="{key}"><div class="heading"><h2>{title}</h2></div>\n{content}</section>'
+        for key, _, title, content in chapters
+    ]
+    main = f'''<div class="container">
+<div class="intro">
+<div class="intro-copy">
+<span class="platform">{BADGE}</span>
+<h1>GridStruct 使用说明</h1>
+<p>从第一张截图到核对整份报表，按手头的任务查找操作，各章节已直接内嵌可交互演示。按 <kbd>Ctrl+F</kbd> 搜全文，或直接查<a href="#shortcuts">{icon('keyboard')}快捷键全景速查</a>。</p>
+</div>
+{edition.manual_download()}
+</div>
+<div class="manual">
+<nav id="chapters" aria-label="使用说明目录">{toc}</nav>
+<article>{''.join(sections)}</article>
+</div>
+</div>'''
+    return edition.document('guide', 'GridStruct 使用说明', nav, home, main, theme='light')
 
 
 def render_guide(version, base_url=BASE_URL, home_href=HOME_URL):
