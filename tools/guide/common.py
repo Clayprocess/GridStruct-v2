@@ -69,8 +69,26 @@ def stylesheet(page, body, geometry):
     return '\n'.join(rules)
 
 
+# 仅 Pages 站点构建使用，不影响独立 R2 手册或本地离线演示。
+WEB_STATS_FOOTER = """<details hidden data-clay-stats-controls>
+<summary>网站访问统计（自愿）</summary>
+<p>同意后，本站在本浏览器保存随机标识，估算访客数、浏览量和下载按钮点击量（不代表下载完成），并汇总网络出口所在的大致国家或城市。不跨站识别，不保存原始 IP、完整网址或搜索词，不读取 GridStruct 客户端中的截图、文档或其他活动。退出会停止统计并删除本地识别标识，已经汇总的数据不会反算。清除浏览器数据或切换浏览器可能重复计数。拒绝不影响任何功能。</p>
+<p><button type="button" data-clay-stats-opt-in>同意统计</button> <button type="button" data-clay-stats-opt-out>关闭统计</button></p>
+<span role="status" aria-live="polite" data-clay-stats-status>默认不统计。</span>
+</details>"""
+WEB_STATS_STYLE = """
+footer > [data-clay-stats-controls] { width: var(--nav-width); margin-inline: auto; padding-bottom: 24px; }
+[data-clay-stats-controls] > p { margin-top: 8px; max-width: 80ch; }
+[data-clay-stats-controls] button { border: 1px solid currentColor; border-radius: 6px; padding: 4px 12px; }
+[data-clay-stats-controls] button:disabled { opacity: .5; cursor: default; }
+[data-clay-stats-controls] > [data-clay-stats-status] { display: block; margin-top: 8px; }"""
+WEB_STATS_SCRIPT = '\n<script defer src="/_claystats/client.js" referrerpolicy="no-referrer"></script>'
+
+
 class Edition:
-    def __init__(self, version, base_url):
+    def __init__(self, version, base_url, *, web_stats=False):
+        self.download_marker = ' data-clay-download' if web_stats else ''
+        self.web_stats = web_stats
         portable_url(default_version() if version is None else version, base_url)
         self.installer = DOWNLOAD_URL + '/installer'
         self.mark = (ROOT / 'assets/app/gridstruct.svg').read_text(encoding='utf-8').strip()
@@ -78,8 +96,8 @@ class Edition:
         self.favicon = quote(self.mark.replace('currentColor', TOKENS['APP_EXE_ICON_COLOR']))
 
     def buttons(self):
-        return (f'<a href="{DOWNLOAD_URL}" class="primary" download>{icon("download")}下载便携版（ZIP）</a>\n'
-                f'<a href="{self.installer}" class="primary" download>{icon("download")}下载安装包（免管理员）</a>')
+        return (f'<a href="{DOWNLOAD_URL}" class="primary" download{self.download_marker}>{icon("download")}下载便携版（ZIP）</a>\n'
+                f'<a href="{self.installer}" class="primary" download{self.download_marker}>{icon("download")}下载安装包（免管理员）</a>')
 
     def download(self):
         return f'''<div id="download">
@@ -95,12 +113,12 @@ class Edition:
 <button class="menu" aria-expanded="false" aria-controls="navigation" hidden>目录</button>
 <nav id="navigation" aria-label="主导航">{nav}</nav>
 <a href="{PROJECT}">{icon("github")}GitHub</a>
-<a href="{DOWNLOAD_URL}" download>{icon("download")}下载</a>
+<a href="{DOWNLOAD_URL}" download{self.download_marker}>{icon("download")}下载</a>
 </div></header>
 <main>{main}</main>
 <footer><div><span>GridStruct-V2 · Windows</span><a href="{href}">{label}</a>
 <a href="https://clayclay.cc/">{icon("home")}Clay Bai</a><a href="{PROJECT}">{icon("github")}GitHub</a>
-<a href="#top">{icon("arrow-right")}回到顶部</a></div></footer>'''
+<a href="#top">{icon("arrow-right")}回到顶部</a></div>{WEB_STATS_FOOTER if self.web_stats else ""}</footer>'''
         script = '\n'.join((ASSETS / f'{name}.js').read_text(encoding='utf-8') for name in ('common', page))
         return f'''<!doctype html>
 <html lang="zh-CN">
@@ -110,11 +128,11 @@ class Edition:
 <meta name="color-scheme" content="light">
 <title>{brand}</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,{self.favicon}">
-<style>{stylesheet(page, body, geometry)}</style>
+<style>{stylesheet(page, body, geometry)}{WEB_STATS_STYLE if self.web_stats else ""}</style>
 </head>
 <body id="top">
 {body}
-<script>{script}</script>
+<script>{script}</script>{WEB_STATS_SCRIPT if self.web_stats else ""}
 </body>
 </html>
 '''
