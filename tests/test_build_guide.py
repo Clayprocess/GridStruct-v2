@@ -114,6 +114,61 @@ def test_unversioned_site(tmp_path):
         assert text(page.find('.//footer/div/span')) == 'GridStruct-V2 · Windows'
 
 
+def test_web_stats_are_pages_only_and_preserve_downloads(tmp_path):
+    from tools.guide.common import WEB_STATS_FOOTER, WEB_STATS_SCRIPT, WEB_STATS_STYLE
+
+    settings = dict(version='0.5.4', home_href='/', guide_href='/guide')
+    original, enabled, local, custom = (tmp_path / name for name in ('original', 'stats', 'local', 'custom'))
+    build_site(original, web_stats=False, **settings)
+    # 真实站点部署命令默认保留已生效的统计；普通本地预览和其他源不会引入脚本。
+    build_site(enabled, **settings)
+    build_site(local, version='0.5.4')
+    build_site(custom, base_url='https://updates.example.org/stable', **settings)
+    for name in ('index.html', 'guide.html'):
+        before = (original / name).read_text(encoding='utf-8')
+        after = (enabled / name).read_text(encoding='utf-8')
+        for untracked in (before, (local / name).read_text(encoding='utf-8'),
+                          (custom / name).read_text(encoding='utf-8')):
+            assert 'data-clay-stats-' not in untracked and '/_claystats/' not in untracked
+            assert 'data-clay-download' not in untracked
+        for fragment in (WEB_STATS_FOOTER, WEB_STATS_SCRIPT, WEB_STATS_STYLE):
+            assert after.count(fragment) == 1
+        page_with_stats = parse(after)
+        controls, = [node for node in page_with_stats.iter() if 'data-clay-stats-controls' in node.attrib]
+        assert 'hidden' in controls.attrib
+        for action in ('opt-in', 'opt-out'):
+            button, = [node for node in controls.iter() if f'data-clay-stats-{action}' in node.attrib]
+            assert button.tag == 'button' and button.get('type') == 'button'
+        status, = [node for node in controls.iter() if 'data-clay-stats-status' in node.attrib]
+        assert status.get('aria-live') == 'polite'
+        marked = [node for node in page_with_stats.iter() if 'data-clay-download' in node.attrib]
+        downloads = [link for link in page_with_stats.iter('a') if 'download' in link.attrib]
+        assert marked == downloads and len(marked) == (5 if name == 'index.html' else 3)
+        assert len([link for link in marked if link.get('href') == DOWNLOAD + '/installer']) == (
+            2 if name == 'index.html' else 1)
+        assert all(link.get('class') == 'primary'
+                   for link in marked if link.get('href') == DOWNLOAD + '/installer')
+        assert all(link.get('href') in (DOWNLOAD, DOWNLOAD + '/installer')
+                   for link in marked)
+        assert all('download' in node.attrib for node in marked)
+        assert after.replace(WEB_STATS_FOOTER, '').replace(WEB_STATS_SCRIPT, '').replace(
+            WEB_STATS_STYLE, '').replace(' data-clay-download', '') == before
+    for name in ('favicon.ico', '_routes.json', '_worker.js'):
+        assert (enabled / name).read_bytes() == (original / name).read_bytes()
+    r2_guide = tmp_path / 'r2-guide.html'
+    build_guide(r2_guide, version='0.5.4')
+    assert all(marker not in r2_guide.read_text(encoding='utf-8')
+               for marker in ('/_claystats/', 'data-clay-stats-', 'data-clay-download'))
+    options = ['--version', '0.5.4', '--home-href', '/', '--guide-href', '/guide']
+    for suffix, flag, expected in [('default', [], enabled), ('rollback', ['--no-web-stats'], original),
+                                   ('explicit', ['--web-stats'], enabled)]:
+        target = tmp_path / suffix
+        subprocess.run([sys.executable, '-I', '-S', ROOT / 'tools/build_site.py', target, *options, *flag],
+                       cwd=tmp_path, check=True)
+        for name in ('index.html', 'guide.html', 'favicon.ico', '_routes.json', '_worker.js'):
+            assert (target / name).read_bytes() == (expected / name).read_bytes()
+
+
 def test_download_worker(tmp_path):
     build_site(tmp_path)
     routes = json.loads((tmp_path / '_routes.json').read_bytes())
