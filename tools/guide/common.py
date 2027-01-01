@@ -113,7 +113,7 @@ class Edition:
     def manual_download(self):
         return f'''<div id="download" class="manual-download">
 <div class="manual-dock" role="group" aria-label="下载 GridStruct">{self.dock_buttons(light=True)}</div>
-<small>当前提供 Windows 10 / 11 双版本：安装包一键装入本机目录并建开始菜单；便携版（ZIP）解压到非 OneDrive 本地目录即可用，免管理员权限。</small>
+<small>安装包一键装入本机目录并建开始菜单；便携版（ZIP）解压到非 OneDrive 本地目录即可用，两者均免管理员权限。</small>
 <a class="policy" href="{POLICY}">{icon("lock")}代码签名、隐私与卸载政策</a></div>'''
 
     def footer(self, page, target_href):
@@ -159,14 +159,16 @@ class Edition:
 <div class="footer-cols">{''.join(rendered_cols)}</div>
 </div>
 <div class="footer-bottom">
-<span>GridStruct-V2 · 本地离线工具 · 当前提供 Windows 10 / 11 版本</span>
+<span>GridStruct-V2 · 本地离线工具</span>
 <a href="#top">{icon("arrow-right")}回到顶部</a>
 </div>{WEB_STATS_NOTE if self.web_stats else ""}
 </div>
 </footer>'''
 
     def document(self, page, title, nav_links, target_href, main, theme='dark', extra_css=''):
-        nav = ''.join(f'<a href="{href}">{label}</a>' for href, label in nav_links)
+        nav = nav_links if isinstance(nav_links, str) else ''.join(
+            f'<a href="{href}">{label}</a>' for href, label in nav_links
+        )
         scheme = 'dark light' if theme == 'dark' else 'light'
         body = f'''<div id="page-shell" class="page-shell" data-theme="{theme}">
 <header class="site-header">

@@ -111,9 +111,8 @@ def test_unversioned_site(tmp_path):
         assert not any(word in html for word in ('\u5b98\u7f51', 'GridStruct-V2-v', 'innerHTML', '-C -'))
         page = parse(html)
         assert text(page.find('head/title')) == title
-        assert text(page.find('.//footer//div[@class="footer-bottom"]/span')) == (
-            'GridStruct-V2 · 本地离线工具 · 当前提供 Windows 10 / 11 版本'
-        )
+        assert text(page.find('.//footer//div[@class="footer-bottom"]/span')) == 'GridStruct-V2 · 本地离线工具'
+        assert '当前提供 Windows 10 / 11' not in html
         cols = [text(h4) for h4 in page.findall('.//footer//div[@class="footer-cols"]//h4')]
         assert cols == ['功能导览', '文档与获取', '项目与作者']
     # 主页首屏品牌锁组（SVG 图标 + 字标）与 2K 柔焦图只用于主页首屏，不出现在说明页。
@@ -126,7 +125,7 @@ def test_unversioned_site(tmp_path):
     assert hero_brand is not None and text(hero_brand) == 'GridStruct'
     assert len(hero_brand.findall('.//svg//rect')) == 13
     assert text(home_doc.find('.//p[@class="hero-tagline"]')) == '本地离线的截图、识字与表格提取工具。'
-    assert '当前提供 Windows 10 / 11 双版本' in text(home_doc.find('.//div[@class="hero-footnote"]'))
+    assert text(home_doc.find('.//div[@class="hero-footnote"]')) == '全本机离线 · 代码签名与隐私政策'
     # guide/ CSS 零手写十六进制色值，全部从 styles/tokens.py 注入。
     for css_file in sorted((ROOT / 'tools/guide').glob('*.css')):
         assert not re.search(r'#[0-9a-fA-F]{3,8}\b', css_file.read_text(encoding='utf-8')), css_file.name
@@ -430,9 +429,36 @@ def test_local_site_links(site):
     assert_home_to_guide_links(home, guide, './guide.html')
     assert_guide_to_home_links(guide, './index.html')
     assert [text(a) for a in home.findall('.//header//nav/a')] == ['极速层', '核心能力', '工作台', '数值诚实', '离线安全', '使用说明']
-    assert [text(a) for a in guide.findall('.//header//nav/a')] == [
-        '返回项目主页', '上手', '截图', '贴图与划词', '工作台', '导出', '设置与更新', '快捷键',
-    ]
+    assert [text(a) for a in guide.findall('.//header//nav/a')] == ['返回项目主页', '快捷键']
+    triggers = guide.findall('.//header//nav//button[@class="nav-trigger"]')
+    assert [text(btn) for btn in triggers] == ['入门与截图', '贴图与工作台', '导出与设置']
+    assert all(btn.get('aria-expanded') == 'false' for btn in triggers)
+    ids = {node.get('id') for node in guide.findall('.//*[@id]')}
+    for btn in triggers:
+        panel_id = btn.get('aria-controls')
+        assert panel_id in ids
+        panel = guide.find(f'.//*[@id="{panel_id}"]')
+        panel_links = [a.get('href') for a in panel.findall('.//a')]
+        assert len(panel_links) >= 4
+        assert all(href.startswith('#') and href[1:] in ids for href in panel_links)
+
+
+def test_manual_dropdown_navigation_matches_reference(page):
+    from tools.guide import reference
+
+    ids = {node.get('id') for node in page.findall('.//article//*[@id]')}
+    h3_ids = {node.get('id') for node in page.findall('.//article//h3[@id]')}
+    assert set(reference.SUBHEADS) == h3_ids
+    groups = page.findall('.//header//div[@class="nav-group"]')
+    assert [g.get('data-group') for g in groups] == [gid for gid, _, _ in reference.NAV_GROUPS]
+    for group_node, (_, _, columns) in zip(groups, reference.NAV_GROUPS):
+        expected_hrefs = []
+        for ch_key, _, sub_ids in columns:
+            expected_hrefs.append(f'#{ch_key}')
+            expected_hrefs.extend(f'#{sub_id}' for sub_id in sub_ids)
+        actual_hrefs = [a.get('href') for a in group_node.findall('.//a')]
+        assert actual_hrefs == expected_hrefs
+        assert all(href[1:] in ids for href in actual_hrefs)
 
 
 def test_isolated_site_cli(tmp_path):

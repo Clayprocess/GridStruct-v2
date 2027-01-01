@@ -12,6 +12,33 @@ from tools.guide.common import BADGE, BASE_URL, CHAPTER_ICONS, HOME_URL, PROJECT
 from tools.guide.common import default_version as default_version, portable_url as portable_url
 
 
+def render_manual_nav(home):
+    items = [f'<a href="{home}">{icon("gridstruct")}返回项目主页</a>']
+    for group_id, group_label, columns in reference.NAV_GROUPS:
+        chapter_keys = ' '.join(ch for ch, _, _ in columns)
+        cols_html = []
+        for ch_key, ch_title, sub_ids in columns:
+            sub_links = ''.join(
+                f'<li><a href="#{sub_id}">{reference.SUBHEADS[sub_id][1]}</a></li>'
+                for sub_id in sub_ids
+            )
+            cols_html.append(
+                f'<div class="nav-col">'
+                f'<a class="nav-chapter" href="#{ch_key}">{icon(CHAPTER_ICONS[ch_key])}{ch_title}</a>'
+                f'<ul class="nav-sublist">{sub_links}</ul></div>'
+            )
+        col_cls = ' nav-panel--wide' if len(columns) >= 3 else ''
+        items.append(
+            f'<div class="nav-group" data-group="{group_id}" data-chapters="{chapter_keys}">'
+            f'<button type="button" class="nav-trigger" aria-expanded="false" '
+            f'aria-controls="nav-panel-{group_id}">{group_label}{icon("chevron-down")}</button>'
+            f'<div id="nav-panel-{group_id}" class="nav-panel{col_cls}" role="region" '
+            f'aria-label="{group_label}目录">{"".join(cols_html)}</div></div>'
+        )
+    items.append('<a href="#shortcuts">快捷键</a>')
+    return ''.join(items)
+
+
 def render_manual(edition, home_href):
     home = page_href(home_href)
     chapters = (
@@ -25,10 +52,7 @@ def render_manual(edition, home_href):
         ('privacy', '隐私与卸载', '隐私与卸载', reference.privacy()),
         ('shortcuts', '快捷键', '快捷键全景速查', reference.shortcuts()),
     )
-    nav = [
-        (home, f'{icon("gridstruct")}返回项目主页'),
-        *((f'#{key}', short) for key, short, _, _ in chapters if key != 'privacy'),
-    ]
+    nav = render_manual_nav(home)
     toc = ''.join(f'<a href="#{key}">{icon(CHAPTER_ICONS[key])}{title}</a>' for key, _, title, _ in chapters)
     sections = [
         f'<section id="{key}"><div class="heading"><h2>{title}</h2></div>\n{content}</section>'

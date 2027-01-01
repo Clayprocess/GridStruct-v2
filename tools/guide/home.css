@@ -89,27 +89,30 @@ html { background: var(--m-night) }
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 5px;
 }
-/* 落在底部最亮银光区域时，用克制微暗托底和高明度字体保证各分辨率清晰锐利。 */
+/* 保持极克制淡灰微弱注记，不加胶囊重框，绝不压过上方双下载按钮。 */
 .hero-footnote {
-  margin-top: 22px;
+  margin-top: 20px;
   width: min(92vw, 680px);
   display: flex; justify-content: center;
 }
 .hero-footnote > span {
-  display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 3px;
-  padding: 4px 14px; border-radius: 999px;
-  background: color-mix(in srgb, var(--m-night) 36%, transparent);
-  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-  font-size: 12px; color: color-mix(in srgb, var(--m-hero-ink) 95%, transparent);
+  display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px;
+  font-size: 12px; font-weight: 400;
+  color: color-mix(in srgb, var(--m-night-prose) 56%, transparent);
   letter-spacing: .012em; line-height: 1.55;
-  text-shadow: 0 1px 12px color-mix(in srgb, var(--m-hero-shadow) 78%, transparent);
+  text-shadow: 0 1px 10px color-mix(in srgb, var(--m-hero-shadow) 55%, transparent);
 }
 .hero-footnote a {
-  color: var(--m-white);
-  border-bottom: 1px solid color-mix(in srgb, var(--m-white) 38%, transparent);
+  color: color-mix(in srgb, var(--m-night-prose) 62%, transparent);
+  border-bottom: 1px solid transparent;
   padding-bottom: 1px; white-space: nowrap;
 }
-.hero-footnote a:hover { border-bottom-color: var(--m-white) }
+.hero-footnote a > .icon { width: 12px; height: 12px; opacity: .72 }
+.hero-footnote a:hover {
+  color: color-mix(in srgb, var(--m-hero-ink) 84%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--m-hero-ink) 32%, transparent);
+}
+.hero-footnote a:hover > .icon { opacity: .9 }
 
 /* 第二幕：暗夜极速层粘性分镜剧场 (#capture) */
 .act-theater { padding: clamp(56px, 5vw, 88px) 0 clamp(68px, 6vw, 96px) }
@@ -251,8 +254,8 @@ html { background: var(--m-night) }
   .hero-tagline { font-size: 17px; margin-top: 14px }
   .hero-lead { font-size: 13.5px; margin: 12px auto 24px }
   .glass-dock { grid-template-columns: 1fr; border-radius: 22px; padding: 5px; gap: 5px }
-  .hero-footnote { margin-top: 18px }
-  .hero-footnote > span { border-radius: 14px; padding: 7px 12px; font-size: 11.5px }
+  .hero-footnote { margin-top: 16px }
+  .hero-footnote > span { font-size: 11.5px }
   .act-theater .art { inset: 16px 12px 66px }
   .checker-card .art { inset: 22px 14px 66px }
   .checker-card [data-stage=words] .art { inset: 50px 14px 64px }

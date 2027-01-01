@@ -21,7 +21,7 @@ def hero(edition):
 <p class="hero-tagline">本地离线的截图、识字与表格提取工具。</p>
 <p class="hero-lead">随手框选、贴图核数，将复杂 PDF 与扫描表逐格校平直进 Excel，全程本机运行。</p>
 {edition.hero_download()}
-<div class="hero-footnote"><span>当前提供 Windows 10 / 11 双版本 · 全本机离线 · <a href="{POLICY}">{icon("lock")}代码签名与隐私政策</a></span></div>
+<div class="hero-footnote"><span>全本机离线 · <a href="{POLICY}">{icon("lock")}代码签名与隐私政策</a></span></div>
 </div>
 </section>'''
 

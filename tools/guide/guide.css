@@ -9,6 +9,59 @@ html { background: var(--m-light) }
   border-bottom-color: var(--m-t-header-line);
 }
 
+/* Mercury 风格顶部二级目录分级下拉面板 */
+.nav-group { position: relative; display: flex; align-items: center }
+.nav-trigger {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding-block: 6px; position: relative; white-space: nowrap;
+  color: var(--m-t-ink); opacity: .68;
+}
+.nav-trigger > .icon { width: 13px; height: 13px; transition: transform .22s var(--m-ease) }
+.nav-trigger:hover, .nav-group.is-open .nav-trigger, .nav-group[data-active="true"] .nav-trigger { opacity: 1 }
+.nav-trigger::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 1px; height: 1.5px;
+  background: currentColor; transform: scaleX(0); transform-origin: left;
+  transition: transform .26s var(--m-ease);
+}
+.nav-group.is-open .nav-trigger::after, .nav-group[data-active="true"] .nav-trigger::after { transform: scaleX(1) }
+.nav-group.is-open .nav-trigger > .icon { transform: rotate(180deg) }
+
+/* 透明悬停桥接区，避免鼠标从触发按钮滑向二级面板时意外失焦关闭。 */
+.nav-panel {
+  position: absolute; top: calc(100% + 14px); left: 50%; translate: -50% -4px;
+  width: max-content; min-width: 440px; max-width: min(92vw, 680px);
+  padding: 20px 22px; border-radius: 16px;
+  background: var(--m-white);
+  border: 1px solid var(--m-light-line);
+  box-shadow: 0 20px 48px color-mix(in srgb, var(--m-dark-ink) 10%, transparent),
+              0 4px 14px color-mix(in srgb, var(--m-dark-ink) 5%, transparent);
+  display: grid; grid-template-columns: repeat(2, minmax(186px, 1fr)); gap: 18px 26px;
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity .18s var(--m-ease), translate .18s var(--m-ease), visibility .18s;
+  z-index: 45;
+}
+.nav-panel::before { content: ''; position: absolute; left: 0; right: 0; top: -18px; height: 18px }
+.nav-panel--wide { grid-template-columns: repeat(3, minmax(168px, 1fr)); min-width: 580px }
+.nav-group.is-open .nav-panel { opacity: 1; visibility: visible; pointer-events: auto; translate: -50% 0 }
+
+.nav-col { display: flex; flex-direction: column; gap: 8px; min-width: 0 }
+.nav-chapter {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 4px 8px; margin-inline: -8px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 560; color: var(--m-dark-ink); opacity: 1;
+}
+.nav-chapter > .icon { width: 14px; height: 14px; color: var(--m-indigo) }
+.nav-chapter:hover { background: var(--m-light-surface); color: var(--m-indigo) }
+.nav-chapter::after, .nav-sublist a::after { display: none }
+
+.nav-sublist { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px }
+.nav-sublist a {
+  display: block; padding: 5px 8px; margin-inline: -8px; border-radius: 7px;
+  font-size: 12.5px; font-weight: 430; line-height: 1.42;
+  color: var(--m-dark-text); opacity: 1; white-space: nowrap;
+}
+.nav-sublist a:hover { background: var(--m-light-surface); color: var(--m-dark-ink) }
+
 main { padding-top: var(--m-header); overflow-wrap: anywhere }
 
 .intro {
@@ -73,6 +126,7 @@ section > * { grid-column: 2 }
 .heading, .heading + p, .heading + p + p, .sheet, .filters, #empty, .guide-demo { grid-column: 1 / -1 }
 .heading + p { text-wrap: pretty }
 section > h3 { grid-column: 1; margin-top: 26px; font-size: 15px; font-weight: 520; line-height: 1.42 }
+section h3[id] { scroll-margin-top: calc(var(--m-header) + 28px) }
 section > h3 + * { margin-top: 24px }
 h3 small { display: block; margin-top: 6px; font-size: 12px; font-weight: 400; color: var(--m-t-muted); line-height: 1.55 }
 ol, ul { padding-left: 1.25em }
@@ -149,6 +203,27 @@ strong { color: var(--m-t-ink); font-weight: 560 }
 @media (max-width: 1120px) {
   .intro { grid-template-columns: 1fr; gap: 24px }
   .js .filters { gap: 14px }
+}
+@media (max-width: 960px) {
+  .header-nav {
+    display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+    max-height: calc(100svh - var(--m-header)); overflow-y: auto;
+    padding: 14px 5% 22px;
+  }
+  .header-nav > a { padding: 8px 4px }
+  .nav-group { flex-direction: column; align-items: stretch }
+  .nav-trigger { width: 100%; justify-content: space-between; padding: 9px 4px; opacity: .9 }
+  .nav-trigger::after { display: none }
+  .nav-panel, .nav-panel--wide {
+    position: static; translate: none; width: 100%; min-width: 0; max-width: none;
+    margin: 4px 0 10px; padding: 12px 14px; border-radius: 12px;
+    background: var(--m-light-surface); border: 0; box-shadow: none;
+    grid-template-columns: 1fr; gap: 14px;
+    display: none; opacity: 1; visibility: visible; pointer-events: auto;
+  }
+  .nav-panel::before { display: none }
+  .nav-group.is-open .nav-panel { display: grid; translate: none }
+  .nav-sublist a { white-space: normal }
 }
 @media (max-width: 959px) {
   .manual { display: block; padding-block: 24px 64px }
