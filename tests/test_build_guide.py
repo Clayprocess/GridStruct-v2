@@ -438,6 +438,7 @@ def test_local_site_links(site):
         panel_id = btn.get('aria-controls')
         assert panel_id in ids
         panel = guide.find(f'.//*[@id="{panel_id}"]')
+        assert 'inert' in panel.attrib
         panel_links = [a.get('href') for a in panel.findall('.//a')]
         assert len(panel_links) >= 4
         assert all(href.startswith('#') and href[1:] in ids for href in panel_links)
@@ -459,6 +460,10 @@ def test_manual_dropdown_navigation_matches_reference(page):
         actual_hrefs = [a.get('href') for a in group_node.findall('.//a')]
         assert actual_hrefs == expected_hrefs
         assert all(href[1:] in ids for href in actual_hrefs)
+    script = text(page.find('body/script'))
+    assert "addEventListener('focusout'" in script
+    assert '!group.contains(e.relatedTarget)' in script
+    assert 'opened.contains(document.activeElement)' in script
 
 
 def test_isolated_site_cli(tmp_path):

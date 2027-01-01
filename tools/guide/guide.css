@@ -37,12 +37,15 @@ html { background: var(--m-light) }
               0 4px 14px color-mix(in srgb, var(--m-dark-ink) 5%, transparent);
   display: grid; grid-template-columns: repeat(2, minmax(186px, 1fr)); gap: 18px 26px;
   opacity: 0; visibility: hidden; pointer-events: none;
-  transition: opacity .18s var(--m-ease), translate .18s var(--m-ease), visibility .18s;
+  transition: opacity .18s var(--m-ease), translate .18s var(--m-ease), visibility 0s linear .18s;
   z-index: 45;
 }
 .nav-panel::before { content: ''; position: absolute; left: 0; right: 0; top: -18px; height: 18px }
 .nav-panel--wide { grid-template-columns: repeat(3, minmax(168px, 1fr)); min-width: 580px }
-.nav-group.is-open .nav-panel { opacity: 1; visibility: visible; pointer-events: auto; translate: -50% 0 }
+.nav-group.is-open .nav-panel {
+  opacity: 1; visibility: visible; pointer-events: auto; translate: -50% 0;
+  transition: opacity .18s var(--m-ease), translate .18s var(--m-ease), visibility 0s;
+}
 
 .nav-col { display: flex; flex-direction: column; gap: 8px; min-width: 0 }
 .nav-chapter {

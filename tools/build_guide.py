@@ -33,7 +33,7 @@ def render_manual_nav(home):
             f'<button type="button" class="nav-trigger" aria-expanded="false" '
             f'aria-controls="nav-panel-{group_id}">{group_label}{icon("chevron-down")}</button>'
             f'<div id="nav-panel-{group_id}" class="nav-panel{col_cls}" role="region" '
-            f'aria-label="{group_label}目录">{"".join(cols_html)}</div></div>'
+            f'aria-label="{group_label}目录" inert>{"".join(cols_html)}</div></div>'
         )
     items.append('<a href="#shortcuts">快捷键</a>')
     return ''.join(items)
