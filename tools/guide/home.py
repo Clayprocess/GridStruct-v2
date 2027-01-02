@@ -7,7 +7,7 @@ from .stages import stage
 
 
 def hero_backdrop_css():
-    raw = (ASSETS / 'hero-silk-fluted-2k-hq.webp').read_bytes()
+    raw = (ASSETS / 'hero-silk-field.webp').read_bytes()
     data = b64encode(raw).decode('ascii')
     return f'.hero-bg {{ background-image: url("data:image/webp;base64,{data}") }}'
 
@@ -15,6 +15,7 @@ def hero_backdrop_css():
 def hero(edition):
     return f'''<section id="hero" class="hero" aria-label="GridStruct 项目主页">
 <div class="hero-bg" aria-hidden="true"></div>
+<div class="hero-flutes" aria-hidden="true"></div>
 <div class="hero-veil" aria-hidden="true"></div>
 <div class="hero-body">
 <h1 class="hero-brand"><span class="hero-mark" aria-hidden="true">{edition.mark}</span><span>GridStruct</span></h1>

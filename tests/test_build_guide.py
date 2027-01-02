@@ -111,15 +111,17 @@ def test_unversioned_site(tmp_path):
         assert not any(word in html for word in ('\u5b98\u7f51', 'GridStruct-V2-v', 'innerHTML', '-C -'))
         page = parse(html)
         assert text(page.find('head/title')) == title
-        assert text(page.find('.//footer//div[@class="footer-bottom"]/span')) == 'GridStruct-V2 · 本地离线工具'
+        assert text(page.find('.//footer//div[@class="footer-bottom"]/span')) == '© 2027 Clay · GridStruct-V2 · 本地离线工具'
         assert '当前提供 Windows 10 / 11' not in html
         cols = [text(h4) for h4 in page.findall('.//footer//div[@class="footer-cols"]//h4')]
         assert cols == ['功能导览', '文档与获取', '项目与作者']
-    # 主页首屏品牌锁组（SVG 图标 + 字标）与 2K 柔焦图只用于主页首屏，不出现在说明页。
+    # 主页首屏品牌锁组（SVG 图标 + 字标）、丝绸光场与矢量长虹层只用于主页首屏，不出现在说明页。
     home_html = (first / 'index.html').read_text(encoding='utf-8')
     guide_html = (first / 'guide.html').read_text(encoding='utf-8')
     assert 'data:image/webp;base64,' in home_html
     assert 'data:image/webp;base64,' not in guide_html
+    assert 'class="hero-flutes"' in home_html
+    assert 'class="hero-flutes"' not in guide_html
     home_doc = parse(home_html)
     hero_brand = home_doc.find('.//h1[@class="hero-brand"]')
     assert hero_brand is not None and text(hero_brand) == 'GridStruct'

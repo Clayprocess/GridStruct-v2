@@ -4,7 +4,7 @@ html { background: var(--m-night) }
 .js .reveal { opacity: 0; transform: translateY(9px); transition: opacity .75s var(--m-ease), transform .75s var(--m-ease) }
 .js .reveal.is-in { opacity: 1; transform: none }
 
-/* 首屏：2K 净化长虹柔焦图仅用于首屏，中后段保持纯净无纹理底面。 */
+/* 首屏：双层光学架构——底层为无噪纯净丝绸光场 WebP，表层为分辨率无关的矢量长虹棱纹；仅限首屏，中后段保持纯净底面。 */
 .hero {
   position: relative; isolation: isolate; overflow: hidden;
   min-height: clamp(640px, 82svh, 820px);
@@ -12,7 +12,7 @@ html { background: var(--m-night) }
   display: flex; flex-direction: column; align-items: center; justify-content: center;
 }
 .hero-bg {
-  position: absolute; inset: 0; z-index: -2; pointer-events: none;
+  position: absolute; inset: 0; z-index: -3; pointer-events: none;
   background-color: var(--m-night);
   background-size: cover;
   background-position: center 55%;
@@ -21,6 +21,76 @@ html { background: var(--m-night) }
 }
 @media (min-width: 1800px) {
   .hero-bg { background-position: center 58% }
+}
+/* 矢量光学长虹玻璃层：按物理像素锐利渲染 10px 精密玻璃棱纹的暗槽、掠射高光与轻色散，彻底消除位图拉伸糊感。 */
+.hero-flutes {
+  position: absolute; inset: 0; z-index: -2; pointer-events: none;
+  --flute: 10px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--m-black) 38%, transparent) 0px,
+    color-mix(in srgb, var(--m-black) 18%, transparent) .9px,
+    color-mix(in srgb, var(--m-white) 22%, transparent) 1.3px,
+    color-mix(in srgb, var(--m-white) 10%, transparent) 2.6px,
+    transparent 4.8px,
+    color-mix(in srgb, var(--m-black) 10%, transparent) 7.8px,
+    color-mix(in srgb, var(--m-black) 26%, transparent) 9.1px,
+    color-mix(in srgb, var(--m-black) 38%, transparent) var(--flute)
+  );
+  mix-blend-mode: overlay;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--m-black) 12%, transparent) 24%,
+    color-mix(in srgb, var(--m-black) 78%, transparent) 48%,
+    var(--m-black) 66%,
+    color-mix(in srgb, var(--m-black) 64%, transparent) 84%,
+    transparent 98%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--m-black) 12%, transparent) 24%,
+    color-mix(in srgb, var(--m-black) 78%, transparent) 48%,
+    var(--m-black) 66%,
+    color-mix(in srgb, var(--m-black) 64%, transparent) 84%,
+    transparent 98%
+  );
+  transition: opacity var(--m-theme-dur) var(--m-theme-ease);
+}
+.hero-flutes::before,
+.hero-flutes::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+}
+/* 刀锋暗棱微沟：0.8px 精密玻璃分界线，近看清晰锐利而远观不抢文字层级。 */
+.hero-flutes::before {
+  background-image: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--m-night-deep) 28%, transparent) 0px,
+    color-mix(in srgb, var(--m-night-deep) 12%, transparent) .8px,
+    transparent 1.6px,
+    transparent 9.2px,
+    color-mix(in srgb, var(--m-night-deep) 16%, transparent) var(--flute)
+  );
+  mask-image: radial-gradient(ellipse 96% 38% at 50% 66%, var(--m-black) 0%, color-mix(in srgb, var(--m-black) 56%, transparent) 58%, transparent 94%);
+  -webkit-mask-image: radial-gradient(ellipse 96% 38% at 50% 66%, var(--m-black) 0%, color-mix(in srgb, var(--m-black) 56%, transparent) 58%, transparent 94%);
+}
+/* 掠射焦散高光与极轻靛蓝微色散：仅在丝带光区点亮每根玻璃棱脊的微高光。 */
+.hero-flutes::after {
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent .9px,
+    color-mix(in srgb, var(--m-white) 16%, transparent) 1.3px,
+    color-mix(in srgb, var(--m-indigo-light) 7%, transparent) 2.2px,
+    transparent 3.8px,
+    transparent 8.7px,
+    color-mix(in srgb, var(--m-ice) 5%, transparent) 9.1px,
+    transparent var(--flute)
+  );
+  mix-blend-mode: screen;
+  mask-image: radial-gradient(ellipse 90% 34% at 52% 66%, var(--m-black) 0%, color-mix(in srgb, var(--m-black) 46%, transparent) 56%, transparent 90%);
+  -webkit-mask-image: radial-gradient(ellipse 90% 34% at 52% 66%, var(--m-black) 0%, color-mix(in srgb, var(--m-black) 46%, transparent) 56%, transparent 90%);
 }
 .hero-veil {
   position: absolute; inset: 0; z-index: -1; pointer-events: none;
@@ -36,6 +106,7 @@ html { background: var(--m-night) }
   transition: opacity var(--m-theme-dur) var(--m-theme-ease);
 }
 .page-shell[data-theme="light"] .hero-bg,
+.page-shell[data-theme="light"] .hero-flutes,
 .page-shell[data-theme="light"] .hero-veil { opacity: 0 }
 
 .hero-body {
@@ -98,12 +169,12 @@ html { background: var(--m-night) }
 .hero-footnote > span {
   display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 4px;
   font-size: 12px; font-weight: 400;
-  color: color-mix(in srgb, var(--m-night-prose) 56%, transparent);
+  color: color-mix(in srgb, var(--m-night-prose) 68%, transparent);
   letter-spacing: .012em; line-height: 1.55;
-  text-shadow: 0 1px 10px color-mix(in srgb, var(--m-hero-shadow) 55%, transparent);
+  text-shadow: 0 1px 12px color-mix(in srgb, var(--m-hero-shadow) 82%, transparent);
 }
 .hero-footnote a {
-  color: color-mix(in srgb, var(--m-night-prose) 62%, transparent);
+  color: color-mix(in srgb, var(--m-night-prose) 76%, transparent);
   border-bottom: 1px solid transparent;
   padding-bottom: 1px; white-space: nowrap;
 }
