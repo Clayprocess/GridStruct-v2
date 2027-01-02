@@ -159,7 +159,7 @@ class Edition:
 <div class="footer-cols">{''.join(rendered_cols)}</div>
 </div>
 <div class="footer-bottom">
-<span>GridStruct-V2 · 本地离线工具</span>
+<span>© 2027 Clay · GridStruct-V2 · 本地离线工具</span>
 <a href="#top">{icon("arrow-right")}回到顶部</a>
 </div>{WEB_STATS_NOTE if self.web_stats else ""}
 </div>
