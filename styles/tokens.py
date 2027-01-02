@@ -2,15 +2,26 @@
 # 原始值为 HSL（如 --primary: 240 5.9% 10%），此处已换算为十六进制。
 # 任何 UI 代码需要颜色/圆角/间距，必须从这里取，不许手写十六进制。
 
-# 独立指南的午夜光场、暖瓷纸面与演示样张，不改变应用主题。
+# 独立项目主页与使用说明的暗夜光场、明昼纸面与演示样张，不改变应用主题。
 GUIDE_MERCURY = {
-    "paper": "#faf9f7", "white": "#ffffff", "fog": "#f3f2ef", "ice": "#e4ebf1", "halo": "#ccd8e4",
-    "carbon": "#14161a", "graphite": "#4b4e57", "stone": "#696d78", "divider": "#e3e3e5", "accent": "#4e5ec6",
-    "midnight": "#13151d", "bright": "#f5f6f8", "silver": "#a1a7b5", "rule": "rgba(255,255,255,.12)",
-    "obsidian": "#11131a", "eclipse": "#14151e", "indigo": "#5865d6", "platinum": "#cbd5e1", "black": "#000000",
-    "lens": "#242b43", "glint": "#aab9ff", "smoke": "#393f52", "celadon": "#c4dad8", "lavender": "#c6cce1",
-    "window": "#f1f2f5", "edge": "#dcdfe6", "grid": "#c9cdd5", "copy": "#2868e5", "shade": "#1e2432",
-    "excel": "#107c41", "excel-bg": "#e7f0eb", "warning": "#b45309", "warning-bg": "#fef3c7",
+    "night": "#12131c", "night-deep": "#0e0f17", "night-card": "#171825", "night-card-hover": "#1c1e2e",
+    "night-stage-hi": "#1d1f30", "night-stage-mid": "#161825", "night-stage-lo": "#131420",
+    "night-sheet-hi": "#1d1f31", "night-sheet-mid": "#171928", "night-sheet-lo": "#141623",
+    "night-panel-hi": "#202234", "night-panel-mid": "#181a29", "night-card-hi": "#212334", "night-card-lo": "#141521",
+    "night-veil": "#0a0b12", "hero-shadow": "#080a12", "hero-ink": "#f5f6fb", "ivory": "#ededf3",
+    "night-prose": "#e4e6f2", "night-cell": "#dfe2f0", "night-kbd": "#cfd2e6", "night-caption": "#b5b8ce",
+    "night-text": "#989cb2", "night-slate": "#8f94ad", "night-sub": "#7e829c", "night-muted": "#6e7288",
+    "light": "#fbfcfd", "light-surface": "#f1f3f8", "light-stage-hi": "#f8f9fc", "light-stage-mid": "#eff2f7",
+    "light-stage-lo": "#e8edf5", "light-card-hi": "#f4f6fa", "light-card-lo": "#e4ebf2",
+    "light-wb-hi": "#f3f5f9", "light-wb-lo": "#e2e9f2", "light-wb-edge": "#edf1f7", "target-paper": "#f9fafc",
+    "dark-ink": "#161722", "dark-kbd": "#2c2f40", "dark-chip": "#23253a", "dark-text": "#565a6e", "dark-muted": "#7b8096",
+    "indigo": "#5266eb", "indigo-hover": "#6275f5", "indigo-mid": "#5c70f0",
+    "indigo-soft": "#96a4ff", "indigo-light": "#b4c0ff", "indigo-icon": "#8f9eff",
+    "white": "#ffffff", "black": "#000000", "sample-paper": "#faf9f7", "sample-fog": "#f3f2ef",
+    "ice": "#e4ebf1", "halo": "#ccd8e4", "celadon": "#d0e2df", "lavender": "#d6daf0",
+    "window": "#f1f2f5", "edge": "#dcdfe6", "grid": "#c9cdd5", "copy": "#2868e5", "shade": "#12131c",
+    "excel": "#107c41", "excel-bright": "#22a06b", "excel-mint": "#7ee3b4", "excel-mint-soft": "#93ecc2",
+    "excel-bg": "#e7f0eb", "warning": "#b45309", "warning-bg": "#fef3c7",
     "error": "#b91c1c", "error-bg": "#fee2e2",
 }
 

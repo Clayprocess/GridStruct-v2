@@ -1,39 +1,44 @@
 const root = document.documentElement;
 root.classList.add('js');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-function navigation() {
-  const menu = document.querySelector('.menu');
-  menu.hidden = false;
+function setupHeaderMenu() {
+  const menu = document.querySelector('.menu-btn');
+  const nav = document.querySelector('.header-nav');
+  if (!menu || !nav) return;
   menu.onclick = () => menu.setAttribute('aria-expanded', menu.getAttribute('aria-expanded') !== 'true');
-  document.querySelector('header').onclick = event => {
-    if (event.target.closest('a')) menu.setAttribute('aria-expanded', 'false');
-  };
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+  nav.onclick = e => { if (e.target.closest('a')) menu.setAttribute('aria-expanded', 'false'); };
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
       menu.setAttribute('aria-expanded', 'false');
       menu.focus();
     }
   });
-
-  // 同一节可以同时出现在顶栏和侧栏；跨页链接不参与当前页定位。
-  const links = [...document.querySelectorAll('header nav a[href^="#"], #chapters a')];
-  const chapters = [...document.querySelectorAll('article > section')].filter(section =>
-    links.some(link => link.hash === '#' + section.id));
-  const first = document.getElementById('start');
-  let current;
-  function highlight() {
-    const section = chapters.findLast(item => item.getBoundingClientRect().top < innerHeight * .3) ?? first;
-    if (section === current) return;
-    current = section;
-    for (const link of links) {
-      if (section && link.hash === '#' + section.id) link.setAttribute('aria-current', 'location');
-      else link.removeAttribute('aria-current');
-    }
-  }
-  new ResizeObserver(highlight).observe(document.body);
-  window.addEventListener('scroll', highlight, {passive: true});
-  window.addEventListener('resize', highlight);
-  highlight();
 }
 
-navigation();
+function setupScrollSpy(linkSelector, fallbackId) {
+  const links = [...document.querySelectorAll(linkSelector)];
+  const seen = new Set();
+  const targets = [];
+  for (const link of links) {
+    const href = link.getAttribute('href');
+    if (!href || !href.startsWith('#') || seen.has(href)) continue;
+    const node = document.querySelector(href);
+    if (node) { seen.add(href); targets.push(node); }
+  }
+  // 顶栏省略部分章节时，按文档先后排序，防止末节高亮被前面的侧栏项覆盖。
+  targets.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  const fallback = fallbackId ? document.getElementById(fallbackId) : null;
+  function update() {
+    let active = null;
+    for (const sec of targets) {
+      if (sec.getBoundingClientRect().top <= window.innerHeight * 0.44) active = sec;
+    }
+    if (!active && fallback) active = fallback;
+    for (const a of links) {
+      if (active && a.getAttribute('href') === '#' + active.id) a.setAttribute('aria-current', 'location');
+      else a.removeAttribute('aria-current');
+    }
+  }
+  return update;
+}
